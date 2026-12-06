@@ -123,7 +123,6 @@ from core.inference.llama_server_args import (
     _CACHE_RAM_FLAGS,
     _CACHE_TYPE_K_FLAGS,
     _CACHE_TYPE_V_FLAGS,
-    _CTX_CHECKPOINTS_FLAGS,
     _DEVICE_FLAGS,
     _GPU_LAYER_FLAGS,
     _LAYER_OFFLOAD_FLAGS,
@@ -4860,14 +4859,10 @@ def _env_main_cache_type_for_budget(env: Optional[Mapping[str, str]] = None) -> 
     return heaviest
 
 
-# Studio-sized GPU loads step the KV cache f16 -> q8_0 -> q4_0 before shrinking the context.
-# UNSLOTH_KV_STEP=off keeps f16 and the old context cut.
 _KV_STEP_ENV = "UNSLOTH_KV_STEP"
-# Auto aims for the native context capped here; an explicit context aims for itself.
 _KV_STEP_AUTO_TARGET_CTX = 131072
 _KV_STEP_TYPES = ("q8_0", "q4_0")
-# GGUF architectures (general.architecture) held at q8_0 for quality; they shrink the
-# context after q8_0 instead of going to q4_0. Empty: every family may use q4_0.
+# Architectures (general.architecture) held at q8_0 for quality; empty: every family may use q4_0.
 _KV_STEP_Q4_BLOCKED_ARCHS: frozenset[str] = frozenset()
 
 
@@ -4883,7 +4878,6 @@ def _kv_step_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def _kv_step_types_for(architecture: Optional[str]) -> tuple[str, ...]:
-    """Quantized KV types the step may try for this architecture, lightest loss first."""
     if (architecture or "").strip().lower() in _KV_STEP_Q4_BLOCKED_ARCHS:
         return _KV_STEP_TYPES[:1]
     return _KV_STEP_TYPES
@@ -4903,8 +4897,6 @@ def _mtp_slot_pick(cands: Sequence[tuple[int, int]], goal: int) -> int:
 
 
 def _kv_step_target_ctx(requested_ctx: int, planned_ctx: int) -> int:
-    """Context the step tries to reach: an explicit request, else Auto's planned length capped
-    at _KV_STEP_AUTO_TARGET_CTX; 0 when there is nothing to aim for."""
     if requested_ctx > 0:
         return requested_ctx
     if planned_ctx <= 0:
@@ -4917,8 +4909,6 @@ def _kv_step_user_owned(
     extra_args: Optional[Iterable[str]],
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether the user named a main KV type: the request field (an unknown one is never
-    emitted, so it counts as unset), -ctk/-ctv extras, or LLAMA_ARG_CACHE_TYPE_K/_V."""
     if request_type is not None and request_type.strip().lower() in _VALID_CACHE_TYPES:
         return True
     if _extra_args_set_any_flag(extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS):
@@ -4937,13 +4927,10 @@ def _kv_step_pick(
     spills_at: Optional[Callable[[Optional[str]], bool]] = None,
     resident_floor: int = 0,
 ) -> tuple[Optional[str], list[tuple[str, int]]]:
-    """First type (None = f16, then ``types`` in order) whose planned context reaches
-    ``target_ctx``; else the first type with the largest planned context, so a step that buys
-    no context is never taken. Returns (type, [(type name, planned context), ...]).
-
-    With ``spills_at``: when that pick's plan spills weights to host RAM, the first type whose
-    plan stays on the GPU at ``resident_floor`` tokens or more (else at the pick's own context)
-    wins instead: removing the spill keeps the drafter and the decode speed the spill costs."""
+    """First type (None = f16, then ``types``) whose plan reaches ``target_ctx``, else the one with
+    the most context, so a step that buys none is never taken. A pick that spills to host RAM
+    yields to the first GPU-resident type at ``resident_floor`` (or its own context, if less):
+    the drafter and decode speed the spill costs stay on the GPU."""
     order = (None, *types)
     planned: dict[Optional[str], int] = {}
     reaches: list[tuple[str, int]] = []
@@ -5047,14 +5034,10 @@ _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
-# Max share of the target-only Auto context Auto pays to keep an embedded MTP / NextN head.
 _EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
 
 
 def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
-    """Whether Auto keeps an embedded MTP head at ``ctx_with`` rather than drop it for
-    ``ctx_without``: the head costs at most _EMBEDDED_MTP_CTX_LOSS_MAX of the context and the
-    kept context stays at or above _FAST_MTP_MIN_CTX (or the target-only one, if smaller)."""
     return (
         0 < ctx_with <= ctx_without
         and ctx_with >= ctx_without * (1 - _EMBEDDED_MTP_CTX_LOSS_MAX)
@@ -5063,28 +5046,20 @@ def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
 
 
 def _drafter_file_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
-    """Whether Auto keeps a separate drafter file (DSpark, DFlash, an mtp-*.gguf sidecar) at
-    ``ctx_with`` rather than drop it for ``ctx_without``: only the _FAST_MTP_MIN_CTX floor (or the
-    target-only context, if smaller) applies, whatever share it costs, as for a fast MLA head.
-    A share bound would drop the drafter on a bigger card that holds the native context while a
-    smaller card, spilled under --fit, keeps it."""
+    """Whether Auto keeps a drafter file at ``ctx_with`` over ``ctx_without``. Only the fast-MTP
+    floor applies: a share bound would drop it on a big card that a smaller, spilled card keeps."""
     return 0 < ctx_with <= ctx_without and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
 
 
 # Tokens per slot a reasoning model keeps on a spilled Auto load before default slots are cut.
 _REASONING_SLOT_CTX_FLOOR = 32768
-# Largest planned spill, as a share of the weights, that still counts as on the GPU for a dense / hybrid in-file MTP
-# head at a reasoning model's context floor: the fitter offloads a layer or two and MTP still pays. Qwen3.8-27B
-# IQ4_XS on a 15 GB T4, 32K, 1 slot: q4_0 KV (planned spill 4.2%, the fitter kept 65 of 66 layers) decodes 13.1
-# tok/s with MTP 2, against 9.0 fully on the GPU without MTP; q8_0 KV (planned spill 7.9%) 8.7, where MTP no
-# longer pays.
+# Largest planned spill share of the weights still counted as on the GPU for a dense / hybrid in-file MTP head at
+# the reasoning floor; between the measured 4.2% (MTP pays) and 7.9% (it no longer does) on a T4.
 _SMALL_SPILL_MTP_FRAC = 0.06
-# Share of available host RAM a reasoning model's spill may take to reach that floor.
 _REASONING_SPILL_HOST_SHARE = 0.85
 
 
 def _reasoning_floor_slot_steps(n_parallel: int) -> list[int]:
-    """Slot counts the reasoning floor tries below ``n_parallel``, halving to one (4 -> 2 -> 1)."""
     steps: list[int] = []
     s = int(n_parallel)
     while s > 1:
@@ -5098,8 +5073,6 @@ def _reasoning_floor_slots(
     ctx: int,
     floor: int = _REASONING_SLOT_CTX_FLOOR,
 ) -> int:
-    """Most slots (halving from ``n_parallel``) at which a total ``ctx`` keeps ``floor`` tokens
-    per slot; one when none does, and ``n_parallel`` when it already does."""
     if n_parallel <= 1 or ctx <= 0 or ctx // n_parallel >= floor:
         return n_parallel
     return next((s for s in _reasoning_floor_slot_steps(n_parallel) if ctx // s >= floor), 1)
@@ -6132,6 +6105,34 @@ def _env_fixes_gpu_layers(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (os.environ if env is None else env).get("LLAMA_ARG_N_GPU_LAYERS")
     value = str(raw or "").strip().lower()
     return bool(value) and value not in _LLAMA_ARG_AUTO_VALUES
+
+
+def _layer_count_keeps_every_layer_on_gpu(
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+    n_layers: Optional[int] = None,
+) -> bool:
+    """No user or inherited -ngl, or one covering every layer (auto, -1, all, >= n_layers); argv beats env."""
+    if _extra_args_set_any_flag(extra_args, _GPU_LAYER_FLAGS):
+        try:
+            value = parse_gpu_layers_override(extra_args)
+        except ValueError:
+            return False
+        if value is None:
+            return False
+    else:
+        raw = str((os.environ if env is None else env).get("LLAMA_ARG_N_GPU_LAYERS") or "")
+        raw = raw.strip().lower()
+        if not raw or raw in _LLAMA_ARG_AUTO_VALUES or raw == "all":
+            return True
+        try:
+            value = int(raw)
+        except ValueError:
+            return False
+    # Studio's own full offload is -ngl -1 --fit off; "all" parses to 2**31 - 1.
+    if value < 0 or value >= 2**31 - 1:
+        return True
+    return bool(n_layers) and value >= int(n_layers)
 
 
 def _pipeline_parallel_disabled_by_args(
@@ -8431,13 +8432,26 @@ def _moe_spill_batch_ubatch(
 # gives each expert more rows (B200: +21% at 4K, +14% at 32K; 2048 loses ground at 32K, 4096 loses
 # outright); KLD vs ub 512 is 0.002 (rounding-order noise); costs ~225 MiB + 1.2 MiB per 1K ctx.
 _INKLING_RESIDENT_N_UBATCH = 1024
+# Qwen4-35B-A3B on one R9700, 8K prompt, same binary: ub 512 / 2048 / 4096 read 3,261 / 3,848 /
+# 3,739 tok/s (+18% at 2048), decode unchanged and identical output.
+# Measured on 35B-A3B only; other qwen4exp Qwen4 sizes inherit it.
+_QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
-_INKLING_UBATCH_MIN_FREE_MIB = 256
+_RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 # "on" = raise without the headroom gate, "off" = never raise, else auto.
 _INKLING_UBATCH_ENV = "UNSLOTH_INKLING_UBATCH"
+_QWEN4_UBATCH_ENV = "UNSLOTH_QWEN4_UBATCH"
+# Architecture -> (micro-batch, log label, switch) for a MoE with every expert on the GPU.
+_RESIDENT_MOE_UBATCH = {
+    **{
+        arch: (_INKLING_RESIDENT_N_UBATCH, "Inkling 2", _INKLING_UBATCH_ENV)
+        for arch in _INKLING2_ARCHS
+    },
+    "qwen4exp": (_QWEN4_RESIDENT_N_UBATCH, "Qwen4", _QWEN4_UBATCH_ENV),
+}
 
 
-def _inkling_resident_batch_ubatch(
+def _resident_moe_batch_ubatch(
     n_batch: Optional[int],
     n_ubatch: Optional[int],
     *,
@@ -8445,17 +8459,19 @@ def _inkling_resident_batch_ubatch(
     experts_resident: bool,
     user_named_batch: bool,
 ) -> tuple[Optional[int], Optional[int]]:
-    """The raised pair for an all-GPU Inkling 2 load; a user-set batch always wins."""
-    if user_named_batch or not experts_resident or architecture not in _INKLING2_ARCHS:
+    """The raised pair for an all-GPU MoE in _RESIDENT_MOE_UBATCH; a user-set batch always wins."""
+    entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
+    if user_named_batch or not experts_resident or entry is None:
         return n_batch, n_ubatch
+    target = entry[0]
     current = _DEFAULT_LLAMA_N_UBATCH if n_ubatch is None else int(n_ubatch)
-    if current >= _INKLING_RESIDENT_N_UBATCH:
+    if current >= target:
         return n_batch, n_ubatch
     # llama.cpp caps the micro-batch at the batch, so keep batch >= micro-batch.
     batch = _DEFAULT_LLAMA_N_BATCH if n_batch is None else int(n_batch)
-    if batch < _INKLING_RESIDENT_N_UBATCH:
-        n_batch = _INKLING_RESIDENT_N_UBATCH
-    return n_batch, _INKLING_RESIDENT_N_UBATCH
+    if batch < target:
+        n_batch = target
+    return n_batch, target
 
 
 def _override_targets_host(value: str) -> bool:
@@ -11233,8 +11249,7 @@ class LlamaCppBackend:
 
     @property
     def cache_type_kv(self) -> Optional[str]:
-        """The KV type the load asked for. A type the fit stepped to is not recorded as a
-        requested one, so applying the same settings again does not reload and still steps."""
+        """The requested KV type; a fit-stepped one is not recorded, so re-applying neither reloads nor stops stepping."""
         return self._cache_type_kv
 
     @property
@@ -11244,7 +11259,6 @@ class LlamaCppBackend:
 
     @property
     def cache_type_kv_auto_stepped(self) -> bool:
-        """Whether the fit stepped the KV type down from f16 for this load."""
         return self._cache_type_kv_auto_stepped
 
     @property
@@ -20717,6 +20731,10 @@ class LlamaCppBackend:
         return bounded
 
     def _moe_cache_on_any_spill(self, model_path: Optional[str]) -> bool:
+        """Qwen4 takes the expert cache at any spilled share (see _MOE_CACHE_ANY_SPILL_ARCH)."""
+        return self._is_qwen4_model(model_path)
+
+    def _is_qwen4_model(self, model_path: Optional[str]) -> bool:
         """Qwen4 by name among qwen4exp models: model id, path or GGUF general.name."""
         arch = getattr(self, "_architecture", None)
         if arch is None:
@@ -20993,8 +21011,7 @@ class LlamaCppBackend:
         return int(per_cell * cells_per_stream * streams)
 
     def _kv_step_head_dims_ok(self) -> bool:
-        """Whether q8_0/q4_0 (32-element blocks) divide every cached head width; llama.cpp
-        refuses a quantized cache whose block does not divide n_embd_head_k/_v."""
+        """Whether q8_0/q4_0 (32-element blocks) divide every head width; llama.cpp refuses otherwise."""
         dims = [
             getattr(self, name, None)
             for name in (
@@ -26907,26 +26924,18 @@ class LlamaCppBackend:
 
     @staticmethod
     def _retry_cache_tuning_flags(
-        cmd: list[str],
-        *,
-        cache_ram: Optional[int],
-        ctx_checkpoints: Optional[int],
-        server_caps: Mapping[str, Any],
+        cmd: list[str], *, cache_ram: Optional[int], server_caps: Mapping[str, Any]
     ) -> list[str]:
         """Skips cache flags already in cmd; appended ones would win the last-wins parse."""
         # Short spellings state the setting too; appending after one would clobber the user's value.
         stated = {_flag_name(str(token)) for token in cmd}
-        flags: list[str] = []
         if (
             cache_ram is None
             and server_caps.get("supports_cache_ram")
             and not (_CACHE_RAM_FLAGS & stated)
         ):
-            flags.extend(["--cache-ram", "0"])
-        checkpoints_flag = server_caps.get("ctx_checkpoints_flag")
-        if ctx_checkpoints is None and checkpoints_flag and not (_CTX_CHECKPOINTS_FLAGS & stated):
-            flags.extend([str(checkpoints_flag), "0"])
-        return flags
+            return ["--cache-ram", "0"]
+        return []
 
     @staticmethod
     def _without_flag_pairs(cmd: list[str], pairs: list[str]) -> list[str]:
@@ -28052,8 +28061,7 @@ class LlamaCppBackend:
 
             # Resolved once under the lock so ranking, fitting and the duplicate check agree.
             _vram_frac = _active_vram_fraction()
-            # How far this budget moves llama.cpp's fitter margin once devices are known; signed
-            # (lowering holds more back, raising packs closer to the card); zero by default.
+            # Signed fitter-margin move once devices are known (lower holds more back); zero by default.
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
@@ -28062,9 +28070,7 @@ class LlamaCppBackend:
             _spill_mtp_share: Optional[float] = None
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
-            # The same delta per physical GPU id, when the per-device list applies.
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
-            # Studio's emitted margins per card, spelled into --fit-target at spawn.
             _fit_target_margins_by_idx: Optional[dict[int, float]] = None
             # --fit-target pair a paged iGPU launch appended, withdrawn if a retry leaves the iGPU.
             _paged_headroom: list = []
@@ -28305,7 +28311,6 @@ class LlamaCppBackend:
                     )
                     raise ValueError(_early_non_chat)
 
-            # Resolve the canonical MTP mode once; it decides which drafter is downloaded and launched.
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             # The mode asked for, before Auto promotes it to a DSpark / DFlash sidecar.
             _spec_canon_requested = _spec_canon
@@ -28837,8 +28842,7 @@ class LlamaCppBackend:
                     None if _cache_type_from_env else cache_type_kv,
                     extra_args,
                 )
-                # (K, V) pair this launch runs, for the tensor-abort latch; since #23792 the type
-                # reaches the child, so aborts are type-specific; the latch must not generalise.
+                # K/V pair this launch runs; the tensor-abort latch keys on it (aborts are type-specific since #23792).
                 _planned_cache_pair = _planned_main_cache_types(
                     None if _cache_type_from_env else cache_type_kv,
                     extra_args,
@@ -29064,10 +29068,8 @@ class LlamaCppBackend:
                 # Whether the planner ran and could not fit; use_fit alone cannot tell.
                 _placement_verdict_partial = False
                 _ctx_capped_for_vram = False
-                # The context Auto's walk started from, set by _auto_walk.
                 _ctx_before_fit = 0
-                # The KV type the fit stepped to (None = unchanged), and the types it replaced;
-                # bound before the try so the except arm can undo an unpriced step.
+                # KV type the fit stepped to (None: unchanged); bound before the try so the except arm can undo it.
                 _kv_step_chosen: Optional[str] = None
                 _kv_step_base_types = (cache_type_kv, _scratch_cache_type_kv)
                 # Probed GPUs reporting total 0: a pool shared with host RAM (APU, iGPU, SoC).
@@ -29076,7 +29078,6 @@ class LlamaCppBackend:
                 # A path that never prices the launch must not commit the previous one's plan.
                 self._pending_plan_mib = {}
                 self._host_peak_estimate_bytes = None
-                # Set by the expert-spill raise after the fit.
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 _moe_cache_candidate = False
                 _moe_cache_ram_ok = False
@@ -29093,13 +29094,8 @@ class LlamaCppBackend:
                 _integrated_gpus = frozenset()
                 # The discrete-first tier; accounting keeps _integrated_gpus.
                 _tier_gpus = frozenset()
-                # dGPU subsets an explicit pick may price without host-only bytes.
                 _discount_prefixes = frozenset()
-                # Sized inputs for the tensor-spill planner, None when the fit never
-                # priced them. Bound before the try like _placement_verdict_partial:
-                # the except arm restores use_fit=True without rebinding
-                # kv_cache_bytes, so reading it from the spill arm would be an
-                # UnboundLocalError on the path that reaches it most often.
+                # None when the fit never priced them; bound before the try because the except arm skips rebinding kv_cache_bytes.
                 _spill_inputs: Optional[dict] = None
                 # Read after the try: the except arm leaves the planner's locals unbound.
                 _tp_planned = False
@@ -29115,7 +29111,7 @@ class LlamaCppBackend:
                 _nextn_unloaded = 0
                 _mtp_will_engage = False
                 _separate_draft_launches = False  # a sidecar displaces an embedded head
-                # none" once the fit proves no demand paging is needed, else None for llama.cpp's
+                # Set to "none" once the fit proves no demand paging is needed, else None for llama.cpp's
                 # default; bound before the try since the except path falls through to launch.
                 _fit_load_mode: Optional[str] = None
                 _planned_cache_ram = cache_ram
@@ -31120,6 +31116,7 @@ class LlamaCppBackend:
                                 _mtp_eff_n_max
                             nonlocal _spilled_ctx_floor, max_available_ctx, _ctx_capped_for_vram
                             nonlocal _ctx_before_fit, _spilled_moe_ctx_at, _walk_floor_spill_mib
+                            _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
                             # Rank by the active pin fraction so the order matches the fit budget.
                             pin_fraction = _pin_fraction
@@ -31419,6 +31416,12 @@ class LlamaCppBackend:
                                                 max_available_ctx = max(
                                                     max_available_ctx or 0, _floor_t
                                                 )
+                                                # Fewer slots only shrink the spill: slot searches keep it.
+                                                _spilled_moe_ctx_at = (
+                                                    lambda _f = _spilled_moe_ctx_at, _t = _floor_t: max(
+                                                        _t, _f()
+                                                    )
+                                                )
                                             elif not quiet:
                                                 logger.info(
                                                     "Context is limited to %d tokens on this GPU: host RAM "
@@ -31430,8 +31433,33 @@ class LlamaCppBackend:
                                                     _floor_t,
                                                 )
 
-                        # Step the KV cache (f16, then q8_0, then q4_0) before the context shrinks: the first
-                        # type whose Auto plan reaches the target wins, the cap sweep and fit below run at it.
+                        def _explicit_placement() -> tuple:
+                            """(GPU indices, --fit on) for the requested context at the current KV type."""
+                            requested_total = (
+                                model_size_fit
+                                + _kv_bytes(effective_ctx)
+                                + _mtp_bytes(effective_ctx)
+                                + _cc_bytes(effective_ctx)
+                            )
+                            # Compute buffer replicates per GPU in a layer split; re-checked at that rate.
+                            return self._select_gpus_split_aware(
+                                requested_total,
+                                gpus,
+                                usable_fraction = _pin_fraction,
+                                total_by_idx = total_by_idx,
+                                per_device_overhead_bytes = _pipeline_overhead_bytes
+                                + _cc_bytes(effective_ctx),
+                                min_gpus = _layer_min_gpus,
+                                split_extra_bytes = _cc_split_extra(effective_ctx),
+                                shared = _shared_gpus,
+                                integrated = _integrated_gpus,
+                                prefer_discrete = bool(_tier_gpus),
+                                discount_prefixes = _discount_prefixes,
+                                discrete_size_bytes = requested_total - _discrete_host_only(),
+                                shared_gpu_ids = _shared_gpu_ids,
+                            )
+
+                        # The KV step runs before the cap sweep and fit below, which plan at the type it picks.
                         _kv_step_target = _kv_step_target_ctx(requested_ctx, effective_ctx)
                         _kv_step_types = (
                             _kv_step_types_for(self._architecture)
@@ -31461,8 +31489,6 @@ class LlamaCppBackend:
                                 _ctx_capped_for_vram,
                             )
 
-                            # Whether each type's walk left weights on the host (--fit on): the KV step
-                            # prefers a type whose plan stays on the GPU (_kv_step_pick).
                             _kv_step_spilled: dict[Optional[str], bool] = {}
 
                             def _small_floor_spill() -> bool:
@@ -31482,6 +31508,11 @@ class LlamaCppBackend:
                                     (kv_type, kv_type) if kv_type else _kv_step_base_types
                                 )
                                 try:
+                                    # An explicit context fitting a card set at this type reaches
+                                    # it; else the walk prices what it holds.
+                                    if explicit_ctx and not _explicit_placement()[1]:
+                                        _kv_step_spilled[kv_type] = False
+                                        return effective_ctx
                                     _auto_walk(quiet = True)
                                     _kv_step_spilled[kv_type] = (
                                         bool(use_fit) and not _small_floor_spill()
@@ -31504,8 +31535,7 @@ class LlamaCppBackend:
                                 _kv_step_reach,
                                 _kv_step_target,
                                 _kv_step_types,
-                                # A reasoning model keeps its per-slot floor on the GPU before it
-                                # spills; any other model only for a step that costs no context.
+                                # Reasoning models keep their per-slot floor on the GPU before spilling; others only for a step that costs no context.
                                 spills_at = lambda _t: _kv_step_spilled.get(_t, False),
                                 resident_floor = (
                                     _REASONING_SLOT_CTX_FLOOR
@@ -31535,7 +31565,6 @@ class LlamaCppBackend:
                                     + f" ({_KV_STEP_ENV}=off keeps f16)."
                                 )
 
-                        # Hardware cap for UI bounds, independent of the requested context.
                         native_ctx_for_cap = self._context_length or effective_ctx
                         if native_ctx_for_cap > 0:
                             ranked_for_cap = sorted(
@@ -31549,9 +31578,7 @@ class LlamaCppBackend:
                             )
                             best_cap = 0
                             _cap_fraction = _vram_frac - _flat_mtp_reserve
-                            # Every subset Auto may take, discrete tier included, priced as Auto prices it.
-                            # With an integrated GPU, start at Auto's GPU floor: a forced split never takes
-                            # a checkpoint-free dGPU-only subset, explicit device pick or not.
+                            # With an integrated GPU, start at Auto's GPU floor (also for an explicit pick): a forced split never takes a checkpoint-free dGPU-only subset.
                             _cap_floor = 1
                             if _integrated_gpus:
                                 _cap_floor = max(
@@ -31569,9 +31596,7 @@ class LlamaCppBackend:
                                 )
 
                             def _cap_fit(n_gpus: int, subset) -> Optional[int]:
-                                # The context Auto caps subset to for the UI ceiling, or None; pool
-                                # budget is per-GPU-consistent (fixes mixed known/unknown totals),
-                                # passed as an absolute budget so fit and check agree.
+                                # Context Auto caps subset to for the UI ceiling, or None; the absolute budget keeps fit and check in agreement.
                                 pool_budget = _pool_budget_mib(subset, _cap_fraction)
                                 _ms = _subset_model_size(n_gpus) - _discrete_host_only(subset)
                                 # Layer split replicates compute buffers; scale by subset size.
@@ -31640,31 +31665,8 @@ class LlamaCppBackend:
                                 max_available_ctx = min(_AUTO_OFFLOAD_CTX, native_ctx_for_cap)
 
                         if explicit_ctx:
-                            # Honor the requested context; if it does not fit, ship --fit on and let -ngl flex.
-                            requested_total = (
-                                model_size_fit
-                                + _kv_bytes(effective_ctx)
-                                + _mtp_bytes(effective_ctx)
-                                + _cc_bytes(effective_ctx)
-                            )
-                            # Compute buffer is replicated on every device in a layer split: priced single-device, then re-checked at the split rate, falling back to --fit on.
-                            gpu_indices, use_fit = self._select_gpus_split_aware(
-                                requested_total,
-                                gpus,
-                                usable_fraction = _pin_fraction,
-                                total_by_idx = total_by_idx,
-                                per_device_overhead_bytes = _pipeline_overhead_bytes
-                                + _cc_bytes(effective_ctx),
-                                min_gpus = _layer_min_gpus,
-                                split_extra_bytes = _cc_split_extra(effective_ctx),
-                                shared = _shared_gpus,
-                                integrated = _integrated_gpus,
-                                prefer_discrete = bool(_tier_gpus),
-                                discount_prefixes = _discount_prefixes,
-                                discrete_size_bytes = requested_total - _discrete_host_only(),
-                                shared_gpu_ids = _shared_gpu_ids,
-                            )
-                            # No silent shrink: effective_ctx stays requested_ctx; use_fit means --fit on will offload. -nkvo keeps the cache on the host, so overflow is not real.
+                            gpu_indices, use_fit = _explicit_placement()
+                            # No silent shrink: effective_ctx stays requested_ctx. -nkvo keeps the cache on the host, so overflow is not real.
                             if (
                                 use_fit
                                 and _ctx_cap_fits
@@ -31739,7 +31741,6 @@ class LlamaCppBackend:
                             _auto_walk()
 
                     elif gpus:
-                        # Without KV metadata llama.cpp owns the fit; keep the Auto default of the measured offload path.
                         logger.debug(
                             "Falling back to file-size-only GPU selection",
                             model_size_gb = round(model_size / (1024**3), 2),
@@ -32697,9 +32698,8 @@ class LlamaCppBackend:
                             logger.debug(f"MoE resident share unpriceable ({e})")
                             return None
 
-                    # A reasoning model on a spilled load at Studio's default slot count keeps
-                    # _REASONING_SLOT_CTX_FLOOR tokens per slot: slots drop (4 -> 2 -> 1) before the
-                    # context per slot goes under it. A count the user set is never touched.
+                    # Spilled reasoning load: slots drop (4 -> 2 -> 1) before context per slot falls under the floor.
+                    # A user-set count is never touched.
                     _reasoning_spill_floor = bool(
                         self._supports_reasoning
                         and not explicit_ctx
@@ -32716,7 +32716,6 @@ class LlamaCppBackend:
                         and _extra_args_n_parallel(extra_args, env = {}) is None
                     )
                     _floor_slots_asked = n_parallel
-                    # The context Auto would have launched at the asked count.
                     _floor_slots_ctx_before = 0
 
                     def _floor_slot_batch(slots: int, batch: tuple) -> tuple:
@@ -32741,7 +32740,6 @@ class LlamaCppBackend:
                         )
 
                     def _set_floor_slots(slots: int) -> None:
-                        # The slot-bound state the drafter and small-card cuts reset.
                         nonlocal n_parallel, _effective_ubatch, planned_kv_unified, mtp_overhead_fn
                         nonlocal _compute_buffer_pipeline, _compute_buffer_tensor
                         n_parallel = (
@@ -32770,9 +32768,7 @@ class LlamaCppBackend:
                         and effective_ctx > 0
                         and effective_ctx // n_parallel < _REASONING_SLOT_CTX_FLOOR
                     ):
-                        # Default slots drop before the raise below: each count re-runs the
-                        # spilled-MoE context search as a load set to that count would; the first
-                        # count that keeps the floor wins, else the most context per slot.
+                        # Slots drop before the raise below; the first count keeping the floor wins, else the most context per slot.
                         _floor_slots_ctx_before = effective_ctx
                         _floor_from_ctx = _spilled_ctx_floor or effective_ctx
                         _floor_best = (n_parallel, effective_ctx)
@@ -32792,10 +32788,8 @@ class LlamaCppBackend:
                             effective_ctx = _floor_best[1]
                             max_available_ctx = max(max_available_ctx or 0, effective_ctx)
 
-                    # MoE host-RAM experts: larger micro-batch (_MOE_SPILL_N_UBATCH) amortises
-                    # expert copies; runs before every micro-batch term so spill planner and fitter
-                    # price it; fitting models keep today's launch; manual --fit off and GPU-only
-                    # -ot left alone (unpriced OOM risk); CPU-only streams nothing.
+                    # Spilled experts take the larger micro-batch (_MOE_SPILL_N_UBATCH) before every micro-batch
+                    # term is priced; manual --fit off and GPU-only -ot stay as they are (unpriced OOM risk).
                     _moe_experts_on_host = bool(
                         not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and not intent.cpu_fallback
@@ -32830,7 +32824,6 @@ class LlamaCppBackend:
                         )
                         n_batch, n_ubatch = _spill_n_batch, _spill_n_ubatch
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
-                        # Same calls and fallbacks as above, at the new micro-batch.
                         _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
                             n_ubatch = _effective_ubatch,
                             n_parallel = n_parallel,
@@ -32849,8 +32842,7 @@ class LlamaCppBackend:
                         _raised_ubatch = _spill_n_ubatch
 
                         def _ctx_compute(ub: Optional[int]) -> int:
-                            # The context-scaled scratch grows with the micro-batch too (Qwen4's
-                            # indexer scores are ub x context): price it at this load's context.
+                            # The context-scaled scratch grows with the micro-batch (Qwen4 indexer scores are ub x context).
                             return self._compute_buffer_ctx_bytes(
                                 effective_ctx,
                                 ub,
@@ -33077,9 +33069,7 @@ class LlamaCppBackend:
                             _floor_declined = False
 
                             def _floor_raise_plan(searched: int) -> tuple[int, Optional[tuple]]:
-                                # A reasoning model's raise at the current slot count: the whole
-                                # context (full raise, then smaller ones), then the largest raise
-                                # whose capped context keeps the per-slot floor, else none.
+                                # Full context first; else the largest raise whose capped context keeps the per-slot floor, else none.
                                 nonlocal _raised, _searched_ctx
                                 _searched_ctx = searched
                                 for _ub in _floor_ubs:
@@ -33103,10 +33093,6 @@ class LlamaCppBackend:
                                     _reasoning_slot_floor
                                     and _kept_ctx // n_parallel < _REASONING_SLOT_CTX_FLOOR
                                 ):
-                                    # Default slots drop first: each count re-runs the spilled
-                                    # context search and the raise above, as a load set to that
-                                    # count would; the first count that keeps the floor wins,
-                                    # else the one with the most context per slot.
                                     _floor_slots_ctx_before = _kept_ctx
                                     _floor_best = (
                                         n_parallel,
@@ -33247,12 +33233,19 @@ class LlamaCppBackend:
                         if _host_ram_slots_asked is None:
                             _host_ram_slots_asked = _floor_slots_asked
 
-                    # Inkling 2 fully on GPU raises micro-batch to 1024 (_INKLING_RESIDENT_N_UBATCH)
+                    # A MoE in _RESIDENT_MOE_UBATCH fully on GPU raises its micro-batch (Inkling 2 1024, Qwen4 2048)
                     # after the spill raise (wins when experts sit in host RAM); only pinned --fit
                     # off counts; repriced on chosen cards as the placement priced it; kept only if
                     # under the occupancy cap with 256 MiB free.
-                    _inkling_ub_switch = _moe_switch(_INKLING_UBATCH_ENV)
-                    _inkling_resident = bool(
+                    _res_arch = getattr(self, "_architecture", None)
+                    # qwen4exp is shared with Qwen3.8-Flash-Next; the 2048 figures are Qwen4's.
+                    if _res_arch == "qwen4exp" and not self._is_qwen4_model(model_path):
+                        _res_arch = None
+                    _, _res_label, _res_env = _RESIDENT_MOE_UBATCH.get(
+                        _res_arch or "", (None, "MoE", None)
+                    )
+                    _res_ub_switch = _moe_switch(_res_env) if _res_env else "off"
+                    _res_resident = bool(
                         gpus
                         and not use_fit
                         and not tensor_parallel
@@ -33261,35 +33254,38 @@ class LlamaCppBackend:
                         and not intent.cpu_fallback
                         and not _device_selection_is_cpu(extra_args, os.environ)
                         and not _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
-                        and (not is_vulkan_backend or _inkling_ub_switch == "on")
+                        and _layer_count_keeps_every_layer_on_gpu(
+                            extra_args, os.environ, self.n_layers
+                        )
+                        and (not is_vulkan_backend or _res_ub_switch == "on")
                         and self._discrete_gpu_for_expert_spill(
                             gpu_indices, _detected_gpus, _shared_gpu_ids
                         )
                     )
-                    _ink_n_batch, _ink_n_ubatch = _inkling_resident_batch_ubatch(
+                    _res_n_batch, _res_n_ubatch = _resident_moe_batch_ubatch(
                         n_batch,
                         n_ubatch,
-                        architecture = getattr(self, "_architecture", None),
-                        experts_resident = _inkling_resident,
+                        architecture = _res_arch,
+                        experts_resident = _res_resident,
                         user_named_batch = _user_named_batch,
                     )
-                    if _ink_n_ubatch != n_ubatch and _inkling_ub_switch != "off":
-                        _ink_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
-                        _ink_n = max(1, len(_ink_on))
+                    if _res_n_ubatch != n_ubatch and _res_ub_switch != "off":
+                        _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
+                        _res_n = max(1, len(_res_on))
 
-                        def _ink_footprint_mib(cb_delta: int) -> float:
+                        def _res_footprint_mib(cb_delta: int) -> float:
                             # Chosen-card footprint; KV/compute terms read _effective_ubatch
                             return (
                                 model_size_fit
                                 + cb_delta
-                                + (_ink_n - 1) * _pipeline_overhead_bytes
-                                - _discrete_host_only(_ink_on)
+                                + (_res_n - 1) * _pipeline_overhead_bytes
+                                - _discrete_host_only(_res_on)
                                 + _kv_bytes(effective_ctx)
                                 + _mtp_bytes(effective_ctx, n_parallel, _effective_ubatch)
-                                + _cc_bytes(effective_ctx, _ink_n)
+                                + _cc_bytes(effective_ctx, _res_n)
                             ) / (1024 * 1024)
 
-                        _ink_before_mib = _ink_footprint_mib(0)
+                        _res_before_mib = _res_footprint_mib(0)
                         _pre_raise = (
                             n_batch,
                             n_ubatch,
@@ -33297,7 +33293,7 @@ class LlamaCppBackend:
                             _compute_buffer_pipeline,
                             _compute_buffer_tensor,
                         )
-                        n_batch, n_ubatch = _ink_n_batch, _ink_n_ubatch
+                        n_batch, n_ubatch = _res_n_batch, _res_n_ubatch
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
                             n_ubatch = _effective_ubatch,
@@ -33309,40 +33305,87 @@ class LlamaCppBackend:
                             n_parallel = n_parallel,
                             per_device_tensor = True,
                         ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
-                        _ink_need_mib = _ink_footprint_mib(_compute_buffer_pipeline - _pre_raise[3])
+                        # A layer split gives every card its own compute buffer.
+                        _res_cb_delta = max(0, _compute_buffer_pipeline - _pre_raise[3])
+                        _res_need_mib = _res_footprint_mib(_res_cb_delta * _res_n)
                         # Compute buffer, its context-linear term and the SWA window.
-                        _ink_cost_mib = _ink_need_mib - _ink_before_mib
-                        _ink_budget_mib = _pool_budget_mib(_ink_on, _pin_fraction)
-                        _ink_free_mib = sum(max(0.0, float(f)) for _i, f in _ink_on)
-                        _ink_fits = bool(
-                            _ink_on
-                            and effective_ctx > 0
-                            and self._can_estimate_kv()
-                            and _ink_need_mib <= _ink_budget_mib
-                            and _ink_free_mib - _ink_need_mib >= _INKLING_UBATCH_MIN_FREE_MIB
-                            and (
-                                _ink_n == 1
-                                or self._every_gpu_holds_reserve(
-                                    [_gpu_usable(g, _pin_fraction) for g in _ink_on],
-                                    _pipeline_overhead_bytes
-                                    + _cc_bytes(effective_ctx, _ink_n) // _ink_n,
+                        _res_cost_mib = _res_need_mib - _res_before_mib
+                        _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)
+                        _res_free_mib = sum(max(0.0, float(f)) for _i, f in _res_on)
+                        # Without placement flags llama.cpp splits layers by free memory; a
+                        # user -ts / --device / -sm / -ot placement is not priced, so keeps 512.
+                        _res_user_placed = _res_n > 1 and (
+                            _extra_args_set_any_flag(
+                                extra_args,
+                                _DEVICE_FLAGS
+                                | _TENSOR_SPLIT_FLAGS
+                                | _SPLIT_MODE_FLAGS
+                                | {"-ot", "--override-tensor"},
+                            )
+                            or any(
+                                str(os.environ.get(name) or "").strip()
+                                for name in (
+                                    "LLAMA_ARG_DEVICE",
+                                    "LLAMA_ARG_MAIN_GPU",
+                                    "LLAMA_ARG_TENSOR_SPLIT",
+                                    "LLAMA_ARG_SPLIT_MODE",
+                                    "LLAMA_ARG_OVERRIDE_TENSOR",
                                 )
                             )
                         )
-                        _ink_from = (
+                        # Context scratch is replicated per card, not split by layer share.
+                        _res_cc_card_mib = _cc_bytes(effective_ctx, _res_n) / _res_n / (1024 * 1024)
+                        _res_cb_new_mib = (
+                            _compute_buffer_pipeline / (1024 * 1024) + _res_cc_card_mib
+                        )
+                        _res_shared_mib = (
+                            _res_need_mib
+                            - _pre_raise[3] / (1024 * 1024)
+                            - _res_n * (_res_cb_delta / (1024 * 1024))
+                            - _res_n * _res_cc_card_mib
+                        )
+                        _res_each_card_fits = _res_n == 1 or (
+                            _res_free_mib > 0
+                            and not _res_user_placed
+                            and all(
+                                _res_shared_mib * max(0.0, float(f)) / _res_free_mib
+                                + _res_cb_new_mib
+                                <= _gpu_usable((i, f), _pin_fraction)
+                                for i, f in _res_on
+                            )
+                        )
+                        _res_fits = bool(
+                            _res_on
+                            and effective_ctx > 0
+                            and self._can_estimate_kv()
+                            and _res_need_mib <= _res_budget_mib
+                            and _res_free_mib - _res_need_mib >= _RESIDENT_MOE_UBATCH_MIN_FREE_MIB
+                            and _res_each_card_fits
+                            and (
+                                _res_n == 1
+                                or self._every_gpu_holds_reserve(
+                                    [_gpu_usable(g, _pin_fraction) for g in _res_on],
+                                    _pipeline_overhead_bytes
+                                    + _cc_bytes(effective_ctx, _res_n) // _res_n
+                                    + _res_cb_delta,
+                                )
+                            )
+                        )
+                        _res_from = (
                             _pre_raise[1] if _pre_raise[1] is not None else _DEFAULT_LLAMA_N_UBATCH
                         )
                         # A context below the target caps the micro-batch: nothing to gain.
-                        _ink_grows = int(_effective_ubatch or 0) > int(
+                        _res_grows = int(_effective_ubatch or 0) > int(
                             _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
                         )
-                        if _ink_grows and (_ink_fits or _inkling_ub_switch == "on"):
+                        if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
-                                "Inkling 2 on GPU: raising --ubatch-size %s -> %s for faster "
+                                "%s on GPU: raising --ubatch-size %s -> %s for faster "
                                 "prompt processing (+%.0f MiB compute buffer).",
-                                _ink_from,
+                                _res_label,
+                                _res_from,
                                 _effective_ubatch,
-                                _ink_cost_mib,
+                                _res_cost_mib,
                             )
                             # A CPU replay hands back the pair as it was (see the spill raise).
                             self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
@@ -33354,17 +33397,18 @@ class LlamaCppBackend:
                                 _compute_buffer_pipeline,
                                 _compute_buffer_tensor,
                             ) = _pre_raise
-                            if _ink_grows:
+                            if _res_grows:
                                 logger.info(
-                                    "Inkling 2 on GPU: keeping --ubatch-size %s; %s (+%.0f MiB "
+                                    "%s on GPU: keeping --ubatch-size %s; %s (+%.0f MiB "
                                     "compute buffer) would need %.0f MiB of a %.0f MiB GPU budget "
                                     "and %d MiB must stay free.",
-                                    _ink_from,
-                                    _ink_n_ubatch,
-                                    _ink_cost_mib,
-                                    _ink_need_mib,
-                                    _ink_budget_mib,
-                                    _INKLING_UBATCH_MIN_FREE_MIB,
+                                    _res_label,
+                                    _res_from,
+                                    _res_n_ubatch,
+                                    _res_cost_mib,
+                                    _res_need_mib,
+                                    _res_budget_mib,
+                                    _RESIDENT_MOE_UBATCH_MIN_FREE_MIB,
                                 )
 
                     _moe_cache_candidate = self._moe_cache_auto_eligible(
@@ -34553,7 +34597,7 @@ class LlamaCppBackend:
                 ):
                     _refuse_partial_fit(_ctx_capped_for_vram and not _placement_verdict_partial)
 
-                # Unpinnable explicit Vulkan ordinal: fail loudly rather than fit onto an unselected device; clear raw selection so it never leaks into gpu_ids
+                # Fail loudly rather than fit onto an unselected Vulkan device.
                 if _vulkan_explicit_unmatched:
                     self._gpu_ids = None
                     self._requested_gpu_ids = None
@@ -35283,7 +35327,6 @@ class LlamaCppBackend:
                     # > 1 only when a tensor request was downgraded but kept multi-GPU.
                     self._layer_preserves_tensor_intent = _layer_min_gpus > 1
 
-                # Speculative decoding; see _build_speculative_flags for mode resolution.
                 _vulkan_pin_ids = gpu_indices if gpu_indices is not None else (gpu_ids or None)
                 _draft_device = (
                     _extra_args_main_device(extra_args) if not _gpu_ids_own_device_flags else None
@@ -35665,14 +35708,9 @@ class LlamaCppBackend:
                 else:
                     self._api_key = None
 
-                # Windows discrete full offload: drop host-RAM KV checkpoints but keep prompt cache; not on iGPUs, where --cache-ram 0 also drops --cache-idle-slots
+                # Windows discrete full offload: --cache-ram 0, not on iGPUs where it also drops --cache-idle-slots.
+                # Never --ctx-checkpoints 0: a hybrid or SWA model would re-read the whole prompt every turn.
                 _cache_flags_emitted: list[str] = []
-                # llama.cpp reads env before argv, so an appended 0 would override the operator's value.
-                _ctx_checkpoints_owned = (
-                    ctx_checkpoints
-                    if ctx_checkpoints is not None
-                    else _env_ctx_checkpoints_override()
-                )
                 # extra_args, not the memory policy's list: that one is built later, and
                 # a gpu_ids pin is the case _strip_device_extra_args removes the flag in.
                 # The env twin counts too: only an explicit gpu_ids clears
@@ -35703,8 +35741,8 @@ class LlamaCppBackend:
                 elif _shared_memory_offload:
                     logger.info(
                         "Keeping the llama-server prompt cache: this load offloads to a GPU "
-                        "that shares system memory, so --cache-ram 0 and --ctx-checkpoints 0 "
-                        "would remove prefix reuse without saving a transfer."
+                        "that shares system memory, so --cache-ram 0 would remove prefix "
+                        "reuse without saving a transfer."
                     )
                 elif sys.platform == "win32" and full_offload_tuning_active:
                     unsupported_cache_flags: list[str] = []
@@ -35715,12 +35753,6 @@ class LlamaCppBackend:
                         _cache_flags_emitted.extend(["--cache-ram", "0"])
                     else:
                         unsupported_cache_flags.append("--cache-ram")
-                    if _ctx_checkpoints_owned is not None:
-                        pass
-                    elif server_caps.get("ctx_checkpoints_flag"):
-                        _cache_flags_emitted.extend([str(server_caps["ctx_checkpoints_flag"]), "0"])
-                    else:
-                        unsupported_cache_flags.append("--ctx-checkpoints")
                     cmd.extend(_cache_flags_emitted)
                     if unsupported_cache_flags:
                         logger.info(
@@ -35748,13 +35780,7 @@ class LlamaCppBackend:
                 _auto_ckpt_emitted: list[str] = []
 
                 def _emit_auto_ctx_checkpoints(command: list[str]) -> list[str]:
-                    """Append the automatic cap unless the Windows tuning already zeroed it."""
                     if _auto_ctx_checkpoints is None:
-                        return []
-                    if any(
-                        _flag_name(str(token)) in _CTX_CHECKPOINTS_FLAGS
-                        for token in _cache_flags_emitted
-                    ):
                         return []
                     pair = [
                         str(server_caps["ctx_checkpoints_flag"]),
@@ -38456,7 +38482,7 @@ class LlamaCppBackend:
                                     gpu_indices = _remaining,
                                 )
                             )
-                            # Off first, or the cap reads as user-typed and is not zeroed.
+                            # Off first, so the re-decided cap replaces the old pair instead of stacking on it.
                             if _auto_ckpt_emitted:
                                 cmd = self._without_flag_pairs(cmd, _auto_ckpt_emitted)
                                 _auto_ckpt_emitted = []
@@ -38466,14 +38492,12 @@ class LlamaCppBackend:
                                 _cache_flags_emitted = []
                                 logger.info(
                                     "Retry lands on a GPU that shares system memory: dropped "
-                                    "--cache-ram 0 and --ctx-checkpoints 0 so the prompt cache "
-                                    "survives."
+                                    "--cache-ram 0 so the prompt cache survives."
                                 )
                             elif not _retry_shared and not _cache_flags_emitted:
                                 _retry_flags = self._retry_cache_tuning_flags(
                                     cmd,
                                     cache_ram = cache_ram,
-                                    ctx_checkpoints = _ctx_checkpoints_owned,
                                     server_caps = server_caps,
                                 )
                                 if _retry_flags:
@@ -39550,6 +39574,14 @@ class LlamaCppBackend:
                     _last_spawn_cmd,
                     env,
                 )
+                if self._effective_cache_type_kv is not None:
+                    # Flash-attention recovery can relaunch with an f16 V: report the running pair.
+                    _ek, _ev = self._effective_cache_types
+                    self._effective_cache_type_kv = _ek if _ek == _ev else None
+                    self._cache_type_kv_auto_stepped = (
+                        self._cache_type_kv_auto_stepped
+                        and self._effective_cache_type_kv is not None
+                    )
                 # Requested pair is kept beside the launched one: launch rewrites (no --flash-attn,
                 # flash-attn crash recovery) reset quantized V to f16, so the matcher needs it or
                 # repeat loads are rejected.

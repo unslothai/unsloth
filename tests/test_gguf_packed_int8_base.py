@@ -575,3 +575,94 @@ def test_inference_mode_reload_requantizes(fake):
         dst.load_state_dict(src.state_dict())
     wq, _ = dst.mxfp4_quant_state()._codes()
     assert torch.count_nonzero(wq) == 0 and fake.calls == ["quantize", "quantize"]
+
+
+def test_generate_inside_training_keeps_the_codes(monkeypatch, fake):
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    m = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(m)])
+    assert gp.prepare_gguf_int8(model) == 1
+    m.mxfp4_quant_state()._codes()
+    with gp.keep_gguf_int8_codes():
+        gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_int8_codes" in m.__dict__ and fake.calls == ["quantize"]
+    with gp.keep_gguf_int8_codes(False):
+        gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+
+
+@pytest.mark.parametrize("training", [True, False])
+def test_fast_generate_keeps_the_codes_only_when_training_resumes(monkeypatch, training):
+    from unsloth.models import llama
+
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    def for_inference(model):
+        seen.append(gp._KEEP_GGUF_INT8_CODES.get())
+        raise _Stop
+
+    monkeypatch.setattr(llama.FastLlamaModel, "for_inference", staticmethod(for_inference))
+    stub = nn.Linear(2, 2).train(training)
+    with pytest.raises(_Stop):
+        llama.unsloth_fast_generate(stub)
+    assert seen == [training] and gp._KEEP_GGUF_INT8_CODES.get() is False
+
+
+def test_kill_switch_after_prepare_frees_the_codes(monkeypatch, fake):
+    base = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(base)])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 1
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "0")
+    assert gp.prepare_gguf_int8(model) == 0
+    assert "_unsloth_gguf_int8_codes" not in base.__dict__
+    assert type(base.mxfp4_quant_state()) is gp.GgufPackedState
+
+
+def test_forcing_decides_again_after_an_auto_refusal(monkeypatch, fake):
+    base = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(base)])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    monkeypatch.setattr(gp, "_gguf_int8_auto_class_ok", lambda device: False)
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "auto")
+    assert gp.prepare_gguf_int8(model) == 0 and base.__dict__["_unsloth_gguf_int8_ok"] is False
+    monkeypatch.setenv("UNSLOTH_GGUF_LORA_INT8", "1")
+    assert gp.prepare_gguf_int8(model) == 1 and base.__dict__["_unsloth_gguf_int8_ok"] is True
+
+
+def test_rank_local_shard_is_refused(monkeypatch):
+    from unsloth.kernels import int8_lora
+
+    monkeypatch.setattr(int8_lora, "int8_lora_supported", lambda device: None)
+    m = _packed_linear()
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    assert gp._gguf_int8_refusal(m) is None
+    m.out_features = 2 * m.out_features
+    assert gp._gguf_int8_refusal(m) == "rank-local shard of the weight"
+
+
+def test_block_swap_plan_drops_the_codes_of_swapped_layers(monkeypatch, fake):
+    from unsloth.models import _utils
+
+    kept, swapped = _packed_linear(), _packed_linear()
+    for m in (kept, swapped):
+        m.mxfp4_quant_state()._codes()
+    layers = nn.ModuleList([nn.ModuleList([_Lora(kept)]), nn.ModuleList([_Lora(swapped)])])
+    model = nn.Module()
+    model.layers = layers
+    monkeypatch.setattr(_utils, "find_decoder_layers", lambda model: layers)
+    monkeypatch.setattr(
+        _utils,
+        "_new_block_swap",
+        lambda layers, n, depth, placement: types.SimpleNamespace(indices = [1]),
+    )
+    import unsloth.models._qat_lora_merged_experts as qat
+
+    monkeypatch.setattr(qat, "place_masters_for_offload", lambda model: None)
+    _utils._attach_block_swap(model, 1, 1)
+    assert "_unsloth_gguf_int8_codes" in kept.__dict__
+    assert "_unsloth_gguf_int8_codes" not in swapped.__dict__
+    assert swapped.__dict__["_unsloth_gguf_int8_ok"] is False

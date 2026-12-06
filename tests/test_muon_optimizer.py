@@ -165,9 +165,7 @@ def test_expert_stack_split_across_stacks(monkeypatch):
 
 
 def test_cpu_defaults_to_float32_newton_schulz(monkeypatch):
-    # Without fast CPU bfloat16 GEMMs (no AMX / Arm BF16); test_cpu_muon_gram_ns.py covers the bfloat16 hosts.
     monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS", raising = False)
-    monkeypatch.setattr(M, "_CPU_BF16_MATMUL", False)
     params = _params(torch.float32, [(32, 16)] * 3)
     opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02)
     _set_grads(params, 0)
