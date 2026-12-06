@@ -10303,7 +10303,7 @@ def _kfd_rdna4_min_vram_bytes() -> int | None:
         try:
             props = dict(
                 line.split(None, 1)
-                for line in (node / "properties").read_text().splitlines()
+                for line in (node / "properties").read_text(encoding = "utf-8").splitlines()
                 if len(line.split(None, 1)) == 2
             )
             version = int(props.get("gfx_target_version", "0"))
@@ -10315,7 +10315,7 @@ def _kfd_rdna4_min_vram_bytes() -> int | None:
             for bank in (node / "mem_banks").iterdir():
                 bank_props = dict(
                     line.split(None, 1)
-                    for line in (bank / "properties").read_text().splitlines()
+                    for line in (bank / "properties").read_text(encoding = "utf-8").splitlines()
                     if len(line.split(None, 1)) == 2
                 )
                 if bank_props.get("heap_type", "").strip() in {"1", "2"}:

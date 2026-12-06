@@ -261,11 +261,15 @@ def test_the_plan_tries_rocm_before_cpu(monkeypatch):
 def _node(root: Path, index: int, version: int, banks: list[tuple[int, int]]) -> None:
     node = root / str(index)
     (node / "mem_banks").mkdir(parents = True)
-    (node / "properties").write_text(f"cpu_cores_count 0\ngfx_target_version {version}\n")
+    (node / "properties").write_text(
+        f"cpu_cores_count 0\ngfx_target_version {version}\n", encoding = "utf-8"
+    )
     for i, (heap, size) in enumerate(banks):
         bank = node / "mem_banks" / str(i)
         bank.mkdir()
-        bank.joinpath("properties").write_text(f"heap_type {heap}\nsize_in_bytes {size}\nflags 0\n")
+        bank.joinpath("properties").write_text(
+            f"heap_type {heap}\nsize_in_bytes {size}\nflags 0\n", encoding = "utf-8"
+        )
 
 
 def test_kfd_reader_sizes_rdna4_nodes_only(tmp_path, monkeypatch):
