@@ -901,6 +901,78 @@ def _case_replicated_offload_other_home(rank, world, tmp):
     }
 
 
+def _case_replicated_int8_rank_parity(rank, world, tmp):
+    """Every replicated packed layer leaves shard_model in the same int8 state on every rank. Layer 0: offloaded,
+    home is the shard device on rank 0 only (as a model prepared on cuda:0 and sharded onto cuda:LOCAL_RANK).
+    Layer 1: not offloaded (rollout with keep_host, or UNSLOTH_GGUF_LORA_INT8_OFFLOAD=0), its codes made on another
+    device ("meta" stands for cuda:0). Layer 2: codes on the shard device on every rank, nothing moves."""
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _tiny_packed_lora_model(gp)
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ][:3]
+
+    def codes(packed, device):
+        return (
+            packed,
+            gp._packed_version(packed),
+            torch.empty((2, 2), dtype = torch.int8, device = device),
+            torch.empty(2, device = device),
+        )
+
+    offloaded, rolled, settled = bases
+    packed = offloaded._parameters["weight_packed"]
+    offloaded.__dict__["_unsloth_gguf_packed_home"] = (
+        torch.device("cpu") if rank == 0 else torch.device("cuda", 0)
+    )
+    offloaded.__dict__["_unsloth_gguf_int8_codes"] = codes(packed, "cpu" if rank == 0 else "meta")
+    offloaded.__dict__["_unsloth_gguf_int8_ok"] = True
+    gp._GGUF_OFFLOADED_LAYERS.add(offloaded)
+    packed = rolled._parameters["weight_packed"]
+    rolled.__dict__["_unsloth_gguf_packed_host"] = (packed.data.clone(), packed._version)
+    rolled.__dict__["_unsloth_gguf_int8_codes"] = codes(packed, "meta")
+    rolled.__dict__["_unsloth_gguf_int8_ok"] = True
+    packed = settled._parameters["weight_packed"]
+    settled.__dict__["_unsloth_gguf_int8_codes"] = codes(packed, "cpu")
+    settled.__dict__["_unsloth_gguf_int8_ok"] = True
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "0"
+    try:
+        native.shard_model(
+            model,
+            native.FSDP2Config(
+                device = torch.device("cpu"), param_dtype = torch.float32, shard_frozen = True
+            ),
+        )
+    finally:
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+    return {
+        "codes": ["_unsloth_gguf_int8_codes" in m.__dict__ for m in bases],
+        "int8_ok": [m.__dict__.get("_unsloth_gguf_int8_ok") for m in bases],
+        "devices": [str(m._parameters["weight_packed"].device) for m in bases],
+        "offloaded": ["_unsloth_gguf_packed_home" in m.__dict__ for m in bases],
+        "host_copies": ["_unsloth_gguf_packed_host" in m.__dict__ for m in bases],
+    }
+
+
+def _case_any_rank_mesh_scope(rank, world, tmp):
+    """Pipeline x data parallel: each rank is its own data parallel group (a "pp" x "dp" = 2 x 1 mesh)."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth_models_loader import load_models_module
+
+    native = load_models_module("fsdp2_native")
+    cpu = torch.device("cpu")
+    dp = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))["dp"]
+    return {
+        "dp": native._any_rank([rank == 0, False], cpu, dp),
+        "world": native._any_rank([rank == 0, False], cpu, init_device_mesh("cpu", (world,))),
+    }
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -1180,8 +1252,65 @@ def test_fsdp2_replicated_offload_from_another_device_goes_to_the_shard_device()
         assert res["home_copies"] == [], res
         assert res["devices"] == ["cpu"], res
         assert res["offloaded"] == 0 and res["codes"] == 0, res
-        assert res["int8_ok"] == [False, False], res
+        # Undecided again: the next prepare_gguf_int8 (for_training) decides on the shard device.
+        assert res["int8_ok"] == [None, None], res
         assert res["host_copies"] == 0 and res["rollout_copies"] == 0, res
+
+
+def test_fsdp2_replicated_int8_state_matches_on_every_rank():
+    """A layer whose codes or blocks change device on any rank drops its codes and int8 decision on every rank
+    (rank 0 kept int8 and both copies of the weight while the other ranks ran the packed path); codes made on
+    another device without an offload are dropped too; codes already on the shard device everywhere stay."""
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("torch without gloo")
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_replicated_int8_rank_parity", tmp)
+    for res in results:
+        assert res is not None and "error" not in res, res
+    assert results[0] == results[1], results
+    res = results[0]
+    assert res["codes"] == [False, False, True], res
+    assert res["int8_ok"] == [None, None, True], res
+    assert res["devices"] == ["cpu", "cpu", "cpu"], res
+    assert not any(res["offloaded"]) and not any(res["host_copies"]), res
+
+
+def test_fsdp2_replicated_restore_leaves_non_gguf_packed_layers_alone():
+    """An MXFP4 packed Linear also holds a uint8 `weight_packed` (kept replicated) but has no ggml_type: the GGUF
+    restore / retag never touches it, so placing it on another device does not raise."""
+    from unsloth_models_loader import load_models_module
+
+    native = load_models_module("fsdp2_native")
+    mx = load_models_module("mxfp4_compressed_linear")
+    gp = _gp()
+    model = torch.nn.Sequential(
+        mx.make_mxfp4_packed_linear(64, 64, device = "cpu"), _tiny_packed_lora_model(gp)
+    )
+    params = [
+        m._parameters["weight_packed"] for m in model.modules() if "weight_packed" in m._parameters
+    ]
+    retag = native._restore_offloaded_replicated(model, params, torch.device("meta"))
+    assert retag and all(isinstance(m, gp.UnslothGGUFLinear) for m in retag), retag
+    native._retag_replicated(retag)
+
+
+def test_fsdp2_replicated_int8_any_rank_stays_in_the_shard_mesh():
+    """The int8 drop decision is OR-ed over the shard mesh only: a pipeline stage's layers never follow another
+    stage's (its replicated layer list differs, so a world-wide reduction would mismatch)."""
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("torch without gloo")
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_any_rank_mesh_scope", tmp)
+    for res in results:
+        assert res is not None and "error" not in res, res
+    assert [r["dp"] for r in results] == [[True, False], [False, False]], results
+    assert [r["world"] for r in results] == [[True, False], [True, False]], results
 
 
 @pytest.mark.parametrize("kind", ["llama", "moe_file"])
