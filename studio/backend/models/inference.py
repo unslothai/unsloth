@@ -8440,6 +8440,11 @@ class GalleryVideo(BaseModel):
     flow_shift: Optional[float] = Field(
         None, description = "Video-schedule sigma shift used, for families that expose it"
     )
+    applied_flow_shift: Optional[float] = Field(
+        None,
+        description = "Static sigma shift the video scheduler ran with (family default included); null when "
+        "explicit sigmas or a dynamic / resolution-dependent schedule decide the grid",
+    )
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"
     )

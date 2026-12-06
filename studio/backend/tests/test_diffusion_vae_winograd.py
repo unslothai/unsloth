@@ -275,6 +275,45 @@ def test_eligible_shape_gate(wino):
     assert not wino.eligible(x.float(), w.float())  # fp32 VAE stays on cuDNN
 
 
+class _CudaLike:
+    """Channels-last bf16 tensor on a CUDA device, as far as eligible() looks."""
+
+    def __init__(self, shape, strides):
+        self.shape, self._strides = shape, strides
+        self.dtype = torch.bfloat16
+        self.device = types.SimpleNamespace(type = "cuda", index = 0)
+
+    def dim(self):
+        return len(self.shape)
+
+    def stride(self, i):
+        return self._strides[i]
+
+
+def _sdk_rocm_torch(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", "2.10.0+rocm7.2")
+
+
+def test_eligible_refuses_rocm_wheels_without_version_hip(monkeypatch, wino):
+    x = _CudaLike((1, 8, 4, 4, 8), (1024, 1, 256, 64, 8))
+    w = _CudaLike((16, 8, 3, 3, 3), (216, 27, 9, 3, 1))
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", "2.10.0+cu128")
+    assert wino.eligible(x, w)  # the stand-in passes every other gate on a CUDA build
+    _sdk_rocm_torch(monkeypatch)
+    assert not wino.eligible(x, w)
+
+
+def test_race_skips_rocm_wheels_without_version_hip(monkeypatch, wino):
+    AutoencoderKLWan = type("AutoencoderKLWan", (), {"_unsloth_vae_fused_installed": 1})
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _sdk_rocm_torch(monkeypatch)
+    out = {}
+    assert wino._plan_race(AutoencoderKLWan(), out) is None
+    assert out["skip"] == "ROCm has its own conv3d router"
+
+
 # ---------------------------------------------------------------- workspace cap ("tiling" of the transform)
 
 

@@ -703,7 +703,52 @@ def test_eager_render_and_an_image_render_exiting_out_of_order_restore_the_stanc
         assert _stance() == "force_eager"
         video.__exit__(None, None, None)
         assert _stance() == "fail_on_recompile"
-        race.__exit__(None, None, None)
+        # the race step ran under force_eager, so it is refused rather than timed as this load's
+        with pytest.raises(diffusion_batch_race.StanceOverridden):
+            race.__exit__(None, None, None)
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_an_idle_race_step_overlapping_a_video_batch_is_refused_not_timed(monkeypatch):
+    """force_eager (a video batch) outranks the idle race's fail_on_recompile: the race's uncompiled batch size ran
+    eager without raising, and its eager-vs-eager timing was persisted as the load's verdict."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race as race, diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    torch._dynamo.reset()
+    pipe = _compiled_pipe(torch)
+    dit = pipe.transformer
+    torch.compiler.set_stance("default")
+    try:
+        dit(torch.ones(1, 4))  # the solo size is compiled; batch 2 is not
+        with pytest.raises(Exception) as alone:
+            with race.dynamo_stance(False, no_compile = True):
+                dit(torch.ones(2, 3))
+        assert race.would_compile(alone.value)
+        with pytest.raises(race.StanceOverridden) as overlapped:
+            with race.dynamo_stance(False, no_compile = True):
+                with video_batch.eager_render(pipe):
+                    assert _stance() == "force_eager"
+                    dit(torch.ones(2, 3))  # runs eager: nothing raises inside
+        assert race.would_compile(overlapped.value)
+        assert _stance() == "default"
+        # a video batch already running when the race step starts counts the same
+        video = video_batch.eager_render(pipe)
+        video.__enter__()
+        try:
+            with pytest.raises(race.StanceOverridden):
+                with race.dynamo_stance(False, no_compile = True):
+                    pass
+        finally:
+            video.__exit__(None, None, None)
+        # no overlap: the step passes
+        with race.dynamo_stance(False, no_compile = True):
+            dit(torch.ones(1, 4))
         assert _stance() == "default"
     finally:
         torch.compiler.set_stance("default")

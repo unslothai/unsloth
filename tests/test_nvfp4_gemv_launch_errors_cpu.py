@@ -104,6 +104,11 @@ def test_fake_tensors_never_reach_the_raw_launch(N, monkeypatch):
         operands = _fake_cuda_operands(2)
     except Exception as error:
         pytest.skip(f"fake CUDA tensors unavailable: {error!r}")
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    from tests._fake_cuda import require_fake_cuda_ops
+
+    require_fake_cuda_ops(FakeTensorMode(allow_non_fake_inputs = True))
     monkeypatch.setattr(
         N, "_nvfp4_gemv_rows_kernel", _launch_raising("Triton Error [CUDA]: out of resources")
     )
