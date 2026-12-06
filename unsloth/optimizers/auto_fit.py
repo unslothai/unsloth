@@ -1094,13 +1094,17 @@ def _state_bytes(
     name = (optim_name or "").lower()
     cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
     label = (name + " " + cls_name).lower()
-    if "paged" in label:
-        # Paged state lives in managed memory; bitsandbytes keeps tensors under 1e5 elements on the device.
-        return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
     if "lomo" in label or "sgd" in label or "adafactor" in label:
         return 0
+    state_size = _state_size()
+    if state_size.bnb_layout(label) is not None:
+        return state_size.total_state_bytes(
+            label, params, model, args, world, options, paged_on_host = True
+        )
+    if "paged" in label:
+        return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
     # Unsloth Muon / 4-bit AdamW and torchao low-bit AdamW: their own state layouts (optimizers/state_size.py).
-    total_state_bytes = _state_size().total_state_bytes
+    total_state_bytes = state_size.total_state_bytes
     for known in ("muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"):
         if known in label or (known == "muon" and "unslothmuon" in label):
             return total_state_bytes(known, params, model, args, world, options)
@@ -1116,8 +1120,6 @@ def _state_bytes(
             else:
                 total += n * 2 + (n // 256 + 1) * 8
         return total
-    if "lion" in label:
-        return sum(p.numel() * p.element_size() for p in params)
     if "bnb" in label or "32bit" in label:
         return sum(p.numel() * 8 for p in params)
     if "adam" in label:

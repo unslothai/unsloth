@@ -145,8 +145,8 @@ def _auto_worker(rank, world, port, out, path):
             if isinstance(m, torch.nn.Embedding)
             for p in m.parameters()
         }
-        state = lambda p: 8 if id(p) in emb or p.numel() < 4096 else 2 + 8 / 256
-        cost = lambda params: sum(p.numel() * (8 + state(p)) for p in params) / world
+        state = perf._state_size_module().state_bytes_fn("adamw_8bit", model, world = world)
+        cost = lambda params: sum(p.numel() * 8 + state(p) for p in params) / world
         root = [p for p in model.parameters() if id(p) not in in_blocks]
         fixed = cost(root) + 4 * sum(p.numel() for p in root)
         fixed += 3 * 4 * max(sum(p.numel() for p in b.parameters()) for b in blocks)
@@ -284,7 +284,9 @@ def test_auto_cpu_offload_8bit_adamw_state_bytes(monkeypatch):
     run("paged_adamw_8bit")
     monkeypatch.setenv("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "0")
     run("adamw_8bit")
-    eight_unit = (128 * 64 * (8 + 2 + 8 / 256) + 64 * 16) / 2
+    # Per rank: 8-bit moments (4096 codes + 16 absmax floats) on the weight shard, float32 on the bias shard.
+    eight_state = 2 * (2 * (4096 + 16 * 4)) + 2 * (2 * 32 * 4)
+    eight_unit = (2 * 4 * (128 * 64 + 64) + eight_state) / 2
     expect_units = [[fp32_unit] * 2] * 2 + [[eight_unit] * 2] * 2 + [[fp32_unit] * 2]
     assert seen["units"] == expect_units
     assert seen["fixed"] == [64 * 128 * 16 / 2 + gathered] * 5
