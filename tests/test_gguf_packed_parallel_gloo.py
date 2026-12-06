@@ -1279,6 +1279,25 @@ def test_fsdp2_replicated_int8_state_matches_on_every_rank():
     assert not any(res["offloaded"]) and not any(res["host_copies"]), res
 
 
+def test_fsdp2_replicated_restore_leaves_non_gguf_packed_layers_alone():
+    """An MXFP4 packed Linear also holds a uint8 `weight_packed` (kept replicated) but has no ggml_type: the GGUF
+    restore / retag never touches it, so placing it on another device does not raise."""
+    from unsloth_models_loader import load_models_module
+
+    native = load_models_module("fsdp2_native")
+    mx = load_models_module("mxfp4_compressed_linear")
+    gp = _gp()
+    model = torch.nn.Sequential(
+        mx.make_mxfp4_packed_linear(64, 64, device = "cpu"), _tiny_packed_lora_model(gp)
+    )
+    params = [
+        m._parameters["weight_packed"] for m in model.modules() if "weight_packed" in m._parameters
+    ]
+    retag = native._restore_offloaded_replicated(model, params, torch.device("meta"))
+    assert retag and all(isinstance(m, gp.UnslothGGUFLinear) for m in retag), retag
+    native._retag_replicated(retag)
+
+
 def test_fsdp2_replicated_int8_any_rank_stays_in_the_shard_mesh():
     """The int8 drop decision is OR-ed over the shard mesh only: a pipeline stage's layers never follow another
     stage's (its replicated layer list differs, so a world-wide reduction would mismatch)."""

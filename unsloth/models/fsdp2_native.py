@@ -1032,7 +1032,12 @@ def _restore_offloaded_replicated(
     layers = []
     for module in model.modules():
         packed = module._parameters.get("weight_packed")
-        if packed is not None and id(packed) in ids:
+        # GGUF only: MXFP4 packed Linears also hold a uint8 weight_packed, without ggml_type.
+        if (
+            packed is not None
+            and id(packed) in ids
+            and getattr(module, "_unsloth_gguf_packed_linear", False) is True
+        ):
             layers.append(module)
     changes = []
     for module in layers:
