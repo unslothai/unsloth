@@ -188,6 +188,7 @@ export const DEFAULT_HYPERPARAMS = {
   drafterDraftSteps: 3,
   packing: true,
   trainOnCompletions: true,
+  chatTemplate: "",
   gradientCheckpointing: "unsloth" as const,
   ggufInt8Base: "auto" as GgufInt8Base,
   loraBasePrecision: "default" as LoraBasePrecision,
