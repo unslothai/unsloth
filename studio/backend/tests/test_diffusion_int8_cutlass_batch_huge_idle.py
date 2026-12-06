@@ -409,10 +409,14 @@ def _batch_session(
     shapes = 3,
     huge_s = 0.4,
     check = False,
+    pace_after = None,
 ):
     """An image load of ``shapes`` weight shapes and its first request of 4 images; returns (raced, starts). The render
     check is off unless ``check`` (these renders carry no kind: it would hold its maximum before pacing counts)."""
-    monkeypatch.delenv(defer.HUGE_PACE_AFTER_ENV, raising = False)  # the default K
+    if pace_after is None:
+        monkeypatch.delenv(defer.HUGE_PACE_AFTER_ENV, raising = False)  # the default K
+    else:
+        monkeypatch.setenv(defer.HUGE_PACE_AFTER_ENV, str(pace_after))
     if not check:
         monkeypatch.setenv(defer.RENDER_CHECK_ENV, "0")
     table: dict = {}
@@ -445,6 +449,16 @@ def test_an_idle_gap_races_the_16384_row_point_with_no_paced_wait(monkeypatch):
     got = [_render() for _ in range(2 * defer.huge_pace_after())]
     assert max(w for w, _ in got) < 0.1, got
     assert not any(j.pace_after for j in defer._JOBS.values())
+
+
+def test_the_pause_after_the_first_request_races_the_16384_row_point(monkeypatch):
+    """The eager race asks for the point between renders: an idle spell right after the first request races it, with
+    no second request needed to queue it (main's eager race used that pause too)."""
+    raced, starts = _batch_session(monkeypatch)
+    _idle_spell(monkeypatch)
+    assert _huge_done(3) and starts.count(cut._RACE_M_HUGE) == 3
+    got = [_render() for _ in range(2 * defer.huge_pace_after())]
+    assert max(w for w, _ in got) < 0.1, got
 
 
 def test_no_idle_spell_in_k_renders_paces_one_whole_shape_per_render(monkeypatch):
@@ -567,8 +581,7 @@ def test_renders_during_a_background_compile_do_not_count_toward_pacing(monkeypa
 
 
 def test_the_pace_switch_keeps_the_16384_row_race_on_idle_spells(monkeypatch):
-    raced, starts = _batch_session(monkeypatch)
-    monkeypatch.setenv(defer.HUGE_PACE_AFTER_ENV, "0")
+    raced, starts = _batch_session(monkeypatch, pace_after = 0)
     got = [_render() for _ in range(12)]
     assert max(w for w, _ in got) < 0.1 and cut._RACE_M_HUGE not in starts
 

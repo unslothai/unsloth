@@ -914,6 +914,12 @@ def unit_stop() -> Optional[_UnitStop]:
     return _UnitStop()
 
 
+def rendering() -> bool:
+    """A render is between ``render_begin`` and ``render_end`` (its waits included)."""
+    with _COND:
+        return _STATE["active"] > 0
+
+
 def huge_unit_should_yield() -> bool:
     """A 16384-row race unit's stop: a paced one (``huge_pace_after``) runs to the end whatever started it (a cut one
     starts over: on the render quota or an opt-in drain it would never finish); else ``idle_unit_should_yield``."""

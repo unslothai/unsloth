@@ -2624,7 +2624,13 @@ def _huge_ask(index: Any, key: tuple) -> None:
         return
     asked.add(key)
     later["want"].append((key, cut._RACE_M_HUGE))
-    _hook_live_units(index, later)
+    from . import diffusion_int8_cutlass_defer as defer
+
+    if defer.rendering():
+        _hook_live_units(index, later)
+    else:
+        # asked by the eager race between renders: queue it now, or the pause after the first request goes unused
+        _live_units(index)
 
 
 def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
