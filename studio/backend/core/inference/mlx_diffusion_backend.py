@@ -597,6 +597,133 @@ def _int8_prefill_resolved(info: Optional[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+# LyCORIS LoKr tensors sit under the same module stem a LoRA's lora_B / lora_up does.
+_LOKR_SUFFIXES = (
+    "lokr_w1",
+    "lokr_w2",
+    "lokr_w1_a",
+    "lokr_w1_b",
+    "lokr_w2_a",
+    "lokr_w2_b",
+    "lokr_t2",
+)
+_LORA_UP_SUFFIXES = (
+    ".lora_B.weight",
+    ".lora_B.default.weight",
+    ".lora_up.weight",
+    ".lora_up.default.weight",
+    ".lora.up.weight",
+)
+
+
+def adapter_has_lokr(path: str) -> bool:
+    """Whether a safetensors adapter holds LoKr tensors, from its header alone."""
+    import struct
+
+    with open(path, "rb") as fh:
+        (n,) = struct.unpack("<Q", fh.read(8))
+        if n > 100_000_000:
+            raise ValueError(f"{Path(path).name}: implausible safetensors header")
+        header = json.loads(fh.read(n))
+    return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in header if key != "__metadata__")
+
+
+def with_lokr_patterns(targets: list[Any]) -> list[Any]:
+    """mflux's Z-Image mapping (0.22.0 / 0.24.0) names LoRA tensors only, so every LoKr layer fails as
+    "Missing required LoRA matrices". Copies each target with LoKr (and alpha) patterns at its LoRA stems;
+    mflux's loader then builds a LoKrLinear, which applies kron(w1, w2) factorized. Targets that reshape the
+    LoRA (the fused attention.qkv split) are kept as they are: a Kronecker factor does not split that way."""
+    import dataclasses
+
+    out = []
+    for target in targets:
+        if (
+            target.up_transform is not None
+            or target.down_transform is not None
+            or target.possible_lokr_w1_patterns
+            or target.possible_lokr_w2_patterns
+        ):
+            out.append(target)
+            continue
+        stems: list[str] = []
+        for pattern in target.possible_up_patterns:
+            for suffix in _LORA_UP_SUFFIXES:
+                if not pattern.endswith(suffix):
+                    continue
+                stem = pattern[: -len(suffix)]
+                names = [stem]
+                if stem.startswith("lora_unet_"):
+                    names.append("lycoris_" + stem[len("lora_unet_") :])
+                stems.extend(name for name in names if name not in stems)
+                break
+        if not stems:
+            out.append(target)
+            continue
+        alpha = list(target.possible_alpha_patterns)
+        alpha.extend(f"{stem}.alpha" for stem in stems if f"{stem}.alpha" not in alpha)
+        out.append(
+            dataclasses.replace(
+                target,
+                possible_alpha_patterns = alpha,
+                possible_lokr_w1_patterns = [f"{stem}.lokr_w1" for stem in stems],
+                possible_lokr_w2_patterns = [f"{stem}.lokr_w2" for stem in stems],
+            )
+        )
+    return out
+
+
+_LOKR_INIT_PARAMS = (
+    "linear",
+    "output_dims",
+    "input_dims",
+    "lokr_w1",
+    "lokr_w2",
+    "dora_scale",
+    "scale",
+)
+
+
+@contextmanager
+def exact_lokr_width(lokr_cls: type, quantized_cls: type):
+    """While attaching LoKr: size it on a QuantizedLinear as packed_cols * 32 // bits. mflux's own
+    ``from_linear`` uses packed_cols * (32 // bits), 3600 instead of 3840 for the 5-bit layers a Q4_K_M /
+    Q5_K_* GGUF builds, and then refuses the Kronecker product. Same result for 2 / 4 / 8 bits and dense."""
+    try:
+        params = tuple(inspect.signature(lokr_cls.__init__).parameters)[1:]
+    except (TypeError, ValueError):
+        params = ()
+    original = lokr_cls.__dict__.get("from_linear")
+    if params != _LOKR_INIT_PARAMS or not isinstance(original, staticmethod):
+        yield False  # another mflux layout: leave its own sizing alone
+        return
+
+    def from_linear(
+        linear,
+        lokr_w1,
+        lokr_w2,
+        dora_scale = None,
+        scale = 1.0,
+    ):
+        output_dims, input_dims = linear.weight.shape
+        if isinstance(linear, quantized_cls):
+            input_dims = input_dims * 32 // linear.bits
+        return lokr_cls(
+            linear = linear,
+            output_dims = output_dims,
+            input_dims = input_dims,
+            lokr_w1 = lokr_w1,
+            lokr_w2 = lokr_w2,
+            dora_scale = dora_scale,
+            scale = scale,
+        )
+
+    lokr_cls.from_linear = staticmethod(from_linear)
+    try:
+        yield True
+    finally:
+        lokr_cls.from_linear = original
+
+
 class MfluxRuntime:
     """The only code that imports mlx / mflux. Tests replace it with a fake (``backend.runtime_factory``)."""
 
@@ -684,14 +811,24 @@ class MfluxRuntime:
         self.strip_loras(model)
         if not loras:
             return
+        mapping = ZImageLoRAMapping.get_mapping()
+        lokr = any(adapter_has_lokr(path) for path, _scale in loras)
         try:
-            LoRALoader.load_and_apply_lora(
-                lora_mapping = ZImageLoRAMapping.get_mapping(),
-                transformer = model.transformer,
-                lora_paths = [path for path, _scale in loras],
-                lora_scales = [float(scale) for _path, scale in loras],
-                bake_lora = False,
-            )
+            with ExitStack() as stack:
+                if lokr:
+                    # Only for LoKr files, so a plain LoRA keeps mflux's stock mapping and sizing.
+                    import mlx.nn as nn
+                    from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
+
+                    mapping = with_lokr_patterns(mapping)
+                    stack.enter_context(exact_lokr_width(LoKrLinear, nn.QuantizedLinear))
+                LoRALoader.load_and_apply_lora(
+                    lora_mapping = mapping,
+                    transformer = model.transformer,
+                    lora_paths = [path for path, _scale in loras],
+                    lora_scales = [float(scale) for _path, scale in loras],
+                    bake_lora = False,
+                )
             mx.eval(model.transformer.parameters())
         except BaseException:
             self.strip_loras(model)
