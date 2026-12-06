@@ -967,7 +967,7 @@ async def get_gguf_download_progress_response(
                 resolved_repo_id,
                 requirement,
                 engram_precision,
-                # A download job fetches the standalone file even with a shard holding the table.
+                # A live download job fetches the standalone table even when a shard holds it.
                 table_shard_ok = not _download_worker_live(
                     _download_job_key(resolved_repo_id, progress_variant)
                 ),
@@ -1099,7 +1099,6 @@ def _engram_progress_plan(
     *,
     table_shard_ok: bool = True,
 ):
-    """The swapped plan, minus the standalone table when another quant's shard already holds it."""
     swapped = requirement.with_engram(precision)
     if swapped is requirement or not table_shard_ok:
         return swapped

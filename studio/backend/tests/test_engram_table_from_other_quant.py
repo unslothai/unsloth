@@ -132,7 +132,6 @@ class TestTableFromAnotherQuant:
             lc._resolve_engram_swap(REPO, "UD-Q4_K_XL", None, "Q5_1")
 
     def test_a_split_set_short_its_table_shard_resolves_offline(self, tmp_path, monkeypatch):
-        # UD-Q4_K_XL first loaded with UD-Q8_K_XL's Q8_0 shard: its own table shard never came.
         snap = self._snapshot(tmp_path)
         (snap / _shard("UD-Q4_K_XL", 2)).unlink()
         monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
@@ -141,7 +140,6 @@ class TestTableFromAnotherQuant:
             _shard("UD-Q4_K_XL", 1),
             [_shard("UD-Q4_K_XL", 2)],
         )
-        # Without any table on disk the short set is still a partial download.
         (snap / _shard("UD-Q8_K_XL", 2)).unlink()
         assert lc._cached_engram_split_resolution(REPO, "UD-Q4_K_XL") == (None, [])
 
@@ -258,7 +256,6 @@ class TestLoadProgress:
         assert result["progress"] == 1.0
 
     def test_switching_back_to_the_built_in_table_reads_complete(self, cache):
-        # Fetched with the Q8_0 table swapped in; the built-in shard has since come back.
         q4_swapped = [_shard("UD-Q4_K_XL", 1), _table("Q8_0")]
         cache.put(*q4_swapped, _shard("UD-Q4_K_XL", 2))
         cache.manifest(*q4_swapped)

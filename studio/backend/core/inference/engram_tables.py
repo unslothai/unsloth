@@ -190,7 +190,6 @@ def repo_snapshots(repo_id: str) -> list[Path]:
 
 
 def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
-    """A cached copy of ``table`` in any snapshot: the standalone file, else another quant's shard."""
     snapshots = repo_snapshots(repo_id)
     for snapshot in snapshots:
         path = snapshot.joinpath(*table.filename.split("/"))
@@ -203,7 +202,6 @@ def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
 
 
 def _cached_shards(snapshots: Sequence[Path]) -> Iterable[tuple[str, int]]:
-    """``(path, size)`` of every cached split shard outside the top-level engram folder."""
     for snapshot in snapshots:
         for folder, _dirs, names in sorted(os.walk(snapshot)):
             if Path(folder).name == ENGRAM_FOLDER and Path(folder).parent == Path(snapshot):
@@ -238,10 +236,8 @@ def _any_table_shard(snapshots: Sequence[Path]) -> bool:
 
 
 def _ple_table_type(path: str) -> Optional[str]:
-    """The ggml type name (``Q8_0``) of a one-tensor GGUF holding only the PLE table."""
     from core.inference.lookup_tables import PLE_TABLE_TENSOR
     from utils.models.gguf_metadata import _skip_gguf_value
-
     try:
         with open(path, "rb") as f:
             head = f.read(24)
@@ -269,8 +265,7 @@ def _ple_table_type(path: str) -> Optional[str]:
 
 
 def _shard_tables(snapshots: Sequence[Path]) -> dict[str, int]:
-    """Tables cached only as some quant's shard, keyed like standalone ones, for a load with no
-    Hub listing: an online load that reused such a shard downloaded no standalone file."""
+    """Tables cached only as some quant's shard, keyed like standalone ones, for loads with no Hub listing."""
     tables: dict[str, int] = {}
     for path, size in _cached_shards(snapshots):
         precision = _ple_table_type(path)
@@ -302,8 +297,7 @@ def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
 
 
 def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
-    """Whether a Hub-cache split set with one shard absent loads with a cached table (standalone,
-    or another quant's table shard):
+    """Whether a split set with one shard absent loads with a cached table: standalone or another quant's shard.
     ``present`` (shard 1 first) is ``total - 1`` shards one tensor short of split.tensors.count,
     the gap llama.cpp fills from --ple. A shard cut off mid-download leaves more than one."""
     if total < 2 or len(present) != total - 1:
