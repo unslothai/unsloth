@@ -287,10 +287,10 @@ def test_eager_guard_cost_is_small(N):
     assert best < 5e-6, f"{best * 1e6:.2f} us per call"
 
 
-def test_dequant_lut_never_names_the_fake_device(N, monkeypatch):
-    # torch.tensor(..., device = "cuda:7") checks the ordinal on the real driver: a 1 to 7 GPU host fails a fake
-    # cuda:7 trace there. The table is built on the CPU and moved, which fake mode dispatches.
-    real_tensor = torch.tensor
+def test_dequant_never_names_the_fake_device_to_the_driver(N, monkeypatch):
+    # torch.tensor(..., device = "cuda:7") and Python indexing (t[...]) set a device guard on the real driver: a
+    # 1 to 7 GPU host fails a fake cuda:7 trace there. The torch route uses neither on device tensors.
+    real_tensor, real_getitem = torch.tensor, torch.Tensor.__getitem__
 
     def tensor(
         *args,
@@ -300,12 +300,20 @@ def test_dequant_lut_never_names_the_fake_device(N, monkeypatch):
         assert device is None or torch.device(device).type == "cpu", f"torch.tensor on {device}"
         return real_tensor(*args, device = device, **kwargs)
 
+    def getitem(self, index):
+        assert self.device.type == "cpu", f"Python indexing on a {self.device} tensor"
+        return real_getitem(self, index)
+
     mode = _fake_mode()
-    packed, scale, global_scale = _fake_cuda(mode, *_weights())
+    X, packed, scale, global_scale = _fake_cuda(
+        mode, torch.randn(2, 512, dtype = torch.bfloat16), *_weights()
+    )
     monkeypatch.setattr(torch, "tensor", tensor)
+    monkeypatch.setattr(torch.Tensor, "__getitem__", getitem)
     with mode:
         W = N.nvfp4_dequantize(packed, scale, global_scale, torch.bfloat16)
-    assert W.shape == (128, 512) and N.launches == []
+        Y = N.nvfp4_linear(X, packed, scale, global_scale)
+    assert W.shape == (128, 512) and Y.shape == (2, 128) and N.launches == []
 
 
 @pytest.mark.parametrize("transform", ["vmap", "grad"])
