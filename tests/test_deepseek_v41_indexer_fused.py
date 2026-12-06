@@ -127,6 +127,32 @@ def test_fused_vs_fp64_oracle(case, dtype, unit):
     assert err_got.mean().item() <= 1.5 * err_ref.mean().item() + 1e-12
 
 
+def test_varying_lengths_are_not_specialized_cpu():
+    """Ratio, chunk offset and per-batch strides are runtime ints; seqlen / n_comp keep their % 16 fast path."""
+    pytest.importorskip("triton")
+    kernel = IS._build_kernel()
+    names = {p.name for p in kernel.params if p.do_not_specialize}
+    assert {"ratio", "row_offset", "stride_wb", "stride_ob"} <= names, names
+    assert not names & {"seqlen", "n_comp"}, names
+
+
+@cuda
+def test_ratio_and_chunk_offset_do_not_recompile():
+    """Every layer ratio and eager chunk offset reuses one compiled kernel (main compiled one per == 1 / % 16 class)."""
+    dtype = _dtype()
+    q, k, w = _inputs(1, 64, 16, 4, 64, dtype, "cuda")
+    IS._fused(q, k, w, 4, 5)
+    before = sum(len(cache[0]) for cache in IS._KERNEL.device_caches.values())
+    for ratio in (1, 2, 4, 16):
+        for offset in (0, 1, 13, 32):
+            out = IS._fused(q, k, w, ratio, offset)
+            torch.testing.assert_close(
+                out, _oracle(q, k, w, ratio, offset).float(), rtol = 1e-3, atol = 1e-3
+            )
+    after = sum(len(cache[0]) for cache in IS._KERNEL.device_caches.values())
+    assert after == before, (before, after)
+
+
 @cuda
 def test_mixed_dtype_keys_stay_fp32():
     """16-bit queries with fp32 keys (an fp32 k_proj): keys must not be rounded to 16 bits."""
