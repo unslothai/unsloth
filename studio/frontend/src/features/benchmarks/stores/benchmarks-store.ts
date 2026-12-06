@@ -44,7 +44,7 @@ export function presetConfig(
 
 export const DEFAULT_CONFIG: BenchConfig = {
   ...presetConfig("spec"),
-  promptSet: "chat",
+  promptSet: "session",
   customPrompt: "",
   rotatePrompts: true,
   maxTokens: 256,

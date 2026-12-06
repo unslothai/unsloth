@@ -13,7 +13,7 @@ import {
   aggregate,
   SESSION_THREADS,
   SESSION_TURNS,
-  sessionSystemPrompt,
+  chatFeaturesText,
   sessionTurns,
   baseLine,
   canonicalSpec,
@@ -662,25 +662,69 @@ test("concurrent rows count every stream's tokens over the run's wall time", () 
   assert.equal(plain[0].perStream, null);
 });
 
-test("a chat session replays chat's date line and tool nudge, and reports each turn", () => {
-  assert.equal(
-    sessionSystemPrompt("Tools are available.", new Date(2026, 11, 6, 23, 30)),
-    "The current date is 2026-12-06.\n\nTools are available.",
-  );
-  assert.equal(sessionSystemPrompt("", new Date(2026, 0, 2)), "The current date is 2026-01-02.");
+test("a chat session reports each turn and keeps tool turns out of first-token time", () => {
+  // One distinct conversation per stream of the widest parallel row.
+  assert.ok(SESSION_THREADS.length >= 4);
+  assert.equal(new Set(SESSION_THREADS.map((t) => t[0])).size, SESSION_THREADS.length);
   assert.ok(SESSION_THREADS.every((t) => t.length >= SESSION_TURNS));
   const turn = (t: number, extra: Partial<RunResult>) => result("Auto", 1, 100, { turn: t, ...extra });
   const stats = sessionTurns([
     turn(0, { ttftMs: 900, promptTps: 1000, promptTokens: 1100, cachedTokens: 0 }),
     turn(1, { ttftMs: 150, promptTps: 400, promptTokens: 40, cachedTokens: 1350 }),
+    turn(1, { ttftMs: 9000, promptTps: 400, promptTokens: 40, cachedTokens: 1350, tools: "web_search" }),
     { ...turn(1, { ttftMs: 5000 }), warmup: true },
     result("Auto", 1, 100),
   ]);
   assert.deepEqual(
-    stats.map((s) => [s.turn, s.ttftMs, s.promptTokens, s.cachedTokens]),
+    stats.map((s) => [s.turn, s.ttftMs, s.promptTokens, s.cachedTokens, s.toolRuns]),
     [
-      [0, 900, 1100, 0],
-      [1, 150, 40, 1350],
+      [0, 900, 1100, 0, 0],
+      [1, 150, 40, 1350, 1],
     ],
+  );
+  // The row's TTFT leaves the tool turn out too.
+  const [row] = aggregate(
+    [turn(0, { ttftMs: 900 }), turn(1, { ttftMs: 9000, tools: "python" })],
+    [],
+    null,
+  );
+  assert.equal(row.ttftMs, 900);
+});
+
+test("a concurrent chat session times each stream over all of its turns", () => {
+  // Two streams of two 256-token turns: the slowest stream takes 1.0 + 1.5 s.
+  const rows = aggregate(
+    [0, 1].flatMap((k) =>
+      [0, 1].map((t) =>
+        result("2 parallel slots", 0, 90, {
+          genTokens: 256,
+          streams: 2,
+          stream: k,
+          turn: t,
+          wallMs: 1000 + t * 500 - k * 200,
+        }),
+      ),
+    ),
+    [],
+    null,
+  );
+  assert.equal(rows[0].mean.toFixed(3), (1024 / 2.5).toFixed(3));
+});
+
+test("a chat session's settings read as one line", () => {
+  assert.equal(
+    chatFeaturesText({
+      tools: ["web_search", "python"],
+      mcp: true,
+      rag: false,
+      reasoning: "high",
+      systemPrompt: true,
+      permissionMode: "auto",
+    }),
+    "tools web_search, python · MCP on · thinking high · system prompt on · permissions auto",
+  );
+  assert.equal(
+    chatFeaturesText({ tools: [], mcp: false, rag: false, reasoning: null, systemPrompt: false, permissionMode: null }),
+    "tools off · no system prompt",
   );
 });

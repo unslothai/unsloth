@@ -16,11 +16,16 @@ import {
 import { cn } from "@/lib/utils";
 import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactElement, ReactNode } from "react";
+import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { useChatSettings } from "../api/chat-base";
+import { chatSessionFields, userMessage } from "../api/chat-session";
 import {
   type BaseSetting,
+  type ChatFeatures,
+  chatFeaturesText,
   modelShort,
+  SESSION_PROMPT_ID,
+  SESSION_THREADS,
   pinnedFields,
   variedFields,
 } from "../lib/bench-math";
@@ -50,6 +55,59 @@ function MetaRow({
       </span>
     </div>
   );
+}
+
+/** What a chat-session turn would send with chat's settings right now, rebuilt as they change. */
+function useChatSessionFeatures(on: boolean): ChatFeatures | null {
+  const [features, setFeatures] = useState<ChatFeatures | null>(null);
+  useEffect(() => {
+    if (!on) {
+      setFeatures(null);
+      return;
+    }
+    let alive = true;
+    let timer: number | undefined;
+    const read = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        chatSessionFields([userMessage("preview", SESSION_THREADS[0][0])])
+          .then((r) => alive && setFeatures(r.features))
+          .catch(() => alive && setFeatures(null));
+      }, 250);
+    };
+    // Only the settings a turn's request depends on; the store also changes on every status poll.
+    const key = (st: ReturnType<typeof useChatRuntimeStore.getState>) =>
+      JSON.stringify([
+        st.params.checkpoint,
+        st.params.systemPrompt,
+        st.supportsTools,
+        st.toolsEnabled,
+        st.codeToolsEnabled,
+        st.codeToolsDeclinedUnderFullAccess,
+        st.mcpEnabledForChat,
+        st.ragEnabled,
+        st.deepResearchEnabled,
+        st.permissionMode,
+        st.supportsReasoning,
+        st.reasoningEnabled,
+        st.reasoningEffort,
+        st.preserveThinking,
+      ]);
+    let last = key(useChatRuntimeStore.getState());
+    read();
+    const unsubscribe = useChatRuntimeStore.subscribe((st) => {
+      const next = key(st);
+      if (next === last) return;
+      last = next;
+      read();
+    });
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [on]);
+  return features;
 }
 
 /** Every Run Settings value chat will load with, the swept ones marked. */
@@ -148,6 +206,9 @@ export function RunPreviewCard({
     hasModel && active.length > 0 && !metadataPending && !metadataError;
   const perRow = config.warmup + config.repetitions;
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
+  const session = (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
+  const previewFeatures = useChatSessionFeatures(session && !live);
+  const chatFeatures = live ? (live.run.meta.chat ?? null) : previewFeatures;
 
   return (
     <aside
@@ -218,6 +279,12 @@ export function RunPreviewCard({
           label="Run Settings"
           value={<SettingsPopover settings={settings} varied={varied} />}
         />
+        {session && chatFeatures && (
+          <MetaRow
+            label="Chat"
+            value={<span title={chatFeaturesText(chatFeatures)}>{chatFeaturesText(chatFeatures)}</span>}
+          />
+        )}
       </section>
 
       <div className="-mx-6 h-px bg-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-wash-gain,1)),transparent)] dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]" />

@@ -32,6 +32,7 @@ RESULT_COLUMNS = (
     "streams",
     "stream",
     "turn",
+    "tools",
     "cached_tokens",
 )
 
@@ -55,6 +56,7 @@ _RESULT_KEYS = {
     "streams": "streams",
     "stream": "stream",
     "turn": "turn",
+    "tools": "tools",
     "cached_tokens": "cachedTokens",
 }
 
@@ -63,6 +65,7 @@ _ADDED_RESULT_COLUMNS = (
     ("streams", "INTEGER"),
     ("stream", "INTEGER"),
     ("turn", "INTEGER"),
+    ("tools", "TEXT"),
     ("cached_tokens", "INTEGER"),
 )
 
@@ -113,6 +116,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             streams INTEGER,
             stream INTEGER,
             turn INTEGER,
+            tools TEXT,
             cached_tokens INTEGER
         )
         """
@@ -173,13 +177,19 @@ def _result_params(run_id: str, result: dict[str, Any]) -> tuple:
 
 def _row_rate(rows: list[sqlite3.Row], concurrent: bool) -> float | None:
     if concurrent:
-        per_rep: dict[int, list[float]] = {}
+        # A stream's chat-session turns run one after another, so its wall is their sum; the rep
+        # lasts as long as its slowest stream.
+        tokens = 0.0
+        stream_wall: dict[tuple[int, int], float] = {}
         for r in rows:
-            tokens_wall = per_rep.setdefault(r["rep"], [0.0, 0.0])
-            tokens_wall[0] += r["gen_tokens"] or 0
-            tokens_wall[1] = max(tokens_wall[1], r["wall_ms"] or 0)
-        wall = sum(w for _, w in per_rep.values())
-        return sum(t for t, _ in per_rep.values()) / wall * 1000 if wall > 0 else None
+            tokens += r["gen_tokens"] or 0
+            key = (r["rep"], r["stream"] or 0)
+            stream_wall[key] = stream_wall.get(key, 0.0) + (r["wall_ms"] or 0)
+        rep_wall: dict[int, float] = {}
+        for (rep, _), w in stream_wall.items():
+            rep_wall[rep] = max(rep_wall.get(rep, 0.0), w)
+        wall = sum(rep_wall.values())
+        return tokens / wall * 1000 if wall > 0 else None
     tokens = seconds = 0.0
     for r in rows:
         rate = r["tps"] if r["tps"] is not None else r["client_tps"]
@@ -210,7 +220,7 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
         placeholders = ",".join("?" for _ in run_ids)
         measured = (
             conn.execute(
-                "SELECT run_id, variant, rep, streams, gen_tokens, tps, client_tps, wall_ms"
+                "SELECT run_id, variant, rep, streams, stream, gen_tokens, tps, client_tps, wall_ms"
                 f" FROM benchmark_results WHERE warmup = 0 AND run_id IN ({placeholders})",
                 run_ids,
             ).fetchall()

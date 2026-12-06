@@ -79,6 +79,7 @@ class BenchmarkResult(BaseModel):
     streams: Optional[int] = Field(default = None, ge = 1)
     stream: Optional[int] = Field(default = None, ge = 0)
     turn: Optional[int] = Field(default = None, ge = 0)
+    tools: Optional[str] = Field(default = None, max_length = 2000)
     cachedTokens: Optional[int] = None
 
 
@@ -212,28 +213,6 @@ def capabilities(current_subject: str = Depends(get_current_subject)):
     return {"draft_cache_type": draft_cache}
 
 
-# A default chat turn with Search and Code on, for a text-only GGUF (view_image needs vision).
-_CHAT_DEFAULT_TOOL_NAMES = ("web_search", "python", "terminal", "edit_file")
-
-
-@router.get("/session")
-def chat_session_shape(
-    model: Optional[str] = Query(default = None, max_length = 1000),
-    current_subject: str = Depends(get_current_subject),
-):
-    """The tool nudge and tools a default chat turn sends for `model`, so the page's chat session
-    replays chat's own prefix (the nudge depends on model size, the tool text on the OS)."""
-    from core.inference.tools import ALL_TOOLS
-    from routes.inference import _build_tool_action_nudge
-
-    by_name = {(t.get("function") or {}).get("name"): t for t in ALL_TOOLS}
-    tools = [by_name[name] for name in _CHAT_DEFAULT_TOOL_NAMES if name in by_name]
-    return {
-        "nudge": _build_tool_action_nudge(tools = tools, model_name = model or ""),
-        "tools": tools,
-    }
-
-
 LEASE_HEADER = b"x-unsloth-bench-lease"
 # Compared without a trailing slash. main.py mounts the inference router under /v1 too, and
 # /models/* are the llama-server-compatible root routes.
@@ -247,6 +226,8 @@ LOAD_PATHS = (
 )
 # Matched by _is_inference_path but never generate on the server.
 _NOT_GENERATIONS = ("/count_tokens", "/embeddings")
+# Chat's durable turn (a thread is open): generates on the same server, outside _is_inference_path.
+CHAT_RUN_PATH = "/api/inference/chat-runs"
 
 
 def _sweep_holds_against(holder: Optional[str]) -> bool:
@@ -380,10 +361,9 @@ class BenchmarkTrafficMiddleware:
                     detached_work_hold.reset(token)
                     release()
                 return
-            if (
-                _lease is not None
-                and _is_inference_path(path)
-                and not path.endswith(_NOT_GENERATIONS)
+            if _lease is not None and (
+                (_is_inference_path(path) and not path.endswith(_NOT_GENERATIONS))
+                or path.rstrip("/") == CHAT_RUN_PATH
             ):
                 note_inference_request(holder)
         await self.app(scope, receive, send)

@@ -787,19 +787,11 @@ export interface PromptSet {
 // Several prompts per set so measured runs can rotate: llama.cpp's ngram cache learns a
 // repeated answer, and one prompt sent N times measures copying, not drafting.
 // --- chat session -----------------------------------------------------------------
-// A default chat turn: the date line, the tool nudge and the tools chat sends (Search and Code on),
-// then the whole history again each turn. The nudge and tools come from /api/benchmarks/session,
-// so they are the backend's own for the loaded model and OS.
+// Each turn is the request chat would send with what chat has on (system and project prompt, tools,
+// MCP, reasoning), replaying the whole history the way chat does. See api/chat-session.ts.
 
 export const SESSION_PROMPT_ID = "session";
 export const SESSION_TURNS = 4;
-
-export function sessionSystemPrompt(nudge: string, now: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const date = `The current date is ${day}.`;
-  return nudge ? `${date}\n\n${nudge}` : date;
-}
 
 /** Conversations whose turns build on each other, so each turn re-sends a longer history. */
 export const SESSION_THREADS: readonly (readonly string[])[] = [
@@ -820,6 +812,12 @@ export const SESSION_THREADS: readonly (readonly string[])[] = [
     "What happens when two keys land in the same bucket, and how do real implementations handle it?",
     "When would you pick a sorted tree map over a hash map instead?",
     "Sum up the trade-offs we've covered in a small comparison table.",
+  ],
+  [
+    "I'm training for my first 10 km run in eight weeks and can run about 3 km now. Where do I start?",
+    "Write out the first two weeks day by day, with rest days.",
+    "What should I eat the evening before a long run and on the morning of the race?",
+    "Make the full eight weeks into a compact table I can stick on the fridge.",
   ],
 ];
 
@@ -863,7 +861,7 @@ export const PROMPT_SETS: PromptSet[] = [
   {
     id: SESSION_PROMPT_ID,
     name: "Chat session",
-    hint: "Chat's system prompt and tools, with a history that grows each turn",
+    hint: "What chat sends, with its tools and settings, over a history that grows each turn",
     prompts: SESSION_THREADS.map((thread) => thread[0]),
   },
 ];
@@ -912,6 +910,8 @@ export interface RunResult {
   stream?: number | null;
   /** A chat session's turn, from 0; null for a single prompt. */
   turn?: number | null;
+  /** Tools a chat-session turn ran, comma-joined; its first token waited on them, so TTFT leaves it out. */
+  tools?: string | null;
   /** Prompt tokens llama-server reused from its cache (timings.cache_n). */
   cachedTokens?: number | null;
 }
@@ -942,6 +942,20 @@ export interface RunMeta {
   ramGb?: number | null;
   /** Other generations the server took while this sweep held it; they share its slots and GPU. */
   outsideRequests?: number | null;
+  /** What chat had on for a chat-session run, as its first turn sent it. */
+  chat?: ChatFeatures | null;
+}
+
+export interface ChatFeatures {
+  /** enabled_tools as sent; empty when tools were off. */
+  tools: string[];
+  mcp: boolean;
+  rag: boolean;
+  /** "off", "on" or the effort level; null when the model has no reasoning switch. */
+  reasoning: string | null;
+  /** A system message went out (chat's prompt, a project's instructions or AGENTS.md). */
+  systemPrompt: boolean;
+  permissionMode: string | null;
 }
 
 export interface BenchConfig {
@@ -1060,11 +1074,16 @@ export function aggregate(
     let throughput: number | null = null;
     let perRep: number[] = [];
     if (concurrent) {
-      const reps = new Map<number, { tokens: number; wallMs: number }>();
+      // A stream's session turns run one after another, so its wall is their sum; the rep lasts
+      // as long as its slowest stream.
+      const reps = new Map<number, { tokens: number; wallMs: number; streams: Map<number, number> }>();
       for (const r of list) {
-        const rep = reps.get(r.rep) ?? { tokens: 0, wallMs: 0 };
+        const rep = reps.get(r.rep) ?? { tokens: 0, wallMs: 0, streams: new Map<number, number>() };
         rep.tokens += r.genTokens ?? 0;
-        rep.wallMs = Math.max(rep.wallMs, r.wallMs);
+        const stream = r.stream ?? 0;
+        const wall = (rep.streams.get(stream) ?? 0) + r.wallMs;
+        rep.streams.set(stream, wall);
+        rep.wallMs = Math.max(rep.wallMs, wall);
         reps.set(r.rep, rep);
       }
       const totalTokens = [...reps.values()].reduce((a, x) => a + x.tokens, 0);
@@ -1085,7 +1104,7 @@ export function aggregate(
       n: shown.length,
       pct: null,
       isBaseline: baseline !== null && label === baseline,
-      ttftMs: mean(list.map((r) => r.ttftMs).filter(finite)),
+      ttftMs: mean(list.filter((r) => !r.tools).map((r) => r.ttftMs).filter(finite)),
       loadMs: mean(
         results
           .filter((r) => r.variant === label)
@@ -1381,8 +1400,22 @@ export function osShort(os: string | null | undefined): string {
   return os;
 }
 
+export function chatFeaturesText(f: ChatFeatures): string {
+  const parts = [
+    f.tools.length ? `tools ${f.tools.join(", ")}` : "tools off",
+    ...(f.mcp ? ["MCP on"] : []),
+    ...(f.rag ? ["documents on"] : []),
+    ...(f.reasoning ? [`thinking ${f.reasoning}`] : []),
+    f.systemPrompt ? "system prompt on" : "no system prompt",
+    ...(f.permissionMode ? [`permissions ${f.permissionMode}`] : []),
+  ];
+  return parts.join(" · ");
+}
+
 export interface TurnStat {
   turn: number;
+  /** Measured runs of this turn that called a tool; their TTFT is left out. */
+  toolRuns: number;
   ttftMs: number | null;
   promptTps: number | null;
   promptTokens: number | null;
@@ -1414,7 +1447,8 @@ export function sessionTurns(results: RunResult[]): TurnStat[] {
       const cachedTokens = avg(list.map((r) => r.cachedTokens));
       return {
         turn,
-        ttftMs: avg(list.map((r) => r.ttftMs)),
+        toolRuns: list.filter((r) => r.tools).length,
+        ttftMs: avg(list.filter((r) => !r.tools).map((r) => r.ttftMs)),
         promptTps: avg(list.map((r) => r.promptTps)),
         promptTokens: promptTokens === null ? null : Math.round(promptTokens),
         cachedTokens: cachedTokens === null ? null : Math.round(cachedTokens),
@@ -1452,13 +1486,15 @@ export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
       "",
       "Per chat-session turn (every row, measured runs):",
       "",
-      "| Turn | TTFT | Prompt tok/s | Prompt tokens run | Cached tokens | Decode tok/s |",
-      "|---|---|---|---|---|---|",
+      "| Turn | TTFT, no tool | Prompt tok/s | Prompt tokens run | Cached tokens | Decode tok/s | Runs with a tool |",
+      "|---|---|---|---|---|---|---|",
       ...turns.map(
         (t) =>
-          `| ${t.turn + 1} | ${fmtMs(t.ttftMs)} | ${t.promptTps === null ? "" : t.promptTps.toFixed(0)} | ${t.promptTokens ?? ""} | ${t.cachedTokens ?? ""} | ${t.decodeTps === null ? "" : t.decodeTps.toFixed(1)} |`,
+          `| ${t.turn + 1} | ${fmtMs(t.ttftMs)} | ${t.promptTps === null ? "" : t.promptTps.toFixed(0)} | ${t.promptTokens ?? ""} | ${t.cachedTokens ?? ""} | ${t.decodeTps === null ? "" : t.decodeTps.toFixed(1)} | ${t.toolRuns} |`,
       ),
     );
+    const chat = run.meta.chat;
+    if (chat) lines.push("", `Chat settings sent: ${chatFeaturesText(chat)}.`);
   }
   const skipped = run.outcomes.filter(
     (o) => o.state === "skipped" || o.state === "error",
@@ -1510,6 +1546,7 @@ const CSV_COLS: (keyof RunResult)[] = [
   "streams",
   "stream",
   "turn",
+  "tools",
   "cachedTokens",
 ];
 

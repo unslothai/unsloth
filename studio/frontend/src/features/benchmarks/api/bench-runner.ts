@@ -5,6 +5,7 @@
 // variant's overrides, then stream timed completions and keep llama-server's own
 // timings. Everything goes through the public load / status / chat routes.
 
+import type { ThreadMessage } from "@assistant-ui/react";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceStatusResponse,
@@ -15,6 +16,12 @@ import {
 import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
 import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
+import {
+  assistantMessage,
+  chatSessionFields,
+  type SessionToolCall,
+  userMessage,
+} from "./chat-session";
 import {
   type ChatSampling,
   chatBaseLoad,
@@ -35,7 +42,6 @@ import {
   SESSION_PROMPT_ID,
   SESSION_THREADS,
   SESSION_TURNS,
-  sessionSystemPrompt,
   servedMismatch,
   variantLoad,
   withPin,
@@ -139,6 +145,8 @@ interface Completion {
   text: string;
   reasoning: string;
   toolCalls: ToolCall[];
+  /** Tools the server ran inside this turn (chat's own tool loop). */
+  serverTools: SessionToolCall[];
 }
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -214,24 +222,26 @@ async function withLimit<T>(
 
 async function streamOnce(
   model: string,
-  messages: ChatMessage[],
+  messages: ChatMessage[] | null,
   config: BenchConfig,
   sampling: ChatSampling,
   signal: AbortSignal,
   leaseHolder?: string,
-  tools?: readonly unknown[],
+  /** A chat-session turn: chat's own request fields, sent on chat's event channel. */
+  chatFields?: Record<string, unknown>,
 ): Promise<Completion> {
   const started = performance.now();
   const res = await authFetch("/v1/chat/completions", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...(chatFields ? { "X-Unsloth-Events": "1" } : {}),
       ...leaseHeaders(leaseHolder),
     },
     body: JSON.stringify({
+      ...chatFields,
       model,
-      messages,
-      ...(tools?.length ? { tools } : {}),
+      ...(messages ? { messages } : {}),
       stream: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       stream_options: { include_usage: true },
@@ -260,6 +270,7 @@ async function streamOnce(
   let text = "";
   let reasoning = "";
   const calls: ToolCall[] = [];
+  const serverTools: SessionToolCall[] = [];
   // A stream cut before [DONE] or a finish_reason measured only a prefix.
   let finished = false;
   for (;;) {
@@ -286,6 +297,29 @@ async function streamOnce(
       }
       const err = chunk.error as { message?: string } | undefined;
       if (err) throw new Error(err.message ?? "Stream error");
+      if (chunk.type === "tool_start") {
+        if (chunk.awaiting_confirmation === true)
+          throw new Error(
+            "A tool call is waiting for approval because chat's tool permission is Ask. Set it to Auto or Full access, or turn the tools off, then run again",
+          );
+        const args =
+          chunk.arguments && typeof chunk.arguments === "object"
+            ? (chunk.arguments as Record<string, unknown>)
+            : {};
+        serverTools.push({
+          id: String(chunk.tool_call_id ?? `tool-${serverTools.length}`),
+          name: String(chunk.tool_name ?? ""),
+          args,
+          argsText: typeof chunk.arguments_text === "string" ? chunk.arguments_text : JSON.stringify(args),
+          provenance: chunk.provenance,
+        });
+        continue;
+      }
+      if (chunk.type === "tool_end") {
+        const call = serverTools.find((t) => t.id === chunk.tool_call_id);
+        if (call) call.result = typeof chunk.result === "string" ? chunk.result : "";
+        continue;
+      }
       if (chunk.timings && typeof chunk.timings === "object")
         timings = chunk.timings as Record<string, unknown>;
       const usage = chunk.usage as { completion_tokens?: unknown } | undefined;
@@ -333,6 +367,7 @@ async function streamOnce(
     text,
     reasoning,
     toolCalls: calls.filter(Boolean),
+    serverTools,
   };
 }
 
@@ -365,10 +400,8 @@ export async function runBenchmark(
   // it at restore time would put the original model back with the last variant's KV/context/etc.
   const originalLoad = chatBaseLoad(original);
   const prompts = promptsFor(config.promptSet, config.customPrompt);
-  // A chat session replays chat's own system prompt and tools over turns whose history grows.
+  // A chat session sends what chat would, turn by turn, over a history that grows.
   const session = config.promptSet === SESSION_PROMPT_ID;
-  let sessionPrompt = "";
-  let sessionTools: unknown[] = [];
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");
 
@@ -426,18 +459,6 @@ export async function runBenchmark(
       );
 
     const base = chatBaseLoad(status);
-    if (session) {
-      // Chat's own nudge and tools for this model, from the backend that builds them for chat.
-      const shape = await getJson(
-        `/api/benchmarks/session?model=${encodeURIComponent(status.active_model)}`,
-        signal,
-      );
-      if (signal.aborted) throw abortError();
-      if (!shape || !Array.isArray(shape.tools))
-        throw new BenchSetupError("Couldn't read chat's tools for the chat-session prompts.");
-      sessionTools = shape.tools as unknown[];
-      sessionPrompt = sessionSystemPrompt(typeof shape.nudge === "string" ? shape.nudge : "");
-    }
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
     run = {
@@ -558,8 +579,13 @@ export async function runBenchmark(
         // Rotate within a variant, but start every variant on the same prompt so a
         // throughput gap reflects the setting, not a different prompt subset.
         const promptIndex = config.rotatePrompts ? rep % prompts.length : 0;
+        // One lane failing stops its siblings, and the row waits for them, so no stray generation
+        // is still on the server when the next row loads.
+        const lanes = new AbortController();
+        const stopLanes = () => lanes.abort(signal.reason);
+        signal.addEventListener("abort", stopLanes, { once: true });
         const limit = (what: string, fn: (s: AbortSignal) => Promise<Completion>) =>
-          withLimit(genLimitMs(config.maxTokens), signal, what, fn);
+          withLimit(genLimitMs(config.maxTokens), lanes.signal, what, fn);
         // One lane is one user: a single prompt, or a whole chat session turn by turn.
         const lane = async (k: number): Promise<Turn[]> => {
           const first = (promptIndex + k) % prompts.length;
@@ -580,48 +606,44 @@ export async function runBenchmark(
                 turn: null,
               },
             ];
-          // Each lane and run starts a thread; its turns go in order, as a person's would.
+          // Each lane and run starts a conversation; its turns go in order, as a person's would.
           const thread = SESSION_THREADS[first % SESSION_THREADS.length];
           const turns: Turn[] = [];
-          const history: ChatMessage[] = [];
+          const history: ThreadMessage[] = [];
           for (let t = 0; t < Math.min(SESSION_TURNS, thread.length); t++) {
-            const messages: ChatMessage[] = [
-              { role: "system", content: sessionPrompt },
-              ...history,
-              { role: "user", content: thread[t] },
-            ];
+            history.push(userMessage(`bench-u${k}-${t}`, thread[t]));
+            const { fields, features } = await chatSessionFields(history);
+            if (run && !run.meta.chat) run.meta.chat = features;
             const c = await limit("A session turn", (s) =>
-              streamOnce(modelId, messages, config, sampling, s, events.leaseHolder, sessionTools),
+              streamOnce(modelId, null, config, sampling, s, events.leaseHolder, fields),
             );
             turns.push({ c, promptIndex: first % SESSION_THREADS.length, turn: t });
-            // Replayed the way chat does: reasoning kept, a tool call answered before the next turn.
             history.push(
-              { role: "user", content: thread[t] },
-              {
-                role: "assistant",
-                content: c.text,
-                ...(c.reasoning ? { reasoning_content: c.reasoning } : {}),
-                ...(c.toolCalls.length ? { tool_calls: c.toolCalls } : {}),
-              },
-              ...c.toolCalls.map((call) => ({
-                role: "tool",
-                tool_call_id: call.id,
-                content: "Tools are not run during a benchmark. Answer from what you know.",
-              })),
+              assistantMessage(`bench-a${k}-${t}`, c.text, c.reasoning, c.serverTools),
             );
           }
           return turns;
         };
         let batch: Turn[][];
-        try {
-          batch = await Promise.all(Array.from({ length: streams }, (_, k) => lane(k)));
-        } catch (err) {
+        const settled = await Promise.allSettled(
+          Array.from({ length: streams }, (_, k) =>
+            lane(k).catch((err) => {
+              lanes.abort(err);
+              throw err;
+            }),
+          ),
+        );
+        signal.removeEventListener("abort", stopLanes);
+        const failed = settled.find((x): x is PromiseRejectedResult => x.status === "rejected");
+        if (failed) {
           if (signal.aborted) throw abortError();
+          const err: unknown = lanes.signal.reason ?? failed.reason;
           rowFailure = err instanceof Error ? err.message : String(err);
           rowFailureLimited =
             err instanceof RowLimitError || looksOutOfMemory(rowFailure);
           break;
         }
+        batch = settled.map((x) => (x as PromiseFulfilledResult<Turn[]>).value);
         for (const [k, turns] of batch.entries()) {
           for (const { c, promptIndex: pi, turn } of turns) {
             const t = c.timings;
@@ -649,6 +671,7 @@ export async function runBenchmark(
               streams,
               stream: streams > 1 ? k : null,
               turn,
+              tools: c.serverTools.length ? c.serverTools.map((x) => x.name).join(",") : null,
               cachedTokens: num(t.cache_n),
             };
             run.results.push(result);

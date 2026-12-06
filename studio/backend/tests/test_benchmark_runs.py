@@ -218,6 +218,7 @@ def test_other_traffic_during_a_sweep_is_counted_on_its_lease(monkeypatch):
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
     app.include_router(benchmarks_routes.router, prefix = "/api/benchmarks")
     app.post("/v1/chat/completions")(lambda: {})
+    app.post("/api/inference/chat-runs")(lambda: {})
     app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
     client = TestClient(app)
     mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
@@ -227,8 +228,9 @@ def test_other_traffic_during_a_sweep_is_counted_on_its_lease(monkeypatch):
     client.post("/v1/chat/completions", headers = {"X-Unsloth-Bench-Lease": mine["holder"]})
     client.post("/v1/chat/completions")
     client.post("/v1/chat/completions", headers = {"X-Unsloth-Bench-Lease": "tab-bbbbbbbb"})
+    client.post("/api/inference/chat-runs")  # a chat turn with a thread open
     # Renewing keeps the count; a new holder starts from zero.
-    assert client.post("/api/benchmarks/lease", json = mine).json()["outside"] == 2
+    assert client.post("/api/benchmarks/lease", json = mine).json()["outside"] == 3
     client.delete("/api/benchmarks/lease", params = {"holder": mine["holder"]})
     other = {"holder": "tab-cccccccc", "kind": "sweep"}
     assert client.post("/api/benchmarks/lease", json = other).json()["outside"] == 0
@@ -562,11 +564,29 @@ def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
     } == {(4, k) for k in range(4)}
 
 
+def test_a_concurrent_chat_session_times_each_stream_over_all_its_turns():
+    # Two streams of two 256-token turns each: the slowest stream takes 1.0 + 1.5 s, so 1024 / 2.5 s.
+    turns = [
+        {
+            **_result("2 parallel slots", 1, 90.0),
+            "streams": 2,
+            "stream": k,
+            "turn": t,
+            "wallMs": 1000.0 + t * 500 - k * 200,
+        }
+        for k in range(2)
+        for t in range(2)
+    ]
+    db.upsert_run(_run(results = turns))
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"2 parallel slots": round(1024 / 2.5, 3)}
+
+
 def test_a_session_turn_and_its_cached_prompt_tokens_round_trip():
-    turn = {**_result("Auto", 1, 100.0), "turn": 2, "cachedTokens": 1350}
+    turn = {**_result("Auto", 1, 100.0), "turn": 2, "cachedTokens": 1350, "tools": "web_search"}
     db.upsert_run(_run(results = [turn]))
     [saved] = db.get_run("run-1")["results"]
-    assert (saved["turn"], saved["cachedTokens"]) == (2, 1350)
+    assert (saved["turn"], saved["cachedTokens"], saved["tools"]) == (2, 1350, "web_search")
 
 
 def test_a_results_table_from_before_the_stream_columns_gets_them_added():
@@ -583,4 +603,4 @@ def test_a_results_table_from_before_the_stream_columns_gets_them_added():
     db.ensure_schema(conn)
     db.ensure_schema(conn)
     have = {row[1] for row in conn.execute("PRAGMA table_info(benchmark_results)")}
-    assert {"streams", "stream", "turn", "cached_tokens"} <= have
+    assert {"streams", "stream", "turn", "tools", "cached_tokens"} <= have
