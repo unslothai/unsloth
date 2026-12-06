@@ -535,9 +535,6 @@ def test_the_spilled_context_never_costs_the_ubatch_raise(
 def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
 ):
-    # The cache serves the experts the larger compute buffer evicts, so the context never gives way.
-    # Here the full raise costs the cache more than a tenth of its room, so it takes a smaller raise.
-    # The cache-room rule is Qwen4's (the any-spill cache family).
     monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
@@ -560,8 +557,6 @@ def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
 def test_a_cache_that_keeps_half_its_room_keeps_the_full_raise(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, why
 ):
-    # With the room bound at a half (the 0.1.929 rule) the same plan keeps the full raise; so do
-    # UNSLOTH_MOE_UB_CACHE_ROOM=off and a model outside Qwen4, which keep that rule.
     if why != "not_qwen4":
         monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
     if why == "bound":
@@ -585,8 +580,6 @@ def test_a_cache_that_keeps_half_its_room_keeps_the_full_raise(
 def test_the_cache_keeps_the_auto_context_when_no_raise_keeps_its_room(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
 ):
-    # No smaller raise either: the expert cache still serves the experts, so the Auto context is not
-    # capped to buy a raise back (it was cut to the spilled floor's neighbourhood before).
     monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
     monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
@@ -623,7 +616,6 @@ def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_ho
 def test_the_raise_is_priced_at_the_loads_own_context(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
 ):
-    # The plan this test builds keeps the full raise on a cache that loses up to half its room.
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
     # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
@@ -686,7 +678,6 @@ def test_the_mmap_cache_drop_truth_table():
 def test_a_cache_the_mmap_load_drops_is_never_priced(
     tmp_path, _moe_cache_host, monkeypatch, pinned
 ):
-    # The plan this test builds keeps the full raise on a cache that loses up to half its room.
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Host RAM could pin the experts, but when the load stays memory-mapped (pinning would hold too
     # much of the RAM) the cache is never launched: the micro-batch raise it would serve and the

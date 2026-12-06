@@ -5502,7 +5502,6 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
 def test_the_spill_raise_is_priced_against_the_resident_experts(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch, cached
 ):
-    # The plan this test builds keeps the full raise on a cache that loses up to half its room.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
@@ -5547,7 +5546,6 @@ def test_a_raise_the_cache_would_serve_falls_back_when_ram_cannot_pin_it(
 def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs, partials, ubatch
 ):
-    # The plan this test builds keeps the full raise on a cache that loses up to half its room.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # The tight_cache plan under mmap: the cache is pinned-only, so it never serves the raise.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
@@ -5564,7 +5562,6 @@ def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
 def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
     tmp_path, _moe_cache_host, monkeypatch, partials, fallback
 ):
-    # The plan this test builds keeps the full raise on a cache that loses up to half its room.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # The tight_cache plan keeps 2048 only on the cache; a retry without the cache must not.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
@@ -5586,7 +5583,7 @@ def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
 def test_a_partial_raise_kept_on_the_cache_room_falls_back_without_the_cache(
     tmp_path, _moe_cache_host, monkeypatch, mode
 ):
-    # Qwen4: -ub 1024 keeps 80-90% of the cache's room, under the uncached 10% loss bound.
+    # Qwen4: -ub 1024 keeps 80-90% of the cache's room, which fails the uncached 10% loss bound.
     monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", (1024,))
 
@@ -5637,7 +5634,6 @@ def test_a_skipped_raise_keeps_the_projector_micro_batch(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch
 ):
     """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back."""
-    # The plan this test builds keeps the full raise on a cache that loses up to half its room.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     monkeypatch.setattr(llama_cpp_module, "_launch_required_ubatch", lambda *a, **k: 1120)
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())

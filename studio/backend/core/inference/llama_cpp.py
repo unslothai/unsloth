@@ -4903,15 +4903,12 @@ def _env_main_cache_type_for_budget(env: Optional[Mapping[str, str]] = None) -> 
 
 _KV_STEP_ENV = "UNSLOTH_KV_STEP"
 _KV_STEP_AUTO_TARGET_CTX = 131072
-# Qwen4 Auto: context first; UNSLOTH_QWEN4_CTX_POLICY=off restores 131072 and resident-first placement.
 _QWEN4_KV_STEP_AUTO_TARGET_CTX = 262144
 _QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
 # A resident Qwen4 plan under this context yields to a spill reaching at least _QWEN4_SPILL_CTX_GAIN x it.
 _QWEN4_RESIDENT_MIN_CTX = 65536
 _QWEN4_SPILL_CTX_GAIN = 2.0
-# Such a spill stops here: context past it costs prefill and buys no decode.
 _QWEN4_SPILL_CTX_CAP = 65536
-# Resident expert share below which a spilled Qwen4's MTP head stands down.
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
@@ -4974,8 +4971,7 @@ def _kv_step_pick(
     resident_floor: int = 0,
     f16_enough: int = 0,
 ) -> tuple[Optional[str], list[tuple[str, int]]]:
-    """First type (None = f16, then ``types``) reaching ``target_ctx``, else the most context; a spill
-    yields to a GPU-resident one; an f16 plan reaching ``f16_enough`` is kept."""
+    """First type (None = f16, then ``types``) reaching ``target_ctx``, else most; a spill yields to a resident one."""
     order = (None, *types)
     planned: dict[Optional[str], int] = {}
     reaches: list[tuple[str, int]] = []
@@ -8441,11 +8437,9 @@ def _embedding_batch_ubatch(
 _MOE_SPILL_N_UBATCH = 2048
 # Smaller raises tried, largest first, when the full one would evict too many resident experts.
 _MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
-# Qwen4: a raise rides the expert cache only while the cache keeps this share of its room.
 _MOE_SPILL_CACHE_MIN_KEPT = 0.9
 # The smallest raise (1024) may keep this share.
 _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT = 0.8
-# Other models and UNSLOTH_MOE_UB_CACHE_ROOM=off: half the room, and the context may be capped for the raise.
 _MOE_SPILL_CACHE_MIN_KEPT_LEGACY = 0.5
 _MOE_UB_CACHE_ROOM_ENV = "UNSLOTH_MOE_UB_CACHE_ROOM"
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
@@ -31247,7 +31241,6 @@ class LlamaCppBackend:
                             and self._moe_cache_on_any_spill(model_path)
                         )
 
-                        # KV step pick spills while another type stays resident under 64K: cap the spill.
                         _qwen4_cliff_cap = False
 
                         def _auto_walk(quiet: bool = False) -> None:
@@ -33074,7 +33067,7 @@ class LlamaCppBackend:
                         )
 
                         def _room_keeps(after: Optional[float], ub: int) -> bool:
-                            # Never below the spilled MTP floor: MTP is worth more decode than the raise.
+                            # Never takes a spilled MTP below its floor: MTP is worth more decode than the raise.
                             if after is None:
                                 return False
                             kept = (

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4's context-first Auto: the 262144 target, the Apple cap, and the switch that restores both."""
-
 import pytest
 
 import core.inference.llama_cpp as lc
@@ -16,7 +14,6 @@ def _no_env(monkeypatch):
 def test_the_kv_step_target_takes_a_per_model_cap():
     assert lc._kv_step_target_ctx(0, 1048576) == 131072
     assert lc._kv_step_target_ctx(0, 1048576, lc._QWEN4_KV_STEP_AUTO_TARGET_CTX) == 262144
-    # The cap never raises a shorter native window, and an explicit request wins.
     assert lc._kv_step_target_ctx(0, 65536, 262144) == 65536
     assert lc._kv_step_target_ctx(40000, 1048576, 262144) == 40000
     assert lc._kv_step_target_ctx(0, 0, 262144) == 0
@@ -33,7 +30,6 @@ def test_the_switch_restores_the_apple_floor(monkeypatch):
 
 
 def test_the_resident_bound_and_spill_gain():
-    # A resident Qwen4 plan under 64K gives way to a spill that at least doubles it.
     assert lc._QWEN4_RESIDENT_MIN_CTX == 65536
     assert lc._QWEN4_SPILL_CTX_GAIN == 2.0
     assert lc._QWEN4_CTX_POLICY_ENV == "UNSLOTH_QWEN4_CTX_POLICY"
@@ -48,12 +44,10 @@ def test_f16_holding_the_old_target_is_kept():
     assert _pick(reach) == "q8_0"
     assert _pick(reach, f16_enough = lc._QWEN4_KV_F16_ENOUGH_CTX) is None
     assert lc._QWEN4_KV_F16_ENOUGH_CTX == 131072
-    # A spilled 24 GB card: f16 155K is kept over q8_0 211K.
     assert _pick({"f16": 155136, "q8_0": 210944, "q4_0": 274432}, f16_enough = 131072) is None
 
 
 def test_the_step_never_picks_q4_0():
-    # q8_0 only: the KV step's types hold no q4_0 (a user-set q4_0 is the user's).
     assert lc._KV_STEP_TYPES == ("q8_0",)
 
 
