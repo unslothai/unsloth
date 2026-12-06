@@ -1893,11 +1893,17 @@ def _shard_packed4(base, style, parts, mesh, rank, tp):
     base.__dict__["_unsloth_tp_packed4"] = (kind, block)
 
 
+def _frozen_local(t):
+    """The stored local shard of a frozen DTensor: to_local() returns a new view per call, which misses caches
+    keyed on the scale tensor (the sm100 NVFP4 GEMM's swizzled scales)."""
+    return t._local_tensor if _is_dtensor(t) else t
+
+
 def _packed4_local(base):
     """(codes, quant state) of this rank's packed shard, what kernels.utils hands the fused LoRA kernels on one
     GPU (Mxfp4PackedState / NVFP4QuantState over the local codes and scales)."""
     kind, _ = base.__dict__["_unsloth_tp_packed4"]
-    P, S = _local(base.weight_packed), _local(base.weight_scale)
+    P, S = _frozen_local(base.weight_packed), _frozen_local(base.weight_scale)
     if kind == "mxfp4":
         from .mxfp4_compressed_linear import Mxfp4PackedState
         return P, Mxfp4PackedState(P, S, base.compute_dtype)
@@ -1905,7 +1911,7 @@ def _packed4_local(base):
 
     state = NVFP4QuantState(
         S,
-        _local(base.weight_global_scale),
+        _frozen_local(base.weight_global_scale),
         (P.shape[0], P.shape[1] * 2),
         base.__dict__.get("_unsloth_nvfp4_dtype", torch.bfloat16),
     )
@@ -1916,7 +1922,7 @@ def _packed4_local(base):
 def _packed4_local_linear(base, x, bias):
     """The packed base GEMM on this rank's shard, the kernel the one-GPU Mxfp4PackedLinear / NVFP4 forward runs."""
     kind, _ = base.__dict__["_unsloth_tp_packed4"]
-    P, S = _local(base.weight_packed), _local(base.weight_scale)
+    P, S = _frozen_local(base.weight_packed), _frozen_local(base.weight_scale)
     if kind == "mxfp4":
         from .mxfp4_compressed_linear import (
             _Mxfp4PackedLinearFunction,
@@ -1930,7 +1936,7 @@ def _packed4_local_linear(base, x, bias):
         return _packed_linear(x, P, S, bias, _compute_dtype(x))
     from ..kernels.nvfp4 import nvfp4_linear
 
-    out = nvfp4_linear(x, P, S, _local(base.weight_global_scale))
+    out = nvfp4_linear(x, P, S, _frozen_local(base.weight_global_scale))
     return out if bias is None else out + bias.to(out.dtype)
 
 

@@ -221,6 +221,9 @@ def _case_parity(rank, world, kind):
             # What kernels.utils hands the fused LoRA kernels: the local codes with a local quant state.
             W, W_quant, A, B, s = get_lora_parameters(proj.module)
             lora_ok &= W.shape == want_p.shape and W_quant is not None
+            # Same objects every call: the NVFP4 GEMM caches its swizzled scales on the scale tensor.
+            W2, Q2 = get_lora_parameters(proj.module)[:2]
+            lora_ok &= W2 is W and getattr(Q2, "scale", None) is getattr(W_quant, "scale", None)
             lora_ok &= torch.equal(
                 fast_dequantize(W, W_quant).double(),
                 want.to(fast_dequantize(W, W_quant).dtype).double(),
