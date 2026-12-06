@@ -112,13 +112,18 @@ def _worker(rank, world, port, out, mode):
             )
         if mode == "layouts":
             layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
+        if mode == "dormant":
+            # Same first-step stacks, but rank 0 alone holds a weight that is stepped later.
+            layer = torch.nn.Sequential(
+                layer, *([torch.nn.Linear(16, 24, bias = False)] * (1 - rank))
+            )
         if mode == "layouts_late":
             # Layouts already differ on the first step; rank 0 then steps a new shape alone.
             extra = torch.nn.Linear(16, 16 if rank else 24, bias = False)
             layer = torch.nn.Sequential(layer, extra)
         model = (
             layer
-            if mode in ("layouts", "layouts_late", "no_ddp")
+            if mode in ("layouts", "layouts_late", "dormant", "no_ddp")
             else torch.nn.parallel.DistributedDataParallel(layer)
         )
         params = list(model.parameters())
@@ -136,7 +141,9 @@ def _worker(rank, world, port, out, mode):
             lr = 0.05,
             ns_dtype = torch.bfloat16,
             distributed_ns = mode == "owned",
-            process_group = dist.group.WORLD if mode in ("layouts", "layouts_late") else None,
+            process_group = dist.group.WORLD
+            if mode in ("layouts", "layouts_late", "dormant")
+            else None,
         )
         g = torch.Generator().manual_seed(
             100 + rank
@@ -156,7 +163,7 @@ def _worker(rank, world, port, out, mode):
                 params[1].grad = None
             if mode == "mixed_cards" and step == 0:
                 params[2].grad = None
-            if mode == "layouts_late" and step == 0 and rank == 0:
+            if mode in ("layouts_late", "dormant") and step == 0 and rank == 0:
                 params[1].grad = None
             opt.step()
             for other in opts:
@@ -299,3 +306,8 @@ def test_replicas_with_other_stack_layouts_agree_on_a_later_weight_together():
     rows = _spawn(2, "mixed_cards")
     assert rows[0]["triton"] == STEPS - 1, rows
     assert rows[1]["triton"] == 3 * (STEPS - 1), rows
+
+
+def test_an_explicit_group_never_agrees_again_on_one_ranks_dormant_weight():
+    rows = _spawn(2, "dormant")
+    assert all(r["triton"] == STEPS - 1 for r in rows), rows

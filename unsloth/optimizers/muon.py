@@ -1162,7 +1162,9 @@ class UnslothMuon(torch.optim.Optimizer):
         cards = zlib.crc32(
             repr(sorted({_stacking(p.device, self.ns_dtype) for p in params})).encode()
         )
-        state.same_cards = _agree_half_gram(state.table, state.wanted, pg, device, cards)
+        same = _agree_half_gram(state.table, state.wanted, pg, device, cards)
+        # Only DDP's own group proves replicas (same parameters, same grads); an explicit group may not.
+        state.same_cards = same and self.process_group is None
         if dist.get_rank(pg) == 0 and any(state.table.values()):
             print(
                 f"Unsloth: Muon half-Gram agreed on {sum(state.table.values())} of {len(state.table)} stacks across {dist.get_world_size(pg)} replicas."
