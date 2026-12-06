@@ -856,12 +856,17 @@ def _fp8_cublas_blockwise_ok(A, B, As, Bs, block_size, output_dtype):
     return index is not None and index not in _FP8_CUBLAS_BLOCKWISE_OFF
 
 
+@functools.lru_cache(maxsize = None)
+def _fp8_cublas_blockwise_arch(index):
+    return torch.cuda.get_device_capability(index)[0] == 9
+
+
 def _fp8_cublas_blockwise_device(A):
     # The CUDA index of A when it lives on an sm_90 GPU, else None.
     if A.device.type != "cuda":
         return None
     index = A.device.index if A.device.index is not None else torch.cuda.current_device()
-    return index if torch.cuda.get_device_capability(index)[0] == 9 else None
+    return index if _fp8_cublas_blockwise_arch(index) else None
 
 
 def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):

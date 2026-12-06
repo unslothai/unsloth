@@ -110,9 +110,11 @@ def sm90(monkeypatch):
 def test_device_gate_is_hopper_only(monkeypatch, capability, expect):
     # torch raises NotImplementedError for this recipe on every arch but sm_90.
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: capability)
+    F8._fp8_cublas_blockwise_arch.cache_clear()
     on_cuda = type("T", (), {"device": torch.device("cuda", 0)})()
     assert F8._fp8_cublas_blockwise_device(on_cuda) == expect
     assert F8._fp8_cublas_blockwise_device(torch.empty(1)) is None
+    F8._fp8_cublas_blockwise_arch.cache_clear()
 
 
 @pytest.mark.parametrize("shape", [(1024,), (1025,), (2, 1027), (1, 2048)])
