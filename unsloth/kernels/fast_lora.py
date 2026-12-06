@@ -691,12 +691,16 @@ def _take_skip_down(mlp):
 # dm = sum_tokens(dY * z) / norm. The norm comes from kernels/dora.py (factored, cached per optimizer step).
 # UNSLOTH_FUSED_DORA=0 keeps PEFT's forward for DoRA adapters.
 FUSED_DORA = os.environ.get("UNSLOTH_FUSED_DORA", "1") != "0"
+# The fused route takes the factored norm, so UNSLOTH_DORA_FACTORED_NORM=0 (PEFT's dense norm) keeps PEFT's forward.
+DORA_FACTORED_NORM = os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") != "0"
 DORA_FUSED_STATS = collections.Counter()  # fused: projection calls that ran the fused DoRA route
 
 
 def dora_blocks_fused(proj):
     """True when proj has a DoRA adapter and the fused DoRA route is off (patch time check)."""
-    return bool(getattr(proj, "lora_magnitude_vector", None)) and not FUSED_DORA
+    return bool(getattr(proj, "lora_magnitude_vector", None)) and not (
+        FUSED_DORA and DORA_FACTORED_NORM
+    )
 
 
 def _peft_dora_layer_class():
@@ -757,7 +761,7 @@ def _dora_scales(
     """Per projection (magnitude, detached norm) for an active DoRA adapter or None for plain LoRA; returns None
     when only PEFT's forward can run the block (dropout, lora_B or base bias, fan_in_fan_out, a float32 base under
     autocast, PEFT's eval-time DoRA cache, other variants, weights on another device)."""
-    if not FUSED_DORA or (_is_compiling() and not TRACE_LORA_FUNCTIONS):
+    if not (FUSED_DORA and DORA_FACTORED_NORM) or (_is_compiling() and not TRACE_LORA_FUNCTIONS):
         return None
     if module.__dict__.get(_BF16_AUTOCAST_ONLY, False) or _autocast_dtype_mismatch(X):
         return None
