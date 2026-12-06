@@ -11,6 +11,7 @@ if multiprocessing.parent_process() is not None or getattr(
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+import types  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -37,7 +38,10 @@ def _instrument():
     send, backward = PipelineStage.get_fwd_send_ops, PipelineStage.backward_one_chunk
 
     def get_fwd_send_ops(self, fwd_chunk_id):
-        outputs, _ = self.fwd_cache[fwd_chunk_id]
+        cache = self.__dict__.get("fwd_cache")
+        if cache is None:  # torch >= 2.15: no fwd_cache (it frees sent outputs itself)
+            return send(self, fwd_chunk_id)
+        outputs, _ = cache[fwd_chunk_id]
         state["tracked"][(self.stage_index, fwd_chunk_id)] = [
             t.untyped_storage() for t in outputs if isinstance(t, torch.Tensor) and t.dim() > 0
         ]
@@ -46,7 +50,7 @@ def _instrument():
     def backward_one_chunk(self, bwd_chunk_id, *args, **kwargs):
         live = 0
         for (k, chunk), storages in state["tracked"].items():
-            if chunk in self.fwd_cache and k == self.stage_index:
+            if chunk in self.__dict__.get("fwd_cache", {}) and k == self.stage_index:
                 for s in storages:
                     # One reference is ours: more means a tensor still holds the data.
                     if torch._C._storage_Use_Count(s._cdata) > 1:
@@ -244,7 +248,8 @@ def test_pp2_freed_sent_outputs_bit_identical(arch, schedule, gc):
         f"{arch} {schedule} gc={gc}: rank 0 sent outputs live at a backward: kept {kept['held']} B, "
         f"freed {freed['held']} B; outputs freed {freed['freed']} ({freed['freed_bytes']} B)"
     )
-    if schedule == "interleaved1f1b":
+    if schedule == "interleaved1f1b" or not ppn._torch_keeps_sent_outputs():
+        # Multi-stage schedules, and torch >= 2.15 (frees sent outputs itself): torch's own stage.
         assert freed["freed"] == 0 and "_FreeingStage" not in freed["stage_classes"], freed
         return
     assert "_FreeingStage" in freed["stage_classes"], freed["stage_classes"]
@@ -273,6 +278,57 @@ def test_pp2_variable_length_keeps_one_built_schedule():
         print(
             f"rank {rank}: recv buffers held cap 4 {[r['held'] for r in four]} B, cap 1 {[r['held'] for r in one]} B"
         )
+        if max(r["held"] for r in four) == 0:
+            continue  # torch >= 2.15 allocates receive buffers just in time: none held between steps
         assert max(r["held"] for r in one) < max(r["held"] for r in four)
         for r in one:
             assert r["held"] * 32 == one[2]["held"] * r["seq"], one
+
+
+def _fake_layout(monkeypatch, native_release):
+    """A PipelineStage without fwd_cache (torch 2.15 layout), optionally with release_fwd_send_outputs."""
+    from torch.distributed.pipelining import PipelineStage
+
+    ppn._torch_keeps_sent_outputs.cache_clear()
+    if native_release:
+        monkeypatch.setattr(
+            PipelineStage, "release_fwd_send_outputs", lambda self, i: None, raising = False
+        )
+    else:
+        for cls in PipelineStage.__mro__:
+            if "release_fwd_send_outputs" in cls.__dict__:
+                monkeypatch.delattr(cls, "release_fwd_send_outputs")
+        # __init__s that no longer create fwd_cache.
+        for cls in PipelineStage.__mro__:
+            code = getattr(cls.__dict__.get("__init__"), "__code__", None)
+            if code is not None and "fwd_cache" in code.co_names:
+                monkeypatch.setattr(cls, "__init__", lambda self, *a, **k: None)
+
+
+@pytest.mark.parametrize("native_release", [True, False])
+def test_stage_without_fwd_cache_keeps_torch_stage(monkeypatch, native_release):
+    """torch 2.15 removed PipelineStage.fwd_cache (and frees sent outputs itself): GPipe / 1F1B training stages
+    fall back to torch's own PipelineStage instead of _FreeingStage."""
+    from torch.distributed.pipelining import PipelineStage, Schedule1F1B, ScheduleGPipe
+
+    _fake_layout(monkeypatch, native_release)
+    try:
+        for cls in (ScheduleGPipe, Schedule1F1B):
+            assert ppn._stage_class(False, True, cls) is PipelineStage
+    finally:
+        monkeypatch.undo()
+        ppn._torch_keeps_sent_outputs.cache_clear()
+    if ppn._torch_keeps_sent_outputs():  # this torch's own layout (2.10 - 2.14) still frees
+        assert ppn._stage_class(False, True, Schedule1F1B).__name__ == "_FreeingStage"
+
+
+def test_freeing_stage_without_fwd_cache_sends_unchanged(monkeypatch):
+    """A _FreeingStage on a stage with no fwd_cache returns torch's send ops untouched (no AttributeError)."""
+    from torch.distributed.pipelining import PipelineStage
+
+    ops = [types.SimpleNamespace(tensor = torch.ones(2, 3))]
+    monkeypatch.setattr(PipelineStage, "get_fwd_send_ops", lambda self, i: ops)
+    stage = object.__new__(ppn._freeing_stage_class())
+    stage._has_backward = True
+    assert stage.get_fwd_send_ops(0) is ops
+    assert torch.equal(ops[0].tensor, torch.ones(2, 3))
