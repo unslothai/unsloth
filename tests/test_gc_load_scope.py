@@ -311,6 +311,41 @@ def test_accelerator_memory_probe_without_torch(scope, monkeypatch):
     assert scope._accelerator_memory_in_use() is False
 
 
+def test_fla_routing_inside_load_leaves_heap_unfrozen(scope, monkeypatch):
+    # _route_fla_kernel thaws for its gc.get_referrers walk; its refreeze must not outlive the load.
+    pytest.importorskip("torch")
+    import sys
+    import types
+
+    package = types.ModuleType("_ugc_load_pkg")
+    package.__path__ = [os.path.dirname(_SCOPE_PATH)]
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    monkeypatch.setitem(sys.modules, package.__name__ + "._gc_load_scope", scope)
+    spec = importlib.util.spec_from_file_location(
+        package.__name__ + "._block_compile",
+        os.path.join(os.path.dirname(_SCOPE_PATH), "_block_compile.py"),
+    )
+    block = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, block)
+    spec.loader.exec_module(block)
+
+    chunk = types.ModuleType("fake_load.fla.ops.gated_delta_rule.chunk")
+    chunk.chunk_gated_delta_rule = lambda *a, **kw: ("fla", None)
+    monkeypatch.setitem(sys.modules, chunk.__name__, chunk)
+    kernel = chunk.chunk_gated_delta_rule
+
+    def torch_chunk_gated_delta_rule(*args, **kwargs):
+        return kernel(*args, **kwargs)
+
+    modeling = types.ModuleType("fake_load_modeling")
+    modeling.torch_chunk_gated_delta_rule = torch_chunk_gated_delta_rule
+    monkeypatch.setitem(sys.modules, modeling.__name__, modeling)
+    with scope.unsloth_gc_load_scope():
+        assert block._route_fla_kernel() >= 1
+        assert scope._heap_frozen()
+    assert not scope._heap_frozen()
+
+
 def _decorators(tree, class_name):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == class_name:
