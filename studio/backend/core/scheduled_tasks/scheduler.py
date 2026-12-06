@@ -191,11 +191,15 @@ def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_m
 
 def _run_instructions(task: dict, now_ms: int) -> str:
     from core.agents_md import agents_md_text
+    from core.project_instructions import project_instructions_text
     from storage import studio_db
 
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
-    instructions = project["instructions"].strip() if project and not project["archived"] else ""
+    # File or typed, with the project's variables, then {{$date}} and the rest in the task's timezone, as Chat does.
+    instructions = _resolve_prompt_variables(
+        project_instructions_text(project), None, task, now_ms
+    ).strip()
     chat_settings = (_target_chat(task) or {}).get("settings")
     # Read as Chat does: a snapshot or prompt of the wrong type is absent.
     chat_settings = chat_settings if isinstance(chat_settings, dict) else {}
