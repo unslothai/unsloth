@@ -1444,13 +1444,15 @@ class UnslothMuon(torch.optim.Optimizer):
         instead run collectives inside every iteration and repeat the whole matmul chain on every rank."""
         meshes = {}
         for p, g, buf, spec in members:
-            if spec not in meshes:
-                meshes[spec] = []
-            meshes[spec].append((p, g, buf))
-        for (mesh, dim), items in meshes.items():
-            self._owner_ns_mesh(group, mesh, dim, items, lr)
+            # CPUOffloadPolicy (cpu_offload_units: only some units) keeps shards on the host.
+            key = (*spec, p.to_local().device)
+            if key not in meshes:
+                meshes[key] = []
+            meshes[key].append((p, g, buf))
+        for (mesh, dim, host), items in meshes.items():
+            self._owner_ns_mesh(group, mesh, dim, host, items, lr)
 
-    def _owner_ns_mesh(self, group, mesh, dim, items, lr):
+    def _owner_ns_mesh(self, group, mesh, dim, host, items, lr):
         import torch.distributed as dist
 
         momentum, nesterov = group["momentum"], group["nesterov"]
@@ -1461,16 +1463,21 @@ class UnslothMuon(torch.optim.Optimizer):
         lp = [p.to_local() for p, _, _ in items]
         lg = [g.to_local() for _, g, _ in items]
         lb = [buf.to_local() for _, _, buf in items]
-        device = lp[0].device
+        device = host
+        if host.type != mesh.device_type:
+            # NCCL takes device tensors only: rows travel and Newton-Schulz runs on the mesh device.
+            device = torch.device(
+                mesh.device_type, getattr(torch, mesh.device_type).current_device()
+            )
         dtype = _ns_dtype(device, self.ns_dtype)
         stack_dtype = torch.float32 if dtype == torch.float16 else dtype
         spans = [_row_spans(m, world) for m, _ in shapes]
         for t, (m, n), span in zip(lp, shapes, spans):
             lo, hi = span[rank]
-            if tuple(t.shape) != (hi - lo, n) or t.device != device:
+            if tuple(t.shape) != (hi - lo, n):
                 raise RuntimeError(
-                    f"Unsloth: Muon expected rows {lo}:{hi} of a {m} x {n} weight on {device}, "
-                    f"got a local shard of shape {tuple(t.shape)} on {t.device}."
+                    f"Unsloth: Muon expected rows {lo}:{hi} of a {m} x {n} weight, "
+                    f"got a local shard of shape {tuple(t.shape)}."
                 )
         torch._foreach_lerp_(lb, lg, 1 - momentum)
         owners = _assign_owners(shapes, world)
@@ -1479,7 +1486,7 @@ class UnslothMuon(torch.optim.Optimizer):
         decay = None
         if weight_decay != 0 and lr != 0:
             # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
-            decay = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
+            decay = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = host)
         adjust_lr_fn = group["adjust_lr_fn"]
 
         def send_rows(owned):
@@ -1505,7 +1512,7 @@ class UnslothMuon(torch.optim.Optimizer):
                 # The same ops as _ns_chunk, so the owner stacks exactly what one process would.
                 if not nesterov:
                     torch._foreach_copy_(views, b_)
-                elif all(g.dtype == stack_dtype for g in g_):
+                elif host == device and all(g.dtype == stack_dtype for g in g_):
                     torch._foreach_copy_(views, g_)
                     torch._foreach_lerp_(views, b_, momentum)
                 else:
@@ -1579,6 +1586,8 @@ class UnslothMuon(torch.optim.Optimizer):
             work, back, ret, owned = pending
             work.wait()
             del back
+            if host != device:
+                ret = ret.to(host)
             buckets, offset = {}, 0
             for i in [i for o in range(world) for i in owned[o]]:
                 k = lp[i].numel()
