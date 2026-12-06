@@ -959,6 +959,20 @@ def _case_replicated_int8_rank_parity(rank, world, tmp):
     }
 
 
+def _case_any_rank_mesh_scope(rank, world, tmp):
+    """Pipeline x data parallel: each rank is its own data parallel group (a "pp" x "dp" = 2 x 1 mesh)."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth_models_loader import load_models_module
+
+    native = load_models_module("fsdp2_native")
+    cpu = torch.device("cpu")
+    dp = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))["dp"]
+    return {
+        "dp": native._any_rank([rank == 0, False], cpu, dp),
+        "world": native._any_rank([rank == 0, False], cpu, init_device_mesh("cpu", (world,))),
+    }
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -1263,6 +1277,21 @@ def test_fsdp2_replicated_int8_state_matches_on_every_rank():
     assert res["int8_ok"] == [None, None, True], res
     assert res["devices"] == ["cpu", "cpu", "cpu"], res
     assert not any(res["offloaded"]) and not any(res["host_copies"]), res
+
+
+def test_fsdp2_replicated_int8_any_rank_stays_in_the_shard_mesh():
+    """The int8 drop decision is OR-ed over the shard mesh only: a pipeline stage's layers never follow another
+    stage's (its replicated layer list differs, so a world-wide reduction would mismatch)."""
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("torch without gloo")
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_any_rank_mesh_scope", tmp)
+    for res in results:
+        assert res is not None and "error" not in res, res
+    assert [r["dp"] for r in results] == [[True, False], [False, False]], results
+    assert [r["world"] for r in results] == [[True, False], [True, False]], results
 
 
 @pytest.mark.parametrize("kind", ["llama", "moe_file"])

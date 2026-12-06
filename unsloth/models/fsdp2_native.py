@@ -1007,7 +1007,12 @@ def _drop_packed_state_caches(model, params):
                 pass
 
 
-def _restore_offloaded_replicated(model, params, device):
+def _restore_offloaded_replicated(
+    model,
+    params,
+    device,
+    mesh = None,
+):
     """Replicated packed GGUF layers (ignored by fully_shard) before _place_replicated moves them to the shard
     device. Offloaded blocks come back as the layer's own storage, straight on the shard device (home can be
     cuda:0 while the shard device is cuda:LOCAL_RANK or the CPU; copying through home would allocate the whole
@@ -1042,7 +1047,7 @@ def _restore_offloaded_replicated(model, params, device):
             (moved or stale)
             and (codes is not None or module.__dict__.get("_unsloth_gguf_int8_ok") is True)
         )
-    changes = _any_rank(changes)
+    changes = _any_rank(changes, device, mesh)
     retag = []
     for module, change in zip(layers, changes):
         if change:
@@ -1086,8 +1091,13 @@ def _retag_replicated(layers):
         _set_type_tag(module)
 
 
-def _any_rank(flags):
-    """Element-wise OR of a list of bools over every rank (the replicated layers are the same list on each)."""
+def _any_rank(
+    flags,
+    device,
+    mesh = None,
+):
+    """Element-wise OR of a list of bools over the ranks of `mesh` (the world when None). Scoped to the mesh: under
+    pipeline x data parallel each stage holds other layers, and only its data parallel peers share the list."""
     import torch.distributed as dist
 
     if (
@@ -1096,7 +1106,9 @@ def _any_rank(flags):
         or dist.get_world_size() <= 1
     ):
         return list(flags)
-    return [not v for v in _all_ranks_agree([not f for f in flags], None)]
+    return [
+        v == 0 for v in _agree_min_over_ranks(dist, device, [0 if f else 1 for f in flags], mesh)
+    ]
 
 
 def _same_device(a, b):
@@ -3121,7 +3133,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     f"parameters replicated; this is torch {torch.__version__}."
                 )
             placed = [p for p in replicated if id(p) not in on_cpu]
-            retag = _restore_offloaded_replicated(model, placed, device)
+            retag = _restore_offloaded_replicated(model, placed, device, mesh)
             _place_replicated(placed, device)
             _retag_replicated(retag)
         offload_units = config.cpu_offload_units if config.cpu_offload else None
