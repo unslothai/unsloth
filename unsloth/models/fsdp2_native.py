@@ -1008,37 +1008,95 @@ def _drop_packed_state_caches(model, params):
 
 
 def _restore_offloaded_replicated(model, params, device):
-    """Offloaded packed blocks kept replicated come back as the layer's own storage: moved by _place_replicated
-    instead, a rollout would keep a second device copy as its "host" copy. They go straight to the shard device:
-    home can be cuda:0 while the shard device is cuda:LOCAL_RANK or the CPU, and every rank would allocate the
-    whole weight there."""
+    """Replicated packed GGUF layers (ignored by fully_shard) before _place_replicated moves them to the shard
+    device. Offloaded blocks come back as the layer's own storage, straight on the shard device (home can be
+    cuda:0 while the shard device is cuda:LOCAL_RANK or the CPU; copying through home would allocate the whole
+    weight there from every rank). A host copy an earlier rollout kept is released (no offload follows in a
+    multi-rank world). Returns the layers whose blocks change device, for _retag_replicated after placement.
+
+    int8 codes (UNSLOTH_GGUF_LORA_INT8) are keyed on the device they were made on. One rule for every rank: when
+    a layer's codes or blocks change device on any rank, every rank drops its codes and the int8 decision, so the
+    next prepare_gguf_int8 decides again on each rank's own device. Otherwise rank 0 (home == shard device) kept
+    int8 plus both copies of the weight while the other ranks ran the packed path, and a compiled forward on
+    cuda:LOCAL_RANK read codes left on cuda:0."""
     try:
-        from .gguf_packed import _GGUF_OFFLOADED_LAYERS, _restore_gguf_packed, _set_type_tag
+        from .gguf_packed import _GGUF_OFFLOADED_LAYERS, _restore_gguf_packed
     except ImportError:
-        return 0
+        return []
     ids = {id(p) for p in params}
-    restored = 0
+    layers = []
     for module in model.modules():
         packed = module._parameters.get("weight_packed")
-        if packed is None or id(packed) not in ids:
-            continue
+        if packed is not None and id(packed) in ids:
+            layers.append(module)
+    changes = []
+    for module in layers:
+        home = module.__dict__.get("_unsloth_gguf_packed_home")
+        old = home if home is not None else module._parameters["weight_packed"].device
+        codes = module.__dict__.get("_unsloth_gguf_int8_codes")
+        moved = not _same_device(old, device)
+        stale = codes is not None and any(
+            isinstance(t, torch.Tensor) and not _same_device(t.device, device) for t in codes[2:]
+        )
+        changes.append(
+            (moved or stale)
+            and (codes is not None or module.__dict__.get("_unsloth_gguf_int8_ok") is True)
+        )
+    changes = _any_rank(changes)
+    retag = []
+    for module, change in zip(layers, changes):
+        if change:
+            for key in (
+                "_unsloth_gguf_int8_codes",
+                "_unsloth_packed_state",
+                "_unsloth_gguf_int8_ok",
+                "_unsloth_gguf_int8_auto_refused",
+            ):
+                module.__dict__.pop(key, None)
+        packed = module._parameters["weight_packed"]
         home = module.__dict__.get("_unsloth_gguf_packed_home")
         if home is None or _same_device(home, device):
-            # No home: drops a host copy an earlier rollout kept (no offload follows in a multi-rank world).
-            restored += _restore_gguf_packed(module)
-            continue
-        with torch.inference_mode(False), torch.no_grad():
-            packed.data = packed.data.to(device)
-        module.__dict__.pop("_unsloth_gguf_packed_home", None)
-        module.__dict__.pop("_unsloth_gguf_packed_host", None)
-        _GGUF_OFFLOADED_LAYERS.discard(module)
-        # As UnslothGGUFLinear._apply: int8 codes and their eligibility follow the packed weight's device.
-        module.__dict__.pop("_unsloth_gguf_int8_codes", None)
-        if module.__dict__.get("_unsloth_gguf_int8_ok") is True:
-            module.__dict__["_unsloth_gguf_int8_ok"] = False
+            # Same device: the single-device restore. No home: releases a kept host copy.
+            _restore_gguf_packed(module)
+        else:
+            host = packed.data
+            with torch.inference_mode(False), torch.no_grad():
+                if device.type == "cpu":
+                    # Pageable on a CPU mesh: the offload's pinned buffer would stay page-locked all run.
+                    packed.data = torch.empty(host.shape, dtype = host.dtype).copy_(host)
+                else:
+                    packed.data = host.to(device)
+            module.__dict__.pop("_unsloth_gguf_packed_home", None)
+            module.__dict__.pop("_unsloth_gguf_packed_host", None)
+            _GGUF_OFFLOADED_LAYERS.discard(module)
+        if not _same_device(module._parameters["weight_packed"].device, device):
+            retag.append(module)
+        elif home is not None and not _same_device(home, device):
+            retag.append(module)
+    return retag
+
+
+def _retag_replicated(layers):
+    """Type tags and dynamic-dim marks follow the blocks' device (as UnslothGGUFLinear._apply re-applies them)."""
+    if not layers:
+        return
+    from .gguf_packed import _set_type_tag
+
+    for module in layers:
         _set_type_tag(module)
-        restored += 1
-    return restored
+
+
+def _any_rank(flags):
+    """Element-wise OR of a list of bools over every rank (the replicated layers are the same list on each)."""
+    import torch.distributed as dist
+
+    if (
+        not flags
+        or not (dist.is_available() and dist.is_initialized())
+        or dist.get_world_size() <= 1
+    ):
+        return list(flags)
+    return [not v for v in _all_ranks_agree([not f for f in flags], None)]
 
 
 def _same_device(a, b):
@@ -3062,8 +3120,10 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     f"Unsloth: native FSDP2 needs torch with fully_shard(ignored_params) (2.7+) to keep "
                     f"parameters replicated; this is torch {torch.__version__}."
                 )
-            _restore_offloaded_replicated(model, replicated, device)
-            _place_replicated([p for p in replicated if id(p) not in on_cpu], device)
+            placed = [p for p in replicated if id(p) not in on_cpu]
+            retag = _restore_offloaded_replicated(model, placed, device)
+            _place_replicated(placed, device)
+            _retag_replicated(retag)
         offload_units = config.cpu_offload_units if config.cpu_offload else None
         if offload_units == "auto":
             offload_units = _auto_cpu_offload_units(

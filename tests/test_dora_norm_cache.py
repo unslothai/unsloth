@@ -30,6 +30,7 @@ def dora_mod(monkeypatch):
     original = getattr(original, "_unsloth_original", original)
     monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", original)
     monkeypatch.delenv("UNSLOTH_DORA_FACTORED_NORM", raising = False)
+    monkeypatch.delenv("UNSLOTH_DORA_NORM_CACHE", raising = False)
     spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_cache", _PATH)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
