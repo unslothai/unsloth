@@ -327,14 +327,16 @@ def common_prune_criteria(config: triton.Config, kwargs: dict, dtype):
     num_experts = kwargs["NUM_EXPERTS"]
     permute_x = kwargs["PERMUTE_X"]
     permute_y = kwargs["PERMUTE_Y"]
-    tokens_per_expert = num_tokens // num_experts
+    # NUM_TOKENS counts tokens before routing: each expert sees NUM_TOKENS * TOPK / NUM_EXPERTS rows on average.
+    rows_per_expert = num_tokens * kwargs.get("TOPK", 1) // num_experts
 
     MIN_BLOCK_SIZE_M = DEFAULT_M_BLOCK_SIZES[0]
     if exceeds_smem_capacity(
         num_stages, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, dtype, smem_size
     ):
         return True
-    if BLOCK_SIZE_M > tokens_per_expert * 2 and tokens_per_expert > MIN_BLOCK_SIZE_M:
+    # A row tile over twice the rows per expert mostly pads; the smallest tile is always kept.
+    if BLOCK_SIZE_M > max(2 * rows_per_expert, MIN_BLOCK_SIZE_M):
         return True
     if permute_x and permute_y:
         return True

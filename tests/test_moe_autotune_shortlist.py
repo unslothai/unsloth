@@ -213,3 +213,36 @@ def test_arch_lookup_is_cached(at, monkeypatch):
     assert at._current_device_arch() == "gfx1151"
     assert at._current_device_arch() == "gfx1151"
     assert len(calls) == 1
+
+
+def _m_sizes(at, kind, num_tokens, top_k, num_experts):
+    kw = _kwargs(kind, num_tokens = num_tokens, num_experts = num_experts)
+    kw["TOPK"] = top_k
+    fn = {
+        "fwd": at._prune_kernel_configs_fwd,
+        "dX": at._prune_dX_configs,
+        "dW": at._prune_kernel_configs_backward_dW,
+    }
+    return {c.kwargs["BLOCK_SIZE_M"] for c in fn[kind](_grid(at, kind), None, **kw)}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_row_tile_pruning_counts_top_k(at, kind):
+    # 1024 tokens, top-8 over 128 experts: 64 rows per expert, so a 128-row tile is not padding-bound.
+    assert _m_sizes(at, kind, 1024, 8, 128) == {64, 128}
+    # 1024 tokens, top-1 over 128 experts: 8 rows per expert; a 128-row tile is mostly padding.
+    assert _m_sizes(at, kind, 1024, 1, 128) == {64}
+    # Very few rows never prune the smallest tile.
+    assert _m_sizes(at, kind, 16, 1, 128) == {64}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_row_tile_pruning_without_top_k(at, kind):
+    # Callers that pass no TOPK count one row per token.
+    kw = _kwargs(kind, num_tokens = 1024, num_experts = 128)
+    fn = {
+        "fwd": at._prune_kernel_configs_fwd,
+        "dX": at._prune_dX_configs,
+        "dW": at._prune_kernel_configs_backward_dW,
+    }
+    assert {c.kwargs["BLOCK_SIZE_M"] for c in fn[kind](_grid(at, kind), None, **kw)} == {64}
