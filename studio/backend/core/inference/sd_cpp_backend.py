@@ -3410,8 +3410,8 @@ def _offload_vae_flags(
     sd.cpp evicts the denoiser's card copies for the decode, so on a CUDA / Vulkan card whose free VRAM Studio reads
     (an off-torch AMD / Intel card auto-offloads here) the VAE decodes on the card in the largest tile its free VRAM
     holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal the VAE moves
-    to the GPU, its tile sized from the host RAM left after the weights, and the text encoder joins it for the families
-    measured faster there when that RAM still has room (``metal_te_fits``). Otherwise (other
+    to the GPU, its tile sized from the host RAM left after the weights, and the text encoder joins it when
+    ``metal_te_fits``. Otherwise (other
     accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
     tile. A ``family`` with a measured whole decode first tries a tile covering its largest output (one tile = the
     untiled decode)."""

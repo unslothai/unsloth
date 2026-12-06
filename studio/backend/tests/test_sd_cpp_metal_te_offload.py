@@ -78,7 +78,6 @@ def test_measured_families_are_klein_and_qwen_image():
 
 @pytest.mark.parametrize("family", ["z-image", "flux.1", None])
 def test_other_families_keep_the_cpu_text_encoder(mac, tmp_path, family):
-    # Z-Image's short prompt encoded no faster on Metal (1.68 s CPU vs 1.76 s Metal on an M5 Max).
     mac(True)
     flags = _flags(tmp_path, family)
     assert "--clip-on-cpu" in flags
@@ -95,8 +94,7 @@ def test_metal_text_encoder_needs_room_after_the_vae_decode(mac, tmp_path):
 
 
 def test_metal_text_encoder_with_just_enough_room(mac, tmp_path):
-    # The VAE takes the largest tile that fits first (the measured 1536 px whole decode here); the text encoder
-    # needs METAL_TE_SPARE_MIB beside that buffer.
+    # The VAE takes the 1536 px whole decode first; the text encoder needs METAL_TE_SPARE_MIB beside it.
     whole = dict(args_mod.whole_vae_tiles("flux.2-klein", "metal", "/bin/sd-server"))
     decode = int(whole[1536] * args_mod.GPU_WHOLE_VAE_MARGIN)
     spare = 2 * VAE_MIB + decode + args_mod.METAL_TE_SPARE_MIB

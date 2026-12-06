@@ -1262,11 +1262,9 @@ def gpu_te_fits(free_mib: Optional[int], env: Optional[dict] = None) -> bool:
     return int(free_mib) >= GPU_TE_MIN_FREE_MIB
 
 
-# Apple Metal offload: the text encoder's weights stay in host RAM (unified memory) and only its compute runs on the GPU.
-# M5 Max, 1024 px, low_vram / cpu_offload argv, encode CPU -> Metal: FLUX.2 klein 4B 3.01 -> 1.50 s (peak footprint
-# +0.72 GiB), Qwen-Image 2.1 2.74 -> 1.02 s (footprint flat); Z-Image (short prompt) 1.68 -> 1.76 s, so it stays on CPU.
+# Families whose offload-load encode measured faster on Metal (weights stay in host RAM); Z-Image did not.
 METAL_OFFLOAD_TE_FAMILIES = frozenset({"flux.2-klein", "qwen-image-2.1"})
-# Host RAM the Metal text encoder needs left after the VAE decode buffer: about 2.8x the measured footprint rise.
+# About 2.8x the measured klein footprint rise.
 METAL_TE_SPARE_MIB = 2048
 
 
@@ -1278,10 +1276,9 @@ def metal_te_fits(
     whole_tiles: Sequence[tuple[int, int]] = (),
     env: Optional[dict] = None,
 ) -> bool:
-    """True when an Apple Metal offload load may run the text encoder on the GPU: a ``METAL_OFFLOAD_TE_FAMILIES``
-    family whose VAE decodes on Metal (``tile``), with ``METAL_TE_SPARE_MIB`` of host RAM (``spare_mib``, after the
-    offloaded weights and the reserve) left beside the decode buffer ``gpu_vae_tile_size`` priced for ``tile``.
-    ``UNSLOTH_SD_CPP_TE_GPU``: 0 / off keeps it on the CPU."""
+    """True when a Metal offload load may encode on the GPU: a ``METAL_OFFLOAD_TE_FAMILIES`` family whose VAE decodes
+    on Metal (``tile``), with ``METAL_TE_SPARE_MIB`` of host RAM (``spare_mib``) left beside the VAE and its decode
+    buffer. ``UNSLOTH_SD_CPP_TE_GPU``: 0 / off keeps it on the CPU."""
     forced = ((env if env is not None else os.environ).get(GPU_TE_ENV) or "").strip().lower()
     name = (family or "").strip().lower()
     if forced in ("0", "off", "false", "no") or spare_mib is None or not tile:
