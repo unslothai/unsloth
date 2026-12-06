@@ -1178,10 +1178,11 @@ class UnslothTrainer:
     def _create_progress_callback(self):
         """Create a TrainerCallback for progress tracking. Reused by all training branches."""
         from transformers import TrainerCallback
-        from core.training.startup_progress import TrainingStartupProgress
+        from core.training.startup_progress import CheckpointKeepStatus, TrainingStartupProgress
 
         trainer_ref = self
         startup = TrainingStartupProgress()
+        keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
@@ -1211,7 +1212,7 @@ class UnslothTrainer:
                 cls._eval_last_report = 0.0
                 # An empty status is ignored downstream, so the UI would stay on "Evaluating...".
                 if had_status and not trainer_ref.should_stop:
-                    trainer_ref._update_progress(status_message = "Training in progress...")
+                    trainer_ref._update_progress(status_message = keep.status())
 
             def on_prediction_step(
                 self,
@@ -1298,7 +1299,16 @@ class UnslothTrainer:
                     eval_loss = logs.get("eval_loss", None),
                     is_run_summary = is_run_summary,
                     offload = trainer_ref._offload_snapshot(),
-                    status_message = "" if trainer_ref.should_stop else startup.log(logs) or "",
+                    status_message = (
+                        ""
+                        if trainer_ref.should_stop
+                        else keep.update(
+                            startup.log(logs),
+                            kwargs.get("model") or trainer_ref.model,
+                            startup.loss_reported,
+                        )
+                        or ""
+                    ),
                 )
 
             def on_epoch_end(self, args, state, control, **kwargs):
