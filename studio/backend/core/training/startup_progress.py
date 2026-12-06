@@ -55,3 +55,39 @@ class TrainingStartupProgress:
             return None
         self.loss_reported = True
         return ACTIVE
+
+
+def _decoder_layer_count(model):
+    config = getattr(model, "config", None)
+    get_text = getattr(config, "get_text_config", None)
+    try:
+        config = get_text() if callable(get_text) else config
+    except Exception:
+        pass
+    count = getattr(config, "num_hidden_layers", None)
+    return count if isinstance(count, int) and count > 0 else None
+
+
+def checkpoint_keep_note(model):
+    """Core's keep-layers decision ("auto" by default on one CUDA GPU) for the status line, or None when every
+    decoder layer is recomputed. Read from the per-layer marker Core sets, not from its printed text."""
+    if model is None or not callable(getattr(model, "modules", None)):
+        return None
+    try:
+        kept = sum(1 for m in model.modules() if m.__dict__.get("_unsloth_skip_checkpoint"))
+    except Exception:
+        return None
+    if not kept:
+        return None
+    total = _decoder_layer_count(model)
+    of_total = f" of {total}" if total and total >= kept else ""
+    return (
+        f"Gradient checkpointing keeps {kept}{of_total} decoder layers' activations in spare VRAM "
+        "instead of recomputing them (faster steps)."
+    )
+
+
+def active_status(model):
+    """ACTIVE, plus the keep-layers decision when Core kept any layer."""
+    note = checkpoint_keep_note(model)
+    return f"{ACTIVE} {note}" if note else ACTIVE
