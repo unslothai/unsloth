@@ -63,6 +63,7 @@ from core.inference.mcp_images import (
     png_payloads_per_result,
     trim_image_turns,
 )
+from core.inference.context_usage_tool import CONTEXT_USAGE_TOOL_NAME
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
@@ -1819,6 +1820,25 @@ def run_safetensors_tool_loop(
                             # Doubled: pending args can hold base64, minified JSON or code, which cannot be priced exactly.
                             + 2 * _dense_tokens(pending_args),
                         ) // (len(pending) + 1)
+                    if (
+                        context_length
+                        and _decision.tool_name == CONTEXT_USAGE_TOOL_NAME
+                        and _accepts_kwarg(execute_tool, "context_usage")
+                    ):
+                        # No tokenizer here: the last reported prompt count plus an estimate of the tail.
+                        kwargs["context_usage"] = {
+                            "context_window": int(context_length),
+                            "tokens_used": int(
+                                _spent_prompt_tokens(
+                                    conversation,
+                                    tools,
+                                    generation_stats_holder,
+                                    prompt_dense_tokens,
+                                )
+                            ),
+                            "exact": False,
+                            "messages": len(conversation),
+                        }
                     if _accepts_output_callback(execute_tool):
                         kwargs["output_callback"] = _output_callback
                     kwargs.update(_search_images_kwargs(execute_tool, _decision.tool_name))
