@@ -3191,6 +3191,10 @@ def _region_finish(module, y):
     return y
 
 
+def _region_views_cleanup_hook(module, args, output):
+    _head_param_views(module, install = False)
+
+
 def _region_post_hook(module, args, output):
     _head_param_views(module, install = False)
     if module.__dict__.get("_unsloth_tp_gathered"):
@@ -4519,6 +4523,12 @@ def apply_tensor_parallel(
                 module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
         module.register_forward_pre_hook(_region_pre_hook, with_kwargs = True)
         module.register_forward_hook(_region_post_hook)
+        if region.head_params or region.child_params:
+            # Also on a raising forward (checkpoint early stop ends the recompute inside it): drop the views.
+            try:
+                module.register_forward_hook(_region_views_cleanup_hook, always_call = True)
+            except TypeError:  # torch without always_call
+                pass
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
         # Dropout masks are drawn from the ranks' own RNG in lockstep: start every tp rank from rank 0's state.
         _sync_rng(group, dist_rank0 = _global_rank0(group))
