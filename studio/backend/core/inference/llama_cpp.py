@@ -8585,6 +8585,10 @@ _PINNED_HOST_SAFE_FRAC_WINDOWS = 0.4
 # pressure (RTX 5090, Qwen4-35B-A3B UD-Q4_K_XL, prebuilt b12966: mmap 73 tok/s vs --load-mode none 151
 # with no pressure; 36-38 vs 132-134 with 18 GiB available). "off" keeps the share cap above.
 _WIN_MOE_PIN_ENV = "UNSLOTH_WIN_MOE_PIN"
+# RAM a Windows MoE pin past the share cap must leave free: max(4 GiB, 15% of total RAM). Short of it the
+# share cap above decides, as before.
+_WIN_MOE_PIN_FREE_MIB = 4096
+_WIN_MOE_PIN_FREE_FRAC = 0.15
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
@@ -19101,7 +19105,25 @@ class LlamaCppBackend:
             return True
         if self._win_moe_pin_ignores_share():
             # The growth fits the available RAM (checked above); the share cap would keep mmap.
-            return True
+            # Pin past the share only while RAM stays free beside it (_WIN_MOE_PIN_FREE_*).
+            avail = fit_kwargs.get("avail_mib")
+            if avail is None:
+                avail = self._available_system_memory_mib()
+            keep_free = max(_WIN_MOE_PIN_FREE_MIB, int(total * _WIN_MOE_PIN_FREE_FRAC))
+            if (
+                avail is not None
+                and self._fit_derived_load_mode(
+                    **{
+                        **fit_kwargs,
+                        "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
+                        # The fit grants avail minus its headroom; grant avail minus keep_free.
+                        "avail_mib": int(avail) - keep_free + _HOST_RAM_HEADROOM_MIB,
+                        "announce": False,
+                    }
+                )
+                == self._FIT_LOAD_MODE
+            ):
+                return True
         frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
         if (
             self._fit_derived_load_mode(
