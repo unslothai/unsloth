@@ -27,7 +27,12 @@ def _core_from_this_checkout(monkeypatch):
 
     monkeypatch.setattr(pp, "_core_file", _core_file)
     monkeypatch.setattr(pp, "_CORE_MODULES", {})
-    for key in ("UNSLOTH_FSDP2_CPU_OFFLOAD", "UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION", _UNITS):
+    for key in (
+        "UNSLOTH_FSDP2_CPU_OFFLOAD",
+        "UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION",
+        _UNITS,
+        "UNSLOTH_FSDP2_BNB_LOCAL",
+    ):
         monkeypatch.delenv(key, raising = False)
     yield
 
@@ -54,6 +59,7 @@ def _host(
         "sm": sm,
         "transformers": (5, 0),
         "host_available_gb": ram,
+        "bnb_steps_cpu": True,
     }
 
 
@@ -164,3 +170,19 @@ def test_explicit_fsdp2_gets_cpu_offload_only_when_shards_do_not_fit():
 
 def test_launcher_passes_the_offload_env_to_ranks():
     assert _UNITS in parallel_launch._PLAN_ENV
+
+
+def test_bnb_optimizer_cpu_fallback_keeps_layer_split(monkeypatch):
+    # bitsandbytes without CPU 8-bit Adam: Core steps the offloaded shards with fp32 AdamW, about 4x the state.
+    old_bnb = dict(_host(), bnb_steps_cpu = False)
+    assert pp.plan({"parallel_mode": "auto"}, old_bnb, _model(*_BIG))["mode"] == "layer_split"
+    assert (
+        pp.plan({"parallel_mode": "auto", "optim": "adamw_torch"}, old_bnb, _model(*_BIG))["mode"]
+        == "fsdp2"
+    )
+    assert (
+        pp.plan({"parallel_mode": "auto", "optim": "lion_8bit"}, _host(), _model(*_BIG))["mode"]
+        == "layer_split"
+    )
+    monkeypatch.setenv("UNSLOTH_FSDP2_BNB_LOCAL", "0")
+    assert pp.plan({"parallel_mode": "auto"}, _host(), _model(*_BIG))["mode"] == "layer_split"

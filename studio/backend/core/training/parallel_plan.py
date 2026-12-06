@@ -223,6 +223,7 @@ def detect_host(max_age_s: float = 5.0) -> dict:
         "transformers": _transformers_version(),
         "torch": _torch_version(),
         "host_available_gb": _host_available_gb(),
+        "bnb_steps_cpu": _bnb_steps_cpu(),
     }
     with _HOST_LOCK:
         _HOST_CACHE.update(at = time.monotonic(), value = host)
@@ -252,6 +253,16 @@ def _torch_version() -> tuple:
         return (int(major), int(minor))
     except Exception:  # noqa: BLE001
         return (0, 0)
+
+
+def _bnb_steps_cpu() -> bool:
+    """bitsandbytes 0.50+ steps 8-bit Adam on CPU tensors (Core's fsdp2_bnb_optim.bnb_steps_cpu_tensors)."""
+    try:
+        from importlib.metadata import version
+        major, minor = version("bitsandbytes").split(".")[:2]
+        return (int(major), int("".join(ch for ch in minor if ch.isdigit()) or 0)) >= (0, 50)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _transformers_version() -> tuple:
@@ -1089,7 +1100,12 @@ def _fsdp2_offload_fraction() -> float:
     return min(max(value, 0.0), 1.0)
 
 
-def _fsdp2_cpu_offload_fit(model: dict, host: dict, gpus: list) -> Optional[dict]:
+_BNB_LOCAL_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit", "paged_adamw_32bit")
+
+
+def _fsdp2_cpu_offload_fit(
+    model: dict, host: dict, gpus: list, optim: Optional[str]
+) -> Optional[dict]:
     """{"host_gb", "gpu_gb"} when a full fine-tune whose FSDP2 shards do not fit fits with Core's auto CPU offload
     units, else None. Host RAM is gated like Core's parallel_auto._offload_plan streamed layers."""
     if model.get("mode") != "full":
@@ -1097,6 +1113,14 @@ def _fsdp2_cpu_offload_fit(model: dict, host: dict, gpus: list) -> Optional[dict
     flag = str(os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD", "")).strip().lower()
     # The launcher keeps a server-set UNITS, so an explicit 0 there would leave the shards on the GPU.
     if flag in _FALSY or str(os.environ.get(_FSDP2_OFFLOAD_UNITS_ENV, "")).strip() == "0":
+        return None
+    name = str(optim or "adamw_8bit").strip().lower()
+    if ("8bit" in name or "bnb" in name or name.startswith("paged_")) and not (
+        name in _BNB_LOCAL_OPTIMS
+        and host.get("bnb_steps_cpu") is True
+        and str(os.environ.get("UNSLOTH_FSDP2_BNB_LOCAL", "1")).strip().lower() not in _FALSY
+    ):
+        # Core's _swap_bnb_optimizer moves CPU shards to fp32 torch AdamW, about 4x the 8-bit state estimated here.
         return None
     world = len(gpus)
     need = model.get("required_gb")
@@ -1475,7 +1499,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             except ParallelPlanError:
                 pass
         offload_fit = (
-            _fsdp2_cpu_offload_fit(model, host, gpus)
+            _fsdp2_cpu_offload_fit(model, host, gpus, request.get("optim"))
             if core.get(FSDP2) and not _fits(need, [largest])
             else None
         )
@@ -1609,7 +1633,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         )
     # An FSDP2 request whose shards do not fit gets the CPU offload Automatic would plan.
     offload_fit = (
-        _fsdp2_cpu_offload_fit(model, host, gpus)
+        _fsdp2_cpu_offload_fit(model, host, gpus, request.get("optim"))
         if requested == FSDP2 and offload is None
         else None
     )
