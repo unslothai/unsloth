@@ -72,6 +72,14 @@ def _qwen3_moe():
     )
 
 
+def _checkpoint(tmp_path):
+    saved = {}
+    for file in sorted(os.listdir(tmp_path / "ckpt")):
+        if file.endswith(".safetensors"):
+            saved.update(safetensors_torch.load_file(os.path.join(tmp_path / "ckpt", file)))
+    return saved
+
+
 def _built(factory, tmp_path):
     torch.manual_seed(0)
     model = factory().float()
@@ -81,10 +89,7 @@ def _built(factory, tmp_path):
     if not any(n.endswith("mlp.experts.gate_up_proj") for n, _ in model.named_parameters()):
         pytest.skip(reason = "transformers < 5 keeps per-expert modules: nothing to revert")
     model.save_pretrained(tmp_path / "ckpt", safe_serialization = True)
-    saved = {}
-    for file in sorted(os.listdir(tmp_path / "ckpt")):
-        if file.endswith(".safetensors"):
-            saved.update(safetensors_torch.load_file(os.path.join(tmp_path / "ckpt", file)))
+    saved = _checkpoint(tmp_path)
     # Persistent buffers (router e_score_correction_bias) are not walked by this parameter stream.
     buffers = {n for n, _ in model.named_buffers()}
     return model, {k: v for k, v in saved.items() if k not in buffers}
@@ -162,4 +167,10 @@ def test_async_refit_streams_deepseek_v3_checkpoint_names(tmp_path, fused_ok):
         trainer, "_streaming_iter"
     ), "fused DeepSeek V3 refit was left to TRL's runtime names"
     streamed = {n: t.detach().clone() for n, t in trainer._streaming_iter()}
-    assert sorted(streamed) == sorted(saved)
+    # The refit stream also carries persistent buffers, which vLLM's DeepSeek loader reads as weights: the full
+    # checkpoint, router e_score_correction_bias included, not the parameter-only set above.
+    checkpoint = _checkpoint(tmp_path)
+    assert any(n.endswith("mlp.gate.e_score_correction_bias") for n in streamed)
+    assert sorted(streamed) == sorted(checkpoint)
+    for name, tensor in checkpoint.items():
+        torch.testing.assert_close(streamed[name], tensor, rtol = 0, atol = 0)
