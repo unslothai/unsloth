@@ -324,7 +324,7 @@ _add(
             ),
         },
         notes = "weight quantized every forward (it trains); codes reused for the input gradient; nothing "
-        "cached across steps; the 1/64 rows with the largest |x| (packed-sequence attention sinks) run 16-bit",
+        "cached across steps; the 1/16 rows with the largest int8 scale (packed-sequence attention sinks) run 16-bit; the sm80 / sm120 timings predate that (UNSLOTH_INT8_TRAINING_HP_ROWS=0 reproduces them)",
     )
 )
 _add(
