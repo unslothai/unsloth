@@ -25,6 +25,8 @@ mod desktop_updater;
 mod diagnostics;
 mod gpu_rendering;
 mod install;
+#[cfg(target_os = "linux")]
+mod linux_speech;
 mod install_watchdog;
 mod keep_awake;
 #[cfg(target_os = "linux")]
@@ -1495,6 +1497,10 @@ fn cleanup_child_processes(app: &tauri::AppHandle) {
     if *done {
         return;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(playback) = app.try_state::<Mutex<linux_speech::Playback>>() {
+        linux_speech::stop_before_exit(&playback);
+    }
     {
         let diagnostics_state = app
             .try_state::<diagnostics::DiagnosticsState>()
@@ -2541,6 +2547,12 @@ fn main() {
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
             appimage_webkit::missing_media_codec_packages,
+            #[cfg(target_os = "linux")]
+            linux_speech::linux_system_voice_available,
+            #[cfg(target_os = "linux")]
+            linux_speech::start_linux_system_voice,
+            #[cfg(target_os = "linux")]
+            linux_speech::stop_linux_system_voice,
             browser_webview::browser_view_supported,
             browser_webview::browser_view_show,
             browser_webview::browser_view_open_background,
@@ -2668,6 +2680,8 @@ fn main() {
             handler(invoke)
         })
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            app.manage(std::sync::Mutex::new(linux_speech::Playback::default()));
             // Resolve here, before any window path can ask: this consumes the relaunch marker.
             let launched_hidden = was_launched_hidden(app.handle().clone());
             #[cfg(not(target_os = "macos"))]
