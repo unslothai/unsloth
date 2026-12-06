@@ -128,6 +128,22 @@ def test_fused_vs_fp64_oracle(case, dtype, unit):
 
 
 @cuda
+def test_mixed_dtype_keys_stay_fp32():
+    """16-bit queries with fp32 keys (an fp32 k_proj): keys must not be rounded to 16 bits."""
+    q, k, w = _inputs(1, 200, 100, 8, 64, _dtype(), "cuda", seed = 3)
+    k = k.float() + 1e-3 * torch.randn_like(k, dtype = torch.float32)
+    got = IS.indexer_score(q, k, w, 2)
+    ref = _old_score(q, k, w, 2)
+    exact = _oracle(q, k, w, 2)
+    mask = torch.isfinite(exact)
+    err_got = (got.double() - exact)[mask].abs()
+    err_ref = (ref.double() - exact)[mask].abs()
+    tol = 64 * torch.finfo(torch.float32).eps * exact[mask].abs().max().item() * (1 + 8 * 64 / 512)
+    assert err_got.max().item() <= tol, (err_got.max().item(), tol)
+    assert err_got.mean().item() <= 1.5 * err_ref.mean().item() + 1e-12
+
+
+@cuda
 def test_negative_control_fails():
     q, k, w = _inputs(1, 128, 64, 8, 64, _dtype(), "cuda")
     got = IS.indexer_score(q, k, w, 2) * (1 + 2**-7)

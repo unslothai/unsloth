@@ -152,9 +152,17 @@ def _fused_supported(q, index_k, weights):
     if q.shape[-1] > 256 or q.shape[-1] != index_k.shape[-1]:
         return False
     # bf16 tensor-core dot needs sm80+.
-    if q.dtype == torch.bfloat16 and torch.cuda.get_device_capability(q.device)[0] < 8:
+    if (
+        _dot_dtype(q, index_k) == torch.bfloat16
+        and torch.cuda.get_device_capability(q.device)[0] < 8
+    ):
         return False
     return True
+
+
+def _dot_dtype(q, index_k):
+    # Mixed operands run in fp32: rounding the wider one to 16 bits would change the score.
+    return q.dtype if index_k.dtype == q.dtype else torch.float32
 
 
 def _fused(q, index_k, weights, ratio, row_offset):
@@ -165,8 +173,9 @@ def _fused(q, index_k, weights, ratio, row_offset):
         _KERNEL = _build_kernel()
     bsz, seqlen, heads, head_dim = q.shape
     n_comp = index_k.shape[1]
-    # One operand dtype for tl.dot: bf16 / fp16 products are exact in fp32, like the reference's fp32 GEMM.
-    k = index_k if index_k.dtype == q.dtype else index_k.to(q.dtype)
+    # bf16 / fp16 products are exact in fp32, like the reference's fp32 GEMM.
+    dtype = _dot_dtype(q, index_k)
+    q, k = q.to(dtype), index_k.to(dtype)
     if q.stride(-1) != 1:
         q = q.contiguous()
     if k.stride(-1) != 1:
