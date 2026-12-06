@@ -141,6 +141,13 @@ _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
 _HALF_GRAM_PAUSED = threading.local()
 _HALF_GRAM_OOM_SEEN = []
+# Stacks (count, rows, columns, device) whose kernel ran out of memory: cuBLAS for them from then on, so tight memory
+# does not retry the cold autotune (and flush the allocator cache) on every call of every step.
+_HALF_GRAM_OOM_SHAPES = set()
+
+
+def _half_gram_shape(Y):
+    return (Y.size(0) if Y.dim() == 3 else 1, Y.size(-2), Y.size(-1), str(Y.device))
 
 
 def _half_gram_kernel():
@@ -271,22 +278,27 @@ def _use_half_gram(Y, dtype):
         rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
             return False
+    if _HALF_GRAM_OOM_SHAPES and _half_gram_shape(Y) in _HALF_GRAM_OOM_SHAPES:
+        return False
     return _half_gram_kernel() is not None
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
     """None (box[0] handed back) if its first iteration fails: a compile / launch failure turns the kernel off for
     this process; out of memory (a cold autotune allocates a 256 MiB flush cuBLAS never needs) falls back for
-    this call only. Out of memory after the input is consumed propagates."""
+    this stack shape from then on, other shapes keep the kernel. Out of memory after the input is consumed
+    propagates."""
+    shape = _half_gram_shape(box[0])
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError as exc:
         if not box:
             raise
+        _HALF_GRAM_OOM_SHAPES.add(shape)
         if not _HALF_GRAM_OOM_SEEN:
             _HALF_GRAM_OOM_SEEN.append(repr(exc))
             print(
-                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this step."
+                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
             )
         return None
     except Exception as exc:

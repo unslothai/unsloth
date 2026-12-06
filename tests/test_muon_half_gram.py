@@ -417,8 +417,9 @@ def _set_cuda_autocast(enabled):
         torch.set_autocast_enabled(enabled)
 
 
-def test_out_of_memory_falls_back_for_one_call_only(monkeypatch):
-    """A transient out of memory (cold autotune) gives cuBLAS for that call; the next call takes the kernel."""
+def test_out_of_memory_keeps_that_shape_on_cublas(monkeypatch):
+    """Out of memory (cold autotune under tight memory) sends that stack shape to cuBLAS from then on: no retry, and
+    no allocator flush, on every later call of every step. Other shapes keep the kernel."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(16, 32, dtype = torch.bfloat16)
@@ -432,21 +433,23 @@ def test_out_of_memory_falls_back_for_one_call_only(monkeypatch):
         Y = None,
         **kwargs,
     ):
-        calls.append(Y is not None)
-        if len(calls) == 1:
+        calls.append(tuple(X.shape))
+        if X.size(-1) == 32:  # steady-state tight memory for this shape: every attempt runs out
             raise torch.cuda.OutOfMemoryError("injected")
         return _bmm_gram(X, Y, **kwargs)
 
     _half_gram_on_cpu(monkeypatch, M, kernel, gram)
+    monkeypatch.setattr(M, "_HALF_GRAM_OOM_SHAPES", set(), raising = False)
     monkeypatch.setattr(M, "_half_gram_kernel", lambda: None if M._HALF_GRAM_BROKEN else kernel)
     before = M._HALF_GRAM_CALLS["triton"]
     with torch.no_grad():
-        first = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
-        second = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
-    assert torch.equal(first, expected)
+        outs = [M.zeropower_via_newtonschulz(X, CO, 5, 1e-7) for _ in range(4)]
+        assert calls == [(1, 16, 32)]  # one attempt, then cuBLAS for this shape
+        M.zeropower_via_newtonschulz(torch.randn(16, 48, dtype = torch.bfloat16), CO, 5, 1e-7)
+    assert all(torch.equal(o, expected) for o in outs)
     assert M._HALF_GRAM_BROKEN == []
-    assert M._HALF_GRAM_CALLS["triton"] == before + 1 and len(calls) > 1
-    assert second.shape == expected.shape
+    assert M._HALF_GRAM_CALLS["triton"] == before + 1  # the other shape took the kernel
+    assert len(calls) > 1
 
 
 @pytest.mark.parametrize("shape", [(32, 16), (2, 32, 16)])
