@@ -4661,6 +4661,19 @@ export const de = {
       contextLengthTooltip:
         "Maximale Anzahl an Token pro Trainingsbeispiel.",
       customContextLength: "Eigenen Wert eingeben",
+      contextLengthHelp: "Context length help",
+      autoDetect: "Auto-detect",
+      autoDetecting: "Detecting…",
+      autoDetectTooltip:
+        "Tokenize a sample of the selected dataset with the model's tokenizer and set Context Length to fit the longest row",
+      autoDetectNeedDataset:
+        "Select a model and dataset first to auto-detect context length",
+      autoDetectFailed: "Could not determine context length from dataset",
+      autoDetectError: "Could not auto-detect context length",
+      autoDetectSuccess:
+        "Context length set to {length} (max sampled row: {tokens} tokens)",
+      autoDetectTruncatedWarning:
+        "Context length set to {length}, but the longest sampled row has {tokens} tokens and will be truncated",
       learningRate: "Lernrate",
       learningRateTooltip:
         "Schrittgröße für Gewichtsaktualisierungen. Niedrigere Werte trainieren langsamer, aber stabiler.",

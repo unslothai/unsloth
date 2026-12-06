@@ -4933,6 +4933,19 @@ export const cs = {
       contextLength: "Kontext",
       contextLengthTooltip: "Maximální počet tokenů na jeden trénovací vzorek.",
       customContextLength: "Zadejte vlastní hodnotu",
+      contextLengthHelp: "Context length help",
+      autoDetect: "Auto-detect",
+      autoDetecting: "Detecting…",
+      autoDetectTooltip:
+        "Tokenize a sample of the selected dataset with the model's tokenizer and set Context Length to fit the longest row",
+      autoDetectNeedDataset:
+        "Select a model and dataset first to auto-detect context length",
+      autoDetectFailed: "Could not determine context length from dataset",
+      autoDetectError: "Could not auto-detect context length",
+      autoDetectSuccess:
+        "Context length set to {length} (max sampled row: {tokens} tokens)",
+      autoDetectTruncatedWarning:
+        "Context length set to {length}, but the longest sampled row has {tokens} tokens and will be truncated",
       learningRate: "Rychlost učení",
       learningRateTooltip:
         "Velikost kroku pro aktualizace vah. Nižší hodnoty trénují pomaleji, ale stabilněji.",
