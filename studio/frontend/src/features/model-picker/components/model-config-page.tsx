@@ -179,6 +179,7 @@ import {
   attachedLoraAdapters,
   loraAdapterChoices,
   loraAdapterLabel,
+  loraAdapterPathPlaceholder,
   withLoraAdapter,
   withoutLoraAdapter,
 } from "../model-config/lora-adapter-args";
@@ -2689,6 +2690,7 @@ function LoraAdapterRow({
   update: (patch: Partial<PerModelConfig>) => void;
 }) {
   const loras = useChatRuntimeStore((s) => s.loras);
+  const deviceType = usePlatformStore((s) => s.deviceType);
   const choices = useMemo(() => loraAdapterChoices(loras), [loras]);
   const attached = attachedLoraAdapters(config.llamaExtraArgs);
   const attachedPaths = new Set(attached.map((a) => a.path));
@@ -2748,7 +2750,7 @@ function LoraAdapterRow({
           type="text"
           value={pathDraft}
           spellCheck={false}
-          placeholder="/path/to/adapter-lora.gguf"
+          placeholder={loraAdapterPathPlaceholder(deviceType)}
           aria-label="LoRA adapter GGUF path"
           onChange={(event) => setPathDraft(event.target.value)}
           onKeyDown={(event) => {
