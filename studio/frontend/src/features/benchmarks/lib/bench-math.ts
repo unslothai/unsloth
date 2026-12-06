@@ -1072,26 +1072,28 @@ export function aggregate(
     }
     const decodeRate = seconds > 0 ? tokens / seconds : (mean(rates) ?? 0);
     let throughput: number | null = null;
-    let perRep: number[] = [];
     if (concurrent) {
       // A stream's session turns run one after another, so its wall is their sum; the rep lasts
       // as long as its slowest stream.
-      const reps = new Map<number, { tokens: number; wallMs: number; streams: Map<number, number> }>();
-      for (const r of list) {
-        const rep = reps.get(r.rep) ?? { tokens: 0, wallMs: 0, streams: new Map<number, number>() };
-        rep.tokens += r.genTokens ?? 0;
-        const stream = r.stream ?? 0;
-        const wall = (rep.streams.get(stream) ?? 0) + r.wallMs;
-        rep.streams.set(stream, wall);
-        rep.wallMs = Math.max(rep.wallMs, wall);
-        reps.set(r.rep, rep);
+      let totalTokens = 0;
+      let totalMs = 0;
+      for (const rep of new Set(list.map((r) => r.rep))) {
+        const walls = new Map<number, number>();
+        for (const r of list) {
+          if (r.rep !== rep) continue;
+          totalTokens += r.genTokens ?? 0;
+          walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
+        }
+        totalMs += Math.max(0, ...walls.values());
       }
-      const totalTokens = [...reps.values()].reduce((a, x) => a + x.tokens, 0);
-      const totalMs = [...reps.values()].reduce((a, x) => a + x.wallMs, 0);
       throughput = totalMs > 0 ? (totalTokens / totalMs) * 1000 : null;
-      perRep = [...reps.values()].filter((x) => x.wallMs > 0).map((x) => (x.tokens / x.wallMs) * 1000);
     }
-    const shown = throughput !== null && perRep.length ? perRep : rates;
+    // Range, sample count and first run are per rep, in the row's own unit: a rep's turns and
+    // streams are one sample, never a turn or one stream set against a whole rep.
+    const perRep = [...new Set(list.map((r) => r.rep))]
+      .map((rep) => repRate(list.filter((r) => r.rep === rep), concurrent))
+      .filter(finite);
+    const shown = perRep.length ? perRep : rates;
     const drafts = list.reduce((a, r) => a + (r.draftN ?? 0), 0);
     const accepted = list.reduce((a, r) => a + (r.draftAccepted ?? 0), 0);
     const variant = known.get(label);
@@ -1112,7 +1114,7 @@ export function aggregate(
           .filter(finite),
       ),
       acceptRate: drafts > 0 ? accepted / drafts : null,
-      first: rates[0] ?? null,
+      first: shown[0] ?? null,
       clientOnly: server.length === 0,
       streams: Math.max(1, ...list.map((r) => r.streams ?? 1)),
       perStream: throughput !== null ? decodeRate : null,

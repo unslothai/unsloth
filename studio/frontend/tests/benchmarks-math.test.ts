@@ -756,3 +756,19 @@ test("the run-by-run chart has one point per rep, however many turns or streams 
   );
   assert.deepEqual(concurrent.map((s) => s.points.map((p) => [p.seq, p.value])), [[[1, 512 / 2.5]]]);
 });
+
+test("a concurrent row isn't called ramping for being an aggregate", () => {
+  // Three steady reps of two streams at 90 tok/s each: the aggregate is ~2× one stream, not a ramp.
+  const rows = aggregate(
+    [0, 1, 2].flatMap((rep) =>
+      [0, 1].map((k) =>
+        result("2 parallel slots", rep, 90, { genTokens: 256, streams: 2, stream: k, wallMs: 2900 }),
+      ),
+    ),
+    [{ label: "2 parallel slots", load: { n_parallel: 2 } }],
+    null,
+  );
+  assert.equal(rows[0].n, 3);
+  assert.equal(rows[0].first?.toFixed(3), (512 / 2.9).toFixed(3));
+  assert.deepEqual(rampingRows(rows), []);
+});
