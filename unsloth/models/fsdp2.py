@@ -454,7 +454,7 @@ def fsdp2_full_params_for_generate(module):
 
 def _output_head_plan(model, FSDPModule):
     if not isinstance(model, FSDPModule):
-        # Unwrapped is replicated (GKD's teacher) unless it holds an FSDP1 wrapper (TRL's ref model) or a DTensor.
+        # Replicated (GKD's teacher) unless it holds an FSDP1 wrapper (TRL's ref model) or a DTensor.
         for module in model.modules():
             if (
                 isinstance(module, FSDPModule)
@@ -494,8 +494,7 @@ def fsdp2_gather_output_head(trainer, model):
     """True when the chunked / fused lm_head losses may read ``model``'s output head directly this step.
 
     Outside FSDP / DeepSpeed nothing is done. Under accelerate FSDP2 the root unit (and the unit owning the
-    output head, if accelerate split it off) is gathered now. Every rank must take the same path, so the plan
-    is agreed by all_reduce, and an OOM in the unshard (a collective) raises instead of falling back alone."""
+    output head, if accelerate split it off) is gathered now. An OOM must raise, not fall back on one rank."""
     if getattr(trainer, "is_deepspeed_enabled", False):
         return False
     if not getattr(trainer, "is_fsdp_enabled", False):
