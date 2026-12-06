@@ -98,6 +98,30 @@ class TestTableFromAnotherQuant:
         assert path == str(snap / _shard("UD-Q8_K_XL", 2))
         assert lc._engram_table_unfetchable_reason(REPO, table) is None
 
+    def test_offline_the_shard_still_counts_as_the_table(self, tmp_path, monkeypatch):
+        import huggingface_hub
+
+        snap = self._snapshot(tmp_path)
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        q4 = [_shard("UD-Q4_K_XL", 1), _shard("UD-Q4_K_XL", 2)]
+        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a: (q4[0], q4[1:]))
+
+        class _Offline:
+            def __init__(self, token = None):
+                pass
+
+            def model_info(self, *a, **k):
+                raise OSError("no route to host")
+
+        monkeypatch.setattr(huggingface_hub, "HfApi", _Offline)
+        swap = lc._resolve_engram_swap(REPO, "UD-Q4_K_XL", None, "Q8_0")
+        assert swap.table.precision == "Q8_0" and swap.table.size_bytes == REAL["Q8_0"]
+        assert swap.bundled_shard == q4[1]
+        assert cached_table_path(REPO, swap.table) == str(snap / _shard("UD-Q8_K_XL", 2))
+        assert lc._resolve_engram_swap(REPO, "UD-Q4_K_XL", None, "IQ4_NL") is None
+        with pytest.raises(ValueError, match = "has no cached Q5_1 Engram table"):
+            lc._resolve_engram_swap(REPO, "UD-Q4_K_XL", None, "Q5_1")
+
 
 SIZES = {"Q8_0": 5000, "IQ4_NL": 3000}
 FILES = {
