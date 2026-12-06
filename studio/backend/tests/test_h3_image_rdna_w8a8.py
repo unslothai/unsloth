@@ -846,5 +846,5 @@ def test_a_stub_load_that_streams_names_the_placement(monkeypatch, release, tmp_
             torchao_loads = torchao_loads,
         )
     assert "no torchao" in str(err.value)
-    # the refusal comes before the hosted torchao read, which would fetch the 33 GB file first
+    # Refusal must come before the 33 GB hosted torchao read
     assert torchao_loads == []
