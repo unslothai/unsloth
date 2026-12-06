@@ -475,3 +475,21 @@ def test_cpu_bf16_opt_in_declines_on_arm_without_bf16(features, native, monkeypa
         else real_open(path, *a, **k),
     )
     assert muon._probe_cpu_native_bf16() is native
+
+
+def test_cpu_bf16_opt_in_declines_on_windows_arm(monkeypatch):
+    # Windows on Arm reports platform.machine() "ARM64" and has no /proc/cpuinfo: no probe, keep float32. On an
+    # RTX Spark N1X (torch cpu_capability DEFAULT) the opt-in ran at float32 speed with float32 error anyway.
+    import platform
+
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    monkeypatch.setattr(muon.sys, "platform", "win32")
+    real_open = open
+
+    def no_cpuinfo(path, *a, **k):
+        if path == "/proc/cpuinfo":
+            raise FileNotFoundError(path)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", no_cpuinfo)
+    assert muon._probe_cpu_native_bf16() is False
