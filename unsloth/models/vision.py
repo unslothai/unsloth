@@ -2114,6 +2114,8 @@ class _CompileDecodeOnRepeat:
     def __init__(self, model):
         self.model = model
         self.compile = False
+        # The eager redo after an OOM never compiles (compiling needs more memory and ~30-45 s).
+        self.eager = False
         self.scopes = contextlib.ExitStack()
         self.prepare_static_cache = model._prepare_static_cache
         self.valid_auto_compile_criteria = model._valid_auto_compile_criteria
@@ -2141,7 +2143,7 @@ class _CompileDecodeOnRepeat:
         return cache
 
     def _criteria(self, *args, **kwargs):
-        if not self.compile or not self.valid_auto_compile_criteria(*args, **kwargs):
+        if self.eager or not self.compile or not self.valid_auto_compile_criteria(*args, **kwargs):
             return False
         self.compiled.add(self.batch_size)
         self.scopes.enter_context(unsloth_decode_compile())
@@ -2652,6 +2654,21 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _lora_fold_generate(self, args, kwargs),
             ):
                 return self._old_generate(*args, **kwargs)
+        except torch.cuda.OutOfMemoryError:
+            # Eager: redone only to free int8 GGUF LoRA codes a training-time generate() or rollout kept.
+            if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
+                raise
+        finally:
+            _clear_generation_caches(self)
+        # Outside the handler: its traceback holds the failed call's frames, which would stay allocated.
+        _generic_decode_graphs.redo_eagerly(self, graphed = False)
+        try:
+            with (
+                _get_inference_mode_context_manager(self),
+                autocaster,
+                _lora_fold_generate(self, args, kwargs, retry = True),
+            ):
+                return self._old_generate(*args, **kwargs)
         finally:
             _clear_generation_caches(self)
 
@@ -2793,6 +2810,8 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _generic_decode_graphs.redo_eagerly(self, graphed = plan == "graph")
                 _clear_generation_caches(self)
                 _generic_decode_graphs.set_rng_state(rng)
+                if compile_decode:
+                    decode_scope.eager = True
                 with _decode_graphs.eager_scope():
                     output = _run(_eager_scope(), "eager", retry = True)
     finally:

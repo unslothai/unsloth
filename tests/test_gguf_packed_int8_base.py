@@ -1028,6 +1028,8 @@ def test_generate_oom_retry_frees_kept_codes(monkeypatch, fake):
     monkeypatch.setattr(dg, "graphable", lambda model: True)
     monkeypatch.setattr(dg, "release_for_training", lambda model, force = False: None)
     monkeypatch.setattr(dg, "_empty_cache", lambda: None)
+    # The one-time OOM warning: restored after this test, so a later file still sees it.
+    monkeypatch.setattr(dg, "_OOM_WARNED", dg._OOM_WARNED)
     with gp.keep_gguf_int8_codes():
         assert dg.generate_with_fallback(model, generate, True, (), {}) == "ok"
     assert calls == [True, False]
@@ -1084,6 +1086,7 @@ def test_fastmodel_oom_redo_frees_kept_codes(monkeypatch, fake):
     m, model = _kept_codes_model()
     monkeypatch.setattr(gg, "release", lambda model: None)
     monkeypatch.setattr(gg.G, "_empty_cache", lambda: None)
+    monkeypatch.setattr(gg, "_OOM_WARNED", gg._OOM_WARNED)
     with gp.keep_gguf_int8_codes():
         gg.redo_eagerly(model)
     assert "_unsloth_gguf_int8_codes" not in m.__dict__
@@ -1301,3 +1304,163 @@ def test_declining_fused_lora_for_fsdp_raises_an_oom(monkeypatch, fake):
     monkeypatch.setattr(gp, "drop_gguf_int8_codes", oom)
     with pytest.raises(torch.cuda.OutOfMemoryError):
         llama._decline_fused_lora_for_fsdp(nn.ModuleList([attn]), reason = "test")
+
+
+def _fastmodel(m, attn):
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lora = _Lora(m)
+            self.config = types.SimpleNamespace(
+                architectures = ["Qwen3VLForConditionalGeneration"],
+                eos_token_id = 2,
+                _attn_implementation = attn,
+            )
+            self.calls = []
+
+        def forward(self, input_ids = None):
+            return input_ids
+
+    return Model()
+
+
+@pytest.mark.parametrize(
+    "attn", ["flash_attention_2", {"": "sdpa", "text_config": "flash_attention_2"}]
+)
+def test_fastmodel_flash_attention_oom_frees_kept_codes(monkeypatch, fake, attn):
+    # FlashAttention (the default for Qwen3-VL / Qwen3.5 / Mistral 3 when flash_attn is installed) skips the static
+    # cache path, but an out-of-memory call still frees the codes a rollout kept and is redone once.
+    import contextlib
+    from unsloth.models import _generic_decode_graphs as gg
+    from unsloth.models import vision
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = _fastmodel(m, attn)
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    retries = []
+
+    def old_generate(*args, **kwargs):
+        model.calls.append("_unsloth_gguf_int8_codes" in m.__dict__)
+        if len(model.calls) == 1:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return "ok"
+
+    model._old_generate = old_generate
+    monkeypatch.setattr(
+        vision.FastBaseModel, "for_inference", staticmethod(gp.drop_gguf_int8_codes)
+    )
+    monkeypatch.setattr(
+        vision,
+        "_lora_fold_generate",
+        lambda model, args, kwargs, retry = False: retries.append(retry) or contextlib.nullcontext(),
+    )
+    monkeypatch.setattr(gg.G, "_empty_cache", lambda: None)
+    with gp.keep_gguf_int8_codes():
+        assert vision.unsloth_base_fast_generate(model, input_ids = torch.tensor([[1, 2]])) == "ok"
+    assert model.calls == [True, False] and retries == [False, True]
+    # Nothing to free: the OOM is raised as before.
+    model.calls.clear()
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        vision.unsloth_base_fast_generate(model, input_ids = torch.tensor([[1, 2]]))
+    assert model.calls == [False]
+
+
+def test_compiled_decode_redo_after_an_oom_stays_eager(monkeypatch, fake):
+    # UNSLOTH_COMPILE_DECODE=1: the redo repeats the failed call's shape, which must not switch compiling on.
+    import contextlib
+    from unsloth.models import _decode_graphs as dg
+    from unsloth.models import vision
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = _fastmodel(m, "sdpa")
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    model.device = torch.device("cuda", 0)
+    compiled = []
+
+    def old_generate(*args, **kwargs):
+        cache = model._prepare_static_cache(None, 1, 512)
+        compiled.append(model._valid_auto_compile_criteria())
+        model.calls.append("_unsloth_gguf_int8_codes" in m.__dict__)
+        if len(model.calls) == 1:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return "ok"
+
+    model._old_generate = old_generate
+    # On the class, as transformers defines them: the decode scope swaps them per call.
+    monkeypatch.setattr(
+        type(model),
+        "_prepare_static_cache",
+        lambda self, config, batch_size, max_cache_len, *a, **k: types.SimpleNamespace(
+            max_cache_len = max_cache_len
+        ),
+        raising = False,
+    )
+    monkeypatch.setattr(
+        type(model), "_valid_auto_compile_criteria", lambda self, *a, **k: True, raising = False
+    )
+    monkeypatch.setattr(
+        vision.FastBaseModel, "for_inference", staticmethod(gp.drop_gguf_int8_codes)
+    )
+    monkeypatch.setattr(vision, "_lora_fold_generate", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(vision, "_compiles_decode", lambda model: True)
+    monkeypatch.setattr(vision, "_is_decode_compile_model", lambda model: False)
+    monkeypatch.setattr(vision, "unsloth_decode_compile", lambda: contextlib.nullcontext())
+    monkeypatch.setattr(dg, "_empty_cache", lambda: None)
+    with gp.keep_gguf_int8_codes():
+        assert vision.unsloth_base_fast_generate(model, input_ids = torch.tensor([[1, 2]])) == "ok"
+    assert model.calls == [True, False] and compiled == [False, False]
+
+
+@pytest.mark.parametrize(
+    "attr", ["pretrained_model", "_orig_mod", "_fsdp_wrapped_module", "language_model"]
+)
+def test_oom_retry_frees_codes_marked_on_an_outer_wrapper(monkeypatch, fake, attr):
+    # prepare_gguf_int8 marked a wrapper (value head, torch.compile, FSDP1) or a whole VLM; generate() runs on the
+    # inner model. Its OOM retry must free the codes it found, not return on a missing mark.
+    from unsloth.models import _decode_graphs as dg
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    inner = nn.ModuleList([_Lora(m)])
+    outer = nn.Module()
+    setattr(outer, attr, inner)
+    for root in gp._gguf_int8_roots(outer):
+        root.__dict__[gp._GGUF_INT8_MARKED] = True
+    calls = []
+    monkeypatch.setattr(dg, "graphable", lambda model: False)
+    monkeypatch.setattr(dg, "release_for_training", lambda model, force = False: None)
+    monkeypatch.setattr(dg, "_empty_cache", lambda: None)
+    with gp.keep_gguf_int8_codes():
+        assert dg.generate_with_fallback(inner, _oom_once(m, calls), False, (), {}) == "ok"
+    assert calls == [True, False]
+
+
+@pytest.mark.parametrize(
+    "attr", ["value_model", "pretrained_model", "_orig_mod", "_fsdp_wrapped_module"]
+)
+def test_inference_switch_drops_codes_prepared_through_a_wrapper(monkeypatch, fake, attr):
+    # PPO's value model, a value head wrapper, torch.compile and FSDP1 keep the model under these names.
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    m = _packed_linear(prepared = False)
+    inner = nn.ModuleList([_Lora(m)])
+    wrapper = nn.Module()
+    setattr(wrapper, attr, inner)
+    assert gp.prepare_gguf_int8(wrapper) == 1
+    gp.drop_gguf_int8_codes(inner)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+
+
+def test_fsdp2_sharding_clears_the_host_ram_offload(monkeypatch, fake):
+    # Blocks offloaded before shard_model: the shard is on the GPU, so a rollout must not copy it again.
+    from unsloth.models import fsdp2_native
+
+    m = _really_offloaded(monkeypatch, _packed_linear())
+    assert m in gp._GGUF_OFFLOADED_LAYERS
+    fsdp2_native._drop_packed_state_caches(nn.ModuleList([_Lora(m)]), {m.weight_packed})
+    assert (
+        "_unsloth_gguf_packed_home" not in m.__dict__
+        and "_unsloth_gguf_packed_host" not in m.__dict__
+    )
+    assert m not in gp._GGUF_OFFLOADED_LAYERS

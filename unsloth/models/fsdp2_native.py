@@ -997,6 +997,15 @@ def _drop_packed_state_caches(model, params):
             module.__dict__.pop("_unsloth_gguf_int8_codes", None)
             module.__dict__.pop("_unsloth_gguf_int8_ok", None)
             module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
+            # Blocks offloaded to host RAM before sharding: the shard is placed on the GPU now, so a rollout
+            # must not copy it back and keep a second copy as the host one.
+            module.__dict__.pop("_unsloth_gguf_packed_home", None)
+            module.__dict__.pop("_unsloth_gguf_packed_host", None)
+            try:
+                from .gguf_packed import _GGUF_OFFLOADED_LAYERS
+                _GGUF_OFFLOADED_LAYERS.discard(module)
+            except ImportError:
+                pass
 
 
 def _releasing_packed(fully_shard_fn, model, packed):
