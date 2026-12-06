@@ -13632,6 +13632,14 @@ def embedding_tight_at_load(
         return None
 
 
+def _gguf_planner_view(model):
+    try:
+        from .gguf_packed import gguf_offload_planner_view
+    except ImportError:
+        return contextlib.nullcontext()
+    return gguf_offload_planner_view(model)
+
+
 def _auto_block_swap_indices(
     model,
     prefetch_depth,
@@ -13648,10 +13656,12 @@ def _auto_block_swap_indices(
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
     )
-    indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+    with _gguf_planner_view(model):
+        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+        with _gguf_planner_view(model):
+            indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     if not indices:
         print(
             f"Unsloth: offload_layers = 'auto' swaps nothing: every GPU keeps the "
@@ -13722,6 +13732,30 @@ def _layer_devices(layers):
 
 def _attach_block_swap(model, offload_layers, prefetch_depth):
     layers = find_decoder_layers(model)
+    # The swapper takes over the weights it swaps: GGUF blocks held in host RAM next to int8 codes come back first.
+    # Known indices (a re-plan): only those layers, codes freed before their blocks return; the rest stay in host RAM.
+    restored = []
+    try:
+        from .gguf_packed import (
+            _GGUF_OFFLOADED_LAYERS,
+            _drop_gguf_int8,
+            restore_offloaded_gguf_packed,
+        )
+        if not _GGUF_OFFLOADED_LAYERS:
+            pass
+        elif isinstance(offload_layers, (list, tuple)):
+            for i in offload_layers:
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        else:
+            restored = restore_offloaded_gguf_packed(model)
+    except ImportError:
+        pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
     if swapper is not None:
@@ -13745,6 +13779,10 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
                 )
         except ImportError:
             pass
+    if restored:
+        # Layers left resident keep their codes: their blocks go back to host RAM.
+        from .gguf_packed import offload_prepared_gguf_packed
+        offload_prepared_gguf_packed(restored)
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
@@ -14110,8 +14148,11 @@ def replan_auto_offload_for_trainer(trainer):
                 f"get_peft_model(offload_layers = {want}) or lower per_device_train_batch_size."
             )
             return swapper
-    elif not auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]:
-        return swapper
+    else:
+        with _gguf_planner_view(model):
+            planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]
+        if not planned:
+            return swapper
     if swapper is not None:
         swapper.remove()
         layers._unsloth_block_swap = None
