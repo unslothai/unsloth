@@ -584,7 +584,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         and isinstance(node.func, ast.Name)
         and node.func.id == "_ubatch_for_slots"
     ]
-    # Eighteen re-derivations: sizing, embedding slot clamp, host-RAM single-slot clamp, split
+    # Eighteen re-derivations: sizing, slot clamps, split
     # pricing, fit-time reduction, the cut pin's layer split check, MoE
     # expert-spill raise, its partial raise (#21311), Inkling 2 resident raise, Inkling 2 --fit on
     # regrowth margin, post-launch record, four drafter-probe steps (per-slot compute buffer,
