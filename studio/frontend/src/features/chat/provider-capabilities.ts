@@ -350,6 +350,7 @@ function _documentedMaxOutputTokens(
   if (!providerType || !modelId) return null;
   const normalized = modelId.trim().toLowerCase();
   if (!normalized) return null;
+  if (providerType === "minimax" && normalized === "minimax-m4") return 262144;
   if (providerType === "openrouter") {
     const live = resolveModelCatalogEntry(providerType, normalized)?.maxOutputTokens;
     if (live != null) return live;
@@ -1028,12 +1029,13 @@ function withReasoningEffortStyle(caps: ReasoningCaps): ExternalReasoningCapabil
 }
 
 function resolveMiniMaxReasoningCapabilities(modelId: string): ExternalReasoningCapabilities {
-  if (modelId.startsWith("minimax-m3.1")) {
-    return withReasoningEffortStyle({
+  if (modelId === "minimax-m4" || modelId.startsWith("minimax-m3.1")) {
+    const caps = withReasoningEffortStyle({
       supportsReasoning: true,
       supportsReasoningOff: false,
       reasoningEffortLevels: ["low", "medium", "high", "xhigh", "max"],
     });
+    return modelId === "minimax-m4" ? { ...caps, defaultEffort: "max" } : caps;
   }
   if (modelId === "minimax-m3") {
     return withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
