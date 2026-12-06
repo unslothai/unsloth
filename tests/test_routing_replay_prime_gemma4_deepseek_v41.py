@@ -105,8 +105,6 @@ def test_router_is_primed_and_keeps_its_replay_hook(replay, make_router, router_
 
 
 def test_prime_input_stays_on_cpu_under_a_default_device(replay):
-    # The synthetic routing input is drawn on the CPU (its generator's device) and then moved to the router, so
-    # torch.set_default_device("cuda" / "meta") neither mismatches the generator nor yields an empty input.
     model = _Model(Gemma4TextRouter, "router")
     before = routing_replay_hook_snapshot(model)
     assert rr.install_routing_replay(model, None, types.SimpleNamespace(pad_token_id = 0)) == LAYERS

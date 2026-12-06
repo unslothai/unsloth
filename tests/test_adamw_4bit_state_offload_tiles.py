@@ -99,8 +99,6 @@ def test_trainer_subclass_keeps_the_tileable_step():
 
 
 def test_wrapped_override_of_a_hooked_step_is_its_own_step():
-    # functools.wraps on an already hooked parent step copies .hooked and __wrapped__: still the subclass's own
-    # step, not torch's hook, so it is neither tileable nor peeled to the parent's body.
     import functools
 
     offload = _offload()
