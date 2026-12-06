@@ -1082,8 +1082,7 @@ def _bitsandbytes_embedding_ids(model):
 
 
 def _optimizer_label(optim_name, optimizer_cls):
-    """optim name + class name, lowercased; a bitsandbytes class (bnb.optim.AdamW / Lion / AdEMAMix passed as
-    optimizer_cls) is marked "bnb" so it is priced as bitsandbytes state, not torch's."""
+    """optim name + class name, lowercased; a class from bitsandbytes gets a "bnb" marker (priced as its state)."""
     cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
     label = ((optim_name or "") + " " + cls_name).lower()
     if str(getattr(optimizer_cls, "__module__", "") or "").startswith("bitsandbytes"):
@@ -1262,15 +1261,16 @@ def plan_auto_fit(
     # Measured on Llama-3.2-3B and Qwen3-0.6B / Qwen3-4B full finetuning (adamw_8bit, Unsloth checkpointing):
     # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
     # bfloat16 one-pass kernel) also holds a moment-sized temporary over the whole tensor list.
+    # bitsandbytes steps weight by weight, so any layout it prices (ademamix, lion_32bit) has no foreach temporary.
+    bnb = _state_size().bnb_layout(label) is not None
     per_weight = (
-        "8bit" in label
+        bnb
+        or "8bit" in label
         or "bnb" in label
         or "paged" in label
         or "fused" in label
         or "4bit" in label
         or "muon" in label
-        or _state_size().bnb_layout(label)
-        is not None  # bitsandbytes steps weight by weight (ademamix, lion_32bit)
         or _sr_on(params)
     )
     step_temp = 0 if per_weight else states // 2
