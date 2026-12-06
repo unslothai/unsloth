@@ -6585,6 +6585,8 @@ def _async_grpo_gguf_merged_sync(
         _unsloth_vllm_has_dtensors,
         _unsloth_vllm_iter_peft_merged,
         _unsloth_vllm_offloaded,
+        _unsloth_vllm_persistent_buffers,
+        _unsloth_vllm_quantized,
     )
 
     packed = bool(_unsloth_vllm_gguf_modules(model) or _unsloth_vllm_gguf_experts(model))
@@ -6609,7 +6611,17 @@ def _async_grpo_gguf_merged_sync(
     )
     if not packed:
         # vLLM rejects transformers 5 runtime names (Mixtral's fused mlp.experts.*): send the checkpoint's.
-        if sharded or _unsloth_vllm_checkpoint_reverter(model) is None:
+        # TRL's walk skips the persistent buffers vLLM loads as weights.
+        if sharded:
+            return
+        # Merging into packed 4 / 8-bit weights needs TRL's own path, renamed or split experts included:
+        # PEFT's bitsandbytes merge swaps in a new live weight and the stream would carry packed bytes.
+        if _unsloth_vllm_quantized(model):
+            return
+        if (
+            _unsloth_vllm_checkpoint_reverter(model) is None
+            and next(_unsloth_vllm_persistent_buffers(model), None) is None
+        ):
             return
     elif sharded:
         raise RuntimeError(

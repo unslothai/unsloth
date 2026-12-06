@@ -312,6 +312,40 @@ def test_concurrent_requests_all_complete(served):
     assert results == [[i + 1, i + 2] for i in range(count)]
 
 
+@pytest.mark.parametrize("syncs, expected", [(None, 1), ("1", 1), ("4", 4), ("0", 1), ("x", 1)])
+def test_prefix_cache_syncs_env(monkeypatch, syncs, expected):
+    if syncs is None:
+        monkeypatch.delenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", syncs)
+    assert server_module._prefix_cache_syncs() == expected
+
+
+def test_prefix_cache_kept_for_n_syncs_when_opted_in(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", "3")
+    llm = _FakeLLM()
+    server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
+    try:
+        seen = _recording(llm.llm_engine)
+        salts = []
+        for version in range(1, 8):
+            name = f"trl-policy-v{version}"
+            _post(
+                server,
+                "/v1/load_lora_adapter",
+                {"lora_name": name, "lora_path": f"/tmp/v{version}"},
+            )
+            _complete(server, [1], model = name)
+            assert seen[-1][1].lora_path == f"/tmp/v{version}"
+            salts.append(seen[-1][0]["cache_salt"])
+        # Slot versions 1..7 in epochs of 3: {1, 2}, {3, 4, 5}, {6, 7}.
+        assert salts[0] == salts[1] != salts[2]
+        assert salts[2] == salts[3] == salts[4] != salts[5]
+        assert salts[5] == salts[6]
+    finally:
+        server.stop()
+
+
 @pytest.fixture
 def served_pausing(monkeypatch):
     # Kill switch: /pause stops the engine until /resume, as before.

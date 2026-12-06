@@ -4680,7 +4680,7 @@ export const ko = {
       offloadOff: "끄기",
       offloadAuto: "자동",
       ggufInt8Base: "GGUF int8 베이스",
-      ggufInt8BaseTooltip: "GGUF 파일에서 LoRA: 고정된 베이스 가중치를 int8로 실행해 학습을 빠르게 합니다. 가중치당 약 1바이트의 VRAM을 추가로 사용합니다. 자동은 더 빠르게 측정되었고 복사본이 여유 VRAM에 들어가는 경우 켭니다.",
+      ggufInt8BaseTooltip: "GGUF 파일에서 LoRA: 고정된 베이스 가중치를 int8로 실행해 학습을 빠르게 합니다. GPU가 하나면 학습 중 GGUF 가중치를 시스템 RAM으로 옮기므로 GPU에는 그 대신 가중치당 약 1바이트만 남습니다. GPU가 여러 개이거나 여유 RAM이 부족하면 가중치당 약 1바이트의 VRAM을 추가로 사용합니다. 자동은 더 빠르게 측정되었고 복사본이 여유 VRAM에 들어가는 경우 켭니다.",
       ggufInt8On: "켜기",
       loraBasePrecision: "LoRA 베이스 정밀도",
       loraBasePrecisionTooltip: "16비트 모델을 불러오는 동안 고정된 베이스 가중치를 4비트 QLoRA 대신 양자화합니다. FP8 LoRA는 16비트 베이스를 유지하고 행렬 곱을 FP8로 실행합니다 (NVIDIA L4 / RTX 40 이상). FP8과 FP8 block은 가중치를 FP8로 저장합니다 (H100 이상). NVFP4와 MXFP4는 4비트로 저장합니다. LoRA 전용이며 QAT를 끕니다.",

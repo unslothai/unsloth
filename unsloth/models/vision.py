@@ -1701,6 +1701,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
     runs as before (inside `unsloth_eager_decode()` for the models that compile their decode)."""
 
     rows = None
+    caller_mask = None
+    attentions = False
 
     def __init__(
         self,
@@ -1722,6 +1724,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         # Set by generate() after the call: keep the graphs and their cache for the next call.
         self.keep = False
         self.caches = _generic_decode_graphs.reuse_kept_cache(model)
+        self.caller_mask = (generate_kwargs or {}).get("attention_mask")
+        self.attentions = _wants_attentions(model, generate_kwargs or {})
 
     def _forward(self, *args, **kwargs):
         # zoo picks its graph-safe decode kernels (gpt-oss dense sink attention, routed MoE below sm80) for
@@ -1755,10 +1759,14 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self.forward(*args, **kwargs)
 
     def __enter__(self):
-        _generic_decode_graphs.begin(self.model)
-        if self.rows is not None:
-            self.rows.install()
-        self.caches.__enter__()
+        _generic_decode_graphs.begin(self.model, self.caller_mask, self.attentions)
+        try:
+            if self.rows is not None:
+                self.rows.install()
+            self.caches.__enter__()
+        except BaseException:
+            _generic_decode_graphs.end(self.model)
+            raise
         # Masks are built in prepare_inputs_for_generation, outside the forward: the call-wide scope covers them.
         self._zoo_scope = _zoo_graph_generate() if _zoo_graph_generate is not None else None
         if self._zoo_scope is not None:
@@ -1771,6 +1779,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
             self.caches.__exit__(None, None, None)
             if self.rows is not None:
                 self.rows.finish()
+            # Undoes begin(): its ring scope patches the sliding cache classes until a matching end().
+            _generic_decode_graphs.end(self.model)
             raise
 
     def __exit__(self, *exc):
@@ -2104,6 +2114,7 @@ class _CompileDecodeOnRepeat:
     def __init__(self, model):
         self.model = model
         self.compile = False
+        self.eager = False
         self.scopes = contextlib.ExitStack()
         self.prepare_static_cache = model._prepare_static_cache
         self.valid_auto_compile_criteria = model._valid_auto_compile_criteria
@@ -2131,7 +2142,7 @@ class _CompileDecodeOnRepeat:
         return cache
 
     def _criteria(self, *args, **kwargs):
-        if not self.compile or not self.valid_auto_compile_criteria(*args, **kwargs):
+        if self.eager or not self.compile or not self.valid_auto_compile_criteria(*args, **kwargs):
             return False
         self.compiled.add(self.batch_size)
         self.scopes.enter_context(unsloth_decode_compile())
@@ -2642,6 +2653,20 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _lora_fold_generate(self, args, kwargs),
             ):
                 return self._old_generate(*args, **kwargs)
+        except torch.cuda.OutOfMemoryError:
+            if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
+                raise
+        finally:
+            _clear_generation_caches(self)
+        # Outside the handler: its traceback would keep the failed frames allocated.
+        _generic_decode_graphs.redo_eagerly(self, graphed = False)
+        try:
+            with (
+                _get_inference_mode_context_manager(self),
+                autocaster,
+                _lora_fold_generate(self, args, kwargs, retry = True),
+            ):
+                return self._old_generate(*args, **kwargs)
         finally:
             _clear_generation_caches(self)
 
@@ -2766,25 +2791,27 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 plan = _generic_decode_graphs.plan(self, args, kwargs, input_ids)
             else:
                 plan = _generic_decode_graphs.ineligible(self)
-            if plan != "graph":
-                output = _run(_eager_scope(), "eager")
-            else:
-                rng = _generic_decode_graphs.rng_state(input_ids.device)
-                out_of_memory = False
-                try:
+            rng = _generic_decode_graphs.rng_state(input_ids.device)
+            out_of_memory = False
+            try:
+                if plan != "graph":
+                    output = _run(_eager_scope(), "eager")
+                else:
                     output = _run(_GraphDecodeSteps(self, kwargs), "graph")
-                except torch.cuda.OutOfMemoryError:
-                    if not _generic_decode_graphs.replayable(kwargs):
-                        raise
-                    out_of_memory = True
-                if out_of_memory:
-                    # Outside the handler: its traceback holds the failed call's frames (cache, graph
-                    # buffers), which would stay allocated through the redo.
-                    _generic_decode_graphs.redo_eagerly(self)
-                    _clear_generation_caches(self)
-                    _generic_decode_graphs.set_rng_state(rng)
-                    with _decode_graphs.eager_scope():
-                        output = _run(_eager_scope(), "eager", retry = True)
+            except torch.cuda.OutOfMemoryError:
+                if not _generic_decode_graphs.redoable(self, kwargs, graphed = plan == "graph"):
+                    raise
+                out_of_memory = True
+            if out_of_memory:
+                # Outside the handler: its traceback holds the failed call's frames (cache, graph
+                # buffers), which would stay allocated through the redo.
+                _generic_decode_graphs.redo_eagerly(self, graphed = plan == "graph")
+                _clear_generation_caches(self)
+                _generic_decode_graphs.set_rng_state(rng)
+                if compile_decode:
+                    decode_scope.eager = True
+                with _decode_graphs.eager_scope():
+                    output = _run(_eager_scope(), "eager", retry = True)
     finally:
         _clear_generation_caches(self)
 
@@ -2815,6 +2842,8 @@ def unsloth_nested_fast_generate(self, *args, **kwargs):
             with _decode_graphs.plan_scope("eager"):
                 return self._old_generate(*args, **kwargs)
         scope = _GraphDecodeSteps(self)
+        scope.caller_mask = kwargs.get("attention_mask")
+        scope.attentions = _wants_attentions(self, kwargs)
         with scope, _decode_graphs.plan_scope("graph"):
             out = self._old_generate(*args, **static)
             scope.keep = _generic_decode_graphs.keepable(self, static, out)

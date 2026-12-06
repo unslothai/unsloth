@@ -1467,6 +1467,59 @@ def test_a_size_whose_step_would_record_or_compile_is_skipped_and_smaller_sizes_
     assert 2 in stored
 
 
+def test_an_idle_race_size_timed_under_another_renders_force_eager_is_not_stored(monkeypatch):
+    """A video batch's force_eager outranks the race's fail_on_recompile: that size ran eager and raised nothing, so
+    its verdict was persisted as if timed on the load's own compiled graphs."""
+    import torch
+
+    if not race.stance_supported():
+        pytest.skip("torch has no compiler.set_stance")
+    stored = {}
+    monkeypatch.setattr(
+        race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v
+    )
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        with race.dynamo_stance(False, no_compile = True):
+            if len(rows) == 3:
+                with race.process_stance("force_eager"):  # a video batch on its own backend lock
+                    pass
+            return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    torch.compiler.set_stance("default")
+    try:
+        report = race.run_race(
+            generate,
+            types.SimpleNamespace(cuda_graphs = ()),
+            idle = lambda: True,
+            width = 512,
+            height = 512,
+            sizes = (2, 3),
+            repeats = 3,
+            clock = clock,
+            idle_safe = True,
+        )
+    finally:
+        torch.compiler.set_stance("default")
+    three = report["sizes"]["3"]
+    assert three["would_record"] and not three["persisted"] and 3 not in stored
+    assert "stronger torch.compile stance" in three["skipped"]
+    assert 2 in stored
+
+
 def test_an_idle_race_render_that_keeps_dynamo_on_fails_on_recompile(monkeypatch):
     import torch
 

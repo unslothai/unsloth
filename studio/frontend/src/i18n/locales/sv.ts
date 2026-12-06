@@ -4886,7 +4886,7 @@ export const sv = {
       offloadOff: "Av",
       offloadAuto: "Auto",
       ggufInt8Base: "GGUF int8-bas",
-      ggufInt8BaseTooltip: "LoRA på en GGUF-fil: de frysta basvikterna körs som int8 för snabbare träning. Använder ungefär 1 byte extra VRAM per vikt. Auto slår på det där det har uppmätts snabbare och kopian får plats i ledigt VRAM.",
+      ggufInt8BaseTooltip: "LoRA på en GGUF-fil: de frysta basvikterna körs som int8 för snabbare träning. På en GPU flyttas GGUF-vikterna till system-RAM under träningen, så GPU:n håller ungefär 1 byte per vikt i deras ställe; med flera GPU:er, eller för lite ledigt RAM, använder det ungefär 1 byte extra VRAM per vikt. Auto slår på det där det har uppmätts snabbare och kopian får plats i ledigt VRAM.",
       ggufInt8On: "På",
       loraBasePrecision: "LoRA-basprecision",
       loraBasePrecisionTooltip: "Kvantiserar de frysta basvikterna medan 16-bitarsmodellen laddas, i stället för 4-bitars QLoRA. FP8 LoRA behåller en 16-bitarsbas och kör matrismultiplikationerna i FP8 (NVIDIA L4 / RTX 40 eller nyare). FP8 och FP8 block lagrar vikterna i FP8 (H100 eller nyare). NVFP4 och MXFP4 lagrar dem i 4 bitar. Endast LoRA; stänger av QAT.",

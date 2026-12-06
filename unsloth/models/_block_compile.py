@@ -4372,6 +4372,51 @@ def _experts_may_move(layer):
     return False
 
 
+def _expert_lora_wrapped(module):
+    """A PEFT ParamWrapper (or MultiLora) on an expert stack: zoo stashes its LoRA on the experts only while the
+    wrapper's forward runs, so the stash is absent before the block call."""
+    while module is not None:
+        if not getattr(module, "disable_adapters", False) and (
+            getattr(module, "parameter_name", None) in ("gate_up_proj", "down_proj")
+            or type(module).__name__.startswith("MultiLora")
+        ):
+            return True
+        module = getattr(module, "base_layer", None)
+    return False
+
+
+def _on_experts_interface(interface, experts):
+    """transformers' experts interface forward set to zoo's implementation (unsloth_experts_forward)."""
+    config = getattr(experts, "config", None)
+    return (
+        hasattr(getattr(type(experts), "forward", None), "__wrapped__")
+        and getattr(config, "_experts_implementation", None)
+        == interface.UNSLOTH_EXPERTS_IMPLEMENTATION
+    )
+
+
+def _moe_skips_triton(
+    interface,
+    experts,
+    lora = False,
+):
+    """zoo's experts interface sends dense experts without expert LoRA to transformers' grouped_mm, never Triton."""
+    if interface is None:
+        return False
+    try:
+        return bool(
+            not lora
+            and _on_experts_interface(interface, experts)
+            and interface._TRANSFORMERS_GROUPED_MM is not None
+            and interface._dense_experts_without_expert_lora(experts)
+            and (
+                interface._TRANSFORMERS_GROUPED_MM_HAS_FALLBACK or interface._grouped_mm_supported()
+            )
+        )
+    except Exception:
+        return False
+
+
 def _warm_moe_configs(layer, hidden_states):
     """Settle zoo's Triton MoE configs with one eager token before the first trace; set inside it, they recompile once per run."""
     layer.__dict__["_unsloth_block_moe_warm"] = True
@@ -4387,8 +4432,13 @@ def _warm_moe_configs(layer, hidden_states):
         interleaved = backend["_gate_up_is_interleaved"]
     except Exception:
         return
+    try:
+        from unsloth_zoo.temporary_patches import moe_experts_interface as interface
+    except Exception:
+        interface = None
     for block in layer.modules():
-        experts = _experts_of(block.__dict__.get("_modules", {}).get("experts"))
+        wrapped = block.__dict__.get("_modules", {}).get("experts")
+        experts = _experts_of(wrapped)
         if experts is None or getattr(experts, "_unsloth_moe_configs", None) is not None:
             continue
         top_k = getattr(getattr(block, "gate", None), "top_k", None) or getattr(
@@ -4399,7 +4449,11 @@ def _warm_moe_configs(layer, hidden_states):
             continue
         try:
             # Only plain 16 / 32-bit stacks reach the Triton forward as is; quantized ones are dequantized first.
-            if interleaved(experts):
+            lora = _expert_lora_wrapped(wrapped) or any(
+                experts.__dict__.get("_unsloth_lora_" + name) is not None
+                for name in ("gate_up_proj", "down_proj")
+            )
+            if interleaved(experts) or _moe_skips_triton(interface, experts, lora):
                 continue
             weights = [getattr(experts, name, None) for name in ("gate_up_proj", "down_proj")]
             if not all(
@@ -4409,12 +4463,23 @@ def _warm_moe_configs(layer, hidden_states):
             ):
                 continue
             device = weights[0].device
+            dtype = hidden_states.dtype
+            if (
+                interface is not None
+                and lora
+                and _on_experts_interface(interface, experts)
+                and interface._dense_standard_experts(experts)
+                and weights[0].dtype != dtype
+                and torch.is_autocast_enabled(device.type)
+            ):
+                # The expert LoRA route casts activations to the stack dtype under autocast.
+                dtype = weights[0].dtype
             with torch.no_grad():
                 triton_forward(
                     experts,
-                    torch.zeros(1, int(hidden_dim), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(hidden_dim), device = device, dtype = dtype),
                     torch.zeros(1, int(top_k), device = device, dtype = torch.long),
-                    torch.zeros(1, int(top_k), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(top_k), device = device, dtype = dtype),
                 )
         except torch.OutOfMemoryError:
             raise
@@ -4487,15 +4552,21 @@ def _install_router_capture_hooks(model):
     return installed
 
 
+_REPLACED_FORWARDS = {}
+
+
 def _rebind_hooked_instances(model, cls, before):
     """accelerate device-map hooks call the load-time _old_forward; if left, transformers >= 5.23
     runs the stock layer without checkpointing or block; repoint them to installed forward."""
+    stale = _REPLACED_FORWARDS.setdefault(cls, set())
+    if before is not None and before is not cls.forward:
+        stale.add(before)
     rebound = 0
     for module in model.modules():
         if type(module) is not cls:
             continue
         old = module.__dict__.get("_old_forward")
-        if old is not None and getattr(old, "__func__", None) is before:
+        if old is not None and getattr(old, "__func__", None) in stale:
             module._old_forward = types.MethodType(cls.forward, module)
             rebound += 1
     return rebound
@@ -4565,14 +4636,30 @@ def patch_block_compile(model):
     inner = {type(m) for layer in compiled_layers for m in layer.modules()}
     # Taken before the rebind replaces cls.forward: accelerate hooks hold the load-time forward.
     loaded = {cls: cls.forward for cls in classes}
+    inner_loaded = {cls: getattr(cls, "forward", None) for cls in inner if cls not in loaded}
     for cls in inner:
         _rebind_class(cls)
+    # dispatch_model also hooks submodules inside each block; their _old_forward holds the load-time forward
+    # (or one an earlier model's patch replaced: another model may have been hooked before that patch).
+    for cls, before in inner_loaded.items():
+        if before is not None and (
+            getattr(cls, "forward", None) is not before or _REPLACED_FORWARDS.get(cls)
+        ):
+            _rebind_hooked_instances(model, cls, before)
     _flex_split_hook()
     _sdpa_alignment_without_guard()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):
+        try:
+            import bitsandbytes as bnb
+            nf4, before = bnb.nn.Linear4bit, bnb.nn.Linear4bit.forward
+        except Exception:
+            nf4 = None
         _nf4_in_blocks()
+        if nf4 is not None:
+            # Hooked Linear4bit layers inside blocks (dispatch_model) hold the forward _nf4_in_blocks replaced.
+            _rebind_hooked_instances(model, nf4, before)
     kinds = {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))

@@ -1118,6 +1118,13 @@ def seen_keys_begin() -> bool:
     return True
 
 
+def note_seen_key(key: Any) -> None:
+    """Read ``_SEEN_KEYS`` once: a render ending on another thread clears it between the check and the add."""
+    seen = _SEEN_KEYS[0]
+    if seen is not None:
+        seen.add(key)
+
+
 def seen_keys_end(began: bool = True) -> Optional[int]:
     seen = _SEEN_KEYS[0]
     if began:
@@ -2573,8 +2580,7 @@ class GraphedForward:
         declined = False
         try:
             key = graph_key((args, kwargs))
-            if _SEEN_KEYS[0] is not None:
-                _SEEN_KEYS[0].add(key)
+            note_seen_key(key)
             if self.protect_keyed is None:
                 self.protect_keyed = _protect_keyed(self.module)
                 if self.protect_keyed:
