@@ -11089,6 +11089,8 @@ def _nvfp4_qat_linear_op():
     )
     from torchao.prototype.mx_formats.utils import hp_data_dims_to_swizzled_scale_dims_nvfp4
 
+    from ..kernels.nvfp4_fused_quant import to_nvfp4_fused
+
     def quantize(t, per_tensor, swizzled):
         scale = None
         if per_tensor:
@@ -11096,6 +11098,9 @@ def _nvfp4_qat_linear_op():
             scale = nvfp4_nonzero_per_tensor_scale(
                 per_tensor_amax_to_scale(torch.max(torch.abs(t)))
             )
+        fused = to_nvfp4_fused(t, scale, swizzled)
+        if fused is not None:
+            return fused
         return NVFP4Tensor.to_nvfp4(t, per_tensor_scale = scale, is_swizzled_scales = swizzled)
 
     def quantize_weight(weight, per_tensor, swizzled, triton):
