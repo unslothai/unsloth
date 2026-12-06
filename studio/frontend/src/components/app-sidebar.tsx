@@ -6066,25 +6066,29 @@ export function AppSidebar() {
                           <feMergeNode in="SourceGraphic" />
                         </feMerge>
                       </filter>
-                      <linearGradient id="sidebar-sloth-peel-silver" x1="1" y1="1" x2="0" y2="0">
-                        <stop offset="0" stopColor="#9a9a9a" />
-                        <stop offset="0.5" stopColor="#cfcfcf" />
-                        <stop offset="1" stopColor="#e6e6e6" />
-                      </linearGradient>
                       <linearGradient
-                        id="sidebar-sloth-peel-shadow"
+                        id="sidebar-sloth-peel-silver"
                         gradientUnits="userSpaceOnUse"
-                        x1="27.2"
-                        y1="32.3"
-                        x2="28.1"
-                        y2="34.2"
+                        x1="25.5"
+                        y1="25.6"
+                        x2="24"
+                        y2="29"
                       >
-                        <stop offset="0" stopColor="#000" stopOpacity="0.45" />
-                        <stop offset="1" stopColor="#000" stopOpacity="0" />
+                        <stop offset="0" stopColor="#e9e9e9" />
+                        <stop offset="0.35" stopColor="#c4c4c4" />
+                        <stop offset="0.55" stopColor="#fff" />
+                        <stop offset="0.75" stopColor="#9d9d9d" />
+                        <stop offset="1" stopColor="#c9c9c9" />
                       </linearGradient>
+                      <filter id="sidebar-sloth-peel-blur" x="-20%" y="-50%" width="140%" height="200%">
+                        <feGaussianBlur stdDeviation="0.35" />
+                      </filter>
                     </defs>
-                    {/* Disc with its bottom-right edge peeled back along a curved fold. */}
-                    <path d="M32.74 28.32A18 18 0 1 0 21.13 35.73Q27.5 32.5 32.74 28.32Z" fill="#14b789" />
+                    {/* Peel geometry measured off the old circle-logo-small.png sticker. */}
+                    <path
+                      d="M34.73 24.66A18 18 0 1 0 14.23 35.6C15.2 31.6 17.8 29.6 20.2 27.4C22.5 25 28 24.4 34.73 24.66Z"
+                      fill="#14b789"
+                    />
                     <g transform="rotate(15 18 18)">
                       {/* Fills only the face, which is transparent in the PNG; the head hides the edges. */}
                       <rect x="10.1" y="12" width="15.8" height="13.6" rx="4.5" fill="#fff" />
@@ -6098,20 +6102,16 @@ export function AppSidebar() {
                       />
                     </g>
                     <path
-                      d="M32.74 28.32L33.24 28.67A18.6 18.6 0 0 1 21.23 36.32L21.13 35.73Q27.5 32.5 32.74 28.32Z"
-                      fill="url(#sidebar-sloth-peel-shadow)"
-                    />
-                    <path
-                      d="M32.74 28.32Q28 28.6 24.5 29.5Q22.6 32 21.13 35.73Q27.5 32.5 32.74 28.32Z"
-                      fill="url(#sidebar-sloth-peel-silver)"
-                    />
-                    <path
-                      d="M31 29.2Q27.4 29.7 25.1 31.1"
+                      d="M14.5 36.05Q24.9 29.6 34.45 25.55"
                       fill="none"
-                      stroke="#fff"
-                      strokeWidth="0.6"
-                      strokeLinecap="round"
-                      opacity="0.85"
+                      stroke="#000"
+                      strokeWidth="0.7"
+                      opacity="0.35"
+                      filter="url(#sidebar-sloth-peel-blur)"
+                    />
+                    <path
+                      d="M34.73 24.66C28 24.4 22.5 25 20.2 27.4C17.8 29.6 15.2 31.6 14.23 35.6Q24.65 29.15 34.2 25.1Z"
+                      fill="url(#sidebar-sloth-peel-silver)"
                     />
                   </svg>
                   <span className="relative -top-px truncate font-heading text-[calc(13px+0.5rem*var(--ui-font-scale,1))] font-semibold tracking-[0em] leading-tight text-black dark:text-foreground dark:tracking-[0.02em]">
