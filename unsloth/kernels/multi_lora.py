@@ -1423,6 +1423,9 @@ class MultiLoraExperts(nn.Module):
                 weights = raw + (floored - raw).detach()
                 inter = moe_utils._MoEGateGradIdentity.apply(inter, weights)
                 weights = weights.detach()
+            if getattr(moe_utils, "_moe_fp32_reference", lambda module: False)(base):
+                # As Zoo's single-job forward: fp32-reference experts combine routes in fp32.
+                weights = weights.float()
             y = self._project(
                 moe_utils,
                 "down_proj",

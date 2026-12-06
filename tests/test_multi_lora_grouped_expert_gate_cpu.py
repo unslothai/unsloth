@@ -246,10 +246,29 @@ def test_own_gate_experts_run_grouped_in_fp32(monkeypatch):
     base = _OwnGateFp32Experts().to(DEVICE, dtype)
     experts = _wrapped(base, ids)
     hidden, index, weights = _inputs(dtype)
+    moe_utils = ml._zoo_moe_utils()
+    combine_dtypes = []
+    for name in ("weighted_unpermute", "combine_permuted_moe_outputs"):
+        original = getattr(moe_utils, name)
+
+        def record(
+            y,
+            order,
+            *args,
+            _original = original,
+            _name = name,
+            **kwargs,
+        ):
+            if torch.is_grad_enabled():
+                combine_dtypes.append(args[0].dtype if _name == "weighted_unpermute" else y.dtype)
+            return _original(y, order, *args, **kwargs)
+
+        monkeypatch.setattr(moe_utils, name, record)
     out, _ = _run(experts, hidden, index, weights)
     assert experts.mode == "grouped"
-    # Zoo's _apply_own_gate hands fp32-reference experts an fp32 gate_up.
+    # Zoo's _apply_own_gate hands fp32-reference experts an fp32 gate_up, and its combine takes fp32 routing weights.
     assert set(base.gate_dtypes) == {torch.float32}
+    assert combine_dtypes and set(combine_dtypes) == {torch.float32}
     want = _oracle(experts, hidden.cpu(), index.cpu(), weights.cpu(), ids)
     assert want.abs().max() < 10
     torch.testing.assert_close(out.cpu().double(), want, **_tol(dtype))
