@@ -514,3 +514,42 @@ def test_a_bigger_card_never_loses_a_drafter_a_smaller_one_keeps(tmp_path, kind)
         kept[gib] = _drafter_kept(backend, result, kind)
     assert kept[16], kept
     assert kept == {16: True, 24: True, 32: True}
+
+
+@pytest.mark.parametrize("gate", ["head_dims", "flash_off"])
+def test_the_drafter_slot_reach_prices_no_type_the_kv_step_cannot_pick(tmp_path, gate):
+    gb = GIB
+    backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
+        2.0 * gb * int(_np or n_parallel or 1) * n_ctx / 8192
+    )
+    if gate == "head_dims":
+        backend._kv_step_head_dims_ok = lambda: False
+    types = []
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        cache_type_kv = None,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        **k,
+    ):
+        types.append(cache_type_kv)
+        ctx = requested
+        while (
+            mtp_engaged
+            and mtp_overhead_fn is not None
+            and ctx > 256
+            and base + gb + mtp_overhead_fn(ctx) > budget_mib * 1024**2
+        ):
+            ctx = ctx * 7 // 8 // 256 * 256
+        return ctx
+
+    backend._fit_context_to_vram = fit
+    kw = {"extra_args": ["--flash-attn", "off"]} if gate == "flash_off" else {}
+    placement._launch_default_slots(backend, gguf, **kw)
+    assert types, "fit never priced"
+    assert not {"q8_0", "q4_0"} & set(types), types

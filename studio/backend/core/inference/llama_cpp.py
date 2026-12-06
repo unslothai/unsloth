@@ -30772,9 +30772,18 @@ class LlamaCppBackend:
                             window, at the lightest type the KV step may pick (else the set type)."""
                             if explicit_ctx:
                                 return 0
+                            # The KV step's own gate (below), less its target.
                             _types = (
                                 _kv_step_types_for(self._architecture)
-                                if _kv_step_enabled() and not _kv_step_user_type
+                                if (
+                                    _kv_step_enabled()
+                                    and not _kv_step_user_type
+                                    and gpu_memory_mode != "manual"
+                                    and not tensor_parallel
+                                    and planned_flash_attn
+                                    and _kv_offload_from_args(extra_args)
+                                    and self._kv_step_head_dims_ok()
+                                )
                                 else ()
                             )
                             ub = _ubatch_for_slots(s)
@@ -31525,6 +31534,8 @@ class LlamaCppBackend:
                                                 _floor_s = (
                                                     _reasoning_floor_slots(n_parallel, _floor_t)
                                                     if intent.n_parallel_from_default
+                                                    and _extra_args_n_parallel(extra_args, env = {})
+                                                    is None
                                                     else n_parallel
                                                 )
                                                 _walk_floor_spill_mib = max(
