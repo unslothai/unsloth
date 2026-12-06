@@ -3319,15 +3319,8 @@ def _offload_would_exhaust_host_ram(
     return True
 
 
-def _cpu_vae_tile_size(
-    files: Any,
-    binary: Optional[str],
-    family: Optional[str] = None,
-) -> Optional[int]:
-    """CPU VAE tile from host RAM left by the offloaded weights; None = 256 px. Windows: commit headroom caps it.
-    ``family`` with a measured whole decode first tries a tile covering its largest output."""
-    if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
-        return None
+def _offload_host_spare_mib(files: Any) -> Optional[int]:
+    """Host RAM (Windows: commit headroom) left after the offloaded weights and the host reserve; None when unread."""
     try:
         from core.inference.diffusion_small_host import (
             host_commit_mib,
@@ -3341,16 +3334,27 @@ def _cpu_vae_tile_size(
         if available is not None and commit is not None:
             available = min(available, commit)
         if available is None:
-            spare = None
-        else:
-            weights = sum(
-                file_mib(getattr(files, f, None))
-                for f in ("diffusion_model", "vae", *TEXT_ENCODER_FIELDS)
-            )
-            spare = available - weights - host_reserve_mib(total)
+            return None
+        weights = sum(
+            file_mib(getattr(files, f, None))
+            for f in ("diffusion_model", "vae", *TEXT_ENCODER_FIELDS)
+        )
+        return available - weights - host_reserve_mib(total)
     except Exception as exc:  # noqa: BLE001
         logger.debug("sd_cpp.vae_tile: host RAM unreadable: %s", exc)
-        spare = None
+        return None
+
+
+def _cpu_vae_tile_size(
+    files: Any,
+    binary: Optional[str],
+    family: Optional[str] = None,
+) -> Optional[int]:
+    """CPU VAE tile from host RAM left by the offloaded weights; None = 256 px. Windows: commit headroom caps it.
+    ``family`` with a measured whole decode first tries a tile covering its largest output."""
+    if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
+        return None
+    spare = _offload_host_spare_mib(files)
     size = sd_cpp_args_mod.cpu_vae_tile_size(
         spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
     )
@@ -3360,6 +3364,16 @@ def _cpu_vae_tile_size(
 
 # Card classes whose free VRAM Studio can read without torch (nvidia-smi; amdgpu sysfs for a sole AMD Vulkan card).
 _GPU_VAE_CLASSES = ("cuda", "vulkan")
+
+
+def _offload_on_apple_metal(klass: Optional[str]) -> bool:
+    """True for the macOS bundle (recorded ``cpu``) or a Metal build on a physical Apple Silicon Mac (unified memory)."""
+    if (klass or "cpu") not in ("cpu", "metal"):
+        return False
+    try:
+        return sd_cpp_args_mod._runs_on_apple_metal()
+    except Exception:  # noqa: BLE001 -- unsure keeps the CPU VAE
+        return False
 
 
 def _offload_card_limit_mib(
@@ -3395,15 +3409,23 @@ def _offload_vae_flags(
     """Offload flags with the VAE and text encoder placed. Under --offload-to-cpu every weight sits in host RAM and
     sd.cpp evicts the denoiser's card copies for the decode, so on a CUDA / Vulkan card whose free VRAM Studio reads
     (an off-torch AMD / Intel card auto-offloads here) the VAE decodes on the card in the largest tile its free VRAM
-    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. Otherwise (other
+    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal only the VAE
+    moves to the GPU, its tile sized from the host RAM left after the weights. Otherwise (other
     accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
     tile. A ``family`` with a measured whole decode first tries a tile covering its largest output (one tile = the
     untiled decode)."""
     if policy not in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
         return offload_flags(policy)
     limit = vae = gpu_tile = None
-    if klass in _GPU_VAE_CLASSES and sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
-        limit = _offload_card_limit_mib(klass, description, ordinal)
+    metal = _offload_on_apple_metal(klass)
+    if (klass in _GPU_VAE_CLASSES or metal) and sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(
+        binary
+    ):
+        limit = (
+            _offload_host_spare_mib(files)
+            if metal
+            else _offload_card_limit_mib(klass, description, ordinal)
+        )
         try:
             from core.inference.sd_cpp_multigpu import file_mib
             vae = file_mib(getattr(files, "vae", None))
@@ -3413,14 +3435,16 @@ def _offload_vae_flags(
         gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(
             limit,
             vae,
-            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, klass, binary),
+            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(
+                family, "metal" if metal else klass, binary
+            ),
         )
-    te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
+    te_gpu = bool(gpu_tile) and not metal and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
         "sd_cpp.vae_gpu: offload VAE on %s, text encoder on %s (%s card free after reserve %s MiB, VAE %s MiB)",
         f"the card, {gpu_tile} px tiles" if gpu_tile else "the CPU",
         "the card" if te_gpu else "the CPU",
-        klass,
+        "metal (unified memory)" if metal else klass,
         limit,
         vae,
     )
