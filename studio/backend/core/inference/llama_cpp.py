@@ -6416,6 +6416,22 @@ def _child_spec_env(
 _TARGET_ROLLBACK_SPEC_TYPES = frozenset(
     {"mtp", "draft-mtp", "draft-eagle3", "draft-dflash", "draft-dspark"}
 )
+# llama.cpp rolls these back by replaying kept tokens over one state (cparams.rs_replay, llama-context.cpp,
+# same in b12966 and b13016), so a draft adds no recurrent-state copies; other rollback archs (nemotron_h,
+# lfm2, lfm3, ...) keep n_rs_seq snapshots per sequence.
+_RS_REPLAY_ARCHS = frozenset(
+    {
+        "qwen35",
+        "qwen35moe",
+        "qwen4exp",
+        "clover_moe",
+        "kimi-k3",
+        "kimi-k31",
+        "glm5-next",
+        "bailingmoe3",
+        "raon1",
+    }
+)
 
 
 # Mirrors llama.cpp is_recr_impl for SSM headers with no full_attention_interval.
@@ -29813,13 +29829,12 @@ class LlamaCppBackend:
                         _target_rollback
                         and _engaged_is_mtp
                         and self.n_moe_layers <= 0
+                        and getattr(self, "_architecture", None) in _RS_REPLAY_ARCHS
                         and _moe_switch(_MTP_ROLLBACK_RESERVE_ENV) != "on"
                     ):
-                        # A dense / hybrid target's in-file MTP head allocates no rollback copies of
-                        # the recurrent state on the device (prebuilt b12966, Qwen3.8-27B on a T4:
-                        # RS buffer 150 -> 160 MiB with MTP 2 at 1 slot, 150 per slot at 2 and 4), so
-                        # pricing --spec-draft-n-max copies per slot over-reserved 300 MiB a slot and
-                        # stood MTP down on loads that fit with it.
+                        # A dense replay-arch target's in-file MTP head allocates no rollback copies
+                        # (prebuilt b12966, Qwen3.8-27B on a T4: RS buffer 150 -> 160 MiB with MTP 2 at
+                        # 1 slot), so pricing them over-reserved ~300 MiB a slot and stood MTP down.
                         _target_rollback = False
 
                     # Effective draft depth follows what the child runs on: extras depth wins
