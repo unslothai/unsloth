@@ -99,8 +99,14 @@ _CATALOG_WINDOW_PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
 _SERVED_WINDOW_TTL_S = 60.0
 _SERVED_WINDOW_TIMEOUT_S = 5.0
 _GEMINI_MAX_MODEL_PAGES = 20
+# Thinking floor: reject thinkingLevel "minimal" (coerce to "low"). Gemini 3.7/3.8 Flash + 4+.
 _GEMINI_RESTRICTED_GENERATION = re.compile(
     r"^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
+)
+# Presence penalty omit only (#21372). Broader than the thinking floor: 3.6+ Flash, any 3.x
+# flash-lite, and Gemini 4+. Keeps gemini-3.5-flash (non-lite) able to send presencePenalty.
+_GEMINI_NO_PRESENCE_PENALTY = re.compile(
+    r"^gemini-(?:3\.(?:[6-9]|\d{2,})-flash|3\.\d+-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
 )
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
@@ -4640,6 +4646,7 @@ class ExternalProviderClient:
 
         model_lc = model.lower()
         restricted_generation = bool(_GEMINI_RESTRICTED_GENERATION.match(model_lc))
+        omit_presence_penalty = bool(_GEMINI_NO_PRESENCE_PENALTY.match(model_lc))
         gen_config: dict[str, Any] = {}
         if temperature is not None:
             gen_config["temperature"] = temperature
@@ -4647,7 +4654,7 @@ class ExternalProviderClient:
             gen_config["topP"] = top_p
         if top_k is not None and top_k > 0:
             gen_config["topK"] = top_k
-        if presence_penalty and not restricted_generation:
+        if presence_penalty and not omit_presence_penalty:
             gen_config["presencePenalty"] = presence_penalty
         if max_tokens is not None:
             gen_config["maxOutputTokens"] = (
