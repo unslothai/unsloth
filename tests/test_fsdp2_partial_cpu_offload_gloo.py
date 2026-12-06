@@ -145,8 +145,6 @@ def _auto_worker(rank, world, port, out, path):
             if isinstance(m, torch.nn.Embedding)
             for p in m.parameters()
         }
-        # bitsandbytes 8-bit AdamW on each rank's shard: uint8 moments with an absmax per 256 elements; embeddings
-        # and shards under 4096 elements keep float32 moments.
         state = perf._state_size_module().state_bytes_fn("adamw_8bit", model, world = world)
         cost = lambda params: sum(p.numel() * 8 + state(p) for p in params) / world
         root = [p for p in model.parameters() if id(p) not in in_blocks]
@@ -286,8 +284,7 @@ def test_auto_cpu_offload_8bit_adamw_state_bytes(monkeypatch):
     run("paged_adamw_8bit")
     monkeypatch.setenv("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "0")
     run("adamw_8bit")
-    # Per rank: the 64 x 128 weight shard (4096 elements) in 8 bits with 16 absmax blocks per moment, the 32-element
-    # bias shard in float32; float32 gradients as before.
+    # Per rank: 8-bit moments (4096 codes + 16 absmax floats) on the weight shard, float32 on the bias shard.
     eight_state = 2 * (2 * (4096 + 16 * 4)) + 2 * (2 * 32 * 4)
     eight_unit = (2 * 4 * (128 * 64 + 64) + eight_state) / 2
     expect_units = [[fp32_unit] * 2] * 2 + [[eight_unit] * 2] * 2 + [[fp32_unit] * 2]

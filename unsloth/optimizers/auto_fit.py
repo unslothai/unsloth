@@ -1098,8 +1098,6 @@ def _state_bytes(
         return 0
     state_size = _state_size()
     if state_size.bnb_layout(label) is not None:
-        # bitsandbytes Adam / Lion / AdEMAMix / RMSprop: states per family, 8-bit or 32-bit, paged state in managed
-        # memory (tensors under 1e5 elements stay on the device).
         return state_size.total_state_bytes(
             label, params, model, args, world, options, paged_on_host = True
         )

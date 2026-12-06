@@ -47,11 +47,7 @@ _TORCHAO_MIN = 4096
 _4BIT_BLOCK = 128
 _4BIT_MIN = 4096
 
-# bitsandbytes optimizers (optim = "adamw_8bit", "lion_32bit", "paged_ademamix_8bit", ...): states per family
-# (AdEMAMix m1, m2, nu; Lion and RMSprop one; Adam / AdamW two). 8-bit states are uint8 codes plus a float32 absmax
-# per 256-element block (the code maps are shared by every weight); weights under min_8bit_size and nn.Embedding
-# weights (the Trainer's 32-bit override) keep float32 states. Paged states of weights >= 1e5 elements live in
-# managed memory.
+# nn.Embedding keeps float32 states under 8-bit (the Trainer's 32-bit override).
 _BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
@@ -59,7 +55,6 @@ _BNB_PAGED_MIN = 100_000
 
 
 def bnb_layout(label):
-    """(states, 8-bit, paged) for a bitsandbytes optimizer name / class name, else None."""
     label = str(getattr(label, "value", label) or "").strip().lower()
     if any(
         other in label for other in ("galore", "apollo", "lomo", "torch_8bit", "torch_4bit", "4bit")
@@ -141,8 +136,7 @@ def state_bytes_fn(
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
-    rank's FSDP2 dim-0 shard; charged as the costliest rank's shard times world. paged_on_host: bitsandbytes paged
-    states in managed memory are not charged (they can live in host RAM)."""
+    rank's FSDP2 dim-0 shard, charged as the costliest rank's shard times world."""
     name = str(getattr(name, "value", name) or "").strip().lower()
     options = options or {}
     layout = bnb_layout(name) if name not in _TORCHAO else None

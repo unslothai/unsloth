@@ -400,9 +400,7 @@ def optimizer_state_bytes(
     if optim is None or flag in ("0", "false", "no", "off"):
         return None
     name = str(getattr(optim, "value", optim)).strip().lower()
-    # bitsandbytes (states per family, 8-bit / 32-bit, embeddings and small weights in float32), torchao low-bit
-    # and Unsloth optimizers; None keeps the float32 AdamW charge. _static_bytes multiplies by numel, so turn
-    # state_size's per-weight total into bytes per element.
+    # None keeps the float32 AdamW charge; _static_bytes multiplies by numel, so return bytes per element.
     total = _state_size_module().state_bytes_fn(name, model, world = world)
     if total is None:
         return None

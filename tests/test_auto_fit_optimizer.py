@@ -789,7 +789,7 @@ def test_planner_is_per_rank_under_fsdp2(af, monkeypatch):
         SimpleNamespace(args = _Args(), optimizer_cls_and_kwargs = None), model, usable_bytes = 0
     )
     assert sharded["grads"] == single["grads"] // 4
-    # bitsandbytes 8-bit state follows each rank's shard: every rank keeps its own partial absmax blocks.
+    # Partial absmax blocks per rank: 8-bit state runs a little over a quarter.
     assert single["states"] // 4 <= sharded["states"] <= single["states"] // 4 * 1.01
     assert sharded["in_backward"] < sharded["standard"] < single["standard"]
     # Gradient accumulation: the earlier micro-batches' gradients are held in every tier (shards when reduced each
