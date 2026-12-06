@@ -36,7 +36,7 @@ def test_the_visual_check_compares_screen_rows(source: str):
 
 
 def test_the_logical_line_test_is_only_a_fallback(source: str):
-    body = source[source.index("const editing = notebook.mode === 'edit'") :]
+    body = source[source.index('const editing = notebook.mode === "edit"') :]
     logical = re.search(r"editor\.lineCount - 1", body)
     assert logical, "the non-CodeMirror fallback should still exist"
     visual = re.search(r"moveVertically", body)
