@@ -178,22 +178,29 @@ def _stochastic_round_(
     scales = None,
 ):
     """Writes src (float32 rows, row i times scales[i]) into dst (16-bit, same shape), stochastically rounded."""
+    global _sr_kernel
     kernel = _get_sr_kernel() if src.is_cuda else False
-    if not kernel:
-        for i in range(src.shape[0]):
-            _sr_torch(src[i], dst[i], generator, None if scales is None else scales[i])
-        return
-    triton, fn = kernel
-    mant, min_exp = _sr_grid(dst.dtype)
-    seed = int(torch.randint(0, 2**31 - 1, (1,), generator = generator))
-    n = src.shape[1]
-    grid = (triton.cdiv(n, 1024),)
+    if kernel:
+        triton, fn = kernel
+        mant, min_exp = _sr_grid(dst.dtype)
+        seed = int(torch.randint(0, 2**31 - 1, (1,), generator = generator))
+        n = src.shape[1]
+        grid = (triton.cdiv(n, 1024),)
+        try:
+            with torch.cuda.device(src.device):
+                for i in range(src.shape[0]):
+                    scale = src if scales is None else scales[i : i + 1]
+                    fn[grid](
+                        src[i], dst[i], scale, n, seed, i * n,
+                        BLOCK = 1024, MANT = mant, MIN_EXP = min_exp, HAS_SCALE = scales is not None,
+                    )  # fmt: skip
+            return
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception:
+            _sr_kernel = False  # failed launch: torch fallback from now on
     for i in range(src.shape[0]):
-        scale = src if scales is None else scales[i : i + 1]
-        fn[grid](
-            src[i], dst[i], scale, n, seed, i * n,
-            BLOCK = 1024, MANT = mant, MIN_EXP = min_exp, HAS_SCALE = scales is not None,
-        )  # fmt: skip
+        _sr_torch(src[i], dst[i], generator, None if scales is None else scales[i])
 
 
 def _row_scales(rows):
@@ -337,8 +344,16 @@ class _HalfTransportReduceScatter(_Base):
             and input_tensor.numel() == world * width
         )
         code = _CODES.get(dtype, 0)
-        # One CPU vote per reduce: [all ranks can carry, min dtype code, -max dtype code, no rank replaced].
-        ok, lo, neg_hi, kept = _min_over([int(local_ok), code, -code, int(keep)], self.vote_group)
+        # One CPU vote per reduce: [all ranks can carry, min dtype code, -max dtype code, no rank replaced,
+        # -(any rank rounds), every rank has SR on].
+        ok, lo, neg_hi, kept, neg_rounded, all_sr = _min_over(
+            [int(local_ok), code, -code, int(keep), -int(rounded), int(self.sr)], self.vote_group
+        )
+        # A rank whose group saw no earlier micro-batch gradient (fresh) next to one with float32 sums: all ranks
+        # must run the same protocol (float16 row scales add a collective), so all round, or all go stock.
+        rounded = neg_rounded < 0
+        if rounded and not all_sr:
+            ok = 0
         self.votes += 1
         agreed = _DTYPES_BY_CODE.get(lo) if lo == -neg_hi else None
         if (

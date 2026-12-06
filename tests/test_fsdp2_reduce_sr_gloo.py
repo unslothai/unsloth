@@ -30,7 +30,10 @@ from test_fsdp2_half_transport_gloo import (  # noqa: E402
 )
 
 if not dist.is_available() or not dist.is_gloo_available():
-    pytest.skip("gloo backend unavailable", allow_module_level = True)
+    pytest.skip(
+        reason = "gloo backend unavailable: the tests run FSDP2 on CPU gloo ranks",
+        allow_module_level = True,
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -242,3 +245,75 @@ def test_float16_sums_above_65504_stay_finite(tmp_path):
         assert ref_finite == 1 and new_finite == 1, rows
         assert rel < 1e-2, rows
     assert max(r[4] for r in rows) == 1  # without the row scales the same reduce sends inf
+
+
+class _CutBlock(torch.nn.Sequential):
+    cut = False
+
+    def forward(self, x):
+        y = super().forward(x)
+        return x + (y.detach() if self.cut else y)
+
+
+def _mixed_grads(rank, world, sr):
+    from torch.distributed import fsdp
+    from torch.distributed.device_mesh import init_device_mesh
+
+    os.environ["UNSLOTH_FSDP2_REDUCE_TRANSPORT"] = "on"
+    os.environ["UNSLOTH_FSDP2_REDUCE_SR"] = "1" if sr else "0"
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(*[
+        _CutBlock(torch.nn.Linear(32, 64), torch.nn.SiLU(), torch.nn.Linear(64, 32)) for _ in range(3)
+    ])  # fmt: skip
+    policy = fsdp.MixedPrecisionPolicy(param_dtype = torch.float16, reduce_dtype = torch.float32)
+    mesh = init_device_mesh("cpu", (world,))
+    for block in model:
+        fsdp.fully_shard(block, mesh = mesh, mp_policy = policy)
+    fsdp.fully_shard(model, mesh = mesh, mp_policy = policy)
+    comms = _reduce_module().install_half_transport_reduce([*model, model])
+    g = torch.Generator().manual_seed(100 + rank)
+    for i in range(3):
+        model.set_requires_gradient_sync(i == 2)
+        # rank 1's middle block gets no gradient before the last micro-batch: fresh there, float32 sums on rank 0
+        model[1].cut = rank == 1 and i < 2
+        x = torch.randn(8, 32, generator = g).half()
+        model(x).float().square().mean().backward()
+    grads = torch.cat([p.grad.to_local().detach().reshape(-1) for p in model.parameters()])
+    return grads, [
+        sum(c.calls for c in comms),
+        sum(c.fallbacks for c in comms),
+        sum(c.sr_calls for c in comms),
+    ]
+
+
+def _mixed_worker(rank, world, rendezvous, out):
+    dist.init_process_group(
+        "gloo", init_method = rendezvous, rank = rank, world_size = world,
+        timeout = datetime.timedelta(seconds = 60),
+    )  # fmt: skip
+    try:
+        ref, _ = _mixed_grads(rank, world, False)
+        new, counts = _mixed_grads(rank, world, True)
+        rel = torch.tensor([float((new - ref).abs().max() / ref.abs().max())], dtype = torch.float64)
+        dist.all_reduce(rel, op = dist.ReduceOp.MAX)
+        if rank == 0:
+            with open(out, "w") as f:
+                f.write(repr((counts, rel.item())))
+    finally:
+        dist.destroy_process_group()
+
+
+@requires_custom_reduce_scatter
+def test_fresh_and_accumulated_ranks_round_together(tmp_path):
+    import torch.multiprocessing as mp
+
+    out = tmp_path / "result.txt"
+    rendezvous = (tmp_path / "store").resolve().as_uri()
+    mp.spawn(_mixed_worker, args = (2, rendezvous, str(out)), nprocs = 2, join = True)
+    counts, rel = eval(out.read_text())  # noqa: S307
+    assert counts == [
+        3,
+        0,
+        3,
+    ], counts  # one rank fresh, one accumulated: both round, no mismatched collective
+    assert rel < 1e-2, rel
