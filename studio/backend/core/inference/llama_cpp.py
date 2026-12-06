@@ -20616,7 +20616,7 @@ class LlamaCppBackend:
         """Device memory beyond the fitter's projection for the embedded MTP head a spilled Qwen4 keeps
         (_build_speculative_flags); 0 for every other load."""
         if (
-            spec_mode not in ("auto", "mtp")
+            spec_mode not in ("auto", "mtp", "mtp+ngram")
             or not getattr(self, "_nextn_predict_layers", None)
             or mtp_draft_path
             or _extra_args_set_spec_type(extra_args)
@@ -31211,13 +31211,19 @@ class LlamaCppBackend:
                                             self._spilled_mtp_scratch_mib(
                                                 model_path, _spec_canon, mtp_draft_path, extra_args
                                             )
-                                            if mtp_overhead_fn is not None and _spec_canon == "auto"
+                                            # A CPU drafter's target-only callback takes no scratch.
+                                            if mtp_overhead_fn is not None
+                                            and not _draft_cpu_no_embedded
                                             else 0
                                         )
                                         if _spill_scratch_mib:
                                             # A spilled Qwen4 keeps MTP (_build_speculative_flags): price its draft
-                                            # context's scratch, at one drafted token unless the user named a depth.
-                                            if spec_draft_n_max is None and _extra_n_max is None:
+                                            # context's scratch; Auto drafts one token unless a depth is named.
+                                            if (
+                                                _spec_canon == "auto"
+                                                and spec_draft_n_max is None
+                                                and _extra_n_max is None
+                                            ):
                                                 _mtp_eff_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
                                             mtp_overhead_fn = functools.partial(
                                                 mtp_overhead_fn,
