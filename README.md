@@ -353,6 +353,7 @@ In PowerShell, quote text values, e.g. `$env:UNSLOTH_STUDIO_HOME='C:\path'`.
 | --- | --- |
 | `UNSLOTH_NO_TORCH=1` | Skip PyTorch. Chat only mode: GGUF models, plus MLX models on Apple Silicon. |
 | `UNSLOTH_LLAMA_CPP_BACKEND=vulkan` | Pick the `llama.cpp` build for GGUF chat: `vulkan`, `cpu`, `cuda`, `rocm` or `auto`. PyTorch is chosen separately. |
+| `UNSLOTH_RDNA4_VULKAN=0` | Keep the ROCm `llama.cpp` build on a Linux AMD RDNA 4 GPU with 24 GB or more (Radeon AI PRO R9700), which otherwise gets the faster decoding Vulkan build. `=1` also moves 16 GB RDNA 4 cards to Vulkan. |
 | `UNSLOTH_PYTHON=3.12` | Pin the Python version. |
 | `UNSLOTH_STUDIO_HOME=/abs/path` | Install to a custom location (`C:\path` on Windows). |
 | `UNSLOTH_SKIP_AUTOSTART=1` | Skip the post-install prompt that starts Unsloth, for automated installs: `curl -fsSL https://unsloth.ai/install.sh \| UNSLOTH_SKIP_AUTOSTART=1 sh` or `$env:UNSLOTH_SKIP_AUTOSTART=1; irm https://unsloth.ai/install.ps1 \| iex`. |

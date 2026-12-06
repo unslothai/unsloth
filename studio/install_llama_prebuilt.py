@@ -126,6 +126,16 @@ WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 # gfx1152 / gfx1153 (Krackan Point): no ROCm bundle; a gfx1150 one under HSA_OVERRIDE gave wrong output.
 VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
+# Discrete RDNA 4 on Linux: the Vulkan prebuilt (RADV) decodes 10-20% faster than the ROCm one
+# on a 32 GB R9700 (gfx1201) with MTP; ROCm keeps 10-15% faster prefill. Only cards with at least
+# RDNA4_VULKAN_MIN_VRAM_BYTES: on a 16 GB card big MoE models spill experts to RAM, where ROCm won
+# (RX 9060 XT) and Studio's automatic MoE expert cache is CUDA / ROCm only. Linux only: no Windows
+# measurement, and Windows Vulkan is another driver. UNSLOTH_RDNA4_VULKAN=0 keeps ROCm, =1 skips
+# the VRAM floor.
+LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS = frozenset({"gfx1200", "gfx1201"})
+RDNA4_VULKAN_MIN_VRAM_BYTES = 24 * 1024**3
+_KFD_TOPOLOGY_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
+
 # No ROCm torch wheel and no linux-rocm bundle covers these, so a HIP source build has no
 # rocBLAS kernels for them. Mirrors install_python_stack._LINUX_UNCOVERED_AMD_GFX.
 LINUX_NO_ROCM_GFX_TARGETS = frozenset({"gfx1010", "gfx1011", "gfx1012", "gfx803", "gfx90c"})
@@ -10271,6 +10281,95 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
     return _amd_vulkan_icd_present()
 
 
+def _rdna4_vulkan_setting() -> bool | None:
+    """UNSLOTH_RDNA4_VULKAN: False keeps ROCm, True skips the VRAM floor, None (unset) decides."""
+    raw = (os.environ.get("UNSLOTH_RDNA4_VULKAN") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    return None
+
+
+def _kfd_rdna4_min_vram_bytes() -> int | None:
+    """Smallest VRAM of the RDNA 4 GPUs in the amdkfd topology, None when unreadable.
+
+    A node's gfx_target_version is major*10000 + minor*100 + stepping (gfx1201 = 120001);
+    its VRAM is the sum of its framebuffer banks (heap_type 1 public, 2 private).
+    """
+    sizes: list[int] = []
+    try:
+        nodes = sorted(_KFD_TOPOLOGY_NODES.iterdir())
+    except OSError:
+        return None
+    for node in nodes:
+        try:
+            props = dict(
+                line.split(None, 1)
+                for line in (node / "properties").read_text().splitlines()
+                if len(line.split(None, 1)) == 2
+            )
+            version = int(props.get("gfx_target_version", "0"))
+            if f"gfx{version // 10000}{(version // 100) % 100}{version % 100:x}" not in (
+                LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS
+            ):
+                continue
+            vram = 0
+            for bank in (node / "mem_banks").iterdir():
+                bank_props = dict(
+                    line.split(None, 1)
+                    for line in (bank / "properties").read_text().splitlines()
+                    if len(line.split(None, 1)) == 2
+                )
+                if bank_props.get("heap_type", "").strip() in {"1", "2"}:
+                    vram += int(bank_props.get("size_in_bytes", "0"))
+        except (OSError, ValueError):
+            return None
+        sizes.append(vram)
+    return min(sizes) if sizes else None
+
+
+def _should_prefer_vulkan_for_amd_rdna4_linux(host: HostInfo) -> bool:
+    """True on Linux when HIP runs on a discrete RDNA 4 card and every other AMD GPU here is one
+    too or an integrated part. llama.cpp's Vulkan backend skips integrated GPUs while a discrete
+    one exists, so an iGPU beside the card changes nothing; any other discrete arch (RDNA 3,
+    CDNA) keeps the whole host on ROCm, since Vulkan honours no HIP mask. Same guards as the
+    integrated-GPU preference, plus an explicit HSA_OVERRIDE_GFX_VERSION (ROCm on purpose), and
+    every RDNA 4 card needs RDNA4_VULKAN_MIN_VRAM_BYTES unless UNSLOTH_RDNA4_VULKAN=1."""
+    setting = _rdna4_vulkan_setting()
+    if not host.is_linux or setting is False:
+        return False
+    active = _active_rocm_gfx_target(host)
+    if active not in LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS:
+        return False
+    if not (host.has_rocm and not host.has_physical_nvidia):
+        return False
+    if _hip_visible_device_mask_set() or _vulkan_visible_device_mask_set():
+        return False
+    if os.environ.get("HSA_OVERRIDE_GFX_VERSION"):
+        return False
+    allowed = (
+        LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS
+        | VULKAN_PREFERRED_GFX_TARGETS
+        | SHADOWING_INTEGRATED_GFX
+    )
+    targets = list(dict.fromkeys([*_host_rocm_gfx_targets(host), active]))
+    if not all(target in allowed for target in targets):
+        return False
+    if setting is None:
+        vram = _kfd_rdna4_min_vram_bytes()
+        if vram is None or vram < RDNA4_VULKAN_MIN_VRAM_BYTES:
+            return False
+    return _amd_vulkan_icd_present()
+
+
+def _should_prefer_vulkan_for_amd(host: HostInfo) -> bool:
+    """A working HIP prebuilt exists, but Vulkan is the faster default on this AMD host."""
+    return _should_prefer_vulkan_for_amd_igpu(host) or _should_prefer_vulkan_for_amd_rdna4_linux(
+        host
+    )
+
+
 def _should_auto_vulkan_for_amd_linux(host: HostInfo) -> bool:
     """Linux counterpart of _should_auto_vulkan_for_amd_windows: ROCm userspace is installed
     but no AMD GPU here has ROCm kernels (RDNA 1, Polaris, gfx90c), so HIP would source-build
@@ -10368,9 +10467,11 @@ def _route_to_vulkan_prebuilt(
         host, published_repo
     ) or _should_auto_vulkan_for_amd_linux(host)
     amd_igpu_host = _should_prefer_vulkan_for_amd_igpu(host)
+    amd_rdna4_host = not amd_igpu_host and _should_prefer_vulkan_for_amd_rdna4_linux(host)
     detecting = explicit_backend in (None, "auto")
     auto_no_hip = detecting and amd_no_hip_host
     auto_igpu = detecting and amd_igpu_host
+    auto_rdna4 = detecting and amd_rdna4_host
     # No PHYSICAL NVIDIA, not merely no usable one: Vulkan ignores CUDA_VISIBLE_DEVICES, so
     # auto-routing a host that hides its NVIDIA card would let it grab the reserved GPU.
     # Not Windows arm64: a stale Intel adapter entry there names no GPU; the probe below decides.
@@ -10384,7 +10485,7 @@ def _route_to_vulkan_prebuilt(
     # Probe last so only hosts otherwise headed for the CPU bundle pay for it; CPU stays the fallback.
     auto_device = (
         detecting
-        and not (forced or force_cpu or auto_intel or auto_no_hip or auto_igpu)
+        and not (forced or force_cpu or auto_intel or auto_no_hip or auto_igpu or auto_rdna4)
         and not host.is_macos
         and not host.has_physical_nvidia
         and not host.has_rocm
@@ -10392,7 +10493,9 @@ def _route_to_vulkan_prebuilt(
         and not _vulkan_visible_device_mask_set()
         and bool(_vulkan_auto_gpu_devices())
     )
-    if force_cpu or not (forced or auto_intel or auto_no_hip or auto_igpu or auto_device):
+    if force_cpu or not (
+        forced or auto_intel or auto_no_hip or auto_igpu or auto_rdna4 or auto_device
+    ):
         return host, published_repo, published_release_tag, None
     if host.is_macos:
         if forced:
@@ -10424,6 +10527,15 @@ def _route_to_vulkan_prebuilt(
         )
         host = _vulkan_only_host(host)
         persist_backend = "auto"
+    elif auto_rdna4:
+        log(
+            "AMD RDNA 4 GPU detected "
+            f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
+            "llama.cpp prebuilt, which decodes faster on these cards than ROCm "
+            "(UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
+        )
+        host = _vulkan_only_host(host)
+        persist_backend = "auto"
     elif forced:
         log(
             "Vulkan llama.cpp backend requested; installing the Vulkan "
@@ -10431,6 +10543,8 @@ def _route_to_vulkan_prebuilt(
         )
         host = _vulkan_only_host(host)
         # Persist as automatic so these installs stay eligible for the CPU crash recovery.
+        # An explicit Vulkan on a discrete RDNA 4 card stays a choice: no CPU crash replay, and
+        # UNSLOTH_RDNA4_VULKAN=0 later must not move it back to ROCm.
         persist_backend = "auto" if (amd_no_hip_host or amd_igpu_host) else "vulkan"
     elif auto_intel:
         log("Intel GPU detected; installing the Vulkan llama.cpp prebuilt")
@@ -10761,7 +10875,7 @@ def route_backend_request(
             if (
                 resolved_host.has_rocm
                 and not routed_host.has_rocm
-                and _should_prefer_vulkan_for_amd_igpu(resolved_host)
+                and _should_prefer_vulkan_for_amd(resolved_host)
                 and not _should_auto_vulkan_for_amd_windows(resolved_host, published_repo)
             )
             else None
