@@ -416,6 +416,10 @@ def gather_replica(
                 if "quant_state" in module.__dict__:
                     replica.set(module, "quant_state", new.quant_state)
             for owner, name in owners:
+                if name == "weight_packed":
+                    # Mxfp4PackedLinear caches a quant state over its codes: the replica's whole codes must not
+                    # stay resident in it once the shards are back.
+                    replica.set(owner, "_unsloth_packed_state", tpn._MISSING)
                 replica.swaps.append((owner, name, param))
                 owner._parameters[name] = new
     if not keep:
