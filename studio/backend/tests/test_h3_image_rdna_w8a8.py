@@ -710,3 +710,133 @@ def test_a_forced_streamed_placement_plans_without_the_native_route(monkeypatch)
     monkeypatch.setenv(h3i.PLACEMENT_ENV, "resident")
     h3i.planned_dit_scheme(None, "cuda")
     assert seen == [False, True]
+
+
+# ── recheck fixes ──
+
+
+def test_the_native_linears_probe_the_load_card_not_card_zero(monkeypatch, release, tmp_path):
+    """The stand-in Linears are meta, so each native Linear probes the current card: on a second ROCm card that
+    must be the load's card, else ``_rdna`` stays False there and the shared QKV quant never serves."""
+    from core.inference import diffusion_native_quant as dq
+
+    path = tmp_path / "MiniMax-H3-Image-INT8-ConvRot.safetensors"
+    _write_hosted(path, str(release))
+    monkeypatch.setattr("core.inference.diffusion_convrot.DEFAULT_CONVROT_GROUPSIZE", GROUP)
+    _fake_rocm(monkeypatch)
+    current = [0]
+
+    class _Card:
+        def __init__(self, dev):
+            self.index = torch.device(dev).index
+
+        def __enter__(self):
+            self.prev, current[0] = current[0], self.index
+            return self
+
+        def __exit__(self, *exc):
+            current[0] = self.prev
+            return False
+
+    monkeypatch.setattr(torch.cuda, "device", _Card)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    probed = []
+
+    def prepare(device = None):
+        # as rdna.prepare: no device means the current card; card 0 is not an RDNA card, card 1 is
+        index = current[0] if device is None else torch.device(device).index
+        probed.append(index)
+        return index == 1
+
+    monkeypatch.setattr(rdna, "prepare", prepare)
+    monkeypatch.setattr(rdna, "shape_supported", lambda i, o, g: True)
+    real = dq.native_linear_class()
+    built = []
+
+    class NativeWeightOnlyLinear(real):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            built.append(self)
+
+    monkeypatch.setattr(dq, "native_linear_class", lambda: NativeWeightOnlyLinear)
+    monkeypatch.setattr(R, "_resolve_hosted_path", lambda *a, **k: str(path))
+    monkeypatch.setattr(
+        prequant,
+        "_load_transformer_config",
+        lambda cls, *a, **k: cls.load_config(str(release), subfolder = "transformer"),
+    )
+    # the upload to cuda:1 cannot run on this CPU host; the Linears are built before it
+    R.load_h3_image_rdna_transformer(
+        str(release), device = "cuda:1", hf_token = None, cache_dir = None, local_files_only = True
+    )
+    assert built and probed
+    assert set(probed) == {1}
+    assert all(m._rdna for m in built)
+    assert current[0] == 0
+
+
+def test_the_download_plan_never_runs_the_allocating_probe(monkeypatch):
+    """The download plan runs before eviction: the opted-in Auto answers without the kernel probe there."""
+    calls = []
+    _fake_rocm(monkeypatch, calls = calls)
+    _stub_torchao(monkeypatch, False)
+    monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (120.0, 120.0))
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    assert h3i.planned_dit_scheme(None, "cuda") == "int8"
+    assert calls == []
+    # the load's own answer still probes
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] == "int8"
+    assert len(calls) == 1
+
+
+def test_the_torchao_stub_makes_no_hosted_int8_hub_lookup(monkeypatch):
+    """Under the stub Auto keeps bf16 whatever the lookup finds, so the opt-in makes no lookup there."""
+    _fake_rocm(monkeypatch)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    _stub_torchao(monkeypatch, True)
+    assert h3i._rdna_auto_may_apply(None) is False
+    assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 100.0, hosted_int8 = True)[0] is None
+    _stub_torchao(monkeypatch, False)
+    assert h3i._rdna_auto_may_apply(None) is True
+
+
+@pytest.mark.parametrize("placement", ["stream", "sequential"])
+def test_preflight_refuses_a_forced_streamed_int8_under_the_stub(monkeypatch, placement):
+    """The RDNA route takes resident placements only: under the stub a forced streamed int8 is refused before
+    eviction and the hosted download, not inside the load."""
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, True)
+    monkeypatch.setenv(h3i.PLACEMENT_ENV, placement)
+    why = h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO)
+    assert why is not None and "resident" in why and placement in why
+    # a resident placement, or a real torchao, keeps the old answers
+    monkeypatch.setenv(h3i.PLACEMENT_ENV, "resident")
+    assert h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO) is None
+    monkeypatch.setenv(h3i.PLACEMENT_ENV, placement)
+    _stub_torchao(monkeypatch, False)
+    assert h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO) is None
+
+
+def test_a_stub_load_that_streams_names_the_placement(monkeypatch, release, tmp_path):
+    """A streamed placement drops the RDNA route; under the stub the load says that, not an unreadable file."""
+    monkeypatch.setattr(
+        R, "load_h3_image_rdna_transformer", lambda *a, **k: pytest.fail("RDNA read")
+    )
+    import dataclasses
+
+    real_plan = h3i.plan_placement
+    # this CPU host plans resident whatever is forced: a tight card streams the DiT
+    monkeypatch.setattr(
+        h3i,
+        "plan_placement",
+        lambda **k: dataclasses.replace(real_plan(**k), placement = h3i.PLACE_STREAM),
+    )
+    with pytest.raises(RuntimeError, match = "need a resident DiT") as err:
+        _pipeline(
+            monkeypatch,
+            release,
+            tmp_path,
+            reason = R.RDNA_H3_IMAGE_W8A8_REASON,
+            torchao = False,
+        )
+    assert "no torchao" in str(err.value)
