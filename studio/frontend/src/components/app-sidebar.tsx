@@ -6102,7 +6102,7 @@ export function AppSidebar() {
                     {/* Peel geometry measured off the old circle-logo-small.png sticker. */}
                     <path
                       d="M34.6 25A18 18 0 1 0 14.3 35.65Z"
-                      fill="#14b789"
+                      className="fill-primary"
                     />
                     <g transform="rotate(15 18 18)">
                       {/* Fills only the face, which is transparent in the PNG; the head hides the edges. */}
