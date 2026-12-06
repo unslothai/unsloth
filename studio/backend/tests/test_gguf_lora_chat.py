@@ -471,6 +471,7 @@ def test_the_lora_scan_names_the_adapter_gguf_of_a_lora_only_export(tmp_path, mo
     plain.mkdir(parents = True)
     (plain / "adapter_config.json").write_text("{}")
     (plain / "adapter_model.safetensors").write_bytes(b"\0" * 16)
+    _write(plain / "Qwen3-0.6B-Q8_0.gguf", "model")
     monkeypatch.setattr(model_config, "resolve_output_dir", lambda p: Path(p))
     monkeypatch.setattr(model_config, "resolve_export_dir", lambda p: Path(p))
     monkeypatch.setattr(model_config, "within_account", lambda _p: True)
@@ -485,4 +486,5 @@ def test_the_lora_scan_names_the_adapter_gguf_of_a_lora_only_export(tmp_path, mo
     assert row.gguf_adapter == str(lora.absolute())
     # The row still loads as a safetensors adapter in the model picker.
     assert row.gguf_base is None
+    # A full-model GGUF beside an adapter is not an adapter.
     assert rows[str(plain)].gguf_adapter is None

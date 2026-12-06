@@ -2461,11 +2461,11 @@ def _gguf_lora_target(model_path: str):
 def _adapter_gguf_beside(folder: str) -> Optional[str]:
     """Newest LoRA adapter GGUF directly in an exported adapter folder, else None."""
     from utils.models.gguf_lora import is_adapter_gguf
+    from utils.models.model_config import _iter_gguf_files, within_account
+
     try:
         candidates = [
-            f
-            for f in Path(folder).glob("*.gguf")
-            if not f.name.startswith("._") and f.is_file() and is_adapter_gguf(f)
+            f for f in _iter_gguf_files(Path(folder)) if within_account(f) and is_adapter_gguf(f)
         ]
         if not candidates:
             return None
