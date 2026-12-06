@@ -3367,9 +3367,7 @@ _GPU_VAE_CLASSES = ("cuda", "vulkan")
 
 
 def _offload_on_apple_metal(klass: Optional[str]) -> bool:
-    """True when an offload load renders on Apple Metal: the macOS bundle (install record ``cpu``) or a build that
-    lists a Metal device, on a physical Apple Silicon Mac. Its memory is unified, so the GPU VAE needs no VRAM reading:
-    the host RAM left after the offloaded weights is the room the Metal decode buffer comes from."""
+    """True for the macOS bundle (recorded ``cpu``) or a Metal build on a physical Apple Silicon Mac (unified memory)."""
     if (klass or "cpu") not in ("cpu", "metal"):
         return False
     try:
@@ -3411,9 +3409,8 @@ def _offload_vae_flags(
     """Offload flags with the VAE and text encoder placed. Under --offload-to-cpu every weight sits in host RAM and
     sd.cpp evicts the denoiser's card copies for the decode, so on a CUDA / Vulkan card whose free VRAM Studio reads
     (an off-torch AMD / Intel card auto-offloads here) the VAE decodes on the card in the largest tile its free VRAM
-    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal (unified
-    memory) the VAE decodes on the GPU in the largest tile the host RAM left after the weights holds; the text encoder
-    keeps the Metal placement it had. ``UNSLOTH_SD_CPP_VAE_GPU=0`` keeps the CPU VAE everywhere. Otherwise (other
+    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal only the VAE
+    moves to the GPU, its tile sized from the host RAM left after the weights. Otherwise (other
     accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
     tile. A ``family`` with a measured whole decode first tries a tile covering its largest output (one tile = the
     untiled decode)."""
@@ -3442,7 +3439,6 @@ def _offload_vae_flags(
                 family, "metal" if metal else klass, binary
             ),
         )
-    # Metal keeps its own text encoder placement (metal_text_encoder_flags); only the VAE moves here.
     te_gpu = bool(gpu_tile) and not metal and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
         "sd_cpp.vae_gpu: offload VAE on %s, text encoder on %s (%s card free after reserve %s MiB, VAE %s MiB)",
