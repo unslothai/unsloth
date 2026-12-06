@@ -14443,7 +14443,7 @@ class VideoBackend:
                 except Exception:  # noqa: BLE001
                     pass
                 try:
-                    # Stored per-card verdicts bind now; races and the Triton warm-up wait for an idle spell.
+                    # Stored per-card verdicts bind now; races wait for an idle spell, the warm-up too unless its kernels are cached.
                     from . import diffusion_vae_winograd
                     diffusion_vae_winograd.bind_at_load(pipe, logger)
                 except Exception:  # noqa: BLE001
