@@ -950,6 +950,71 @@ def test_sidebar_sections_merge_browser_imports_and_keep_account_isolation(clien
     assert client.get(path).json() == final
 
 
+@pytest.mark.parametrize("delete_first", [False, True])
+def test_sidebar_sections_promote_concurrent_children_and_preserve_filings(client, delete_first):
+    from copy import deepcopy
+
+    path = "/chat/sidebar-sections"
+
+    def save(layout, base):
+        response = client.post(
+            path, json = {"operationId": str(uuid4()), "base": base, "layout": layout}
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def section(name, **fields):
+        return {"name": name, "sort": "manual", **fields}
+
+    base = save(
+        {
+            "sections": {
+                "fiction": section("Fiction"),
+                "genre": section("Genre", parentId = "fiction"),
+            }
+        },
+        None,
+    )
+    # A legacy client does not know parentId and can still rename a nested section.
+    flat = deepcopy(base)
+    del flat["sections"]["genre"]["parentId"]
+    renamed = deepcopy(flat)
+    renamed["sections"]["genre"]["name"] = "Mystery"
+    base = save(renamed, flat)
+    assert base["sections"]["genre"] == section("Mystery", parentId = "fiction")
+
+    deleted = deepcopy(base)
+    del deleted["sections"]["genre"]
+    added = deepcopy(base)
+    added["sections"]["outlines"] = section("Outlines", parentId = "genre")
+    added["sectionByChatId"]["chat"] = "outlines"
+    first, second = (deleted, added) if delete_first else (added, deleted)
+    save(first, base)
+    merged = save(second, base)
+    assert merged["sections"] == {
+        "fiction": section("Fiction"),
+        "outlines": section("Outlines", parentId = "fiction"),
+    }
+    assert merged["sectionByChatId"] == {"chat": "outlines"}
+    assert client.get(path).json() == merged
+
+
+def test_sidebar_sections_keep_orphans_and_cycles_visible(client):
+    sections = {
+        key: {"name": key, "sort": "manual", "parentId": parent}
+        for key, parent in (("a", "b"), ("b", "a"), ("self", "self"), ("orphan", "gone"))
+    }
+    response = client.post(
+        "/chat/sidebar-sections",
+        json = {"operationId": str(uuid4()), "base": None, "layout": {"sections": sections}},
+    )
+    assert response.status_code == 200
+    saved = response.json()["sections"]
+    assert set(saved) == set(sections)
+    assert "parentId" not in saved["orphan"] and "parentId" not in saved["self"]
+    assert [saved["a"].get("parentId"), saved["b"].get("parentId")] in (["b", None], [None, "a"])
+
+
 def test_sidebar_sections_accept_ids_already_valid_in_chat_history(client):
     thread_id = "imported-" + "0" * 1026
     for chat_id in (thread_id, "existing"):
