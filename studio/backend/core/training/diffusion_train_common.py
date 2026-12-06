@@ -773,8 +773,7 @@ def dit_fp16_compile_ok(resolved_family: str) -> bool:
             return False
         if tuple(torch.cuda.get_device_capability())[:2] < DIT_FP16_COMPILE_MIN_CAPABILITY:
             return False
-        # Windows sm75 trained eager before this path: compile only where Triton and the MSVC headers are present,
-        # like the inference compile gate (a missing compiler kills step 1 past suppress_errors).
+        # Windows without Triton / MSVC headers: a missing compiler kills step 1 past suppress_errors.
         from core.inference.diffusion_speed import torch_compile_runtime_available
 
         return bool(torch_compile_runtime_available())
