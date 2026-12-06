@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float8_training = 'int8' for full finetuning: request resolution, registry entry and in-place conversion
-(CPU), plus the GEMMs against a bfloat16 reference and under torch.compile on a CUDA GPU."""
-
 import pytest
 import torch
 
@@ -15,7 +12,6 @@ from unsloth.models import float8_training as f8t
 def test_int8_resolves_to_its_recipe():
     for name in ("int8", "INT8", " int8_rotated_full "):
         assert f8t.resolve_float8_training(name) == "int8_rotated_full"
-    # The fp8 names and gates are untouched.
     assert f8t.FLOAT8_TRAINING_RECIPES == ("tensorwise",)
     assert f8t.resolve_float8_training(True) == "tensorwise"
 
@@ -23,7 +19,7 @@ def test_int8_resolves_to_its_recipe():
 def test_registry_entry():
     r = P.get_recipe("int8_rotated_full")
     assert r.kind == "float8_training" and r.modes == ("full",) and r.compile == "opaque"
-    assert r.wgrad.low_precision is False  # the weight gradient stays 16-bit
+    assert r.wgrad.low_precision is False
     assert r.gate("rocm").status == "refused" and r.gate("rocm").reason
     for gpu in ("sm80", "sm120"):
         assert r.gate(gpu).status == "explicit" and r.gate(gpu).evidence
@@ -48,8 +44,8 @@ class _Tiny(torch.nn.Module):
                         "gate": torch.nn.Linear(
                             256, 128, bias = False
                         ),  # router name: never converted
-                        "narrow": torch.nn.Linear(256, 64, bias = False),  # under one 128-row tile
-                        "odd_in": torch.nn.Linear(200, 256, bias = False),  # no 128 rotation block
+                        "narrow": torch.nn.Linear(256, 64, bias = False),
+                        "odd_in": torch.nn.Linear(200, 256, bias = False),
                     }
                 )
                 for _ in range(2)
@@ -75,11 +71,10 @@ def test_conversion_swaps_only_eligible_linears(monkeypatch):
     for name, module in model.named_modules():
         if isinstance(module, torch.nn.Linear):
             assert (type(module) is Int8TrainingLinear) == (name in converted), name
-    # Same parameters, same state dict: saving and the optimizer see plain Linears.
     after = model.state_dict()
     assert after.keys() == before.keys()
     assert all(torch.equal(after[k], before[k]) for k in before)
-    # Off the GPU (and below 2048 rows) the layer is exactly nn.Linear.
+    # CPU takes the F.linear fallback: exactly nn.Linear.
     x = torch.randn(3, 5, 256, dtype = torch.bfloat16)
     layer = model.layers[0]["k_proj"]
     torch.testing.assert_close(
@@ -88,7 +83,7 @@ def test_conversion_swaps_only_eligible_linears(monkeypatch):
 
 
 def test_conversion_refuses_where_it_cannot_run():
-    model = _Tiny().to(torch.bfloat16)  # on the CPU
+    model = _Tiny().to(torch.bfloat16)
     with pytest.raises(RuntimeError, match = "float8_training = 'int8' cannot run here"):
         f8t.convert_model_to_float8_training(model, "int8")
     assert not any(
@@ -136,7 +131,6 @@ def test_gemms_match_bf16_and_engage(compiled):
 
 
 def test_first_call_can_be_compiled(monkeypatch):
-    # The block compile usually makes the first call: the custom ops must already be registered by then.
     from unsloth.kernels import int8_training as IT
 
     monkeypatch.setattr(

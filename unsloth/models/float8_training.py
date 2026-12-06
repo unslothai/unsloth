@@ -478,9 +478,7 @@ def _int8_training_refusal(device) -> Optional[str]:
 
 
 def convert_model_to_int8_training(model, module_filter_fn = None):
-    """float8_training = 'int8' (full finetuning): the eligible nn.Linear layers run their forward and input
-    gradient on rotated int8 GEMMs (kernels/int8_training.py) by swapping their class in place; parameters,
-    state dict and the 16-bit weight gradient are unchanged. Returns the converted module names."""
+    """Convert eligible nn.Linear layers in place to Int8TrainingLinear; returns the converted module names."""
     from ..kernels.int8_training import Int8TrainingLinear, eligible_linear
 
     if module_filter_fn is None:
