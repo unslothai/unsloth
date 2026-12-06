@@ -4877,6 +4877,10 @@ _QWEN4_SPILL_CTX_GAIN = 2.0
 # enough for this context: the fewer experts leave the GPU, the closer decode stays to the resident plan
 # (RTX 4090, UD-IQ4_XS, 21 GB free: resident 26.6K 180 tok/s at 24K depth, spilled to 243K 122).
 _QWEN4_SPILL_CTX_CAP = 65536
+# Resident expert share below which a spilled Qwen4's MTP head stands down. At 0.24 it still paid on an
+# RX 9060 XT 16 GB (Vulkan, UD-Q4_K_M, 32 GB RAM: MTP 1 / 2 +10% / +12% agent decode at 4 slots, +16% /
+# +20% at 1 slot); an 8 GB RTX 3070 (share about 0.1) lost 45% with it.
+_QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Its KV step keeps f16 once the f16 plan holds the old 131072 target, and takes q4_0 only for at least
 # twice q8_0's context: a quantized KV cache decodes 16-21% slower at 100K depth for 1.4-1.45x the
 # context (RTX 5090, 225K f16 231 tok/s vs 326K q8_0 193; RTX 3090 spilled, 155K f16 96.6 vs 211K
@@ -8644,7 +8648,12 @@ def _moe_cache_share_admits(
 
 
 def _spill_mtp_below_floor(resident_share: Optional[float]) -> bool:
-    return resident_share is not None and resident_share < _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    floor = (
+        _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
+        if _moe_switch(_QWEN4_CTX_POLICY_ENV) != "off"
+        else _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    )
+    return resident_share is not None and resident_share < floor
 
 
 def _moe_spill_raise_keeps_experts(

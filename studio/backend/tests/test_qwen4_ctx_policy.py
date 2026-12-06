@@ -69,3 +69,11 @@ def test_the_ub_guard_needs_twice_the_context():
 
 def test_a_short_resident_plan_spills_only_to_the_cap():
     assert lc._QWEN4_SPILL_CTX_CAP == 65536 <= lc._QWEN4_RESIDENT_MIN_CTX
+
+
+def test_the_spilled_mtp_floor_is_lowered_for_qwen4(monkeypatch):
+    # 0.24 resident share: MTP paid on a Vulkan RX 9060 XT; 0.087 (8 GB card) still stands down.
+    assert not lc._spill_mtp_below_floor(0.24)
+    assert lc._spill_mtp_below_floor(0.087)
+    monkeypatch.setenv(lc._QWEN4_CTX_POLICY_ENV, "off")
+    assert lc._spill_mtp_below_floor(0.24)
