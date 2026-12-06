@@ -40,6 +40,7 @@ import {
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   takeEffortDisplacedByPin,
+  threadScopedOverride,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -155,6 +156,7 @@ export type ApplyInferenceStatusOptions = {
   previousGgufVariant?: string | null;
   seedLoadParams?: boolean;
   adoptingExistingServerModel?: boolean;
+  adoptOnly?: boolean;
 };
 
 /** The resident engine launch settings, in the store's params shape. */
@@ -249,6 +251,19 @@ export function applyActiveModelStatusToStore(
   const pinnedThinking = options.adoptingExistingServerModel
     ? null
     : pinnedReasoningEnabled(checkpointId);
+  // If ThreadScopedSettingsSync already paired this thread before an async adoptOnly or initial
+  // status adopt settled, the thread's restored reasoning settings must not be clobbered.
+  const preservePairedThread =
+    options.adoptOnly === true || options.adoptingExistingServerModel === true;
+  const adoptedThreadEffort = preservePairedThread
+    ? threadScopedOverride("reasoningEffort")
+    : undefined;
+  const adoptedThreadThinking = preservePairedThread
+    ? threadScopedOverride("reasoningEnabled")
+    : undefined;
+  const adoptedThreadPreserveThinking = preservePairedThread
+    ? threadScopedOverride("preserveThinking")
+    : undefined;
   const currentSpecType = normalizeSpeculativeType(status.speculative_type);
   const incomingMlxKvQuant = normalizeMlxKvQuant(status.mlx_kv_quant_requested);
   const incomingMlxInt8Prefill = status.mlx_int8_prefill_requested === true;
@@ -259,6 +274,7 @@ export function applyActiveModelStatusToStore(
   const prevState = useChatRuntimeStore.getState();
   // A pin is one model's; clamp the chat's own level once the model is actually resident.
   const effortToClamp =
+    adoptedThreadEffort ??
     (pinHoldsLiveEffort() ? takeEffortDisplacedByPin() : null) ??
     prevState.reasoningEffort;
   const clampedReasoningEffort =
@@ -268,7 +284,9 @@ export function applyActiveModelStatusToStore(
           effortToClamp,
           reasoningEffortLevels,
           status.reasoning_effort_default,
-          hydratingExistingModel && !options.adoptingExistingServerModel,
+          hydratingExistingModel &&
+            !options.adoptingExistingServerModel &&
+            adoptedThreadEffort === undefined,
         )
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
@@ -484,16 +502,18 @@ export function applyActiveModelStatusToStore(
     reasoningEffort: clampedReasoningEffort,
     supportsPreserveThinking,
     ...(hydratingExistingModel && {
-      preserveThinking: preserveThinkingOnLoad,
+      preserveThinking: adoptedThreadPreserveThinking ?? preserveThinkingOnLoad,
     }),
     supportsTools,
     ...resolveToolsEnabledOnLoad(supportsTools, checkpointId),
     reasoningEnabled: supportsReasoning
       ? reasoningStyle === "reasoning_effort"
         ? true
-        : hydratingExistingModel && pinnedThinking !== null
-          ? pinnedThinking
-          : useChatRuntimeStore.getState().reasoningEnabled
+        : adoptedThreadThinking !== undefined
+          ? adoptedThreadThinking
+          : hydratingExistingModel && pinnedThinking !== null
+            ? pinnedThinking
+            : useChatRuntimeStore.getState().reasoningEnabled
       : true,
     ...loadedContextFields(status),
     ...(status.is_gguf
@@ -765,6 +785,7 @@ export function applyActiveModelStatusToStore(
   if (
     supportsReasoning &&
     hydratingExistingModel &&
+    adoptedThreadThinking === undefined &&
     storedReasoningEnabled === null &&
     pinnedThinking === null
   ) {

@@ -10,6 +10,7 @@ import type {
   RagMode,
   RagSource,
   ReasoningEffort,
+  SandboxLevel,
 } from "../stores/chat-runtime-store";
 import { MAX_SAMPLING_SEED, type MinPMode } from "../types/runtime.ts";
 import {
@@ -20,6 +21,50 @@ import {
 
 /** Never "full": a chat's Full access is the separate `fullAccess` flag. */
 export type ThreadPermissionMode = Exclude<PermissionMode, "full">;
+
+export const MAX_SKILL_OVERRIDES = 2_000;
+const SKILL_OVERRIDE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const WINDOWS_RESERVED_SKILL_STEMS = new Set([
+  "con",
+  "prn",
+  "aux",
+  "nul",
+  "conin$",
+  "conout$",
+  ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
+  "com\u00b9",
+  "com\u00b2",
+  "com\u00b3",
+  "lpt\u00b9",
+  "lpt\u00b2",
+  "lpt\u00b3",
+]);
+
+export function isValidSkillOverrideName(name: string): boolean {
+  return (
+    SKILL_OVERRIDE_NAME_PATTERN.test(name) &&
+    !name.includes("--") &&
+    !WINDOWS_RESERVED_SKILL_STEMS.has(name.toLowerCase())
+  );
+}
+
+function sanitizeSkillOverrides(
+  value: unknown,
+): Record<string, boolean> | undefined {
+  if (!isRecord(value)) return undefined;
+  const cleaned: Record<string, boolean> = {};
+  let count = 0;
+  for (const [name, enabled] of Object.entries(value)) {
+    if (typeof enabled !== "boolean" || !isValidSkillOverrideName(name)) {
+      continue;
+    }
+    cleaned[name] = enabled;
+    count += 1;
+    if (count >= MAX_SKILL_OVERRIDES) break;
+  }
+  return cleaned;
+}
 
 export const THREAD_SAMPLING_EDIT_MARKERS = {
   temperature: "temperatureEdited",
@@ -42,6 +87,8 @@ export interface ThreadScopedSettings
   extends Partial<Record<ThreadSamplingEditMarker, boolean>> {
   reasoningEnabled?: boolean;
   reasoningEffort?: ReasoningEffort;
+  preserveThinking?: boolean;
+  fastMode?: boolean;
   toolsEnabled?: boolean;
   codeToolsEnabled?: boolean;
   imageToolsEnabled?: boolean;
@@ -51,6 +98,10 @@ export interface ThreadScopedSettings
   permissionMode?: ThreadPermissionMode;
   /** Full access granted to this chat. Not a store field: the store reads and writes it itself. */
   fullAccess?: boolean;
+  sandboxLevel?: SandboxLevel;
+  /** null means unset (follows whether any skill is enabled); undefined inherits global default. */
+  skillsOn?: boolean | null;
+  skillOverrides?: Record<string, boolean>;
   ragEnabled?: boolean;
   ragSource?: RagSource;
   ragMode?: RagMode;
@@ -78,6 +129,7 @@ export const THREAD_SCOPED_PARAM_KEYS = [
   "minPMode",
   "repetitionPenalty",
   "presencePenalty",
+  "fastMode",
   "seed",
   "systemPrompt",
   "systemVariables",
@@ -97,6 +149,8 @@ export function isThreadScopedParamKey(
 
 const THREAD_SCOPED_BOOLEAN_KEYS = [
   "reasoningEnabled",
+  "preserveThinking",
+  "fastMode",
   "toolsEnabled",
   "codeToolsEnabled",
   "imageToolsEnabled",
@@ -110,6 +164,7 @@ const THREAD_SCOPED_ENUM_VALUES = {
   minPMode: ["server-default", "custom"],
   reasoningEffort: ["none", "minimal", "low", "medium", "high", "max", "xhigh"],
   permissionMode: ["ask", "auto", "off"],
+  sandboxLevel: ["high", "low"],
   ragMode: ["hybrid", "lexical", "dense"],
   ragAutoInject: ["auto", "on", "off"],
 } as const satisfies Partial<
@@ -151,6 +206,8 @@ export const THREAD_SCOPED_SETTING_KEYS = [
     THREAD_SCOPED_NUMBER_BOUNDS,
   ) as (keyof typeof THREAD_SCOPED_NUMBER_BOUNDS)[]),
   "ragSource",
+  "skillsOn",
+  "skillOverrides",
 ] as const satisfies readonly (keyof ThreadScopedSettings)[];
 
 export type ThreadScopedSettingKey =
@@ -198,7 +255,10 @@ export function withRunThreadScopedSettings<T extends { params: object }>(
   const next: Record<string, unknown> = { ...live, params };
   for (const key of THREAD_SCOPED_SETTING_KEYS) {
     if (isThreadScopedParamKey(key)) params[key] = ownParams[key];
-    else next[key] = source[key];
+    else if (key === "skillOverrides") {
+      const raw = source[key];
+      next[key] = isRecord(raw) ? { ...raw } : raw;
+    } else next[key] = source[key];
   }
   for (const key of PERMISSION_MIRROR_KEYS) next[key] = source[key];
   return next as T;
@@ -235,6 +295,13 @@ export function sanitizeThreadScopedSettings(
   }
   if (value.seed === null) settings.seed = null;
   if (typeof value.fullAccess === "boolean") settings.fullAccess = value.fullAccess;
+  if (typeof value.skillsOn === "boolean" || value.skillsOn === null) {
+    settings.skillsOn = value.skillsOn;
+  }
+  const skillOverrides = sanitizeSkillOverrides(value.skillOverrides);
+  if (skillOverrides !== undefined) {
+    settings.skillOverrides = skillOverrides;
+  }
   const ragSource = sanitizeRagSource(value.ragSource);
   if (ragSource) settings.ragSource = ragSource;
   return settings;

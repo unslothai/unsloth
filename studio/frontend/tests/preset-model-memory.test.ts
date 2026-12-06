@@ -508,11 +508,11 @@ test("a preset picked inside a chat leaves the model's remembered sampling alone
   // The chat kept the sampling, so the model is not marked: a later edit it owns files whole.
   useChatRuntimeStore.setState({ paramsByModel: {} });
   const inChat = useChatRuntimeStore.getState();
-  const fastMode = !inChat.params.fastMode;
-  inChat.setParams({ ...inChat.params, fastMode });
+  const maxTokens = inChat.params.maxTokens - 128;
+  inChat.setParams({ ...inChat.params, maxTokens });
   const entry = useChatRuntimeStore.getState().paramsByModel[GEMMA] ?? {};
-  assert.equal(entry.fastMode, fastMode);
-  assert.ok("maxTokens" in entry, "a whole snapshot, not only the moved key");
+  assert.equal(entry.maxTokens, maxTokens);
+  assert.ok("fastMode" in entry, "a whole snapshot, not only the moved key");
 });
 
 test("explicit model sampling saved from a paired chat reaches New chat", () => {

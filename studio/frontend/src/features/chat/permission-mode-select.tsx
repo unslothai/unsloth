@@ -429,6 +429,7 @@ export function usePermissionModeChoice() {
       if (mode === "full") setConfirmOpen(true);
       else setPermissionMode(mode);
     },
+    confirmFullAccess: () => setPermissionMode("full"),
     confirmOpen,
     setConfirmOpen,
   };
@@ -523,9 +524,11 @@ export function FullAccessConfirmContent({
 export function FullAccessConfirmDialog({
   open,
   onOpenChange,
+  onConfirm,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onConfirm?: () => void;
 }) {
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
   const { fullAccessAllowed } = useAccountPermissionMode();
@@ -535,7 +538,7 @@ export function FullAccessConfirmDialog({
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <FullAccessConfirmContent
         onConfirm={() => {
-          setPermissionMode("full");
+          (onConfirm ?? (() => setPermissionMode("full")))();
           onOpenChange(false);
         }}
         onClose={() => onOpenChange(false)}

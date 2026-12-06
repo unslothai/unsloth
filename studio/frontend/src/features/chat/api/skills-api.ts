@@ -5,7 +5,11 @@ import { authFetch } from "@/features/auth";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { useEffect, useSyncExternalStore } from "react";
-import { useSkillsSwitchStore } from "../stores/skills-switch-store";
+import {
+  getThreadSkillsHandler,
+  registerSkillsCatalogBridge,
+  useSkillsSwitchStore,
+} from "../stores/skills-switch-store";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { SKILL_MENTION_PATTERN } from "./skill-tools";
 
@@ -55,6 +59,8 @@ const EMPTY_SNAPSHOT: SkillsSnapshot = {
   error: null,
 };
 let snapshot = EMPTY_SNAPSHOT;
+let baseSkills: readonly SkillRecord[] = [];
+let threadSkillOverrides: Record<string, boolean> | null = null;
 let requestGeneration = 0;
 // increment only on sign-out so a prior account's response cannot be published.
 let sessionEpoch = 0;
@@ -70,6 +76,73 @@ function publish(next: SkillsSnapshot): void {
   snapshot = next;
   for (const listener of listeners) listener();
 }
+
+export function applyThreadSkillOverrides(
+  skills: readonly SkillRecord[],
+  overrides: Record<string, boolean> | null,
+): readonly SkillRecord[] {
+  if (!overrides) return skills;
+  let changed = false;
+  const next = skills.map((skill) => {
+    if (!skill.valid || skill.shadowed) return skill;
+    if (!Object.prototype.hasOwnProperty.call(overrides, skill.name)) {
+      return skill;
+    }
+    const overridden = overrides[skill.name];
+    if (typeof overridden !== "boolean" || overridden === skill.enabled) {
+      return skill;
+    }
+    changed = true;
+    return { ...skill, enabled: overridden };
+  });
+  return changed ? next : skills;
+}
+
+function skillsEqual(
+  a: readonly SkillRecord[],
+  b: readonly SkillRecord[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].name !== b[i].name ||
+      a[i].source !== b[i].source ||
+      a[i].enabled !== b[i].enabled ||
+      a[i].valid !== b[i].valid ||
+      a[i].shadowed !== b[i].shadowed
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function getBaseSkills(): readonly SkillRecord[] {
+  return baseSkills;
+}
+
+export function setThreadSkillOverrides(
+  overrides: Record<string, boolean> | null,
+): void {
+  threadSkillOverrides = overrides ? { ...overrides } : null;
+  const effective = applyThreadSkillOverrides(baseSkills, threadSkillOverrides);
+  if (skillsEqual(effective, snapshot.skills)) return;
+  publish({
+    ...snapshot,
+    skills: effective,
+  });
+}
+
+registerSkillsCatalogBridge?.({
+  getBaseSkills,
+  isInitialized: () => snapshot.initialized,
+  setThreadSkillOverrides,
+  listSkills,
+  invalidateContextUsage: () => {
+    void refreshContextUsage({ invalidate: true });
+  },
+});
 
 async function parseResponse<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
@@ -105,7 +178,14 @@ export function listSkills(force = false): Promise<readonly SkillRecord[]> {
     .then((skills) => {
       if (generation === requestGeneration) {
         lastFetchedAt = Date.now();
-        publish({ skills, loading: false, initialized: true, error: null });
+        baseSkills = skills;
+        publish({
+          skills: applyThreadSkillOverrides(skills, threadSkillOverrides),
+          loading: false,
+          initialized: true,
+          error: null,
+        });
+        getThreadSkillsHandler?.()?.onBaseSkillsUpdated?.(skills);
       }
       return skills;
     })
@@ -149,6 +229,11 @@ export async function setSkillEnabled(
   enabled: boolean,
 ): Promise<SkillRecord> {
   pinSkillsSwitch();
+  const threadHandler = getThreadSkillsHandler?.() ?? null;
+  if (threadHandler) {
+    const scoped = await threadHandler.setSkillEnabled(name, enabled);
+    if (scoped !== null) return scoped;
+  }
   const response = await authFetch(
     `/api/skills/${encodeURIComponent(name)}/enabled`,
     {
@@ -159,12 +244,13 @@ export async function setSkillEnabled(
   );
   const updated = await parseResponse<SkillRecord>(response);
   requestGeneration += 1;
+  baseSkills = baseSkills.map((skill) =>
+    skill.name === updated.name && !skill.shadowed
+      ? { ...skill, enabled: updated.enabled }
+      : skill,
+  );
   publish({
-    skills: snapshot.skills.map((skill) =>
-      skill.name === updated.name && !skill.shadowed
-        ? { ...skill, enabled: updated.enabled }
-        : skill,
-    ),
+    skills: applyThreadSkillOverrides(baseSkills, threadSkillOverrides),
     loading: false,
     initialized: true,
     error: null,
@@ -182,6 +268,11 @@ export async function setAllSkillsEnabled(
   enabled: boolean | null,
 ): Promise<readonly SkillRecord[]> {
   pinSkillsSwitch();
+  const threadHandler = getThreadSkillsHandler?.() ?? null;
+  if (threadHandler) {
+    const scoped = await threadHandler.setAllSkillsEnabled(enabled);
+    if (scoped !== null) return scoped;
+  }
   const epoch = sessionEpoch;
   const response = await authFetch("/api/skills", {
     method: "PUT",
@@ -193,6 +284,7 @@ export async function setAllSkillsEnabled(
   // invalidate older reads before publishing the server's post-change list.
   requestGeneration += 1;
   lastFetchedAt = Date.now();
+  baseSkills = skills;
   publish({ skills, loading: false, initialized: true, error: null });
   channel?.postMessage("changed");
   void refreshContextUsage({ invalidate: true });
@@ -329,6 +421,8 @@ if (typeof window !== "undefined") {
     requestGeneration += 1;
     pending = null;
     lastFetchedAt = 0;
+    baseSkills = [];
+    threadSkillOverrides = null;
     publish(EMPTY_SNAPSHOT);
   });
 }

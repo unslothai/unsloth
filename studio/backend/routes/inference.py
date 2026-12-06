@@ -6213,7 +6213,19 @@ def _invalidate_agent_skills_cache() -> None:
 
 def _enabled_agent_skills() -> list[dict]:
     """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread."""
-    from core.inference.skills import SkillError, enabled_skills
+    from core.inference.skills import SkillError, enabled_skills, request_skill_policy
+
+    policy = request_skill_policy()
+    if policy is not None:
+        skills_enabled, skill_overrides = policy
+        if skills_enabled is False:
+            return []
+        if skill_overrides:
+            try:
+                return enabled_skills()
+            except SkillError as exc:
+                logger.warning("Agent Skills unavailable: %s", exc)
+                return []
 
     key = _agent_skills_cache_key()
     with _AGENT_SKILLS_CACHE_LOCK:
@@ -6227,6 +6239,60 @@ def _enabled_agent_skills() -> list[dict]:
             current = []
         _AGENT_SKILLS_CACHE[key] = (time.monotonic(), current)
         return current
+
+
+async def _scoped_skill_iterator(
+    inner, skills_enabled: Optional[bool], skill_overrides: Optional[dict[str, bool]]
+):
+    from core.inference.skills import request_skills_scope
+
+    # Scope each await step individually so yield never suspends with _REQUEST_SKILL_POLICY active.
+    iterator = inner.__aiter__() if hasattr(inner, "__aiter__") else inner
+    pending_exc: Optional[BaseException] = None
+    try:
+        while True:
+            with request_skills_scope(skills_enabled, skill_overrides):
+                try:
+                    if pending_exc is not None:
+                        athrow = getattr(iterator, "athrow", None)
+                        exc = pending_exc
+                        pending_exc = None
+                        if callable(athrow):
+                            chunk = await athrow(exc)
+                        else:
+                            raise exc
+                    else:
+                        chunk = await anext(iterator)
+                except StopAsyncIteration:
+                    return
+            try:
+                yield chunk
+            except GeneratorExit:
+                return
+            except BaseException as exc:
+                pending_exc = exc
+    finally:
+        aclose = getattr(iterator, "aclose", None)
+        if callable(aclose):
+            with request_skills_scope(skills_enabled, skill_overrides):
+                await aclose()
+
+
+def _bind_response_skill_scope(response, payload):
+    if getattr(response, "_skill_scope_bound", False):
+        return response
+    skills_enabled = getattr(payload, "skills_enabled", None)
+    skill_overrides = getattr(payload, "skill_overrides", None)
+    if isinstance(response, StreamingResponse) and (
+        skills_enabled is not None or skill_overrides is not None
+    ):
+        response.body_iterator = _scoped_skill_iterator(
+            response.body_iterator,
+            skills_enabled,
+            skill_overrides,
+        )
+        response._skill_scope_bound = True
+    return response
 
 
 def _skill_tool_tip(
@@ -35194,6 +35260,24 @@ async def produce_openai_chat_completions(
     cancel_on_disconnect: bool,
 ):
     """GGUF models route to llama-server, others to the transformers backend; stream defaults to false."""
+    from core.inference.skills import request_skills_scope
+    with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
+        response = await _produce_openai_chat_completions_impl(
+            payload,
+            request,
+            current_subject,
+            cancel_on_disconnect = cancel_on_disconnect,
+        )
+        return _bind_response_skill_scope(response, payload)
+
+
+async def _produce_openai_chat_completions_impl(
+    payload: ChatCompletionRequest,
+    request: Request,
+    current_subject: str,
+    *,
+    cancel_on_disconnect: bool,
+):
     from core.chat_memory import apply_to_request
 
     request = _DisconnectPolicyRequest(
@@ -47671,6 +47755,22 @@ async def chat_count_tokens(
     Unlike the /v1 count endpoints this never auto-switches: ``model`` is informational. The
     caller is a background recount with no abort signal, so switching could drag the backend back
     to the model loaded when the count started, a reload the client's guards cannot undo."""
+    from core.inference.skills import request_skills_scope
+    with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
+        return await _chat_count_tokens_impl(
+            payload,
+            current_subject = current_subject,
+            request = request,
+            via_api_key = via_api_key,
+        )
+
+
+async def _chat_count_tokens_impl(
+    payload: ChatCountTokensRequest,
+    current_subject: str,
+    request: Request = None,
+    via_api_key: bool = False,
+):
     if account_access.managed_account() and await asyncio.to_thread(
         lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
     ):
@@ -48455,6 +48555,8 @@ async def _anthropic_messages_via_connection(
         "repetition_penalty": payload.repetition_penalty,
         "presence_penalty": payload.presence_penalty,
         "seed": payload.seed,
+        "skills_enabled": payload.skills_enabled,
+        "skill_overrides": payload.skill_overrides,
         "session_id": payload.session_id,
         "cancel_id": payload.cancel_id,
         "response_format": _anthropic_response_format(payload, require_llama_compatibility = False),
@@ -48508,6 +48610,14 @@ async def anthropic_count_tokens(
     tokenizer, or a resident MLX model's through the chat count route, and returns
     ``{"input_tokens": int}`` only. Unlike /messages, max_tokens is NOT required here.
     """
+    from core.inference.skills import request_skills_scope
+    with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
+        return await _anthropic_count_tokens_impl(payload, request, current_subject)
+
+
+async def _anthropic_count_tokens_impl(
+    payload: AnthropicMessagesRequest, request: Request, current_subject: str
+):
     _mark_claude_code_thinking(payload, request)
     if _connection_model_ref(payload.model) is not None:
         raise HTTPException(
@@ -49172,6 +49282,15 @@ async def anthropic_messages(
     responses in Anthropic Messages API format (streaming SSE or non-streaming
     JSON).
     """
+    from core.inference.skills import request_skills_scope
+    with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
+        response = await _anthropic_messages_impl(payload, request, current_subject)
+        return _bind_response_skill_scope(response, payload)
+
+
+async def _anthropic_messages_impl(
+    payload: AnthropicMessagesRequest, request: Request, current_subject: str
+):
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)

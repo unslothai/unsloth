@@ -20,8 +20,10 @@ from pydantic import (
     Discriminator,
     Field,
     PrivateAttr,
+    StrictBool,
     StrictFloat,
     StrictInt,
+    StrictStr,
     Tag,
     field_validator,
     model_serializer,
@@ -44,6 +46,7 @@ from core.inference.runtime_context import MAX_REQUESTABLE_CONTEXT
 from utils.upload_limits import VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES
 from core.inference.video_families import MAX_VIDEO_NUM_FRAMES
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
+from core.inference.skills import validate_skill_overrides
 from models.providers import ProviderReasoningConfig, normalize_provider_extra_headers
 from utils.device_sync_settings import sniff_image_type
 from utils.reasoning_budget import validate_reasoning_budget_message
@@ -3153,6 +3156,10 @@ def _canonical_tool_names(value: Optional[list[str]]) -> Optional[list[str]]:
     return ["terminal" if name == "bash" else name for name in value]
 
 
+def _validate_skill_overrides(value: Optional[dict[str, bool]]) -> Optional[dict[str, bool]]:
+    return validate_skill_overrides(value)
+
+
 _SANDBOX_LEVEL_DESCRIPTION = (
     "[x-unsloth] Sandbox level for the Python and Terminal tools. 'high' (default) runs them "
     "in the OS sandbox when it works and on software safeguards otherwise. 'low' runs them on "
@@ -3400,6 +3407,15 @@ class ChatCompletionRequest(BaseModel):
         ),
     )
     _canonical_enabled_tools = field_validator("enabled_tools")(_canonical_tool_names)
+    skills_enabled: Optional[StrictBool] = Field(
+        None,
+        description = "[x-unsloth] Per-request Agent Skills master switch; false disables all skills for this request without mutating disk overrides.",
+    )
+    skill_overrides: Optional[dict[StrictStr, StrictBool]] = Field(
+        None,
+        description = "[x-unsloth] Per-request Agent Skill enable/disable overrides applied without mutating skill-overrides.json.",
+    )
+    _valid_skill_overrides = field_validator("skill_overrides")(_validate_skill_overrides)
     mcp_enabled: Optional[bool] = Field(
         None,
         description = "[x-unsloth] When true, append tools from every enabled MCP server to this request's tool list.",
@@ -3951,6 +3967,15 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
         description = "[x-unsloth] List of enabled built-in tool names",
     )
     _canonical_enabled_tools = field_validator("enabled_tools")(_canonical_tool_names)
+    skills_enabled: Optional[StrictBool] = Field(
+        None,
+        description = "[x-unsloth] Per-request Agent Skills master switch; false disables all skills for this request without mutating disk overrides.",
+    )
+    skill_overrides: Optional[dict[StrictStr, StrictBool]] = Field(
+        None,
+        description = "[x-unsloth] Per-request Agent Skill enable/disable overrides applied without mutating skill-overrides.json.",
+    )
+    _valid_skill_overrides = field_validator("skill_overrides")(_validate_skill_overrides)
     mcp_enabled: Optional[bool] = Field(
         None,
         description = "[x-unsloth] Append tools from every enabled MCP server",
@@ -4867,6 +4892,15 @@ class AnthropicMessagesRequest(BaseModel):
     enable_tools: Optional[bool] = None
     enabled_tools: Optional[list[str]] = None
     _canonical_enabled_tools = field_validator("enabled_tools")(_canonical_tool_names)
+    skills_enabled: Optional[StrictBool] = Field(
+        None,
+        description = "[x-unsloth] Per-request Agent Skills master switch; false disables all skills for this request without mutating disk overrides.",
+    )
+    skill_overrides: Optional[dict[StrictStr, StrictBool]] = Field(
+        None,
+        description = "[x-unsloth] Per-request Agent Skill enable/disable overrides applied without mutating skill-overrides.json.",
+    )
+    _valid_skill_overrides = field_validator("skill_overrides")(_validate_skill_overrides)
     thinking: Optional[AnthropicThinkingConfig] = None
     # These win over `thinking` when both are present.
     enable_thinking: Optional[bool] = None

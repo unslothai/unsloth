@@ -702,6 +702,8 @@ export interface OpenAIChatCompletionsRequest {
   thinking?: { type: "disabled" | "enabled" } | null;
   enable_tools?: boolean | null;
   enabled_tools?: string[];
+  skills_enabled?: boolean;
+  skill_overrides?: Record<string, boolean>;
   mcp_enabled?: boolean;
   mcp_image?: string;
   studio_tool_history?: boolean;
