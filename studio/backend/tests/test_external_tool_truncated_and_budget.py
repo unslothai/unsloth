@@ -456,3 +456,20 @@ def test_an_intent_that_stopped_normally_is_still_nudged(executed):
     )
     _run(transport, nudge_tool_calls = True)
     assert len(transport.requests) == 2
+
+
+def test_an_intent_that_asks_the_user_for_a_go_ahead_is_not_nudged(executed):
+    """#21660: the hidden nudge would answer "Green light?" for the user."""
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "I'll update every stack.\n\nGreen light? \U0001f6a6"}),
+                _sse(finish = "stop"),
+                _DONE,
+            ],
+            [_sse({"content": "Updating now."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, nudge_tool_calls = True)
+    assert len(transport.requests) == 1
+    assert executed == []
