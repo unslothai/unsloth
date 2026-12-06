@@ -152,6 +152,43 @@ def test_a_paired_verdict_never_reaches_a_one_frame_call(monkeypatch, wino):
     assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) == "wino-out"
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 270.00 MiB"),
+        RuntimeError("Triton Error [CUDA]: out of memory"),
+        RuntimeError("CUBLAS_STATUS_ALLOC_FAILED when calling cublasCreate"),
+    ],
+)
+def test_one_frame_oom_falls_back_to_cudnn(monkeypatch, wino, exc):
+    """One-frame calls run when the pair did not fit, so memory is tight: an OOM there is a cuDNN fallback for that
+    call, never a failed render, and does not switch Winograd off for later calls."""
+    from core.inference import diffusion_vae_fused as fused
+
+    vae = _tiny_wan()
+    store = _cuda_host(monkeypatch, wino)
+    monkeypatch.setattr(wino, "_race_device", lambda v, pipe = None: (_DEV, torch.bfloat16))
+    _, _, _, plan = wino._plan_race(vae, {})
+    for skey in plan:
+        store.table[skey] = {"winograd": True}
+    wino.bind_at_load(vae, start = False)
+    _route_probe(monkeypatch, wino)
+    conv, c, h, w = _stage3(wino, vae)
+
+    def oom(*a, **k):
+        raise exc
+
+    monkeypatch.setattr(wino, "conv3d", oom)
+    assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) is None
+    assert (
+        fused._winograd_conv(conv, _X((1, c, 6, h, w)), None) is None
+    )  # the caller then runs F.conv3d
+    assert wino.COUNTS["fallback_memory"] == 2 and wino._STATE["failed"] is None
+    monkeypatch.setattr(wino, "conv3d", lambda *a, **k: "wino-out")
+    assert wino.maybe_conv(conv, _X((1, c, 6, h, w))) == "wino-out"
+    assert wino.maybe_conv(conv, _X((1, c, 10, h, w))) == "wino-out"
+
+
 def test_one_frame_regime_waits_for_its_own_race(monkeypatch, wino):
     """Mid-race: the paired verdict binds as soon as its sizes land; the one-frame depth stays on cuDNN until raced."""
     vae = _tiny_wan()
