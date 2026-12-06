@@ -75,7 +75,7 @@ _TOOL_CLOSED_PATS = [
 _TOOL_OPEN_XML_TAIL_PATS = [
     re.compile(r"<tool_call>.*$", re.DOTALL),
     re.compile(r"<\|tool_call>.*$", re.DOTALL),
-    re.compile(r"<function=[\w-]+>.*$", re.DOTALL),
+    re.compile(r"<function=[\w.-]+>.*$", re.DOTALL),
 ]
 _TOOL_ALL_PATS = (
     _TOOL_CLOSED_PATS
@@ -189,7 +189,7 @@ def apply_tool_strip_patterns(
 # TML Inkling's native call marker: JSON uses "args", block closes with <|end_message|>.
 _TC_JSON_START_RE = re.compile(r"(?:<tool_call>|<\|content_invoke_tool_json\|>)\s*\{")
 _TC_GEMMA_START_RE = re.compile(r"<\|tool_call>\s*call\s*:\s*([\w.\-]+)\s*\{")
-_TC_FUNC_START_RE = re.compile(r"<function=([\w-]+)>\s*")
+_TC_FUNC_START_RE = re.compile(r"<function=([\w.-]+)>\s*")
 _TC_END_TAG_RE = re.compile(r"</tool_call>|<\|end_message\|>")
 _TC_GEMMA_END_TAG_RE = re.compile(r"<tool_call\|>")
 _TC_FUNC_CLOSE_RE = re.compile(r"\s*</function>\s*$")
