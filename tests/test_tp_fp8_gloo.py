@@ -245,6 +245,12 @@ def _case_refusals(rank, world):
         out["fp8_lora"] = None
     except ValueError as e:
         out["fp8_lora"] = str(e)
+    # A 16-bit weight with a leftover weight_scale_inv shards as on main (its forward ignores the scale).
+    model = build(LLAMA, SIZES)
+    m = model.base_model.model.model.layers[0].mlp.up_proj.base_layer
+    m.weight_scale_inv = torch.nn.Parameter(torch.ones(1), requires_grad = False)
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    out["bf16_scale_inv"] = tpn.is_tensor_parallel(model)
     return out
 
 
@@ -333,3 +339,4 @@ def test_tp2_fp8_refusals_leave_the_model_untouched():
         assert res["unchanged"]
         assert "only per-tensor, per-row (out, 1) and block" in (res["bad_scale"] or "")
         assert "fp8 training layers" in (res["fp8_lora"] or "")
+        assert res["bf16_scale_inv"]

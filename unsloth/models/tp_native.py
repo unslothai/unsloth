@@ -1721,12 +1721,10 @@ def _refuse_base(
             "4-bit or 16-bit."
         )
     if weight.dtype in _FP8_DTYPES:
-        _fp8_scheme(
-            path, base, weight
-        )  # refuses a scale layout it cannot shard on block boundaries
-    elif any(getattr(base, n, None) is not None for n in _FP8_SCALE_NAMES):
+        _fp8_scheme(path, base, weight)
+    elif getattr(base, "weight_scale", None) is not None:
         raise ValueError(
-            f"Unsloth: tensor parallelism v1 does not support '{path}' ({cls}): it carries a weight scale "
+            f"Unsloth: tensor parallelism v1 does not support '{path}' ({cls}): it carries a weight_scale "
             f"but its weight is {weight.dtype}, not float8."
         )
     if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
