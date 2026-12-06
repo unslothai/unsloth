@@ -19062,8 +19062,8 @@ class LlamaCppBackend:
             sys.platform == "win32"
             and (getattr(self, "_n_experts", None) or 0) > 1
             and _moe_switch(_WIN_MOE_PIN_ENV) != "off"
-            and not self._host_torch_is_rocm()
-            and not self._is_vulkan_backend()
+            and not LlamaCppBackend._host_torch_is_rocm()
+            and not LlamaCppBackend._is_vulkan_backend()
         )
 
     def _pinned_load_mode_keeps(
@@ -19103,7 +19103,7 @@ class LlamaCppBackend:
         total = self._host_memory_capacity_mib()
         if not total:
             return True
-        if self._win_moe_pin_ignores_share():
+        if LlamaCppBackend._win_moe_pin_ignores_share(self):
             # The growth fits the available RAM (checked above); the share cap would keep mmap.
             # Pin past the share only while RAM stays free beside it (_WIN_MOE_PIN_FREE_*).
             avail = fit_kwargs.get("avail_mib")
