@@ -29,6 +29,7 @@ import functools
 import inspect
 import threading
 import os
+import sys
 import traceback
 import weakref
 
@@ -1584,8 +1585,13 @@ def _unrotate_layers(state):
     # end() runs after generate()'s inference mode exits; its cache tensors are inference tensors.
     with torch.inference_mode():
         for layer in layers:
-            layer.__dict__.pop(_RING_FROM, None)
+            start = layer.__dict__.pop(_RING_FROM, None)
             layer.__dict__.pop("update", None)
+            count = _host_counter(layer)
+            # No ring write ran (short or early-stopped call): slots are in order, the index is 0. Skips a
+            # full-window copy per sliding layer, and its temporary at an out of memory exit.
+            if type(start) is int and type(count) is int and count <= start:
+                continue
             _unrotate(layer)
 
 
@@ -1622,6 +1628,18 @@ def _ring_update(original, counter):
     return update
 
 
+def _settle_zoo_static_classes():
+    """unsloth_zoo's fused one-token cache writer (gpt-oss) checks transformers' update methods once, and not
+    while a graph wrapper is patched in: decide before the whole-call ring patch, or it stays off every call."""
+    fused = sys.modules.get("unsloth_zoo.gpt_oss_decode_fused")
+    if fused is None or getattr(fused, "_STATIC_CLASSES", ()) is not None:
+        return
+    try:
+        fused._static_classes()
+    except Exception:
+        pass
+
+
 def _ring_scope(enter):
     """Rolling sliding classes take _ring_update while any generate() is in its graph scope."""
     with _RING_LOCK:
@@ -1629,6 +1647,7 @@ def _ring_scope(enter):
             _RING_USERS[0] += 1
             if _RING_USERS[0] > 1 or not _ring_wanted():
                 return
+            _settle_zoo_static_classes()
             for cls, counter in _rolling_classes():
                 original = cls.__dict__.get("update")
                 if original is None or getattr(original, "_unsloth_graphable_roll", False):
