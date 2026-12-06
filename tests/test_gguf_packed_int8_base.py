@@ -666,3 +666,76 @@ def test_block_swap_plan_drops_the_codes_of_swapped_layers(monkeypatch, fake):
     assert "_unsloth_gguf_int8_codes" in kept.__dict__
     assert "_unsloth_gguf_int8_codes" not in swapped.__dict__
     assert swapped.__dict__["_unsloth_gguf_int8_ok"] is False
+
+
+def test_generate_inside_a_rollout_keeps_the_codes(monkeypatch, fake):
+    # TRL calls generate() inside the rollout context, where for_inference put the model in eval mode: the inner
+    # generate's own scope must not end the rollout's.
+    from unsloth.models import llama
+
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    def for_inference(model):
+        seen.append(gp._KEEP_GGUF_INT8_CODES.get())
+        raise _Stop
+
+    monkeypatch.setattr(llama.FastLlamaModel, "for_inference", staticmethod(for_inference))
+    with gp.keep_gguf_int8_codes():
+        with pytest.raises(_Stop):
+            llama.unsloth_fast_generate(nn.Linear(2, 2).eval())
+    assert seen == [True]
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    with gp.keep_gguf_int8_codes(), gp.keep_gguf_int8_codes(False):
+        gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_int8_codes" in m.__dict__ and fake.calls == ["quantize"]
+
+
+def test_rollout_generate_runs_inside_the_keep_scope():
+    import inspect
+    from unsloth.models import rl
+
+    source = inspect.getsource(rl)
+    assert "with _decode_graphs.rl_generation(), keep_gguf_int8_codes():" in source
+
+
+def test_generate_oom_retry_frees_kept_codes(monkeypatch, fake):
+    from unsloth.models import _decode_graphs as dg
+
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    calls = []
+
+    def generate():
+        calls.append("codes" in str(sorted(m.__dict__)))
+        if len(calls) == 1:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return "ok"
+
+    monkeypatch.setattr(dg, "graphable", lambda model: True)
+    monkeypatch.setattr(dg, "release_for_training", lambda model, force = False: None)
+    monkeypatch.setattr(dg, "_empty_cache", lambda: None)
+    with gp.keep_gguf_int8_codes():
+        assert dg.generate_with_fallback(model, generate, True, (), {}) == "ok"
+    assert calls == [True, False]
+
+
+def test_dtensor_like_weights_are_refused(monkeypatch):
+    from unsloth.kernels import int8_lora
+
+    class _Shard(torch.Tensor):
+        pass
+
+    monkeypatch.setattr(int8_lora, "int8_lora_supported", lambda device: None)
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    m = _packed_linear()
+    assert gp._gguf_int8_refusal(m) is None
+    m._parameters["weight_packed"] = torch.Tensor._make_subclass(_Shard, m.weight_packed.detach())
+    assert gp._gguf_int8_refusal(m) == "weight is a _Shard"
