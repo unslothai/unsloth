@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 CUTLASS render check's bookkeeping (CPU, fakes only).
-
-A render-check veto is stored with the whole-step verdicts; ``RENDER_CHECK_ENV=0`` (which its log names) and an edit
-to the render check must stop it applying. A failed load's check and a race with no winner must not stay armed. Block
-graphs (layer split, pinned offload) record the denoiser's input shapes as whole-step graphs do."""
+"""INT8 CUTLASS render-check bookkeeping (CPU, fakes only)."""
 
 from __future__ import annotations
 
@@ -78,7 +74,7 @@ def _vetoed_by_render_check():
 def test_the_render_check_switch_turns_a_stored_render_veto_off(disk, monkeypatch):
     sig = _vetoed_by_render_check()
     assert g8._step_stored(_IDX, sig) is not None
-    monkeypatch.setenv(defer.RENDER_CHECK_ENV, "0")  # what the veto's log line says keeps them
+    monkeypatch.setenv(defer.RENDER_CHECK_ENV, "0")
     assert g8._step_stored(_IDX, sig) is None
     assert g8._step_apply(_IDX, None) == 0
     assert g8._CUT_PLAN[_IDX] == {_KEY: {4096: 5}}
@@ -127,7 +123,7 @@ def test_a_failed_load_takes_its_render_check_with_it():
     try:
         assert defer.verify(lambda *a: fired.append("next load"))
         assert len(defer._CHECK["fn"]) == 1
-        defer.cancel(owner = failed)  # another load's rollback leaves this check alone
+        defer.cancel(owner = failed)
         assert defer._CHECK["on"] is True
     finally:
         defer.disarm(token)
@@ -148,7 +144,6 @@ def test_another_loads_check_is_replaced_not_joined():
 
 
 def _finish_race(results: dict, cards = (0,)):
-    """Eager races (one per card) whose single unit returns ``results[card]``; ends once every job is done."""
     for card in cards:
         defer.schedule(
             card,
@@ -172,7 +167,7 @@ def test_a_race_with_no_winner_disarms_the_render_check(monkeypatch):
     monkeypatch.setenv(defer.FIRST_WAIT_ENV, "0")
     _finish_race({0: 0})
     assert defer._CHECK["on"] is False
-    for _ in range(4):  # later renders leave no Triton samples behind
+    for _ in range(4):
         defer.render_begin(key = "k")
         defer.render_end()
     assert defer._CHECK["t"] == {}
@@ -191,8 +186,6 @@ def test_a_race_with_a_winner_keeps_the_render_check(monkeypatch):
 
 
 def test_block_graph_calls_record_the_denoiser_shapes():
-    """Layer-split and pinned-offload INT8 denoisers run per-block graphs: a 64-token and a 512-token text window are
-    other denoiser shapes, so the render check must not compare them."""
     from core.inference import diffusion_block_graph as bg
 
     block = torch.nn.Linear(8, 8)
@@ -200,7 +193,7 @@ def test_block_graph_calls_record_the_denoiser_shapes():
 
     def render(tokens):
         began = cg.seen_keys_begin()
-        with torch.no_grad():  # a render: graphs run without autograd
+        with torch.no_grad():
             graph(torch.randn(1, tokens, 8))
         return cg.seen_keys_end(began)
 

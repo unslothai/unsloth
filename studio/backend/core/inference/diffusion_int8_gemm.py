@@ -1823,7 +1823,6 @@ _STEP_SOURCES = {
     ),
 }
 _STEP_KEEP = 32
-# a stored render-check veto (``_render_verdict``) holds only while the render check is on and keyed on its code
 _RENDER_SOURCES = {
     "diffusion_int8_gemm": ("_render_verdict",),
     "diffusion_int8_cutlass_defer": ("_CHECK_RENDERS", "_CHECK_MARGIN", "_check_end"),
@@ -1859,11 +1858,9 @@ def _render_digest() -> str:
 
 
 def _verdict_holds(verdict: dict) -> bool:
-    """A stored whole-step verdict applies; a render-check veto only with ``RENDER_CHECK_ENV`` on and the same code."""
     if "render_s" not in verdict:
         return True
     from . import diffusion_int8_cutlass_defer as defer
-
     return defer.render_check_enabled() and verdict.get("rc") == _render_digest()
 
 

@@ -345,7 +345,6 @@ def render_check_enabled() -> bool:
 _CHECK: dict = {
     "on": False,
     "fn": None,
-    # the load that armed it (``current_owner``): its failed-load ``cancel`` drops it; and shapes its eager races won
     "owner": None,
     "won": 0,
     "phase": "",
@@ -1005,8 +1004,7 @@ def _finish(job: _Job) -> None:
                 and not _CHECK["won"]
                 and not any(j.eager for j in _JOBS.values())
             ):
-                # the eager races ended with no winner: nothing to check; left on, the next refresh (a live race's
-                # winner, a stored step veto) would time renders against these Triton samples and judge the plan
+                # left on, a later refresh would time renders against these Triton samples and judge the plan
                 _check_clear()
             if _STATE["staged"] and not _quota_units() and not _eager_left():
                 _STATE["staged"], _STATE["refresh"] = False, True
@@ -1049,7 +1047,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             while _STATE["job"] is flying and time.perf_counter() < deadline:
                 _COND.wait(0.5)
         if owner is None or (_CHECK["on"] and _CHECK["owner"] == owner):
-            _check_clear()  # a failed load's verdict callbacks never reach the next load
+            _check_clear()
         if owner is None:
             _STATE["refresh"] = False
             _STATE["staged"] = False

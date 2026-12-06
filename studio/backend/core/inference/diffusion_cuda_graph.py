@@ -1114,7 +1114,7 @@ def seen_keys_begin() -> bool:
 
 
 def note_seen_key(key: Any) -> None:
-    """A denoiser call's input key (whole-step or per-block graph); read once: a render ending on another thread clears it."""
+    """Read ``_SEEN_KEYS`` once: a render ending on another thread clears it between the check and the add."""
     seen = _SEEN_KEYS[0]
     if seen is not None:
         seen.add(key)

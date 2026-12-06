@@ -149,7 +149,6 @@ def graph_key(obj: Any) -> tuple:
 
 
 def _note_seen_key(key: tuple) -> None:
-    """The INT8 render check compares renders whose denoiser ran the same input shapes (``seen_keys_begin``)."""
     from .diffusion_cuda_graph import note_seen_key
     note_seen_key(key)
 
