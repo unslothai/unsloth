@@ -75,12 +75,14 @@ from core.inference.context_window import (
     prompt_budget,
     compact_completed_tool_arguments,
     compact_executed_call_arguments,
+    compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
     estimate_messages_tokens_dense,
     evicted_messages,
+    first_changed_message,
     fit_rolling_context,
     has_unpriced_media,
     image_dimensions,
@@ -90,6 +92,7 @@ from core.inference.context_window import (
     fit_oversized_attachments,
     tool_result_budget,
     turn_is_servable,
+    turn_overflow_tokens,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
@@ -1714,6 +1717,31 @@ def _effective_headroom_ratio(compaction_headroom_ratio: Optional[float] = None)
     """The extra-trim share this request's rolling fit actually used."""
     ratio = clamp_compaction_headroom_ratio(compaction_headroom_ratio)
     return _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
+
+
+def _compaction_headroom_tokens(
+    context_length: int,
+    max_tokens: Optional[int],
+    compaction_headroom_ratio: Optional[float] = None,
+) -> int:
+    """Extra room a mid-loop argument compaction frees, the rolling fit's headroom share: freeing
+    only the shortfall would rewrite history again on the very next tool call."""
+    budget = prompt_budget(context_length, max_tokens)
+    return int(budget * _effective_headroom_ratio(compaction_headroom_ratio))
+
+
+def _compaction_change_note(
+    before: list[dict], after: list[dict], count_prefix: Callable[[list[dict]], int]
+) -> str:
+    """Where a compaction first changed the prompt: llama-server re-processes everything after it."""
+    index = first_changed_message(before, after)
+    if index is None:
+        return ""
+    try:
+        tokens = f", about token {int(count_prefix(after[:index]))}" if index else ", token 0"
+    except Exception:
+        tokens = ""
+    return f"; the prompt now changes from message {index} of {len(after)}{tokens}"
 
 
 def _boundary_metadata(
@@ -46819,18 +46847,38 @@ class LlamaCppBackend:
                             logger.debug("reply-room fit: prompt count failed", exc_info = True)
                             _prompt_now = None
                         if _prompt_now is not None and _prompt_now > _reply_target:
-                            _roomy, _n_roomy = compact_completed_tool_arguments(
-                                conversation, protect_last = 1
+                            _roomy, _n_roomy = compact_newest_tool_arguments(
+                                conversation,
+                                protect_last = 1,
+                                tokens_to_free = _prompt_now
+                                - _reply_target
+                                + _compaction_headroom_tokens(
+                                    self._effective_context_length,
+                                    _iteration_max_tokens,
+                                    compaction_headroom_ratio,
+                                ),
+                                fits = lambda fitted: _fit_count_tokens(
+                                    fitted, safe_tools, _reasoning_kw
+                                )
+                                <= _reply_target,
                             )
                             if _n_roomy:
+                                _where = _compaction_change_note(
+                                    conversation,
+                                    _roomy,
+                                    lambda prefix: _fit_count_tokens(
+                                        prefix, safe_tools, _reasoning_kw
+                                    ),
+                                )
                                 conversation[:] = _roomy
                                 payload["messages"] = _sendable(conversation, _markup_cache)
                                 logger.info(
                                     "Compacted %d completed tool call(s) for reply room: "
-                                    "prompt was %d tokens against a %d-token budget",
+                                    "prompt was %d tokens against a %d-token budget%s",
                                     _n_roomy,
                                     _prompt_now,
                                     _reply_target,
+                                    _where,
                                 )
                 _budget = self._window_thinking_budget(
                     conversation,
@@ -48396,16 +48444,42 @@ class LlamaCppBackend:
                                     break
                                 if _attempt == 0:
                                     # Compact history first, then re-price against the real tokenizer instead of trusting the saving.
-                                    _compacted, _n = compact_completed_tool_arguments(
-                                        conversation, protect_last = 1
+                                    _compacted, _n = compact_newest_tool_arguments(
+                                        conversation,
+                                        protect_last = 1,
+                                        tokens_to_free = turn_overflow_tokens(
+                                            self._effective_context_length, _turn_tokens
+                                        )
+                                        + _compaction_headroom_tokens(
+                                            self._effective_context_length,
+                                            max_tokens,
+                                            compaction_headroom_ratio,
+                                        ),
+                                        fits = lambda fitted: turn_is_servable(
+                                            self._effective_context_length,
+                                            max_tokens,
+                                            _fit_count_tokens(
+                                                [*fitted, _probe_message],
+                                                safe_tools,
+                                                _reasoning_kw,
+                                            ),
+                                        ),
                                     )
                                     if _n:
+                                        _where = _compaction_change_note(
+                                            conversation,
+                                            _compacted,
+                                            lambda prefix: _fit_count_tokens(
+                                                prefix, safe_tools, _reasoning_kw
+                                            ),
+                                        )
                                         conversation[:] = _compacted
                                         _compacted_calls = _n
                                         logger.info(
                                             "Compacted arguments of %d completed tool call(s) "
-                                            "to fit the context window",
+                                            "to fit the context window%s",
                                             _n,
+                                            _where,
                                         )
                                         continue
                                 # The refusal renders the call arguments, so compact them too or the next generation overflows the window; nothing ran, so nothing on disk reflects them.
@@ -48706,10 +48780,44 @@ class LlamaCppBackend:
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
                                     ):
-                                        _roomier, _n_roomier = compact_completed_tool_arguments(
-                                            conversation, protect_last = 1
+                                        _wanted = _MIN_USEFUL_RESULT_TOKENS * (len(_pending) + 1)
+                                        _roomier, _n_roomier = compact_newest_tool_arguments(
+                                            conversation,
+                                            protect_last = 1,
+                                            # Unclamped: the budget above stops at zero however far over the prompt is.
+                                            tokens_to_free = _wanted
+                                            + _spent
+                                            + _pending_args
+                                            - tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                0,
+                                            )
+                                            + _compaction_headroom_tokens(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                compaction_headroom_ratio,
+                                            ),
+                                            fits = lambda fitted: tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                _fit_count_tokens(
+                                                    [*fitted, _size_probe],
+                                                    safe_tools,
+                                                    _reasoning_kw,
+                                                )
+                                                + _pending_args,
+                                            )
+                                            >= _wanted,
                                         )
                                         if _n_roomier:
+                                            _where = _compaction_change_note(
+                                                conversation,
+                                                _roomier,
+                                                lambda prefix: _fit_count_tokens(
+                                                    prefix, safe_tools, _reasoning_kw
+                                                ),
+                                            )
                                             conversation[:] = _roomier
                                             try:
                                                 # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
@@ -48742,11 +48850,15 @@ class LlamaCppBackend:
                                                 ) // (len(_pending) + 1)
                                                 logger.info(
                                                     "Result budget for %s was %d; compacted "
-                                                    "%d completed call(s) and it is now %d",
+                                                    "%d completed call(s) and it is now %d; "
+                                                    "prompt %d -> %d tokens%s",
                                                     decision.tool_name,
                                                     _result_budget,
                                                     _n_roomier,
                                                     _rescued,
+                                                    _spent,
+                                                    _spent_after,
+                                                    _where,
                                                 )
                                                 _result_budget = max(_result_budget, _rescued)
                                     if (

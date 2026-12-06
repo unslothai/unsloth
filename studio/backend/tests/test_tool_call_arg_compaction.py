@@ -14,8 +14,11 @@ from core.inference.context_window import (
     compact_completed_tool_arguments,
     compact_executed_call_arguments,
     compact_refused_tool_arguments,
+    compact_newest_tool_arguments,
     compaction_receipt_field,
+    first_changed_message,
     turn_is_servable,
+    turn_overflow_tokens,
 )
 
 
@@ -913,3 +916,121 @@ def test_the_unparseable_receipt_is_recognised_too():
 )
 def test_ordinary_arguments_are_not_taken_for_a_receipt(arguments):
     assert compaction_receipt_field(arguments) is None
+
+
+def _three_completed_calls(body_chars = 6000):
+    messages = [{"role": "user", "content": "Build the site"}]
+    for index in range(3):
+        call_id = f"c{index}"
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _call(
+                        call_id, path = f"p{index}.html", old_string = "", new_string = "z" * body_chars
+                    )
+                ],
+            }
+        )
+        messages.append(
+            {"role": "tool", "tool_call_id": call_id, "name": "edit_file", "content": "Edited"}
+        )
+    messages.append({"role": "user", "content": "And the footer"})
+    return messages
+
+
+def test_free_chars_takes_the_newest_calls_and_leaves_the_cached_prefix_alone():
+    """#21522: llama-server reuses its cache only up to the first change, so the oldest call stays."""
+    messages = _three_completed_calls()
+    fitted, compacted = compact_completed_tool_arguments(messages, free_chars = 1)
+    assert compacted == 1
+    assert fitted[:5] == messages[:5] and all(a is b for a, b in zip(fitted[:5], messages[:5]))
+    assert fitted[5] is not messages[5]
+    assert first_changed_message(messages, fitted) == 5
+
+
+def test_free_chars_keeps_going_until_enough_is_freed():
+    messages = _three_completed_calls()
+    one_call = len(messages[5]["tool_calls"][0]["function"]["arguments"])
+    fitted, compacted = compact_completed_tool_arguments(messages, free_chars = one_call + 1)
+    assert compacted == 2
+    assert first_changed_message(messages, fitted) == 3
+
+
+def test_without_free_chars_every_call_is_compacted_as_before():
+    messages = _three_completed_calls()
+    fitted, compacted = compact_completed_tool_arguments(messages)
+    assert compacted == 3
+    assert first_changed_message(messages, fitted) == 1
+
+
+def test_free_chars_still_respects_protect_last():
+    messages = _three_completed_calls()[:-1]
+    fitted, compacted = compact_completed_tool_arguments(messages, protect_last = 2, free_chars = 1)
+    assert compacted == 1
+    assert first_changed_message(messages, fitted) == 3
+
+
+def test_the_newest_calls_are_used_when_they_fit():
+    messages = _three_completed_calls()
+    seen = []
+
+    def fits(fitted):
+        seen.append(fitted)
+        return True
+
+    fitted, compacted = compact_newest_tool_arguments(messages, tokens_to_free = 10, fits = fits)
+    assert compacted == 1 and len(seen) == 1
+    assert first_changed_message(messages, fitted) == 5
+
+
+def test_every_call_is_compacted_when_the_newest_are_not_enough():
+    messages = _three_completed_calls()
+    fitted, compacted = compact_newest_tool_arguments(
+        messages, tokens_to_free = 10, fits = lambda _fitted: False
+    )
+    assert compacted == 3
+    assert first_changed_message(messages, fitted) == 1
+
+
+def test_a_failed_recount_falls_back_to_every_call():
+    messages = _three_completed_calls()
+
+    def fits(_fitted):
+        raise RuntimeError("llama-server is not loaded")
+
+    _, compacted = compact_newest_tool_arguments(messages, tokens_to_free = 10, fits = fits)
+    assert compacted == 3
+
+
+def test_no_recount_when_every_call_is_needed_anyway():
+    messages = _three_completed_calls()
+    _, compacted = compact_newest_tool_arguments(
+        messages, tokens_to_free = 10**9, fits = lambda _fitted: pytest.fail("recounted")
+    )
+    assert compacted == 3
+
+
+def test_nothing_to_compact_is_left_untouched():
+    messages = _thread("tiny")
+    fitted, compacted = compact_newest_tool_arguments(
+        messages, tokens_to_free = 10, fits = lambda _fitted: pytest.fail("recounted")
+    )
+    assert (fitted, compacted) == (messages, 0)
+
+
+def test_first_changed_message_reports_identity_changes_and_length_changes():
+    messages = _three_completed_calls()
+    assert first_changed_message(messages, list(messages)) is None
+    assert first_changed_message(messages, messages[:-1]) == len(messages) - 1
+    assert first_changed_message(messages, [dict(messages[0]), *messages[1:]]) == 0
+
+
+@pytest.mark.parametrize("prompt", [0, 1000, 3000, 3700, 3800, 4096, 9000])
+def test_turn_overflow_tokens_is_the_distance_to_servable(prompt):
+    over = turn_overflow_tokens(4096, prompt)
+    assert (over == 0) == turn_is_servable(4096, None, prompt)
+    if over:
+        assert turn_is_servable(4096, None, prompt - over)
+        assert not turn_is_servable(4096, None, prompt - over + 1)
