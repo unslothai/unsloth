@@ -481,6 +481,7 @@ import {
   agentsMdEditCount,
   composeChatInstructions,
   EMPTY_AGENTS_MD,
+  projectInstructionsForModel,
 } from "../utils/agents-md";
 import {
   createOpenAIContainer,
@@ -2336,13 +2337,17 @@ export async function buildLocalTokenCountHistory(
         )
       : "";
   const projectId = await resolveProjectId(threadId);
-  const [projectInstructions, agentsMd] = await Promise.all([
+  const [typedProjectInstructions, agentsMd] = await Promise.all([
     resolveProjectInstructions(projectId),
     resolveAgentsMd(projectId),
   ]);
   const combinedSystemPrompt = composeChatInstructions({
     agentsMd,
-    projectInstructions,
+    projectInstructions: sentProjectInstructions(
+      typedProjectInstructions,
+      agentsMd,
+      clock,
+    ),
     globalSystemPrompt: resolveGlobalSystemPrompt(clock),
     systemPrompt: safeSystemPrompt,
   });
@@ -2592,6 +2597,17 @@ async function resolveProjectInstructions(
   return project.instructions?.trim() ?? "";
 }
 
+/** The project's file or typed instructions (from the server), then {{$date}} and the rest. */
+function sentProjectInstructions(
+  typed: string,
+  agentsMd: AgentsMdRecord,
+  clock: Date,
+): string {
+  return projectInstructionsForModel(typed, agentsMd, (text) =>
+    resolveSystemPromptVariables(text, "", clock),
+  );
+}
+
 // Background recounts and the send that follows them ask within moments: one read serves both.
 const AGENTS_MD_TTL_MS = 2_000;
 const agentsMdByProject = new Map<
@@ -2631,14 +2647,17 @@ export async function resolveChatInstructions(
         )
       : "";
   const projectId = await resolveProjectId(threadId, readThreadRecord);
-  const [projectInstructions, agentsMd] = await Promise.all([
+  const [typedProjectInstructions, agentsMd] = await Promise.all([
     // Copies and exports need the saved instructions even when the folder is offline.
     resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
   return composeChatInstructions({
     agentsMd,
-    projectInstructions,
+    // Copies and exports keep the instructions as saved; only the model gets the file and filled variables.
+    projectInstructions: agentsMd
+      ? sentProjectInstructions(typedProjectInstructions, agentsMd, clock)
+      : typedProjectInstructions,
     globalSystemPrompt: opts?.agentsMd ? resolveGlobalSystemPrompt(clock) : "",
     systemPrompt: safeSystemPrompt,
   });
