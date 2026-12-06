@@ -4227,23 +4227,36 @@ def _unsloth_sync_server_tool_loop(source):
         return source
     if "sync_processes" in source:
         # TRL's own sync covers server mode and its tensor parallel arg, not Unsloth's engines.
-        syncs = list(
-            re.finditer(
-                r"^(?P<indent>[ \t]*)sync_processes = (?P<expr>[^\n]+)\n", source, re.MULTILINE
-            )
-        )
+        import ast
+        import textwrap
+
+        syncs = list(re.finditer(r"^(?P<indent>[ \t]*)sync_processes = ", source, re.MULTILINE))
         if len(syncs) != 1:
             return source
         m = syncs[0]
+        # The statement's last line from the parsed source: TRL may wrap it or end it with a comment.
         try:
-            compile(m.group("expr"), "<sync_processes>", "eval")
+            tree = ast.parse(textwrap.dedent(source))
         except SyntaxError:
             return source
+        spans = [
+            (n.lineno, n.end_lineno)
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "sync_processes" for t in n.targets)
+        ]
+        if len(spans) != 1 or spans[0][0] != source.count("\n", 0, m.start()) + 1:
+            return source
+        lines = source.splitlines(keepends = True)
+        end = spans[0][1]
+        if end == len(lines) and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        indent = m.group("indent")
         return (
-            source[: m.start()]
-            + spans_ranks(m.group("indent"))
-            + f"{m.group('indent')}sync_processes = ({m.group('expr')}) or _unsloth_tool_engine_spans_ranks\n"
-            + source[m.end() :]
+            "".join(lines[:end])
+            + spans_ranks(indent)
+            + f"{indent}sync_processes = sync_processes or _unsloth_tool_engine_spans_ranks\n"
+            + "".join(lines[end:])
         )
     whiles = list(_TOOL_LOOP_WHILE.finditer(source))
     breaks = list(_TOOL_LOOP_EMPTY_BREAK.finditer(source))
