@@ -74,14 +74,14 @@ def _deepseek_v3():
 
 def _built(factory, tmp_path):
     if factory is _lfm2_moe and not hasattr(transformers, "Lfm2MoeConfig"):
-        pytest.skip("transformers without LFM2-MoE")
+        pytest.skip(reason = "transformers without LFM2-MoE")
     torch.manual_seed(0)
     model = factory().float()
     with torch.no_grad():
         for param in model.parameters():
             param.normal_(0, 0.5)
     if not any(n.endswith("experts.gate_up_proj") for n, _ in model.named_parameters()):
-        pytest.skip("transformers < 5 keeps per-expert modules: nothing to revert")
+        pytest.skip(reason = "transformers < 5 keeps per-expert modules: nothing to revert")
     model.save_pretrained(tmp_path / "ckpt", safe_serialization = True)
     saved = {}
     for file in sorted(os.listdir(tmp_path / "ckpt")):
@@ -154,3 +154,31 @@ def test_async_refit_leaves_quantized_buffer_model_to_trl():
     )
     rl._async_grpo_gguf_merged_sync(trainer, model)
     assert not hasattr(trainer, "_streaming_iter")
+
+
+def test_frozen_split_packed_gguf_experts(tmp_path, monkeypatch, fused_ok):
+    # A packed GGUF expert stack split per expert: its pieces arrive with the stack, which is a tensor.
+    monkeypatch.delenv("UNSLOTH_VLLM_SYNC_FROZEN_WEIGHTS", raising = False)
+    model, _ = _built(_deepseek_v3, tmp_path)
+    for param in model.parameters():
+        param.requires_grad_(False)
+    experts = model.model.layers[1].mlp.experts
+    for param in (experts.gate_up_proj, experts.down_proj):
+        param.packed_format = "gguf"
+        param._original_shape = tuple(param.shape)
+        param.packed_dtype = param.dtype
+    monkeypatch.setattr(R, "_unsloth_vllm_gguf_expert_weight", lambda stack: stack.data)
+    torch.manual_seed(1)
+    model = peft.get_peft_model(
+        model,
+        peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_b_proj"], init_lora_weights = False),
+    )
+    owner, target = types.SimpleNamespace(), object()
+
+    def sent():
+        sync = R._UnslothVllmFrozenSync(owner, model, target)
+        items = R._unsloth_vllm_iter_peft_merged(model, keep_packed = sync.keep_packed)
+        return [n for n, t, p in items if ".mlp.experts." in n and sync.keep(n, t, p)]
+
+    assert len(sent()) == 12
+    assert sent() == []

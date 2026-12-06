@@ -5154,7 +5154,9 @@ class _UnslothVllmFrozenSync:
         nbytes = tensor.numel() * tensor.element_size()
         frozen = self.frozen.get((tensor.data_ptr(), tuple(tensor.shape), tensor.dtype))
         if frozen is None and param is not None:
-            frozen = self.packed.get(id(param)) or self.frozen_params.get(id(param))
+            frozen = self.packed.get(id(param))
+            if frozen is None:
+                frozen = self.frozen_params.get(id(param))
         if frozen is None or (param is not None and frozen is not param):
             self.state["sent"].pop(name, None)
             self.state["sent_bytes"] += nbytes
