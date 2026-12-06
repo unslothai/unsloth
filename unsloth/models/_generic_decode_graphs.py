@@ -820,6 +820,7 @@ class _State:
         self.call_stop = None
         # Sliding layers this call writes as a ring (_enable_ring); put back in order by end().
         self.ring_layers = []
+        self.ring_mask_ok = True
 
     def clear(self):
         self.graphs.clear()
@@ -861,8 +862,9 @@ def _state(model):
     return state
 
 
-def begin(model):
-    """Start of a generate() call: the first graph step re-checks the fingerprint."""
+def begin(model, caller_mask = None):
+    """Start of a generate() call: the first graph step re-checks the fingerprint. `caller_mask` is the
+    attention_mask passed to generate(): only None or a 2D padding mask allows ring windows."""
     state = _state(model)
     state.recheck = True
     state.forwards = 0
@@ -874,6 +876,9 @@ def begin(model):
     state.unreplayed = 0
     state.call_stop = None
     _unrotate_layers(state)
+    state.ring_mask_ok = caller_mask is None or (
+        isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2
+    )
     _ring_scope(True)
     if state.hook is not None:
         # Only needed between calls: no per-step hook while this call decodes.
@@ -1574,6 +1579,14 @@ def _unrotate_layers(state):
             _unrotate(layer)
 
 
+def _ring_starts(cache):
+    for layer in cache.layers:
+        count = _host_counter(layer) if type(layer) in _SLIDING_LAYERS else None
+        if type(count) is int and not _ring_on(layer, count) and _ring_on(layer, count + 1):
+            return True
+    return False
+
+
 def _ring_update(original, counter):
     graphable = _graphable_update(original, counter)
 
@@ -1630,13 +1643,10 @@ def _ring_model_ok(model):
     return "chunked_attention" not in (getattr(config, "layer_types", None) or ())
 
 
-def _enable_ring(state, model, cache, kwargs):
-    """First decode step of a call: its rolling sliding layers become rings past prompt + window."""
-    if not _RING_PATCHED or not _ring_model_ok(model):
-        return
-    mask = kwargs.get("attention_mask")
-    if isinstance(mask, torch.Tensor) and mask.dim() != 2:
-        # A caller-built mask may mask any slot.
+def _enable_ring(state, model, cache):
+    """First decode step of a call: its rolling sliding layers become rings past prompt + window.
+    Step masks (4D or per layer type dicts) are transformers' own, built from the caller's 2D mask."""
+    if not _RING_PATCHED or not state.ring_mask_ok or not _ring_model_ok(model):
         return
     patched = {cls for cls, _ in _RING_PATCHED}
     for layer in cache.layers:
@@ -2186,7 +2196,7 @@ def decode_step(
     cache = _self_attention_cache(full_cache)
     cross = _cross_attention_layers(full_cache)
     if state.step == 1 and reason is None and cache is not None:
-        _enable_ring(state, model, cache, kwargs)
+        _enable_ring(state, model, cache)
     if reason is None:
         reason = _window_reason(cache, 1)
     if reason is None and KV.needs_growth(cache, 1):
@@ -2297,6 +2307,9 @@ def decode_step(
             if _window_fills(cache, 1):
                 # A filling-key graph already captured replays this step correctly; a new one would not.
                 return _refusal(state, "sliding window fills in this step")
+            if _ring_starts(cache):
+                # Warm-up advances the counter, so the recording would run the ring branch under the rolling key.
+                return _refusal(state, "sliding window becomes a ring in this step")
             if KV.fills_bucket(cache, 1):
                 # A graph first captured on the bucket-filling step could never replay (the next step grows).
                 return _refusal(state, "kv cache fills its bucket")

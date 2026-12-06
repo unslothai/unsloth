@@ -1701,6 +1701,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
     runs as before (inside `unsloth_eager_decode()` for the models that compile their decode)."""
 
     rows = None
+    caller_mask = None
 
     def __init__(
         self,
@@ -1722,6 +1723,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         # Set by generate() after the call: keep the graphs and their cache for the next call.
         self.keep = False
         self.caches = _generic_decode_graphs.reuse_kept_cache(model)
+        self.caller_mask = (generate_kwargs or {}).get("attention_mask")
 
     def _forward(self, *args, **kwargs):
         # zoo picks its graph-safe decode kernels (gpt-oss dense sink attention, routed MoE below sm80) for
@@ -1755,7 +1757,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self.forward(*args, **kwargs)
 
     def __enter__(self):
-        _generic_decode_graphs.begin(self.model)
+        _generic_decode_graphs.begin(self.model, self.caller_mask)
         if self.rows is not None:
             self.rows.install()
         self.caches.__enter__()

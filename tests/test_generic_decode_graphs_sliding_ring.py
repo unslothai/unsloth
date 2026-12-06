@@ -201,7 +201,20 @@ def test_chunked_attention_and_custom_masks_stay_rolling():
         config = types.SimpleNamespace(layer_types = ["sliding_attention", "full_attention"])
     )
     assert GG._ring_model_ok(sliding)
-    state = types.SimpleNamespace(ring_layers = [])
+    # A caller-built 4D or per layer type mask may mask any slot; transformers' step masks come from a 2D one.
+    for caller_mask, ok in [
+        (None, True),
+        (torch.ones(1, 3), True),
+        (torch.ones(1, 1, 3, 3), False),
+        ({"sliding_attention": torch.ones(1, 1, 3, 3)}, False),
+    ]:
+        scope = vision._GraphDecodeSteps.__new__(vision._GraphDecodeSteps)
+        scope.caller_mask = caller_mask
+        holder = torch.nn.Module()
+        GG.begin(holder, scope.caller_mask)
+        assert GG._state(holder).ring_mask_ok is ok
+        GG.end(holder)
+    state = types.SimpleNamespace(ring_layers = [], ring_mask_ok = False)
     cls = GG._rolling_update_classes()[0][0]
     GG._ring_scope(True)
     try:
@@ -210,10 +223,62 @@ def test_chunked_attention_and_custom_masks_stay_rolling():
             torch.zeros(1, 1, 2, 4), torch.zeros(1, 1, 2, 4), {"cache_position": torch.arange(2)}
         )
         cache = types.SimpleNamespace(layers = [layer])
-        GG._enable_ring(state, sliding, cache, {"attention_mask": torch.ones(1, 1, 1, 3)})
+        GG._enable_ring(state, sliding, cache)
         assert state.ring_layers == []
-        GG._enable_ring(state, sliding, cache, {"attention_mask": torch.ones(1, 3)})
+        state.ring_mask_ok = True
+        GG._enable_ring(state, sliding, cache)
         assert state.ring_layers == [layer] and layer.__dict__[GG._RING_FROM] == 2 + 4
     finally:
         GG._unrotate_layers(state)
         GG._ring_scope(False)
+
+
+def test_step_that_starts_the_ring_is_never_captured(host, gemma3, monkeypatch):
+    # A one-token prompt: the only rolling step is the one before the ring starts; its warm-up would leave
+    # the recording to run the ring branch under the rolling key.
+    ids, mask = _ids(gemma3, 1, 1)
+    _fresh(gemma3)
+    eager = _generate(gemma3, ids, mask, False, 3 * gemma3.config.sliding_window)
+    crossing = []
+    capture = GG._capture
+
+    def recorder(state, key, forward, kwargs, leaves, full_cache):
+        for layer in _sliding(GG._self_attention_cache(full_cache)):
+            count = GG._host_counter(layer)
+            crossing.append(not GG._ring_on(layer, count) and GG._ring_on(layer, count + 1))
+        return capture(state, key, forward, kwargs, leaves, full_cache)
+
+    monkeypatch.setattr(GG, "_capture", recorder)
+    graphed = _generate(gemma3, ids, mask, True, 3 * gemma3.config.sliding_window)
+    assert torch.equal(eager.sequences, graphed.sequences)
+    assert crossing and not any(crossing), crossing
+    assert GG.stats(gemma3)["refusals"] == {"sliding window becomes a ring in this step": 1}
+
+
+def test_step_4d_masks_from_transformers_keep_the_ring(host, monkeypatch):
+    # Every layer sliding: transformers hands each decode step a 4D mask built from the caller's 2D one.
+    from transformers import AutoConfig
+
+    config = AutoConfig.from_pretrained("hf-internal-testing/tiny-random-MistralForCausalLM")
+    config.sliding_window = 8
+    torch.manual_seed(0)
+    model = AutoModelForCausalLM.from_config(config).eval()
+    masks = []
+    enable = GG._enable_ring
+    monkeypatch.setattr(
+        GG,
+        "_enable_ring",
+        lambda state, m, cache: masks.append(state.ring_mask_ok) or enable(state, m, cache),
+    )
+    ids, mask = _ids(model, 2, 5, 2)
+    _fresh(model)
+    eager = _generate(model, ids, mask, False, 4 * config.sliding_window)
+    states = []
+    window_state = GG._window_state
+    monkeypatch.setattr(
+        GG, "_window_state", lambda cache: states.append(window_state(cache)) or states[-1]
+    )
+    graphed = _generate(model, ids, mask, True, 4 * config.sliding_window, True)
+    assert torch.equal(eager.sequences, graphed.sequences)
+    assert masks == [True] and any("ring" in st for st in states)
+    assert not GG.stats(model)["refusals"]
