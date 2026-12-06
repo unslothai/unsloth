@@ -597,6 +597,7 @@ def forces_cpu_backend(device: Optional[str]) -> bool:
 
 _METAL_TE_ON_GPU_ENV = "UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU"
 _FALSE_TOKENS = ("0", "false", "no", "off")
+_TRUE_TOKENS = ("1", "true", "yes", "on")
 _metal_te_cpu_latched = False
 
 
@@ -604,12 +605,12 @@ def metal_te_on_gpu() -> bool:
     """True when a physical Apple Silicon Mac runs the text encoder on Metal (mmapped weights stay file-backed).
     M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu. ``=0`` on the env var or
     an encoder abort (``latch_metal_te_on_cpu``) puts it on the CPU."""
-    if sys.platform != "darwin" or metal_is_paravirtual():
+    if sys.platform != "darwin" or not apple_silicon_machine() or metal_is_paravirtual():
         return False
     raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
     if raw in _FALSE_TOKENS:
         return False
-    if raw in ("1", "true", "yes", "on"):
+    if raw in _TRUE_TOKENS:
         return True
     return not _metal_te_cpu_latched
 
@@ -617,10 +618,26 @@ def metal_te_on_gpu() -> bool:
 def latch_metal_te_on_cpu() -> bool:
     """Keep the text encoder on the CPU for the rest of the process; True when that changes the placement."""
     global _metal_te_cpu_latched
-    if not metal_te_on_gpu() or os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip():
+    # Only an explicit =1 pins the encoder on Metal; an unrecognised value leaves the default, rung included.
+    if (
+        not metal_te_on_gpu()
+        or os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower() in _TRUE_TOKENS
+    ):
         return False
     _metal_te_cpu_latched = True
     return True
+
+
+def metal_te_cpu_rung(flags: Sequence[str], error_text: str) -> bool:
+    """For callers without the image backend's restart ladder: True when a run with the text encoder on Metal died on
+    an op ggml-metal cannot run and the encoder is now latched to the CPU, so a retry's argv carries --clip-on-cpu."""
+    flags = list(flags or ())
+    return (
+        is_ggml_unsupported_op_abort(error_text)
+        and "--clip-on-cpu" not in flags
+        and _runs_on_apple_metal(flags)
+        and latch_metal_te_on_cpu()
+    )
 
 
 @functools.lru_cache(maxsize = 1)

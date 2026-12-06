@@ -115,7 +115,8 @@ def test_cpu_ns_dtype_is_float32_unless_opted_in(monkeypatch):
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "0")
     assert muon._ns_dtype(cpu, None) == torch.float32
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
-    assert muon._ns_dtype(cpu, None) == torch.bfloat16
+    # The opt-in keeps float32 tensors and only lowers matmul internals (see test_cpu_bf16_opt_in_*).
+    assert muon._ns_dtype(cpu, None) == torch.float32
     # An explicit ns_dtype always wins.
     assert muon._ns_dtype(cpu, torch.float32) == torch.float32
 
@@ -175,3 +176,137 @@ def test_gram_stays_bounded_on_low_rank_with_many_steps(steps, monkeypatch):
     assert len(calls) == 1
     assert torch.isfinite(out).all()
     assert float(torch.linalg.svdvals(out.double()).max()) < 1.5
+
+
+def _set_precision(how):
+    if how == "legacy_medium":
+        torch.set_float32_matmul_precision("medium")
+    elif how == "legacy_high":
+        torch.set_float32_matmul_precision("high")
+    else:
+        torch.backends.mkldnn.matmul.fp32_precision = "bf16"
+
+
+@pytest.mark.parametrize("how", ["legacy_medium", "legacy_high", "mkldnn_bf16"])
+def test_reduced_fp32_matmul_precision_keeps_the_direct_form(how, monkeypatch):
+    """Reduced internal float32 matmul precision keeps tensors float32; the Gram recurrence would amplify it."""
+    mkldnn = torch.backends.mkldnn
+    if how == "mkldnn_bf16" and not hasattr(getattr(mkldnn, "matmul", None), "fp32_precision"):
+        pytest.skip(reason = "torch < 2.9 has no per-backend fp32_precision")
+    monkeypatch.setattr(muon, "_GRAM_MIN_ROWS", 256, raising = False)
+    saved = [
+        (o, n, getattr(o, n))
+        for o, n in (
+            (torch.backends, "fp32_precision"),
+            (mkldnn, "fp32_precision"),
+            (getattr(mkldnn, "matmul", None), "fp32_precision"),
+            (getattr(mkldnn, "conv", None), "fp32_precision"),
+            (getattr(mkldnn, "rnn", None), "fp32_precision"),
+            (torch.backends.cuda.matmul, "fp32_precision"),
+            (torch.backends.cudnn, "fp32_precision"),
+            (getattr(torch.backends.cudnn, "conv", None), "fp32_precision"),
+            (getattr(torch.backends.cudnn, "rnn", None), "fp32_precision"),
+        )
+        if o is not None and hasattr(o, n)
+    ]
+    legacy = None if saved else torch.get_float32_matmul_precision()
+    calls = _count_gram(monkeypatch)
+    try:
+        assert muon._cpu_fp32_matmul_full()
+        _set_precision(how)
+        assert not muon._cpu_fp32_matmul_full()
+        muon.zeropower_via_newtonschulz(torch.randn(256, 1024), COEFFS, STEPS, EPS, torch.float32)
+        assert calls == []
+        update = _rank_one_step((256, 1024), None, True)
+        assert 0.01 < update < 0.2, update
+    finally:
+        for o, n, v in saved:
+            setattr(o, n, v)
+        if legacy is not None:
+            torch.set_float32_matmul_precision(legacy)
+    assert muon._cpu_fp32_matmul_full()
+    muon.zeropower_via_newtonschulz(torch.randn(256, 1024), COEFFS, STEPS, EPS, torch.float32)
+    assert len(calls) == 1
+
+
+_MIXED = pytest.mark.skipif(
+    muon._mixed_ns_flags() is None, reason = "needs oneDNN fp32_precision (torch >= 2.9)"
+)
+
+
+@pytest.mark.parametrize("stacked", [False, True])
+def test_cpu_bf16_opt_in_keeps_rank_one_update_norm(stacked, monkeypatch):
+    # Pure bf16 Newton-Schulz lost 84% of the update norm on a rank-1 gradient; the opt-in must stay near float64.
+    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
+    g = torch.Generator().manual_seed(0)
+    G = (torch.randn(256, 1, generator = g) @ torch.randn(1, 1024, generator = g)) * 1e-3
+    if stacked:
+        G = torch.stack([G, G.flip(0)])
+    ref = _reference(G)
+    out = muon.zeropower_via_newtonschulz(G, COEFFS, STEPS, EPS, muon._ns_dtype(G.device, None))
+    norm_err = abs(float(out.double().norm() / ref.norm()) - 1)
+    assert norm_err < 1e-2, norm_err
+    assert _rel(out, ref) < 5e-2
+    assert out.dtype == torch.float32
+
+
+@_MIXED
+@pytest.mark.parametrize("shape", [(64, 192), (192, 64), (2, 64, 192)])
+def test_cpu_bf16_opt_in_runs_direct_form_under_bf16_matmuls(shape, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
+    flags = torch.backends.mkldnn.matmul
+    before = flags.fp32_precision
+    seen = []
+    for name in ("mm", "bmm", "addmm", "baddbmm"):
+        real = getattr(torch, name)
+
+        def spy(
+            *args,
+            _real = real,
+            **kwargs,
+        ):
+            seen.append(flags.fp32_precision)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(torch, name, spy)
+    gram = _count_gram(monkeypatch)
+    X = torch.randn(*shape)
+    muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
+    assert gram == []  # Gram amplifies reduced-precision roundoff
+    assert seen and set(seen) == {"bf16"}
+    assert flags.fp32_precision == before
+    # Default (flag unset) is unchanged: float32 matmuls, Gram where it applies.
+    monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS")
+    seen.clear()
+    muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
+    assert "bf16" not in seen
+
+
+@_MIXED
+@pytest.mark.parametrize("stacked", [False, True])
+def test_cpu_bf16_opt_in_restores_matmul_precision_on_error(stacked, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
+    flags = torch.backends.mkldnn.matmul
+    before = flags.fp32_precision
+
+    def boom(*args, **kwargs):
+        assert flags.fp32_precision == "bf16"
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(torch, "baddbmm" if stacked else "addmm", boom)
+    X = torch.randn(2, 64, 96) if stacked else torch.randn(64, 96)
+    with pytest.raises(RuntimeError, match = "boom"):
+        muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
+    assert flags.fp32_precision == before
+
+
+def test_cpu_bf16_opt_in_without_precision_api_is_float32(monkeypatch):
+    # Older torch: no scoped oneDNN precision, so the opt-in falls back to the float32 default, not bf16 tensors.
+    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
+    monkeypatch.setattr(muon, "_mixed_ns_flags", lambda: None)
+    X = torch.randn(64, 192)
+    out = muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, muon._ns_dtype(X.device, None))
+    monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS")
+    default = muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, muon._ns_dtype(X.device, None))
+    assert out.dtype == torch.float32
+    assert torch.equal(out, default)

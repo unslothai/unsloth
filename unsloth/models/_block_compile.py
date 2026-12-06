@@ -123,6 +123,9 @@ _BLOCK_CODES = {}
 
 def _note_recompile_limit(code, limit_type):
     names = _BLOCK_CODES.get(code)
+    if not names and _RUNNING_BLOCK[0] is not None:
+        # A frame inside the block (after a graph break) hit the limit.
+        names = (_RUNNING_BLOCK[0],)
     for name in sorted(names or ()):
         _class_stats(name)["recompile_limit"] += 1
         cause = f"Dynamo {limit_type}"
@@ -1086,6 +1089,16 @@ def _drop_param_grad_hooks(layer):
             handle.remove()
 
 
+def _after_graphs_off(layer):
+    """Graphs off: free the pool once no graphed backward is pending, then drop this layer's grad copy hooks."""
+    if _CUDAGRAPH_STATE["off"] is None:
+        return
+    if _CUDAGRAPH_STATE["release"] is None:
+        _release_graph_pool()
+    if _CUDAGRAPH_STATE["release"] == "done" and "_unsloth_block_grad_hooks" in layer.__dict__:
+        _drop_param_grad_hooks(layer)
+
+
 def _in_nonreentrant_checkpoint():
     """Non-reentrant checkpoint frees recomputed inputs mid graph recording, which cudagraph trees refuse."""
     if _IN_TRIAL[0] == "nonreentrant":
@@ -1901,6 +1914,26 @@ def _choose_gguf_shared_graph(compiled_layers, kinds):
                 ("gguf_shared_graph", cls.__name__),
                 f"Unsloth: {cls.__name__} has {mixes} GGUF type mixes: {note}",
             )
+
+
+_CLASS_MAY_SPLIT = set()
+
+
+def _call_recompile_limit(cls, kinds, may_split, seen):
+    """torch 2.12: per-call compile kwargs are fixed at first wrap and the autograd thread sees the default
+    limit, so patch it per call to follow later models' kinds and user raises (kept as a floor)."""
+    if _ISOLATE_RECOMPILES or not _PER_CALL_RECOMPILE_LIMIT:
+        return contextlib.nullcontext()
+    config = torch._dynamo.config
+    current = config.recompile_limit
+    limit = _env_recompile_limit()
+    if limit is None:
+        split = may_split or cls in _CLASS_MAY_SPLIT
+        need = 4 * max(kinds, _CLASS_KINDS.get(cls, 1)) * (2 if split else 1)
+        limit = seen[0] = max(seen[0], current, need)
+    if current == limit:
+        return contextlib.nullcontext()
+    return config.patch(recompile_limit = limit)
 
 
 def _env_recompile_limit():
@@ -3443,9 +3476,6 @@ def _wrap(
     isolate = {}
     if _ISOLATE_RECOMPILES:
         isolate = dict(isolate_recompiles = True, recompile_limit = _region_recompile_limit(kinds))
-    elif _PER_CALL_RECOMPILE_LIMIT:
-        need = max(torch._dynamo.config.recompile_limit, 4 * kinds * (2 if may_split else 1))
-        isolate = dict(recompile_limit = _env_recompile_limit() or need)
     graphs = bool(compile_options.get("triton.cudagraphs"))
     backend = _block_backend(compile_options) if graphs else None
     owned = {} if backend is None else {"backend": backend}
@@ -3642,6 +3672,7 @@ def _wrap(
         return graphed_box[0]
 
     graph_shapes = set()
+    limit_seen = [0]
 
     def run(
         self,
@@ -3659,7 +3690,7 @@ def _wrap(
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
-        with _gguf_dynamic_params(self):
+        with _gguf_dynamic_params(self), _call_recompile_limit(cls, kinds, may_split, limit_seen):
             out = _run(self, hidden_states, args, kwargs, mode)
         if held is not None and hasattr(held, "update_generation"):
             # A call outside the tree still started a dynamo generation.
@@ -3725,23 +3756,12 @@ def _wrap(
                     or flex
                     or side
                 ):
-                    if _CUDAGRAPH_STATE["off"] is not None:
-                        if _CUDAGRAPH_STATE["release"] is None:
-                            _release_graph_pool()
-                        if (
-                            _CUDAGRAPH_STATE["release"] == "done"
-                            and "_unsloth_block_grad_hooks" in self.__dict__
-                        ):
-                            _drop_param_grad_hooks(self)
+                    _after_graphs_off(self)
                     region = fast(kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
-                if (
-                    ddp_run
-                    and _CUDAGRAPH_STATE["off"] is not None
-                    and _CUDAGRAPH_STATE["release"] is None
-                ):
+                if ddp_run:
                     # DDP: a veto can leave every later call plain; release the pool on those too.
-                    _release_graph_pool()
+                    _after_graphs_off(self)
                 if use_graphs:
                     try:
                         return _graphs_run(self, hidden_states, args, kwargs)
@@ -3840,13 +3860,9 @@ def _wrap(
                 _graphs_off("packed", _PACKED_NOTE)
             elif phase == "probe" and self.training and _packed_kwargs(kwargs):
                 _auto_off(_CUDAGRAPH_STATE["auto"], "packed / padding-free rows")
-            if (
-                ddp_session
-                and not tracing
-                and _CUDAGRAPH_STATE["off"] is not None
-                and _CUDAGRAPH_STATE["release"] is None
-            ):
-                _release_graph_pool()  # every later call may be stock: release here too
+            if not tracing:
+                # Every later call may be stock (DDP, packed legacy rows): release here too.
+                _after_graphs_off(self)
             if (
                 unsloth_forward
                 and self.training
@@ -4356,6 +4372,51 @@ def _experts_may_move(layer):
     return False
 
 
+def _expert_lora_wrapped(module):
+    """A PEFT ParamWrapper (or MultiLora) on an expert stack: zoo stashes its LoRA on the experts only while the
+    wrapper's forward runs, so the stash is absent before the block call."""
+    while module is not None:
+        if not getattr(module, "disable_adapters", False) and (
+            getattr(module, "parameter_name", None) in ("gate_up_proj", "down_proj")
+            or type(module).__name__.startswith("MultiLora")
+        ):
+            return True
+        module = getattr(module, "base_layer", None)
+    return False
+
+
+def _on_experts_interface(interface, experts):
+    """transformers' experts interface forward set to zoo's implementation (unsloth_experts_forward)."""
+    config = getattr(experts, "config", None)
+    return (
+        hasattr(getattr(type(experts), "forward", None), "__wrapped__")
+        and getattr(config, "_experts_implementation", None)
+        == interface.UNSLOTH_EXPERTS_IMPLEMENTATION
+    )
+
+
+def _moe_skips_triton(
+    interface,
+    experts,
+    lora = False,
+):
+    """zoo's experts interface sends dense experts without expert LoRA to transformers' grouped_mm, never Triton."""
+    if interface is None:
+        return False
+    try:
+        return bool(
+            not lora
+            and _on_experts_interface(interface, experts)
+            and interface._TRANSFORMERS_GROUPED_MM is not None
+            and interface._dense_experts_without_expert_lora(experts)
+            and (
+                interface._TRANSFORMERS_GROUPED_MM_HAS_FALLBACK or interface._grouped_mm_supported()
+            )
+        )
+    except Exception:
+        return False
+
+
 def _warm_moe_configs(layer, hidden_states):
     """Settle zoo's Triton MoE configs with one eager token before the first trace; set inside it, they recompile once per run."""
     layer.__dict__["_unsloth_block_moe_warm"] = True
@@ -4371,8 +4432,13 @@ def _warm_moe_configs(layer, hidden_states):
         interleaved = backend["_gate_up_is_interleaved"]
     except Exception:
         return
+    try:
+        from unsloth_zoo.temporary_patches import moe_experts_interface as interface
+    except Exception:
+        interface = None
     for block in layer.modules():
-        experts = _experts_of(block.__dict__.get("_modules", {}).get("experts"))
+        wrapped = block.__dict__.get("_modules", {}).get("experts")
+        experts = _experts_of(wrapped)
         if experts is None or getattr(experts, "_unsloth_moe_configs", None) is not None:
             continue
         top_k = getattr(getattr(block, "gate", None), "top_k", None) or getattr(
@@ -4383,7 +4449,11 @@ def _warm_moe_configs(layer, hidden_states):
             continue
         try:
             # Only plain 16 / 32-bit stacks reach the Triton forward as is; quantized ones are dequantized first.
-            if interleaved(experts):
+            lora = _expert_lora_wrapped(wrapped) or any(
+                experts.__dict__.get("_unsloth_lora_" + name) is not None
+                for name in ("gate_up_proj", "down_proj")
+            )
+            if interleaved(experts) or _moe_skips_triton(interface, experts, lora):
                 continue
             weights = [getattr(experts, name, None) for name in ("gate_up_proj", "down_proj")]
             if not all(
@@ -4393,12 +4463,23 @@ def _warm_moe_configs(layer, hidden_states):
             ):
                 continue
             device = weights[0].device
+            dtype = hidden_states.dtype
+            if (
+                interface is not None
+                and lora
+                and _on_experts_interface(interface, experts)
+                and interface._dense_standard_experts(experts)
+                and weights[0].dtype != dtype
+                and torch.is_autocast_enabled(device.type)
+            ):
+                # The expert LoRA route casts activations to the stack dtype under autocast.
+                dtype = weights[0].dtype
             with torch.no_grad():
                 triton_forward(
                     experts,
-                    torch.zeros(1, int(hidden_dim), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(hidden_dim), device = device, dtype = dtype),
                     torch.zeros(1, int(top_k), device = device, dtype = torch.long),
-                    torch.zeros(1, int(top_k), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(top_k), device = device, dtype = dtype),
                 )
         except torch.OutOfMemoryError:
             raise
@@ -4471,15 +4552,21 @@ def _install_router_capture_hooks(model):
     return installed
 
 
+_REPLACED_FORWARDS = {}
+
+
 def _rebind_hooked_instances(model, cls, before):
     """accelerate device-map hooks call the load-time _old_forward; if left, transformers >= 5.23
     runs the stock layer without checkpointing or block; repoint them to installed forward."""
+    stale = _REPLACED_FORWARDS.setdefault(cls, set())
+    if before is not None and before is not cls.forward:
+        stale.add(before)
     rebound = 0
     for module in model.modules():
         if type(module) is not cls:
             continue
         old = module.__dict__.get("_old_forward")
-        if old is not None and getattr(old, "__func__", None) is before:
+        if old is not None and getattr(old, "__func__", None) in stale:
             module._old_forward = types.MethodType(cls.forward, module)
             rebound += 1
     return rebound
@@ -4549,14 +4636,30 @@ def patch_block_compile(model):
     inner = {type(m) for layer in compiled_layers for m in layer.modules()}
     # Taken before the rebind replaces cls.forward: accelerate hooks hold the load-time forward.
     loaded = {cls: cls.forward for cls in classes}
+    inner_loaded = {cls: getattr(cls, "forward", None) for cls in inner if cls not in loaded}
     for cls in inner:
         _rebind_class(cls)
+    # dispatch_model also hooks submodules inside each block; their _old_forward holds the load-time forward
+    # (or one an earlier model's patch replaced: another model may have been hooked before that patch).
+    for cls, before in inner_loaded.items():
+        if before is not None and (
+            getattr(cls, "forward", None) is not before or _REPLACED_FORWARDS.get(cls)
+        ):
+            _rebind_hooked_instances(model, cls, before)
     _flex_split_hook()
     _sdpa_alignment_without_guard()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):
+        try:
+            import bitsandbytes as bnb
+            nf4, before = bnb.nn.Linear4bit, bnb.nn.Linear4bit.forward
+        except Exception:
+            nf4 = None
         _nf4_in_blocks()
+        if nf4 is not None:
+            # Hooked Linear4bit layers inside blocks (dispatch_model) hold the forward _nf4_in_blocks replaced.
+            _rebind_hooked_instances(model, nf4, before)
     kinds = {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))
@@ -4572,6 +4675,7 @@ def patch_block_compile(model):
         for layer in compiled_layers
         if any(_experts_of(module) is not None for module in layer.modules())
     }
+    _CLASS_MAY_SPLIT.update(may_split)
     # The wrap is per class: instances outside the decoder lists (T5 encoder) stay stock.
     found = {id(layer) for layer, _ in layers}
     for module in model.modules():
