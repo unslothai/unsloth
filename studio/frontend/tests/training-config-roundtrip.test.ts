@@ -302,6 +302,24 @@ test("saving and reloading a config keeps the LoRA base precision and QAT scheme
   importConfig("training:\n  lora_base_precision: mxfp4\n");
   assert.equal(useTrainingConfigStore.getState().loraBasePrecision, "mxfp4");
   assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
+  importConfig("training:\n  qat_scheme: int4\n  full_finetuning_precision: INT8\n");
+  assert.equal(useTrainingConfigStore.getState().fullFinetuningPrecision, "int8");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
+  importConfig("training:\n  full_finetuning_precision: fp4\n");
+  assert.equal(useTrainingConfigStore.getState().fullFinetuningPrecision, "int8");
+  importConfig("training:\n  full_finetuning_precision: default\n  qat_scheme: int4\n");
+  assert.equal(useTrainingConfigStore.getState().fullFinetuningPrecision, "default");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "int4");
+  useTrainingConfigStore.setState({ fullFinetuningPrecision: "int8", qatScheme: "none" });
+  const savedInt8 = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  useTrainingConfigStore.setState({ fullFinetuningPrecision: "default" });
+  importConfig(savedInt8);
+  assert.equal(useTrainingConfigStore.getState().fullFinetuningPrecision, "int8");
+  useTrainingConfigStore.setState({ fullFinetuningPrecision: "default", qatScheme: "int4" });
+  useTrainingConfigStore.getState().setFullFinetuningPrecision("int8");
+  assert.equal(useTrainingConfigStore.getState().qatScheme, "none");
+  useTrainingConfigStore.getState().setQatScheme("int8");
+  assert.equal(useTrainingConfigStore.getState().fullFinetuningPrecision, "default");
 });
 
 test("a low-bit base and QAT turn each other off", () => {

@@ -1729,7 +1729,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit(
             qatScheme === "none"
               ? { qatScheme }
-              : { qatScheme, loraBasePrecision: "default" },
+              : {
+                  qatScheme,
+                  loraBasePrecision: "default",
+                  fullFinetuningPrecision: "default",
+                },
+          ),
+        setFullFinetuningPrecision: (fullFinetuningPrecision) =>
+          setUserEdit(
+            fullFinetuningPrecision === "default"
+              ? { fullFinetuningPrecision }
+              : { fullFinetuningPrecision, qatScheme: "none" },
           ),
         setOffloadOptimizerState: (offloadOptimizerState) =>
           setUserEdit({ offloadOptimizerState }),

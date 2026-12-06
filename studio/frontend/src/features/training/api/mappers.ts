@@ -121,32 +121,67 @@ export function lowPrecisionSupported(
   );
 }
 
+/** INT8 Full Finetuning: a full finetune on a host whose backend reports it (NVIDIA 8.0+, Core with it). */
+export function int8FullFinetuningSupported(
+  config: Parameters<typeof lowPrecisionSupported>[0] &
+    Pick<TrainingConfigState, "trainingMethod">,
+  system:
+    | Pick<SystemInfoResponse, "status" | "device_backend" | "int8_full_finetuning">
+    | null
+    | undefined,
+  cpuTrainingHost = false,
+): boolean {
+  return (
+    config.trainingMethod === "full" &&
+    system?.int8_full_finetuning === true &&
+    lowPrecisionSupported(config, system, cpuTrainingHost)
+  );
+}
+
 export function lowPrecisionPayload(
   config: Pick<
     TrainingConfigState,
     | "trainingMethod"
     | "loraBasePrecision"
     | "qatScheme"
+    | "fullFinetuningPrecision"
     | "isEmbeddingModel"
     | "isAudioModel"
     | "modelType"
     | "trainingGguf"
     | "selectedModel"
   >,
-  system: Parameters<typeof lowPrecisionSupported>[1] = null,
+  system: Parameters<typeof int8FullFinetuningSupported>[1] = null,
   cpuTrainingHost = false,
-): Pick<TrainingStartRequest, "lora_base_precision" | "qat_scheme"> {
+): Pick<
+  TrainingStartRequest,
+  "lora_base_precision" | "qat_scheme" | "full_finetuning_precision"
+> {
   if (!lowPrecisionSupported(config, system, cpuTrainingHost)) {
-    return { lora_base_precision: "default", qat_scheme: null };
+    return {
+      lora_base_precision: "default",
+      qat_scheme: null,
+      full_finetuning_precision: "default",
+    };
   }
   const precision =
     config.trainingMethod !== "full" ? config.loraBasePrecision : "default";
+  const fullPrecision = int8FullFinetuningSupported(
+    config,
+    system,
+    cpuTrainingHost,
+  )
+    ? config.fullFinetuningPrecision
+    : "default";
   return {
     lora_base_precision: precision,
     qat_scheme:
-      precision === "default" && config.qatScheme !== "none"
+      precision === "default" &&
+      fullPrecision === "default" &&
+      config.qatScheme !== "none"
         ? config.qatScheme
         : null,
+    full_finetuning_precision: fullPrecision,
   };
 }
 

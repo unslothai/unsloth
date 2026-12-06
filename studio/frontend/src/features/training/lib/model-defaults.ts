@@ -3,8 +3,10 @@
 
 import { usePlatformStore } from "@/config/env";
 import {
+  FULL_FINETUNING_PRECISIONS,
   LORA_BASE_PRECISIONS,
   QAT_SCHEMES,
+  type FullFinetuningPrecision,
   type LoraBasePrecision,
   type QatScheme,
 } from "@/types/training";
@@ -195,10 +197,20 @@ export function mapBackendModelConfigToTrainingPatch(
       patch.qatScheme = qatScheme as QatScheme;
     }
   }
-  if (patch.loraBasePrecision && patch.loraBasePrecision !== "default") {
+  const fullFinetuningPrecision = String(training?.full_finetuning_precision ?? "")
+    .trim()
+    .toLowerCase();
+  if ((FULL_FINETUNING_PRECISIONS as readonly string[]).includes(fullFinetuningPrecision)) {
+    patch.fullFinetuningPrecision = fullFinetuningPrecision as FullFinetuningPrecision;
+  }
+  if (
+    (patch.loraBasePrecision && patch.loraBasePrecision !== "default") ||
+    (patch.fullFinetuningPrecision && patch.fullFinetuningPrecision !== "default")
+  ) {
     patch.qatScheme = "none";
   } else if (patch.qatScheme && patch.qatScheme !== "none") {
     patch.loraBasePrecision = "default";
+    patch.fullFinetuningPrecision = "default";
   }
   const offloadOptimizerState = toBoolean(training?.offload_optimizer_state);
   if (offloadOptimizerState !== undefined) patch.offloadOptimizerState = offloadOptimizerState;
