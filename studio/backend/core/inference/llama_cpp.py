@@ -38213,6 +38213,7 @@ class LlamaCppBackend:
                     self._metal_oom_terminal_key = None
                     self._gpu_oom_strikes = None
                     self._stop_respawns = (None, 0)
+                    self._crash_pin = None
                 self._mtp_runtime_fallback_active = _mtp_active_for_launched_server
                 self._start_mtp_crash_watchdog()
 
@@ -40948,33 +40949,38 @@ class LlamaCppBackend:
                         if self._cancel_event.is_set() or self._unload_epoch != unload_epoch:
                             undo_reload = True
                         else:
+                            restored = {
+                                # Restore the mode and reason load_model off cleared (for /status);
+                                # None if extras set --spec-type, as the duplicate-load match expects.
+                                "_requested_spec_mode": None
+                                if _extra_args_set_spec_type(_ea)
+                                else _canonicalize_spec_mode(requested_mode),
+                                "_spec_fallback_reason": "runtime_error",
+                                # Requested against requested: the pinned ask must not read as a new load.
+                                "_requested_n_ctx": asked[0],
+                                "_requested_n_parallel": asked[1],
+                                "_slots_cut_for_drafter": asked[2],
+                                "_slots_cut_for_host_ram": asked[3],
+                                "_crash_pinned_ask_n_ctx": int(snapshot.n_ctx),
+                            }
                             # Keep original extras: a stripped list triggers an MTP reload.
                             if fallback_extra_args is not snapshot.extra_args:
-                                self._requested_extra_args = (
+                                restored["_requested_extra_args"] = (
                                     self._strip_device_extra_args(_ea)
                                     if self._gpu_ids_own_placement(snapshot.gpu_ids)
                                     else list(_ea)
                                 )
-                            # Restore the mode and reason load_model off cleared (for /status); None
-                            # if extras set --spec-type, as the duplicate-load match expects.
-                            self._requested_spec_mode = (
-                                None
-                                if _extra_args_set_spec_type(_ea)
-                                else _canonicalize_spec_mode(requested_mode)
-                            )
-                            self._spec_fallback_reason = "runtime_error"
-                            # Requested against requested: the pinned ask must not read as a new load.
-                            (
-                                self._requested_n_ctx,
-                                self._requested_n_parallel,
-                                self._slots_cut_for_drafter,
-                                self._slots_cut_for_host_ram,
-                            ) = asked
-                            self._crash_pinned_ask_n_ctx = int(snapshot.n_ctx)
                             # Keep Auto identity so requests match, not a sidecar relaunch.
                             if dropped_draft:
-                                self._mtp_draft_path = None
-                                self._mtp_draft_suppressed_path = dropped_draft
+                                restored["_mtp_draft_path"] = None
+                                restored["_mtp_draft_suppressed_path"] = dropped_draft
+                            for name, value in restored.items():
+                                setattr(self, name, value)
+                            # A later plain respawn replays the pinned intent: it reapplies these.
+                            self._crash_pin = (
+                                self._metal_oom_key(self._last_load_intent),
+                                restored,
+                            )
                     if undo_reload:
                         logger.info(
                             "MTP-crash reload undone: the model was unloaded during reload."
@@ -42112,6 +42118,12 @@ class LlamaCppBackend:
                     logger.info("Respawn undone: the model was unloaded during the reload.")
                     self.unload_model()
                     return False
+                if started:
+                    pin = getattr(self, "_crash_pin", None)
+                    if pin is not None and pin[0] == self._metal_oom_key(intent):
+                        with self._lock:
+                            for name, value in pin[1].items():
+                                setattr(self, name, value)
                 return started
 
     def _stop_stats_logger(self) -> None:

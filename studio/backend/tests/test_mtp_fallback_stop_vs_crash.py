@@ -23,6 +23,7 @@ class _Proc:
         alive_for = 0.0,
     ):
         self._code = code
+        self.returncode = code
         self._dies_at = time.monotonic() + alive_for
 
     def poll(self):
@@ -230,3 +231,33 @@ def test_the_pinned_reload_fits_with_the_earned_gpu_oom_headroom(monkeypatch):
     assert seen and seen[0] > 0
     # A reload that never started hands the strikes back to the load that earned them.
     assert b._gpu_oom_strikes == (snapshot_key, 2)
+
+
+def test_a_later_respawn_of_the_pinned_server_keeps_the_original_ask(monkeypatch):
+    b = _backend(_Proc(-6))
+    b._requested_n_ctx = 0  # Auto
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    pinned = b._last_load_intent
+
+    def commit(intent):
+        # What a real commit does to the requested state of the replayed pinned intent.
+        b._last_load_intent = intent
+        b._requested_n_ctx = int(intent.n_ctx)
+        b._requested_n_parallel = int(intent.n_parallel)
+        b._slots_cut_for_drafter = b._slots_cut_for_host_ram = False
+        b._crash_pinned_ask_n_ctx = None
+        b._process = _Proc(None, alive_for = 60)
+        return True
+
+    monkeypatch.setattr(b, "load_model", commit)
+    b._process = _Proc(-9)
+    b._mtp_runtime_fallback_active = False
+    assert b._respawn_if_dead() is True
+    assert b._last_load_intent is pinned
+    assert (b._requested_n_ctx, b._requested_n_parallel) == (0, 4)
+    assert b._slots_cut_for_drafter is True
+    assert b.asked_n_ctx == 1048576
+    assert b._spec_fallback_reason == "runtime_error"
