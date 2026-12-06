@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline stage memory, CPU gloo, 2 ranks.
-A non-last stage drops the data of each forward output once it is sent (the backward only needs its grad_fn):
-gradients and losses bit-identical to the stage that keeps the outputs (UNSLOTH_PP_FREE_SENT_OUTPUTS=0), and the
-outputs' storage really released (no other reference left) before their backward.
-Variable-length steps keep one built schedule (PPConfig.max_cached_shapes = 1): the receive buffers of earlier
-shapes are released, gradients bit-identical to keeping 4 built."""
-
 import multiprocessing
 import os
 
@@ -38,7 +31,6 @@ ARCHS = {"llama": LLAMA, "qwen3": QWEN3}
 
 
 def _instrument():
-    """Live bytes of this stage's sent outputs still waiting for their backward, sampled at every backward."""
     from torch.distributed.pipelining import PipelineStage
 
     state = {"tracked": {}, "held": 0, "kept_bytes": 0}
@@ -253,17 +245,14 @@ def test_pp2_freed_sent_outputs_bit_identical(arch, schedule, gc):
         f"freed {freed['held']} B; outputs freed {freed['freed']} ({freed['freed_bytes']} B)"
     )
     if schedule == "interleaved1f1b":
-        # Multi-stage schedules wait their sends at the end of the step: torch's stage, untouched.
         assert freed["freed"] == 0 and "_FreeingStage" not in freed["stage_classes"], freed
         return
-    # Engaged: every forward output of the non-last stage was dropped after its send (2 steps).
     assert "_FreeingStage" in freed["stage_classes"], freed["stage_classes"]
     assert freed["freed"] == 2 * n_mb, freed["freed"]
     assert freed["freed_bytes"] == 2 * n_mb * kept["output_bytes"], (
         freed["freed_bytes"],
         kept["output_bytes"],
     )
-    # The kept path holds whole outputs at a backward; the freed path none (their sends have completed).
     assert kept["held"] >= kept["output_bytes"] > 0
     assert freed["held"] == 0, freed["held"]
 
@@ -279,15 +268,11 @@ def test_pp2_variable_length_keeps_one_built_schedule():
             )
             for name in a["grads"]:
                 assert torch.equal(a["grads"][name], b["grads"][name]), (rank, a["seq"], name)
-        # One built schedule, every stepped shape remembered (in_flight_profile / the checkpointing planner).
         assert [r["built"] for r in one] == [1] * 6 and one[-1]["keys"] == 3, one
         assert [r["built"] for r in four] == [1, 2, 3, 3, 3, 3], four
-        # Receive buffers: the current shape's only, not every cached shape's.
         print(
             f"rank {rank}: recv buffers held cap 4 {[r['held'] for r in four]} B, cap 1 {[r['held'] for r in one]} B"
         )
         assert max(r["held"] for r in one) < max(r["held"] for r in four)
         for r in one:
-            assert (
-                r["held"] * 32 == one[2]["held"] * r["seq"]
-            ), one  # proportional to this step's length only
+            assert r["held"] * 32 == one[2]["held"] * r["seq"], one

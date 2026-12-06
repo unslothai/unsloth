@@ -167,8 +167,7 @@ class PPConfig:
     activation_dtype: Optional[torch.dtype] = None
     # Broadcast trainable parameters from pp rank 0 before splitting (every stage must start from one adapter).
     sync_trainable: bool = True
-    # (micro-batch size, sequence length) shapes whose stage / schedule stay built. Each built schedule holds its
-    # stages' P2P receive buffers (activations and gradients, one per micro-batch); a rebuild only allocates them.
+    # (micro-batch, seq) shapes kept built; each built schedule holds its stages' P2P receive buffers.
     max_cached_shapes: int = 1
     # Stages per rank for multi-stage schedules (interleaved1f1b, loopedbfs, ...); None = the schedule's
     # default (1 for gpipe / 1f1b, 2 otherwise). The decoder is cut into pp x stages_per_rank stages.
@@ -263,19 +262,14 @@ def pipeline_stage_of(model):
     return None
 
 
-# Shapes remembered after their schedule is dropped (PPConfig.max_cached_shapes).
 _SHAPE_HISTORY = 64
 
 
 class _DroppedSchedule:
-    """A PipelineParallel._shapes entry whose schedule (and its stages' receive buffers) was dropped: only its
-    action order is kept (in_flight_profile)."""
-
     def __init__(self, schedule):
         self.pipeline_order = getattr(schedule, "pipeline_order", None)
 
 
-# Non-last stages drop the data of a forward output once it is sent; UNSLOTH_PP_FREE_SENT_OUTPUTS=0 keeps it.
 PP_FREE_SENT_STATS = {"freed": 0, "bytes": 0}
 
 
@@ -289,8 +283,7 @@ def _free_sent_outputs_enabled():
 
 
 class _SentOutput(torch.autograd.Function):
-    """Identity whose output is a new tensor over the same storage that no autograd node saves: its data can be
-    dropped after the send (backward only walks its grad_fn) without touching a tensor the stage's graph reads."""
+    """Identity over a new tensor (same storage) that no autograd node saves: safe to drop its data after the send."""
 
     @staticmethod
     def forward(ctx, x):
@@ -303,12 +296,7 @@ class _SentOutput(torch.autograd.Function):
 
 @functools.lru_cache(maxsize = None)
 def _freeing_stage_class():
-    """A PipelineStage (GPipe / 1F1B, one stage per rank) whose non-last stage frees each forward output's data once
-    its send has completed. torch's stage keeps the outputs (fwd_cache) until that micro-batch's backward, which only
-    needs their grad_fn: in-flight micro-batches x [micro-batch, seq, hidden] per non-last stage. After the send ops
-    are built, the cached output is swapped for a 1-element stand-in expanded to its shape (autograd's shape check
-    still passes) and the send goes out from an alias. Both schedules wait every fired send before each
-    backward_one_chunk, so the aliases (held by the send ops / Work objects) are emptied there too."""
+    """PipelineStage that frees non-last forward outputs once sent, keeping their shape for autograd's check."""
     from torch.distributed.pipelining import PipelineStage
 
     def stand_in(t):
@@ -342,7 +330,8 @@ def _freeing_stage_class():
                 ptr = t.untyped_storage().data_ptr()
                 for op in ops:
                     if op.tensor.untyped_storage().data_ptr() == ptr:
-                        op.tensor = op.tensor.detach()  # an alias only this stage hands out
+                        # Own handle on the bytes, since t is emptied below.
+                        op.tensor = op.tensor.detach()
                         sending.append(op.tensor)
                 t.data = stand_in(t)
                 PP_FREE_SENT_STATS["freed"] += 1
@@ -368,9 +357,9 @@ def _freeing_stage_class():
 
 
 def _stage_class(adjacent, train, schedule_cls):
-    """GPipe / 1F1B training stages free their sent outputs (_freeing_stage_class); other schedules keep torch's."""
     from torch.distributed.pipelining import PipelineStage, Schedule1F1B, ScheduleGPipe
 
+    # Multi-stage schedules wait their sends at step end, so only GPipe / 1F1B free.
     free = (
         train
         and not adjacent
@@ -2904,8 +2893,6 @@ class PipelineParallel:
         cls = torch_schedule_class(self.spec)
         if not self.spec.multi and (not train or self.step_schedule(m) == "gpipe"):
             from torch.distributed.pipelining import ScheduleGPipe
-
-            # Forward-only (eval_loss) and 1F1B with m < stages run as GPipe.
             cls = ScheduleGPipe
         stage_cls = _stage_class(adjacent, train, cls)
         for index, module in zip(self.local_stages, self.stage_modules):
@@ -2958,8 +2945,7 @@ class PipelineParallel:
         )
         self._shapes[key] = schedule
         self._shapes.move_to_end(key)
-        # Older schedules are dropped (with their receive buffers); their keys stay as the shapes this run stepped
-        # with (in_flight_profile, the checkpointing planner), at most _SHAPE_HISTORY of them.
+        # Older schedules are dropped (freeing their receive buffers); their keys stay for in_flight_profile.
         built = [k for k, v in self._shapes.items() if not isinstance(v, _DroppedSchedule)]
         for k in built[: max(0, len(built) - max(1, int(self.config.max_cached_shapes)))]:
             self._shapes[k] = _DroppedSchedule(self._shapes[k])
