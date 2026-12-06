@@ -22,7 +22,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 MIB = 1024**2
 GIB = 1024**3
 TARGET = lc._KV_STEP_AUTO_TARGET_CTX
-# _DENSE is 256 KiB a token at f16: 32 GiB at TARGET, 17 GiB at q8_0, 9 GiB at q4_0.
 _DENSE = dict(n_layers = 64, n_kv = 8, head = 128)
 _CARD = [(0, 48_000, 49_152)]
 
@@ -114,26 +113,34 @@ def test_f16_reaching_the_target_keeps_the_launch_unchanged(tmp_path, monkeypatc
     assert _strip_port(cmd) == _strip_port(off)
 
 
-@pytest.mark.parametrize(
-    "weights_gib,expected",
-    [(20, "q8_0"), (30, "q4_0")],
-    ids = ["f16_short_q8_fits", "q8_short_q4_fits"],
-)
-def test_a_short_context_steps_the_kv_type_and_keeps_the_target(tmp_path, weights_gib, expected):
-    _, cmd = _plan(tmp_path, weights_gib)
+def test_a_short_context_steps_the_kv_type_and_keeps_the_target(tmp_path):
+    _, cmd = _plan(tmp_path, 20)
 
-    assert _kv(cmd) == (expected, expected), cmd
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
     assert _ctx(cmd) >= TARGET, cmd
     assert _flag(cmd, "--fit") == "off", cmd
 
 
-def test_q4_still_short_keeps_q4_and_shrinks_the_context(tmp_path, monkeypatch):
-    _, cmd = _plan(tmp_path / "on", 40)
+def test_q8_still_short_keeps_q8_and_shrinks_the_context_never_q4(tmp_path, monkeypatch):
+    _, cmd = _plan(tmp_path / "on", 30)
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
-    _, off = _plan(tmp_path / "off", 40)
+    _, off = _plan(tmp_path / "off", 30)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+    assert _ctx(off) < _ctx(cmd) < TARGET, (cmd, off)
+
+
+def test_an_explicit_context_never_steps_to_q4(tmp_path):
+    _, cmd = _plan(tmp_path, 30, n_ctx = TARGET)
+
+    assert "q4_0" not in cmd, cmd
+
+
+def test_a_user_set_q4_is_kept(tmp_path):
+    backend, cmd = _plan(tmp_path, 30, cache_type_kv = "q4_0")
 
     assert _kv(cmd) == ("q4_0", "q4_0"), cmd
-    assert _ctx(off) < _ctx(cmd) < TARGET, (cmd, off)
+    assert backend.cache_type_kv_auto_stepped is False
 
 
 def test_the_kill_switch_keeps_f16_and_the_old_context_cut(tmp_path, monkeypatch):
@@ -145,7 +152,6 @@ def test_the_kill_switch_keeps_f16_and_the_old_context_cut(tmp_path, monkeypatch
 
 
 def test_auto_aims_at_the_capped_target_not_the_native_length(tmp_path):
-    # Native 262144 does not fit at f16, but 131072 does: Auto keeps f16 and its own fit.
     _, cmd = _plan(tmp_path, 2, backend_kwargs = dict(native_ctx = 2 * TARGET))
 
     assert _kv(cmd) == (None, None), cmd
@@ -160,6 +166,15 @@ def test_an_explicit_context_steps_instead_of_offloading(tmp_path, monkeypatch):
     assert _kv(cmd) == ("q8_0", "q8_0") and _ctx(cmd) == TARGET, cmd
     assert _flag(cmd, "--fit") == "off", cmd
     assert _kv(off) == (None, None) and _ctx(off) == TARGET and _flag(off, "--fit") == "on", off
+
+
+def test_a_stepped_explicit_context_tells_the_user(tmp_path):
+    stepped, _ = _plan(tmp_path / "explicit", 20, n_ctx = TARGET)
+    auto, _ = _plan(tmp_path / "auto", 20)
+
+    assert "KV cache was set to q8_0" in (stepped.last_load_warning or "")
+    assert "UNSLOTH_KV_STEP=off" in stepped.last_load_warning
+    assert "KV cache was set" not in (auto.last_load_warning or "")
 
 
 def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path):
@@ -219,19 +234,8 @@ def test_a_head_width_q4_blocks_do_not_divide_keeps_f16(tmp_path):
     assert _kv(cmd) == (None, None), cmd
 
 
-def test_a_gated_family_stops_at_q8_then_shrinks(tmp_path, monkeypatch):
-    monkeypatch.setattr(lc, "_KV_STEP_Q4_BLOCKED_ARCHS", frozenset({"llama"}))
-    _, cmd = _plan(tmp_path / "gated", 30)
-    _, other = _plan(tmp_path / "other", 30, backend_kwargs = dict(architecture = "qwen3"))
-
-    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
-    assert _ctx(cmd) < TARGET, cmd
-    assert _kv(other) == ("q4_0", "q4_0") and _ctx(other) >= TARGET, other
-
-
-def test_the_gate_table_starts_empty():
-    assert lc._KV_STEP_Q4_BLOCKED_ARCHS == frozenset()
-    assert lc._kv_step_types_for("gemma4") == ("q8_0", "q4_0")
+def test_the_step_types_are_q8_only():
+    assert lc._KV_STEP_TYPES == ("q8_0",)
 
 
 def test_the_pick_takes_the_first_type_reaching_the_target():
@@ -249,10 +253,8 @@ def test_the_pick_takes_the_first_type_reaching_the_target():
         "q4_0",
         [("f16", 100), ("q8_0", 200), ("q4_0", 400)],
     )
-    # Equal context: the lighter type is kept.
     flat = lambda _t: 8192
     assert lc._kv_step_pick(flat, 131072, ("q8_0", "q4_0"))[0] is None
-    # A type that loses context (a quantized-KV compute path) is never preferred.
     dip = {None: 100, "q8_0": 90, "q4_0": 120}
     assert lc._kv_step_pick(dip.get, 999, ("q8_0", "q4_0"))[0] == "q4_0"
     dip = {None: 100, "q8_0": 90, "q4_0": 95}
@@ -276,7 +278,7 @@ def test_the_kill_switch_values(value):
 def test_user_owned_kv_type_sources():
     owned = lc._kv_step_user_owned
     assert not owned(None, None, {})
-    assert not owned("bogus", None, {})  # never emitted, so unset
+    assert not owned("bogus", None, {})
     assert owned("f16", None, {})
     assert owned(None, ["-ctk", "q8_0"], {})
     assert owned(None, ["--cache-type-v=f16"], {})
@@ -392,7 +394,7 @@ def test_hybrid_indexer_keys_follow_the_k_type():
 
 @pytest.mark.parametrize("kv_type,bpe", [("q8_0", Q8), ("q4_0", Q4)])
 def test_swa_quantizes_both_the_window_and_the_global_layers(kv_type, bpe):
-    pattern = [i % 6 != 5 for i in range(30)]  # five sliding layers, then one global
+    pattern = [i % 6 != 5 for i in range(30)]
     b = _bare(
         _n_layers = 30,
         _n_heads = 16,
@@ -434,7 +436,6 @@ def test_head_dims_gate():
         _kv_value_length = 256,
         _kv_key_length_swa = 72,
     )._kv_step_head_dims_ok()
-    # Legacy: embed // heads.
     assert _bare(_n_layers = 1, _embedding_length = 4096, _n_heads = 32)._kv_step_head_dims_ok()
     assert not _bare(_n_layers = 1)._kv_step_head_dims_ok()
 
@@ -483,24 +484,21 @@ def test_a_mixed_running_pair_reports_no_single_type(tmp_path):
 
 def test_the_same_settings_again_reuse_the_stepped_server(tmp_path):
     backend, _cmd = _plan(tmp_path, 20)
-    # What the UI sends back after this load: the reported (requested) type.
     again = dataclasses.replace(backend.last_load_intent, cache_type_kv = backend.cache_type_kv)
     assert backend._runtime_matches_intent(again, None)
-    # Asking for the stepped type by hand is a different request.
     pinned = dataclasses.replace(backend.last_load_intent, cache_type_kv = "q8_0")
     assert not backend._runtime_matches_intent(pinned, None)
 
 
 def test_a_reload_with_the_reported_settings_still_steps(tmp_path):
-    first, _cmd = _plan(tmp_path / "first", 30)
-    assert first.effective_cache_type_kv == "q4_0"
-    _second, cmd = _plan(tmp_path / "second", 30, cache_type_kv = first.cache_type_kv)
-    assert _kv(cmd) == ("q4_0", "q4_0"), cmd
+    first, _cmd = _plan(tmp_path / "first", 20)
+    assert first.effective_cache_type_kv == "q8_0"
+    _second, cmd = _plan(tmp_path / "second", 20, cache_type_kv = first.cache_type_kv)
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
 
 
 def test_the_kv_step_prefers_a_type_that_keeps_the_floor_on_the_gpu():
-    # Qwen3.8-27B on a 15 GB T4: f16 reaches the 32K floor only by spilling (MTP off, 6.8 tok/s),
-    # q8_0 still spills (8.7), q4_0 holds 32K on the GPU with MTP (13.1, 8K f16 with MTP: 14.2).
+    # Qwen3.8-27B on a 15 GB T4: f16 and q8_0 reach the 32K floor only by spilling; q4_0 holds it on the GPU.
     plans = {None: 32768, "q8_0": 32768, "q4_0": 36864}
     spills = {None: True, "q8_0": True, "q4_0": False}
     pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
@@ -508,7 +506,6 @@ def test_the_kv_step_prefers_a_type_that_keeps_the_floor_on_the_gpu():
     )
     assert pick(resident_floor = 32768)[0] == "q4_0"
     assert pick()[0] == "q4_0"
-    # A resident type under the floor never wins over the spilled plan.
     plans["q4_0"] = 24576
     assert pick(resident_floor = 32768)[0] is None
     assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"))[0] is None
@@ -518,7 +515,6 @@ def test_the_kv_step_keeps_a_pick_that_does_not_spill():
     plans = {None: 65536, "q8_0": 131072, "q4_0": 131072}
     spills = {None: True, "q8_0": False, "q4_0": False}
     assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] == "q8_0"
-    # A target reached by f16 on the GPU is never stepped.
     spills[None] = False
     plans[None] = 131072
     assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None

@@ -29,11 +29,10 @@ GIB = 1024**3
 def test_the_embedded_head_context_bound():
     pays = lc._embedded_mtp_pays_ctx
     floor = lc._FAST_MTP_MIN_CTX
-    assert pays(206848, 185344)  # Qwen3.8-27B, 32 GB card, 1 slot (-10%)
-    assert pays(98816, 84992)  # Qwen3.8-27B, 24 GB card, 1 slot (-14%)
-    assert not pays(98816, 82944)  # -16%
+    assert pays(206848, 185344)
+    assert pays(98816, 84992)
+    assert not pays(98816, 82944)
     assert not pays(8192, 4096)
-    # Never under the fast-MTP floor: a smaller target-only context is not shrunk at all.
     assert pays(floor + 4096, floor)
     assert not pays(floor + 4096, floor - 256)
     assert not pays(8192, 7168)
@@ -73,7 +72,6 @@ def _spec(cmd):
     return spilled._last_value(cmd, "--spec-type")
 
 
-# Kept only within the loss bound and above the fast-MTP floor.
 @pytest.mark.parametrize(
     "ctx_with, floor, kept",
     [
@@ -189,7 +187,6 @@ def _spilled(
     host_gib = 64,
     n_parallel = 4,
 ):
-    """33 GB on a 24 GB card; KV is 25 KiB a token (unified) plus ``per_slot_gib`` per slot."""
     backend, gguf = placement._moe_backend(
         tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = moe
     )
@@ -223,7 +220,6 @@ def _spilled(
 
 @pytest.fixture
 def _raise_caps_the_context(monkeypatch):
-    # No cache and no smaller raise: the -ub 2048 raise caps the spilled context to keep experts.
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
     monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     placement._ubatch_sized_compute_buffer(monkeypatch, 1.5)
@@ -288,13 +284,11 @@ def test_a_dense_spill_reaches_the_reasoning_floor_when_host_ram_holds_it(
     assert placement._launched(result, "-c") == str(ctx), result["cmd"]
     assert placement._launched(result, "--parallel") == slots, result["cmd"]
     assert backend._slots_cut_for_host_ram is reasoning
-    # One clear line names the limit and a smaller quant, only when the floor is out of reach.
     limited = "a smaller quant" in capsys.readouterr().out.lower()
     assert limited is (reasoning and host_gib < 8)
 
 
 def test_a_slot_cut_keeps_the_host_approved_floor(tmp_path, _moe_cache_host, monkeypatch):
-    # f16 pinned and a small MoE share: the 32K comes from the host check, not the MoE search.
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
     monkeypatch.setattr(lc, "_SPILLED_MOE_CTX_SHARE", 0.01)
     (tmp_path / "default").mkdir()
@@ -314,7 +308,6 @@ def test_an_explicit_context_keeps_the_default_slots(tmp_path, _moe_cache_host):
 
 
 def test_a_resident_reasoning_model_keeps_its_slots(tmp_path):
-    # The floor is for spilled loads only: a model that fits keeps Studio's four slots.
     backend, gguf, _sidecar = placement._tight_vram_backend(tmp_path, drafter_gb = 0.0)
     read = backend._read_gguf_metadata
 
@@ -390,7 +383,6 @@ def _drafter_file_backend(
     drafter_per_token = 2 * 1024,
     kind = "dspark",
 ):
-    """A 10 GB target with a drafter file; the fit is the largest 256-token step the budget holds."""
     backend, gguf = placement._backend(tmp_path, vulkan = False, memory = [(0, card_mib, card_mib)])
     name = "dspark-model-Q8_0.gguf" if kind == "dspark" else "mtp-gemma-4-26B-A4B-it.gguf"
     sidecar = tmp_path / name
@@ -462,7 +454,6 @@ def test_a_drafter_file_pays_a_bounded_context(tmp_path, kind):
     ctx = int(placement._launched(result, "-c"))
     assert _drafter_kept(backend, result, kind), result["cmd"]
     assert backend.spec_fallback_reason != "drafter_no_vram"
-    # The drafter costs at most the loss bound of the target-alone context.
     assert ctx_alone < 262144
     assert ctx_alone * (1 - lc._EMBEDDED_MTP_CTX_LOSS_MAX) <= ctx < ctx_alone
 
