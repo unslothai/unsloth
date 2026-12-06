@@ -1352,7 +1352,7 @@ def test_fsdp2_replicated_int8_refusal_on_one_rank_resets_every_rank():
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("torch without gloo")
+        pytest.skip("torch without gloo: the 2-rank case needs the gloo backend")
     with tempfile.TemporaryDirectory() as tmp:
         results = _spawn("_case_replicated_int8_refusal_reset", tmp)
     for res in results:
