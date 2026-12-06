@@ -1051,12 +1051,10 @@ def _restore_offloaded_replicated(
         stale = codes is not None and any(
             isinstance(t, torch.Tensor) and not _same_device(t.device, device) for t in codes[2:]
         )
-        changes.append(
-            (moved or stale)
-            and (codes is not None or module.__dict__.get("_unsloth_gguf_int8_ok") is True)
-        )
+        # A refusal resets too: one made on CPU or a full shared cuda:0 must not outlive the move.
+        changes.append(moved or stale)
     changes = _any_rank(changes, device, mesh)
-    retag = []
+    # All codes go before any blocks return, as in drop_gguf_int8_codes.
     for module, change in zip(layers, changes):
         if change:
             for key in (
@@ -1066,6 +1064,8 @@ def _restore_offloaded_replicated(
                 "_unsloth_gguf_int8_auto_refused",
             ):
                 module.__dict__.pop(key, None)
+    retag = []
+    for module in layers:
         packed = module._parameters["weight_packed"]
         home = module.__dict__.get("_unsloth_gguf_packed_home")
         if home is None or _same_device(home, device):
@@ -1076,7 +1076,9 @@ def _restore_offloaded_replicated(
             with torch.inference_mode(False), torch.no_grad():
                 if device.type == "cpu":
                     # Pageable on a CPU mesh: the offload's pinned buffer would stay page-locked all run.
-                    packed.data = torch.empty(host.shape, dtype = host.dtype).copy_(host)
+                    packed.data = torch.empty(host.shape, dtype = host.dtype, device = device).copy_(
+                        host
+                    )
                 else:
                     packed.data = host.to(device)
             module.__dict__.pop("_unsloth_gguf_packed_home", None)
