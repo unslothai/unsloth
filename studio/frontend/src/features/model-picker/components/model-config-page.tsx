@@ -4816,8 +4816,8 @@ export function ModelConfigPage({
               }
             />
 
-            {/* --lora is owner-only: a managed account's load would be refused. */}
-            {isAccountOwner && !resolvedIsDiffusion && !onManagedEngine && (
+            {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
+            {isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
               <LoraAdapterRow config={config} update={update} />
             )}
 

@@ -113,7 +113,7 @@ test("GGUF run settings offer a LoRA Adapter row outside Advanced", () => {
   );
   assert.match(
     page,
-    /\{isAccountOwner && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
   assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);
@@ -130,5 +130,24 @@ test("the composer model chip shows an attached adapter", () => {
     picker.split("{loraChip}").length - 1,
     2,
     "both chip variants render it",
+  );
+});
+
+test("a --lora-scaled comma list is one adapter per entry, and detaching keeps the others", () => {
+  const args = ["--lora-scaled", "/a.gguf:0.5,/b.gguf:0.25"];
+  assert.deepEqual(
+    attachedLoraAdapters(args).map((a) => [a.path, a.scale]),
+    [
+      ["/a.gguf", 0.5],
+      ["/b.gguf", 0.25],
+    ],
+  );
+  assert.deepEqual(withoutLoraAdapter(args, "/a.gguf"), [
+    "--lora-scaled",
+    "/b.gguf:0.25",
+  ]);
+  assert.deepEqual(
+    withoutLoraAdapter(["--lora-scaled=/a.gguf:0.5,/b.gguf:0.25"], "/b.gguf"),
+    ["--lora-scaled=/a.gguf:0.5"],
   );
 });

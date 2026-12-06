@@ -60,20 +60,26 @@ export function attachedLoraAdapters(
         }
       }
     } else {
-      let scale: number | null = null;
-      let path = value;
       if (
         length === 2 &&
         tokens[i + 2] !== undefined &&
         SCALE.test(tokens[i + 2]) &&
         splitScaled(value).scale === null
       ) {
-        scale = Number(tokens[i + 2]);
         length = 3;
+        found.push({
+          path: value,
+          scale: Number(tokens[i + 2]),
+          start: i,
+          length,
+        });
       } else {
-        ({ path, scale } = splitScaled(value));
+        for (const part of value.split(",")) {
+          if (part) {
+            found.push({ ...splitScaled(part), start: i, length });
+          }
+        }
       }
-      found.push({ path, scale, start: i, length });
     }
     i += length - 1;
   }
@@ -112,10 +118,13 @@ export function withoutLoraAdapter(
       adapter.length === 1
         ? flag.slice(flag.indexOf("=") + 1)
         : current[adapter.start + 1];
-    const isList =
-      (flag === "--lora" || flag.startsWith("--lora=")) && value.includes(",");
-    if (isList) {
-      const rest = value.split(",").filter((part) => part && part !== path);
+    if (adapter.length < 3 && value.includes(",")) {
+      const scaled = flag.startsWith("--lora-scaled");
+      const rest = value
+        .split(",")
+        .filter(
+          (part) => part && (scaled ? splitScaled(part).path : part) !== path,
+        );
       if (rest.length > 0) {
         keepFromList.set(adapter.start, rest.join(","));
         continue;
@@ -132,8 +141,9 @@ export function withoutLoraAdapter(
     }
     const rest = keepFromList.get(i);
     if (rest !== undefined) {
-      if (current[i].startsWith("--lora=")) {
-        next.push(`--lora=${rest}`);
+      const eq = current[i].indexOf("=");
+      if (eq > 0) {
+        next.push(`${current[i].slice(0, eq)}=${rest}`);
       } else {
         next.push(current[i], rest);
         i += 1;
