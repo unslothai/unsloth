@@ -192,9 +192,8 @@ def test_grouped_matches_one_adapter_at_a_time(monkeypatch, model_type):
     experts = _wrapped(base, ids)
     hidden, index, weights = _inputs(dtype)
     out, grads = _run(experts, hidden, index, weights)
-    # Zoo flags its own Step 3.7 backend (_unsloth_own_apply_gate), which stays one adapter at a time.
-    own_gate = getattr(type(base), "_unsloth_own_apply_gate", False)
-    assert experts.mode == ("stash" if own_gate else "grouped")
+    # Zoo's own-gate flag (its Step 3.7 backend) runs grouped too, through the class's _apply_gate.
+    assert experts.mode == "grouped"
     monkeypatch.setenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", "0")
     experts.mode = experts.peft_mode = None
     ref, ref_grads = _run(experts, hidden, index, weights)
@@ -204,3 +203,63 @@ def test_grouped_matches_one_adapter_at_a_time(monkeypatch, model_type):
     for got, want in zip(grads, ref_grads):
         scale = max(float(want.abs().max()), 1.0)
         torch.testing.assert_close(got.float() / scale, want.float() / scale, **_tol(dtype))
+
+
+class _OwnGateFp32Experts(_ClampedExperts):
+    """Zoo's own-gate flags as on Unsloth's DeepSeek-V4.1 experts: clamp in fp32, no act_fn."""
+
+    _unsloth_own_apply_gate = True
+    _unsloth_moe_fp32_reference = True
+
+    def __init__(self):
+        super().__init__()
+        del self.act_fn
+        self.gate_dtypes = []
+
+    def _apply_gate(self, gate_up):
+        if (
+            torch.is_grad_enabled()
+        ):  # the grouped training call (the mode probes run without autograd)
+            self.gate_dtypes.append(gate_up.dtype)
+        gate, up = gate_up.chunk(2, dim = -1)
+        return torch.nn.functional.silu(gate.clamp(max = self.limit)) * up.clamp(
+            -self.limit, self.limit
+        )
+
+
+def test_own_gate_experts_run_grouped_in_fp32(monkeypatch):
+    dtype = _dtype()
+    if dtype == torch.float32:
+        # A half compute dtype shows the fp32 upcast; fp32 is the fallback when no half grouped GEMM exists.
+        for half in (torch.bfloat16, torch.float16):
+            if (
+                DEVICE.type == "cuda"
+                and half == torch.bfloat16
+                and not torch.cuda.is_bf16_supported()
+            ):
+                continue
+            if ml._grouped_supported(DEVICE, half):
+                dtype = half
+                break
+    monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)
+    ids = torch.tensor([0, 1] * (T // 2))
+    base = _OwnGateFp32Experts().to(DEVICE, dtype)
+    experts = _wrapped(base, ids)
+    hidden, index, weights = _inputs(dtype)
+    out, _ = _run(experts, hidden, index, weights)
+    assert experts.mode == "grouped"
+    # Zoo's _apply_own_gate hands fp32-reference experts an fp32 gate_up.
+    assert set(base.gate_dtypes) == {torch.float32}
+    want = _oracle(experts, hidden.cpu(), index.cpu(), weights.cpu(), ids)
+    assert want.abs().max() < 10
+    torch.testing.assert_close(out.cpu().double(), want, **_tol(dtype))
+
+
+def test_own_gate_flag_without_apply_gate_stays_per_adapter():
+    dtype = _dtype()
+    base = _ClampedExperts().to(DEVICE, dtype)
+    base._apply_gate = None
+    base._unsloth_own_apply_gate = True
+    experts = _wrapped(base, torch.tensor([0, 1] * (T // 2)))
+    hidden, index, weights = _inputs(dtype)
+    assert experts._grouped_unsupported(hidden, (index, weights)) == "a custom gate"
