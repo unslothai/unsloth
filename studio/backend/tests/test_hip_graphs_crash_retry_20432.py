@@ -218,7 +218,9 @@ def test_llama_update_clears_graphs_off_dirs_only_when_replaced():
     i = src.index("llama._llama_update_in_progress = False")
     assert "if runtime_replaced:\n" in src[i : i + 300]
     assert "llama._hip_graphs_off_dirs.clear()" in src[i : i + 300]
-    assert "runtime_replaced = not kept_existing" in src
+    i = src.index("runtime_replaced = not (")
+    assert "new_backend == marker_backend(prior_marker)" in src[i : i + 300]
+    assert "new_tag == prior_tag" in src[i : i + 300]
 
 
 def test_hip_crash_is_not_read_as_an_outside_stop(hip_build, monkeypatch):
@@ -247,3 +249,24 @@ def test_second_crash_pins_the_served_context(hip_build, monkeypatch):
     intent = _recover(b, monkeypatch)
     assert intent.speculative_type == "off"
     assert intent.n_ctx == 32768
+
+
+def test_replacement_dying_during_graphs_off_reload_still_drops_mtp(hip_build, monkeypatch):
+    b = _armed(_Crashed(hip_build), {})
+    loads = []
+
+    def _load(intent):
+        loads.append(intent)
+        if len(loads) == 1:
+            # Dies before the reload returns, so its watchdog finds the claim held.
+            again = _Crashed(hip_build)
+            b._process = again
+            b._process_env = (again, {"GGML_CUDA_DISABLE_GRAPHS": "1"})
+        return True
+
+    monkeypatch.setattr(b, "load_model", _load)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    deadline = time.monotonic() + 10
+    while len(loads) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert [x.speculative_type for x in loads] == ["auto", "off"]

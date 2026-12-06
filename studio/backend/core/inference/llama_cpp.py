@@ -43160,6 +43160,7 @@ class LlamaCppBackend:
             self._mtp_runtime_fallback_in_progress = True
 
         def _recover():
+            graphs_off_proc = None
             try:
                 # Confirm exit so a transient stream error can't disable MTP.
                 deadline = time.monotonic() + 5.0
@@ -43241,6 +43242,7 @@ class LlamaCppBackend:
                             self.unload_model()
                             return
                         logger.info("Reloaded with MTP and HIP graphs off after the crash.")
+                        graphs_off_proc = self._process
                         return
                     # llama.cpp appends spec types, so strip them from extras.
                     _ea = list(snapshot.extra_args or ())
@@ -43334,6 +43336,14 @@ class LlamaCppBackend:
             finally:
                 with self._mtp_runtime_fallback_lock:
                     self._mtp_runtime_fallback_in_progress = False
+                # Its watchdog may have seen it die while this claim was held, and declined.
+                if (
+                    graphs_off_proc is not None
+                    and graphs_off_proc is not proc
+                    and graphs_off_proc is self._process
+                    and graphs_off_proc.poll() is not None
+                ):
+                    self._maybe_recover_from_mtp_crash() or self._respawn_if_dead()
 
         try:
             threading.Thread(target = _recover, daemon = True, name = "mtp-crash-reload").start()

@@ -917,7 +917,13 @@ def _run_llama_phase(
                 )
 
         kept_existing = backend_request is None and new_tag is not None and new_tag == prior_tag
-        runtime_replaced = not kept_existing
+        # Same release and backend is the same build (an Auto migration can reuse it), so graphs stay off.
+        runtime_replaced = not (
+            new_tag is not None
+            and new_tag == prior_tag
+            and new_backend is not None
+            and new_backend == marker_backend(prior_marker)
+        )
         # A migration asks for "auto", so it can land back where it started (the ROCm fallback behind the preference), which would read as applied and be re-offered.
         migration_kept = bool(migration_target) and new_backend != migration_target
         logger.info(
