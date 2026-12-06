@@ -128,7 +128,6 @@ def test_fused_vs_fp64_oracle(case, dtype, unit):
 
 
 def test_varying_lengths_are_not_specialized_cpu():
-    """Ratio, chunk offset and per-batch strides are runtime ints; seqlen / n_comp keep their % 16 fast path."""
     pytest.importorskip("triton")
     kernel = IS._build_kernel()
     names = {p.name for p in kernel.params if p.do_not_specialize}
@@ -138,7 +137,6 @@ def test_varying_lengths_are_not_specialized_cpu():
 
 @cuda
 def test_ratio_and_chunk_offset_do_not_recompile():
-    """Every layer ratio and eager chunk offset reuses one compiled kernel (main compiled one per == 1 / % 16 class)."""
     dtype = _dtype()
     q, k, w = _inputs(1, 64, 16, 4, 64, dtype, "cuda")
     IS._fused(q, k, w, 4, 5)

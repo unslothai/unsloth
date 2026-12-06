@@ -78,9 +78,7 @@ def _build_kernel():
     import triton
     import triton.language as tl
 
-    # Specializing the per-layer ratio, eager chunk offset and batch strides (% 16, == 1) multiplied the compiled
-    # variants (18 -> 7 over a length / ratio / offset sweep) for no speed. seqlen and n_comp stay specialized:
-    # a % 16 seqlen is 1.35x faster at 8K on L4.
+    # seqlen / n_comp stay specialized (% 16: 1.35x faster at 8K on L4); the rest: no speed, more compiled variants.
     @triton.jit(do_not_specialize = ["ratio", "row_offset", "stride_wb", "stride_ob"])
     def _indexer_score_kernel(
         Q,
