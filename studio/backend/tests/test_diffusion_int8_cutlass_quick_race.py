@@ -814,3 +814,25 @@ def test_renders_that_encoded_prompts_are_compared_only_with_each_other(monkeypa
         defer.render_end(variant = 1 if miss else 0)
         time.sleep(0.01)
     assert verdicts and all(v[0] is True for v in verdicts), verdicts
+
+
+def test_renders_on_other_denoiser_shapes_get_another_variant():
+    """FLUX.3 text windows follow the prompt length: renders whose denoiser ran other input shapes are compared only
+    with each other; a nested pass (hires) records into the outer render."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    def render(*keys, nested = ()):
+        began = cg.seen_keys_begin()
+        for k in keys:
+            cg._SEEN_KEYS[0].add(k)
+        if nested:
+            inner = cg.seen_keys_begin()
+            for k in nested:
+                cg._SEEN_KEYS[0].add(k)
+            cg.seen_keys_end(inner)
+        return cg.seen_keys_end(began)
+
+    short, long_ = render(("txt", 128)), render(("txt", 512))
+    assert short is not None and short != long_ and render(("txt", 128)) == short
+    assert render(("txt", 128), nested = [("txt", 512)]) == render(("txt", 128), ("txt", 512))
+    assert cg._SEEN_KEYS[0] is None

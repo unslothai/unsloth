@@ -7436,11 +7436,13 @@ class DiffusionBackend:
         batch_idle_race.render_begin()
         completed = False  # a cancelled or failed render is no timing sample
         encodes = prompt_cache.encode_count()
+        recording = cuda_graph.seen_keys_begin()
         try:
             state = self._state
             graphs = bool(getattr(state, "cuda_graphs", ())) if state is not None else False
             refresh = int8_defer.render_begin(cancel = cancel, key = kind if graphs else None)
         except BaseException:
+            cuda_graph.seen_keys_end(recording)
             batch_idle_race.render_end()
             raise
         try:
@@ -7460,8 +7462,12 @@ class DiffusionBackend:
                 int8_defer.render_end(
                     busy = self._bg_compile_running,
                     timed = completed,
-                    # a prompt-cache miss encodes inside the render: compared only with renders that encoded alike
-                    variant = prompt_cache.encode_count() - encodes,
+                    # compared only with renders that encoded as many prompts and ran the denoiser on the same
+                    # input shapes (a prompt-cache miss encodes inside the render; text windows follow the prompt)
+                    variant = (
+                        prompt_cache.encode_count() - encodes,
+                        cuda_graph.seen_keys_end(recording),
+                    ),
                 )
             finally:
                 batch_idle_race.render_end()
