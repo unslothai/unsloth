@@ -641,7 +641,7 @@ def test_gguf_vision_capability_is_threaded_through_deferred_chat_load():
     assert "isVision: meta?.isVision" in page
     assert "isKnownTextOnlySelection(" in page
     assert "selection,\n                contextKey:" in page
-    assert "{ ...pending.selection, isDownloaded: true }" in page
+    assert "{ ...pending.selection, isDownloaded: true, engramStaged: true }" in page
 
 
 def test_local_picker_rows_require_chat_capability():
