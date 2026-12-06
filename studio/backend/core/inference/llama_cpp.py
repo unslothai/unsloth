@@ -35094,6 +35094,14 @@ class LlamaCppBackend:
                     # --fit off: _ctx_integrity_flags must not add --fit-ctx.
                     use_fit = False
                     cmd.extend(["--gpu-layers", str(gpu_layers), "--fit", "off"])
+                    if self.n_moe_layers > 0 and self.n_layers and 0 < gpu_layers <= self.n_layers:
+                        # Whole layers on the CPU take their attention and recurrent state
+                        # with them; --fit / --n-cpu-moe spill only experts.
+                        logger.warning(
+                            "Manual GPU layers on a MoE model put whole layers on the CPU; "
+                            "keeping all layers on the GPU with 'MoE layers on CPU' "
+                            "(--n-cpu-moe) or Auto placement is usually 2-3x faster."
+                        )
                     # Keep the first n_cpu_moe MoE layers' experts on CPU.
                     moe_flag = self._resolve_cpu_moe_flag(
                         n_cpu_moe,
@@ -35558,6 +35566,9 @@ class LlamaCppBackend:
                         and self._nextn_predict_layers
                         and self._ssm_inner_size is not None
                         and self._full_attention_interval is not None
+                        # MoE targets keep MTP: spilled experts leave the layers on the
+                        # GPU, and MTP still wins decode there (#14121).
+                        and self.n_moe_layers <= 0
                         and not launch_mtp_draft_path
                         and not _extra_args_set_spec_type(extra_args)
                         # Only when no GPU is offloaded to: an explicit pick or a device in extras counts even if the probe missed it; CPU-only and Metal also emit --fit on
