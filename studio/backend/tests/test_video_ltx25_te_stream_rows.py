@@ -8,6 +8,8 @@ loop."""
 
 from __future__ import annotations
 
+import gc
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -256,6 +258,33 @@ def test_a_failing_row_raises_its_own_error_without_hanging_and_restores_the_wei
     assert _host_ptrs(model) == host
     for each in model.model.language_model.layers:
         assert not each._forward_pre_hooks and not each._forward_hooks
+
+
+def test_a_failed_batch_frees_every_row_state_without_the_cycle_collector():
+    """The OOM retry runs right after the failure: no row's live state may wait on a ``gc`` pass."""
+    model = _model()
+    layer = model.model.language_model.layers[1]
+    refs = []
+
+    def boom(module, args):
+        refs.append(weakref.ref(args[0]))
+        if len(refs) == 3:
+            raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
+
+    handle = layer.register_forward_pre_hook(boom)
+    gc.collect()
+    gc.disable()
+    try:
+        try:
+            _batch(model, {}, PROMPTS)
+        except torch.OutOfMemoryError:
+            pass
+        else:
+            pytest.fail("the simulated out of memory error was swallowed")
+        assert [ref() is None for ref in refs] == [True] * len(refs)
+    finally:
+        gc.enable()
+        handle.remove()
 
 
 def test_real_gemma4_unified_rows_equal_solo_encodes(monkeypatch):

@@ -1521,6 +1521,7 @@ def _forward_rows_streamed(
         finally:
             local.row = local.states = local.last = None
             turns.finish(row, error)
+            error = None  # the traceback holds this frame: no cycle, so its card tensors free without gc
 
     results: list = [None] * len(inputs)
     handles = [layer.register_forward_pre_hook(park, prepend = True) for layer in layers]
@@ -1539,8 +1540,12 @@ def _forward_rows_streamed(
     finally:
         for handle in handles:
             handle.remove()
-    if turns.error is not None:
-        raise turns.error
+    error, turns.error = turns.error, None
+    if error is not None:
+        try:
+            raise error
+        finally:
+            del error
     return results
 
 
