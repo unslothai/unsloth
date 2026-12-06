@@ -41,13 +41,15 @@ def _pixels(messages):
     ]
 
 
+# `images` is the image list column of LLaMA-Factory's multimodal ShareGPT / OpenAI format.
+@pytest.mark.parametrize("image_column", ["image", "images"])
 @pytest.mark.parametrize("chatml", [False, True], ids = ["sharegpt", "chatml"])
-def test_detected_image_lists_convert_through_public_formatting(chatml):
+def test_detected_image_lists_convert_through_public_formatting(chatml, image_column):
     messages_column = "messages" if chatml else "conversations"
     role_key, text_key = ("role", "content") if chatml else ("from", "value")
     rows = [
         {
-            "image": _images(),
+            image_column: _images(),
             messages_column: [
                 {
                     role_key: "user" if chatml else "human",
