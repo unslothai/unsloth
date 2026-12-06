@@ -188,3 +188,97 @@ def test_compiled_dense_projection_has_no_forward_ad_guard():
             f(x)
         f(x)
     assert counter.frame_count == 1, counter.frame_count
+
+
+def _scalar_lora(dtype, w, b):
+    # out = x * w + x * b (A = 1, scale 1) on a 1 x 1 PEFT projection
+    base = torch.nn.Linear(1, 1, bias = False, dtype = dtype)
+    proj = PeftLinear(base, "default", config = LoraConfig(r = 1, lora_alpha = 1), r = 1, lora_alpha = 1)
+    proj = proj.to(dtype).eval()
+    with torch.no_grad():
+        proj.base_layer.weight.fill_(w)
+        proj.lora_A["default"].weight.fill_(1.0)
+        proj.lora_B["default"].weight.fill_(b)
+    return proj
+
+
+def test_eager_forward_ad_fp16_under_bf16_keeps_the_autocast_range():
+    # 2 * 32768 = 65536 is past fp16's range; the LoRA term brings the sum back to 512. The bf16 autocast holds the
+    # base product, so forward AD must not narrow it to fp16 first.
+    proj = _scalar_lora(torch.float16, 32768.0, -32512.0)
+    x = torch.full((1, 3, 1), 2.0, dtype = torch.float16)
+    dx = torch.full((1, 3, 1), 1.0, dtype = torch.float16)
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.bfloat16), forward_ad.dual_level():
+        y = U.fast_linear_forward(proj, forward_ad.make_dual(x, dx))
+        primal, tangent = forward_ad.unpack_dual(y)
+    assert primal.dtype is torch.float16 and tangent.dtype is torch.float16
+    assert torch.all(primal == 512) and torch.all(tangent == 256), (primal, tangent)
+
+
+def test_compiled_forward_ad_bf16_under_fp16_computes_in_bf16():
+    # 65536 + 512 in bf16; an fp16 base product would overflow.
+    proj = _scalar_lora(torch.bfloat16, 32768.0, 256.0)
+    x = torch.full((1, 3, 1), 2.0, dtype = torch.bfloat16)
+    dx = torch.full((1, 3, 1), 1.0, dtype = torch.bfloat16)
+    torch._dynamo.reset()
+
+    def run(primal, direction):
+        return forward_ad.unpack_dual(
+            U.fast_linear_forward(proj, forward_ad.make_dual(primal, direction))
+        )
+
+    f = torch.compile(run, fullgraph = True, backend = "aot_eager")
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.float16), forward_ad.dual_level():
+        primal, tangent = f(x, dx)
+    assert primal.dtype is torch.bfloat16 and tangent.dtype is torch.bfloat16
+    assert torch.all(primal == 66048) and torch.all(tangent == 33024), (primal, tangent)
+
+
+def test_compiled_decode_forward_ad_keeps_the_input_dtype():
+    # One-row decode with the caller's scratch: compiled forward AD takes the dense route, as eager does.
+    dtype = torch.bfloat16
+    proj = _lora(dtype)
+    x, dx = torch.randn(1, 1, 64, dtype = dtype), torch.randn(1, 1, 64, dtype = dtype)
+    torch._dynamo.reset()
+
+    def run(primal, direction):
+        out = torch.empty(1, 1, 64, dtype = dtype)
+        y = U.fast_linear_forward(proj, forward_ad.make_dual(primal, direction), out = out)
+        return forward_ad.unpack_dual(y)
+
+    f = torch.compile(run, fullgraph = True, backend = "aot_eager")
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.float16), forward_ad.dual_level():
+        primal, tangent = f(x, dx)
+    assert primal.dtype is dtype and tangent is not None and tangent.dtype is dtype
+    expected = dx.float() @ _effective_weight(proj).t()
+    rel = ((tangent.float() - expected).norm() / expected.norm()).item()
+    assert rel < 2e-2, rel
+
+
+def test_compiled_meta_matmul_lora():
+    # Compiled too, is_autocast_enabled("meta") raises: the availability check must stay on the traced path.
+    proj = _lora(torch.bfloat16).to("meta")
+    W, A, B = proj.base_layer.weight, proj.lora_A["default"].weight, proj.lora_B["default"].weight
+    x = torch.empty(5, 64, dtype = torch.bfloat16, device = "meta")
+    torch._dynamo.reset()
+    f = torch.compile(
+        lambda t: U.matmul_lora(t, W, None, A, B, 1.0), fullgraph = True, backend = "aot_eager"
+    )
+    with torch.no_grad():
+        assert f(x).shape == (5, 64)
+
+
+def test_autocast_availability_is_a_trace_time_constant():
+    # torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available; a break fails fullgraph matmul_lora.
+    from unsloth.kernels import utils as U
+
+    torch._dynamo.reset()
+    fn = torch.compile(lambda x: x + int(U._autocast_available(x.device.type)), fullgraph = True)
+    for device in ("cpu", "meta"):
+        x = torch.zeros(2, device = device)
+        expected = int(U._autocast_available(device))
+        out = fn(x)
+        if device == "cpu":
+            assert out.tolist() == [expected, expected]
+        else:
+            assert out.device.type == "meta"

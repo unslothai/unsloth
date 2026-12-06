@@ -58,6 +58,10 @@ from datasets import Dataset
 from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 from core.training import parallel_launch as _parallel_launch
 from core.training.resume import checked_resume_checkpoint
+from core.training.low_precision import (
+    LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
+    low_precision_module_counts,
+)
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     ArrowRows,
@@ -664,6 +668,8 @@ class UnslothTrainer:
         self.diffusion_lm_profile = None
         self.gguf_file = None
         self.gguf_lora_outtype = None
+        self.lora_base_precision = "default"
+        self.qat_scheme = None
         self._use_gradient_checkpointing = "unsloth"
         self._offload_layers = 0
         self._prefetch_depth = 2
@@ -1055,6 +1061,46 @@ class UnslothTrainer:
             },
         }
 
+    def _low_precision_requested(self) -> Optional[str]:
+        precision = self.lora_base_precision or "default"
+        if precision != "default":
+            return f"lora_base_precision '{precision}'"
+        if self.qat_scheme:
+            return f"qat_scheme '{self.qat_scheme}'"
+        return None
+
+    def _refuse_low_precision(self, path: str) -> None:
+        chosen = self._low_precision_requested()
+        if chosen:
+            raise ValueError(f"{chosen} is only available for text and vision models, not {path}.")
+
+    def _precision_load_kwargs(self, load_in_4bit: bool, full_finetuning: bool) -> dict:
+        precision = self.lora_base_precision or "default"
+        if precision == "default":
+            kwargs = {"load_in_4bit": load_in_4bit}
+        else:
+            if full_finetuning:
+                raise ValueError(
+                    f"lora_base_precision '{precision}' is a frozen base for LoRA, not for Full Finetuning."
+                )
+            kwargs = dict(_LORA_BASE_PRECISION_LOAD_KWARGS[precision])
+        if self.qat_scheme and full_finetuning:
+            kwargs["qat_scheme"] = self.qat_scheme
+        return kwargs
+
+    def _qat_peft_kwargs(self) -> dict:
+        return {"qat_scheme": self.qat_scheme} if self.qat_scheme else {}
+
+    def _report_low_precision(self) -> None:
+        chosen = self._low_precision_requested()
+        if not chosen or self.model is None:
+            return
+        counts = low_precision_module_counts(self.model)
+        summary = ", ".join(f"{name} x{count}" for name, count in sorted(counts.items())) or "none"
+        logger.info(f"{chosen}: low-precision layers {summary}")
+        if not counts:
+            logger.warning(f"{chosen}: Unsloth converted no layer of this model.")
+
     def _offload_peft_kwargs(self) -> dict:
         if not self._offload_layers:
             return {}
@@ -1132,10 +1178,11 @@ class UnslothTrainer:
     def _create_progress_callback(self):
         """Create a TrainerCallback for progress tracking. Reused by all training branches."""
         from transformers import TrainerCallback
-        from core.training.startup_progress import TrainingStartupProgress
+        from core.training.startup_progress import CheckpointKeepStatus, TrainingStartupProgress
 
         trainer_ref = self
         startup = TrainingStartupProgress()
+        keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
@@ -1165,7 +1212,7 @@ class UnslothTrainer:
                 cls._eval_last_report = 0.0
                 # An empty status is ignored downstream, so the UI would stay on "Evaluating...".
                 if had_status and not trainer_ref.should_stop:
-                    trainer_ref._update_progress(status_message = "Training in progress...")
+                    trainer_ref._update_progress(status_message = keep.status())
 
             def on_prediction_step(
                 self,
@@ -1252,7 +1299,16 @@ class UnslothTrainer:
                     eval_loss = logs.get("eval_loss", None),
                     is_run_summary = is_run_summary,
                     offload = trainer_ref._offload_snapshot(),
-                    status_message = "" if trainer_ref.should_stop else startup.log(logs) or "",
+                    status_message = (
+                        ""
+                        if trainer_ref.should_stop
+                        else keep.update(
+                            startup.log(logs),
+                            kwargs.get("model") or trainer_ref.model,
+                            startup.loss_reported,
+                        )
+                        or ""
+                    ),
                 )
 
             def on_epoch_end(self, args, state, control, **kwargs):
@@ -1543,6 +1599,7 @@ class UnslothTrainer:
             if not os.environ.get(_parallel_launch.CACHE_CLEARED_ENV):
                 clear_unsloth_compiled_cache(preserve_patterns = _preserve)
             if self.gguf_file:
+                self._refuse_low_precision("a GGUF file")
                 self.model_name = model_name
                 self.max_seq_length = max_seq_length
                 self.load_in_4bit = False
@@ -1683,6 +1740,11 @@ class UnslothTrainer:
                 bool(getattr(torch.version, "hip", None)) or "rocm" in torch.__version__.lower()
             )
             _auto_dtype = torch.float16 if (_is_rocm and not is_bfloat16_supported()) else None
+
+            if self._audio_type or self.is_audio_vlm:
+                self._refuse_low_precision("audio models")
+            elif self.diffusion_lm_profile:
+                self._refuse_low_precision("text-diffusion models")
 
             # Record the precision that actually loaded; Chat reloads the base at it.
             if self._audio_type in _FORCED_16BIT_AUDIO_TYPES:
@@ -1857,7 +1919,7 @@ class UnslothTrainer:
                     model_name = lookup_name,
                     max_seq_length = max_seq_length,
                     dtype = _auto_dtype,
-                    load_in_4bit = load_in_4bit,
+                    **self._precision_load_kwargs(load_in_4bit, full_finetuning),
                     device_map = device_map,
                     full_finetuning = full_finetuning,
                     token = hf_token,
@@ -1887,7 +1949,7 @@ class UnslothTrainer:
                     model_name = lookup_name,
                     max_seq_length = max_seq_length,
                     dtype = _auto_dtype,
-                    load_in_4bit = load_in_4bit,
+                    **self._precision_load_kwargs(load_in_4bit, full_finetuning),
                     device_map = device_map,
                     full_finetuning = full_finetuning,
                     token = hf_token,
@@ -1907,6 +1969,8 @@ class UnslothTrainer:
                     logger.info(f"Loaded text-diffusion model (profile: {loaded})")
 
             raise_if_offloaded(self.model, device_map, "Unsloth training")
+            if full_finetuning:
+                self._report_low_precision()
 
             restored_repo_id = restore_hf_cache_repo_identity(
                 self.model,
@@ -2127,6 +2191,11 @@ class UnslothTrainer:
 
             # Saved LoRA dirs load as PeftModel via from_pretrained; do not stack a second adapter (#13140).
             if getattr(self.model, "peft_config", None):
+                if self.qat_scheme:
+                    raise ValueError(
+                        f"qat_scheme '{self.qat_scheme}' is applied when new LoRA adapters are created; "
+                        "this model already has adapters. Train from its base model instead."
+                    )
                 ignored = _ignored_adapter_settings(
                     self.model.peft_config,
                     lora_r,
@@ -2312,6 +2381,7 @@ class UnslothTrainer:
                     **_loftq_peft_kwargs(use_loftq),
                     modules_to_save = modules_to_save,
                     **self._offload_peft_kwargs(),
+                    **self._qat_peft_kwargs(),
                 )
             else:
                 logger.info(f"Text model LoRA configuration:")
@@ -2333,7 +2403,11 @@ class UnslothTrainer:
                     **_loftq_peft_kwargs(use_loftq),
                     modules_to_save = modules_to_save,
                     **self._offload_peft_kwargs(),
+                    **self._qat_peft_kwargs(),
                 )
+
+            # fp8_lora and QAT convert the base inside get_peft_model, so count after it.
+            self._report_low_precision()
 
             if self.should_stop:
                 logger.info("Stopped during LoRA configuration\n")

@@ -1681,14 +1681,17 @@ def _gemv_rows_cap(device):
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
 # gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
-# fuses (its dequantize fallback is slower than ours). Faster memory loses: sm120 at 1.8 TB/s decodes 6-12% slower,
-# RTX 4090 too at 16 rows. sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses;
-# A10 / A40 / RTX A6000 unmeasured.
+# fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
+# sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
+# sm120 GeForce (RTX 5090, Qwen3-4B QLoRA decode, bf16): above the GEMV cap up to 8 rows, 6.6% faster end to end at
+# batch 8 and 1.1% slower at 16, where bitsandbytes fuses: smaller cards (RTX 5050 to 5080, <= 84 SMs) dequantize
+# small weights in bitsandbytes (slower than ours); RTX PRO Blackwell unmeasured.
 # Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice).
 _BNB_GEMM_4BIT_ARCH_RULES = {
     (7, 5): (16, False, False),
     (8, 6): (16, True, True),
     (8, 9): (64, True, True),
+    (12, 0): (8, True, True),
 }
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
@@ -1720,7 +1723,7 @@ def _bnb_gemm_4bit_arch_ok(device, unknown = False):
         if gbs is None:
             return unknown
         return gbs <= _BNB_GEMM_4BIT_SM89_MAX_GBS
-    if cap == (8, 6):
+    if cap in ((8, 6), (12, 0)):
         return _is_geforce_device(device)
     return True
 
@@ -1779,12 +1782,16 @@ def _bnb_gemm_4bit_device_rule(device):
             if not _is_rocm_torch(torch):
                 cap = tuple(torch.cuda.get_device_capability(device))
                 gbs = _memory_gbs(device) if cap == (8, 9) else None
-                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64.
-                if cap in _BNB_GEMM_4BIT_ARCHS and not (
-                    cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS)
+                forced = os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1"
+                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64, and a non
+                # GeForce sm86 / sm120 card (A10, RTX PRO 6000) not the GeForce one.
+                if (
+                    cap in _BNB_GEMM_4BIT_ARCHS
+                    and not (cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS))
+                    and not (forced and cap in ((8, 6), (12, 0)) and not _is_geforce_device(device))
                 ):
                     rule = _BNB_GEMM_4BIT_ARCH_RULES.get(cap, rule)
-                    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+                    if forced:
                         rule = (rule[0], True, False)
         except Exception:
             pass
@@ -2290,8 +2297,8 @@ def fast_linear_forward(
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
     # Forward AD: the decode kernels below drop or reject tangents (callers use the return value, not `out`).
-    forward_ad = not _is_compiling() and _forward_ad_active()
-    if q_len != 1 or forward_ad:
+    # Asked only for one-row calls, so prefill graphs carry no forward-AD guard; compiled decode checks it too.
+    if q_len != 1 or _forward_ad_active():
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
         result = matmul_lora(
             X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)
@@ -2361,8 +2368,9 @@ def fast_linear_forward(
         and X.dtype is torch.float16
         and X.is_cuda
         and _bnb_gemm_4bit_device_ok(X.device)
-        # Only where bitsandbytes takes every 2 to 16 row fp16 batch (T4): elsewhere it may dequantize.
+        # Only where bitsandbytes takes every fp16 batch up to the rule's rows (T4).
         and not _bnb_gemm_4bit_device_rule(X.device)[2]
+        and bsz <= _bnb_gemm_4bit_device_rule(X.device)[0]
         and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
     ):
         out = rows if out is None else out.copy_(rows)
@@ -2425,6 +2433,13 @@ def _functorch_wrapped(*tensors):
     return check is not None and any(check(t) for t in tensors)
 
 
+# Folded at trace time: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available (fullgraph LoRA fails).
+_assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
+    torch._dynamo, "assume_constant_result", lambda fn: fn
+)
+
+
+@_assume_constant_result
 def _autocast_available(device_type):
     check = getattr(torch.amp.autocast_mode, "is_autocast_available", None)
     if check is not None:
@@ -2433,16 +2448,16 @@ def _autocast_available(device_type):
 
 
 def _lora_16bit_autocast_swap(X, W, W_quant):
-    """X in one 16-bit dtype, an autocast to the other, and a base weight in X's dtype."""
-    half = (torch.float16, torch.bfloat16)
-    # Meta and other devices without autocast raise in is_autocast_enabled.
+    """bf16 X under an fp16 autocast, base weight in bf16. An fp16 X keeps the bf16 autocast: its range holds a base
+    product past fp16's before the LoRA term cancels it."""
+    # Meta and other devices without autocast raise in is_autocast_enabled, eager and compiled.
     if (
-        X.dtype not in half
+        X.dtype is not torch.bfloat16
         or not _autocast_available(X.device.type)
         or not _shim_autocast_mismatch(X)
     ):
         return False
-    if torch.get_autocast_dtype(X.device.type) not in half:
+    if torch.get_autocast_dtype(X.device.type) is not torch.float16:
         return False
     base = _quant_state_dtype(W_quant) if W_quant is not None else W.dtype
     return base is X.dtype
@@ -2621,10 +2636,20 @@ def _forward_ad_active():
     return getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0
 
 
-def _lora_fused_ok(W, W_quant, dtype):
+def _lora_fused_ok(
+    W,
+    W_quant,
+    dtype,
+    allow_fp16 = False,
+):
     # fp16 keeps the old order: a rank-r term rounded on its own can overflow. FP8, INT4 and packed
     # weights have their own GEMMs. addmm_ is not autocast, so the weight must dequantize to `dtype`.
-    if not LORA_FUSED_PASSES or dtype not in (torch.bfloat16, torch.float32):
+    # allow_fp16: DoRA, whose PEFT forward already rounds the rank-r term on its own in fp16.
+    if not LORA_FUSED_PASSES or dtype not in (
+        (torch.bfloat16, torch.float32, torch.float16)
+        if allow_fp16
+        else (torch.bfloat16, torch.float32)
+    ):
         return False
     if isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn:
         return False
@@ -2687,12 +2712,12 @@ def matmul_lora(
     dtype = X.dtype
     if (
         A is not None
-        and not _is_compiling()
-        and _forward_ad_active()
+        and (_is_compiling() or _forward_ad_active())
         and _lora_16bit_autocast_swap(X, W, W_quant)
+        and _forward_ad_active()
     ):
-        # The result keeps X's dtype; under an autocast to the other 16-bit dtype the tangents of the mixed operands
-        # would come back in fp32, so eager forward AD computes in X's dtype. Compiled code follows the autocast.
+        # bf16 X under an fp16 autocast: fp32 tangents and an fp16 base product that can overflow, so forward AD
+        # computes in bf16. Eager asks forward AD first (cheap); compiled asks the dtypes first (no guard otherwise).
         with torch.autocast(X.device.type, enabled = False):
             return matmul_lora(
                 X,

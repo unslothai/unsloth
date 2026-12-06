@@ -148,6 +148,11 @@ def graph_key(obj: Any) -> tuple:
     return _walk(obj, [])
 
 
+def _note_seen_key(key: tuple) -> None:
+    from .diffusion_cuda_graph import note_seen_key
+    note_seen_key(key)
+
+
 def _refusal(key: tuple, kwargs: dict) -> Optional[str]:
     def walk(k: tuple) -> Optional[str]:
         kind = k[0]
@@ -515,6 +520,7 @@ class BlockGraph:
         if why:
             self.stats["refused_" + why] += 1
             return self._eager(args, kwargs)
+        _note_seen_key(key)
         placement = self.weights.placement(self.shared.device_index)
         if placement is None:
             self.stats["refused_host_weight"] += 1
@@ -598,6 +604,7 @@ class BlockGraph:
             capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         torch = _torch()
@@ -655,6 +662,9 @@ class BlockGraph:
             self.stats["capture_refusals"] = self.stats.get("capture_refusals", 0) + 1
             return None
         except Exception as exc:  # noqa: BLE001 - a block that cannot record runs its compute for the load's life
+            if "already recording" not in str(exc):
+                # As GraphedForward: an error the failed recording left pending must not fail the eager compute.
+                settle_after_failed_capture()
             self._poison(exc)
             return None
         entry.slots = (slot, out_slot)
@@ -900,6 +910,7 @@ class SegmentGraph:
             return _NOT_HANDLED
         if _refusal(key, kwargs) or any(t.device.type != "cuda" for t in live):
             return _NOT_HANDLED
+        _note_seen_key(key)
         if torch.cuda.current_device() != self.shared.device_index or any(
             t.device.index != self.shared.device_index for t in live
         ):
@@ -1077,6 +1088,7 @@ class SegmentGraph:
             note_capture,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         torch = _torch()
@@ -1119,6 +1131,8 @@ class SegmentGraph:
             self.stats["segment_refusals"] = self.stats.get("segment_refusals", 0) + 1
             return None
         except Exception as exc:  # noqa: BLE001 - this layout stays per block for the load's life
+            if "already recording" not in str(exc):
+                settle_after_failed_capture()
             self.capture_error = {"type": type(exc).__name__, "msg": str(exc)[:4000]}
             self.refused.add(full)
             self.stats["segment_fallbacks"] += 1

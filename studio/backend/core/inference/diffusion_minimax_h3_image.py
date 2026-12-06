@@ -4225,10 +4225,12 @@ def resolve_dit_scheme(
     inflight: int = 1,
     measured_bf16: bool = True,
     hosted_int8: bool = False,
+    rdna_probe: bool = True,
 ) -> tuple[Optional[str], str]:
     """(scheme or None for bf16, reason). Auto on NVIDIA: int8 beats bf16 even where bf16 fits (RTX PRO 6000 2048px,
     2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick, except an RDNA card that reads the
-    hosted INT8-ConvRot DiT as native W8A8 (``hosted_int8``: the load can take that file; measured on gfx1151)."""
+    hosted INT8-ConvRot DiT as native W8A8 (``hosted_int8``: the load can take that file; measured on gfx1151).
+    ``rdna_probe=False`` (the download plan, before eviction) skips the allocating RDNA kernel probe."""
     import torch
 
     req = (requested or "auto").strip().lower()
@@ -4267,7 +4269,7 @@ def resolve_dit_scheme(
     cap = tuple(torch.cuda.get_device_capability(dev))
     if torch_is_rocm() and hosted_int8:
         from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
-        rdna_auto = rdna_h3_image_auto_reason(dev)
+        rdna_auto = rdna_h3_image_auto_reason(dev, probe = rdna_probe)
         if rdna_auto is not None:
             return "int8", rdna_auto
     if torch_is_rocm() or cap < (7, 5):
@@ -4301,7 +4303,12 @@ def _rdna_auto_may_apply(requested: Optional[str]) -> bool:
         from core._torchao_stub import torch_is_rocm
 
         from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_enabled
-        return bool(torch_is_rocm()) and rdna_h3_image_auto_enabled()
+        from .diffusion_precision import torchao_quantize_importable
+
+        # Under the torchao stub (Windows ROCm) Auto keeps bf16 whatever the lookup finds (resolve_dit_scheme)
+        return (
+            bool(torch_is_rocm()) and rdna_h3_image_auto_enabled() and torchao_quantize_importable()
+        )
     except Exception:  # noqa: BLE001
         return False
 
@@ -4463,6 +4470,13 @@ def explicit_scheme_refusal(
             "torchao is not importable on this install, and MiniMax-H3-Image's int8 and fp8 weights "
             "need it"
         )
+    if not torchao_quantize_importable() and _forced_streamed():
+        # only the RDNA route reads int8 here, and it takes resident placements only
+        return (
+            "torchao is not importable on this install, and the RDNA int8 kernels that read MiniMax-H3-Image's "
+            f"int8 weights without it need a resident DiT, not {PLACEMENT_ENV}="
+            f"{(os.environ.get(PLACEMENT_ENV) or '').strip().lower()}"
+        )
     if scheme == "fp8" and dev.type == "cuda" and torch.cuda.is_available():
         cap = tuple(torch.cuda.get_device_capability(dev))
         if cap < (8, 9):
@@ -4524,9 +4538,14 @@ def planned_dit_scheme(
         inflight = stream_inflight() if dev.type == "cuda" else 1,
         # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves. A forced
         # streamed placement drops the native route at load, as here.
-        hosted_int8 = (os.environ.get(PLACEMENT_ENV) or "").strip().lower()
-        not in (PLACE_STREAM, PLACE_SEQUENTIAL),
+        hosted_int8 = not _forced_streamed(),
+        rdna_probe = False,
     )[0]
+
+
+def _forced_streamed() -> bool:
+    """A forced streamed placement: the native RDNA route (resident only) cannot take the load."""
+    return (os.environ.get(PLACEMENT_ENV) or "").strip().lower() in (PLACE_STREAM, PLACE_SEQUENTIAL)
 
 
 def _planning_budgets(
@@ -6680,9 +6699,11 @@ def load_minimax_h3_image_pipeline(
         te_gb = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder),
         **plan_args,
     )
+    rdna_streamed = False
     if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
         # the native Linears hold their codes as buffers, which the DiT streamers do not move
         rdna_reason = None
+        rdna_streamed = True
     if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
         # Auto took int8 for the native route only (fp16, a failed probe or a streamed placement drop it)
         te_gb_now = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
@@ -6744,7 +6765,10 @@ def load_minimax_h3_image_pipeline(
                     "quantized_linears": 0,
                     "bytes_read": 0,
                 }
-        if transformer is None:
+        from .diffusion_precision import torchao_quantize_importable
+
+        # No torchao means the hosted file is unreadable: skip its 33 GB fetch and refuse.
+        if transformer is None and torchao_quantize_importable():
             transformer = load_hosted_prequant_transformer(
                 scheme,
                 base = repo_id,
@@ -6774,6 +6798,12 @@ def load_minimax_h3_image_pipeline(
         from .diffusion_precision import torchao_quantize_importable
         if not torchao_quantize_importable():
             # Windows ROCm: only the RDNA route above reads int8 without torchao
+            if rdna_streamed:
+                raise RuntimeError(
+                    f"MiniMax-H3-Image: the RDNA int8 kernels need a resident DiT, and this load streams it "
+                    f"(placement {plan.placement}); this install has no torchao to quantize the release with. "
+                    "Load it as bf16 instead."
+                )
             raise RuntimeError(
                 "MiniMax-H3-Image: the hosted int8 DiT could not be read for the RDNA int8 kernels, and this "
                 "install has no torchao to quantize the release with. Load it as bf16 instead."

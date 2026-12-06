@@ -288,6 +288,8 @@ def test_the_spilled_qwen4_scratch_is_only_for_its_embedded_head():
     b._nextn_predict_layers = 1
     scratch = lc._SPILLED_MOE_MTP_SCRATCH_MIB
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, None) == scratch
+    assert b._spilled_mtp_scratch_mib("m.gguf", "mtp", None, None) == scratch
+    assert b._spilled_mtp_scratch_mib("m.gguf", "mtp+ngram", None, None) == scratch
     assert b._spilled_mtp_scratch_mib("m.gguf", "off", None, None) == 0
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", "draft.gguf", None) == 0
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, ["--spec-type", "none"]) == 0
@@ -533,7 +535,34 @@ def test_the_spilled_context_never_costs_the_ubatch_raise(
 def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
 ):
-    # The cache serves the experts the larger compute buffer evicts, so neither gives way.
+    monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    assert placement._has_moe_cache(cmd), cmd
+    assert placement._ubatch_values(cmd) in [[]] + [
+        [str(u)] for u in lc._MOE_SPILL_PARTIAL_N_UBATCHES
+    ], cmd
+    assert placement._ubatch_values(cmd) != ["2048"], cmd
+    assert _ctx(cmd) == searched, cmd
+
+
+@pytest.mark.parametrize("raise_cost_gib", [1.5, 2.0])
+@pytest.mark.parametrize("why", ["bound", "kill_switch", "not_qwen4"])
+def test_a_cache_that_keeps_half_its_room_keeps_the_full_raise(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, why
+):
+    if why != "not_qwen4":
+        monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    if why == "bound":
+        monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    if why == "kill_switch":
+        monkeypatch.setenv("UNSLOTH_MOE_UB_CACHE_ROOM", "off")
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
         (tmp_path / sub).mkdir()
@@ -544,6 +573,25 @@ def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
     _backend, cmd = _spilled_moe(tmp_path / "auto")
     assert placement._has_moe_cache(cmd), cmd
     assert placement._ubatch_values(cmd) == ["2048"], cmd
+    assert _ctx(cmd) == searched, cmd
+
+
+@pytest.mark.parametrize("raise_cost_gib", [1.5, 2.0])
+def test_the_cache_keeps_the_auto_context_when_no_raise_keeps_its_room(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
+):
+    monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
+    placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    assert placement._has_moe_cache(cmd), cmd
+    assert placement._ubatch_values(cmd) == [], cmd
     assert _ctx(cmd) == searched, cmd
 
 
@@ -568,6 +616,7 @@ def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_ho
 def test_the_raise_is_priced_at_the_loads_own_context(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
 ):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
     # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
     monkeypatch.setattr(
@@ -629,6 +678,7 @@ def test_the_mmap_cache_drop_truth_table():
 def test_a_cache_the_mmap_load_drops_is_never_priced(
     tmp_path, _moe_cache_host, monkeypatch, pinned
 ):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Host RAM could pin the experts, but when the load stays memory-mapped (pinning would hold too
     # much of the RAM) the cache is never launched: the micro-batch raise it would serve and the
     # spilled MTP floor are priced without it, at the micro-batch that really launches.
@@ -767,6 +817,23 @@ def test_the_mapped_expert_cache_stays_off_where_it_was_not_measured(
     assert not placement._has_moe_cache(cmd), cmd
 
 
+@pytest.mark.parametrize("spec_type", ["mtp", "mtp+ngram"])
+def test_an_explicit_mtp_on_a_spilled_qwen4_keeps_its_depth_and_reserve(tmp_path, spec_type):
+    # Depth 1 vs 2 under a spill is a coin flip across consumer cards, so an explicit pick keeps the default.
+    backend, cmd = _spilled_hybrid_launch(
+        tmp_path / "q", "unsloth/Qwen4-GGUF", speculative_type = spec_type
+    )
+    _, flash_cmd = _spilled_hybrid_launch(
+        tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF", speculative_type = spec_type
+    )
+    assert "draft-mtp" in (_flag(cmd, "--spec-type") or ""), cmd
+    assert _flag(cmd, "--spec-draft-n-max") == str(lc._QWEN4_MTP_DRAFT_N_MAX), cmd
+    assert backend._spec_draft_n_max is None
+    assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+        lc._SPILLED_MOE_MTP_SCRATCH_MIB
+    )
+
+
 @pytest.mark.parametrize(
     "load_kwargs",
     [{"cache_ram": 8192}, {"extra_args": ["--cache-ram", "8192"]}],
@@ -786,3 +853,107 @@ def test_a_named_prompt_cache_is_priced_in_the_pin_for_the_expert_cache(
     assert _flag(cmd, "--load-mode") != "none", cmd
     assert _flag(cmd, "--cache-ram") == "8192", cmd
     assert placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "load_kwargs",
+    [dict(spec_draft_n_max = 3), dict(extra_args = ["--spec-draft-n-max", "3"])],
+    ids = ["request", "extras"],
+)
+def test_an_explicit_mtp_on_a_spilled_qwen4_keeps_a_named_depth(tmp_path, load_kwargs):
+    _backend, cmd = _spilled_hybrid_launch(
+        tmp_path, "unsloth/Qwen4-GGUF", speculative_type = "mtp", **load_kwargs
+    )
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == "3", cmd
+
+
+@pytest.mark.parametrize("spec_type", ["auto", "mtp"])
+def test_moe_layers_on_cpu_keep_the_qwen4_default_depth(tmp_path, spec_type):
+    # Manual MoE Layers on CPU: Auto and an explicit MTP agree on the default depth.
+    backend, gguf = placement._hybrid_mtp_backend(tmp_path, partial_offload = False)
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._n_experts = 256
+
+    backend._read_gguf_metadata = read_qwen4exp
+    cmd = placement._launch_auto_spec(
+        backend,
+        gguf,
+        model_identifier = "unsloth/Qwen4-GGUF",
+        speculative_type = spec_type,
+        gpu_memory_mode = "manual",
+        gpu_layers = 99,
+        n_cpu_moe = 20,
+    )["cmd"]
+    assert "--n-cpu-moe" in cmd, cmd
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == str(lc._QWEN4_MTP_DRAFT_N_MAX), cmd
+
+
+def _rocm_without_torch(monkeypatch, signal):
+    """A chat-only AMD install: no torch, so only llama-server's backend or the host says ROCm."""
+    import utils.llama_cpp_freshness as freshness
+    import utils.llama_cpp_path_settings as path_settings
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    backends = {"hip_lib": {"cpu", "hip"}, "cuda_lib": {"cpu", "cuda"}}.get(signal, set())
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset(backends))
+    )
+    marker = {"backend": "rocm"} if signal == "rocm_marker" else None
+    monkeypatch.setattr(freshness, "read_install_marker", lambda *a, **k: marker)
+    vendors = {"amd"} if signal == "amd_host" else {"nvidia"}
+    monkeypatch.setattr(path_settings, "host_gpu_vendors", lambda **k: vendors)
+
+
+@pytest.mark.parametrize(
+    "signal, rocm",
+    [
+        ("hip_lib", True),
+        ("rocm_marker", True),
+        ("amd_host", True),
+        ("cuda_lib", False),
+        ("none", False),
+    ],
+)
+def test_rocm_is_read_from_llama_server_not_torch(monkeypatch, signal, rocm):
+    _rocm_without_torch(monkeypatch, signal)
+    assert LlamaCppBackend._host_torch_is_rocm() is False
+    assert LlamaCppBackend._llama_server_runs_on_rocm("/fake/llama-server") is rocm
+
+
+@pytest.mark.parametrize("signal", ["hip_lib", "rocm_marker", "amd_host"])
+@pytest.mark.parametrize("pin_fits", [True, False], ids = ["pin_for_cache", "mapped_cache"])
+def test_a_torchless_rocm_install_keeps_its_plan_without_the_pin_for_cache(
+    tmp_path, _moe_cache_host, monkeypatch, signal, pin_fits
+):
+    limit = 2 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: pin_fits and growth_bytes <= limit,
+    )
+    _rocm_without_torch(monkeypatch, signal)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize("pin_fits", [True, False], ids = ["pin_for_cache", "mapped_cache"])
+def test_a_torchless_cuda_install_keeps_the_pin_for_cache(
+    tmp_path, _moe_cache_host, monkeypatch, pin_fits
+):
+    limit = 2 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: pin_fits and growth_bytes <= limit,
+    )
+    _rocm_without_torch(monkeypatch, "cuda_lib")
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd), cmd
+    assert (_flag(cmd, "--load-mode") == "none") is pin_fits, cmd

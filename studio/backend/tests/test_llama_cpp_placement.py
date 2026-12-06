@@ -1005,10 +1005,12 @@ def test_auto_still_drops_mla_mtp_past_the_floor_or_off_the_list(
     assert backend.spec_fallback_reason == "drafter_no_vram"
 
 
-def test_auto_still_drops_a_sidecar_drafter_on_a_fast_mla_target(tmp_path, monkeypatch):
-    """The context exception is for the embedded head, not a DSpark sidecar Auto picked."""
+@pytest.mark.parametrize("floor, kept", [(4096, True), (8192, False)])
+def test_a_dspark_sidecar_on_a_fast_mla_target_pays_context_down_to_the_floor(
+    tmp_path, monkeypatch, floor, kept
+):
     backend, gguf = _tight_embedded_mtp_backend(
-        tmp_path, monkeypatch, architecture = "glm5-next", floor = 4096
+        tmp_path, monkeypatch, architecture = "glm5-next", floor = floor
     )
     sidecar = tmp_path / "dspark-model-Q8_0.gguf"
     sidecar.write_bytes(b"draft")
@@ -1018,9 +1020,14 @@ def test_auto_still_drops_a_sidecar_drafter_on_a_fast_mla_target(tmp_path, monke
     result = _launch_auto_8k(backend, gguf, n_ctx = 0, dspark_draft_path = str(sidecar))
 
     cmd = result["cmd"]
-    assert "draft-dspark" not in cmd and "draft-mtp" not in cmd
-    assert cmd[cmd.index("-c") + 1] == "8192"
-    assert backend.spec_fallback_reason == "drafter_no_vram"
+    if kept:
+        assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+        assert cmd[cmd.index("-c") + 1] == "4096"
+        assert backend.spec_fallback_reason != "drafter_no_vram"
+    else:
+        assert "draft-dspark" not in cmd and "draft-mtp" not in cmd
+        assert cmd[cmd.index("-c") + 1] == "8192"
+        assert backend.spec_fallback_reason == "drafter_no_vram"
 
 
 def test_auto_drops_the_drafter_when_only_the_target_fits(tmp_path):
@@ -5495,6 +5502,7 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
 def test_the_spill_raise_is_priced_against_the_resident_experts(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch, cached
 ):
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
 
@@ -5538,6 +5546,7 @@ def test_a_raise_the_cache_would_serve_falls_back_when_ram_cannot_pin_it(
 def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
     tmp_path, _moe_cache_host, monkeypatch, load_kwargs, partials, ubatch
 ):
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # The tight_cache plan under mmap: the cache is pinned-only, so it never serves the raise.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
@@ -5553,6 +5562,7 @@ def test_a_raise_the_cache_would_serve_falls_back_on_an_mmap_load(
 def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
     tmp_path, _moe_cache_host, monkeypatch, partials, fallback
 ):
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # The tight_cache plan keeps 2048 only on the cache; a retry without the cache must not.
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", partials)
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
@@ -5567,6 +5577,34 @@ def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
     assert repr(backend._moe_spill_batch_tokens) == tokens_before
     # The CPU replay still finds and undoes the raise after the swap.
     assert _ubatch_values(backend._undo_moe_spill_batch(retry)) == []
+
+
+@pytest.mark.parametrize("mode", ["pinned", "mmap", "retry"])
+def test_a_partial_raise_kept_on_the_cache_room_falls_back_without_the_cache(
+    tmp_path, _moe_cache_host, monkeypatch, mode
+):
+    # Qwen4: -ub 1024 keeps 80-90% of the cache's room, which fails the uncached 10% loss bound.
+    monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", (1024,))
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int((3.0 if ub >= 2048 else 1.0 if ub >= 1024 else 0) * _GIB)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    load = dict(load_mode = "mmap") if mode == "mmap" else {}
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], **load)
+    if mode == "retry":
+        assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["1024"], cmd
+        cmd = backend._drop_moe_cache(cmd, "retry")
+
+    assert _has_moe_cache(cmd) is (mode == "pinned"), cmd
+    assert _ubatch_values(cmd) == (["1024"] if mode == "pinned" else ["512"]), cmd
 
 
 @pytest.mark.parametrize(
@@ -5596,6 +5634,7 @@ def test_a_skipped_raise_keeps_the_projector_micro_batch(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch
 ):
     """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back."""
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     monkeypatch.setattr(llama_cpp_module, "_launch_required_ubatch", lambda *a, **k: 1120)
     monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)

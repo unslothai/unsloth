@@ -323,7 +323,9 @@ def test_first_iteration_failure_falls_back_to_the_exact_cublas_result(monkeypat
         out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
     assert torch.equal(out, expected)
     assert calls == ([False] if fail.startswith("gram") else [False, True])
-    assert M._HALF_GRAM_BROKEN and getattr(kernel._syrk, "nargs", None) is None
+    # A compile / launch failure turns the kernel off; out of memory falls back for this call only.
+    assert bool(M._HALF_GRAM_BROKEN) is not fail.endswith("oom")
+    assert getattr(kernel._syrk, "nargs", None) is None
 
 
 def test_optimizer_step_survives_an_epilogue_failure(monkeypatch):
@@ -413,3 +415,226 @@ def _set_cuda_autocast(enabled):
         torch.set_autocast_enabled("cuda", enabled)
     except TypeError:  # torch < 2.4: the flag is CUDA's
         torch.set_autocast_enabled(enabled)
+
+
+def test_out_of_memory_keeps_that_shape_on_cublas(monkeypatch):
+    """Out of memory sends that stack shape to cuBLAS from then on; other shapes keep the kernel."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(16, 32, dtype = torch.bfloat16)
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
+    with torch.no_grad():
+        expected = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    calls = []
+
+    def gram(
+        X,
+        Y = None,
+        **kwargs,
+    ):
+        calls.append(tuple(X.shape))
+        if X.size(-1) == 32:
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _bmm_gram(X, Y, **kwargs)
+
+    _half_gram_on_cpu(monkeypatch, M, kernel, gram)
+    monkeypatch.setattr(M, "_HALF_GRAM_OOM_SHAPES", set(), raising = False)
+    monkeypatch.setattr(M, "_half_gram_kernel", lambda: None if M._HALF_GRAM_BROKEN else kernel)
+    before = M._HALF_GRAM_CALLS["triton"]
+    with torch.no_grad():
+        outs = [M.zeropower_via_newtonschulz(X, CO, 5, 1e-7) for _ in range(4)]
+        assert calls == [(1, 16, 32)]
+        M.zeropower_via_newtonschulz(torch.randn(16, 48, dtype = torch.bfloat16), CO, 5, 1e-7)
+    assert all(torch.equal(o, expected) for o in outs)
+    assert M._HALF_GRAM_BROKEN == []
+    assert M._HALF_GRAM_CALLS["triton"] == before + 1
+    assert len(calls) > 1
+
+
+@pytest.mark.parametrize("shape", [(32, 16), (2, 32, 16)])
+def test_tall_input_copy_out_of_memory_hands_the_input_back(monkeypatch, shape):
+    """A tall input reaches the kernel transposed; out of memory while packing it falls back to cuBLAS."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(*shape, dtype = torch.bfloat16)
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
+    with torch.no_grad():
+        expected = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    _half_gram_on_cpu(monkeypatch, M, kernel, _bmm_gram)
+    contiguous = torch.Tensor.contiguous
+    raised = []
+
+    def packing(self, *args, **kwargs):
+        if not raised and not self.is_contiguous():
+            raised.append(tuple(self.shape))
+            raise torch.cuda.OutOfMemoryError("injected while packing")
+        return contiguous(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "contiguous", packing)
+    with torch.no_grad():
+        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    monkeypatch.setattr(torch.Tensor, "contiguous", contiguous)
+    assert raised, "the input was not packed"
+    assert torch.equal(out, expected)
+
+
+def test_replica_ranks_take_cublas(monkeypatch):
+    M = _load()
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    Y = _wide(4096)
+    with torch.no_grad():
+        assert M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
+        monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+        monkeypatch.setattr(torch.distributed, "get_world_size", lambda group = None: 2)
+        assert not M._use_half_gram(Y, torch.bfloat16)
+        with M._single_owner_newton_schulz():
+            assert M._use_half_gram(Y, torch.bfloat16)
+        assert not M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(torch.distributed, "get_world_size", lambda group = None: 1)
+        assert M._use_half_gram(Y, torch.bfloat16)
+
+
+def _two_ranks(monkeypatch):
+    monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group = None: 2)
+
+
+def test_replicas_take_the_half_gram_only_for_agreed_stacks(monkeypatch):
+    M = _load()
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    _two_ranks(monkeypatch)
+    Y, Z = _wide(4096), torch.empty(2, 2048, 2056, dtype = torch.bfloat16)
+    state = M._half_gram_replicas({M._half_gram_key(Y): True}, set())
+    with torch.no_grad():
+        with state:
+            assert M._use_half_gram(Y, torch.bfloat16)
+            assert not M._use_half_gram(Z, torch.bfloat16)
+        assert state.wanted == {(2, 2048, 2056, "cpu")}
+        state.table[M._half_gram_key(Z)] = False
+        with state:
+            assert not M._use_half_gram(Z, torch.bfloat16)
+        assert not M._use_half_gram(Y, torch.bfloat16)
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_agreed_replica_out_of_memory_retries_then_propagates(monkeypatch, failures):
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(1, 16, 32, dtype = torch.bfloat16)
+    _half_gram_on_cpu(monkeypatch, M, kernel, _bmm_gram)
+    _two_ranks(monkeypatch)
+    calls = []
+
+    def gram(
+        X,
+        Y = None,
+        **kwargs,
+    ):
+        calls.append(1)
+        if len(calls) <= failures:
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _bmm_gram(X, Y, **kwargs)
+
+    monkeypatch.setattr(kernel, "sym_gram", gram)
+    with torch.no_grad():
+        if failures == 1:
+            assert M._half_gram_ns([X.clone()], CO, 5) is not None
+        else:
+            with pytest.raises(torch.cuda.OutOfMemoryError):
+                M._half_gram_ns([X.clone()], CO, 5)
+    assert M._HALF_GRAM_BROKEN == []
+
+
+class _Tuner:
+    def __init__(self):
+        self.configs = [object() for _ in range(3)]
+        self.cache = {
+            (16, 32, 1, False, "torch.bfloat16"): self.configs[2],
+            (16, 16, 1, True, "torch.bfloat16"): self.configs[1],
+        }
+
+
+def test_tile_config_lookup_and_pin():
+    M = _load()
+    kernel = type("K", (), {"_syrk": _Tuner()})()
+    assert M._half_gram_config(kernel, (16, 32, 1, False)) == 2
+    assert M._half_gram_config(kernel, (16, 16, 1, True)) == 1
+    assert M._half_gram_config(kernel, (64, 64, 1, True)) == -1
+    assert M._pin_half_gram_config(kernel, (16, 32, 1, False), 0)
+    assert kernel._syrk.cache[(16, 32, 1, False, "torch.bfloat16")] is kernel._syrk.configs[0]
+    assert not M._pin_half_gram_config(kernel, (64, 64, 1, False), 0)
+
+
+@pytest.mark.parametrize("graphed", [None, False])
+def test_graph_eligible_replica_groups_step_eagerly_on_cublas(monkeypatch, graphed):
+    """None: graph-eligible but stepping eagerly (first step, failed capture), where other replicas may replay a
+    cuBLAS capture, so the half-Gram stays off. False: not graph-eligible, the agreed dispatch decides."""
+    M = _load()
+    _two_ranks(monkeypatch)
+    monkeypatch.setattr(M.UnslothMuon, "_ns_process_group", lambda self: None)
+    monkeypatch.setattr(M.UnslothMuon, "_graph_step", lambda self, *a: graphed)
+    depths = []
+
+    def use(Y, dtype):
+        depths.append(getattr(M._HALF_GRAM_PAUSED, "depth", 0))
+        return False
+
+    monkeypatch.setattr(M, "_use_half_gram", use)
+    w = torch.nn.Parameter(torch.randn(16, 32))
+    opt = M.UnslothMuon([{"params": [w], "use_muon": True}], lr = 0.01, ns_dtype = torch.bfloat16)
+    w.grad = torch.randn(16, 32)
+    opt.step()
+    assert depths and all(d == (1 if graphed is None else 0) for d in depths), depths
+    assert getattr(M._HALF_GRAM_PAUSED, "depth", 0) == 0
+
+
+def test_tile_config_lookup_matches_a_disk_cached_config():
+    triton = pytest.importorskip("triton")
+    M = _load()
+    configs = [
+        triton.Config({"BM": 128, "BK": 64}, num_warps = 8, num_stages = 3),
+        triton.Config({"BM": 64, "BK": 32}, num_warps = 4, num_stages = 5),
+    ]
+    restored = triton.Config({"BM": 64, "BK": 32}, num_warps = 4, num_stages = 5)
+    syrk = type(
+        "T", (), {"configs": configs, "cache": {(16, 32, 1, False, "torch.bfloat16"): restored}}
+    )()
+    assert M._half_gram_config(type("K", (), {"_syrk": syrk})(), (16, 32, 1, False)) == 1
+
+
+def test_agreed_stacks_keep_the_kernel_after_a_rank_local_failure_elsewhere(monkeypatch):
+    """A later failure outside the agreement (distributed_ns, another shape) breaks the kernel on one rank only;
+    the stacks every rank agreed on must keep it there too, or the replicas split."""
+    M = _load()
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    _two_ranks(monkeypatch)
+    Y = _wide(4096)
+    kernel = type("K", (), {"newton_schulz_sym": staticmethod(lambda box, *a: box.pop())})()
+    M._HALF_GRAM_AGREED_KERNEL.append(kernel)
+    M._HALF_GRAM_BROKEN.append("a rank-local failure elsewhere")
+    state = M._half_gram_replicas({M._half_gram_key(Y): True}, set())
+    with torch.no_grad(), state:
+        assert M._use_half_gram(Y, torch.bfloat16)
+        assert M._half_gram_ns([Y], CO, 5) is Y
+
+
+def test_nccl_collective_runs_on_the_replicas_own_gpu(monkeypatch):
+    """DDP on cuda:rank without set_device: the agreement must not send from cuda:0 on every rank."""
+    import torch.distributed as dist
+    from types import SimpleNamespace
+
+    M = _load()
+    monkeypatch.setattr(dist, "get_backend", lambda pg = None: "nccl")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    cpu, gpu1 = (
+        SimpleNamespace(device = torch.device("cpu")),
+        SimpleNamespace(device = torch.device("cuda", 1)),
+    )
+    assert M._collective_device(None, [cpu, gpu1]) == torch.device("cuda", 1)
+    assert M._collective_device(None, []) == torch.device("cuda", 0)

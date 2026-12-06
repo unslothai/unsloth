@@ -708,6 +708,8 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.local_eval_datasets or evaluation_enabled(request.eval_steps))
         and request.lora_dropout == 0
         and not (request.use_dora or request.use_loftq)
+        and request.lora_base_precision == "default"
+        and request.qat_scheme is None
         and not (
             request.enable_wandb or request.enable_tensorboard or request.early_stopping_patience
         )

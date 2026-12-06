@@ -18,6 +18,7 @@ Only gfx1151 is measured (``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16 only, resident
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 from typing import Any, Optional
@@ -108,11 +109,16 @@ def rdna_h3_image_w8a8_reason(
         return None
 
 
-def rdna_h3_image_auto_reason(device: Any, dtype: Any = None) -> Optional[str]:
-    """Auto's int8 pick on a ROCm RDNA card when the measured route applies, else None (the fit-based pick stands)."""
+def rdna_h3_image_auto_reason(
+    device: Any,
+    dtype: Any = None,
+    probe: bool = True,
+) -> Optional[str]:
+    """Auto's int8 pick on a ROCm RDNA card when the measured route applies, else None (the fit-based pick stands).
+    ``probe=False``: the download plan, before eviction (the load probes)."""
     if not rdna_h3_image_auto_enabled():
         return None
-    if rdna_h3_image_w8a8_reason(device, dtype) is None:
+    if rdna_h3_image_w8a8_reason(device, dtype, probe = probe) is None:
         return None
     return RDNA_H3_IMAGE_AUTO_REASON
 
@@ -298,6 +304,7 @@ def load_h3_image_rdna_transformer(
             return None
         del parts
         native = native_linear_class()
+        dev = torch.device(device)
         dense_rotated: list = []
         native_count = 0
         for fqn in quantised:
@@ -323,18 +330,17 @@ def load_h3_image_rdna_transformer(
                 device = "meta",
                 dtype = torch.bfloat16,
             )
-            setattr(
-                parent,
-                leaf,
-                native(
+            # The stand-in is meta, so the Linear probes the RDNA kernels on the current card: make that ``device``.
+            with _on_card(torch, dev):
+                linear = native(
                     stand_in,
                     "int8",
                     act_int8 = True,
                     rot_group = group if fqn in rotated else 0,
                     codes = codes,
                     scale = scale,
-                ),
-            )
+                )
+            setattr(parent, leaf, linear)
             state[fqn + ".weight_q"] = codes
             state[fqn + ".weight_scale"] = scale.view(torch.int32)
             native_count += 1
@@ -347,7 +353,6 @@ def load_h3_image_rdna_transformer(
         if any(t.device.type == "meta" for t in (*model.parameters(), *model.buffers())):
             _log(logger, "warning", "hosted INT8-ConvRot DiT left meta tensors; not used")
             return None
-        dev = torch.device(device)
         with fast_upload([model], dev, logger = logger):
             model = model.to(dev)
         model.eval()
@@ -374,6 +379,13 @@ def load_h3_image_rdna_transformer(
             f"hosted INT8-ConvRot native read failed: {type(exc).__name__}: {str(exc)[:200]}",
         )
         return None
+
+
+def _on_card(torch: Any, dev: Any) -> Any:
+    """``dev`` as the current card for a CUDA / ROCm target, else a no-op scope."""
+    if dev.type == "cuda" and torch.cuda.is_available():
+        return torch.cuda.device(dev)
+    return contextlib.nullcontext()
 
 
 def rdna_native_qkv(transformer: Any) -> bool:
