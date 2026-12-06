@@ -667,7 +667,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             if (replacedEdits.length > 0) {
               toast.info(
                 translate("studio.params.modelDefaultsReplacedEdits", {
-                  model: modelName,
+                  // A repo id or a local folder: the last segment, not a long host path.
+                  model: modelName.split(/[\\/]/).filter(Boolean).pop() ?? modelName,
                   fields: replacedEdits
                     .map((key) => translate(MODEL_DEFAULT_NOTICE_LABELS[key]))
                     .join(", "),
