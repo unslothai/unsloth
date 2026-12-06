@@ -118,7 +118,6 @@ def test_studio_never_overrides_core_opt_ins(env):
 
 
 def test_core_opt_ins_reach_every_rank_of_a_multi_process_run():
-    # launch_ranks drops only the layout variables; a Core opt-in exported for the server reaches each rank.
     from core.training.parallel_launch import _LAYOUT_ENV, _PLAN_ENV
     dropped = set(_LAYOUT_ENV) | set(_PLAN_ENV)
     for env in (
@@ -131,8 +130,6 @@ def test_core_opt_ins_reach_every_rank_of_a_multi_process_run():
 
 
 def test_gguf_int8_tooltip_follows_cores_host_ram_move():
-    # Core moves the packed GGUF blocks to host RAM by default in a single process, so the int8 base holds about
-    # 1 byte per weight on the GPU in their place; the tooltip says so instead of "1 extra byte".
     source = (REPO / "unsloth" / "models" / "gguf_packed.py").read_text(encoding = "utf-8")
     wanted = source[source.index("def _gguf_offload_wanted") :][:900]
     assert 'os.environ.get("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", "1")' in wanted
