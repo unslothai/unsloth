@@ -41,6 +41,28 @@ _GRAM_MIN_ASPECT = 1.5
 _GRAM_MIN_ROWS = 256
 
 
+def _cpu_fp32_matmul_full():
+    """False when float32 CPU matmuls may run at reduced internal precision (set_float32_matmul_precision "high" /
+    "medium", or a bf16 / tf32 oneDNN fp32_precision): the tensors stay float32, but the Gram recurrence amplifies
+    that roundoff into updates thousands of times too large. The direct form tolerates it."""
+    mkldnn = getattr(torch.backends, "mkldnn", None)
+    chain = (
+        getattr(getattr(mkldnn, "matmul", None), "fp32_precision", None),
+        getattr(mkldnn, "fp32_precision", None),
+        getattr(torch.backends, "fp32_precision", None),
+    )
+    if chain[0] is not None:
+        # Per-backend settings ("none" inherits from the level above; the legacy setter writes them too).
+        for precision in chain:
+            if precision is not None and precision != "none":
+                return precision == "ieee"
+        return True
+    try:
+        return torch.get_float32_matmul_precision() == "highest"
+    except RuntimeError:  # legacy and per-backend settings mixed: assume reduced
+        return False
+
+
 def _use_gram_ns(Y, dtype):
     # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
     if (
@@ -52,6 +74,8 @@ def _use_gram_ns(Y, dtype):
         return False
     if _compiling():
         return False  # avoid shape guards; the direct form is the same iteration
+    if not _cpu_fp32_matmul_full():
+        return False
     m, n = Y.shape[-2:]
     if min(m, n) < _GRAM_MIN_ROWS or min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
         return False

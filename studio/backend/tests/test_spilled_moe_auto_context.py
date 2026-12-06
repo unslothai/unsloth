@@ -288,6 +288,8 @@ def test_the_spilled_qwen4_scratch_is_only_for_its_embedded_head():
     b._nextn_predict_layers = 1
     scratch = lc._SPILLED_MOE_MTP_SCRATCH_MIB
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, None) == scratch
+    assert b._spilled_mtp_scratch_mib("m.gguf", "mtp", None, None) == scratch
+    assert b._spilled_mtp_scratch_mib("m.gguf", "mtp+ngram", None, None) == scratch
     assert b._spilled_mtp_scratch_mib("m.gguf", "off", None, None) == 0
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", "draft.gguf", None) == 0
     assert b._spilled_mtp_scratch_mib("m.gguf", "auto", None, ["--spec-type", "none"]) == 0
@@ -767,6 +769,23 @@ def test_the_mapped_expert_cache_stays_off_where_it_was_not_measured(
     assert not placement._has_moe_cache(cmd), cmd
 
 
+@pytest.mark.parametrize("spec_type", ["mtp", "mtp+ngram"])
+def test_an_explicit_mtp_on_a_spilled_qwen4_keeps_its_depth_and_reserve(tmp_path, spec_type):
+    # Depth 1 vs 2 under a spill is a coin flip across consumer cards, so an explicit pick keeps the default.
+    backend, cmd = _spilled_hybrid_launch(
+        tmp_path / "q", "unsloth/Qwen4-GGUF", speculative_type = spec_type
+    )
+    _, flash_cmd = _spilled_hybrid_launch(
+        tmp_path / "f", "unsloth/Qwen3.8-Flash-Next-GGUF", speculative_type = spec_type
+    )
+    assert "draft-mtp" in (_flag(cmd, "--spec-type") or ""), cmd
+    assert _flag(cmd, "--spec-draft-n-max") == str(lc._QWEN4_MTP_DRAFT_N_MAX), cmd
+    assert backend._spec_draft_n_max is None
+    assert int(_flag(cmd, "--fit-target")) == int(_flag(flash_cmd, "--fit-target")) + (
+        lc._SPILLED_MOE_MTP_SCRATCH_MIB
+    )
+
+
 @pytest.mark.parametrize(
     "load_kwargs",
     [{"cache_ram": 8192}, {"extra_args": ["--cache-ram", "8192"]}],
@@ -786,3 +805,42 @@ def test_a_named_prompt_cache_is_priced_in_the_pin_for_the_expert_cache(
     assert _flag(cmd, "--load-mode") != "none", cmd
     assert _flag(cmd, "--cache-ram") == "8192", cmd
     assert placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "load_kwargs",
+    [dict(spec_draft_n_max = 3), dict(extra_args = ["--spec-draft-n-max", "3"])],
+    ids = ["request", "extras"],
+)
+def test_an_explicit_mtp_on_a_spilled_qwen4_keeps_a_named_depth(tmp_path, load_kwargs):
+    _backend, cmd = _spilled_hybrid_launch(
+        tmp_path, "unsloth/Qwen4-GGUF", speculative_type = "mtp", **load_kwargs
+    )
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == "3", cmd
+
+
+@pytest.mark.parametrize("spec_type", ["auto", "mtp"])
+def test_moe_layers_on_cpu_keep_the_qwen4_default_depth(tmp_path, spec_type):
+    # Manual MoE Layers on CPU: Auto and an explicit MTP agree on the default depth.
+    backend, gguf = placement._hybrid_mtp_backend(tmp_path, partial_offload = False)
+    read = backend._read_gguf_metadata
+
+    def read_qwen4exp(path):
+        read(path)
+        backend._architecture = "qwen4exp"
+        backend._n_experts = 256
+
+    backend._read_gguf_metadata = read_qwen4exp
+    cmd = placement._launch_auto_spec(
+        backend,
+        gguf,
+        model_identifier = "unsloth/Qwen4-GGUF",
+        speculative_type = spec_type,
+        gpu_memory_mode = "manual",
+        gpu_layers = 99,
+        n_cpu_moe = 20,
+    )["cmd"]
+    assert "--n-cpu-moe" in cmd, cmd
+    assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
+    assert _flag(cmd, "--spec-draft-n-max") == str(lc._QWEN4_MTP_DRAFT_N_MAX), cmd
