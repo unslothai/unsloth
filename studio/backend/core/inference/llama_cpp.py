@@ -10095,6 +10095,8 @@ class LlamaCppBackend:
         self._requested_n_ubatch: Optional[int] = None
         # The expert-spill micro-batch raise: the pair before it, and the argv tokens.
         self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+        # Set when the band and a plain pin already cache this load: _moe_cache_all_moe stands down.
+        self._moe_cache_follow_main = False
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
@@ -20912,7 +20914,9 @@ class LlamaCppBackend:
             return False
         if not getattr(self, "_expert_used_count", None):
             return False
-        if self._moe_cache_on_any_spill(model_path):
+        if self._moe_cache_on_any_spill(model_path) or getattr(
+            self, "_moe_cache_follow_main", False
+        ):
             return False
         if getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS:
             return False
@@ -29249,6 +29253,7 @@ class LlamaCppBackend:
                 self._pending_plan_mib = {}
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+                self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
@@ -32962,6 +32967,17 @@ class LlamaCppBackend:
                         # Experts the larger compute buffer evicts are served by the expert cache, at
                         # about the same decode hit rate, so its residency loss is not a decode loss.
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
+                        # Where the band could cache this load, or the raise keeps the experts anyway,
+                        # the all-MoE gate leaves the raise and its context to the band rules.
+                        _raise_all_moe = (
+                            self._moe_cache_all_moe(model_path)
+                            and not _moe_spill_raise_keeps_experts(
+                                _share_before, _share_after, switch = _moe_ub_switch
+                            )
+                            and not _moe_cache_share_admits(
+                                _share_before, drafter = _mtp_will_engage, switch = _cache_switch_now
+                            )
+                        )
                         _cache_serves_raise = bool(
                             _moe_ub_switch == "auto"
                             and _full_fits
@@ -32988,7 +33004,7 @@ class LlamaCppBackend:
                                 drafter = _mtp_will_engage,
                                 switch = _cache_switch_now,
                                 any_spill = self._moe_cache_on_any_spill(model_path),
-                                all_moe = self._moe_cache_all_moe(model_path),
+                                all_moe = _raise_all_moe,
                                 min_share = self._moe_cache_all_min_share(model_path),
                             )
                         )
@@ -34240,6 +34256,16 @@ class LlamaCppBackend:
                         _moe_share = (
                             _moe_resident_share_now() if _moe_cache_switch == "auto" else None
                         )
+                        if (
+                            _moe_cache_switch == "auto"
+                            and self._moe_cache_all_moe(model_path)
+                            and _moe_cache_share_admits(_moe_share, drafter = _mtp_will_engage)
+                            and not _moe_cache_dropped_by_mmap(
+                                _fit_load_mode, load_mode, _fit_extras, _fit_env
+                            )
+                        ):
+                            # The band and a plain pin cache this load already: keep that plan.
+                            self._moe_cache_follow_main = True
                         if not _moe_cache_share_admits(
                             _moe_share,
                             drafter = _mtp_will_engage,

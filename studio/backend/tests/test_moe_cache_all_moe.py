@@ -168,3 +168,22 @@ def test_a_cache_below_the_floor_keeps_the_split(tmp_path, _moe_cache_host, monk
     monkeypatch.setattr(LlamaCppBackend, "_moe_cache_all_min_share", lambda self, _p: 0.99)
     _backend, cmd = _spilled_arch(tmp_path, "gpt-oss", "unsloth/gpt-oss-20b-GGUF", expert_used = 4)
     assert not placement._has_moe_cache(cmd), cmd
+
+
+def test_a_load_the_band_already_caches_keeps_mains_plan(tmp_path, _moe_cache_host, monkeypatch):
+    # A plain pin and a band share already cache this load: the all-MoE paths (host-share pricing,
+    # micro-batch riding the cache, a larger context) stand down and the plan is main's, byte for byte.
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: True)
+    keys = ("-c", "--load-mode", "--moe-cache-mib", "--cache-ram", "--ubatch-size", "--parallel")
+    (tmp_path / "on").mkdir()
+    (tmp_path / "off").mkdir()
+    backend, on = _spilled_arch(
+        tmp_path / "on", "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8
+    )
+    assert placement._has_moe_cache(on), on
+    assert backend._moe_cache_follow_main is True
+    monkeypatch.setenv(lc._MOE_CACHE_ALL_ENV, "off")
+    _backend, off = _spilled_arch(
+        tmp_path / "off", "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8
+    )
+    assert [_flag(on, k) for k in keys] == [_flag(off, k) for k in keys]
