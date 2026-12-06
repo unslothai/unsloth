@@ -1046,7 +1046,7 @@ class _CloneGrad(torch.autograd.Function):
         return grad.clone()
 
 
-# Dim markings the grad-mode view must carry: a guard fails if a tensor compiled unmarked later arrives marked.
+# The grad-mode view must carry these dim markings, or a later marked input fails a guard.
 _DIM_MARK_ATTRS = (
     "_dynamo_dynamic_indices",
     "_dynamo_weak_dynamic_indices",
