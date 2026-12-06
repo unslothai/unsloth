@@ -28047,7 +28047,9 @@ class LlamaCppBackend:
                 "Intel or AMD GPU. Older integrated GPUs and their drivers can fault "
                 "inside Vulkan device initialization. Update your Vulkan driver (Mesa "
                 "on Linux), or reinstall llama.cpp on CPU with "
-                "UNSLOTH_LLAMA_CPP_BACKEND=cpu unsloth studio update."
+                "UNSLOTH_LLAMA_CPP_BACKEND=cpu unsloth studio update. On an AMD GPU "
+                "with ROCm installed, UNSLOTH_LLAMA_CPP_BACKEND=rocm unsloth studio "
+                "update installs the ROCm build instead."
             )
         if backend == "hip":
             var = "HIP_VISIBLE_DEVICES" if sys.platform == "win32" else "ROCR_VISIBLE_DEVICES"
