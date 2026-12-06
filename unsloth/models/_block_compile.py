@@ -2356,11 +2356,23 @@ def _route_fla_kernel():
     import gc
 
     # gc.get_referrers skips frozen objects, so thaw before the walk or the op never engages.
+    try:
+        from ._gc_load_scope import gc_thawed
+    except ImportError:  # loaded by file path
+        gc_thawed = _gc_thawed_standalone
+    with gc_thawed():
+        return _route_fla_callers(gc)
+
+
+@contextlib.contextmanager
+def _gc_thawed_standalone():
+    import gc
+
     frozen = gc.get_freeze_count() > 0
     if frozen:
         gc.unfreeze()
     try:
-        return _route_fla_callers(gc)
+        yield
     finally:
         if frozen:
             gc.freeze()
