@@ -535,7 +535,34 @@ def test_the_spilled_context_never_costs_the_ubatch_raise(
 def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
     tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
 ):
-    # The cache serves the experts the larger compute buffer evicts, so neither gives way.
+    monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    assert placement._has_moe_cache(cmd), cmd
+    assert placement._ubatch_values(cmd) in [[]] + [
+        [str(u)] for u in lc._MOE_SPILL_PARTIAL_N_UBATCHES
+    ], cmd
+    assert placement._ubatch_values(cmd) != ["2048"], cmd
+    assert _ctx(cmd) == searched, cmd
+
+
+@pytest.mark.parametrize("raise_cost_gib", [1.5, 2.0])
+@pytest.mark.parametrize("why", ["bound", "kill_switch", "not_qwen4"])
+def test_a_cache_that_keeps_half_its_room_keeps_the_full_raise(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, why
+):
+    if why != "not_qwen4":
+        monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    if why == "bound":
+        monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    if why == "kill_switch":
+        monkeypatch.setenv("UNSLOTH_MOE_UB_CACHE_ROOM", "off")
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
         (tmp_path / sub).mkdir()
@@ -546,6 +573,25 @@ def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
     _backend, cmd = _spilled_moe(tmp_path / "auto")
     assert placement._has_moe_cache(cmd), cmd
     assert placement._ubatch_values(cmd) == ["2048"], cmd
+    assert _ctx(cmd) == searched, cmd
+
+
+@pytest.mark.parametrize("raise_cost_gib", [1.5, 2.0])
+def test_the_cache_keeps_the_auto_context_when_no_raise_keeps_its_room(
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
+):
+    monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
+    placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
+    for sub in ("off", "auto"):
+        (tmp_path / sub).mkdir()
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
+    _backend, cmd = _spilled_moe(tmp_path / "off")
+    searched = _ctx(cmd)
+    monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "auto")
+    _backend, cmd = _spilled_moe(tmp_path / "auto")
+    assert placement._has_moe_cache(cmd), cmd
+    assert placement._ubatch_values(cmd) == [], cmd
     assert _ctx(cmd) == searched, cmd
 
 
@@ -570,6 +616,7 @@ def test_a_smaller_raise_keeps_the_whole_spilled_context(tmp_path, _moe_cache_ho
 def test_the_raise_is_priced_at_the_loads_own_context(
     tmp_path, _moe_cache_host, monkeypatch, n_ctx, ubatch
 ):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Qwen4's context scratch grows with micro-batch x context (about 6 bytes per pair): at a 1M
     # context the 2048 buffer leaves no room for the dense weights, at the Auto context it fits.
     monkeypatch.setattr(
@@ -640,6 +687,7 @@ def test_the_mmap_cache_drop_truth_table():
 def test_a_cache_the_mmap_load_drops_is_never_priced(
     tmp_path, _moe_cache_host, monkeypatch, pinned
 ):
+    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
     # Host RAM could pin the experts, but when the load stays memory-mapped (pinning would hold too
     # much of the RAM) the cache is never launched: the micro-batch raise it would serve and the
     # spilled MTP floor are priced without it, at the micro-batch that really launches.

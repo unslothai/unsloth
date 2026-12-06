@@ -1280,8 +1280,17 @@ def _packed_version(packed):
 _GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
 
 
+_GGUF_INT8_WRAPPED = (
+    "module",
+    "_fsdp_wrapped_module",
+    "_orig_mod",
+    "policy",
+    "value_model",
+    "pretrained_model",
+)
+
+
 def _gguf_int8_roots(model):
-    """The model, what a DDP (.module) or PPO (.policy) wrapper holds, and a PEFT base: prepare and drop see any."""
     roots = []
     pending = [model]
     while pending:
@@ -1290,7 +1299,7 @@ def _gguf_int8_roots(model):
             continue
         roots.append(root)
         children = getattr(root, "_modules", None) or {}
-        pending.extend(children.get(name) for name in ("module", "policy"))
+        pending.extend(children.get(name) for name in _GGUF_INT8_WRAPPED)
         getter = getattr(root, "get_base_model", None)
         if getattr(root, "peft_config", None) and callable(getter):
             try:
@@ -1334,9 +1343,11 @@ def drop_gguf_int8_codes(model, force = False):
             pass
         # No room for the blocks beside the kept codes: free the codes, as outside a rollout (for_training prepares
         # them again).
-    if model is None or not any(
-        [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
-    ):
+    if model is None:
+        return
+    marked = any([root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)])
+    # force (OOM retry) also frees codes under an outer wrapper's mark.
+    if not marked and not (force and holds_gguf_int8_codes(model)):
         return
     modules = [
         module
