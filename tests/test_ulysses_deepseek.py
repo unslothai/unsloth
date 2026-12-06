@@ -666,3 +666,46 @@ def test_ulysses_deepseek_imports_on_torch_without_amp_custom_fwd(device, monkey
     for module in (modern, legacy):
         assert issubclass(module._ChunkedSinkAttention, torch.autograd.Function)
         assert issubclass(module._ChunkedSparseMLA, torch.autograd.Function)
+
+
+@pytest.mark.parametrize("chunk", ["100", "4"])
+def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
+    # The unsloth_zoo sparse kernel route (its torch backend stands in for the GPU kernels here) gives
+    # the chunked path's output and gradients, with the indexer's future fill-in keys dropped.
+    import functools
+
+    from unsloth.utils import ulysses_deepseek as ud
+
+    sparse_attention = pytest.importorskip("unsloth_zoo.sparse_attention")
+    if not hasattr(sparse_attention, "sparse_gqa_attn"):
+        pytest.skip("unsloth_zoo without sparse_gqa_attn")
+    monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", chunk)
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 2, 12, 8, generator = g)
+    k = torch.randn(1, 2, 12, 8, generator = g)
+    v = torch.randn(1, 2, 12, 6, generator = g)
+    # Distinct keys per row like torch.topk, its own key first; early rows list future keys, as the
+    # indexer does when fewer than topk keys are visible.
+    rows = []
+    for i in range(12):
+        rest = torch.randperm(12, generator = g)
+        rows.append(torch.cat([torch.tensor([i]), rest[rest != i][:4]]))
+    topk = torch.stack(rows).unsqueeze(0).int()
+
+    def run(route):
+        leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+        if route:
+            fn = functools.partial(sparse_attention.sparse_gqa_attn, backend = "torch")
+            monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: (fn, lambda *a: True))
+            monkeypatch.setattr(ud, "_kernel_device_ok", lambda q: True)
+        else:
+            monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: None)
+        out = ud._sparse_mla_attention(*leaves, topk, 0.3, 0.0, True)
+        out.square().sum().backward()
+        return out.detach(), [x.grad for x in leaves]
+
+    out_ref, grads_ref = run(False)
+    out, grads = run(True)
+    torch.testing.assert_close(out, out_ref, rtol = 1e-5, atol = 1e-6)
+    for got, want in zip(grads, grads_ref):
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
