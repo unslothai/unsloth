@@ -9770,10 +9770,7 @@ def validate_loftq_config(
         )
 
     if bias != "none":
-        logger.warning_once(
-            f"Unsloth: bias = `none` is supported for fast patching. You are using bias = {bias}.\n"
-            f"Unsloth will patch all other layers, except LoRA matrices, causing a performance hit."
-        )
+        logger.warning_once(f"Unsloth: bias = {bias} also trains the base layers' existing biases.")
 
     validate_init_lora_weights(init_lora_weights, model, r)
 
@@ -10571,8 +10568,27 @@ def _merged_torchao_config_for_peft_qat(model):
     return TorchAoConfig(quant_type = ModuleFqnToConfig(module_to_fqn_dict), **kwargs)
 
 
-# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device).
-_TORCHAO_CONVERT_DEVICE = []
+class _ThreadStack(threading.local):
+    """A per-thread list (append / pop / [-1] / truth): one export's setting never reaches another thread's."""
+
+    def __init__(self):
+        self.items = []
+
+    def append(self, item):
+        self.items.append(item)
+
+    def pop(self):
+        return self.items.pop()
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+    def __len__(self):
+        return len(self.items)
+
+
+# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device), per thread.
+_TORCHAO_CONVERT_DEVICE = _ThreadStack()
 
 
 def _convert_module_by_module(model, base_config, filter_fn, device):
@@ -13672,6 +13688,20 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
         except Exception:
             swapper.remove()
             raise
+    if swapper is not None:
+        # Swapped weights leave the GPU between uses: drop their int8 codes (a trainer re-plan swaps prepared layers).
+        try:
+            from .gguf_packed import _drop_gguf_int8
+            for i in getattr(swapper, "indices", ()):
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        except ImportError:
+            pass
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper

@@ -2290,7 +2290,8 @@ def fast_linear_forward(
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
     # Forward AD: the decode kernels below drop or reject tangents (callers use the return value, not `out`).
-    if q_len != 1 or (not _is_compiling() and _forward_ad_active()):
+    # Asked only for one-row calls, so prefill graphs carry no forward-AD guard; compiled decode checks it too.
+    if q_len != 1 or _forward_ad_active():
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
         result = matmul_lora(
             X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)
@@ -2424,12 +2425,37 @@ def _functorch_wrapped(*tensors):
     return check is not None and any(check(t) for t in tensors)
 
 
+def _autocast_available(device_type):
+    check = getattr(torch.amp.autocast_mode, "is_autocast_available", None)
+    if check is not None:
+        return check(device_type)
+    return device_type in ("cuda", "cpu", "xpu", "mps", "hpu", "xla")
+
+
+def _lora_16bit_autocast_swap(X, W, W_quant):
+    """bf16 X under an fp16 autocast, base weight in bf16. An fp16 X keeps the bf16 autocast: its range holds a base
+    product past fp16's before the LoRA term cancels it."""
+    # Meta and other devices without autocast raise in is_autocast_enabled, eager and compiled.
+    if (
+        X.dtype is not torch.bfloat16
+        or not _autocast_available(X.device.type)
+        or not _shim_autocast_mismatch(X)
+    ):
+        return False
+    if torch.get_autocast_dtype(X.device.type) is not torch.float16:
+        return False
+    base = _quant_state_dtype(W_quant) if W_quant is not None else W.dtype
+    return base is X.dtype
+
+
 def _lora_first_addmm(X, Wt, XA, Bt, alpha):
     # alpha * XA @ Bt into a fresh buffer (beta 0 never reads it), then the base GEMM accumulates onto it.
     # Wrapped tensors only exist inside an active torch.func transform.
     if _functorch_active() and _functorch_wrapped(X, Wt, XA, Bt):
         out = torch.addmm(XA.new_zeros(1), XA, Bt, beta = 0, alpha = alpha)
-        return torch.addmm(out, X, Wt)
+        out = torch.addmm(out, X, Wt)
+        # Functional addmm follows an autocast; the in-place path below keeps X's dtype.
+        return out if out.dtype is X.dtype else out.to(X.dtype)
     out = torch.empty((X.shape[0], Wt.shape[1]), dtype = X.dtype, device = X.device)
     # Both updates mutate the plain buffer; a subclass operand's returned type is kept for the result.
     return _accumulated(out.addmm_(XA, Bt, alpha = alpha, beta = 0), out.addmm_(X, Wt))
@@ -2529,6 +2555,8 @@ def addmm_(
         and type(alpha) in (int, float)
         # The op returns nothing, so a subclass operand takes the method below, which returns its type.
         and not _lora_subclass(out, A, B)
+        # The op has no forward-mode rule: under forward AD it would drop the update's tangent.
+        and not _forward_ad_active()
     ):
         torch.ops.unsloth.addmm_(out, A, B, alpha, beta)
         return out
@@ -2657,6 +2685,28 @@ def matmul_lora(
     # converted before this call); _lora_fused_ok decides the rest.
     # fused_checked: the dtype the caller already ran _lora_fused_ok(W, W_quant, dtype) for, True.
     dtype = X.dtype
+    if (
+        A is not None
+        and (_is_compiling() or _forward_ad_active())
+        and _lora_16bit_autocast_swap(X, W, W_quant)
+        and _forward_ad_active()
+    ):
+        # bf16 X under an fp16 autocast: fp32 tangents and an fp16 base product that can overflow, so forward AD
+        # computes in bf16. Eager asks forward AD first (cheap); compiled asks the dtypes first (no guard otherwise).
+        with torch.autocast(X.device.type, enabled = False):
+            return matmul_lora(
+                X,
+                W,
+                W_quant,
+                A,
+                B,
+                s,
+                out = out,
+                use_global_buffer = use_global_buffer,
+                XA = XA,
+                fused = fused,
+                fused_checked = fused_checked,
+            )
 
     if X.dim() == 3:
         batch, seq_len, d = X.shape
@@ -2727,6 +2777,10 @@ def matmul_lora(
     elif lora_first:
         if XA is None:
             XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
+        if XA.dtype is not dtype:
+            # An autocast to another dtype returned XA in that dtype; the in-place accumulates below are not
+            # autocast, and the result keeps X's dtype as the decode path does.
+            XA = XA.to(dtype)
         B = B.t() if B.dtype is dtype else B.t().to(dtype)
         if getattr(type(W_quant), "_unsloth_fp8_dgrad", False):
             out = W_quant.lora_first(X, W, XA, B, s, out = out)
@@ -2776,8 +2830,13 @@ def matmul_lora(
                 # block compile. Export lands here too, so torch.func works on the exported program.
                 out = torch.addmm(XA.new_zeros(1), XA, B, beta = 0, alpha = s)
                 out = torch.addmm(out, X, W.t())
+                if out.dtype is not dtype:
+                    # Functional addmm follows an autocast; the eager in-place route keeps X's dtype.
+                    out = out.to(dtype)
         A = None
-    elif out is None and _dequant_cache.traced_route(W, W_quant):
+    elif out is None and _dequant_cache.traced_route(W, W_quant) and not _forward_ad_active():
+        # The opaque NF4 op has no forward-mode rule: under forward AD the dense route below keeps the tangent.
+        # Checked after the NF4 route, so a dense projection's graph gets no forward-AD guard.
         out = _dequant_cache.nf4_matmul(X, W, W_quant)
     else:
         W = _dequant_cache.dequantize(
@@ -2791,6 +2850,14 @@ def matmul_lora(
         A, B = A.t(), B.t()
         if XA is None:
             XA = torch_matmul(X, A.to(dtype))
-        out = addmm_(out, XA, B.to(dtype), alpha = s)
+        # Under an autocast to another dtype the base GEMM and XA come back in that dtype, and the in-place addmm_
+        # is not autocast: the LoRA term accumulates in the base GEMM's dtype (as PEFT adds it under autocast), then
+        # the result takes X's dtype, as fast_linear_forward's decode path does.
+        acc = out.dtype
+        if XA.dtype is not acc:
+            XA = XA.to(acc)
+        out = addmm_(out, XA, B.to(acc), alpha = s)
+        if acc is not dtype:
+            out = out.to(dtype)
 
     return out.view(batch, seq_len, -1) if reshape else out

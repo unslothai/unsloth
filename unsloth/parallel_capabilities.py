@@ -1125,6 +1125,13 @@ _MOE_PP_MM_CASES = {
     ("lora+experts", False): "lora_experts_aux_off_gpipe",
     ("lora", False): "lora_aux_off_1f1b",
 }
+# Block compile x pp evidence (GPU only): expert LoRA on, router aux loss off.
+_MOE_PP_BLOCK_COMPILE = {
+    ("qwen4_exp", "lora+experts", False): (
+        "tests/test_pp_block_compile_qwen4exp_nccl.py::test_pp2_block_compiled_qwen4exp_matches_one_process"
+        "[1f1b|gpipe]"
+    ),
+}
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
 # fp64 against one process, the idle-expert hook and one AdamW step. HF checkpointing only (no Unsloth checkpoint run).
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1534,7 +1541,23 @@ def _moe_cells():
                                     "use_gradient_checkpointing = True (not 'unsloth') runs the measured cell",
                                 )
                             )
-                        if not evidence[2].startswith("eager:"):
+                        block_compile = (
+                            _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
+                            if mode == "pp"
+                            else None
+                        )
+                        if block_compile:
+                            cells.append(
+                                Cell(
+                                    name + ", block compile",
+                                    {**match, "compile": ("block",), "pp": (2,)},
+                                    evidence[0],
+                                    evidence[1],
+                                    block_compile,
+                                    min_torch = BLOCK_COMPILE_TORCH,
+                                )
+                            )
+                        elif not evidence[2].startswith("eager:"):
                             cells.append(
                                 Cell(
                                     name + ", block compile",

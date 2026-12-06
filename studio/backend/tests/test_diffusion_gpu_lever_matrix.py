@@ -517,6 +517,21 @@ def card_sim(p: GpuProfile, model: Any = "profile"):
     ):
         return torch.empty(size, dtype = dtype or torch.int64)
 
+    real_generator, real_rand, real_randn = torch.Generator, torch.rand, torch.randn
+
+    def cpu_generator(device = None):
+        return real_generator()
+
+    def cpu_draw(fn):
+        def draw(
+            *a,
+            device = None,
+            **k,
+        ):
+            return fn(*a, **k)
+
+        return draw
+
     def to_device(self, *a, **k):
         if a and isinstance(a[0], (torch.device, str)) and str(a[0]).startswith("cuda"):
             return self
@@ -567,7 +582,13 @@ def card_sim(p: GpuProfile, model: Any = "profile"):
                 empty_cache = lambda: None,
                 device = lambda *a, **k: _contextlib.nullcontext(),
             ),
-            _pinned(torch, randint = lazy_randint),
+            _pinned(
+                torch,
+                randint = lazy_randint,
+                Generator = cpu_generator,
+                rand = cpu_draw(real_rand),
+                randn = cpu_draw(real_randn),
+            ),
             _pinned(torch.Tensor, to = to_device),
         ):
             yield sim
