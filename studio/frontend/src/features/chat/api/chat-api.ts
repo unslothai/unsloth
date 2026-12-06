@@ -1395,6 +1395,22 @@ export async function getChatAgentsMd(
   return parseJsonOrThrow<AgentsMdRecord>(response);
 }
 
+export type ProjectInstructionsRecord = {
+  text: string;
+  source: "text" | "file";
+  fileError?: string | null;
+};
+
+/** What a project's chats are sent as its instructions, and why a set file is not used. */
+export async function getChatProjectInstructions(
+  projectId: string,
+): Promise<ProjectInstructionsRecord> {
+  const response = await authFetch(
+    `/api/chat/projects/${encodeURIComponent(projectId)}/instructions`,
+  );
+  return parseJsonOrThrow<ProjectInstructionsRecord>(response);
+}
+
 export type ProjectFileEntry = {
   name: string;
   kind: "dir" | "file";

@@ -20,6 +20,8 @@ export interface ProjectRecord {
   id: string;
   name: string;
   instructions?: string;
+  /** Relative to the project folder; when it reads, chats get it instead of `instructions`. */
+  instructionsFile?: string | null;
   mcpServerIds?: string[] | null;
   rootPath?: string | null;
   sandboxPath?: string | null;
