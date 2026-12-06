@@ -102,3 +102,23 @@ def test_router_is_primed_and_keeps_its_replay_hook(replay, make_router, router_
         router = getattr(layer, router_name)
         assert router._forward_hooks, "the replay hook was removed"
         assert router._unsloth_replay_formula == formula
+
+
+def test_prime_input_stays_on_cpu_under_a_default_device(replay):
+    # The synthetic routing input is drawn on the CPU (its generator's device) and then moved to the router, so
+    # torch.set_default_device("cuda" / "meta") neither mismatches the generator nor yields an empty input.
+    model = _Model(Gemma4TextRouter, "router")
+    before = routing_replay_hook_snapshot(model)
+    assert rr.install_routing_replay(model, None, types.SimpleNamespace(pad_token_id = 0)) == LAYERS
+    torch.set_default_device("meta")
+    try:
+        with warnings.catch_warnings(record = True) as caught:
+            warnings.simplefilter("always")
+            prepare_routing_replay(model, before)
+    finally:
+        torch.set_default_device(None)
+    off = [str(w.message) for w in caught if "routing replay is off" in str(w.message)]
+    assert not off, off
+    for layer in model.model.layers:
+        assert layer.router._forward_hooks, "the replay hook was removed"
+        assert layer.router._unsloth_replay_formula == "probs_renorm"
