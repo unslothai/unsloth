@@ -151,10 +151,10 @@ def _trl_has_server_tool_loop():
     except Exception:
         return False
     ns = _load()
-    return (
-        ns["_unsloth_sync_server_tool_loop"](loop) != loop
-        and ns["_unsloth_rank_count_process_slice"](gen) != gen
-    )
+    # Markers, not `!= source`: after `import unsloth` both may already be rewritten.
+    return "_unsloth_tool_engine_spans_ranks" in ns["_unsloth_sync_server_tool_loop"](
+        loop
+    ) and "_unsloth_rank_counts" in ns["_unsloth_rank_count_process_slice"](gen)
 
 
 @pytest.mark.skipif(
