@@ -151,7 +151,13 @@ def staged_output(out_dir: Path):
         refuse_symlink()
         # The last model's companions must not survive beside the new weights (REAP's report
         # included: a pruned conversion stages a fresh one).
-        for name in ("model.q4nx", "config.json", "reap_report.json", *TOKENIZER_FILES):
+        for name in (
+            "model.q4nx",
+            *CONFIG_FILES,
+            SOURCE_FILE,
+            "reap_report.json",
+            *TOKENIZER_FILES,
+        ):
             (out_dir / name).unlink(missing_ok = True)
         for path in staging.iterdir():
             os.replace(path, out_dir / path.name)
@@ -318,7 +324,13 @@ def _vocab_id(tokenizer_json: dict, token) -> Optional[int]:
         if added.get("content") == token:
             return added.get("id")
     vocab = (tokenizer_json.get("model") or {}).get("vocab")
-    return vocab.get(token) if isinstance(vocab, dict) else None
+    if isinstance(vocab, dict):
+        return vocab.get(token)
+    if isinstance(vocab, list):
+        for index, entry in enumerate(vocab):
+            if isinstance(entry, (list, tuple)) and entry and entry[0] == token:
+                return index
+    return None
 
 
 def write_flm_tokenizer_config(out_dir: Path, *configs: Optional[dict]) -> None:
@@ -329,10 +341,17 @@ def write_flm_tokenizer_config(out_dir: Path, *configs: Optional[dict]) -> None:
     tokenizer_json = (
         json.loads(tokenizer_path.read_text(encoding = "utf-8")) if tokenizer_path.is_file() else {}
     )
+    expanded_configs = []
+    for config in configs:
+        if isinstance(config, dict):
+            expanded_configs.append(config)
+            text_config = config.get("text_config")
+            if isinstance(text_config, dict):
+                expanded_configs.append(text_config)
     eos = _token_ids(_vocab_id(tokenizer_json, tokenizer_config.get("eos_token")))
     eos += _token_ids(tokenizer_config.get("eos_token_id"))
-    for config in configs:
-        eos += _token_ids((config or {}).get("eos_token_id"))
+    for config in expanded_configs:
+        eos += _token_ids(config.get("eos_token_id"))
     if not eos:
         raise RuntimeError("FastFlowLM needs the end-of-sequence token id, and none was found.")
     tokenizer_config["eos_token_id"] = list(dict.fromkeys(eos))
@@ -340,8 +359,8 @@ def write_flm_tokenizer_config(out_dir: Path, *configs: Optional[dict]) -> None:
         tokenizer_config.get("bos_token_id")
     ):
         bos = _token_ids(_vocab_id(tokenizer_json, tokenizer_config["bos_token"]))
-        for config in configs:
-            bos += _token_ids((config or {}).get("bos_token_id"))
+        for config in expanded_configs:
+            bos += _token_ids(config.get("bos_token_id"))
         if not bos:
             raise RuntimeError("FastFlowLM needs the bos_token id, and none was found.")
         tokenizer_config["bos_token_id"] = bos[0]
