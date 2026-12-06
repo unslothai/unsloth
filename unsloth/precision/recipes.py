@@ -274,6 +274,61 @@ _add(
 )
 _add(
     Recipe(
+        name = "int8_rotated_full",
+        kind = "float8_training",
+        modes = ("full",),
+        fwd = GemmPolicy(_op("int8", "row", rht = True), _op("int8", "row", rht = True)),
+        dgrad = GemmPolicy(_op("int8", "row"), _op("int8", "row", rht = True)),
+        wgrad = HP,
+        hp_layers = _HP_FP8,
+        grad_scaler = "per_dtype",
+        input_dtypes = ("bf16", "fp16"),
+        compile = "opaque",
+        backend = "unsloth.kernels.int8_training (float8_training = 'int8' with full_finetuning = True)",
+        gates = {
+            "sm75": Gate(
+                "unprobed", "T4: the cuBLAS int8 path of int8 LoRA, never timed for full finetuning"
+            ),
+            "sm80": Gate(
+                "explicit",
+                evidence = (
+                    "RTX 3090 (sm_86, GeForce: half-rate FP32 accumulation, no fp8), Qwen3-1.7B full "
+                    "finetuning, bs 4 x 2048, adamw_8bit, block compile on, 200 steps, 3 runs per arm: 1.490 s "
+                    "vs 1.984 s bf16 step (1.33x; bf16 A/A 0.8% over 5 runs), peak memory 12.24 vs 12.17 GiB. "
+                    "Eval loss +0.17-0.31% with the int8 forward (bf16 seed band 0.05%); the trained weights "
+                    "evaluated with bf16 GEMMs +0.05-0.11%. Projection GEMMs alone at 8192 tokens: 1.44x / "
+                    "1.49x / 1.58x bf16 over Qwen3-1.7B / 4B / 8B layers. A100 and non-GeForce sm86 share "
+                    "this gate untimed"
+                ),
+            ),
+            "sm89": Gate(
+                "unprobed",
+                "L4 / RTX 40: not timed for full finetuning (int8 LoRA: RTX 4090 1.60-1.65x bf16)",
+            ),
+            "sm90": Gate("unprobed", "H100 is not available to test on"),
+            "sm100": Gate("unprobed", "B200: correctness only, never timed"),
+            "sm120": Gate(
+                "explicit",
+                evidence = "RTX 5090 (GeForce: FP32-accumulate bf16 / fp8 tensor paths run at half rate), Qwen3-1.7B "
+                "full finetuning, bs 4 x 2048, adamw_8bit, block compile on, 200 steps, 3 runs per arm: "
+                "0.537 s vs 0.692 s bf16 step (1.29x; bf16 A/A 0.25%, int8 0.02%), peak memory 12.28 vs "
+                "12.21 GiB. Eval loss +0.17-0.25% with the int8 forward (bf16 seed band 0.06%); the trained "
+                "weights evaluated with bf16 GEMMs +0.01-0.10%. float8_training = True on the same card: "
+                "1.34x, eval loss +0.41%. Projection GEMMs alone at 8192 tokens (forward + input gradient "
+                "int8, weight gradient bf16): 1.43x / 1.50x / 1.56x bf16 over Qwen3-1.7B / 4B / 8B layers",
+            ),
+            "rocm": Gate(
+                "refused",
+                "the int8 kernels are CUDA Triton only (gfx1151: int8 GEMMs at or below bf16, see "
+                "int8_lora_rotated)",
+            ),
+        },
+        notes = "weight quantized every forward (it trains); codes reused for the input gradient; nothing "
+        "cached across steps; the 1/64 rows with the largest |x| (packed-sequence attention sinks) run 16-bit",
+    )
+)
+_add(
+    Recipe(
         name = "fp8_blockwise",
         kind = "float8_training",
         fwd = GemmPolicy(_op(E4M3, "block1x128"), _op(E4M3, "block128x128")),
