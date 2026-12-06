@@ -18734,6 +18734,12 @@ def _render_page(page, max_chars: int | None = None) -> str:
     return _truncate_page_text(site_links.strip(text), max_chars)
 
 
+def _is_ddgs_servfail(exc: BaseException) -> bool:
+    # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
+    message = str(exc)
+    return message.startswith("DNSError:") and " > DNS error: error response: Server Failure" in message
+
+
 def _search_failure_message(exc: BaseException, timeout: int) -> str:
     """ddgs raises for empty sweeps too, so a generic Search failed message would misreport them."""
     name = type(exc).__name__
@@ -18754,6 +18760,11 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
     if name == "TimeoutException":
         budget = f" within {timeout}s" if timeout else ""
         return f"Search failed: the search engines did not respond{budget}."
+    if _is_ddgs_servfail(exc):
+        return (
+            "Search failed: a DNS lookup failed while contacting a search engine. "
+            "Check your network or VPN DNS settings, or read a known URL directly."
+        )
     # Only the base exception, so a subclass that happens to quote the phrase stays an error.
     if name == "DDGSException" and _DDGS_EMPTY_SWEEP in str(exc):
         return EMPTY_SEARCH_RESULTS[0]
@@ -18947,8 +18958,7 @@ def _ddgs_http1_replay(args, kwargs, config):
 
 
 def _install_ddgs_http1_retry() -> None:
-    """Replay a ddgs request once over plain HTTP/1.1 after a connection reset (#12638): primp has
-    no HTTP/1.1-only mode. Successful requests are untouched; wraps each class once; never raises."""
+    """Retry a connection reset or primp DNS SERVFAIL once with httpx and its system resolver."""
     try:
         import inspect
 
@@ -19005,7 +19015,8 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
             return orig_request(self, *args, **kwargs)
         except Exception as exc:
             config = getattr(self, "_unsloth_http1_config", None)
-            if config is None or not _is_connection_reset(exc):
+            dns_servfail = _is_ddgs_servfail(exc)
+            if config is None or not (dns_servfail or _is_connection_reset(exc)):
                 raise
             timeout = config.get("timeout")
             if timeout:
@@ -19013,6 +19024,13 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
                 if timeout <= 0:
                     raise
             client = getattr(self, "client", None)
+            proxy = config.get("proxy")
+            if dns_servfail:
+                import httpx
+
+                # primp may have taken its proxy from the environment. Keep it on the DNS retry.
+                proxy = proxy or getattr(client, "proxy", None)
+                timeout = httpx.Timeout(timeout, connect = _search_connect_timeout(timeout))
             # httpx's jar only: primp 0.15 (ddgs 9.8.0) get_cookies aborts the process on a miss.
             cookies = getattr(client, "cookies", None)
             # httpx may lack primp's zstd decoder, so let it pick accept-encoding.
@@ -19021,7 +19039,7 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
             replay = {
                 "headers": headers,
                 "cookies": cookies,
-                "proxy": config.get("proxy"),
+                "proxy": proxy,
                 "timeout": timeout,
                 "verify": config.get("verify", True),
                 "follow_redirects": follow_redirects,
