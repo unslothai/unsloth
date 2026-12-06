@@ -5880,6 +5880,151 @@ _torch_index_url_is_rocm() {
     esac
 }
 
+# Opt-in (#12248): a second venv holding the other vendor's torch on a mixed NVIDIA+AMD host,
+# so one install can run jobs on both cards. Parsed like _rocm_torch_explicitly_requested.
+_second_vendor_torch_requested() {
+    case "$(printf '%s' "${UNSLOTH_SECOND_VENDOR_TORCH:-}" \
+            | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# The vendor the main venv did NOT get: rocm, cuda, or failure (cpu, xpu). From the index leaf,
+# or, for a mirror whose leaf names no flavor, from the torch the main venv actually imports.
+_second_vendor_for_index() {  # main index URL, main venv python
+    if _torch_index_url_is_rocm "${1:-}"; then
+        echo cuda
+        return 0
+    fi
+    case "$(_torch_index_url_leaf "${1:-}")" in
+        cu[0-9]*) echo rocm; return 0 ;;
+        cpu|xpu) return 1 ;;
+    esac
+    [ -n "${2:-}" ] || return 1
+    _svf=$(_run_bounded --secs 120 "$2" -I -c \
+        "import torch; print('UNSLOTH_SVF=%s' % ('cuda' if torch.version.hip else 'rocm' if torch.version.cuda else ''))" \
+        2>/dev/null | sed -n 's/^UNSLOTH_SVF=//p' | tail -n 1) || _svf=""
+    [ -n "$_svf" ] || return 1
+    echo "$_svf"
+}
+
+# Index URL for the second venv, or failure when this host has no index for the other vendor.
+# Reuses get_torch_index_url with the vendor forced; the main venv's pins do not carry over.
+_second_vendor_torch_index_url() {  # vendor
+    _svt_url="${UNSLOTH_SECOND_VENDOR_TORCH_INDEX_URL:-}"
+    _svt_url="${_svt_url#"${_svt_url%%[![:space:]]*}"}"; _svt_url="${_svt_url%"${_svt_url##*[![:space:]]}"}"
+    if [ -n "$_svt_url" ]; then
+        _trim_index_path_slashes "$_svt_url"
+        return 0
+    fi
+    case "${1:-}" in
+        rocm)
+            _svt_url=$(UNSLOTH_TORCH_INDEX_URL= UNSLOTH_TORCH_INDEX_FAMILY= UNSLOTH_FORCE_ROCM_TORCH=1 \
+                get_torch_index_url) || return 1
+            _torch_index_url_is_rocm "$_svt_url" || return 1
+            ;;
+        cuda)
+            _svt_url=$(UNSLOTH_TORCH_INDEX_URL= UNSLOTH_TORCH_INDEX_FAMILY= UNSLOTH_FORCE_ROCM_TORCH=0 \
+                get_torch_index_url) || return 1
+            case "$(_torch_index_url_leaf "$_svt_url")" in
+                cu[0-9]*) : ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+    echo "$_svt_url"
+}
+
+# Index, then torch / torchvision / torchaudio specs, one per line: the second venv gets the
+# main venv's per-arch ROCm routing and cu130 window. An override URL is taken as is.
+_second_vendor_torch_plan() {  # vendor
+    _svp_url=$(_second_vendor_torch_index_url "$1") || return 1
+    _svp_torch="torch>=2.4,<${_TORCH_CEILING}"
+    _svp_tv="torchvision>=0.19,<${_TORCHVISION_CEILING}"
+    _svp_ta="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
+    _svp_pin=$(printf '%s' "${UNSLOTH_SECOND_VENDOR_TORCH_INDEX_URL:-}" | tr -d '[:space:]')
+    if [ -z "$_svp_pin" ] && [ "$1" = rocm ]; then
+        # Defined inside the main venv's pin guard: a pinned main index never defines it.
+        if ! command -v _amd_route_rocm_torch_index >/dev/null 2>&1; then
+            echo "[WARN] The main torch index is pinned, so the second venv cannot route its ROCm index per GPU arch; set UNSLOTH_SECOND_VENDOR_TORCH_INDEX_URL." >&2
+            return 1
+        fi
+        (
+            TORCH_INDEX_URL="$_svp_url"
+            _torch_index_leaf=$(_torch_index_url_leaf "$_svp_url")
+            TORCH_CONSTRAINT="$_svp_torch"
+            TORCHVISION_CONSTRAINT="$_svp_tv"
+            TORCHAUDIO_CONSTRAINT="$_svp_ta"
+            _amd_gpu_radeon=false
+            _amd_route_rocm_torch_index >&2
+            printf '%s\n' "$TORCH_INDEX_URL" "$TORCH_CONSTRAINT" "$TORCHVISION_CONSTRAINT" "$TORCHAUDIO_CONSTRAINT"
+        )
+        return
+    fi
+    if [ -z "$_svp_pin" ] && [ "$1" = cuda ] && [ "$(_cu130_torch213_route "$_svp_url")" = yes ]; then
+        _svp_torch="$_CU130_NEW_INSTALL_TORCH"
+        _svp_tv="torchvision>=0.28.0,<0.29.0"
+    fi
+    printf '%s\n' "$_svp_url" "$_svp_torch" "$_svp_tv" "$_svp_ta"
+}
+
+# Never fails the install: the main venv is already complete when this runs.
+_install_second_vendor_torch() {  # main venv python, main index URL
+    _svt_record="$STUDIO_HOME/second_torch_venv.json"
+    if ! _svt_vendor=$(_second_vendor_for_index "$2" "$1"); then
+        substep "[WARN] UNSLOTH_SECOND_VENDOR_TORCH is set, but the main venv has no CUDA or ROCm torch to pair with; skipping the second venv." "$C_WARN"
+        return 0
+    fi
+    if ! _svt_plan=$(_second_vendor_torch_plan "$_svt_vendor") || [ -z "$_svt_plan" ]; then
+        substep "[WARN] UNSLOTH_SECOND_VENDOR_TORCH is set, but no $_svt_vendor PyTorch index fits this host; skipping the second venv." "$C_WARN"
+        substep "[WARN] Set UNSLOTH_SECOND_VENDOR_TORCH_INDEX_URL to choose one and re-run." "$C_WARN"
+        return 0
+    fi
+    _svt_index=$(printf '%s\n' "$_svt_plan" | sed -n 1p)
+    _svt_torch=$(printf '%s\n' "$_svt_plan" | sed -n 2p)
+    _svt_tv=$(printf '%s\n' "$_svt_plan" | sed -n 3p)
+    _svt_ta=$(printf '%s\n' "$_svt_plan" | sed -n 4p)
+    _svt_dir="$STUDIO_HOME/unsloth_studio_$_svt_vendor"
+    if [ -e "$_svt_dir" ] && [ ! -f "$_svt_dir/.unsloth-second-torch-owned" ]; then
+        substep "[WARN] $_svt_dir exists and was not made by this installer; leaving it and skipping the second venv." "$C_WARN"
+        return 0
+    fi
+    step "torch" "second venv ($_svt_vendor)"
+    substep "$_svt_dir ($(_strip_index_url_credentials "$_svt_index"))"
+    # The record goes first, so a failed rebuild never leaves it pointing at a half-built venv.
+    if ! rm -f "$_svt_record" 2>/dev/null || ! rm -rf "$_svt_dir" 2>/dev/null; then
+        substep "[WARN] could not clear the previous $_svt_vendor second venv at $_svt_dir; leaving it and skipping the rebuild." "$C_WARN"
+        return 0
+    fi
+    _svt_py="$_svt_dir/bin/python"
+    if ! run_install_cmd "create second venv ($_svt_vendor)" uv venv --python "$1" "$_svt_dir" \
+       || ! : > "$_svt_dir/.unsloth-second-torch-owned" \
+       || ! run_install_cmd_retry "install PyTorch ($_svt_vendor, second venv)" uv pip install --python "$_svt_py" \
+            "$_svt_torch" "$_svt_tv" "$_svt_ta" --default-index "$_svt_index"; then
+        substep "[WARN] could not build the $_svt_vendor second venv; the main install is unaffected." "$C_WARN"
+        return 0
+    fi
+    # The python writes its own record, so the path and version are what actually imports.
+    if ! _run_bounded --secs 120 "$_svt_py" -I -c '
+import json, os, sys, torch
+vendor, index_url, out = sys.argv[1:4]
+ok = {"rocm": torch.version.hip, "cuda": torch.version.cuda}[vendor]
+if not ok:
+    sys.exit("torch %s is not a %s build" % (torch.__version__, vendor))
+tmp = out + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump({"schema": 1, "vendor": vendor, "python": sys.executable, "venv": sys.prefix,
+               "torch_version": torch.__version__, "index_url": index_url}, f, indent=2)
+os.replace(tmp, out)
+' "$_svt_vendor" "$(_strip_index_url_credentials "$_svt_index")" "$_svt_record"; then
+        substep "[WARN] the $_svt_vendor second venv installed but its torch did not import as a $_svt_vendor build; not recording it." "$C_WARN"
+        return 0
+    fi
+    substep "recorded in $_svt_record"
+}
+
 # HIP reads CUDA_VISIBLE_DEVICES when HIP_VISIBLE_DEVICES is unset, so "" hides the AMD card.
 _warn_if_cuda_mask_hides_amd() {
     _cvd_hides_nvidia || return 0
@@ -6789,6 +6934,8 @@ _venv_torch_rocm_below() {
 
 # ── Strix Halo / Strix Point: route to the AMD arch-specific index ───────────
 # gfx1151/gfx1150 need torch 2.11+rocm7.13 from repo.amd.com; older generic indexes lack the fixes (#7264).
+# A function so the second-vendor venv (#12248) routes its ROCm index the same way.
+_amd_route_rocm_torch_index() {
 case "$_torch_index_leaf" in
     rocm[0-9]*)
         # Re-declared because test_rocm_support.py lifts this arm out whole (set -u).
@@ -7037,6 +7184,8 @@ case "$_torch_index_leaf" in
         fi
         ;;
 esac
+}  # end _amd_route_rocm_torch_index
+_amd_route_rocm_torch_index
 fi  # _torch_index_pinned guard (Radeon + Strix reroute)
 # New installs on this route get 2.13; preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
@@ -8420,6 +8569,11 @@ if [ -n "${UNSLOTH_CI_SOURCE_OVERLAY:-}" ]; then
     substep "CI: overlaying source checkout (editable, no deps): $UNSLOTH_CI_SOURCE_OVERLAY"
     run_install_cmd_retry "overlay CI source checkout" uv pip install --python "$_VENV_PY" \
         --no-deps -e "$UNSLOTH_CI_SOURCE_OVERLAY"
+fi
+
+# ── Opt-in: the other vendor's torch in its own venv (mixed NVIDIA+AMD hosts, #12248) ──
+if [ "$SKIP_TORCH" = false ] && { [ "$OS" = "linux" ] || [ "$OS" = "wsl" ]; } && _second_vendor_torch_requested; then
+    _install_second_vendor_torch "$_VENV_PY" "$TORCH_INDEX_URL"
 fi
 
 # ── Run studio setup ──
