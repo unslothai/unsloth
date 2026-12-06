@@ -911,6 +911,17 @@ def _warm_key(dtype: Any) -> str:
     return f"warm|{_dtype_name(dtype)}"
 
 
+def _prepare_triton() -> None:
+    """Triton's per-process CPU work for a first load (hashing its own sources, importing gluon), done before the
+    capture hold so a cached warm-up holds the card only for its launches (1.75 s -> 0.26 s on an A100)."""
+    try:
+        from triton.runtime.cache import triton_key
+        triton_key()
+        import triton.experimental.gluon  # noqa: F401
+    except Exception:  # noqa: BLE001 - an older Triton: the warm-up pays it under the hold
+        pass
+
+
 def _triton_setup() -> dict:
     """What decides a Triton cache hit beyond the sources: its cache dir and every TRITON_* setting."""
     from .diffusion_vae_prebuild import _triton_cache_dir
@@ -1075,6 +1086,8 @@ def run_idle_job(job: _IdleJob) -> None:
     try:
         key = (_index(job.device), _dtype_name(job.dtype))
         tries = 0
+        if job.fast:
+            _prepare_triton()
         while key not in _WARM and not job.cancelled:
             if not job.fast and not _wait_idle(job):
                 return

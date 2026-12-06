@@ -1256,3 +1256,25 @@ def test_recorded_files_are_this_cards_with_their_group_manifests(monkeypatch, w
         wino, "kernels", lambda: types.SimpleNamespace(**{n: fn for n in wino._KERNEL_NAMES})
     )
     assert wino._kernel_files(1) == [str(tmp_path / "__grp__k1.json"), str(tmp_path / "k1.json")]
+
+
+def test_the_cached_warm_prepares_triton_before_the_capture_hold(monkeypatch, wino, tmp_path):
+    import contextlib
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
+    wino.bind_at_load(vae, start = False)
+    order = []
+    monkeypatch.setattr(wino, "_prepare_triton", lambda: order.append("prepare"))
+
+    @contextlib.contextmanager
+    def hold(index):
+        order.append("hold")
+        yield True
+
+    monkeypatch.setattr(cg, "hold_device_off_capture", hold)
+    _no_idle_spell(monkeypatch, wino)
+    _fake_warm(monkeypatch, wino)
+    wino.run_idle_job(wino._JOB[0])
+    assert order[:2] == ["prepare", "hold"]
