@@ -480,12 +480,8 @@ def test_deactivation_during_backend_validation_blocks_the_worker_spawn(monkeypa
         constructed.append(kwargs)
         return SimpleNamespace(pid = 4321, start = lambda: None)
 
-    monkeypatch.setattr(
-        "core.training.training.validate_job_paths", validate_then_deactivate
-    )
-    monkeypatch.setattr(
-        "core.training.account_jobs.account_is_active", lambda account: active
-    )
+    monkeypatch.setattr("core.training.training.validate_job_paths", validate_then_deactivate)
+    monkeypatch.setattr("core.training.account_jobs.account_is_active", lambda account: active)
     monkeypatch.setattr(
         "core.training.training.prepare_gpu_selection", lambda *args, **kwargs: (None, None)
     )
@@ -523,17 +519,13 @@ def test_deactivation_before_the_final_fence_blocks_the_worker_spawn(monkeypatch
         return SimpleNamespace(pid = 4321, start = lambda: starts.append(True))
 
     monkeypatch.setattr("core.training.training.validate_job_paths", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        "core.training.account_jobs.account_is_active", lambda account: active
-    )
+    monkeypatch.setattr("core.training.account_jobs.account_is_active", lambda account: active)
     monkeypatch.setattr(
         "core.training.training.prepare_gpu_selection", lambda *args, **kwargs: (None, None)
     )
     monkeypatch.setattr("core.training.training._CTX.Queue", lambda: object())
     monkeypatch.setattr("core.training.training._CTX.Process", make_process)
-    monkeypatch.setattr(
-        TrainingBackend, "_open_worker_stderr_capture", lambda self: None
-    )
+    monkeypatch.setattr(TrainingBackend, "_open_worker_stderr_capture", lambda self: None)
 
     backend = TrainingBackend()
     with scheduled_training_fence(account):
