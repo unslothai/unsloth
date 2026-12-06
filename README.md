@@ -1,3 +1,67 @@
+# Unsloth Studio + Claude Desktop / Codex Desktop (unofficial fork)
+
+> **This is a personal fork of [unslothai/unsloth](https://github.com/unslothai/unsloth), not an official Unsloth AI project.** The upstream README follows below, unchanged.
+
+The fork adds desktop-agent integration to **Unsloth Studio Desktop** (macOS, Apple Silicon). The work lives on branch [`claude-desktop-app`](https://github.com/maxkongerskov/unsloth/tree/claude-desktop-app) (head `f14c6511a1`, merged with upstream `main`).
+
+**Upstream PR:** [unslothai/unsloth#15155](https://github.com/unslothai/unsloth/pull/15155) is open. It contains only the feature code, tests and strings, not the DMG or the scripts. This fork, and its test build, exist only until that PR is merged. After that, use the official Unsloth Studio.
+
+## Screenshots
+Settings → Agents → Desktop apps:
+
+<img src="https://raw.githubusercontent.com/maxkongerskov/unsloth/pr-assets/docs/pr-claude-codex-desktop/claude-desktop-card.png" width="760" alt="Claude Desktop card with per-model-option dropdowns">
+
+<img src="https://raw.githubusercontent.com/maxkongerskov/unsloth/pr-assets/docs/pr-claude-codex-desktop/codex-desktop-and-run-settings.png" width="760" alt="Codex Desktop model list and the shared context, MTP and keep-loaded run settings">
+
+## What it adds
+- **Claude Desktop:** Settings → Agents → Connect points Claude Desktop at the model loaded in Studio through a local gateway. Disconnecting, or quitting Studio, puts Claude's own configuration back.
+- **Claude Desktop model slots:** an "All" dropdown and one dropdown per Claude model option (Fable 5, Opus 5, Sonnet 5, Haiku 4.5, Sonnet 4.6), each mapped to a Studio model.
+- **Codex Desktop:** the same switch for the Codex desktop app. A list of up to 5 Studio models shows in Codex's own model picker, and each loads on demand.
+- **Synced run settings in the Agents panel:** a context window slider, keep-loaded (idle unload) and an MTP / speculative decoding toggle. Each one is the existing Studio setting (Run settings → Context Length with Remember, Model auto-switch → Unload after idle, Run settings → Speculative), synced live in both directions.
+  - The slider's range is the model's trained context.
+  - On Apple Silicon the Metal memory-guard limit is shown.
+- **Full context by default:** a model auto-loaded by Claude or Codex uses its full trained context, capped only by the memory guard, unless a smaller one was pinned. If it is still too small, you get a readable error.
+- **Prompt-cache fix:** Claude Desktop turns reuse llama.cpp's prompt cache.
+
+## Download
+Unofficial test build, built from `edf70ef` (branch [`dmg-packaging`](https://github.com/maxkongerskov/unsloth/tree/dmg-packaging): the PR branch's feature code plus the fork-only packaging). Ad-hoc signed, not notarized:
+**[Unsloth-Studio-claude-codex-desktop-edf70ef.dmg](https://github.com/maxkongerskov/unsloth/releases/download/studio-claude-codex-desktop-edf70ef/Unsloth-Studio-claude-codex-desktop-edf70ef.dmg)**. See the [release notes](https://github.com/maxkongerskov/unsloth/releases/tag/studio-claude-codex-desktop-edf70ef). It replaces the `804b20f` build, whose app was unsigned and would not open.
+
+**Self-contained: the app carries its own Studio backend.** The DMG holds only `Unsloth.app` and the Applications shortcut — no scripts, no second install step. The backend wheel this branch was built from sits inside the app, and the app installs or repairs itself onto it at first launch.
+
+## Install
+1. Quit Unsloth (menu bar → Quit). This also unloads any loaded model.
+2. Optional: keep a copy of your current app, e.g. `ditto /Applications/Unsloth.app ~/Unsloth-app-backups/Unsloth-current.app`.
+3. Open the DMG and drag `Unsloth.app` onto Applications.
+4. Open Unsloth. On the first launch the app may run a short one-time backend install/repair (a progress screen); when it finishes, Settings → Agents shows Claude Desktop, Codex Desktop and Run settings.
+
+The one-time step replaces the Studio backend installed under `~/.unsloth/studio` with this branch's, backing the previous environment up first and rolling back automatically if the install fails. 
+
+### First open: "Apple could not verify 'Unsloth'…"
+The app is ad-hoc signed and not notarized, so a downloaded copy shows *"'Unsloth' Not Opened – Apple could not verify 'Unsloth' is free of malware"*. Click **Done**, then either:
+- open **System Settings → Privacy & Security**, click **Open Anyway** next to the Unsloth message and confirm; or
+- run `xattr -dr com.apple.quarantine /Applications/Unsloth.app` in Terminal, then open Unsloth normally.
+
+Right-click → Open no longer bypasses this on current macOS. It is needed once per installed copy.
+
+Nothing else is touched:
+- your models, the Hugging Face cache (including a symlinked drive) and custom model folders;
+- the Studio database, chats and settings;
+- llama.cpp.
+
+## Roll back
+- **Backend:** quit Unsloth; the pre-repair environment is preserved by the installer and backups live in `~/Unsloth-app-backups/`.
+- **App:** put your saved copy back in `/Applications/Unsloth.app`, or reinstall the official app from [unsloth.ai](https://unsloth.ai).
+
+If Studio offers a backend update, accepting it replaces this backend with the official one; with this build installed, the app repairs it back onto the fork backend on its next start.
+
+## License
+AGPL-3.0 for Unsloth Studio, the same as upstream; see [`studio/LICENSE.AGPL-3.0`](studio/LICENSE.AGPL-3.0) and the upstream [LICENSE](LICENSE). All credit for Unsloth goes to [Unsloth AI](https://github.com/unslothai/unsloth).
+
+---
+
+## Upstream README
+
 <h1 align="center" style="margin:0;">
   <a href="https://unsloth.ai/docs#gh-light-mode-only"><img alt="Unsloth logo" src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20logo%20black%20text.png" height="76" style="max-width:100%;"></a>
   <a href="https://unsloth.ai/docs#gh-dark-mode-only"><img alt="Unsloth logo" src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20logo%20white%20text.png" height="76" style="max-width:100%;"></a>

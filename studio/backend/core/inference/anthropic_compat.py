@@ -41,6 +41,25 @@ _WEB_SEARCH_HIT = re.compile(r"^Title: (.*)\nURL: (\S+)", re.MULTILINE)
 # Claude Code's billing line varies per request and would break prefix caching.
 _BILLING_LINE = re.compile(r"\Ax-anthropic-billing-header:[^\n]*(?:\n|\Z)")
 
+_BILLING_HEADER_PREFIX = "x-anthropic-billing-header:"
+
+
+def _without_billing_header(text: str) -> str:
+    """Drop Claude Code's ``x-anthropic-billing-header: cc_version=…; cch=…;`` system line.
+
+    It is accounting for Anthropic's API, not instructions, and its ``cch`` hash changes on every
+    request. Templates render tools before the system text, so keeping it made each prompt differ
+    from the previous one right after the tool list and llama-server re-prefilled everything after it
+    (tens of thousands of tokens per Claude Desktop message). Only the Claude Desktop gateway asks
+    for this (``strip_billing_header``); other clients keep the upstream behavior.
+    """
+    if _BILLING_HEADER_PREFIX not in text:
+        return text
+    kept = [
+        line for line in text.split("\n") if not line.lstrip().startswith(_BILLING_HEADER_PREFIX)
+    ]
+    return "\n".join(kept).strip("\n")
+
 
 def web_search_tool_result_content(
     result: str, arguments: Optional[dict] = None
@@ -230,6 +249,7 @@ def anthropic_messages_to_openai(
     preserve_thinking: bool = False,
     tool_result_images: bool = True,
     tools: Optional[list] = None,
+    strip_billing_header: bool = False,
 ) -> list[dict]:
     """Convert Anthropic messages + system to OpenAI-format message dicts.
 
@@ -251,7 +271,10 @@ def anthropic_messages_to_openai(
 
     if system:
         if isinstance(system, str):
-            if system := _BILLING_LINE.sub("", system, count = 1):
+            system = _BILLING_LINE.sub("", system, count = 1)
+            if strip_billing_header:
+                system = _without_billing_header(system)
+            if system:
                 result.append({"role": "system", "content": system})
         elif isinstance(system, list):
             parts = []
@@ -265,6 +288,8 @@ def anthropic_messages_to_openai(
                 for part in parts
                 if (kept := _BILLING_LINE.sub("", part, count = 1)) or kept == part
             ]
+            if strip_billing_header:
+                parts = [text for text in map(_without_billing_header, parts) if text]
             if parts:
                 result.append({"role": "system", "content": "\n".join(parts)})
 
