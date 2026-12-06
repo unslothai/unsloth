@@ -168,8 +168,9 @@ def test_streamed_conditioner_tier_compiles_unless_opted_out():
     src = inspect.getsource(vid.VideoBackend)
     start = src.index("pin_plan = _h3_dense_pin_plan(")
     rotation_log = src.index("video.h3_denoiser_placement: %.1f GB free is under", start)
+    # 96 GB cards compile by default; the tier only the built-VAE sizing admits (80 GB) holds it unless opted in.
     held = src.index(
-        "dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held()", start
+        "dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held(", start
     )
     assert held < rotation_log
     assert "dense_compile_held = bool(denoiser_pinned)\n" not in src[start:rotation_log]
