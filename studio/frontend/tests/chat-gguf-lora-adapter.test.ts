@@ -40,7 +40,6 @@ test("reads every --lora / --lora-scaled entry llama-server takes", () => {
     ],
   );
   assert.deepEqual(attachedLoraAdapters(null), []);
-  // A flag with no value is not an adapter.
   assert.deepEqual(attachedLoraAdapters(["--lora", "--top-k", "20"]), []);
 });
 

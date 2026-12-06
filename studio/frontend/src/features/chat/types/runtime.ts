@@ -117,6 +117,5 @@ export interface ChatLoraSummary {
   sizeBytes?: number | null;
   audioType?: string | null;
   ggufBase?: string | null;
-  /** The LoRA adapter GGUF this row holds, which Chat can attach to a matching base GGUF. */
   ggufAdapter?: string | null;
 }

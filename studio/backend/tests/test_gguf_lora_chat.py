@@ -420,7 +420,6 @@ def test_a_managed_account_needs_access_to_the_base(monkeypatch):
 
 
 def test_the_lora_scan_names_each_adapter_gguf_for_the_chat_picker(tmp_path, base, monkeypatch):
-    """Chat attaches an adapter to a base GGUF by path, so every adapter row carries its file."""
     outputs = tmp_path / "outputs"
     exports = tmp_path / "exports"
     run = outputs / "run1"
@@ -429,7 +428,6 @@ def test_the_lora_scan_names_each_adapter_gguf_for_the_chat_picker(tmp_path, bas
     (run / GGUF_LORA_MANIFEST).write_text(
         json.dumps({"base_gguf": str(base), "lora_gguf": lora.name})
     )
-    # A LoRA Only > GGUF export of a safetensors run: no stamp, so no base is found.
     orphan = _write(exports / "orphan" / "orphan-lora-q8_0.gguf", "adapter")
     merged = _write(exports / "merged" / "merged-Q4_K_M.gguf", "model")
     monkeypatch.setattr(model_config, "resolve_output_dir", lambda p: Path(p))

@@ -2680,7 +2680,7 @@ const LORA_ADAPTER_HINT =
   "that llama.cpp applies on top of this base model (--lora). Pick one from your trained and " +
   "exported models, or enter the path of an adapter file. It must come from the same base model.";
 
-/** First-class --lora: edits the same extra arguments the load sends, so reload and saved settings follow. */
+/** Edits the same extra args the load sends, so reload and saved settings follow. */
 function LoraAdapterRow({
   config,
   update,
@@ -4810,7 +4810,7 @@ export function ModelConfigPage({
               }
             />
 
-            {/* --lora is an owner-only path flag: a managed account's load would be refused. */}
+            {/* --lora is owner-only: a managed account's load would be refused. */}
             {isAccountOwner && !resolvedIsDiffusion && !onManagedEngine && (
               <LoraAdapterRow config={config} update={update} />
             )}

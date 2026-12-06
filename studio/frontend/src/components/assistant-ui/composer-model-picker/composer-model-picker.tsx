@@ -4007,7 +4007,6 @@ export function ComposerModelPicker({
     (!pane || pane.loaded) && loadedModels.length > 1
       ? `${loadedModels.length} models loaded`
       : null;
-  // LoRA adapter GGUFs llama-server applies to the loaded base (--lora in its extra arguments).
   const loadedLlamaExtraArgs = useChatRuntimeStore((s) => s.loadedLlamaExtraArgs);
   const loraNames =
     !pane && chosenLoaded && !pending

@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** LoRA adapter GGUFs attached to a llama.cpp base through its extra llama-server arguments. */
-
 const SCALE = /^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/;
 
 export interface AttachedLoraAdapter {
   path: string;
-  /** null for a plain --lora, which llama.cpp applies at scale 1. */
   scale: number | null;
   /** Index of the flag token and how many tokens the entry spans. */
   start: number;
@@ -26,7 +23,6 @@ function splitScaled(value: string): { path: string; scale: number | null } {
   return { path: value, scale: null };
 }
 
-/** Every --lora / --lora-scaled entry, in argument order. Comma lists name one adapter each. */
 export function attachedLoraAdapters(
   tokens: readonly string[] | null | undefined,
 ): AttachedLoraAdapter[] {
@@ -66,7 +62,6 @@ export function attachedLoraAdapters(
     } else {
       let scale: number | null = null;
       let path = value;
-      // Legacy two-token form: --lora-scaled FNAME SCALE.
       if (
         length === 2 &&
         tokens[i + 2] !== undefined &&
@@ -85,7 +80,6 @@ export function attachedLoraAdapters(
   return found;
 }
 
-/** Appends `--lora PATH`, unless that adapter is attached already. */
 export function withLoraAdapter(
   tokens: readonly string[] | null | undefined,
   path: string,
@@ -151,7 +145,6 @@ export function withoutLoraAdapter(
   return next.length > 0 ? next : null;
 }
 
-/** The adapter's file name without .gguf, for chips and the composer indicator. */
 export function loraAdapterLabel(path: string): string {
   const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
   return name.replace(/\.gguf$/i, "");
@@ -163,7 +156,6 @@ export interface LoraAdapterChoice {
   baseModel: string | null;
 }
 
-/** LoRA adapter GGUFs a trained or exported row carries, newest first, one per file. */
 export function loraAdapterChoices(
   rows: readonly {
     name: string;
