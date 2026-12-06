@@ -292,6 +292,7 @@ def nvfp4_dequantize_fused(
         or not qdata.is_contiguous()
         or output_dtype not in (torch.bfloat16, torch.float16, torch.float32)
         or qdata.numel() == 0
+        or torch.compiler.is_compiling()
     ):
         return None
     M, K = qdata.shape[0], qdata.shape[1] * 2
@@ -310,6 +311,8 @@ def nvfp4_dequantize_fused(
                 return None
             pts = per_tensor_scale.reshape(1).to(torch.float32)
         return _dequantize_launch(qdata, scale, pts, output_dtype)
+    except torch.cuda.OutOfMemoryError:
+        raise
     except Exception:
         return None
 
