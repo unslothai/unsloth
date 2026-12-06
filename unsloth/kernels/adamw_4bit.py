@@ -292,7 +292,6 @@ def adamw_32bit_sr_step(
     seed,
     base = 0,
 ):
-    """base: p's element offset in its weight (state offload's element ranges), so ranges round as the whole."""
     n = p.numel()
     with torch.cuda.device(p.device):
         _run(

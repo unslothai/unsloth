@@ -95,8 +95,7 @@ def _unhooked(step):
 
 
 def _step_owners(optimizer):
-    """The classes of optimizer's MRO that define step, skipping a subclass that holds only torch's profiling
-    wrapper of an inherited step (Optimizer._patch_step_function hooks the instance's own class)."""
+    """Step owners in the MRO; skips a subclass that only wraps an inherited step (torch hooks the instance's class)."""
     mro = type(optimizer).__mro__
     for i, cls in enumerate(mro):
         step = vars(cls).get("step")
@@ -1411,7 +1410,6 @@ class _StateOffloader:
             elif bnb:
                 full = [(key, torch.float32) for key in keys]
             elif callable(getattr(optimizer, "_unsloth_tile_state", None)):
-                # AdamW4bit: only weights it keeps in float32 state are element-wise.
                 full = optimizer._unsloth_tile_state(p, groups.get(p, {}))
                 if not full:
                     continue
@@ -1498,8 +1496,7 @@ class _StateOffloader:
             for i, (a, b) in enumerate(ranges):
                 v = flat_p[a:b]
                 v.grad = flat_g[a:b]
-                # AdamWBF16 seeds the range's stochastic rounding from this offset; AdamW4bit also takes its
-                # weight's seed position from the origin.
+                # AdamWBF16 seeds the range's rounding from this offset; AdamW4bit takes its weight's seed from the origin.
                 v._unsloth_flat_offset = a
                 v._unsloth_flat_origin = p
                 sub = {}

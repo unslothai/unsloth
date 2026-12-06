@@ -453,7 +453,6 @@ class AdamW4bit(torch.optim.Optimizer):
         return lr / (1.0 - b1**t), 1.0 / math.sqrt(1.0 - b2**t), 1.0 - lr * group["weight_decay"]
 
     def _step_one(self, p, g, st, group, index):
-        # An element range of a larger weight (state offload): rounds from its offset in that weight.
         base = getattr(p, "_unsloth_flat_offset", 0)
         b1, b2 = group["betas"]
         eps = group["eps"]
@@ -546,7 +545,6 @@ class AdamW4bit(torch.optim.Optimizer):
                 if p.grad is None:
                     continue
                 # Position among all weights, so a subset step (in-backward tier) seeds as the full step does.
-                # An element range of a weight (state offload) takes that weight's position.
                 origin = getattr(p, "_unsloth_flat_origin", None)
                 base = order.get(id(p if origin is None else origin), base + 1)
                 index = base
@@ -616,15 +614,12 @@ class AdamW4bit(torch.optim.Optimizer):
             _bump_versions(outer)
         return loss
 
-    _unsloth_per_weight_step = True  # auto_fit's in-backward tier may step any subset
+    _unsloth_per_weight_step = True
 
-    # State offload may step a float32-state weight (embedding_32bit, odd sizes) in element ranges: element-wise,
-    # rounding keyed by the weight's position and flat index, so ranges match the whole-weight step bit for bit.
-    # 4-bit state is not: its block, row and column scales span the weight.
+    # Float32-state weights step in element ranges (state offload); 4-bit state can't: its scales span the weight.
     _unsloth_tileable_step = True
 
     def _unsloth_tile_state(self, p, group):
-        """Weight-shaped state keys and dtypes of p's (first) step if ranges may step it, else None."""
         if self._quantized(p, group):
             return None
         return [("exp_avg", torch.float32), ("exp_avg_sq", torch.float32)]
