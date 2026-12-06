@@ -45,7 +45,9 @@ class NVFP4QuantState:
 def _nvfp4_dequantize_torch(packed, scale, global_scale, dtype):
     # Same arithmetic as compressed_tensors NVFP4PackedCompressor.decompress: scale / global_scale in fp32, times E2M1.
     rows, half = packed.shape
-    lut = torch.tensor(_E2M1, dtype = torch.float32, device = packed.device)
+    # Built on the CPU then moved: torch.tensor(..., device=) checks the ordinal on the real device, so a fake
+    # cuda:7 fails on a host with fewer GPUs.
+    lut = torch.tensor(_E2M1, dtype = torch.float32).to(packed.device)
     codes = torch.stack((packed & 0x0F, packed >> 4), dim = -1).reshape(rows, half * 2)
     values = lut[(codes & 0x07).long()] * torch.where((codes & 0x08).bool(), -1.0, 1.0)
     group_scale = scale.to(torch.float32) / global_scale.to(torch.float32).reshape(-1)[:1]
@@ -816,6 +818,21 @@ def _raw_launch_declined(*tensors):
     return any(weight_declined(t) for t in tensors)
 
 
+def _fake_or_dispatched(*tensors):
+    """The part of _raw_launch_declined a direct NVFP4Linear_matmul call can still meet (a functorch transform or
+    forward-mode AD already refuses the autograd.Function): a fake or subclass tensor, a TorchDispatchMode
+    (FakeTensorMode, make_fx) or a JIT trace. A fake tensor's data_ptr() is 0, so a launch would read address 0."""
+    global _DECLINED
+    if _DECLINED is None:
+        _raw_launch_declined()
+    if _DECLINED[0]() or _is_tracing():
+        return True
+    for t in tensors:
+        if type(t) not in _PLAIN_TYPES:
+            return True
+    return False
+
+
 def _gemv_ok(X, packed, scale, global_scale):
     if _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
         return False
@@ -1132,6 +1149,11 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
 def _nvfp4_matmul_fwd(
     X: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
+    # Direct NVFP4Linear_matmul callers skip nvfp4_linear's decision; Dynamo swaps this body for the registered op.
+    if _fake_or_dispatched(X, packed, scale, global_scale):
+        return torch.matmul(
+            X, _nvfp4_dequantize(packed, scale, global_scale, X.dtype, raw = False).t()
+        )
     if _FLASHINFER is not False:
         Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
         if Y is not None:
@@ -1154,6 +1176,11 @@ def _nvfp4_matmul_fwd(
 def _nvfp4_matmul_bwd(
     grad: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
+    # A backward run under FakeTensorMode, make_fx or another mode after an eager forward: torch ops, no launch.
+    if _raw_launch_declined(grad, packed, scale, global_scale):
+        return torch.matmul(
+            grad, _nvfp4_dequantize(packed, scale, global_scale, grad.dtype, raw = False)
+        )
     # create_graph: the raw launch has no autograd history, so differentiate through the dense matmul.
     if not (grad.requires_grad and torch.is_grad_enabled()) and _fused_ok(
         grad, packed, scale, global_scale, packed.shape[0], dx = True
@@ -1220,7 +1247,11 @@ def nvfp4_linear(
     bias = None,
 ):
     if not torch.compiler.is_compiling():
-        if _raw_launch_declined(X, packed, scale, global_scale):
+        if (
+            _raw_launch_declined(X, packed, scale, global_scale)
+            if bias is None
+            else _raw_launch_declined(X, packed, scale, global_scale, bias)
+        ):
             return _nvfp4_linear_dispatched(X, packed, scale, global_scale, bias)
         # Kernels read storage, so resolve negative views; is_neg() first, as resolve_neg() costs ~0.4 us per call.
         if X.is_neg():
