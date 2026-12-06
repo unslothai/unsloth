@@ -2425,6 +2425,14 @@ def _functorch_wrapped(*tensors):
     return check is not None and any(check(t) for t in tensors)
 
 
+# Fixed per device type: Dynamo evaluates it once while tracing, since torch 2.10 cannot trace
+# torch._C._is_autocast_available and a graph break there fails fullgraph LoRA compiles.
+_assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
+    torch._dynamo, "assume_constant_result", lambda fn: fn
+)
+
+
+@_assume_constant_result
 def _autocast_available(device_type):
     check = getattr(torch.amp.autocast_mode, "is_autocast_available", None)
     if check is not None:

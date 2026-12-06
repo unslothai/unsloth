@@ -266,3 +266,20 @@ def test_compiled_meta_matmul_lora():
     )
     with torch.no_grad():
         assert f(x).shape == (5, 64)
+
+
+def test_autocast_availability_is_a_trace_time_constant():
+    # torch 2.10's Dynamo cannot trace torch._C._is_autocast_available: a graph break here fails every fullgraph
+    # compile of matmul_lora. The answer depends only on the device type, so it is folded while tracing.
+    from unsloth.kernels import utils as U
+
+    torch._dynamo.reset()
+    fn = torch.compile(lambda x: x + int(U._autocast_available(x.device.type)), fullgraph = True)
+    for device in ("cpu", "meta"):
+        x = torch.zeros(2, device = device)
+        expected = int(U._autocast_available(device))
+        out = fn(x)
+        if device == "cpu":
+            assert out.tolist() == [expected, expected]
+        else:
+            assert out.device.type == "meta"
