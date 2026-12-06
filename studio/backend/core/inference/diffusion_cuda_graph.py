@@ -508,9 +508,14 @@ _CAPTURES_WAITING = [0]
 def device_read_outside_capture(device: Any = None):
     """Hold captures off for a background thread's whole device read (sync, side-stream copy, stream sync): a copy
     beside a recording invalidated it on sm120 Windows. Raises ``CaptureRefused`` before any CUDA call when a
-    recording outlasts ``RETIRED_FLUSH_WAIT_S``, so the caller drops the read."""
+    recording outlasts ``RETIRED_FLUSH_WAIT_S``, so the caller drops the read; inside ``held_work`` waiting would deadlock."""
     torch = _torch()
-    if _OUTSIDE_LOCAL.recording or _OUTSIDE_LOCAL.lock_held or _OUTSIDE_LOCAL.device_held:
+    if (
+        _OUTSIDE_LOCAL.recording
+        or _OUTSIDE_LOCAL.lock_held
+        or _OUTSIDE_LOCAL.device_held
+        or _OUTSIDE_LOCAL.depth
+    ):
         _sync_device(torch, device)
         yield
         return
