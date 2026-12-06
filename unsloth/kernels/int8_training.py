@@ -49,53 +49,48 @@ def _dgrad_impl(dy: torch.Tensor, wq: torch.Tensor, ws: torch.Tensor):
     return _i8.int8_lora_dgrad(dy.contiguous(), wq, ws, None, None)
 
 
-_OPS = None
+# Registered at import: a first call under torch.compile cannot trace a lazy torch.library registration.
+@torch.library.custom_op("unsloth::int8_training_linear", mutates_args = ())
+def _linear_op(
+    x: torch.Tensor, weight: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return _fwd_impl(x, weight)
 
 
-def _ops():
-    """(forward op, input-gradient op): torch.library custom ops, opaque to torch.compile (the block compile
-    traces through the Linear forward; Triton launches and their Python bookkeeping stay out of the graph)."""
-    global _OPS
-    if _OPS is not None:
-        return _OPS
+@_linear_op.register_fake
+def _(x, weight):
+    return (
+        x.new_empty((x.shape[0], weight.shape[0])),
+        weight.new_empty(weight.shape, dtype = torch.int8),
+        weight.new_empty((weight.shape[0],), dtype = torch.float32),
+    )
 
-    @torch.library.custom_op("unsloth::int8_training_linear", mutates_args = ())
-    def linear(
-        x: torch.Tensor, weight: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        return _fwd_impl(x, weight)
 
-    @linear.register_fake
-    def _(x, weight):
-        return (
-            x.new_empty((x.shape[0], weight.shape[0])),
-            weight.new_empty(weight.shape, dtype = torch.int8),
-            weight.new_empty((weight.shape[0],), dtype = torch.float32),
-        )
+@torch.library.custom_op("unsloth::int8_training_dgrad", mutates_args = ())
+def _dgrad_op(dy: torch.Tensor, wq: torch.Tensor, ws: torch.Tensor) -> torch.Tensor:
+    return _dgrad_impl(dy, wq, ws)
 
-    @torch.library.custom_op("unsloth::int8_training_dgrad", mutates_args = ())
-    def dgrad(dy: torch.Tensor, wq: torch.Tensor, ws: torch.Tensor) -> torch.Tensor:
-        return _dgrad_impl(dy, wq, ws)
 
-    @dgrad.register_fake
-    def _(dy, wq, ws):
-        return dy.new_empty((dy.shape[0], wq.shape[1]))
+@_dgrad_op.register_fake
+def _(dy, wq, ws):
+    return dy.new_empty((dy.shape[0], wq.shape[1]))
 
-    def setup_context(ctx, inputs, output):
-        x, _weight = inputs
-        _y, wq, ws = output
-        ctx.save_for_backward(x, wq, ws)
-        ctx.mark_non_differentiable(wq, ws)
 
-    def backward(ctx, dy, _dwq, _dws):
-        x, wq, ws = ctx.saved_tensors
-        dx = dgrad(dy, wq, ws) if ctx.needs_input_grad[0] else None
-        dw = dy.t().mm(x) if ctx.needs_input_grad[1] else None
-        return dx, dw
+def _setup_context(ctx, inputs, output):
+    x, _weight = inputs
+    _y, wq, ws = output
+    ctx.save_for_backward(x, wq, ws)
+    ctx.mark_non_differentiable(wq, ws)
 
-    linear.register_autograd(backward, setup_context = setup_context)
-    _OPS = (linear, dgrad)
-    return _OPS
+
+def _backward(ctx, dy, _dwq, _dws):
+    x, wq, ws = ctx.saved_tensors
+    dx = _dgrad_op(dy, wq, ws) if ctx.needs_input_grad[0] else None
+    dw = dy.t().mm(x) if ctx.needs_input_grad[1] else None
+    return dx, dw
+
+
+_linear_op.register_autograd(_backward, setup_context = _setup_context)
 
 
 def eligible_linear(module) -> Optional[str]:
@@ -130,6 +125,6 @@ class Int8TrainingLinear(torch.nn.Linear):
             or getattr(weight, "_local_tensor", None) is not None  # DTensor (FSDP2 / TP) shards
         ):
             return F.linear(x, weight, self.bias)
-        y = _ops()[0](x2.contiguous(), weight)[0]
+        y = _linear_op(x2.contiguous(), weight)[0]
         y = y.view(*x.shape[:-1], self.out_features)
         return y if self.bias is None else y + self.bias

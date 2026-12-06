@@ -133,3 +133,22 @@ def test_gemms_match_bf16_and_engage(compiled):
     # The weight gradient is the same 16-bit GEMM on the same activations.
     torch.testing.assert_close(layer.weight.grad, ref.weight.grad, rtol = 1e-2, atol = 1e-3)
     torch.testing.assert_close(layer.bias.grad, ref.bias.grad, rtol = 1e-2, atol = 1e-3)
+
+
+def test_first_call_can_be_compiled(monkeypatch):
+    # The block compile usually makes the first call: the custom ops must already be registered by then.
+    from unsloth.kernels import int8_training as IT
+
+    monkeypatch.setattr(
+        IT,
+        "_fwd_impl",
+        lambda x, w: (x @ w.t(), torch.zeros_like(w, dtype = torch.int8), torch.ones(w.shape[0])),
+    )
+    monkeypatch.setattr(IT, "_dgrad_impl", lambda dy, wq, ws: dy @ wq.to(dy.dtype))
+    torch._dynamo.reset()
+    x = torch.randn(64, 128, requires_grad = True)
+    w = torch.randn(128, 128, requires_grad = True)
+    y = torch.compile(lambda x, w: IT._linear_op(x, w)[0], fullgraph = True)(x, w)
+    y.sum().backward()
+    torch.testing.assert_close(y, x @ w.t())
+    torch.testing.assert_close(w.grad, torch.ones(64, 128).t().mm(x))
