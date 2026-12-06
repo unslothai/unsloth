@@ -34,7 +34,9 @@ def normalize_instructions_file(value: Optional[str]) -> Optional[str]:
     path = PurePosixPath(text)
     # A drive letter or a leading slash would name a file outside the project folder.
     if path.is_absolute() or re.match(r"^[A-Za-z]:", text):
-        raise ValueError("Give the instructions file relative to the project folder, such as instructions.md.")
+        raise ValueError(
+            "Give the instructions file relative to the project folder, such as instructions.md."
+        )
     parts = [part for part in path.parts if part not in ("", ".")]
     if not parts or any(part == ".." for part in parts):
         raise ValueError("The instructions file must be inside the project folder.")

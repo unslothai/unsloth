@@ -336,7 +336,6 @@ class ChatMessage(BaseModel):
 
 def _instructions_file(value: Optional[str]) -> Optional[str]:
     from core.project_instructions import normalize_instructions_file
-
     return normalize_instructions_file(value)
 
 
