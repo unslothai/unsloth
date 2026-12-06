@@ -372,6 +372,14 @@ const ASSIGNED_PORTS: u16 = 32768;
 
 const STUDIO_ADDRESS: &str = "this address is Unsloth's own";
 
+pub(crate) fn is_private_lan_literal<S>(host: &url::Host<S>) -> bool {
+    match host {
+        url::Host::Ipv4(ip) => ip.is_private(),
+        url::Host::Ipv6(ip) => ip.is_unique_local(),
+        url::Host::Domain(_) => false,
+    }
+}
+
 fn loopback_origin(url: &Url) -> Option<url::Origin> {
     let loopback = match url.host()? {
         url::Host::Domain(name) => name == "localhost",
@@ -381,8 +389,19 @@ fn loopback_origin(url: &Url) -> Option<url::Origin> {
     (loopback && matches!(url.scheme(), "http" | "https")).then(|| url.origin())
 }
 
+fn grantable_origin(url: &Url) -> Option<url::Origin> {
+    if matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host().is_some_and(|host| is_private_lan_literal(&host))
+    {
+        return Some(url.origin());
+    }
+    loopback_origin(url)
+}
+
 fn local_origin(url: &Url, own: &[u16]) -> Result<Option<url::Origin>, String> {
-    let Some(origin) = loopback_origin(url) else {
+    let Some(origin) = grantable_origin(url) else {
         return Ok(None);
     };
     let port = url.port_or_known_default();
@@ -416,6 +435,11 @@ fn grant_local(
     label_for(tab_id)?;
     let url = Url::parse(raw.trim()).map_err(|_| "not a URL".to_string())?;
     let origin = local_origin(&url, own)?.ok_or("not a local address")?;
+    if let url::Origin::Tuple(_, host, _) = &origin {
+        if is_private_lan_literal(host) && !crate::browser_proxy::remote_lan_host(host) {
+            return Err("Use a localhost address for a site on this computer.".into());
+        }
+    }
     views
         .inner
         .lock()
@@ -546,6 +570,12 @@ fn content_rules_json(local: Option<&url::Origin>) -> String {
     for prefix in BLOCKED_HOST_PREFIXES {
         filters.push(format!("^[a-z]+://{prefix}"));
         filters.push(format!("^[a-z]+://[^/@]*@{prefix}"));
+    }
+    if matches!(local, Some(url::Origin::Tuple(_, host, _)) if is_private_lan_literal(host)) {
+        // WebKit can bypass its proxy for local requests. Match the LAN proxy's
+        // single-origin policy even for subresources before adding the exception below.
+        filters.push("^https?://".into());
+        filters.push("^wss?://".into());
     }
     for scheme in ["tauri", "ipc", "asset", "file"] {
         filters.push(format!("^{scheme}:"));
@@ -1456,7 +1486,7 @@ async fn create_view<R: Runtime>(
     let label = label_for(tab_id)?;
     let tab = tab_id.to_string();
 
-    let origin = loopback_origin(&url);
+    let origin = grantable_origin(&url);
     let local = origin
         .clone()
         .map(|origin| -> Result<LocalPage, String> {
@@ -2174,7 +2204,7 @@ pub async fn browser_view_navigate<R: Runtime>(
     let views = webview.state::<BrowserViews>();
     let url = parse_page_url(&views, &tab_id, &url, &own_ports(webview.app_handle()))?;
     let page = view(webview.app_handle(), &tab_id)?;
-    let origin = loopback_origin(&url);
+    let origin = grantable_origin(&url);
     let previous = views
         .inner
         .lock()
@@ -3404,6 +3434,31 @@ mod tests {
     }
 
     #[test]
+    fn lan_access_requires_the_matching_tab_and_origin() {
+        for host in ["10.32.1.8", "172.16.1.8", "192.168.1.20", "[fd00::20]"] {
+            let views = new_browser_views();
+            let site = format!("http://{host}:8080");
+            assert!(parse_page_url(&views, "a", &site, &[]).is_err());
+            grant_local(&views, "a", &site, &[]).unwrap();
+            assert!(parse_page_url(&views, "a", &format!("{site}/dashboard"), &[]).is_ok());
+            assert!(parse_page_url(&views, "b", &site, &[]).is_err());
+            for other in [
+                format!("https://{host}:8080/"),
+                format!("http://{host}:8081/"),
+                "http://192.168.1.21:8080/".into(),
+            ] {
+                assert!(parse_page_url(&views, "a", &other, &[]).is_err());
+                assert!(!local_navigation_allowed(
+                    &Url::parse(&other).unwrap(),
+                    &Url::parse(&site).unwrap().origin(),
+                ));
+            }
+            assert!(parse_page_url(&views, "a", "https://example.org/", &[]).is_ok());
+            assert!(parse_page_url(&views, "a", &site, &[]).is_err());
+        }
+    }
+
+    #[test]
     fn opening_a_public_page_ends_the_tabs_local_grant() {
         let views = new_browser_views();
         grant_local(&views, "a", "http://localhost:17860", &[]).unwrap();
@@ -3429,7 +3484,7 @@ mod tests {
     }
 
     #[test]
-    fn studio_and_non_loopback_addresses_are_never_granted() {
+    fn studio_and_non_grantable_addresses_are_never_granted() {
         let views = new_browser_views();
         for url in [
             "http://localhost:8888/",
@@ -3452,7 +3507,9 @@ mod tests {
         }
         for url in [
             "http://localtest.me:3000/",
-            "http://192.168.1.10:3000/",
+            "http://169.254.1.10:3000/",
+            "http://[fe80::1]/",
+            "http://user@192.168.1.10/",
             "http://[::ffff:127.0.0.1]:3000/",
             "http://studio.local:3000/",
             "ws://localhost:3000/",
@@ -3499,6 +3556,11 @@ mod tests {
         for url in ["http://127.0.0.1:17871/", "http://localhost:17870/"] {
             assert!(!excepted("http://127.0.0.1:17870/", url), "{url}");
         }
+        let lan = "https://192.168.1.20:8443/";
+        assert!(excepted(lan, "https://192.168.1.20:8443/app.js"));
+        assert!(excepted(lan, "wss://192.168.1.20:8443/ws"));
+        assert!(!excepted(lan, "http://192.168.1.20:8443/app.js"));
+        assert!(!excepted(lan, "https://192.168.1.21:8443/app.js"));
         assert!(excepted("http://localhost/", "http://localhost/app.js"));
         assert!(excepted("http://localhost/", "ws://localhost/hmr"));
         assert!(!excepted("http://localhost/", "https://localhost/"));

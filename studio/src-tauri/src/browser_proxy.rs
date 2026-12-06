@@ -6,7 +6,7 @@
 //! by name instead, after the same check, so a poisoned public answer or none at all doesn't matter.
 //! Local tabs use a separate, short-lived proxy; the public proxy never admits local hosts.
 
-use crate::browser_webview::{host_is_private, ip_is_private};
+use crate::browser_webview::{host_is_private, ip_is_private, is_private_lan_literal};
 use hyper_util::client::proxy::matcher::Matcher;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -886,6 +886,36 @@ async fn serve(client: TcpStream, proxies: Proxies) {
     serve_with_local(client, proxies, None).await;
 }
 
+/// The same computer can serve Studio on its LAN interface at a custom port. A
+/// nonlocal address cannot be bound; recheck each connection as interfaces change.
+pub(crate) fn remote_lan_host(host: &Host) -> bool {
+    let ip = match host {
+        Host::Ipv4(ip) => IpAddr::V4(*ip),
+        Host::Ipv6(ip) => IpAddr::V6(*ip),
+        Host::Domain(_) => return false,
+    };
+    matches!(
+        std::net::UdpSocket::bind(SocketAddr::new(ip, 0)),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable
+    )
+}
+
+async fn tunnel_matches_scheme(client: &TcpStream, buffered: &[u8], scheme: &str) -> bool {
+    let mut peeked = [0];
+    let first = match buffered.first() {
+        Some(byte) => *byte,
+        None => match tokio::time::timeout(TIMEOUT, client.peek(&mut peeked)).await {
+            Ok(Ok(1)) => peeked[0],
+            _ => return false,
+        },
+    };
+    match scheme {
+        "https" => first == 0x16, // TLS handshake record
+        "http" => first.is_ascii_uppercase(), // HTTP method
+        _ => false,
+    }
+}
+
 async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option<&url::Origin>) {
     let Ok(Some((head, rest))) = tokio::time::timeout(TIMEOUT, read_head(&mut client)).await else {
         return;
@@ -895,6 +925,28 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
         return;
     };
     let (mut rest, mut established) = (rest, false);
+    if let Some(url::Origin::Tuple(scheme, host, port)) = local {
+        if is_private_lan_literal(host) {
+            // No DNS, PAC or system proxy fallback for subresources in a LAN tab.
+            if request.port != *port || request.host != host.to_string() || !remote_lan_host(host) {
+                let _ = reply(&mut client, "403 Forbidden").await;
+                return;
+            }
+            if request.forward.is_none() {
+                // WebKit can tunnel plain HTTP too. Peek before dialing the device.
+                if client.write_all(ESTABLISHED).await.is_err() {
+                    return;
+                }
+                established = true;
+                if !tunnel_matches_scheme(&client, &rest, scheme).await {
+                    return;
+                }
+            } else if scheme != "http" {
+                let _ = reply(&mut client, "403 Forbidden").await;
+                return;
+            }
+        }
+    }
     // WebKit on macOS 14+ tunnels plain-HTTP pages too; routed as tunnels they'd count as HTTPS,
     // and a nested CONNECT to port 80 is refused by many HTTP proxies.
     if request.forward.is_none()
@@ -1788,6 +1840,36 @@ mod tests {
         let (proxies, _) = system_proxy_answering("HTTP/1.1 407 Proxy Auth\r\n\r\n").await;
         let response = exchange(proxies, &tunnel(&format!("{UNRESOLVABLE}:443"))).await;
         assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+    }
+
+    #[tokio::test]
+    async fn lan_proxy_refuses_other_origins_before_contacting_them() {
+        let origin = Url::parse("http://192.168.1.20:8080/").unwrap().origin();
+        let proxy = LocalProxy::new(origin).unwrap();
+        for other in [
+            "192.168.1.21:8080",
+            "192.168.1.20:8081",
+            "127.0.0.1:8080",
+            "example.org:80",
+        ] {
+            let mut client = TcpStream::connect(proxy.address).await.unwrap();
+            client.write_all(tunnel(other).as_bytes()).await.unwrap();
+            let (response, _) = read_head(&mut client).await.unwrap();
+            assert!(response.starts_with("HTTP/1.1 403"), "{other}: {response}");
+        }
+        assert!(!remote_lan_host(&Host::Ipv4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[tokio::test]
+    async fn a_lan_tunnel_checks_the_scheme_before_dialing() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        client.write_all(b"GET / HTTP/1.1").await.unwrap();
+        assert!(tunnel_matches_scheme(&server, &[], "http").await);
+        assert!(!tunnel_matches_scheme(&server, &[], "https").await);
+        assert!(tunnel_matches_scheme(&server, &[0x16], "https").await);
+        assert!(!tunnel_matches_scheme(&server, &[0x16], "http").await);
     }
 
     async fn dev_server(body: &'static str) -> (u16, JoinHandle<Option<String>>) {
