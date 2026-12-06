@@ -8436,6 +8436,14 @@ _MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
 # (the same 10% loss bound as without the cache). Qwen4 UD-IQ2_XXS, 12 GB, 128K, q4_0 KV: -ub 2048
 # shrank the cache 6795 -> 5125 MiB (75% kept) and cost 3-12% decode; -ub 1024 kept 92% (6244 MiB).
 _MOE_SPILL_CACHE_MIN_KEPT = 0.9
+# The smallest raise (1024) on the cache may keep less: RTX 4070 / 5070, same shape, -ub 1024 at 92% of
+# the room cost 0-1.7% decode for +22-26% prompt speed, -ub 2048 at 75% cost 5% for +35-45%.
+_MOE_SPILL_CACHE_PARTIAL_MIN_KEPT = 0.8
+# The cache-room rule above is measured on Qwen4 only (the any-spill cache family); other models,
+# and UNSLOTH_MOE_UB_CACHE_ROOM=off, keep the full raise while the cache keeps half its room and
+# may cap the Auto context to keep it.
+_MOE_SPILL_CACHE_MIN_KEPT_LEGACY = 0.5
+_MOE_UB_CACHE_ROOM_ENV = "UNSLOTH_MOE_UB_CACHE_ROOM"
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
@@ -32938,12 +32946,24 @@ class LlamaCppBackend:
                                 any_spill = self._moe_cache_on_any_spill(model_path),
                             )
                         )
+                        # Qwen4: the raise is sized by the cache's room (_MOE_SPILL_CACHE_MIN_KEPT).
+                        _cache_room_rule = bool(
+                            _cache_holds_experts
+                            and _moe_switch(_MOE_UB_CACHE_ROOM_ENV) != "off"
+                            and self._moe_cache_on_any_spill(model_path)
+                        )
                         # The full raise rides the cache only while the cache keeps most of its room:
                         # its hit rate, and decode with it, fall with the room it loses.
                         _cache_serves_raise = bool(
                             _cache_holds_experts
                             and _full_fits
-                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT * _share_before
+                            and _share_after
+                            >= (
+                                _MOE_SPILL_CACHE_MIN_KEPT
+                                if _cache_room_rule
+                                else _MOE_SPILL_CACHE_MIN_KEPT_LEGACY
+                            )
+                            * _share_before
                         )
                         _raise_rides_cache = _cache_serves_raise and not (
                             _moe_spill_raise_keeps_experts(
@@ -32987,11 +33007,19 @@ class LlamaCppBackend:
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
                                 if (
-                                    _moe_spill_raise_keeps_experts(
+                                    _partial_after is not None
+                                    and _partial_after
+                                    >= (
+                                        _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
+                                        if _ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES)
+                                        else _MOE_SPILL_CACHE_MIN_KEPT
+                                    )
+                                    * _share_before
+                                    if _cache_room_rule
+                                    else _moe_spill_raise_keeps_experts(
                                         _share_before, _partial_after, switch = _moe_ub_switch
                                     )
-                                    and _raise_fits_now()
-                                ):
+                                ) and _raise_fits_now():
                                     return _ub, _partial_after
                             return None
 
@@ -33031,7 +33059,7 @@ class LlamaCppBackend:
                             and _kv_step_chosen is None
                             # With the cache serving the experts, a context cap buys no decode
                             # back: keep the context and the default micro-batch.
-                            and not _cache_holds_experts
+                            and not _cache_room_rule
                         ):
                             # The spilled Auto context must not cost the raise: keep the largest
                             # context at which it still passes, if it passes at the search's floor.

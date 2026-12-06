@@ -535,6 +535,8 @@ def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
 ):
     # The cache serves the experts the larger compute buffer evicts, so the context never gives way.
     # Here the full raise costs the cache more than a tenth of its room, so it takes a smaller raise.
+    # The cache-room rule is Qwen4's (the any-spill cache family).
+    monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
         (tmp_path / sub).mkdir()
@@ -552,11 +554,18 @@ def test_the_expert_cache_keeps_the_raise_at_the_whole_spilled_context(
 
 
 @pytest.mark.parametrize("raise_cost_gib", [1.5, 2.0])
+@pytest.mark.parametrize("why", ["bound", "kill_switch", "not_qwen4"])
 def test_a_cache_that_keeps_half_its_room_keeps_the_full_raise(
-    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib
+    tmp_path, _moe_cache_host, monkeypatch, raise_cost_gib, why
 ):
-    # With the room bound at a half (the 0.1.929 rule) the same plan keeps the full raise.
-    monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    # With the room bound at a half (the 0.1.929 rule) the same plan keeps the full raise; so do
+    # UNSLOTH_MOE_UB_CACHE_ROOM=off and a model outside Qwen4, which keep that rule.
+    if why != "not_qwen4":
+        monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    if why == "bound":
+        monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 0.5)
+    if why == "kill_switch":
+        monkeypatch.setenv("UNSLOTH_MOE_UB_CACHE_ROOM", "off")
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
         (tmp_path / sub).mkdir()
@@ -576,6 +585,7 @@ def test_the_cache_keeps_the_auto_context_when_no_raise_keeps_its_room(
 ):
     # No smaller raise either: the expert cache still serves the experts, so the Auto context is not
     # capped to buy a raise back (it was cut to the spilled floor's neighbourhood before).
+    monkeypatch.setattr(lc.LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
     monkeypatch.setattr(lc, "_MOE_SPILL_PARTIAL_N_UBATCHES", ())
     placement._ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib)
     for sub in ("off", "auto"):
