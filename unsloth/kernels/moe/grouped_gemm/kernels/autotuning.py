@@ -16,6 +16,7 @@ Autotuning utils
 """
 
 import logging
+import os
 from itertools import product
 from typing import List
 
@@ -326,14 +327,16 @@ def common_prune_criteria(config: triton.Config, kwargs: dict, dtype):
     num_experts = kwargs["NUM_EXPERTS"]
     permute_x = kwargs["PERMUTE_X"]
     permute_y = kwargs["PERMUTE_Y"]
-    tokens_per_expert = num_tokens // num_experts
+    # NUM_TOKENS counts tokens before routing: each expert sees NUM_TOKENS * TOPK / NUM_EXPERTS rows on average.
+    rows_per_expert = num_tokens * kwargs.get("TOPK", 1) // num_experts
 
     MIN_BLOCK_SIZE_M = DEFAULT_M_BLOCK_SIZES[0]
     if exceeds_smem_capacity(
         num_stages, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, dtype, smem_size
     ):
         return True
-    if BLOCK_SIZE_M > tokens_per_expert * 2 and tokens_per_expert > MIN_BLOCK_SIZE_M:
+    # A row tile over twice the rows per expert mostly pads; the smallest tile is always kept.
+    if BLOCK_SIZE_M > max(2 * rows_per_expert, MIN_BLOCK_SIZE_M):
         return True
     if permute_x and permute_y:
         return True
@@ -349,7 +352,128 @@ def maybe_disable_tma(config: triton.Config):
             config.kwargs[k] = False
 
 
-def prune_kernel_configs_fwd(configs: list[triton.Config], args, **kwargs):
+# gfx1151 full-sweep winners (bf16 MoE GEMMs), benched instead of the full grid; one dW tile won every shape.
+_ROCM_AUTOTUNE_SHORTLISTS = {
+    "gfx1151": {
+        "fwd": (
+            (64, 128, 64, 8, 3),
+            (64, 128, 64, 8, 4),
+            (128, 64, 64, 8, 3),
+            (128, 64, 64, 8, 4),
+        ),
+        "dX": (
+            (64, 64, 128, 8, 3),
+            (64, 128, 64, 8, 3),
+            (128, 64, 64, 8, 3),
+        ),
+        "dW": ((64, 64, 128, 4, 3),),
+    },
+}
+
+# (fwd, dX, dW) tiles per ROCm arch, keyed by the (num_experts, hidden_dim, intermediate_dim) the caller passes.
+_ROCM_PRETUNED_CONFIGS = {
+    "gfx1151": {
+        (128, 2048, 768): ((128, 64, 64, 8, 3), (128, 64, 64, 8, 3), (64, 64, 128, 4, 3)),
+        (128, 768, 1024): ((64, 128, 64, 8, 4), (64, 128, 64, 8, 3), (64, 64, 128, 4, 3)),
+        (512, 2048, 512): ((64, 128, 64, 8, 3), (64, 64, 128, 8, 3), (64, 64, 128, 4, 3)),
+        (512, 512, 1024): ((64, 128, 64, 8, 4), (64, 64, 128, 8, 3), (64, 64, 128, 4, 3)),
+        (64, 2048, 1536): ((128, 64, 64, 8, 4), (128, 64, 64, 8, 3), (64, 64, 128, 4, 3)),
+        (64, 1536, 1024): ((64, 128, 64, 8, 4), (64, 128, 64, 8, 3), (64, 64, 128, 4, 3)),
+        (32, 2880, 2880): ((64, 128, 64, 8, 3), (64, 128, 64, 8, 3), (64, 64, 128, 4, 3)),
+        (32, 2880, 1440): ((64, 128, 64, 8, 3), (128, 64, 64, 8, 3), (64, 64, 128, 4, 3)),
+    },
+}
+
+_DEVICE_ARCHS = {}
+
+
+def _is_rocm_torch() -> bool:
+    # torch.version.hip, or a +rocm tag for wheels that leave hip unset (unsloth.rocm_build.is_rocm_torch).
+    if getattr(torch.version, "hip", None):
+        return True
+    version = getattr(torch.version, "__version__", None)
+    return isinstance(version, str) and "rocm" in version.lower()
+
+
+def _full_autotune_requested() -> bool:
+    return os.environ.get("UNSLOTH_MOE_AUTOTUNE_FULL", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _current_device_arch(index = None):
+    try:
+        if not _is_rocm_torch() or not torch.cuda.is_available():
+            return None
+        if index is None:
+            index = torch.cuda.current_device()
+    except Exception:
+        return None
+    if index not in _DEVICE_ARCHS:
+        try:
+            arch = getattr(torch.cuda.get_device_properties(index), "gcnArchName", None)
+            _DEVICE_ARCHS[index] = str(arch).split(":")[0] if arch else None
+        except Exception:
+            _DEVICE_ARCHS[index] = None
+    return _DEVICE_ARCHS[index]
+
+
+def _config_tuple(config: triton.Config):
+    kw = config.kwargs
+    return (
+        kw["BLOCK_SIZE_M"],
+        kw["BLOCK_SIZE_N"],
+        kw["BLOCK_SIZE_K"],
+        config.num_warps,
+        config.num_stages,
+    )
+
+
+def autotune_shortlist(kind: str, arch = None):
+    if _full_autotune_requested():
+        return None
+    if arch is None:
+        arch = _current_device_arch()
+    return _ROCM_AUTOTUNE_SHORTLISTS.get(arch, {}).get(kind)
+
+
+def pretuned_configs(
+    num_experts,
+    hidden_dim,
+    intermediate_dim,
+    dtype,
+    weight_dtype = None,
+    index = None,
+):
+    if _full_autotune_requested() or dtype != torch.bfloat16:
+        return None
+    if weight_dtype is not None and weight_dtype != dtype:
+        return None
+    table = _ROCM_PRETUNED_CONFIGS.get(_current_device_arch(index))
+    if not table:
+        return None
+    return table.get((num_experts, hidden_dim, intermediate_dim))
+
+
+def _prune_with_shortlist(configs, kind: str, prune):
+    shortlist = autotune_shortlist(kind)
+    if shortlist:
+        wanted = set(shortlist)
+        short = [config for config in configs if _config_tuple(config) in wanted]
+        if short:
+            pruned = prune(short)
+            if pruned:
+                logger.debug(
+                    f"MoE {kind} autotune shortlist: {len(pruned)} of {len(configs)} configs"
+                )
+                return pruned
+    return prune(configs)
+
+
+def _prune_kernel_configs_fwd(configs: list[triton.Config], args, **kwargs):
     x = kwargs["x_ptr"]
     dtype = x.dtype
 
@@ -374,7 +498,7 @@ def prune_kernel_configs_fwd(configs: list[triton.Config], args, **kwargs):
     return pruned_configs
 
 
-def prune_dX_configs(configs: List[triton.Config], args, **kwargs):
+def _prune_dX_configs(configs: List[triton.Config], args, **kwargs):
     dtype = kwargs["w_ptr"].dtype
 
     logger.debug(f"Pruning configs: {len(configs)}")
@@ -394,7 +518,7 @@ def prune_dX_configs(configs: List[triton.Config], args, **kwargs):
     return pruned_configs
 
 
-def prune_kernel_configs_backward_dW(configs: list[triton.Config], args, **kwargs):
+def _prune_kernel_configs_backward_dW(configs: list[triton.Config], args, **kwargs):
     dtype = kwargs["x_ptr"].dtype
 
     pruned_configs = []
@@ -411,3 +535,21 @@ def prune_kernel_configs_backward_dW(configs: list[triton.Config], args, **kwarg
 
     logger.debug(f"Pruned configs: {len(pruned_configs)}")
     return pruned_configs
+
+
+def prune_kernel_configs_fwd(configs: list[triton.Config], args, **kwargs):
+    return _prune_with_shortlist(
+        configs, "fwd", lambda short: _prune_kernel_configs_fwd(short, args, **kwargs)
+    )
+
+
+def prune_dX_configs(configs: List[triton.Config], args, **kwargs):
+    return _prune_with_shortlist(
+        configs, "dX", lambda short: _prune_dX_configs(short, args, **kwargs)
+    )
+
+
+def prune_kernel_configs_backward_dW(configs: list[triton.Config], args, **kwargs):
+    return _prune_with_shortlist(
+        configs, "dW", lambda short: _prune_kernel_configs_backward_dW(short, args, **kwargs)
+    )

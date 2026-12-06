@@ -82,6 +82,7 @@ def _metal_te_unlatched(monkeypatch):
 
 def test_metal_runs_the_text_encoder_on_the_gpu_by_default(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr("sys.platform", "darwin")
     assert metal_text_encoder_flags() == []
     for other in ("linux", "win32"):
@@ -99,6 +100,7 @@ def test_a_metal_text_encoder_abort_latches_the_encoder_on_the_cpu(monkeypatch):
     import core.inference.sd_cpp_args as sd_cpp_args
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr("sys.platform", "linux")
     assert sd_cpp_args.latch_metal_te_on_cpu() is False
     monkeypatch.setattr("sys.platform", "darwin")
@@ -112,8 +114,28 @@ def test_a_metal_text_encoder_abort_latches_the_encoder_on_the_cpu(monkeypatch):
     assert sd_cpp_args.latch_metal_te_on_cpu() is False
 
 
+def test_an_intel_mac_keeps_the_text_encoder_on_the_cpu(monkeypatch):
+    # Metal-mmapped weights stay file-backed only on unified memory: the Metal encoder default is Apple Silicon only.
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: False)
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert _sd_cpp_args_module.metal_te_on_gpu() is False
+    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+    assert _sd_cpp_args_module.latch_metal_te_on_cpu() is False
+
+
+def test_an_unrecognised_switch_value_keeps_the_text_encoder_rung(monkeypatch):
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "auto")
+    assert metal_text_encoder_flags() == []
+    assert _sd_cpp_args_module.latch_metal_te_on_cpu() is True
+    assert metal_text_encoder_flags() == ["--clip-on-cpu"]
+
+
 def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
+    monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr("sys.platform", "darwin")
     files = SdCppModelFiles(diffusion_model = "/m/x.gguf")
     server = build_sd_cpp_server_command(
@@ -1119,6 +1141,7 @@ def _all_builders(binary, extra_args = None):
 @pytest.mark.parametrize(
     "tag, expected",
     [
+        ("master-982-0518b34-udcf9aa9", True),
         ("master-982-0518b34-ue027360", True),
         ("master-982-0518b34-u0c69df2", True),
         ("master-982-0518b34-uf22ff38", True),
@@ -1198,7 +1221,7 @@ def _cpu_install(
     binary = root / "bin" / "sd-cli"
     binary.write_text("")
     (root / ".unsloth-sd-cpp-install.json").write_text(
-        json.dumps({"tag": "master-982-0518b34-ue027360", "accelerator": accelerator})
+        json.dumps({"tag": "master-982-0518b34-udcf9aa9", "accelerator": accelerator})
     )
     for fn in (
         _sd_cpp_args_module._installed_sd_cpp_tag,

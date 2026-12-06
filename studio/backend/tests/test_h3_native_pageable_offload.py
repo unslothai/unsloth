@@ -17,7 +17,8 @@ GIB = 1024**3
 # The published unsloth/MiniMax-H3-GGUF sizes: Q4_K denoiser, Q4_K_M encoder, video + audio VAE.
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
-NEW_PIN = "master-982-0518b34-ue027360"
+NEW_PIN = "master-982-0518b34-udcf9aa9"
+PREVN_PIN = "master-982-0518b34-ue027360"
 PREV0_PIN = "master-982-0518b34-u0c69df2"
 PREV_PIN = "master-982-0518b34-uf22ff38"
 PREV2_PIN = "master-982-0518b34-u626b0cc"
@@ -146,6 +147,7 @@ def test_only_the_allowlisted_prebuilt_is_pageable(tmp_path):
     assert NEW_PIN in sd_cpp_args.VULKAN_PAGEABLE_OFFLOAD_TAGS
     vulkan_pageable_offload = sd_cpp_args.vulkan_pageable_offload
     assert vulkan_pageable_offload(_install(tmp_path, NEW_PIN)) is True
+    assert vulkan_pageable_offload(_install(tmp_path, PREVN_PIN)) is True
     assert vulkan_pageable_offload(_install(tmp_path, PREV0_PIN)) is True
     assert vulkan_pageable_offload(_install(tmp_path, PREV_PIN)) is True
     assert vulkan_pageable_offload(_install(tmp_path, PREV2_PIN)) is True

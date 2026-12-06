@@ -36,10 +36,16 @@ from transformers import __version__ as transformers_version
 from peft import PeftConfig, PeftModel
 from .grouped_linear_lora import register_grouped_linear_lora_for_adapter
 from .fp8_to_nf4 import track_explicit_4bit_request
+from .inkling2_default_load import (
+    inkling2_default_load_device_map,
+    inkling2_default_load_scope,
+    resolve_inkling2_default_load,
+)
 from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
+    INT8_TRAINING_RECIPE,
     mark_fp8_lora,
     resolve_float8_training,
     resolve_fp8_lora,
@@ -56,6 +62,7 @@ from .lora_init import adapter_used_fast_pissa, fast_lora_init, record_fast_piss
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
+from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
     DEFAULT_DEVICE_MAP,
     deepspeed_zero3_device_map,
@@ -1265,6 +1272,7 @@ def _patch_from_pretrained_rope_fix():
 
 
 _patch_from_pretrained_rope_fix()
+patch_heap_walkers()
 
 
 def _vllm_unavailable_error():
@@ -1485,6 +1493,7 @@ class FastLanguageModel(FastLlamaModel):
         return get_mtp_head(model, *args, **kwargs)
 
     @staticmethod
+    @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
@@ -1492,6 +1501,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
     def from_pretrained(
@@ -1749,6 +1759,24 @@ class FastLanguageModel(FastLlamaModel):
             if _wants_bnb:
                 kwargs.pop("quantization_config", None)
 
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            model_name,
+            load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_16bit = load_in_16bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
+            quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:
@@ -2552,6 +2580,7 @@ class FastModel(FastBaseModel):
         return FastBaseModel.for_training(model, use_gradient_checkpointing)
 
     @staticmethod
+    @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
@@ -2560,6 +2589,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
     def from_pretrained(
@@ -2807,6 +2837,24 @@ class FastModel(FastBaseModel):
                         break
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            model_name,
+            load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_16bit = load_in_16bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
+            quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:
@@ -2959,7 +3007,10 @@ class FastModel(FastBaseModel):
             )
             if float8_training is not None:
                 converted = convert_model_to_float8_training(model, float8_training)
-                print(f"Unsloth: float8 training on {len(converted)} Linear layers.")
+                print(
+                    f"Unsloth: {'int8' if float8_training == INT8_TRAINING_RECIPE else 'float8'} training on "
+                    f"{len(converted)} Linear layers."
+                )
             if qat_scheme is not None:
                 print("Unsloth: Applying QAT to mitigate quantization degradation")
                 model = FastModel._prepare_for_qat(model, qat_scheme)
@@ -4122,7 +4173,10 @@ class FastModel(FastBaseModel):
         _ignore_block_swap_params_for_ddp(model)
         if float8_training is not None:
             converted = convert_model_to_float8_training(model, float8_training)
-            print(f"Unsloth: float8 training on {len(converted)} Linear layers.")
+            print(
+                f"Unsloth: {'int8' if float8_training == INT8_TRAINING_RECIPE else 'float8'} training on "
+                f"{len(converted)} Linear layers."
+            )
         model = _mark_forced_float32(model, do_forced_float32)
         model = _mark_full_finetuning(model, full_finetuning)
         if fp8_lora is None and float8_training is None:

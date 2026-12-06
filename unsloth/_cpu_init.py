@@ -80,6 +80,24 @@ def _load_by_file(alias, *parts):
     return module
 
 
+def _patch_cpu_dora_factored_norm():
+    # GPU applies this patch via models/_utils.py, which CPU never imports. UNSLOTH_DORA_FACTORED_NORM=0 disables it.
+    import os
+    if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
+        return False
+    try:
+        dora = _load_by_file("_cpu_dora", "kernels", "dora.py")
+        # The traced NF4 dequant helpers import unsloth.utils (the GPU model stack). Plain Linear weights still
+        # trace, so a compiled DoRA forward does not graph-break in PEFT's dequantize_module_weight.
+        dora._nf4_helpers = lambda: None
+        return dora.patch_peft_dora_factored_norm()
+    except Exception:
+        return False
+
+
+_patch_cpu_dora_factored_norm()
+
+
 def _cpu_run_report():
     return _load_by_file("_cpu_run_report", "utils", "run_report.py")
 

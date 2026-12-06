@@ -805,6 +805,7 @@ def _run_llama_phase(
     marked = []
     model_was_active = False
     mtmd_guard = ExitStack()
+    runtime_replaced = False
     # The installer exits 0 for a transient failure it answered by keeping the tree, so success no longer implies a new release. Read as the post-install check reads it.
     prior_marker = read_install_marker(_find_binary())
     prior_tag = (prior_marker or {}).get("release_tag") or (prior_marker or {}).get("tag")
@@ -916,6 +917,13 @@ def _run_llama_phase(
                 )
 
         kept_existing = backend_request is None and new_tag is not None and new_tag == prior_tag
+        # Same release and backend is the same build (an Auto migration can reuse it), so graphs stay off.
+        runtime_replaced = not (
+            new_tag is not None
+            and new_tag == prior_tag
+            and new_backend is not None
+            and new_backend == marker_backend(prior_marker)
+        )
         # A migration asks for "auto", so it can land back where it started (the ROCm fallback behind the preference), which would read as applied and be re-offered.
         migration_kept = bool(migration_target) and new_backend != migration_target
         logger.info(
@@ -1024,6 +1032,9 @@ def _run_llama_phase(
             if llama is not None:
                 try:
                     llama._llama_update_in_progress = False
+                    # A new build in the same dir gets HIP graphs again; a kept or failed one stays off.
+                    if runtime_replaced:
+                        llama._hip_graphs_off_dirs.clear()
                 except Exception:  # pragma: no cover - defensive
                     pass
 

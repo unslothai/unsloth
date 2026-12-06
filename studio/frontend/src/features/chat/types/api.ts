@@ -55,6 +55,7 @@ export interface BackendLoraInfo {
   audio_type?: string | null;
   is_decision?: boolean;
   gguf_base?: string | null;
+  gguf_adapter?: string | null;
 }
 
 export interface ListLorasResponse {

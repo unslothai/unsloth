@@ -2,6 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { usePlatformStore } from "@/config/env";
+import {
+  FULL_FINETUNING_PRECISIONS,
+  LORA_BASE_PRECISIONS,
+  QAT_SCHEMES,
+  type FullFinetuningPrecision,
+  type LoraBasePrecision,
+  type QatScheme,
+} from "@/types/training";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import type { ModelDefaultsPatch } from "./model-defaults-edit-policy";
@@ -178,6 +186,36 @@ export function mapBackendModelConfigToTrainingPatch(
   if (ggufInt8Base === "auto" || ggufInt8Base === "on" || ggufInt8Base === "off") {
     patch.ggufInt8Base = ggufInt8Base;
   }
+
+  const loraBasePrecision = String(training?.lora_base_precision ?? "").trim().toLowerCase();
+  if ((LORA_BASE_PRECISIONS as readonly string[]).includes(loraBasePrecision)) {
+    patch.loraBasePrecision = loraBasePrecision as LoraBasePrecision;
+  }
+  if (Object.hasOwn(training ?? {}, "qat_scheme")) {
+    const qatScheme = String(training?.qat_scheme ?? "none").trim().toLowerCase();
+    if ((QAT_SCHEMES as readonly string[]).includes(qatScheme)) {
+      patch.qatScheme = qatScheme as QatScheme;
+    }
+  }
+  const fullFinetuningPrecision = String(training?.full_finetuning_precision ?? "")
+    .trim()
+    .toLowerCase();
+  if ((FULL_FINETUNING_PRECISIONS as readonly string[]).includes(fullFinetuningPrecision)) {
+    patch.fullFinetuningPrecision = fullFinetuningPrecision as FullFinetuningPrecision;
+  }
+  if (
+    (patch.loraBasePrecision && patch.loraBasePrecision !== "default") ||
+    (patch.fullFinetuningPrecision && patch.fullFinetuningPrecision !== "default")
+  ) {
+    patch.qatScheme = "none";
+  } else if (patch.qatScheme && patch.qatScheme !== "none") {
+    patch.loraBasePrecision = "default";
+    patch.fullFinetuningPrecision = "default";
+  }
+  const offloadOptimizerState = toBoolean(training?.offload_optimizer_state);
+  if (offloadOptimizerState !== undefined) patch.offloadOptimizerState = offloadOptimizerState;
+  const asyncCheckpoint = toBoolean(training?.async_checkpoint);
+  if (asyncCheckpoint !== undefined) patch.asyncCheckpoint = asyncCheckpoint;
 
   // Only patch when the config carries the key; model-switch reset lives in setSelectedModel.
   if (Object.hasOwn(training ?? {}, "vision_image_size")) {
