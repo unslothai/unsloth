@@ -5131,8 +5131,7 @@ class _UnslothVllmFrozenSync:
 
 
 _UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
-# vLLM loaders for these walk per-expert checkpoint names only: transformers 5's fused
-# mlp.experts.gate_up_proj / down_proj raise KeyError there, so the experts go back to checkpoint form.
+# vLLM's loaders for these take per-expert names only: fused transformers 5 experts raise KeyError.
 _UNSLOTH_VLLM_PER_EXPERT_LOADERS = frozenset(
     (
         "deepseek_v2",
@@ -5151,8 +5150,7 @@ _unsloth_vllm_fused_experts_ok = None
 
 
 def _unsloth_vllm_loads_fused_experts():
-    # vLLM's MoE loaders took fused expert tensors from 0.26 (Qwen3-MoE 0.25, GLM-4 MoE 0.26);
-    # TRL allows 0.23+ with transformers 5. Unknown version: per-expert names, which every vLLM loads.
+    # vLLM MoE loaders take fused experts from 0.26; older or unknown: per-expert names, which all load.
     global _unsloth_vllm_fused_experts_ok
     if _unsloth_vllm_fused_experts_ok is None:
         try:
