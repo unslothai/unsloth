@@ -3941,6 +3941,25 @@ def _request_may_use_saved_provider_key(request: Any) -> bool:
         return False
 
 
+def _caller_may_use_saved_key(request: Any, query_token: Optional[str] = None) -> bool:
+    """Judged on the credential the route authenticated with, picked as its auth picks it."""
+    from types import SimpleNamespace
+
+    from utils.keyless_api_access import APPROVED_DUMMY_BEARERS
+
+    header = request.headers.get("authorization") or ""
+    credential = (header[7:] if header.lower().startswith("bearer ") else "").strip() or query_token
+    if not credential or credential in APPROVED_DUMMY_BEARERS:
+        # Keyless admission: no session behind it.
+        return False
+    if not credential.startswith(API_KEY_PREFIX):
+        # Auth accepted it and it is no API key, so it is a sign-in session.
+        return True
+    return _request_may_use_saved_provider_key(
+        SimpleNamespace(headers = {"authorization": f"Bearer {credential}"})
+    )
+
+
 def _request_used_api_key(request: Any) -> bool:
     """Third-party sk-unsloth keys only; internal workflow keys are excluded so the API monitor
     stays shut."""
@@ -4030,12 +4049,17 @@ from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
     llama_cpp_template_controls,
+    _client as _external_http_client,
     _is_kimi_k3,
     _is_openai_family_cloud,
 )
+from core.inference import remote_unsloth
+from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
     is_ui_control_sse_line,
+    UI_EVENTS_HEADER,
     ServerToolCallStripper,
 )
 from core.inference.studio_tool_loop import (
@@ -24451,7 +24475,9 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
 
 @studio_router.post("/tool-confirm")
 async def confirm_tool_call(
-    request: ToolConfirmRequest, current_subject: str = Depends(get_current_subject)
+    request: ToolConfirmRequest,
+    http_request: Request,
+    current_subject: str = Depends(get_current_subject),
 ):
     full_access = request.permission_mode == "full"
     if full_access and (
@@ -24481,6 +24507,18 @@ async def confirm_tool_call(
         full_access = full_access,
     )
     if not matched:
+        if full_access and request.approval_id in remote_unsloth._pending_approvals:
+            # The UI would save it as this chat's grant, and the next turn runs locally on it.
+            raise HTTPException(
+                status_code = 403,
+                detail = "Full access cannot be granted to a remote Unsloth from this machine; "
+                "approve the call, or grant Full access in the remote's own UI.",
+            )
+        forwarded = await _forward_remote_approval_call(
+            request.approval_id, "/api/inference/tool-confirm", request, http_request
+        )
+        if forwarded is not None:
+            return forwarded
         raise HTTPException(status_code = 404, detail = "No pending tool call confirmation")
     # An older backend ignores the new request field; clients require this acknowledgement.
     return {"resolved": True, **({"full_access_granted": True} if full_access else {})}
@@ -24502,7 +24540,9 @@ async def browser_action_result(
 
 @studio_router.post("/tool-approval-status")
 async def tool_approval_status(
-    request: ToolApprovalStatusRequest, current_subject: str = Depends(get_current_subject)
+    request: ToolApprovalStatusRequest,
+    http_request: Request,
+    current_subject: str = Depends(get_current_subject),
 ):
     """Whether a parked approval is still waiting on a human.
 
@@ -24513,7 +24553,37 @@ async def tool_approval_status(
 
     POST rather than GET so the id travels in the body instead of a URL that lands in logs.
     """
-    return {"pending": tool_decision_is_pending(request.approval_id, request.session_id)}
+    if tool_decision_is_pending(request.approval_id, request.session_id):
+        return {"pending": True}
+    forwarded = await _forward_remote_approval_call(
+        request.approval_id, "/api/inference/tool-approval-status", request, http_request
+    )
+    return forwarded if forwarded is not None else {"pending": False}
+
+
+async def _forward_remote_approval_call(
+    approval_id, path: str, request, http_request
+) -> Optional[dict]:
+    # The peer's saved key answers for it, so only callers allowed to use saved keys may forward.
+    if not _caller_may_use_saved_key(http_request):
+        return None
+    try:
+        result = await remote_unsloth.forward_approval_call(
+            _external_http_client(),
+            approval_id,
+            current_account_id(),
+            path,
+            request.model_dump(exclude_none = True),
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code = 502, detail = f"Remote Unsloth unreachable: {exc}")
+    if result is None:
+        return None
+    status, content = result
+    if status != 200:
+        detail = content.get("detail") if isinstance(content, dict) else None
+        raise HTTPException(status_code = status, detail = detail or "Remote Unsloth refused")
+    return content
 
 
 @studio_router.get("/monitor")
@@ -31203,7 +31273,7 @@ def _build_external_messages(
 
     replays_reasoning = (
         provider_type == "llama_cpp"
-        or (provider_type == "vllm" and preserve_thinking is True)
+        or (provider_type in ("vllm", "unsloth_studio") and preserve_thinking is True)
         or _is_kimi_k3(provider_type, model)
         # Thinking mode with tools answers 400 without it, and ignores it elsewhere
         # (api-docs.deepseek.com/guides/thinking_mode).
@@ -32505,7 +32575,7 @@ async def _proxy_to_external_provider(
         and not _selects_only_provider_hosted_tools(payload, provider_type, _enabled_agent_skills())
     )
     codex_studio_tool_loop = studio_tool_loop and provider_type == "openai_codex"
-    # The loop relays the same control frames the local routes gate (see UI_STREAM_EVENTS_HEADER).
+    # The loop relays the same control frames the local routes gate (see UI_EVENTS_HEADER).
     _ui_events = _ui_stream_events_enabled(request)
     _mcp_image = await _request_mcp_image(payload, _ui_events)
     if not studio_tool_loop:
@@ -33021,6 +33091,51 @@ async def _proxy_to_external_provider(
             status_code = 400,
             detail = "external_model is required when using an external provider.",
         )
+
+    if (
+        managed is None
+        and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
+        and studio_tool_loop
+        and _ui_events
+        # Local documents, attachments, chat-folder files, saved memory and compaction state
+        # live here, so those chats stay local; a chat never mixes local and remote files.
+        and not payload.rag_scope
+        and not payload.sandbox_attachments
+        and not _memory_tool_requested(payload)
+        # Offered from this machine's loaded image and video models, not the peer's.
+        and not set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS
+        and not payload.compact_context
+        # The peer authenticates as the owner, so a managed account's tools would share its sandbox.
+        and not (saved_provider_snapshot or {}).get("shared_by_owner")
+        # A peer refuses Full access and Sandbox Low from an API key unless its owner opted in.
+        and not payload.bypass_permissions
+        and payload.permission_mode != "full"
+        and payload.sandbox_level != "low"
+        and not await asyncio.to_thread(_sandbox_has_user_files, payload.session_id)
+        and not await asyncio.to_thread(_thread_has_saved_compaction, payload.thread_id)
+    ):
+        relay_client = await asyncio.to_thread(
+            ExternalProviderClient,
+            provider_type = provider_type,
+            base_url = base_url,
+            api_key = api_key,
+            api_type = api_type,
+            **({"extra_headers": extra_headers} if extra_headers else {}),
+        )
+        if extra_headers:
+            relay_client.set_header_context(payload.thread_id, model)
+        relay_headers = relay_client._chat_headers(payload.thread_id)
+        if await remote_unsloth.remote_runs_tools(_external_http_client(), base_url, relay_headers):
+            return _relay_to_remote_unsloth(
+                payload,
+                request,
+                client = relay_client,
+                headers = relay_headers,
+                base_url = base_url,
+                model = model,
+                current_subject = current_subject,
+            )
+        await relay_client.close()
 
     # Build messages, preserving multimodal content for vision providers
     from core.inference.providers import get_provider_info as _get_provider_info
@@ -33938,6 +34053,131 @@ async def _proxy_to_external_provider(
     )
 
 
+_REMOTE_CUT_SHORT = "The remote Unsloth stopped before finishing its reply."
+
+
+def _relay_to_remote_unsloth(
+    payload: ChatCompletionRequest,
+    request: Request,
+    *,
+    client: ExternalProviderClient,
+    headers: dict,
+    base_url: str,
+    model: str,
+    current_subject: Optional[str],
+) -> StreamingResponse:
+    body = remote_unsloth.relay_body(payload, model)
+    offered = body.get("enabled_tools")
+    # The UI arms it by flag, not by name; the peer offers it on either.
+    deep_research = (
+        offered is None or "deep_research" in offered or bool(payload.deep_research_armed)
+    )
+    # Stop also posts this to the peer, so a stream without one still gets an id to cancel by.
+    remote_cancel_id = body.setdefault("cancel_id", uuid.uuid4().hex)
+    from utils.current_date_prompt_settings import (
+        CURRENT_DATE_TIMEZONE_HEADER,
+        CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
+    )
+
+    # The peer dates its prompt and searches by the user's clock, not its own.
+    zone = {
+        name: value
+        for name in (CURRENT_DATE_TIMEZONE_HEADER, CURRENT_DATE_TIMEZONE_OFFSET_HEADER)
+        if 0 < len(value := request.headers.get(name, "").strip()) <= 64
+    }
+    headers = {**headers, **zone, UI_EVENTS_HEADER: "1"}
+    monitor_id = None
+    if not getattr(request.state, "skip_api_monitor", False):
+        monitor_id = api_monitor.start(
+            endpoint = request.url.path,
+            via_api_key = _request_used_api_key(request),
+            method = request.method,
+            model = model,
+            prompt = _monitor_prompt_from_messages(payload.messages),
+            subject = current_subject,
+        )
+    cancel_event = _external_cancel_event(request)
+    account_id = current_account_id()
+    approvals: list[str] = []
+
+    remote_unsloth.remember_peer(account_id, base_url, headers)
+    if payload.session_id:
+        remote_unsloth.remember_session(payload.session_id, account_id, base_url, headers)
+
+    def _remember(approval_id: str) -> None:
+        approvals.append(approval_id)
+        remote_unsloth.remember_approval(approval_id, account_id, base_url, headers)
+
+    async def _stream():
+        # Closing the upstream request is the remote's Stop, so a local cancel only has to end this.
+        gen = _stop_on_cancel(
+            remote_unsloth.stream_remote_chat(
+                _external_http_client(), base_url, headers, body, client._stream_timeout
+            ),
+            cancel_event,
+        )
+        cancel_keys = tuple(key for key in (payload.cancel_id, payload.session_id) if key)
+        sent_done = False
+        try:
+            with _TrackedCancel.for_payload(cancel_event, payload, *cancel_keys, external = True):
+                async for line in gen:
+                    line = remote_unsloth.relay_sse_line(line, _remember, deep_research)
+                    if not line:
+                        continue
+                    _monitor_openai_sse_line(monitor_id, line)
+                    if not _wants_stream_usage(payload) and _is_openai_usage_only_sse(line):
+                        continue
+                    yield f"{line}\n\n"
+                    if _is_openai_sse_done(line):
+                        sent_done = True
+            if not sent_done:
+                if not cancel_event.is_set():
+                    # A peer always ends with [DONE]; a clean close before it means the run died there.
+                    error = {"error": {"message": _REMOTE_CUT_SHORT, "type": "upstream_error"}}
+                    api_monitor.fail(monitor_id, _REMOTE_CUT_SHORT)
+                    yield "data: " + json.dumps(error) + "\n\n"
+                _monitor_openai_sse_line(monitor_id, "data: [DONE]")
+                yield "data: [DONE]\n\n"
+        except asyncio.CancelledError:
+            api_monitor.finish(monitor_id, "cancelled")
+            raise
+        except GeneratorExit:
+            api_monitor.finish(monitor_id, "cancelled")
+            raise
+        except Exception as exc:
+            logger.error("remote_unsloth.stream_error", error = str(exc))
+            # The peer's own status and detail ("409: model busy") tell the user what to do.
+            message = (
+                str(exc)
+                if isinstance(exc, remote_unsloth.RemoteUnslothError)
+                else _friendly_error(exc)
+            )
+            api_monitor.fail(monitor_id, message)
+            error = {"error": {"message": message, "type": "server_error"}}
+            yield "data: " + json.dumps(error) + "\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            if not sent_done:
+                # Detached: this generator is usually being closed, which cancels any await here.
+                remote_unsloth.cancel_remote_run_soon(
+                    _external_http_client(), base_url, headers, remote_cancel_id
+                )
+            cancel_event.set()
+            for approval_id in approvals:
+                remote_unsloth.forget_approval(approval_id)
+            try:
+                await gen.aclose()
+            except RuntimeError:
+                pass
+            await client.close()
+
+    return StreamingResponse(
+        _stream(),
+        media_type = "text/event-stream",
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 _NPU_CUT_SHORT_ERROR = {
     "message": "The NPU model stopped before finishing its reply.",
     "type": "upstream_error",
@@ -34757,12 +34997,12 @@ def _external_cancel_event(request: Request) -> threading.Event:
     return event if getattr(event, "durable", False) else threading.Event()
 
 
-# UI control frames lack `choices` and break strict OpenAI clients; Studio opts in via header.
-UI_STREAM_EVENTS_HEADER = "X-Unsloth-Events"
-
-
 def _ui_stream_events_enabled(request: Optional[Request]) -> bool:
-    """Whether this request opted into Unsloth's UI control frames on an OpenAI stream."""
+    """Whether this request opted into Unsloth's UI control frames on an OpenAI stream.
+
+    Those frames lack `choices` and break strict OpenAI clients, so they ride a header, and
+    sse_control_frames owns its one spelling - the same one a Remote Unsloth peer receives.
+    """
     if request is None:
         return False
     # A compat route delegating to chat decides, since only it knows whether it relays them.
@@ -34773,7 +35013,7 @@ def _ui_stream_events_enabled(request: Optional[Request]) -> bool:
     if headers is None:
         return False
     try:
-        value = headers.get(UI_STREAM_EVENTS_HEADER)
+        value = headers.get(UI_EVENTS_HEADER)
     except Exception:
         return False
     return (value or "").strip() == "1"
@@ -35210,7 +35450,7 @@ async def produce_openai_chat_completions(
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     request_image_model.set(payload.image_generator)
-    # Opt-in per request via UI_STREAM_EVENTS_HEADER; read once so every stream generator shares it.
+    # Opt-in per request via UI_EVENTS_HEADER; read once so every stream generator shares it.
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -40387,6 +40627,36 @@ _SANDBOX_MEDIA_TYPES = {
 }
 
 
+def _thread_has_saved_compaction(thread_id: Optional[str]) -> bool:
+    if not thread_id:
+        return False
+    from core.inference import cloud_compaction
+    from core.rag import conversation_archive
+
+    try:
+        # The archive is written only by a local fit or /compact, never by a relayed turn.
+        return bool(cloud_compaction.thread_has_summaries(str(thread_id))) or bool(
+            conversation_archive.has_archive(str(thread_id))
+        )
+    except Exception:
+        return True
+
+
+def _sandbox_has_user_files(session_id: Optional[str]) -> bool:
+    if not session_id:
+        return False
+    from core.inference.tools import session_runs_in_user_folder
+
+    # A chosen project folder is where its files belong, even before the first one exists.
+    if session_runs_in_user_folder(session_id):
+        return True
+    try:
+        with os.scandir(_sandbox_dir_for(session_id, create = False)) as entries:
+            return any(entry.name not in _INTERNAL_SANDBOX_FILES for entry in entries)
+    except OSError:
+        return False
+
+
 def _sandbox_dir_for(session_id: str, create: bool = True) -> str:
     """create=False resolves the path without creating it, so read-only lookups leave no directory."""
     from core.inference.tools import get_sandbox_workdir, resolve_sandbox_workdir
@@ -40743,7 +41013,14 @@ async def create_sandbox_download_link(
             status_code = 403,
             detail = "Download links can only be created from the Unsloth UI.",
         )
-    await run_in_threadpool(_sandbox_regular_file, session_id, filename)
+    try:
+        await run_in_threadpool(_sandbox_regular_file, session_id, filename)
+    except HTTPException as exc:
+        # The file route fetches a remote run's files, so its links are issued too.
+        if exc.status_code != 404 or not remote_unsloth.ran_remotely(
+            session_id, current_account_id()
+        ):
+            raise
     target = media_link_target(_sandbox_download_id(session_id, filename))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
     return JSONResponse(
@@ -40815,13 +41092,34 @@ async def serve_sandbox_file(
             raise
         return handle, info.st_size
 
-    handle, size = (
-        await run_in_threadpool(_open_checked)
-        if account is None
-        else await run_in_threadpool(run_as, account, _open_checked)
-    )
+    remote_bytes = None
+    try:
+        handle, size = (
+            await run_in_threadpool(_open_checked)
+            if account is None
+            else await run_in_threadpool(run_as, account, _open_checked)
+        )
+    except HTTPException as exc:
+        if exc.status_code != 404 or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
+            raise
+        # A UI-issued download link stands for the UI; any other caller needs saved-key rights.
+        if download_token is None and not _caller_may_use_saved_key(request, token):
+            raise
+
+        async def _fetch_remote():
+            # Under the link's account, so its egress-restricted client fetches.
+            return await remote_unsloth.fetch_remote_sandbox_file(
+                _external_http_client(), session or session_id, filename, current_account_id()
+            )
+
+        remote_bytes = await (
+            _fetch_remote() if account is None else arun_as(account, _fetch_remote())
+        )
+        if remote_bytes is None:
+            raise
+        handle, size = None, len(remote_bytes)
     head_only = getattr(request, "method", "GET").upper() == "HEAD"
-    if head_only:
+    if head_only and handle is not None:
         # FastAPI adds no HEAD to GET routes; nothing is read since artifacts can be huge.
         os.close(handle)
 
@@ -40843,6 +41141,8 @@ async def serve_sandbox_file(
     headers["Content-Length"] = str(size)
     if head_only:
         return Response(status_code = 200, media_type = media_type, headers = headers)
+    if remote_bytes is not None:
+        return Response(content = remote_bytes, media_type = media_type, headers = headers)
 
     def _read():
         # Exactly Content-Length: another call can still append to this file.
@@ -55923,7 +56223,9 @@ async def lookup_search_images(
 
 @studio_router.get("/search-images/{image_id}")
 async def get_search_image_thumbnail(
-    image_id: str, current_subject: str = Depends(get_current_subject)
+    image_id: str,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
 ):
     # Id-only on purpose: no URL parameter, so this cannot become a generic image proxy.
     from core.inference import search_images
@@ -55932,6 +56234,15 @@ async def get_search_image_thumbnail(
     if not search_images.IMAGE_ID_RE.fullmatch(image_id or ""):
         raise HTTPException(status_code = 404, detail = "Image not found.")
     data = await asyncio.to_thread(search_images.thumbnail_bytes, image_id)
+    if (
+        data is None
+        and not request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER)
+        and _caller_may_use_saved_key(request)
+    ):
+        # A relayed web search registered the id on the peer that ran it.
+        data = await remote_unsloth.fetch_remote_search_image(
+            _external_http_client(), image_id, current_account_id()
+        )
     if data is None:
         raise HTTPException(status_code = 404, detail = "Image not found.")
     return Response(

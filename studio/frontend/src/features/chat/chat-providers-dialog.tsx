@@ -127,6 +127,7 @@ import {
   OPENCODE_PLANS,
   isDecisionConnection,
   LEGACY_CUSTOM_PROVIDER_TYPE,
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   newConnectionRequestType,
   CUSTOM_PROVIDER_DISPLAY_NAME,
   getProviderModelCapabilities,
@@ -352,6 +353,7 @@ function shouldAppendOpenAiVersionPath(providerType: string): boolean {
     providerType === "llama_cpp" ||
     providerType === "vllm" ||
     providerType === "sglang" ||
+    providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ||
     providerType === LEGACY_CUSTOM_PROVIDER_TYPE
   );
 }
@@ -583,10 +585,8 @@ export function ChatProvidersSettings({
   // also travel back to the provider as the next turn's input.
   const runsStudioToolsLocally =
     !decisionsOnly &&
-    providerModelSupportsStudioTools(
-      toExternalBackendProviderType(providerType),
-      null,
-    ) === true;
+    providerModelSupportsStudioTools(toExternalBackendProviderType(providerType), null) ===
+    true;
 
   const chooseProviderType = (value: string) => {
     if (editingProviderId) return;
@@ -3295,8 +3295,10 @@ export function ChatProvidersSettings({
           </div>
           {runsStudioToolsLocally ? (
             <p className="-mb-1 px-1 pt-1.5 text-xs leading-snug text-muted-foreground">
-              Search, Tools and MCP run on this machine and send results to the
-              provider. Risky calls still ask first.
+              {providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
+                ? "Search, Tools and MCP run on the remote Unsloth when it allows them, otherwise on this machine."
+                : "Search, Tools and MCP run on this machine and send results to the provider."}{" "}
+              Risky calls still ask first.
             </p>
           ) : null}
         </div>

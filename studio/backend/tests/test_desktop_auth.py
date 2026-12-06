@@ -817,6 +817,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     library_module.router = APIRouter()
     sandbox_capability_module = ModuleType("routes.sandbox_capability")
     sandbox_capability_module.router = APIRouter()
+    unsloth_instance_module = ModuleType("routes.unsloth_instance")
+    unsloth_instance_module.router = APIRouter()
     systemone_module = ModuleType("routes.systemone")
     systemone_module.router = APIRouter()
     from fastmcp import FastMCP
@@ -855,6 +857,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.accounts", accounts_module)
     monkeypatch.setitem(sys.modules, "routes.library", library_module)
     monkeypatch.setitem(sys.modules, "routes.sandbox_capability", sandbox_capability_module)
+    monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)
     monkeypatch.setitem(sys.modules, "routes.systemone", systemone_module)
     monkeypatch.setitem(sys.modules, "routes.browser", browser_module)
 
