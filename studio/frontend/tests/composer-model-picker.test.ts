@@ -32,6 +32,7 @@ import {
   sectionsHaveRows,
   sliderLevels,
   sliderValue,
+  soleOnDiskVariant,
   sortConnectedRows,
 } from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -1600,12 +1601,12 @@ test("deleting an exported GGUF quant moves its favorite to a surviving file, in
   );
   assert.match(
     picker,
-    /ggufVariant: variant\.quant,\s*\}\);\s*await repinExportedGgufAfterDelete\(row\.id\);/,
+    /ggufVariant: variant\.quant,\s*\}\);\s*await repinExportedGgufAfterDelete\(row\.id, variant\.quant\);/,
   );
   const header = readSrc(
     "features/model-picker/components/model-selector/pickers.tsx",
   );
-  assert.match(header, /await repinExportedGgufAfterDelete\(adapter\.id\);/);
+  assert.match(header, /await repinExportedGgufAfterDelete\(adapter\.id, quant\);/);
 });
 
 test("an open on-device quant list asks the Hub for updates, as the header picker's expanded row did", () => {
@@ -1762,6 +1763,42 @@ test("a cancelled or failed eject keeps the expand choice; only a real load star
     picker,
     /if \(modelLoading\) \{\s*if \(loadingFresh\) \{\s*sawLoad\.current = true;/,
   );
+});
+
+test("a one-quant or favorited exported GGUF row deletes that quant from the row menu", () => {
+  const q4 = { quant: "Q4_K_M", downloaded: true };
+  const q8 = { quant: "Q8_0", downloaded: true };
+  assert.equal(soleOnDiskVariant([q4], null), q4);
+  assert.equal(soleOnDiskVariant([q4, q8], null), undefined);
+  assert.equal(soleOnDiskVariant([q4, q8], "q8_0"), q8);
+  assert.equal(soleOnDiskVariant([q4], "Q8_0"), undefined);
+  assert.equal(soleOnDiskVariant([], null), undefined);
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /const savedVariant = row\.kind === "gguf" \? sole : undefined;/,
+  );
+  assert.match(
+    picker,
+    /deleteFor\(row\) \?\?\s*\(isExportedGguf\(row\) && sole\s*\? deleteQuantFor\(row, sole\)/,
+  );
+});
+
+test("a per-quant delete stays off while the row is loaded with an unknown quant", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const del = picker.slice(
+    picker.indexOf("const deleteQuantFor"),
+    picker.indexOf("const openConnectedSettings"),
+  );
+  assert.match(
+    del,
+    /const inMemory =\s*Boolean\(row\.loaded\) &&\s*\(!loadedQuant \|\|/,
+  );
+  assert.match(del, /disabled: inMemory \|\| source\?\.deleteDisabled/);
 });
 
 test("a connected model in use offers eject, which clears the pick", () => {
