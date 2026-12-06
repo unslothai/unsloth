@@ -8581,10 +8581,12 @@ _PINNED_HOST_SAFE_FRAC = 0.5
 # Windows CUDA keeps less: the desktop compositor and the WDDM sysmem fallback share the same RAM.
 _PINNED_HOST_SAFE_FRAC_WINDOWS = 0.4
 # A memory-mapped MoE spill on Windows CUDA decodes at about half speed, so it may pin past the share cap
-# while max(4 GiB, 15% of RAM) stays free; "off" keeps the share cap.
+# while max(6 GiB, 15% of RAM) stays free; "off" keeps the share cap. Hosts of 16 GiB or less keep the
+# cap: the hang behind it was a 16 GB host pinning 63-70%, i.e. about 5-6 GiB left free.
 _WIN_MOE_PIN_ENV = "UNSLOTH_WIN_MOE_PIN"
-_WIN_MOE_PIN_FREE_MIB = 4096
+_WIN_MOE_PIN_FREE_MIB = 6 * 1024
 _WIN_MOE_PIN_FREE_FRAC = 0.15
+_WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
@@ -19097,7 +19099,7 @@ class LlamaCppBackend:
         total = self._host_memory_capacity_mib()
         if not total:
             return True
-        if LlamaCppBackend._win_moe_pin_ignores_share(self):
+        if total > _WIN_MOE_PIN_MIN_TOTAL_MIB and LlamaCppBackend._win_moe_pin_ignores_share(self):
             avail = fit_kwargs.get("avail_mib")
             if avail is None:
                 avail = self._available_system_memory_mib()

@@ -113,10 +113,17 @@ def test_the_pin_past_the_share_leaves_the_free_floor(backend, monkeypatch):
     assert not _guarded(backend, monkeypatch, avail_mib = 40960, total_mib = 65536, need_mib = 34816)
 
 
-def test_a_small_host_keeps_four_gib_free(backend, monkeypatch):
-    # 16 GB host: 15% is 2.4 GB, so the 4 GiB floor applies.
-    assert _guarded(backend, monkeypatch, avail_mib = 12288, total_mib = 16384, need_mib = 7168)
-    assert not _guarded(backend, monkeypatch, avail_mib = 12288, total_mib = 16384, need_mib = 9216)
+@pytest.mark.parametrize("total_mib", [15 * 1024 + 800, 16384])
+def test_a_16_gb_host_keeps_the_share_cap(backend, monkeypatch, total_mib):
+    # 7 GB fits avail less the floor but is over 40% of 16 GB: the share cap still refuses it.
+    assert not _guarded(backend, monkeypatch, avail_mib = 14336, total_mib = total_mib, need_mib = 7168)
+    assert _guarded(backend, monkeypatch, avail_mib = 14336, total_mib = total_mib, need_mib = 6144)
+
+
+def test_a_24_gb_host_keeps_six_gib_free(backend, monkeypatch):
+    # 15% of 24 GB is 3.6 GB, so the 6 GiB floor applies: 20 GB available pins up to 14 GB.
+    assert _guarded(backend, monkeypatch, avail_mib = 20480, total_mib = 24576, need_mib = 14336)
+    assert not _guarded(backend, monkeypatch, avail_mib = 20480, total_mib = 24576, need_mib = 15360)
 
 
 def test_a_pin_the_share_cap_refused_now_loads(monkeypatch):
