@@ -418,8 +418,7 @@ def _set_cuda_autocast(enabled):
 
 
 def test_out_of_memory_keeps_that_shape_on_cublas(monkeypatch):
-    """Out of memory (cold autotune under tight memory) sends that stack shape to cuBLAS from then on: no retry, and
-    no allocator flush, on every later call of every step. Other shapes keep the kernel."""
+    """Out of memory sends that stack shape to cuBLAS from then on; other shapes keep the kernel."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(16, 32, dtype = torch.bfloat16)
@@ -434,7 +433,7 @@ def test_out_of_memory_keeps_that_shape_on_cublas(monkeypatch):
         **kwargs,
     ):
         calls.append(tuple(X.shape))
-        if X.size(-1) == 32:  # steady-state tight memory for this shape: every attempt runs out
+        if X.size(-1) == 32:
             raise torch.cuda.OutOfMemoryError("injected")
         return _bmm_gram(X, Y, **kwargs)
 
@@ -444,11 +443,11 @@ def test_out_of_memory_keeps_that_shape_on_cublas(monkeypatch):
     before = M._HALF_GRAM_CALLS["triton"]
     with torch.no_grad():
         outs = [M.zeropower_via_newtonschulz(X, CO, 5, 1e-7) for _ in range(4)]
-        assert calls == [(1, 16, 32)]  # one attempt, then cuBLAS for this shape
+        assert calls == [(1, 16, 32)]
         M.zeropower_via_newtonschulz(torch.randn(16, 48, dtype = torch.bfloat16), CO, 5, 1e-7)
     assert all(torch.equal(o, expected) for o in outs)
     assert M._HALF_GRAM_BROKEN == []
-    assert M._HALF_GRAM_CALLS["triton"] == before + 1  # the other shape took the kernel
+    assert M._HALF_GRAM_CALLS["triton"] == before + 1
     assert len(calls) > 1
 
 

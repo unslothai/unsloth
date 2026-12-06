@@ -141,8 +141,8 @@ _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
 _HALF_GRAM_PAUSED = threading.local()
 _HALF_GRAM_OOM_SEEN = []
-# Stacks (count, rows, columns, device) whose kernel ran out of memory: cuBLAS for them from then on, so tight memory
-# does not retry the cold autotune (and flush the allocator cache) on every call of every step.
+# (count, rows, columns, device) stacks that ran out of memory: cuBLAS from then on, else tight memory retries the cold
+# autotune every call.
 _HALF_GRAM_OOM_SHAPES = set()
 
 
