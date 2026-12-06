@@ -1684,13 +1684,13 @@ def _shard_fp8_scale(base, weight, style, parts, mesh, rank, tp):
     scale = base._parameters[name]  # a Parameter (checked by _check_fp8)
     if kind == "row" and style == COLWISE:
         _set_dtensor(base, name, scale, mesh, "shard", parts, 0, rank, tp)
-    elif kind == "block" and style == COLWISE:
+    elif kind == "block" and tp > 1 and style == COLWISE:
         _set_dtensor(
             base, name, scale, mesh, "shard", tuple(p // block[0] for p in parts), 0, rank, tp
         )
-    elif kind == "block":
+    elif kind == "block" and tp > 1:
         _set_dtensor(base, name, scale, mesh, "shard", (scale.shape[1],), 1, rank, tp)
-    else:  # one scale per output row (row parallel) or per tensor: every rank needs all of it
+    else:  # per row (row parallel), per tensor, or tp = 1 (tail blocks unchecked): every rank needs all of it
         _set_dtensor(base, name, scale, mesh, "replicate")
     base.__dict__["_unsloth_tp_fp8"] = (name, kind, block)
 
@@ -1702,9 +1702,9 @@ def _fp8_local_scale(base):
         return None
     name, _, block = scheme
     scale = _local(getattr(base, name))
-    tag = _fp8_block_tag(block)
-    if tag is not None and getattr(scale, "block_size", None) is None:
-        scale.block_size = tag
+    # Tagged even at 128 x 128: an untagged one-column shard grid can read as per-channel scales.
+    if block is not None and getattr(scale, "block_size", None) is None:
+        scale.block_size = list(block)
     return scale
 
 
@@ -1717,9 +1717,9 @@ def _fp8_local_linear(base, x, W, bias):
     """The float8 base GEMM on this rank's shard: the kernel the one-GPU FP8Linear / FbgemmFp8Linear forward
     calls, on whole scale blocks. The bias is added in the kernel output's dtype, as that forward does."""
     scale = _fp8_local_scale(base)
-    tag = _fp8_block_tag(base.__dict__["_unsloth_tp_fp8"][2])
-    if tag is not None and getattr(W, "block_size", None) is None:
-        W.block_size = tag
+    block = base.__dict__["_unsloth_tp_fp8"][2]
+    if block is not None and getattr(W, "block_size", None) is None:
+        W.block_size = list(block)
     out = _fp8_gemm(x, W, scale)
     return out if bias is None else out + bias.to(out.dtype)
 

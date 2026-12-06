@@ -35,16 +35,20 @@ def _unsloth():
     return tpn
 
 
-def _llama(seed = 0):
+def _llama(
+    seed = 0,
+    hidden = 256,
+    intermediate = 512,
+):
     from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(seed)
     cfg = LlamaConfig(
-        hidden_size = 256,
-        intermediate_size = 512,
+        hidden_size = hidden,
+        intermediate_size = intermediate,
         num_hidden_layers = 1,
-        num_attention_heads = 4,
-        num_key_value_heads = 4,
+        num_attention_heads = hidden // 64,
+        num_key_value_heads = hidden // 64,
         head_dim = 64,
         vocab_size = 128,
     )
@@ -56,10 +60,11 @@ def _fp8_llama(
     weight_dtype = torch.float8_e4m3fn,
     scale_dtype = torch.float32,
     trainable = False,
+    **shape,
 ):
     from unsloth.kernels.fp8 import FP8Linear
 
-    model = _llama()
+    model = _llama(**shape)
     for parent_name, parent in list(model.named_modules()):
         for name, child in list(parent.named_children()):
             if not isinstance(child, nn.Linear) or ".layers." not in f".{parent_name}.":
@@ -226,7 +231,28 @@ def _case_channel_scales(rank, world):
     return err
 
 
-CASES = {"export": _case_export, "refusals": _case_refusals, "channel_scales": _case_channel_scales}
+def _case_tail_blocks(rank, world):
+    tpn = _unsloth()
+    from torch.distributed.device_mesh import init_device_mesh
+
+    # 192 / 320 rows: partial last 128 x 128 scale blocks, kept whole at tp = 1.
+    base = _fp8_llama((128, 128), hidden = 192, intermediate = 320)
+    ref, model = _peft(copy.deepcopy(base)), _peft(copy.deepcopy(base))
+    ids = torch.arange(8).view(1, 8)
+    tpn.apply_tensor_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
+    )
+    with torch.no_grad():
+        y_ref, y_tp = ref(input_ids = ids).logits.float(), model(input_ids = ids).logits.float()
+    return float((y_ref - y_tp).abs().max() / y_ref.abs().max())
+
+
+CASES = {
+    "export": _case_export,
+    "refusals": _case_refusals,
+    "channel_scales": _case_channel_scales,
+    "tail_blocks": _case_tail_blocks,
+}
 
 
 def _worker(rank, world, port, case, tmp, kwargs):
@@ -314,6 +340,11 @@ def test_tp2_fp8_fused_channel_scales_gather_in_order():
         assert res and all(v == 0.0 for v in res.values()), res
 
 
+def test_tp1_fp8_tail_blocks_match_one_process():
+    (err,) = _spawn("tail_blocks", 1)
+    assert err < 1e-2, err
+
+
 def test_fp8_scheme_edge_cases():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from test_tp_native_oracle import tpn
@@ -342,6 +373,13 @@ def test_fp8_scheme_edge_cases():
     t = torch.empty(1)
     tpn._tag_fp8_gathered(m, "weight", t)
     assert getattr(t, "block_size", None) is None
+    # A local 16384 x 128 shard with a (128, 1) grid reads as per-channel scales unless tagged.
+    from unsloth.kernels.fp8 import _one_column_block_grid
+
+    m = base(16384, 128, torch.ones(128, 1), [128, 128])
+    m.__dict__["_unsloth_tp_fp8"] = ("weight_scale_inv", "block", (128, 128))
+    scale = tpn._fp8_local_scale(m)
+    assert _one_column_block_grid(m.weight, scale) == [128, 128]
 
 
 def test_fp8_lm_head_is_not_vocab_sharded():
