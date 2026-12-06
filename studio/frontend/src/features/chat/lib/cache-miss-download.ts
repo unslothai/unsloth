@@ -51,3 +51,16 @@ export function watchCacheMissDownload(
   }
   return { started: false, watch: { bytes }, percent: null };
 }
+
+/**
+ * Which reading follows a load's download: a GGUF quant read by variant whenever the caller knows its
+ * size or the load fetches a standalone Engram table. The repo-wide reading cannot see a table under
+ * engram/ (it measures the repo's default snapshot), so an Engram switch read that way never moved.
+ */
+export function loadProgressReadsVariant(load: {
+  ggufVariant?: string | null;
+  expectedBytes?: number | null;
+  engramPrecision?: string | null;
+}): boolean {
+  return Boolean(load.ggufVariant && ((load.expectedBytes ?? 0) > 0 || load.engramPrecision));
+}

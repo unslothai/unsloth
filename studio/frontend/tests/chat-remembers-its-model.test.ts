@@ -997,7 +997,7 @@ test("switching back to a hub GGUF loads it instead of staging a download", () =
   );
   assert.match(
     page,
-    /const wantManagerStaging = wantsDownloadManagerStaging\(selection\);/,
+    /const wantManagerStaging =\s*wantsDownloadManagerStaging\(selection\) \|\|/,
   );
 
   const stage = slice(
@@ -1007,7 +1007,7 @@ test("switching back to a hub GGUF loads it instead of staging a download", () =
   );
   assert.match(
     stage,
-    /const wantManagerStaging = wantsDownloadManagerStaging\(selection\);[\s\S]*if \(wantManagerStaging\) \{[\s\S]*dismissStartToastsForModelSelection\(\)/,
+    /const wantManagerStaging =\s*wantsDownloadManagerStaging\(selection\) \|\|[\s\S]*if \(wantManagerStaging\) \{[\s\S]*dismissStartToastsForModelSelection\(\)/,
   );
 });
 

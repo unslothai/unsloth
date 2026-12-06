@@ -10,6 +10,7 @@ import {
 import {
   CACHE_MISS_DOWNLOAD_DESCRIPTION,
   EMPTY_CACHE_MISS_WATCH,
+  loadProgressReadsVariant,
   watchCacheMissDownload,
 } from "../lib/cache-miss-download";
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
@@ -3257,6 +3258,14 @@ export function useChatModelRuntime() {
         let activeLoadingDescription = loadingDescription;
         let cacheMissWatch = EMPTY_CACHE_MISS_WATCH;
         let cacheMissDownload = false;
+        // The reading the watch last compared, so a switch of source is not taken for growth.
+        let cacheMissByVariant = false;
+        const readsVariant = () =>
+          loadProgressReadsVariant({
+            ggufVariant,
+            expectedBytes,
+            engramPrecision: progressEngramPrecision,
+          });
 
         const pollDownload = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
@@ -3266,7 +3275,7 @@ export function useChatModelRuntime() {
           try {
             const progressModelIdsAtRequest = [...progressModelIds];
             const progressResponses =
-              ggufVariant && expectedBytes > 0
+              ggufVariant && readsVariant()
                 ? [
                     await getGgufDownloadProgress(
                       modelId,
@@ -3487,7 +3496,22 @@ export function useChatModelRuntime() {
 
         const cacheMissDownloadStarted = async (): Promise<boolean> => {
           try {
-            const reading = await getDownloadProgress(modelId, hfToken);
+            const byVariant = Boolean(ggufVariant) && readsVariant();
+            if (byVariant !== cacheMissByVariant) {
+              cacheMissByVariant = byVariant;
+              cacheMissWatch = EMPTY_CACHE_MISS_WATCH;
+            }
+            // An Engram switch fetches a table the repo-wide reading cannot see.
+            const reading =
+              byVariant && ggufVariant
+                ? await getGgufDownloadProgress(
+                    modelId,
+                    ggufVariant,
+                    expectedBytes,
+                    hfToken,
+                    progressEngramPrecision,
+                  )
+                : await getDownloadProgress(modelId, hfToken);
               // Re-read after the await: the load can finish or be cancelled in flight.
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return false;
             const verdict = watchCacheMissDownload(cacheMissWatch, reading);

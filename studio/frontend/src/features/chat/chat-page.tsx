@@ -81,8 +81,10 @@ import {
 } from "@/features/hub/download-manager";
 import {
   INVENTORY_FRESHNESS_WINDOW_MS,
+  listGgufVariants,
   useDeviceInventorySources,
 } from "@/features/hub/inventory";
+import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
@@ -316,7 +318,11 @@ import {
   resolveToolsEnabledOnLoad,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
-import { wantsDownloadManagerStaging } from "./utils/model-download-staging";
+import {
+  engramSwitchCandidate,
+  engramTableNeedsDownload,
+  wantsDownloadManagerStaging,
+} from "./utils/model-download-staging";
 import { useChatPreferencesStore } from "./stores/chat-preferences-store";
 import { useResearchRunStore } from "./stores/research-run-store";
 import { useExternalProvidersStore } from "./stores/external-providers-store";
@@ -2941,6 +2947,28 @@ function stagedEngramPrecision(selection: SelectedModelInput): string | null {
   return config.engramPrecision ?? null;
 }
 
+// Bounds the readiness probe: an unreachable Hub leaves the switch to the load, which bounds its own reads.
+const ENGRAM_READINESS_TIMEOUT_MS = 15_000;
+
+/** Whether the pick asks for a standalone Engram table that is not downloaded yet. */
+async function engramSwitchNeedsDownload(selection: SelectedModelInput): Promise<boolean> {
+  const precision = stagedEngramPrecision(selection);
+  if (!engramSwitchCandidate(selection, precision)) {
+    return false;
+  }
+  try {
+    const listing = await listGgufVariants(selection.id, hfApiToken(getHfToken()), {
+      signal: AbortSignal.timeout(ENGRAM_READINESS_TIMEOUT_MS),
+    });
+    const variant = listing.variants.find(
+      (v) => v.quant.toLowerCase() === (selection.ggufVariant ?? "").toLowerCase(),
+    );
+    return engramTableNeedsDownload(selection, precision, variant);
+  } catch {
+    return false;
+  }
+}
+
 type PendingHubAutoLoad = {
   selection: SelectedModelInput;
   contextKey: string;
@@ -3917,9 +3945,13 @@ export function ChatPage({
   const [pendingHubAutoLoad, setPendingHubAutoLoad] =
     useState<PendingHubAutoLoad | null>(null);
   const stageOrLoad = useCallback(
-    async (selection: SelectedModelInput) => {
+    async (pick: SelectedModelInput & { engramStaged?: boolean }) => {
+      const { engramStaged, ...selection } = pick;
+      // A table the load would fetch itself downloads like a fresh pick; once staged, it loads.
+      const wantManagerStaging =
+        wantsDownloadManagerStaging(selection) ||
+        (!engramStaged && (await engramSwitchNeedsDownload(selection)));
       const store = useChatRuntimeStore.getState();
-      const wantManagerStaging = wantsDownloadManagerStaging(selection);
 
       if (wantManagerStaging) {
         dismissStartToastsForModelSelection();
@@ -4023,7 +4055,7 @@ export function ChatPage({
       ) {
         return;
       }
-      void stageOrLoad({ ...pending.selection, isDownloaded: true });
+      void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
     },
     onError: (variant) => {
       if (

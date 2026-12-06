@@ -4301,16 +4301,18 @@ def _resolve_variant_gguf_files(
     hf_repo: str,
     hf_variant: Optional[str],
     hf_token: Optional[str] = None,
+    files: Optional[Sequence[str]] = None,
 ) -> tuple[Optional[str], list[str]]:
-    """Module level so the header probe and the download resolve the same file; two copies would drift."""
+    """Module level so the header probe and the download resolve the same file; two copies would drift.
+    ``files`` is a listing the caller already holds (empty when it failed): no second, unbounded read."""
     gguf_filename: Optional[str] = None
     gguf_extra_shards: list[str] = []
     if not hf_variant:
         return None, []
     try:
-        from huggingface_hub import list_repo_files
-
-        files = call_hub_with_anonymous_retry(list_repo_files, hf_token, hf_repo)
+        if files is None:
+            from huggingface_hub import list_repo_files
+            files = call_hub_with_anonymous_retry(list_repo_files, hf_token, hf_repo)
         gguf_files = _gguf_files_for_variant(files, hf_variant)
         if gguf_files:
             gguf_filename = gguf_files[0]
@@ -4419,35 +4421,69 @@ def _single_file_bundled_table(
     return single_file_bundled_table(table_bytes, tables)
 
 
+# The download worker's metadata bounds: a stalled connection fails over to the cache instead of hanging the load.
+_ENGRAM_METADATA_TIMEOUTS = (10.0, 30.0)
+
+
+def _engram_model_info(
+    hf_repo: str,
+    hf_token: Optional[str],
+    cancel_event: Optional[threading.Event] = None,
+):
+    """``model_info(files_metadata=True)`` under the worker's 10 s / 30 s timeouts, checking cancel between tries."""
+    from huggingface_hub import HfApi
+    for attempt, timeout in enumerate(_ENGRAM_METADATA_TIMEOUTS):
+        if cancel_event is not None and cancel_event.is_set():
+            raise GgufDownloadCancelled("Cancelled")
+        try:
+            # model_info, not paths-info: an org token policy can refuse the latter (seen as a 403).
+            return call_with_anonymous_retry(
+                lambda token: HfApi(token = token).model_info(
+                    hf_repo, files_metadata = True, timeout = timeout
+                ),
+                hf_token,
+            )
+        except Exception as e:
+            if attempt == len(_ENGRAM_METADATA_TIMEOUTS) - 1 or type(e).__name__ in (
+                _PERMANENT_HUB_ERRORS
+            ):
+                raise
+            logger.info("Engram listing of %s failed (%s); retrying", hf_repo, type(e).__name__)
+
+
 def _resolve_engram_swap(
     hf_repo: str,
     hf_variant: Optional[str],
     hf_token: Optional[str],
     precision: str,
     load_path: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Optional[EngramSwap]:
-    """Engram table for precision, or None if the quant ships it; ValueError if unpublished."""
-    gguf_filename, shards = _resolve_variant_gguf_files(hf_repo, hf_variant, hf_token)
-    split = [gguf_filename, *shards] if gguf_filename else []
+    """Engram table for precision, or None if the quant ships it; ValueError if unpublished.
+    One bounded listing serves both the quant's shards and the tables, so a stalled Hub cannot hang the load."""
     offline = False
+    info = None
     try:
-        from huggingface_hub import HfApi
-
-        # model_info, not paths-info: an org token policy can refuse the latter (seen as a 403).
-        info = call_with_anonymous_retry(
-            lambda token: HfApi(token = token).model_info(hf_repo, files_metadata = True),
-            hf_token,
-        )
-        sizes = {
-            sibling.rfilename: int(getattr(sibling, "size", 0) or 0)
-            for sibling in info.siblings or ()
-            if sibling.rfilename in split or engram_table_precision(sibling.rfilename)
-        }
+        info = _engram_model_info(hf_repo, hf_token, cancel_event)
+    except GgufDownloadCancelled:
+        raise
     except Exception as e:
         if type(e).__name__ in _PERMANENT_HUB_ERRORS and type(e).__name__ != "OfflineModeIsEnabled":
             raise
         logger.info("Engram tables of %s listed from the local cache (%s)", hf_repo, e)
         offline = True
+    listing = [s.rfilename for s in (info.siblings or ())] if info is not None else []
+    gguf_filename, shards = _resolve_variant_gguf_files(
+        hf_repo, hf_variant, hf_token, files = listing
+    )
+    split = [gguf_filename, *shards] if gguf_filename else []
+    if info is not None:
+        sizes = {
+            sibling.rfilename: int(getattr(sibling, "size", 0) or 0)
+            for sibling in info.siblings or ()
+            if sibling.rfilename in split or engram_table_precision(sibling.rfilename)
+        }
+    else:
         sizes = cached_sizes(hf_repo, split)
     tables = engram_tables(sizes.items())
     table = find_engram_table(tables, precision)
@@ -27697,6 +27733,7 @@ class LlamaCppBackend:
                     engram_precision,
                     # Only a load with no repo opens gguf_path itself.
                     load_path = None if hf_repo else gguf_path,
+                    cancel_event = download_cancel_event,
                 )
             if engram_swap is None:
                 # The quant's own table: the same load as naming none, so it dedupes like one.
