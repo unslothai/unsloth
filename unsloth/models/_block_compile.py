@@ -4373,8 +4373,7 @@ def _experts_may_move(layer):
 
 
 def _moe_skips_triton(interface, experts):
-    """Dense experts without expert LoRA on zoo's experts interface (attention-only LoRA, full finetuning) run
-    transformers' grouped_mm, never the Triton MoE kernels: warming them would autotune kernels the run never uses."""
+    """zoo's experts interface sends dense experts without expert LoRA to transformers' grouped_mm, never Triton."""
     if interface is None:
         return False
     try:
@@ -4441,7 +4440,7 @@ def _warm_moe_configs(layer, hidden_states):
                 and weights[0].dtype != dtype
                 and torch.is_autocast_enabled(device.type)
             ):
-                # The expert LoRA route casts activations to the stack dtype under autocast: settle that dtype's configs.
+                # The expert LoRA route casts activations to the stack dtype under autocast.
                 dtype = weights[0].dtype
             with torch.no_grad():
                 triton_forward(
@@ -4602,8 +4601,7 @@ def patch_block_compile(model):
     inner_loaded = {cls: getattr(cls, "forward", None) for cls in inner if cls not in loaded}
     for cls in inner:
         _rebind_class(cls)
-    # accelerate's dispatch_model also hooks the submodules inside each block (attention, MLP, experts, norms):
-    # their _old_forward holds the load-time forward too.
+    # dispatch_model also hooks submodules inside each block; their _old_forward holds the load-time forward.
     for cls, before in inner_loaded.items():
         if before is not None and getattr(cls, "forward", None) is not before:
             _rebind_hooked_instances(model, cls, before)
