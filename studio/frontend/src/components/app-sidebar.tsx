@@ -6069,33 +6069,39 @@ export function AppSidebar() {
                       <linearGradient
                         id="sidebar-sloth-peel-silver"
                         gradientUnits="userSpaceOnUse"
-                        x1="26"
-                        y1="23.6"
-                        x2="27"
-                        y2="28.3"
+                        x1="23.5"
+                        y1="25.9"
+                        x2="25.53"
+                        y2="29.75"
                       >
-                        <stop offset="0" stopColor="#fff" />
-                        <stop offset="0.08" stopColor="#e8e8e8" />
-                        <stop offset="0.2" stopColor="#9da7ae" />
-                        <stop offset="0.55" stopColor="#f2f4f5" />
-                        <stop offset="0.85" stopColor="#8e99a1" />
-                        <stop offset="1" stopColor="#809099" />
+                        <stop offset="0" stopColor="#a9b4bb" />
+                        <stop offset="0.12" stopColor="#d9dee1" />
+                        <stop offset="0.3" stopColor="#f4f6f7" />
+                        <stop offset="0.5" stopColor="#c9d0d4" />
+                        <stop offset="0.75" stopColor="#9aa6ad" />
+                        <stop offset="0.92" stopColor="#7e8b93" />
+                        <stop offset="1" stopColor="#4f5a60" />
                       </linearGradient>
                       <linearGradient
                         id="sidebar-sloth-peel-shadow"
                         gradientUnits="userSpaceOnUse"
-                        x1="24"
+                        x1="24.45"
                         y1="30.3"
-                        x2="24.72"
-                        y2="31.72"
+                        x2="24.96"
+                        y2="31.27"
                       >
-                        <stop offset="0" stopColor="#000" stopOpacity="0.47" />
+                        <stop offset="0" stopColor="#000" stopOpacity="0.45" />
+                        <stop offset="0.2" stopColor="#000" stopOpacity="0.25" />
+                        <stop offset="0.6" stopColor="#000" stopOpacity="0.12" />
                         <stop offset="1" stopColor="#000" stopOpacity="0" />
                       </linearGradient>
+                      <filter id="sidebar-sloth-peel-glint" x="-10%" y="-30%" width="120%" height="160%">
+                        <feGaussianBlur stdDeviation="0.25" />
+                      </filter>
                     </defs>
                     {/* Peel geometry measured off the old circle-logo-small.png sticker. */}
                     <path
-                      d="M34.5 24.6A18 18 0 1 0 14.3 35.2C20 32.4 28 28.4 34.5 24.6Z"
+                      d="M34.6 25A18 18 0 1 0 14.3 35.65Z"
                       fill="#14b789"
                     />
                     <g transform="rotate(15 18 18)">
@@ -6110,13 +6116,16 @@ export function AppSidebar() {
                         filter="url(#sidebar-sloth-outline)"
                       />
                     </g>
+                    <path d="M34.6 25L14.3 35.65L14.81 36.62L35.11 25.97Z" fill="url(#sidebar-sloth-peel-shadow)" />
+                    <path d="M14.3 35.65C16.5 28.5 23 24.2 34.6 25Z" fill="url(#sidebar-sloth-peel-silver)" />
                     <path
-                      d="M14.3 35.2C20 32.4 28 28.4 34.5 24.6L35.2 26C28.7 29.8 20.7 33.8 15 36.6Z"
-                      fill="url(#sidebar-sloth-peel-shadow)"
-                    />
-                    <path
-                      d="M14.3 35.2C20 32.4 28 28.4 34.5 24.6C33 24.9 30.5 23.2 28.1 23.4C25.5 23.6 21 26.6 18.75 28.75C16.8 30.6 14.8 33.2 14.3 35.2Z"
-                      fill="url(#sidebar-sloth-peel-silver)"
+                      d="M32.2 25.3Q23.2 27.7 15.3 34.7"
+                      fill="none"
+                      stroke="#fff"
+                      strokeWidth="0.9"
+                      strokeLinecap="round"
+                      opacity="0.85"
+                      filter="url(#sidebar-sloth-peel-glint)"
                     />
                   </svg>
                   <span className="relative -top-px truncate font-heading text-[calc(13px+0.5rem*var(--ui-font-scale,1))] font-semibold tracking-[0em] leading-tight text-black dark:text-foreground dark:tracking-[0.02em]">
