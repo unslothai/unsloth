@@ -152,7 +152,9 @@ _ADAMW_4BIT = os.path.join(os.path.dirname(os.path.dirname(_PATH)), "kernels", "
 
 
 @pytest.mark.parametrize(
-    "path, name", [(_PATH, "_sqrt_rn"), (_PATH, "_sqrt"), (_ADAMW_4BIT, "_sqrt_rn")]
+    "path, name",
+    [(_PATH, "_sqrt_rn"), (_PATH, "_sqrt"), (_ADAMW_4BIT, "_sqrt_rn")],
+    ids = ["sr-sqrt_rn", "sr-sqrt", "adamw_4bit-sqrt_rn"],
 )
 def test_subnormal_sqrt_takes_one_sqrt(path, name):
     # Two square roots per element (one per tl.where branch) slowed the AdamW kernels by up to 25% on NVIDIA.
@@ -213,6 +215,28 @@ def test_adamw_4bit_tiny_gradients_with_gfx1151_sqrt():
         timeout = 600,
     )
     assert out.returncode == 0 and "OK" in out.stdout, out.stdout[-2000:] + out.stderr[-4000:]
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "needs a GPU to run the 4-bit AdamW kernels"
+)
+def test_adamw_4bit_tiny_gradients_keep_weights_gpu():
+    from unsloth.optimizers.adamw_4bit import AdamW4bit
+
+    torch.manual_seed(0)
+    # 8192 elements take the 4-bit state kernel, 64 the 32-bit one; lr = 0 must leave both unchanged.
+    ws = [(torch.randn(n, device = "cuda") * 0.02).to(torch.bfloat16) for n in (8192, 64)]
+    ps = [torch.nn.Parameter(w.clone()) for w in ws]
+    opt = AdamW4bit(ps, lr = 0.0, weight_decay = 0.0)
+    for _ in range(2):
+        for p in ps:
+            p.grad = (torch.randn_like(p, dtype = torch.float32) * 1e-19).to(torch.bfloat16)
+        opt.step()
+    torch.cuda.synchronize()
+    assert opt.kernel_calls > 0
+    for w, p in zip(ws, ps):
+        assert torch.equal(p.detach(), w), p.detach().float().isfinite().all().item()
 
 
 def test_bnb_multi_tensor_seeds_follow_the_kernel_probe(monkeypatch):
