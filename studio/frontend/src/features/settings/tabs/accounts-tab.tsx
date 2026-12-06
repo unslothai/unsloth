@@ -6,6 +6,7 @@ import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   CubeIcon,
   Key01Icon,
+  LockKeyIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   PlusSignIcon,
@@ -18,6 +19,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -59,7 +61,10 @@ import {
   renameAccount,
   setAccountActive,
   setAccountModelAllowlist,
+  setAccountPermissions,
   setOwnerLoginAlias,
+  ACCOUNT_PERMISSIONS,
+  type AccountPermission,
   type AccountSetupCode,
   type StudioAccount,
 } from "../api/accounts";
@@ -68,6 +73,32 @@ import {
   ChangePasswordDialog,
   useOwnPasswordPending,
 } from "../components/change-password-dialog";
+
+const PERMISSION_LABELS = {
+  mcp: {
+    label: "settings.accounts.permissionMcp",
+    hint: "settings.accounts.permissionMcpHint",
+  },
+  training: {
+    label: "settings.accounts.permissionTraining",
+    hint: "settings.accounts.permissionTrainingHint",
+  },
+  export: {
+    label: "settings.accounts.permissionExport",
+    hint: "settings.accounts.permissionExportHint",
+  },
+} as const satisfies Record<AccountPermission, { label: string; hint: string }>;
+
+function grantedPermissions(
+  account: StudioAccount | null,
+): Record<AccountPermission, boolean> {
+  return Object.fromEntries(
+    ACCOUNT_PERMISSIONS.map((name) => [
+      name,
+      account?.permissions?.[name] !== false,
+    ]),
+  ) as Record<AccountPermission, boolean>;
+}
 
 export function AccountsTab() {
   const owner = useIsAccountOwner();
@@ -89,6 +120,12 @@ function OwnerAccountsTab() {
   const [resetting, setResetting] = useState<StudioAccount | null>(null);
   const [retiring, setRetiring] = useState<StudioAccount | null>(null);
   const [modelAccess, setModelAccess] = useState<StudioAccount | null>(null);
+  const [permissionsFor, setPermissionsFor] = useState<StudioAccount | null>(
+    null,
+  );
+  const [permissionDraft, setPermissionDraft] = useState<
+    Record<AccountPermission, boolean>
+  >(grantedPermissions(null));
   const [renaming, setRenaming] = useState<StudioAccount | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [allowlistText, setAllowlistText] = useState("");
@@ -269,7 +306,7 @@ function OwnerAccountsTab() {
         </Button>
       </div>
 
-      {error && !confirming && !editorOpen && !modelAccess && !renaming && (
+      {error && !confirming && !editorOpen && !modelAccess && !permissionsFor && !renaming && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-3">
           <p
             role="alert"
@@ -363,6 +400,14 @@ function OwnerAccountsTab() {
                               {t("settings.accounts.modelAccessLimited")}
                             </p>
                           ) : null}
+                        {account.role !== "owner" &&
+                        ACCOUNT_PERMISSIONS.some(
+                          (name) => account.permissions?.[name] === false,
+                        ) ? (
+                          <p className="text-xs text-muted-foreground">
+                            {t("settings.accounts.permissionsLimited")}
+                          </p>
+                        ) : null}
                         <p className="text-xs text-muted-foreground sm:hidden">
                           {createdDate(account)}
                         </p>
@@ -499,6 +544,21 @@ function OwnerAccountsTab() {
                               aria-hidden="true"
                             />
                             {t("settings.accounts.modelAccess")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={busy}
+                            onSelect={() => {
+                              setError(null);
+                              setPermissionDraft(grantedPermissions(account));
+                              setPermissionsFor(account);
+                            }}
+                          >
+                            <HugeiconsIcon
+                              icon={LockKeyIcon}
+                              className="size-4"
+                              aria-hidden="true"
+                            />
+                            {t("settings.accounts.permissions")}
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             disabled={busy}
@@ -826,6 +886,103 @@ function OwnerAccountsTab() {
                 disabled={busy}
                 onClick={() => {
                   setModelAccess(null);
+                  setError(null);
+                }}
+              >
+                {t("settings.accounts.cancel")}
+              </Button>
+              <Button type="submit" variant="dark" disabled={busy}>
+                {busy && <Spinner label={t("common.loading")} />}
+                {t("settings.accounts.modelAccessSave")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={permissionsFor !== null}
+        onOpenChange={(open) => {
+          if (open || busy) return;
+          setPermissionsFor(null);
+          setError(null);
+        }}
+      >
+        <DialogContent
+          className="sm:max-w-md max-sm:max-w-[calc(100%-2rem)]"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            const trigger = actionTrigger.current;
+            (trigger?.isConnected && !trigger.disabled
+              ? trigger
+              : createTrigger.current
+            )?.focus({ preventScroll: true });
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="break-words">
+              {t("settings.accounts.permissionsTitle", {
+                username: permissionsFor?.username ?? "",
+              })}
+            </DialogTitle>
+            <DialogDescription>
+              {t("settings.accounts.permissionsDescription")}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-6"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const target = permissionsFor;
+              if (busy || !target) return;
+              void perform(async () => {
+                await setAccountPermissions(target.account_id, permissionDraft);
+                setPermissionsFor(null);
+              });
+            }}
+          >
+            <div className="space-y-4">
+              {ACCOUNT_PERMISSIONS.map((name) => (
+                <div
+                  key={name}
+                  className="flex items-start justify-between gap-4"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <Label
+                      htmlFor={`account-permission-${name}`}
+                      className="text-sm"
+                    >
+                      {t(PERMISSION_LABELS[name].label)}
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      {t(PERMISSION_LABELS[name].hint)}
+                    </p>
+                  </div>
+                  <Switch
+                    id={`account-permission-${name}`}
+                    checked={permissionDraft[name]}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      setPermissionDraft({
+                        ...permissionDraft,
+                        [name]: checked,
+                      })
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+            {error && (
+              <p role="alert" className="break-words text-xs text-destructive">
+                {error}
+              </p>
+            )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  setPermissionsFor(null);
                   setError(null);
                 }}
               >

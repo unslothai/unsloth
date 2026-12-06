@@ -6,6 +6,9 @@ import { authFetch } from "@/features/auth";
 import { fetchAuthStatus } from "@/features/auth/login-client";
 import { normalizeAccountUsername } from "@/lib/account-transition";
 
+export const ACCOUNT_PERMISSIONS = ["mcp", "training", "export"] as const;
+export type AccountPermission = (typeof ACCOUNT_PERMISSIONS)[number];
+
 export interface StudioAccount {
   account_id: string;
   username: string;
@@ -15,6 +18,8 @@ export interface StudioAccount {
   // null = every model; set by the owner per account.
   model_allowlist?: string[] | null;
   login_alias?: string | null;
+  // What the owner allows this account; missing keys mean allowed.
+  permissions?: Partial<Record<AccountPermission, boolean>>;
   display_name?: string | null;
   avatar_url?: string | null;
 }
@@ -113,6 +118,20 @@ export async function setAccountModelAllowlist(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model_allowlist: allowlist }),
   });
+}
+export async function setAccountPermissions(
+  accountId: string,
+  permissions: Partial<Record<AccountPermission, boolean>>,
+): Promise<StudioAccount> {
+  const response = await accountsRequest(
+    `${accountPath(accountId)}/permissions`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ permissions }),
+    },
+  );
+  return (await response.json()) as StudioAccount;
 }
 export async function setOwnerLoginAlias(
   alias: string | null,
