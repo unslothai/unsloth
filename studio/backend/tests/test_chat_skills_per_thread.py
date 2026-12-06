@@ -124,8 +124,7 @@ def test_inference_schemas_validate_per_request_skills(model_cls, base_fn):
         {"skill_overrides": {"valid-skill": 1}},
         {
             "skill_overrides": {
-                f"skill-{index}": bool(index % 2)
-                for index in range(skills.MAX_SKILL_OVERRIDES + 1)
+                f"skill-{index}": bool(index % 2) for index in range(skills.MAX_SKILL_OVERRIDES + 1)
             }
         },
     ):
@@ -133,9 +132,7 @@ def test_inference_schemas_validate_per_request_skills(model_cls, base_fn):
             model_cls(**base_fn(), **bad_fields)
 
 
-def test_request_skills_scope_controls_discovery_mentions_read_tool_and_cache(
-    isolated_skills_tree,
-):
+def test_request_skills_scope_controls_discovery_mentions_read_tool_and_cache(isolated_skills_tree):
     overrides_file = isolated_skills_tree.studio / "skill-overrides.json"
     assert not overrides_file.exists()
 
@@ -173,12 +170,12 @@ def test_request_skills_scope_controls_discovery_mentions_read_tool_and_cache(
         assert "read_skill" not in {t["function"]["name"] for t in selected_when_off}
 
         msgs_via_selector = [{"role": "user", "content": "use @custom-alpha and @bundled-gamma"}]
-        assert list(skill_mentions.load_mentioned_skills(msgs_via_selector, selected_when_off)) == []
+        assert (
+            list(skill_mentions.load_mentioned_skills(msgs_via_selector, selected_when_off)) == []
+        )
 
         msgs_forced_tool = [{"role": "user", "content": "use @custom-alpha and @bundled-gamma"}]
-        events = list(
-            skill_mentions.load_mentioned_skills(msgs_forced_tool, [READ_SKILL_TOOL])
-        )
+        events = list(skill_mentions.load_mentioned_skills(msgs_forced_tool, [READ_SKILL_TOOL]))
         assert [e.get("status") for e in events if e.get("status") == "loaded"] == []
         assert any(e.get("status") == "unavailable" for e in events)
         assert "Alpha private instructions" not in json.dumps(msgs_forced_tool)
@@ -230,9 +227,7 @@ def test_request_skills_scope_controls_discovery_mentions_read_tool_and_cache(
                 selected_tools,
             )
         )
-        loaded_mentions = [
-            e["name"] for e in mention_events if e.get("status") == "loaded"
-        ]
+        loaded_mentions = [e["name"] for e in mention_events if e.get("status") == "loaded"]
         assert loaded_mentions == ["bundled-gamma"]
 
         # Globally disabled bundled-gamma can be read via read_skill inside this chat's scope.
@@ -316,7 +311,12 @@ def test_streaming_and_count_routes_keep_per_request_skill_scope_isolated(
     # Verify count_tokens and anthropic routes bind the request scope cleanly as well.
     seen_counts: list[list[str]] = []
 
-    async def fake_count_impl(payload, current_subject, request = None, via_api_key = False):
+    async def fake_count_impl(
+        payload,
+        current_subject,
+        request = None,
+        via_api_key = False,
+    ):
         seen_counts.append(sorted(s["name"] for s in routes_inference._enabled_agent_skills()))
         return {"input_tokens": 42}
 
@@ -402,7 +402,10 @@ def test_scoped_skill_iterator_clears_policy_at_yield_and_closes_safely():
         assert bound is resp
         wrapped_once = bound.body_iterator
         # Must not double-wrap when delegated (e.g., Anthropic -> OpenAI connection proxy).
-        assert routes_inference._bind_response_skill_scope(bound, payload).body_iterator is wrapped_once
+        assert (
+            routes_inference._bind_response_skill_scope(bound, payload).body_iterator
+            is wrapped_once
+        )
 
         first = await anext(bound.body_iterator)
         assert first == "chunk-1"

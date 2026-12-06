@@ -156,9 +156,7 @@ def is_valid_skill_name(name: object) -> bool:
 
 
 def validate_skill_overrides(
-    value: Optional[dict[str, bool]],
-    *,
-    field_name: str = "skill_overrides",
+    value: Optional[dict[str, bool]], *, field_name: str = "skill_overrides"
 ) -> Optional[dict[str, bool]]:
     """Validate bounded `{skill_name: bool}` override maps for strict Pydantic schemas."""
     if value is None:
@@ -171,9 +169,9 @@ def validate_skill_overrides(
     return value
 
 
-_REQUEST_SKILL_POLICY: ContextVar[
-    Optional[tuple[Optional[bool], Optional[dict[str, bool]]]]
-] = ContextVar("request_skill_policy", default = None)
+_REQUEST_SKILL_POLICY: ContextVar[Optional[tuple[Optional[bool], Optional[dict[str, bool]]]]] = (
+    ContextVar("request_skill_policy", default = None)
+)
 
 
 def request_skill_policy() -> Optional[tuple[Optional[bool], Optional[dict[str, bool]]]]:
@@ -183,8 +181,7 @@ def request_skill_policy() -> Optional[tuple[Optional[bool], Optional[dict[str, 
 
 @contextmanager
 def request_skills_scope(
-    skills_enabled: Optional[bool],
-    skill_overrides: Optional[dict[str, bool]] = None,
+    skills_enabled: Optional[bool], skill_overrides: Optional[dict[str, bool]] = None
 ):
     """Bind per-request skill overrides cleanly without mutating disk overrides."""
     if skills_enabled is None and skill_overrides is None:
@@ -810,7 +807,10 @@ def enabled_skills(*, home: Optional[Path] = None) -> list[dict]:
 
 
 def _selected_skill(
-    name: str, *, home: Optional[Path] = None, apply_policy: bool = True
+    name: str,
+    *,
+    home: Optional[Path] = None,
+    apply_policy: bool = True,
 ) -> tuple[dict, Path, Optional[os.stat_result]]:
     normalized = _normalize_skill_name(name)
     for record, skill_dir, identity in _discover(home, apply_policy = apply_policy):

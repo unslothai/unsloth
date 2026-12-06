@@ -6242,9 +6242,7 @@ def _enabled_agent_skills() -> list[dict]:
 
 
 async def _scoped_skill_iterator(
-    inner,
-    skills_enabled: Optional[bool],
-    skill_overrides: Optional[dict[str, bool]],
+    inner, skills_enabled: Optional[bool], skill_overrides: Optional[dict[str, bool]]
 ):
     from core.inference.skills import request_skills_scope
 
@@ -6285,9 +6283,8 @@ def _bind_response_skill_scope(response, payload):
         return response
     skills_enabled = getattr(payload, "skills_enabled", None)
     skill_overrides = getattr(payload, "skill_overrides", None)
-    if (
-        isinstance(response, StreamingResponse)
-        and (skills_enabled is not None or skill_overrides is not None)
+    if isinstance(response, StreamingResponse) and (
+        skills_enabled is not None or skill_overrides is not None
     ):
         response.body_iterator = _scoped_skill_iterator(
             response.body_iterator,
@@ -35244,7 +35241,6 @@ async def produce_openai_chat_completions(
 ):
     """GGUF models route to llama-server, others to the transformers backend; stream defaults to false."""
     from core.inference.skills import request_skills_scope
-
     with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
         response = await _produce_openai_chat_completions_impl(
             payload,
@@ -47740,7 +47736,6 @@ async def chat_count_tokens(
     caller is a background recount with no abort signal, so switching could drag the backend back
     to the model loaded when the count started, a reload the client's guards cannot undo."""
     from core.inference.skills import request_skills_scope
-
     with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
         return await _chat_count_tokens_impl(
             payload,
@@ -48596,15 +48591,12 @@ async def anthropic_count_tokens(
     ``{"input_tokens": int}`` only. Unlike /messages, max_tokens is NOT required here.
     """
     from core.inference.skills import request_skills_scope
-
     with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
         return await _anthropic_count_tokens_impl(payload, request, current_subject)
 
 
 async def _anthropic_count_tokens_impl(
-    payload: AnthropicMessagesRequest,
-    request: Request,
-    current_subject: str,
+    payload: AnthropicMessagesRequest, request: Request, current_subject: str
 ):
     _mark_claude_code_thinking(payload, request)
     if _connection_model_ref(payload.model) is not None:
@@ -49271,16 +49263,13 @@ async def anthropic_messages(
     JSON).
     """
     from core.inference.skills import request_skills_scope
-
     with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
         response = await _anthropic_messages_impl(payload, request, current_subject)
         return _bind_response_skill_scope(response, payload)
 
 
 async def _anthropic_messages_impl(
-    payload: AnthropicMessagesRequest,
-    request: Request,
-    current_subject: str,
+    payload: AnthropicMessagesRequest, request: Request, current_subject: str
 ):
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)

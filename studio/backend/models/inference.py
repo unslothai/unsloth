@@ -3142,9 +3142,7 @@ def _canonical_tool_names(value: Optional[list[str]]) -> Optional[list[str]]:
     return ["terminal" if name == "bash" else name for name in value]
 
 
-def _validate_skill_overrides(
-    value: Optional[dict[str, bool]],
-) -> Optional[dict[str, bool]]:
+def _validate_skill_overrides(value: Optional[dict[str, bool]]) -> Optional[dict[str, bool]]:
     return validate_skill_overrides(value)
 
 

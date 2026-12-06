@@ -854,10 +854,7 @@ def test_skill_overrides_strict_bounds_lenient_read_and_fork_inheritance(tmp_pat
 
     # Null skillsOn ("unset") and empty skillOverrides ("cleared") survive model_dump(exclude_unset=True).
     cleared = ChatThreadSettings.model_validate({"skillsOn": None, "skillOverrides": {}})
-    assert cleared.model_dump(exclude_unset = True) == {
-        "skillsOn": None,
-        "skillOverrides": {},
-    }
+    assert cleared.model_dump(exclude_unset = True) == {"skillsOn": None, "skillOverrides": {}}
 
     # Lenient read strips only bad entries while preserving valid ones and capping cleanly.
     repaired = readable_thread_settings(

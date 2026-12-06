@@ -208,10 +208,8 @@ class ChatThreadSettings(BaseModel):
 
     @field_validator("skillOverrides")
     @classmethod
-    def _valid_skill_overrides(
-        cls, value: Optional[dict[str, bool]]
-    ) -> Optional[dict[str, bool]]:
-        return validate_skill_overrides(value, field_name="skillOverrides")
+    def _valid_skill_overrides(cls, value: Optional[dict[str, bool]]) -> Optional[dict[str, bool]]:
+        return validate_skill_overrides(value, field_name = "skillOverrides")
 
 
 class ChatThread(BaseModel):
