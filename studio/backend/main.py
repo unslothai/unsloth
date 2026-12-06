@@ -3360,7 +3360,7 @@ def get_system_info(
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),
         # FP8 kinds this torch runs dequantized: fp8_rowwise without a row-wise or tensorwise fp8 GEMM. Additive key.
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
-        # Full Finetuning may offer the int8 precision (NVIDIA 7.5+ with a Core that has it). Additive key.
+        # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
         # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
