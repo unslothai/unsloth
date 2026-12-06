@@ -511,8 +511,9 @@ export function RunResults({
               size="compact"
             />
           </Tabs>
-          <Legend families={families} />
           <div className="flex-1" />
+          {/* One group, so the actions wrap together rather than leaving Export on a line alone. */}
+          <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
           {ramping.length > 0 && (
             <NoteChip
               tone="warn"
@@ -620,6 +621,10 @@ export function RunResults({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+          </div>
+        </div>
+        <div className="shrink-0 px-1">
+          <Legend families={families} />
         </div>
 
         <div className="-mr-1.5 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1.5 [scrollbar-width:thin]">

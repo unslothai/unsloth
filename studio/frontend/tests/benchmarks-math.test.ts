@@ -815,3 +815,46 @@ test("a reply without server timings still counts its tokens toward throughput",
   );
   assert.equal(row.mean, 256);
 });
+
+test("a sweep leaves chat's settings byte-identical", async () => {
+  const { holdChatSettings, HELD_CHAT_KEYS } = await import(
+    "../src/features/benchmarks/lib/chat-hold.ts"
+  );
+  // A minimal zustand-shaped store: setState merges and notifies.
+  let state: Record<string, unknown> = {
+    toolsEnabled: true,
+    codeToolsEnabled: true,
+    mcpEnabledForChat: true,
+    reasoningEnabled: true,
+    reasoningEffort: "low",
+    permissionMode: "off",
+    supportsTools: true,
+    params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" },
+  };
+  const listeners = new Set<(s: Record<string, unknown>) => void>();
+  const store = {
+    getState: () => state,
+    setState: (p: Record<string, unknown>) => {
+      state = { ...state, ...p };
+      for (const l of listeners) l(state);
+    },
+    subscribe: (l: (s: Record<string, unknown>) => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  };
+  const before = JSON.stringify(Object.fromEntries(HELD_CHAT_KEYS.filter((k) => k in state).map((k) => [k, state[k]])));
+  const hold = holdChatSettings(store);
+  // Chat adopts a mid-reload status: no tool support, so every pill goes off.
+  store.setState({ supportsTools: false, toolsEnabled: false, codeToolsEnabled: false, mcpEnabledForChat: false });
+  assert.equal(state.toolsEnabled, true);
+  // A field the hold doesn't own still moves (the restore's own load result).
+  store.setState({ params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF", maxSeqLength: 207616 } });
+  assert.deepEqual(state.params, { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF", maxSeqLength: 207616 });
+  hold.release();
+  const after = JSON.stringify(Object.fromEntries(HELD_CHAT_KEYS.filter((k) => k in state).map((k) => [k, state[k]])));
+  assert.equal(after, before);
+  // Released: chat's own changes apply again.
+  store.setState({ toolsEnabled: false });
+  assert.equal(state.toolsEnabled, false);
+});

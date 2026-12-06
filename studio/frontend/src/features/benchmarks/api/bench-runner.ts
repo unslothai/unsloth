@@ -22,6 +22,7 @@ import {
   type SessionToolCall,
   userMessage,
 } from "./chat-session";
+import { holdChatSettings } from "../lib/chat-hold";
 import {
   type ChatSampling,
   chatBaseLoad,
@@ -389,6 +390,8 @@ async function streamOnce(
   };
 }
 
+const HOLD_AFTER_RESTORE_MS = 15_000;
+
 function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
@@ -442,6 +445,9 @@ export async function runBenchmark(
   const relativeFloor = config.sweep !== "offload";
   // Only a context sweep can rule out larger contexts; offload rows all share one context.
   const contextSweep = config.sweep === "context";
+  // Chat adopts every load the sweep makes and can switch its tool pills off on a mid-reload status;
+  // the user's chat settings stay as they were until the restore has settled.
+  const chatHold = holdChatSettings(useChatRuntimeStore);
   try {
     // A run can name a model of its own; it loads with chat's settings so the base is the same.
     if (
@@ -790,6 +796,8 @@ export async function runBenchmark(
         ),
       );
     }
+    // Chat's status poll can still adopt the restore a few seconds later.
+    window.setTimeout(chatHold.release, HOLD_AFTER_RESTORE_MS);
   }
   // A Stop during setup, before any row: reject as a cancel, the restore above already ran.
   if (!run) throw abortError();
