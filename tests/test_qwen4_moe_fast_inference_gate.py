@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen4 MoE (qwen4_moe, Qwen4-35B-A3B) under fast_inference: the vision-model gate lets it through only with an
-unsloth_zoo that serves it on vLLM's Qwen4Exp model, and its norms keep aliasing vLLM's bf16 weights."""
-
 import ast
 import os
 import sys

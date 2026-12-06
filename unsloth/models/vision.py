@@ -1413,7 +1413,7 @@ VLLM_SUPPORTED_VLM = [
     "muse_glimmer_text",
     # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
     "qwen4_exp",
-    # Qwen4 MoE (Qwen4-35B-A3B): the same network as qwen4_exp; vLLM without its architecture runs it as Qwen4Exp
+    # Same network as qwen4_exp; vLLM without a qwen4_moe architecture runs it as Qwen4Exp
     "qwen4_moe",
     # Inkling 2 rollouts are text only.
     "inkling2",
@@ -1559,7 +1559,6 @@ def _zoo_supports_qwen4_exp_fast_inference():
 
 
 def _zoo_supports_qwen4_moe_fast_inference():
-    # Older unsloth_zoo neither maps qwen4_moe onto vLLM's Qwen4Exp weights nor serves it on vLLM <= 0.34.
     try:
         from unsloth_zoo.vllm_qwen4_exp import qwen4_moe_vllm_engine_args  # noqa: F401
         return True
