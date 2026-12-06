@@ -3409,14 +3409,16 @@ def _offload_vae_flags(
     """Offload flags with the VAE and text encoder placed. Under --offload-to-cpu every weight sits in host RAM and
     sd.cpp evicts the denoiser's card copies for the decode, so on a CUDA / Vulkan card whose free VRAM Studio reads
     (an off-torch AMD / Intel card auto-offloads here) the VAE decodes on the card in the largest tile its free VRAM
-    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal only the VAE
-    moves to the GPU, its tile sized from the host RAM left after the weights. Otherwise (other
+    holds, and the text encoder joins it when the card has ``GPU_TE_MIN_FREE_MIB`` free. On Apple Metal the VAE moves
+    to the GPU, its tile sized from the host RAM left after the weights, and the text encoder joins it for the families
+    measured faster there when that RAM still has room (``metal_te_fits``). Otherwise (other
     accelerators, latent-unit builds, an unread card, too little VRAM) both stay on the CPU, the VAE with a RAM-sized
     tile. A ``family`` with a measured whole decode first tries a tile covering its largest output (one tile = the
     untiled decode)."""
     if policy not in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
         return offload_flags(policy)
     limit = vae = gpu_tile = None
+    whole: tuple = ()
     metal = _offload_on_apple_metal(klass)
     if (klass in _GPU_VAE_CLASSES or metal) and sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(
         binary
@@ -3432,14 +3434,12 @@ def _offload_vae_flags(
         except Exception:  # noqa: BLE001
             vae = None
         # Vulkan whole decode only on sd.cpp#113 builds: without it, gfx1151 runs it 2-3x slower than 1024 px tiles.
-        gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(
-            limit,
-            vae,
-            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(
-                family, "metal" if metal else klass, binary
-            ),
-        )
-    te_gpu = bool(gpu_tile) and not metal and sd_cpp_args_mod.gpu_te_fits(limit)
+        whole = sd_cpp_args_mod.whole_vae_tiles(family, "metal" if metal else klass, binary)
+        gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(limit, vae, whole_tiles = whole)
+    if metal:
+        te_gpu = sd_cpp_args_mod.metal_te_fits(family, limit, vae, gpu_tile, whole)
+    else:
+        te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
         "sd_cpp.vae_gpu: offload VAE on %s, text encoder on %s (%s card free after reserve %s MiB, VAE %s MiB)",
         f"the card, {gpu_tile} px tiles" if gpu_tile else "the CPU",

@@ -1262,6 +1262,41 @@ def gpu_te_fits(free_mib: Optional[int], env: Optional[dict] = None) -> bool:
     return int(free_mib) >= GPU_TE_MIN_FREE_MIB
 
 
+# Apple Metal offload: the text encoder's weights stay in host RAM (unified memory) and only its compute runs on the GPU.
+# M5 Max, 1024 px, low_vram / cpu_offload argv, encode CPU -> Metal: FLUX.2 klein 4B 3.01 -> 1.50 s (peak footprint
+# +0.72 GiB), Qwen-Image 2.1 2.74 -> 1.02 s (footprint flat); Z-Image (short prompt) 1.68 -> 1.76 s, so it stays on CPU.
+METAL_OFFLOAD_TE_FAMILIES = frozenset({"flux.2-klein", "qwen-image-2.1"})
+# Host RAM the Metal text encoder needs left after the VAE decode buffer: about 2.8x the measured footprint rise.
+METAL_TE_SPARE_MIB = 2048
+
+
+def metal_te_fits(
+    family: Optional[str],
+    spare_mib: Optional[int],
+    vae_mib: Optional[int],
+    tile: Optional[int],
+    whole_tiles: Sequence[tuple[int, int]] = (),
+    env: Optional[dict] = None,
+) -> bool:
+    """True when an Apple Metal offload load may run the text encoder on the GPU: a ``METAL_OFFLOAD_TE_FAMILIES``
+    family whose VAE decodes on Metal (``tile``), with ``METAL_TE_SPARE_MIB`` of host RAM (``spare_mib``, after the
+    offloaded weights and the reserve) left beside the decode buffer ``gpu_vae_tile_size`` priced for ``tile``.
+    ``UNSLOTH_SD_CPP_TE_GPU``: 0 / off keeps it on the CPU."""
+    forced = ((env if env is not None else os.environ).get(GPU_TE_ENV) or "").strip().lower()
+    name = (family or "").strip().lower()
+    if forced in ("0", "off", "false", "no") or spare_mib is None or not tile:
+        return False
+    if name not in METAL_OFFLOAD_TE_FAMILIES:
+        return False
+    whole = dict(whole_tiles)
+    if int(tile) in whole:
+        decode = int(whole[int(tile)] * GPU_WHOLE_VAE_MARGIN)
+    else:
+        decode = int(GPU_VAE_DECODE_MIB_PER_MPX * (int(tile) / 1024) ** 2)
+    left = int(spare_mib) - 2 * max(int(vae_mib or 0), 0) - decode
+    return left >= METAL_TE_SPARE_MIB
+
+
 def sd_cpp_vae_tile_size_in_pixels(binary: Optional[str]) -> bool:
     """Fails closed."""
     import os
