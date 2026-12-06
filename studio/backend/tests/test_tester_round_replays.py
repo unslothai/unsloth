@@ -1017,7 +1017,6 @@ CAPABILITY_TABLES = {
 # Tables that may legitimately be empty on a tree (deny-lists): listed with their measurement, must stay a known name.
 EMPTY_OK = {
     "video_minimax_h3_attn.py:H3_INT8_AUTO_OFF_ARCHS": "H3 video Auto INT8 attention deny-list: empty since #19344 (#19098's (8, 9) entry cost the Ada 25% in R7)",
-    "llama_cpp.py:_KV_STEP_Q4_BLOCKED_ARCHS": "model families (general.architecture) the KV step holds at q8_0; empty: q4_0 KV matched the f16 KLD band / 8 of 8 needles on Qwen4-35B-A3B, Qwen3.8-27B, gemma-4-26B-A4B (A40, 32K and 130K, #21720)",
 }
 
 

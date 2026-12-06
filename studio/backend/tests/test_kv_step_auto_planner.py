@@ -22,7 +22,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 MIB = 1024**2
 GIB = 1024**3
 TARGET = lc._KV_STEP_AUTO_TARGET_CTX
-# _DENSE is 256 KiB a token at f16: 32 GiB at TARGET, 17 GiB at q8_0, 9 GiB at q4_0.
+# _DENSE is 256 KiB a token at f16: 32 GiB at TARGET, 17 GiB at q8_0, 9 GiB at q4_0 (never stepped to).
 _DENSE = dict(n_layers = 64, n_kv = 8, head = 128)
 _CARD = [(0, 48_000, 49_152)]
 
@@ -114,26 +114,35 @@ def test_f16_reaching_the_target_keeps_the_launch_unchanged(tmp_path, monkeypatc
     assert _strip_port(cmd) == _strip_port(off)
 
 
-@pytest.mark.parametrize(
-    "weights_gib,expected",
-    [(20, "q8_0"), (30, "q4_0")],
-    ids = ["f16_short_q8_fits", "q8_short_q4_fits"],
-)
-def test_a_short_context_steps_the_kv_type_and_keeps_the_target(tmp_path, weights_gib, expected):
-    _, cmd = _plan(tmp_path, weights_gib)
+def test_a_short_context_steps_the_kv_type_and_keeps_the_target(tmp_path):
+    _, cmd = _plan(tmp_path, 20)
 
-    assert _kv(cmd) == (expected, expected), cmd
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
     assert _ctx(cmd) >= TARGET, cmd
     assert _flag(cmd, "--fit") == "off", cmd
 
 
-def test_q4_still_short_keeps_q4_and_shrinks_the_context(tmp_path, monkeypatch):
-    _, cmd = _plan(tmp_path / "on", 40)
+def test_q8_still_short_keeps_q8_and_shrinks_the_context_never_q4(tmp_path, monkeypatch):
+    # q4_0 would reach the target here; Auto stops at q8_0 and shrinks instead.
+    _, cmd = _plan(tmp_path / "on", 30)
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
-    _, off = _plan(tmp_path / "off", 40)
+    _, off = _plan(tmp_path / "off", 30)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+    assert _ctx(off) < _ctx(cmd) < TARGET, (cmd, off)
+
+
+def test_an_explicit_context_never_steps_to_q4(tmp_path):
+    _, cmd = _plan(tmp_path, 30, n_ctx = TARGET)
+
+    assert "q4_0" not in cmd, cmd
+
+
+def test_a_user_set_q4_is_kept(tmp_path):
+    backend, cmd = _plan(tmp_path, 30, cache_type_kv = "q4_0")
 
     assert _kv(cmd) == ("q4_0", "q4_0"), cmd
-    assert _ctx(off) < _ctx(cmd) < TARGET, (cmd, off)
+    assert backend.cache_type_kv_auto_stepped is False
 
 
 def test_the_kill_switch_keeps_f16_and_the_old_context_cut(tmp_path, monkeypatch):
@@ -228,19 +237,8 @@ def test_a_head_width_q4_blocks_do_not_divide_keeps_f16(tmp_path):
     assert _kv(cmd) == (None, None), cmd
 
 
-def test_a_gated_family_stops_at_q8_then_shrinks(tmp_path, monkeypatch):
-    monkeypatch.setattr(lc, "_KV_STEP_Q4_BLOCKED_ARCHS", frozenset({"llama"}))
-    _, cmd = _plan(tmp_path / "gated", 30)
-    _, other = _plan(tmp_path / "other", 30, backend_kwargs = dict(architecture = "qwen3"))
-
-    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
-    assert _ctx(cmd) < TARGET, cmd
-    assert _kv(other) == ("q4_0", "q4_0") and _ctx(other) >= TARGET, other
-
-
-def test_the_gate_table_starts_empty():
-    assert lc._KV_STEP_Q4_BLOCKED_ARCHS == frozenset()
-    assert lc._kv_step_types_for("gemma4") == ("q8_0", "q4_0")
+def test_the_step_types_are_q8_only():
+    assert lc._KV_STEP_TYPES == ("q8_0",)
 
 
 def test_the_pick_takes_the_first_type_reaching_the_target():
@@ -501,10 +499,10 @@ def test_the_same_settings_again_reuse_the_stepped_server(tmp_path):
 
 
 def test_a_reload_with_the_reported_settings_still_steps(tmp_path):
-    first, _cmd = _plan(tmp_path / "first", 30)
-    assert first.effective_cache_type_kv == "q4_0"
-    _second, cmd = _plan(tmp_path / "second", 30, cache_type_kv = first.cache_type_kv)
-    assert _kv(cmd) == ("q4_0", "q4_0"), cmd
+    first, _cmd = _plan(tmp_path / "first", 20)
+    assert first.effective_cache_type_kv == "q8_0"
+    _second, cmd = _plan(tmp_path / "second", 20, cache_type_kv = first.cache_type_kv)
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
 
 
 def test_the_kv_step_prefers_a_type_that_keeps_the_floor_on_the_gpu():

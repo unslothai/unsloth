@@ -4903,9 +4903,8 @@ def _env_main_cache_type_for_budget(env: Optional[Mapping[str, str]] = None) -> 
 
 _KV_STEP_ENV = "UNSLOTH_KV_STEP"
 _KV_STEP_AUTO_TARGET_CTX = 131072
-_KV_STEP_TYPES = ("q8_0", "q4_0")
-# Architectures (general.architecture) held at q8_0 for quality; empty: every family may use q4_0.
-_KV_STEP_Q4_BLOCKED_ARCHS: frozenset[str] = frozenset()
+# q8_0 only: q4_0 is never picked automatically (decode at 128K is 41% slower than f16); a user-set q4_0 stays.
+_KV_STEP_TYPES = ("q8_0",)
 
 
 def _kv_step_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -4917,12 +4916,6 @@ def _kv_step_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
         "no",
         "disabled",
     }
-
-
-def _kv_step_types_for(architecture: Optional[str]) -> tuple[str, ...]:
-    if (architecture or "").strip().lower() in _KV_STEP_Q4_BLOCKED_ARCHS:
-        return _KV_STEP_TYPES[:1]
-    return _KV_STEP_TYPES
 
 
 def _kv_step_target_ctx(requested_ctx: int, planned_ctx: int) -> int:
@@ -31458,7 +31451,7 @@ class LlamaCppBackend:
                         # Runs before the cap sweep and fit below, which plan at the type it picks.
                         _kv_step_target = _kv_step_target_ctx(requested_ctx, effective_ctx)
                         _kv_step_types = (
-                            _kv_step_types_for(self._architecture)
+                            _KV_STEP_TYPES
                             if (
                                 _kv_step_enabled()
                                 and not _kv_step_user_type
