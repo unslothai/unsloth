@@ -760,14 +760,14 @@ class UnslothGGUFLinear(nn.Linear):
         dtype = _compute_dtype(x)
         if x.dtype != dtype:
             x = x.to(dtype)
-        if "_unsloth_gguf_packed_home" in self.__dict__:
+        packed = self.weight_packed
+        offloaded = "_unsloth_gguf_packed_home" in self.__dict__
+        if offloaded:
             # Blocks in host RAM (int8 codes on the GPU): the fused LoRA kernels never come here; other callers
-            # decode a device copy.
-            if bias is not None and bias.dtype != dtype:
-                bias = bias.to(dtype)
-            return torch.nn.functional.linear(x, self.dequantize_weight(dtype), bias)
+            # use a device copy of the blocks, which backward keeps (not a decoded weight).
+            packed = _resident_packed(self)
         inverse = self._inverse_permutation()
-        if _compiling():
+        if _compiling() and not offloaded:
             shared = _shared_graph_args(self, inverse)
             if shared is not None:
                 if bias is not None and bias.dtype != dtype:
@@ -786,16 +786,14 @@ class UnslothGGUFLinear(nn.Linear):
         ):
             return _GGUFLinearFunction.apply(
                 x,
-                self.weight_packed,
+                packed,
                 bias,
                 self.ggml_type,
                 self.shape,
                 inverse,
                 _reuse_recompute_weight(),
             )
-        return _cached_matmul(
-            x, self.weight_packed, self.ggml_type, self.shape, inverse, bias, False
-        )
+        return _cached_matmul(x, packed, self.ggml_type, self.shape, inverse, bias, False)
 
     def mxfp4_quant_state(self):
         """The quant state kernels.utils pairs with `weight_packed` (see `_packed_base`)."""
@@ -1096,6 +1094,23 @@ def _gguf_offload_wanted():
     return True
 
 
+def _gguf_offload_host_ok(nbytes):
+    """Host RAM for the moved blocks: at most half of what is available now (checkpoint staging, block swap and the
+    data loader use the rest)."""
+    try:
+        import psutil
+        available = psutil.virtual_memory().available
+    except Exception:
+        return True
+    if nbytes <= available // 2:
+        return True
+    print(
+        f"Unsloth: {nbytes / 2**30:.1f} GiB of packed GGUF blocks would take more than half the free host RAM "
+        f"({available / 2**30:.1f} GiB): they stay on the GPU next to the int8 codes."
+    )
+    return False
+
+
 def _packed_home(module):
     """The device the packed blocks belong on: theirs, or where they were before going to host RAM."""
     home = module.__dict__.get("_unsloth_gguf_packed_home")
@@ -1109,15 +1124,12 @@ def _resident_packed(module):
 
 
 def _rekey_codes(module):
+    """After a storage move: the version counter survives `.data` replacement, so codes made before a write to the
+    blocks no longer match it and are dropped (the next eager call requantizes), never restamped."""
     codes = module.__dict__.get("_unsloth_gguf_int8_codes")
     packed = module._parameters.get("weight_packed")
-    if codes is not None and codes[0] is packed:
-        module.__dict__["_unsloth_gguf_int8_codes"] = (
-            packed,
-            _packed_version(packed),
-            codes[2],
-            codes[3],
-        )
+    if codes is not None and (codes[0] is not packed or codes[1] != _packed_version(packed)):
+        module.__dict__.pop("_unsloth_gguf_int8_codes", None)
 
 
 def _offload_gguf_packed(module):
@@ -1156,9 +1168,9 @@ def _offload_gguf_packed(module):
 
 def _restore_gguf_packed(module, keep_host = False):
     """Blocks back on their device. keep_host: the codes stay and training resumes after this (a rollout), so the
-    host copy is kept for the next offload instead of copied again."""
-    home = module.__dict__.pop("_unsloth_gguf_packed_home", None)
-    _GGUF_OFFLOADED_LAYERS.discard(module)
+    host copy is kept for the next offload instead of copied again. An out-of-memory error leaves the layer offloaded
+    (and retryable)."""
+    home = module.__dict__.get("_unsloth_gguf_packed_home")
     if home is None:
         if not keep_host:
             module.__dict__.pop("_unsloth_gguf_packed_host", None)
@@ -1166,9 +1178,14 @@ def _restore_gguf_packed(module, keep_host = False):
     packed = module._parameters["weight_packed"]
     host = packed.data
     with torch.inference_mode(False), torch.no_grad():
-        packed.data = host.to(home, copy = True)
+        device_copy = host.to(home, copy = True)
+        packed.data = device_copy
+    module.__dict__.pop("_unsloth_gguf_packed_home", None)
+    _GGUF_OFFLOADED_LAYERS.discard(module)
     if keep_host:
         module.__dict__["_unsloth_gguf_packed_host"] = (host, packed._version)
+    else:
+        module.__dict__.pop("_unsloth_gguf_packed_host", None)
     _rekey_codes(module)
     _set_type_tag(module)
     return True
@@ -1258,17 +1275,24 @@ def drop_gguf_int8_codes(model):
         [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
     ):
         return
-    for module in model.modules():
-        if (
-            "_unsloth_gguf_int8_ok" in module.__dict__
-            or "_unsloth_gguf_int8_codes" in module.__dict__
-        ):
-            module.__dict__.pop("_unsloth_gguf_int8_codes", None)
-            module.__dict__.pop("_unsloth_gguf_int8_ok", None)
-            module.__dict__.pop("_unsloth_packed_state", None)
-            # Codes freed first: their bytes make room for the blocks coming back.
-            _restore_gguf_packed(module)
-            module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
+    try:
+        for module in model.modules():
+            if (
+                "_unsloth_gguf_int8_ok" in module.__dict__
+                or "_unsloth_gguf_int8_codes" in module.__dict__
+                or "_unsloth_gguf_packed_home" in module.__dict__
+            ):
+                module.__dict__.pop("_unsloth_gguf_int8_codes", None)
+                module.__dict__.pop("_unsloth_gguf_int8_ok", None)
+                module.__dict__.pop("_unsloth_packed_state", None)
+                # Codes freed first: their bytes make room for the blocks coming back.
+                _restore_gguf_packed(module)
+                module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
+    except torch.cuda.OutOfMemoryError:
+        # No room for the blocks: the layers left in host RAM are brought back by the next call.
+        for root in _gguf_int8_roots(model):
+            root.__dict__[_GGUF_INT8_MARKED] = True
+        raise
 
 
 def _gguf_int8_wanted(module):
@@ -1334,7 +1358,8 @@ def prepare_gguf_int8(model):
         if not isinstance(base, UnslothGGUFLinear):
             continue
         decided = base.__dict__.get("_unsloth_gguf_int8_ok")
-        if "_unsloth_gguf_packed_host" in base.__dict__:
+        if decided is True and "_unsloth_gguf_packed_home" not in base.__dict__:
+            # Back from a rollout or a reload: its codes are on the GPU again, so its blocks can leave.
             returned.append(base)
         # An automatic refusal is decided again when UNSLOTH_GGUF_LORA_INT8=1 forces it.
         if decided is not None and not (
@@ -1412,7 +1437,9 @@ def prepare_gguf_int8(model):
         return 0
     total = sum(need.values())
     offloaded = 0
-    if _gguf_offload_wanted():
+    if _gguf_offload_wanted() and _gguf_offload_host_ok(
+        sum(b._parameters["weight_packed"].numel() for b in bases)
+    ):
         for base in bases:
             offloaded += _offload_gguf_packed(base)
         if offloaded:
@@ -1524,7 +1551,7 @@ class GgufInt8PackedState(GgufPackedState):
             return GgufPackedState.matmul(self, X, W, out = out)
         weight = self.module.dequantize_weight(X.dtype)
         y = torch.matmul(X, weight if W is not None and _is_transposed(W) else weight.t())
-        return y if out is None else out.copy_(y)
+        return out.copy_(y) if out is not None and out.shape == y.shape else y
 
     def dequantize(
         self,
