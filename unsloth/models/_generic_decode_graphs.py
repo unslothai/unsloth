@@ -1588,8 +1588,7 @@ def _unrotate_layers(state):
             start = layer.__dict__.pop(_RING_FROM, None)
             layer.__dict__.pop("update", None)
             count = _host_counter(layer)
-            # No ring write ran (short or early-stopped call): slots are in order, the index is 0. Skips a
-            # full-window copy per sliding layer, and its temporary at an out of memory exit.
+            # No ring write ran (short or early-stopped call): slots already in order, index 0.
             if type(start) is int and type(count) is int and count <= start:
                 continue
             _unrotate(layer)
@@ -1629,8 +1628,7 @@ def _ring_update(original, counter):
 
 
 def _settle_zoo_static_classes():
-    """unsloth_zoo's fused one-token cache writer (gpt-oss) checks transformers' update methods once, and not
-    while a graph wrapper is patched in: decide before the whole-call ring patch, or it stays off every call."""
+    """zoo's fused gpt-oss cache writer never decides while a graph wrapper is patched in: let it decide first."""
     fused = sys.modules.get("unsloth_zoo.gpt_oss_decode_fused")
     if fused is None or getattr(fused, "_STATIC_CLASSES", ()) is not None:
         return
