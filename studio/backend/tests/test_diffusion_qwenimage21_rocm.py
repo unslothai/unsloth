@@ -244,6 +244,9 @@ def test_int8_route_takes_the_whole_query_not_short_chunks(monkeypatch, int8_rou
     assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
     int8_route.cards[0] = int8_route.min_tokens = 1024
     D._DECISIONS.clear()
+    # while tracing the verdict is not memoised, as in the routing wrapper
+    monkeypatch.setattr(chunks, "_thread_compiling", lambda: True)
+    assert chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs) and not D._DECISIONS
     monkeypatch.setenv(chunks.INT8_FULL_QUERY_ENV, "0")
     assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
 

@@ -70,8 +70,7 @@ def _can_chunk(processor, attn, hidden_states, attention_mask, segments, key_val
 
 
 def _current_dispatch() -> Any:
-    """diffusers' ``dispatch_attention_fn`` as the module holds it now: the INT8 route swaps it in after the class is
-    built, so a closure captured at class creation would bypass the route."""
+    """Read per call: the INT8 route swaps ``dispatch_attention_fn`` in after the processor class is built."""
     from diffusers.models.transformers import transformer_qwenimage21 as q21_module
     return q21_module.dispatch_attention_fn
 
@@ -88,15 +87,13 @@ def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: 
     setting = (os.environ.get(INT8_FULL_QUERY_ENV) or "1").strip().lower()
     if setting in ("0", "false", "off", "no"):
         return False
-    from .diffusion_int8_attention_dispatch import Int8Route, _cached_reason
+    from .diffusion_int8_attention_dispatch import Int8Route, _cached_reason, _reason
 
     if not isinstance(backend, Int8Route):
         return False
-    # the same verdict, cached per signature, that the wrapper reaches for this call
-    return (
-        _cached_reason(backend, (query, key, value), {**kwargs, "backend": backend.incumbent})
-        is None
-    )
+    # the wrapper's own verdict for this call; uncached while tracing, as the wrapper does
+    check = _reason if _thread_compiling() else _cached_reason
+    return check(backend, (query, key, value), {**kwargs, "backend": backend.incumbent}) is None
 
 
 def _chunk_attention(query: Any, key: Any, value: Any, dispatch: Any, **kwargs: Any) -> Any:
