@@ -63,6 +63,42 @@ def _cpu_fp32_matmul_full():
         return False
 
 
+def _mixed_ns_flags():
+    # oneDNN per-backend fp32_precision (torch >= 2.9); None on older torch, where the opt-in keeps plain float32.
+    flags = getattr(getattr(torch.backends, "mkldnn", None), "matmul", None)
+    try:
+        return flags if getattr(flags, "fp32_precision", None) is not None else None
+    except RuntimeError:
+        return None
+
+
+def _use_mixed_ns(Y, dtype):
+    # Float32 tensors with bf16 matmul internals: pure bf16 tensors lose most of the update norm on low-rank gradients.
+    return (
+        Y.device.type == "cpu"
+        and dtype == torch.float32
+        and Y.dtype == torch.float32
+        and _cpu_bf16_matmul()
+        and not _compiling()
+        and _mixed_ns_flags() is not None
+    )
+
+
+@contextlib.contextmanager
+def _cpu_bf16_matmuls(enabled):
+    # Process-wide oneDNN setting, restored on exit (also on exceptions).
+    if not enabled:
+        yield
+        return
+    flags = _mixed_ns_flags()
+    restore = flags.fp32_precision
+    flags.fp32_precision = "bf16"
+    try:
+        yield
+    finally:
+        flags.fp32_precision = restore
+
+
 def _use_gram_ns(Y, dtype):
     # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
     if (
@@ -343,13 +379,15 @@ def _zeropower_2d(
             if out is not None:
                 return out[0].T if tall else out[0]
             ortho_grad = box.pop()[0]
-    if ns_steps > 0 and _use_gram_ns(ortho_grad, dtype):
+    mixed = ns_steps > 0 and _use_mixed_ns(ortho_grad, dtype)
+    if ns_steps > 0 and not mixed and _use_gram_ns(ortho_grad, dtype):
         with _no_cpu_autocast():
             ortho_grad = _gram_newton_schulz(ortho_grad, ns_coefficients, ns_steps)
         return ortho_grad.T if tall else ortho_grad
     with (
         _fp16_accumulation(fp16_accumulate and dtype == torch.float16),
         _no_cpu_autocast(ortho_grad),
+        _cpu_bf16_matmuls(mixed),
     ):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
@@ -405,11 +443,16 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         if out is not None:
             return out.mT if transpose else out
         Y = box.pop()
-    if ns_steps > 0 and _use_gram_ns(Y, dtype):
+    mixed = ns_steps > 0 and _use_mixed_ns(Y, dtype)
+    if ns_steps > 0 and not mixed and _use_gram_ns(Y, dtype):
         with _no_cpu_autocast():
             Y = _gram_newton_schulz(Y, ns_coefficients, ns_steps)
         return Y.mT if transpose else Y
-    with _fp16_accumulation(fp16_accumulate and dtype == torch.float16), _no_cpu_autocast(Y):
+    with (
+        _fp16_accumulation(fp16_accumulate and dtype == torch.float16),
+        _no_cpu_autocast(Y),
+        _cpu_bf16_matmuls(mixed),
+    ):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
             B = torch.baddbmm(A, A, A, beta = b, alpha = c)
@@ -501,7 +544,7 @@ def _per_matrix_device(device):
 
 
 def _cpu_bf16_matmul():
-    # Opt-in (UNSLOTH_CPU_MUON_BF16_NS=1): faster on AMX / Arm BF16, but inaccurate on low-rank gradients.
+    # Opt-in (UNSLOTH_CPU_MUON_BF16_NS=1): bf16 matmuls inside float32 Newton-Schulz, faster on AMX / Arm BF16.
     return os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "") == "1"
 
 
@@ -509,7 +552,7 @@ def _ns_dtype(device, ns_dtype):
     if ns_dtype is not None:
         return ns_dtype
     if device.type == "cpu":
-        return torch.bfloat16 if _cpu_bf16_matmul() else torch.float32
+        return torch.float32  # the bf16 opt-in only lowers matmul internals, see _use_mixed_ns
     if (
         device.type == "cuda"
         and torch.version.hip is None
