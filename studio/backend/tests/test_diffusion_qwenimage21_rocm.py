@@ -276,5 +276,6 @@ def test_processor_sends_int8_routed_query_whole(monkeypatch, route_kind):
 
 
 def test_chunked_processor_stays_routable():
+    pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
     from core.inference import diffusion_int8_attention_dispatch as D
     assert D._calls_dispatch(chunks._processor_class()())
