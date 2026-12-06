@@ -1227,7 +1227,6 @@ class UnslothMuon(torch.optim.Optimizer):
     def _muon_group(self, group):
         if not self.__dict__.get("momentum_8bit", False):
             return self._muon_params(group, group["params"], False)
-        # Small matrices (LoRA adapters) keep full momentum: 8-bit saves little there and refuses the CUDA graph.
         floor = _muon_8bit_min_numel()
         small = [p for p in group["params"] if p.numel() < floor]
         if not small:
@@ -1614,7 +1613,6 @@ class UnslothMuon(torch.optim.Optimizer):
 
 
 _GRAPH_ENV = "UNSLOTH_MUON_CUDA_GRAPH"
-# muon_8bit: weights under this many elements keep full momentum; 0 quantizes every weight.
 _MUON_8BIT_MIN_NUMEL_ENV = "UNSLOTH_MUON_8BIT_MIN_NUMEL"
 _MUON_8BIT_MIN_NUMEL = 1 << 20
 

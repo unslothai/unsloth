@@ -58,7 +58,6 @@ def _set_grads(params, step):
 
 @pytest.fixture(autouse = True)
 def _quantize_every_weight(monkeypatch):
-    # The shapes here are below the default small-matrix floor; tests of the floor set their own.
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "0")
 
 
@@ -513,7 +512,6 @@ def test_load_post_hook_sees_the_restored_int8_momentum():
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("batched", [True, False])
 def test_small_matrices_keep_full_momentum(monkeypatch, device, batched):
-    """Weights under UNSLOTH_MUON_8BIT_MIN_NUMEL step exactly like full-momentum Muon; larger ones stay 8-bit."""
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_MIN_NUMEL", "1200")
     small = [i for i, s in enumerate(_SHAPES) if torch.Size(s).numel() < 1200]
     assert 0 < len(small) < len(_SHAPES)
@@ -561,7 +559,6 @@ def test_default_floor_keeps_lora_shapes_full(monkeypatch):
 
 
 def test_resume_across_floor_change(monkeypatch):
-    """A checkpoint with 8-bit state for small weights resumes under the floor as dequantized full momentum."""
     params = _params(torch.float32, "cpu")
     opt = _opt(params, momentum_8bit = True)
     for step in range(2):
