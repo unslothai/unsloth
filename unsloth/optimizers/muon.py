@@ -1421,6 +1421,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if not specs:
             return None
         params, grads, bufs = list(params), list(grads), list(bufs)
+        sharded = [params[i] for i in specs]
         drop = {i for i in specs if params[i].ndim == 2}
         owned = []
         for i, spec in specs.items():
@@ -1436,6 +1437,8 @@ class UnslothMuon(torch.optim.Optimizer):
                     drop.add(i)
         if owned:
             self._owner_ns(group, owned, lr)
+        # Writes go to the local shards, which leaves the DTensors' own version counters unchanged.
+        _bump_versions(sharded)
         keep = [i for i in range(len(params)) if i not in drop]
         return [params[i] for i in keep], [grads[i] for i in keep], [bufs[i] for i in keep]
 

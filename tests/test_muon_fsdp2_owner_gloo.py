@@ -126,7 +126,7 @@ def _worker(rank, world, port, out, case):
             kwargs["batched"] = case["batched"]
         reference = M.UnslothMuon(_groups(whole), **kwargs)
         sharded = M.UnslothMuon(_groups(shards), **kwargs)
-        comms = []
+        comms, bumped = [], []
         for step in range(STEPS):
             grads = [_grads(step)[i] for i in keep]
             for p, g in zip(whole, grads):
@@ -135,14 +135,17 @@ def _worker(rank, world, port, out, case):
                 p.grad = distribute_tensor(g.clone(), mesh, placements)
             reference.step()
             before = dict(M._SHARDED_CALLS)
+            versions = [p._version for p in shards]
             with CommDebugMode() as comm:
                 sharded.step()
+            bumped.append(all(p._version > v for p, v in zip(shards, versions)))
             comms.append((comm.get_total_counts(), M._SHARDED_CALLS["rounds"] - before["rounds"]))
         torch.save(
             {
                 "whole": [p.detach().clone() for p in whole],
                 "sharded": [p.detach().full_tensor() for p in shards],
                 "comms": comms,
+                "bumped": bumped,
                 "calls": dict(M._SHARDED_CALLS),
                 "keep": keep,
             },
@@ -208,6 +211,7 @@ def test_row_shards_step_like_one_process(name):
     replicas = 2 if case.get("hsdp") else 1
     assert owned == STEPS * 7 * replicas, owned
     assert first["calls"]["local_stacks"] == STEPS * 2
+    assert all(all(r["bumped"]) for r in results)
 
 
 def test_kill_switch_takes_dtensor_collectives_each_iteration():
