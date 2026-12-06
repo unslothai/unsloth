@@ -71,7 +71,7 @@ def _round_store_at(
     x,
     mask,
     seed,
-    IS_BF16: tl.constexpr,
+    IS_BF16: tl.constexpr,  # stochastic rounding to bf16
 ):
     if IS_BF16:
         # stochastic rounding: add 16 random bits below the bfloat16 mantissa, then truncate
