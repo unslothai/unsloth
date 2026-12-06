@@ -3965,9 +3965,10 @@ _MEASURED_SMALL_HOST_INT8_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
 
 # Small-host memory-mapped dense DiT, 1024^2: family -> ({tier: whole-render MiB above the resident weights, prefetch
 # window included (learned-peak scale)}, largest loaded DiT MiB covered). Qwen-Image-2.1 T4 fp16: learned 2006-2071.
+# "off" = Auto on fp16 (fp16_compile_explicit_only), T4 learned 3189; "eager" learned 1846.
 MEASURED_ACTIVATION_SMALL_HOST_DENSE_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_SMALL_HOST_DENSE"
 _MEASURED_SMALL_HOST_DENSE_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
-    "qwen-image-2.1": ({"default": 2560}, 13700),
+    "qwen-image-2.1": ({"default": 2560, "off": 3328, "eager": 2560}, 13700),
 }
 
 
