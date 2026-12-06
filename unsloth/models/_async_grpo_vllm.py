@@ -103,6 +103,23 @@ def _pause_on_sync():
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
 
 
+def _prefix_cache_syncs():
+    # Opt-in: keep the prefix cache for this many syncs of the shared adapter slot (1 = a fresh cache on every sync).
+    # Multi-turn and shared-prefix rollouts then skip re-prefilling history after a sync, but cached blocks may hold KV
+    # from up to N-1 older adapters. The sampled logprobs come from that mix, and the trainer reweights against them.
+    value = os.environ.get("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", "1").strip()
+    try:
+        syncs = int(value)
+    except ValueError:
+        syncs = 0
+    if syncs < 1:
+        logger.warning(
+            f"Unsloth: UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS={value!r} is not a positive integer, using 1."
+        )
+        return 1
+    return syncs
+
+
 def _abort_disconnected():
     # Kill switch: 0 keeps decoding a completion whose client hung up (timed out or exited) until it finishes.
     return os.environ.get("UNSLOTH_ASYNC_GRPO_ABORT_DISCONNECTED", "1") != "0"
@@ -227,6 +244,14 @@ class _Engine:
         # Allocated once here: the trainer thread stages under this id while the engine thread loads it.
         self.slot_id = next(_LORA_IDS) if self.inplace else None
         self.slot_version = 0
+        self.prefix_cache_syncs = _prefix_cache_syncs()
+        if self.prefix_cache_syncs > 1:
+            logger.info(
+                f"Unsloth: AsyncGRPO keeps the vLLM prefix cache for {self.prefix_cache_syncs} weight syncs."
+                if self.inplace
+                else "Unsloth: UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS has no effect with UNSLOTH_ASYNC_GRPO_INPLACE_LORA=0: "
+                "each adapter version has its own id, so vLLM keeps a separate prefix cache per version."
+            )
         self.aborted = None
         self.stats = {
             "requests": 0,
@@ -363,8 +388,10 @@ class _Engine:
         lora = self._lora_for(model)
         prompt = {"prompt_token_ids": prompt_ids}
         if lora is not None and lora.lora_int_id == self.slot_id:
-            # Prefix cache keys on adapter name; salt by version so old-weight KV is never reused.
-            prompt["cache_salt"] = f"unsloth-lora-{self.slot_id}-v{self.slot_version}"
+            # Prefix cache keys on adapter name; salt by version so old-weight KV is not reused, or only within
+            # UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS consecutive versions when that is above 1.
+            epoch = self.slot_version // self.prefix_cache_syncs
+            prompt["cache_salt"] = f"unsloth-lora-{self.slot_id}-v{epoch}"
         try:
             sampling = self.sampling_params(**{**self._default_kwargs(), **params})
             self.engine.add_request(request_id, prompt, sampling, lora_request = lora)
