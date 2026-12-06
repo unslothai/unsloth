@@ -11125,7 +11125,6 @@ def _nvfp4_qat_linear_op():
         return like.new_ones((), dtype = torch.float32) if scale is None else scale.float()
 
     def dequantize(qdata, scale, per_tensor_scale, has_per_tensor, swizzled, dtype):
-        # One Triton pass, bit-identical to NVFP4Tensor.dequantize; None keeps torchao's path below.
         return nvfp4_dequantize_fused(
             qdata, scale, per_tensor_scale if has_per_tensor else None, dtype, swizzled
         )

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One-pass Triton NVFP4 quantizer and dequantizer, bit-identical to torchao's eager path on CUDA (same float32 op order)."""
 
 import os
 from contextlib import nullcontext as _nullcontext
@@ -99,7 +98,6 @@ if triton is not None:
 
     @triton.jit
     def _e2m1_value(c):
-        # E2M1 code -> float32: 0, 0.5, 1, 1.5, 2, 3, 4, 6, bit 3 the sign (a negative zero keeps it).
         m = c & 7
         bits = tl.where(
             m >= 2, (((m >> 1) + 126) << 23) | ((m & 1) << 22), tl.where(m == 1, 126 << 23, 0)
@@ -110,8 +108,7 @@ if triton is not None:
     def _dequant_kernel(
         q_ptr, s_ptr, pts_ptr, out_ptr, n_groups, HAS_PTS: tl.constexpr, BLOCK_G: tl.constexpr
     ):
-        # torchao's NVFP4Tensor.dequantize: E2M1 value (exact in float32) * float32(per_tensor * E4M3 scale),
-        # one float32 rounding per product, then one cast to the output dtype (round to nearest even).
+        # Match torchao's float32 op order: value * (per_tensor * E4M3 scale), then one round-to-even cast.
         pid = tl.program_id(0)
         g = pid.to(tl.int64) * BLOCK_G + tl.arange(0, BLOCK_G).to(tl.int64)
         gmask = g < n_groups
@@ -122,9 +119,7 @@ if triton is not None:
         exp = (b >> 3) & 15
         man = b & 7
         normal = (((exp + 120) << 23) | (man << 20)).to(tl.float32, bitcast = True)
-        scale = tl.where(
-            exp == 0, man.to(tl.float32) * 0.001953125, normal
-        )  # subnormal: man * 2**-9
+        scale = tl.where(exp == 0, man.to(tl.float32) * 0.001953125, normal)
         scale = tl.where((b & 127) == 127, float("nan"), scale)
         scale = tl.where((b & 128) != 0, -scale, scale)
         if HAS_PTS:
@@ -241,8 +236,7 @@ def to_nvfp4_fused(
 
 
 def nvfp4_amax(t):
-    """torch.max(torch.abs(t)) in one read, without the full-size abs temporary (the per-tensor scale input).
-    The maximum magnitude is exact in any reduction order; NaN propagates as torch.max does."""
+    """torch.max(torch.abs(t)) without the abs temporary on CUDA; NaN propagates as torch.max does."""
     if not nvfp4_fused_quant_enabled() or not t.is_cuda or t.numel() == 0:
         return torch.max(torch.abs(t))
     return torch.linalg.vector_norm(t, ord = float("inf"))
@@ -255,9 +249,7 @@ def nvfp4_dequantize_fused(
     output_dtype,
     is_swizzled_scales = False,
 ):
-    """`NVFP4Tensor(qdata, scale, 16, ..., per_tensor_scale).dequantize(output_dtype)` in one pass, bit for bit,
-    for a contiguous row-major 2-D payload; None when the kernel cannot take it (the caller keeps torchao's path).
-    Swizzled scales are relaid out with torchao's own `from_blocked` first (one small pass over the scales)."""
+    """Bit-exact fused `NVFP4Tensor.dequantize`; None when the kernel cannot take the input (caller falls back to torchao)."""
     if (
         triton is None
         or not nvfp4_fused_quant_enabled()
