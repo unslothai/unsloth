@@ -47,7 +47,7 @@ export {
   normalizeSitePattern,
 } from "./agent/permissions";
 
-export { browserPanelAvailable, setBrowserPanelAvailable } from "./panel-availability";
+export { browserPanelAvailable, setBrowserPanelAvailable, useBrowserPanelAvailable } from "./panel-availability";
 export { PinnedPageRow, usePinnedPages } from "./pinned-page-row";
 export type { PinnedPage } from "./pinned-pages-store";
 
@@ -69,8 +69,13 @@ export function filesOpenInBrowser(): boolean {
   return browserPanelAvailable() && useBrowserPrefsStore.getState().openFilesInBrowser;
 }
 
-export function openFileInBrowser(input: OpenFileInput): void {
-  useBrowserStore.getState().openFile(input);
+/** `view` also sets how the tab shows the file, for one that is already open too. */
+export function openFileInBrowser(input: OpenFileInput, view?: FileViewMode): void {
+  const store = useBrowserStore.getState();
+  store.openFile(input);
+  if (!view) return;
+  const tabId = useBrowserStore.getState().activeTabId;
+  if (tabId) store.setFileView(tabId, { mode: view });
 }
 
 const htmlOpenKey = (key: string) => `file:html:${key}`;
@@ -115,12 +120,21 @@ export function openReactInBrowser({
   if (tabId) store.setFileView(tabId, { mode: view });
 }
 
-/** The view showing `key`'s HTML, or null if it is not on screen. */
-export function useShownHtmlView(key: string): FileViewMode | null {
+function useShownView(openKey: string): FileViewMode | null {
   return useBrowserStore((state) => {
     if (!state.open) return null;
     const tab = state.tabs.find((candidate) => candidate.id === state.activeTabId);
-    if (tab?.openKey !== htmlOpenKey(key)) return null;
+    if (tab?.openKey !== openKey) return null;
     return state.fileViews[tab.id]?.mode ?? "preview";
   });
+}
+
+/** The view showing `key`'s HTML, or null if it is not on screen. */
+export function useShownHtmlView(key: string): FileViewMode | null {
+  return useShownView(htmlOpenKey(key));
+}
+
+/** The view showing the file opened under `key` (the one given to `openFileInBrowser`), or null. */
+export function useShownFileView(key: string): FileViewMode | null {
+  return useShownView(`file:${key}`);
 }
