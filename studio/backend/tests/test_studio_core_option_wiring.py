@@ -64,8 +64,6 @@ def test_unknown_layer_count_omits_the_total():
 def test_core_still_sets_the_marker_and_bounds_auto_by_the_vram_budget():
     # Drift guard: the status line reads this marker, and Studio's VRAM budget (set_per_process_memory_fraction)
     # bounds "auto" through usable_cuda_bytes, so no separate UNSLOTH_GC_KEEP_MAX_GB wiring is needed for LoRA runs.
-    if not CORE_UTILS.is_file():
-        pytest.skip("Core source not next to Studio")
     source = CORE_UTILS.read_text(encoding = "utf-8")
     assert 'layer.__dict__["_unsloth_skip_checkpoint"] = True' in source
     usable = source[source.index("def usable_cuda_bytes") :][:1200]

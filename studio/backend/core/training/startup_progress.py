@@ -68,13 +68,14 @@ def _decoder_layer_count(model):
     return count if isinstance(count, int) and count > 0 else None
 
 
-def checkpoint_keep_note(model):
-    """Core's keep-layers decision ("auto" by default on one CUDA GPU) for the status line, or None when every
-    decoder layer is recomputed. Read from the per-layer marker Core sets, not from its printed text."""
+def checkpoint_keep_note(model, modules = None):
+    """Core's keep-layers decision for the status line, or None when every decoder layer is recomputed.
+    Read from the per-layer marker Core sets, not from its printed text."""
     if model is None or not callable(getattr(model, "modules", None)):
         return None
     try:
-        kept = sum(1 for m in model.modules() if m.__dict__.get("_unsloth_skip_checkpoint"))
+        modules = model.modules() if modules is None else modules
+        kept = sum(1 for m in modules if m.__dict__.get("_unsloth_skip_checkpoint"))
     except Exception:
         return None
     if not kept:
@@ -94,11 +95,12 @@ def active_status(model):
 
 
 class CheckpointKeepStatus:
-    """The ACTIVE status with Core's keep-layers decision. Core plans after measuring the first steps (and re-sizes
-    per batch shape), so every later log re-reads the markers and the status changes only when the decision does."""
+    """Core plans after the first steps and re-sizes per batch shape, so every later log re-reads the markers."""
 
     def __init__(self):
         self.note = None
+        self._model = None
+        self._modules = ()
 
     def status(self):
         return f"{ACTIVE} {self.note}" if self.note else ACTIVE
@@ -107,7 +109,14 @@ class CheckpointKeepStatus:
         """``status`` from TrainingStartupProgress.log; ``training_active`` once the first loss was reported."""
         if status != ACTIVE and not training_active:
             return status
-        note = checkpoint_keep_note(model)
+        # logging_steps is 1: a cached module list is ~10x cheaper than walking model.modules() per log.
+        if model is not self._model:
+            self._model = model
+            try:
+                self._modules = tuple(model.modules()) if model is not None else ()
+            except Exception:
+                self._modules = ()
+        note = checkpoint_keep_note(model, self._modules)
         if status != ACTIVE and note == self.note:
             return status
         self.note = note
