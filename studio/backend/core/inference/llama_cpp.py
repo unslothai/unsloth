@@ -33022,7 +33022,9 @@ class LlamaCppBackend:
                             _compute_buffer_tensor,
                         )
 
-                        def _partial_raise() -> Optional[tuple[int, Optional[float]]]:
+                        def _partial_raise(
+                            cached: bool = True,
+                        ) -> Optional[tuple[int, Optional[float]]]:
                             # A smaller raise grows the compute buffer less: keep the context and
                             # most of the prompt speed-up before trading context for the full one.
                             nonlocal n_ubatch, _effective_ubatch
@@ -33050,7 +33052,7 @@ class LlamaCppBackend:
                                 _partial_after = _moe_resident_share_now()
                                 if (
                                     _room_keeps(_partial_after, _ub)
-                                    if _cache_room_rule
+                                    if _cache_room_rule and cached
                                     else _moe_spill_raise_keeps_experts(
                                         _share_before, _partial_after, switch = _moe_ub_switch
                                     )
@@ -33071,6 +33073,12 @@ class LlamaCppBackend:
                             _raise_ok = _partial is not None
                             if _partial is not None:
                                 _raised_ubatch, _share_after = _partial
+                                # Kept only on the cache's room: a load without the cache re-prices it.
+                                _raise_rides_cache = _cache_room_rule and not (
+                                    _moe_spill_raise_keeps_experts(
+                                        _share_before, _share_after, switch = _moe_ub_switch
+                                    )
+                                )
                             else:
                                 (
                                     n_batch,
@@ -34456,7 +34464,7 @@ class LlamaCppBackend:
                             )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # The cache the full raise counted on is not added: residency decides again.
-                        _partial = _partial_raise()
+                        _partial = _partial_raise(cached = False)
                         if _partial is None:
                             (
                                 n_batch,
@@ -36271,7 +36279,7 @@ class LlamaCppBackend:
                             _compute_buffer_pipeline,
                             _compute_buffer_tensor,
                         )
-                        _partial = _partial_raise()
+                        _partial = _partial_raise(cached = False)
                         (
                             n_ubatch,
                             _effective_ubatch,
@@ -36293,7 +36301,7 @@ class LlamaCppBackend:
                 elif _raise_rides_cache and self._moe_spill_batch_restore is not None:
                     # The cache the full raise counted on is not added (not pinned, not the fitter's
                     # split): residency decides again, on the -ub emitted above.
-                    _partial = _partial_raise()
+                    _partial = _partial_raise(cached = False)
                     if _partial is None:
                         (
                             _,

@@ -5582,6 +5582,34 @@ def test_a_retry_that_drops_the_cache_drops_the_raise_it_kept(
     assert _ubatch_values(backend._undo_moe_spill_batch(retry)) == []
 
 
+@pytest.mark.parametrize("mode", ["pinned", "mmap", "retry"])
+def test_a_partial_raise_kept_on_the_cache_room_falls_back_without_the_cache(
+    tmp_path, _moe_cache_host, monkeypatch, mode
+):
+    # Qwen4: -ub 1024 keeps 80-90% of the cache's room, under the uncached 10% loss bound.
+    monkeypatch.setattr(LlamaCppBackend, "_moe_cache_on_any_spill", lambda self, path: True)
+    monkeypatch.setattr(llama_cpp_module, "_MOE_SPILL_PARTIAL_N_UBATCHES", (1024,))
+
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int((3.0 if ub >= 2048 else 1.0 if ub >= 1024 else 0) * _GIB)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    load = dict(load_mode = "mmap") if mode == "mmap" else {}
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)], **load)
+    if mode == "retry":
+        assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["1024"], cmd
+        cmd = backend._drop_moe_cache(cmd, "retry")
+
+    assert _has_moe_cache(cmd) is (mode == "pinned"), cmd
+    assert _ubatch_values(cmd) == (["1024"] if mode == "pinned" else ["512"]), cmd
+
+
 @pytest.mark.parametrize(
     "cache_switch, cached",
     # Raise costs ~5% of experts (under the 10% rule), so it stays with or without the cache.
