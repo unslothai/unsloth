@@ -941,8 +941,10 @@ export const zhTW = {
     compactUnsupported: "壓縮需要支援工具的 GGUF 或 MLX 模型",
   },
   chatFiles: {
+    search: "搜尋檔名或提示詞",
+    otherFiles: "其他檔案",
+    preview: "預覽 {name}",
     title: "此聊天中的檔案",
-    code: "程式碼片段",
     showInChat: "在聊天中顯示",
     download: "下載 {name}",
     saveFailed: "無法儲存 {name}。",

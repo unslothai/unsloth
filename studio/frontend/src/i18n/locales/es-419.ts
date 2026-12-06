@@ -998,8 +998,10 @@ export const es419 = {
       "La compactación requiere un modelo GGUF o MLX compatible con herramientas",
   },
   chatFiles: {
+    search: "Buscar en nombres de archivo o prompts",
+    otherFiles: "Otros archivos",
+    preview: "Vista previa de {name}",
     title: "Archivos en este chat",
-    code: "Fragmentos de código",
     showInChat: "Mostrar en el chat",
     download: "Descargar {name}",
     saveFailed: "No se pudo guardar {name}.",

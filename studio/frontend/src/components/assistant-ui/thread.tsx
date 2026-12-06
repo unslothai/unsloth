@@ -481,6 +481,7 @@ import {
   BranchPickerPrimitive,
   ComposerPrimitive,
   ErrorPrimitive,
+  MessagePartPrimitive,
   MessagePrimitive,
   TextMessagePartProvider,
   ThreadPrimitive,
@@ -8577,12 +8578,22 @@ const ReadSkillToolUIConfirmable = withToolConfirmation((props) => (
 ));
 const ToolFallbackConfirmable = withToolConfirmation(ToolFallback);
 
+function AssistantImagePart() {
+  const { part } = useAui();
+  const index =
+    part.source === "message" && part.query.type === "index"
+      ? part.query.index
+      : undefined;
+  return <MessagePartPrimitive.Image data-chat-image-part={index} />;
+}
+
 /**
  * Module scope on purpose: `MessagePrimitivePartByIndex` compares `components.tools` by
  * identity, so entries here must stay referentially stable.
  */
 const ASSISTANT_PART_COMPONENTS = {
   Text: MarkdownText,
+  Image: AssistantImagePart,
   Reasoning: Reasoning,
   ReasoningGroup: ReasoningGroup,
   Source: Sources,

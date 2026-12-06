@@ -932,8 +932,10 @@ export const he = {
     compactUnsupported: "כיווץ שיחה דורש מודל GGUF או MLX עם תמיכה בכלים",
   },
   chatFiles: {
+    search: "חיפוש בשמות קבצים או בפרומפטים",
+    otherFiles: "קבצים אחרים",
+    preview: "תצוגה מקדימה של {name}",
     title: "קבצים בצ׳אט הזה",
-    code: "קטעי קוד",
     showInChat: "הצג בצ׳אט",
     download: "הורדת {name}",
     saveFailed: "לא ניתן היה לשמור את {name}.",

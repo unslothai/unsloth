@@ -999,8 +999,10 @@ export const pl = {
       "Kompaktowanie wymaga modelu GGUF lub MLX z obsługą narzędzi",
   },
   chatFiles: {
+    search: "Szukaj w nazwach plików lub promptach",
+    otherFiles: "Inne pliki",
+    preview: "Pokaż podgląd {name}",
     title: "Pliki w tym czacie",
-    code: "Fragmenty kodu",
     showInChat: "Pokaż w czacie",
     download: "Pobierz {name}",
     saveFailed: "Nie udało się zapisać {name}.",

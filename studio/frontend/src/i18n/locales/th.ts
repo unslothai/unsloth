@@ -945,8 +945,10 @@ export const th = {
     compactUnsupported: "การย่อการสนทนาต้องใช้โมเดล GGUF หรือ MLX ที่รองรับเครื่องมือ",
   },
   chatFiles: {
+    search: "ค้นหาชื่อไฟล์หรือพรอมต์",
+    otherFiles: "ไฟล์อื่น ๆ",
+    preview: "ดูตัวอย่าง {name}",
     title: "ไฟล์ในแชทนี้",
-    code: "ส่วนย่อยของโค้ด",
     showInChat: "แสดงในแชท",
     download: "ดาวน์โหลด {name}",
     saveFailed: "ไม่สามารถบันทึก {name} ได้",

@@ -4087,8 +4087,10 @@ export const it = {
     compactUnsupported: "La compattazione richiede un modello GGUF o MLX con supporto per gli strumenti",
   },
   chatFiles: {
+    search: "Cerca nei nomi dei file o nei prompt",
+    otherFiles: "Altri file",
+    preview: "Mostra l’anteprima di {name}",
     title: "File in questa chat",
-    code: "Frammenti di codice",
     showInChat: "Mostra nella chat",
     download: "Scarica {name}",
     saveFailed: "Impossibile salvare {name}.",
