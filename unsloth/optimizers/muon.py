@@ -225,8 +225,14 @@ def _replica_ranks():
 
 _HALF_GRAM_AGREE_SLOTS = 64
 _HALF_GRAM_AGREE_FIELDS = 6
-# Stacks some agreement already relies on: their tile configs may not be re-pinned for another (overlapping) group.
+# Autotuner keys (both Grams) some agreement relies on: not re-pinned for another (overlapping) group. Shapes
+# sharing rows share the epilogue entry.
 _HALF_GRAM_LOCKED = set()
+
+
+def _half_gram_tuner_keys(key):
+    nb, m, k, _ = key
+    return (m, k, nb, False), (m, m, nb, True)
 
 
 class _half_gram_replicas:
@@ -313,11 +319,8 @@ def _probe_half_gram(key):
             _HALF_GRAM_BROKEN.append(repr(exc))
             print(f"Unsloth: Muon half-Gram kernel failed ({exc!r}); using cuBLAS from now on.")
             return 0, -1, -1
-    return (
-        1,
-        _half_gram_config(kernel, (m, k, nb, False)),
-        _half_gram_config(kernel, (m, m, nb, True)),
-    )
+    gram, gram_epilogue = _half_gram_tuner_keys(key)
+    return 1, _half_gram_config(kernel, gram), _half_gram_config(kernel, gram_epilogue)
 
 
 def _agree_half_gram(table, wanted, pg, device):
@@ -331,7 +334,7 @@ def _agree_half_gram(table, wanted, pg, device):
     payload = [-layout, layout, 0] + [0] * (fields * _HALF_GRAM_AGREE_SLOTS)
     for i, key in enumerate(keys):
         ok, plain, epilogue = _probe_half_gram(key)
-        locked = int(key in _HALF_GRAM_LOCKED)
+        locked = int(any(t in _HALF_GRAM_LOCKED for t in _half_gram_tuner_keys(key)))
         payload[3 + i * fields : 3 + (i + 1) * fields] = [
             ok,
             plain,
@@ -356,17 +359,17 @@ def _agree_half_gram(table, wanted, pg, device):
             agreed = False
         if agreed and (plain != -neg_plain or epilogue != -neg_epilogue):
             # Ranks tuned different tiles: every rank pins the smallest index (each holds both tuned entries).
-            nb, m, k, _ = key
+            gram, gram_epilogue = _half_gram_tuner_keys(key)
             if not (
-                _pin_half_gram_config(kernel, (m, k, nb, False), plain)
-                and _pin_half_gram_config(kernel, (m, m, nb, True), epilogue)
+                _pin_half_gram_config(kernel, gram, plain)
+                and _pin_half_gram_config(kernel, gram_epilogue, epilogue)
             ):
                 raise RuntimeError(
                     "Unsloth: Muon half-Gram could not pin the agreed tile config; set UNSLOTH_MUON_HALF_GRAM=0."
                 )
         table[key] = agreed
         if agreed:
-            _HALF_GRAM_LOCKED.add(key)
+            _HALF_GRAM_LOCKED.update(_half_gram_tuner_keys(key))
         if agreed and not _HALF_GRAM_AGREED_KERNEL:
             _HALF_GRAM_AGREED_KERNEL.append(kernel)
     return table

@@ -89,7 +89,9 @@ def _worker(rank, world, port, out, mode):
         tiles = {"tiles": rank, "tiles_locked": rank, "tiles_unknown": -rank}.get(mode, 0)
         if mode == "tiles_locked" and rank == 1:
             # Another (overlapping) group already relies on rank 1's tiles for this stack: no re-pin, cuBLAS here.
-            M._HALF_GRAM_LOCKED.add((1, 16, 48, "cpu"))
+            M._HALF_GRAM_LOCKED.add(
+                (16, 16, 1, True)
+            )  # another stack with 16 rows shares the epilogue entry
         M._half_gram_config = lambda kernel, key: tiles
         M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
