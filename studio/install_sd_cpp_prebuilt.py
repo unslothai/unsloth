@@ -348,7 +348,7 @@ def resolve_release_asset(
 
 
 def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
-    """Whether the release Studio installs has a bundle for this host and accelerator, read offline from the shipped asset list. None when the repo or tag is overridden (or the pin has no shipped list): only a network lookup could tell, and a caller choosing a build must not guess."""
+    """Whether the pinned release ships a bundle for this host, read offline; None (unknown) when the repo or tag is overridden."""
     tag = _pinned_tag()
     if _repo() != DEFAULT_REPO or not tag or tag not in PINNED_RELEASE_ASSETS:
         return None

@@ -388,11 +388,8 @@ def _cuda_gpu_for_cpu_torch() -> bool:
 
 
 def _windows_arm64_vulkan_gpu() -> bool:
-    """Windows arm64 has no CUDA sd.cpp build, so its GPU route is the native win-vulkan-arm64 bundle, for an NVIDIA
-    card too (RTX Spark). Only when the pinned release ships that bundle (an overridden release is unknown, so it
-    keeps the CPU build), a GPU is detected, and Vulkan would drive it; masks Vulkan does not read keep the CPU build,
-    as on x64. Without an NVIDIA card (a Snapdragon's integrated GPU) only an explicit Vulkan request takes it, like
-    a non-Arc iGPU on x64."""
+    """Windows arm64 has no CUDA sd.cpp build, so a GPU (NVIDIA included) takes the win-vulkan-arm64 bundle when the
+    pin ships it and Vulkan drives the card. Without NVIDIA (Snapdragon iGPU) only an explicit Vulkan request does."""
     if not sd_cpp_vulkan_fallback_enabled():
         return False
     if (sys.platform, platform.machine().lower()) != ("win32", "arm64"):
@@ -428,14 +425,14 @@ def _windows_arm64_vulkan_gpu() -> bool:
 
 def image_install_accelerator(backend: str) -> str:
     """The sd.cpp build the IMAGE engine wants: the off-torch card's when one is set, else torch's,
-    else Vulkan for an eligible AMD or Intel GPU (on Windows arm64 also NVIDIA, which has no CUDA build
-    there), or CUDA beside an NVIDIA card llama.cpp already renders on. Video keeps ``_install_accelerator_for``, since torch places its loads."""
+    else Vulkan for an eligible AMD or Intel GPU (or any GPU on Windows arm64), or CUDA beside an NVIDIA
+    card llama.cpp already renders on. Video keeps ``_install_accelerator_for``, since torch places its loads."""
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:
         return off_torch.accelerator
     if backend == "cpu" and _vulkan_gpu_for_cpu_torch():
         return "vulkan"
-    # A CUDA torch on Windows arm64 has diffusers; its native loads would ask for a CUDA build that does not exist.
+    # CUDA torch on Windows arm64: native loads would otherwise ask for a CUDA build that does not exist.
     if backend in ("cpu", "cuda") and _windows_arm64_vulkan_gpu():
         return "vulkan"
     if backend == "cpu" and _cuda_gpu_for_cpu_torch():
