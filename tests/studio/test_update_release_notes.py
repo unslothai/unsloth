@@ -217,15 +217,24 @@ _TS_ALIAS = re.compile(r'"@/lib/([a-z-]+)"')
 _TS_RUNNER = """
 import { resolveReleaseBodyLinks } from "./release-body-links.ts";
 import { releaseNotesPreview } from "./release-notes-preview.ts";
+import { codeSpans } from "./markdown-code-spans.ts";
+import { EMPTY_LIST_STATE, openLists } from "./markdown-list-columns.ts";
 
 const chunks: Buffer[] = [];
 process.stdin.on("data", (chunk: Buffer) => chunks.push(chunk));
 process.stdin.on("end", () => {
   const markdown = Buffer.concat(chunks).toString("utf8");
+  const kind = process.argv[2];
+  // The scanner kinds take a JSON array of lines, so the backend can be compared line by line.
+  const lines = (): string[] => JSON.parse(markdown);
   const result =
-    process.argv[2] === "links"
+    kind === "links"
       ? resolveReleaseBodyLinks(markdown)
-      : releaseNotesPreview(markdown);
+      : kind === "codeSpans"
+        ? lines().map((line) => codeSpans(line).map(({ start, end }) => [start, end]))
+        : kind === "openLists"
+          ? lines().map((line) => openLists(line, EMPTY_LIST_STATE, false).columns)
+          : releaseNotesPreview(markdown);
   process.stdout.write(JSON.stringify(result));
 });
 """
@@ -1510,6 +1519,74 @@ def test_code_span_closers_ignore_backslashes():
     ]
     assert len(calls) == 1, f"only an opener can be escaped, called at {calls}"
     assert '!== "`" || escaped(' in calls[0]
+
+
+def test_backend_code_span_closers_ignore_backslashes(notes_module):
+    """The backend twin of the rule above. A Windows path ending in a backslash closes its own span
+    instead of reaching the next one, and an escaped first tick still lets the rest of its run open."""
+    line = "Install to `C:\\Unsloth\\` then run `unsloth`."
+    assert notes_module._code_span_ranges(line) == [(11, 24), (34, 43)]
+    assert notes_module._code_span_ranges("\\``x`") == [(2, 5)]
+    # The backslash is literal inside the span, so `<!--` after it is code, not a comment.
+    heading = "Use `x\\` and `<!--` here.\n---\n"
+    titles = [
+        e.title for e in notes_module.scan_blocks(heading) if isinstance(e, notes_module.Heading)
+    ]
+    assert titles == ["Use `x\\` and `<!--` here."]
+
+
+def test_backend_nests_list_markers_that_share_a_line(notes_module):
+    """An item's content can open another item (CommonMark 5.2), so `- - x` holds two."""
+    empty = notes_module._ListState()
+    assert notes_module._open_lists("- - item", empty, False).columns == (2, 4)
+    assert notes_module._open_lists("1. - item", empty, False).columns == (3, 5)
+    assert notes_module._open_lists("- 1.  item", empty, False).columns == (2, 6)
+
+
+# Lines the backend and frontend scanners once read differently; they must classify alike.
+_PARITY_SPAN_LINES = [
+    "Install to `C:\\Unsloth\\` then run `unsloth`.",
+    "`\\`",
+    "`\\``",
+    "\\``x`",
+    "``a\\``b``",
+    "`a` \\`b` `c`",
+    "\\\\`code`",
+    "plain `code` and ``more`` text",
+]
+_PARITY_LIST_LINES = [
+    "- - item",
+    "1. - item",
+    "- 1. item",
+    "* + - deep",
+    "- -",
+    "1)  2) x",
+    "-     - padded",
+    "- - - -",
+    "- * * *",
+    "- item",
+    "    - code",
+    "\t- tab",
+]
+
+
+def test_backend_code_spans_match_the_frontend(notes_module, run_scanner):
+    """`markdown-code-spans.ts` is the reference; the backend reads every line the same way."""
+    expected = run_scanner("codeSpans", json.dumps(_PARITY_SPAN_LINES))
+    actual = [
+        [list(span) for span in notes_module._code_span_ranges(line)] for line in _PARITY_SPAN_LINES
+    ]
+    assert actual == expected
+
+
+def test_backend_list_columns_match_the_frontend(notes_module, run_scanner):
+    """`markdown-list-columns.ts` ports `_open_lists`, so both open the same items on every line."""
+    expected = run_scanner("openLists", json.dumps(_PARITY_LIST_LINES))
+    empty = notes_module._ListState()
+    actual = [
+        list(notes_module._open_lists(line, empty, False).columns) for line in _PARITY_LIST_LINES
+    ]
+    assert actual == expected
 
 
 # Desktop card's height is a fixed part plus a font-scaled part; the action row wraps at 20px.
