@@ -2,12 +2,12 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Two gloo ranks run TRL's real GRPO tool loop against a colocated engine that steps every rank together, as an
-expert parallel vLLM engine does (each forward is a collective over all ranks). argv: ARM RR SCEN EP."""
+expert or tensor parallel vLLM engine does (each forward is a collective over all ranks). argv: ARM RR SCEN EP ATTR."""
 
 import ast, datetime, inspect, os, re, sys, textwrap
 import torch, torch.distributed as dist
 
-ARM, RR, SCEN, EP = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+ARM, RR, SCEN, EP, ATTR = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
 from accelerate import PartialState
 
 state = PartialState(cpu = True, backend = "gloo", timeout = datetime.timedelta(seconds = 20))
@@ -33,7 +33,9 @@ body = [
 exec(compile(ast.Module(body = body, type_ignores = []), RR, "exec"), ns)
 loop_src = textwrap.dedent(inspect.getsource(gt.GRPOTrainer._tool_call_loop))
 new_loop = ns["_unsloth_sync_server_tool_loop"](loop_src)
-assert new_loop != loop_src and "_unsloth_sync_tool_ranks" in new_loop, "loop patch did not engage"
+assert (
+    new_loop != loop_src and "_unsloth_tool_engine_spans_ranks" in new_loop
+), "loop patch did not engage"
 
 # Tool rounds per sample id: rank 0 holds 100 / 101, rank 1 holds 1100 / 1101.
 wanted_rounds = {
@@ -70,7 +72,6 @@ TAG = 7919
 class Engine:
     """A rank with no prompts still steps (a dummy batch) while any peer has requests; every step is a collective."""
 
-    _unsloth_expert_parallel = EP
     llm_engine = type("E", (), {"model_config": type("C", (), {"max_model_len": 4096})()})()
 
     def generate(self, prompts):
@@ -90,6 +91,13 @@ class Engine:
 
 class VG:
     llm = Engine()
+
+
+setattr(Engine, ATTR, EP)
+
+
+class Args:
+    vllm_tensor_parallel_size = 1
 
 
 class Cfg:
@@ -112,6 +120,7 @@ class T:
     _tokenizer = None
     processing_class = None
     model = Model()
+    args = Args()
 
     def __init__(self, n):
         self._sync_tool_dicts = [{"add": lambda a, b: a + b} for _ in range(n)]
