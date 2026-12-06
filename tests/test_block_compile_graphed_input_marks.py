@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The CUDA-graphed block region gets its grad-mode input through an identity autograd view. Only inputs
-whose gradient must leave the pool (a leaf, a checkpoint recompute) took that view, and it dropped the
-input's dim markings, so the region compiled once on an unmarked view and recompiled the first time a
-marked plain input arrived (guard "_has_dynamo_dim_marking is present on runtime tensor but was absent
-at compile time", then the view's _base guards). Which kind a layer gets changes with the layers
-checkpointing keeps, so the recompile landed mid training. CPU: no accelerator needed."""
+"""Graphed block region compiles once whether its grad-mode input is a leaf or an embedding output. Runs on CPU."""
 
 import os
 import sys
@@ -47,9 +42,7 @@ def _layer_class():
 
 def _input(kind, embed, batch, seq):
     if kind == "leaf":
-        # Gradient must leave the pool: the region gets the cloning view.
         return torch.randn(batch, seq, 8, requires_grad = True)
-    # Embedding output: its gradient is fresh memory, so no clone is needed.
     return embed(torch.randint(0, 50, (batch, seq)))
 
 

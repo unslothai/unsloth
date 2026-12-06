@@ -1048,8 +1048,7 @@ class _CloneGrad(torch.autograd.Function):
         return grad.clone()
 
 
-# Dynamo's per-tensor dim markings (maybe_mark_dynamic / mark_dynamic / mark_static). A guard fails when a
-# tensor compiled without them later arrives with them, so _CloneGrad's view must carry the input's.
+# Dim markings the grad-mode view must carry: a guard fails if a tensor compiled unmarked later arrives marked.
 _DIM_MARK_ATTRS = (
     "_dynamo_dynamic_indices",
     "_dynamo_weak_dynamic_indices",
@@ -1066,8 +1065,7 @@ _DIM_MARK_ATTRS = (
 
 
 class _PassGrad(torch.autograd.Function):
-    """Identity view whose backward passes the gradient through: the graphed region then always sees a
-    view as its grad-mode input (Dynamo guards a view's base), cloned gradient or not."""
+    """Identity view with pass-through backward, so the graphed region always gets a view (Dynamo guards its base)."""
 
     @staticmethod
     def forward(ctx, x):
@@ -1079,9 +1077,6 @@ class _PassGrad(torch.autograd.Function):
 
 
 def _clone_grad(x, clone = True):
-    """A grad-mode input of the graphed region: one view kind with the input's dim markings either way.
-    An unmarked or non-view input compiled the region once, and the other kind recompiled it mid run
-    (which kind a call takes changes with the layers checkpointing keeps)."""
     out = (_CloneGrad if clone else _PassGrad).apply(x)
     for name in _DIM_MARK_ATTRS:
         value = getattr(x, name, None)
@@ -3849,7 +3844,6 @@ def _wrap(
         device = hidden_states.device.index
         if _pool_outputs_stay_valid(self, hidden_states):
             if hidden_states.requires_grad:
-                # Leaf .grad outlives the generation and checkpoint backward recomputes first: clone those.
                 hidden_states = _clone_grad(
                     hidden_states, clone = _input_grad_must_leave_pool(hidden_states)
                 )
