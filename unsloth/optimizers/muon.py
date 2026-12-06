@@ -397,7 +397,7 @@ def _agree_half_gram(
     cards = 0,
 ):
     """One all_reduce (MIN): tile configs go in as (min, -max); a stack-list hash mismatch turns every stack off.
-    Returns whether every rank passed the same `cards` (stack layout inputs)."""
+    Returns whether every rank passed the same `cards` (stack layout inputs) and the same stack list."""
     import torch.distributed as dist
 
     keys = sorted(wanted, key = lambda key: (key[:3], key[3]))[:_HALF_GRAM_AGREE_SLOTS]
@@ -446,7 +446,7 @@ def _agree_half_gram(
             _HALF_GRAM_LOCKED.update(_half_gram_tuner_keys(key))
         if agreed and not _HALF_GRAM_AGREED_KERNEL:
             _HALF_GRAM_AGREED_KERNEL.append(kernel)
-    return -out[3] == out[4]
+    return -out[3] == out[4] and -out[0] == out[1]
 
 
 def _use_half_gram(Y, dtype):

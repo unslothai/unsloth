@@ -112,9 +112,13 @@ def _worker(rank, world, port, out, mode):
             )
         if mode == "layouts":
             layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
+        if mode == "layouts_late":
+            # Layouts already differ on the first step; rank 0 then steps a new shape alone.
+            extra = torch.nn.Linear(16, 16 if rank else 24, bias = False)
+            layer = torch.nn.Sequential(layer, extra)
         model = (
             layer
-            if mode in ("layouts", "no_ddp")
+            if mode in ("layouts", "layouts_late", "no_ddp")
             else torch.nn.parallel.DistributedDataParallel(layer)
         )
         params = list(model.parameters())
@@ -132,7 +136,7 @@ def _worker(rank, world, port, out, mode):
             lr = 0.05,
             ns_dtype = torch.bfloat16,
             distributed_ns = mode == "owned",
-            process_group = dist.group.WORLD if mode == "layouts" else None,
+            process_group = dist.group.WORLD if mode in ("layouts", "layouts_late") else None,
         )
         g = torch.Generator().manual_seed(
             100 + rank
@@ -152,6 +156,8 @@ def _worker(rank, world, port, out, mode):
                 params[1].grad = None
             if mode == "mixed_cards" and step == 0:
                 params[2].grad = None
+            if mode == "layouts_late" and step == 0 and rank == 0:
+                params[1].grad = None
             opt.step()
             for other in opts:
                 other.step()
@@ -242,7 +248,7 @@ def test_ranks_with_different_tiles_pin_one_or_take_cublas(mode):
         assert all(r["triton"] == 0 and r["pinned"] == [] for r in rows), rows
 
 
-@pytest.mark.parametrize("mode", ["layouts", "no_ddp"])
+@pytest.mark.parametrize("mode", ["layouts", "layouts_late", "no_ddp"])
 def test_non_replicas_take_cublas_without_hanging(mode):
     rows = _spawn(2, mode)
     assert all(r["triton"] == 0 for r in rows), rows
