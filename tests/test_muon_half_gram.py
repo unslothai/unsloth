@@ -477,8 +477,6 @@ def test_tall_input_copy_out_of_memory_hands_the_input_back(monkeypatch, shape):
 
 
 def test_replica_ranks_take_cublas(monkeypatch):
-    """Several ranks each stepping their own replica, outside an agreement: cuBLAS on every rank unless one rank
-    owns the stack."""
     M = _load()
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M)
@@ -503,7 +501,6 @@ def _two_ranks(monkeypatch):
 
 
 def test_replicas_take_the_half_gram_only_for_agreed_stacks(monkeypatch):
-    """Inside an optimizer step, replicas follow the agreed verdict; a stack without one is recorded, cuBLAS."""
     M = _load()
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     _cuda_like(monkeypatch, M)
@@ -518,12 +515,11 @@ def test_replicas_take_the_half_gram_only_for_agreed_stacks(monkeypatch):
         state.table[M._half_gram_key(Z)] = False
         with state:
             assert not M._use_half_gram(Z, torch.bfloat16)
-        assert not M._use_half_gram(Y, torch.bfloat16)  # outside a step: cuBLAS
+        assert not M._use_half_gram(Y, torch.bfloat16)
 
 
 @pytest.mark.parametrize("failures", [1, 2])
 def test_agreed_replica_out_of_memory_retries_then_propagates(monkeypatch, failures):
-    """An agreed stack never falls back on one rank alone: out of memory retries once, then propagates."""
     M = _load()
     kernel = _kernel_module()
     X = torch.randn(1, 16, 32, dtype = torch.bfloat16)
