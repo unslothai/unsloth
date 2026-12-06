@@ -342,3 +342,66 @@ def test_output_attentions_keeps_the_rolling_window(host, gemma3, monkeypatch, v
             return_dict_in_generate = True,
         )
     assert seen == [0], seen
+
+
+def _ring_layer(state):
+    # Inside the ring scope: the cached class list (a fresh scan sees the patched update).
+    cls = GG._rolling_classes()[0][0]
+    layer = _layer(cls, 4)
+    layer.update(
+        torch.randn(1, 1, 2, 4), torch.randn(1, 1, 2, 4), {"cache_position": torch.arange(2)}
+    )
+    sliding = types.SimpleNamespace(
+        config = types.SimpleNamespace(layer_types = ["sliding_attention", "full_attention"])
+    )
+    GG._enable_ring(state, sliding, types.SimpleNamespace(layers = [layer]))
+    assert state.ring_layers == [layer]
+    return layer
+
+
+@pytest.mark.parametrize("steps", [0, 3, 4, 5, 9])
+def test_end_unrotates_only_layers_the_ring_wrote(host, monkeypatch, steps):
+    # A call that stops before prompt + window (short or early EOS) never wrote the ring: no full-window copy.
+    calls = []
+    unrotate = GG._unrotate
+    monkeypatch.setattr(GG, "_unrotate", lambda layer: (calls.append(layer), unrotate(layer)))
+    state = types.SimpleNamespace(ring_layers = [], ring_mask_ok = True)
+    GG._ring_scope(True)
+    try:
+        with torch.inference_mode():
+            layer = _ring_layer(state)
+            start = layer.__dict__[GG._RING_FROM]
+            for i in range(steps):
+                layer.update(
+                    torch.randn(1, 1, 1, 4),
+                    torch.randn(1, 1, 1, 4),
+                    {"cache_position": torch.tensor([2 + i])},
+                )
+            wrote = GG._host_counter(layer) > start
+            # The ring path ran iff the host counter passed its start.
+            assert wrote == (steps > start - 2)
+            keys = _ordered(layer, layer.keys).clone()
+        GG._unrotate_layers(state)
+    finally:
+        GG._ring_scope(False)
+    assert (len(calls) == 1) == wrote
+    assert GG._RING_FROM not in layer.__dict__ and "update" not in layer.__dict__
+    assert int(layer.__dict__[GG._RING]) == 0
+    torch.testing.assert_close(layer.keys, keys, rtol = 0, atol = 0)
+
+
+def test_ring_scope_lets_zoo_decide_its_static_classes(monkeypatch):
+    fused = pytest.importorskip("unsloth_zoo.gpt_oss_decode_fused")
+    if not hasattr(fused, "_static_classes"):
+        pytest.skip("unsloth_zoo without the fused static cache writer")
+    classes = (cache_utils.Cache, cache_utils.StaticLayer, cache_utils.StaticSlidingWindowLayer)
+    verified = {c.__name__: (fused._source_digest(c.update),) for c in classes}
+    monkeypatch.setattr(fused, "_VERIFIED_UPDATE", verified)
+    monkeypatch.setattr(fused, "_STATIC_CLASSES", None)
+    monkeypatch.setattr(GG, "_RING_USERS", [0])
+    GG._ring_scope(True)
+    try:
+        # A cold start inside a graphed generate(): the fused writer still covers full-attention StaticLayers.
+        assert fused._static_classes() == classes
+    finally:
+        GG._ring_scope(False)
