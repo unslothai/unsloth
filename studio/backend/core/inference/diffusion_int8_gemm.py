@@ -1823,6 +1823,11 @@ _STEP_SOURCES = {
     ),
 }
 _STEP_KEEP = 32
+# a stored render-check veto (``_render_verdict``) holds only while the render check is on and keyed on its code
+_RENDER_SOURCES = {
+    "diffusion_int8_gemm": ("_render_verdict",),
+    "diffusion_int8_cutlass_defer": ("_CHECK_RENDERS", "_CHECK_MARGIN", "_check_end"),
+}
 
 
 @lru_cache(maxsize = 1)
@@ -1836,6 +1841,30 @@ def _step_digest() -> str:
     for module in (sys.modules[__name__], cut):
         h.update(_code(module.__file__, _STEP_SOURCES[module.__name__.rsplit(".", 1)[-1]]).encode())
     return h.hexdigest()[:12]
+
+
+@lru_cache(maxsize = 1)
+def _render_digest() -> str:
+    import hashlib
+    import sys
+
+    from . import diffusion_int8_cutlass_defer as defer
+
+    h = hashlib.sha256(b"render-format=1\n")
+    for module in (sys.modules[__name__], defer):
+        h.update(
+            _code(module.__file__, _RENDER_SOURCES[module.__name__.rsplit(".", 1)[-1]]).encode()
+        )
+    return h.hexdigest()[:12]
+
+
+def _verdict_holds(verdict: dict) -> bool:
+    """A stored whole-step verdict applies; a render-check veto only with ``RENDER_CHECK_ENV`` on and the same code."""
+    if "render_s" not in verdict:
+        return True
+    from . import diffusion_int8_cutlass_defer as defer
+
+    return defer.render_check_enabled() and verdict.get("rc") == _render_digest()
 
 
 def _step_reset(index: int) -> None:
@@ -1913,7 +1942,8 @@ def _step_table(index: int) -> dict:
 def _step_stored(index: int, sig: str) -> Optional[dict]:
     sigs = _step_table(index).get("sigs")
     hit = sigs.get(sig) if isinstance(sigs, dict) else None
-    return hit if isinstance(hit, dict) and isinstance(hit.get("keep"), bool) else None
+    ok = isinstance(hit, dict) and isinstance(hit.get("keep"), bool) and _verdict_holds(hit)
+    return hit if ok else None
 
 
 def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
@@ -2012,7 +2042,11 @@ def _step_apply(index: int, logger: Any) -> int:
     raced = {repr(k_) for k_ in (_CUT_DONE.get(index) or ())} | set(by_repr)
     losers = []
     for verdict in sigs.values():
-        if not isinstance(verdict, dict) or verdict.get("keep") is not False:
+        if (
+            not isinstance(verdict, dict)
+            or verdict.get("keep") is not False
+            or not _verdict_holds(verdict)
+        ):
             continue
         shapes, tiles = verdict.get("shapes"), verdict.get("tiles")
         if not isinstance(shapes, list) or not isinstance(tiles, list) or not tiles:
@@ -2774,6 +2808,7 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
                 "mhz": [],
                 "w": [],
                 "render_s": [round(cutlass_s, 4), round(triton_s, 4)],
+                "rc": _render_digest(),
             }
             _step_store(index, mix, sig, verdict)
             _CUT_STEP[index] = dict(verdict, sig = sig, how = "render check")
