@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""fast_swiglu_inference / fast_geglu_inference reuse `up` as down_proj's output buffer only when it is wide
-enough: with intermediate_size < hidden_size, up[..., :hidden] is narrower than down_proj's output and the GEMV,
-bitsandbytes gemm_4bit and stand-in rows paths write or copy into it (a size mismatch error on T4 at every batch)."""
+"""Decode MLPs reuse `up` as down_proj's output only when intermediate_size >= hidden_size."""
 
 import types
 
@@ -50,5 +48,4 @@ def test_down_proj_out_matches_its_output(monkeypatch, module, fn, hidden, inter
         )
         ref = mlp.down_proj(act(mlp.gate_proj(X)) * mlp.up_proj(X))
     torch.testing.assert_close(y, ref)
-    # The buffer is still reused where it fits.
     assert (outs[-1] is not None) == (intermediate >= hidden)
