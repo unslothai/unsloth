@@ -77,6 +77,7 @@ import {
   distributeByWeight,
   rebalanceSplit,
 } from "@/features/chat/stores/chat-runtime-store";
+import { useIsAccountOwner } from "@/features/auth";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import {
   dropVramBudgetRetry,
@@ -3246,6 +3247,7 @@ export function ModelConfigPage({
     target.isGguf,
     configState.engine,
   );
+  const isAccountOwner = useIsAccountOwner();
   const advancedExpanded =
     revealForFocus ||
     (advancedPreference ??
@@ -4808,7 +4810,8 @@ export function ModelConfigPage({
               }
             />
 
-            {!resolvedIsDiffusion && !onManagedEngine && (
+            {/* --lora is an owner-only path flag: a managed account's load would be refused. */}
+            {isAccountOwner && !resolvedIsDiffusion && !onManagedEngine && (
               <LoraAdapterRow config={config} update={update} />
             )}
 

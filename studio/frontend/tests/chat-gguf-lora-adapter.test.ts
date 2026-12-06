@@ -112,6 +112,11 @@ test("GGUF run settings offer a LoRA Adapter row outside Advanced", () => {
     row > 0 && toggle > row,
     "the row renders before the Advanced toggle",
   );
+  assert.match(
+    page,
+    /\{isAccountOwner && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    "managed accounts are refused --lora, so only the owner sees the row",
+  );
   assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);
   assert.match(page, /withoutLoraAdapter\(config\.llamaExtraArgs/);
 });
