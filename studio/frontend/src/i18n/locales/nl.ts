@@ -5450,6 +5450,8 @@ export const nl = {
     sectionBundled: "Meegeleverd",
     sectionBundledHint: "Meegeleverd met Unsloth. Alleen-lezen.",
     linked: "Link",
+    agentOnly: "Alleen agent",
+    agentOnlyHint: "user-invocable: false. Het model kan deze skill laden, maar hij wordt niet aangeboden in het @-menu.",
     discardTitle: "Wijzigingen negeren?",
     discardDescription: "Niet-opgeslagen wijzigingen in {name} gaan verloren.",
     discard: "Negeren",

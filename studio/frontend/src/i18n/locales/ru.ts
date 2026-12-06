@@ -5090,6 +5090,8 @@ export const ru = {
     sectionBundled: "Встроенные",
     sectionBundledHint: "Поставляются с Unsloth. Только чтение.",
     linked: "Ссылка",
+    agentOnly: "Только для агента",
+    agentOnlyHint: "user-invocable: false. Модель может загрузить этот навык, но он не предлагается в меню @.",
     discardTitle: "Отменить изменения?",
     discardDescription: "Несохранённые изменения в {name} будут потеряны.",
     discard: "Отменить",

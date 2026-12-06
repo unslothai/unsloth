@@ -5130,6 +5130,8 @@ export const it = {
     sectionBundled: "Incluse",
     sectionBundledHint: "Fornite con Unsloth. Sola lettura.",
     linked: "Collegamento",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. Il modello può caricare questa competenza, ma non viene proposta nel menu @.",
     discardTitle: "Scartare le modifiche?",
     discardDescription: "Le modifiche non salvate a {name} andranno perse.",
     discard: "Scarta",

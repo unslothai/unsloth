@@ -5173,6 +5173,8 @@ export const th = {
     sectionBundled: "มาพร้อมแอป",
     sectionBundledHint: "มาพร้อมกับ Unsloth อ่านอย่างเดียว",
     linked: "ลิงก์",
+    agentOnly: "เฉพาะเอเจนต์",
+    agentOnlyHint: "user-invocable: false โมเดลโหลดสกิลนี้ได้ แต่จะไม่แสดงในเมนู @",
     discardTitle: "ละทิ้งการเปลี่ยนแปลงหรือไม่",
     discardDescription: "การแก้ไข {name} ที่ยังไม่ได้บันทึกจะหายไป",
     discard: "ละทิ้ง",

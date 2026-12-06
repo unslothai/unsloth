@@ -5276,6 +5276,8 @@ export const sv = {
     sectionBundled: "Medföljande",
     sectionBundledHint: "Levereras med Unsloth. Skrivskyddade.",
     linked: "Länk",
+    agentOnly: "Endast agent",
+    agentOnlyHint: "user-invocable: false. Modellen kan läsa in den här färdigheten, men den visas inte i @-menyn.",
     discardTitle: "Ignorera ändringar?",
     discardDescription: "Osparade ändringar i {name} går förlorade.",
     discard: "Ignorera",

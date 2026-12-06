@@ -5136,6 +5136,8 @@ export const de = {
     sectionBundled: "Mitgeliefert",
     sectionBundledHint: "Mit Unsloth ausgeliefert. Schreibgeschützt.",
     linked: "Verknüpfung",
+    agentOnly: "Nur für Agenten",
+    agentOnlyHint: "user-invocable: false. Das Modell kann diese Fähigkeit laden, sie wird aber nicht im @-Menü angeboten.",
     discardTitle: "Änderungen verwerfen?",
     discardDescription: "Nicht gespeicherte Änderungen an {name} gehen verloren.",
     discard: "Verwerfen",

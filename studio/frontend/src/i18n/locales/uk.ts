@@ -5441,6 +5441,8 @@ export const uk = {
     sectionBundled: "Вбудовані",
     sectionBundledHint: "Постачаються з Unsloth. Лише читання.",
     linked: "Посилання",
+    agentOnly: "Лише для агента",
+    agentOnlyHint: "user-invocable: false. Модель може завантажити цю навичку, але вона не пропонується в меню @.",
     discardTitle: "Відхилити зміни?",
     discardDescription: "Незбережені зміни в {name} буде втрачено.",
     discard: "Відхилити",
