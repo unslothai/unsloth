@@ -322,18 +322,22 @@ def _agree_half_gram(table, wanted, pg, device):
     wanted.clear()
     layout = zlib.crc32(repr([key[:3] for key in keys]).encode())
     fields = _HALF_GRAM_AGREE_FIELDS
-    payload = [-layout, layout] + [0] * (fields * _HALF_GRAM_AGREE_SLOTS)
+    payload = [-layout, layout, 0] + [0] * (fields * _HALF_GRAM_AGREE_SLOTS)
     for i, key in enumerate(keys):
         ok, plain, epilogue = _probe_half_gram(key)
-        payload[2 + i * fields : 2 + (i + 1) * fields] = [ok, plain, -plain, epilogue, -epilogue]
+        payload[3 + i * fields : 3 + (i + 1) * fields] = [ok, plain, -plain, epilogue, -epilogue]
+    # A later probe can turn the kernel off on this rank only: that must turn every stack down on every rank.
+    payload[2] = int(_half_gram_kernel() is not None)
     out = torch.tensor(payload, dtype = torch.int64, device = device)
     dist.all_reduce(out, op = dist.ReduceOp.MIN, group = pg)
     out = out.tolist()
-    same_layout = -out[0] == out[1]
+    usable = -out[0] == out[1] and out[2] == 1
+    if out[2] != 1:
+        table.update(dict.fromkeys(table, False))
     kernel = _half_gram_kernel()
     for i, key in enumerate(keys):
-        ok, plain, neg_plain, epilogue, neg_epilogue = out[2 + i * fields : 2 + (i + 1) * fields]
-        agreed = bool(same_layout and ok and plain >= 0 and epilogue >= 0 and kernel is not None)
+        ok, plain, neg_plain, epilogue, neg_epilogue = out[3 + i * fields : 3 + (i + 1) * fields]
+        agreed = bool(usable and ok and plain >= 0 and epilogue >= 0)
         if agreed and (plain != -neg_plain or epilogue != -neg_epilogue):
             # Ranks tuned different tiles: every rank pins the smallest index (each holds both tuned entries).
             nb, m, k, _ = key

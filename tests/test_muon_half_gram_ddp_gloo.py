@@ -62,7 +62,7 @@ def _worker(rank, world, port, out, mode):
         # CPU tensors stand in for CUDA ones on a measured card; small matrices qualify.
         M._on_cuda = lambda Y: True
         M._capturing = lambda device: False
-        M._half_gram_kernel = lambda: kernel
+        M._half_gram_kernel = lambda: None if M._HALF_GRAM_BROKEN else kernel
         M._HALF_GRAM_MIN_ROWS = (("A100", 8),)
         M._HALF_GRAM_ROWS_BY_DEVICE.clear()
         torch.cuda.get_device_name = lambda index = None: "NVIDIA A100-SXM4-40GB"
@@ -79,6 +79,8 @@ def _worker(rank, world, port, out, mode):
             calls[0] += 1
             if rank == 1 and calls[0] <= failing:
                 raise torch.cuda.OutOfMemoryError("injected: this rank only")
+            if mode == "broken_later" and rank == 1 and calls[0] == 3:
+                raise RuntimeError("injected: compile failure on the second stack, this rank only")
             return _split_gram(X, Y, **kwargs)
 
         kernel.sym_gram = gram
@@ -89,6 +91,8 @@ def _worker(rank, world, port, out, mode):
         M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
         layer = torch.nn.Linear(48, 16, bias = False)
+        if mode == "broken_later":
+            layer = torch.nn.Sequential(layer, torch.nn.Linear(16, 16, bias = False))
         if mode == "layouts":
             layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
         model = (
@@ -201,3 +205,10 @@ def test_owned_newton_schulz_keeps_the_half_gram():
     rows = _spawn(2, "owned")
     assert all(r["same"] for r in rows), rows
     assert sum(r["triton"] for r in rows) >= 1, rows
+
+
+def test_a_later_probe_breaking_the_kernel_on_one_rank_turns_every_stack_down():
+    """Rank 1's kernel breaks on the second stack's probe, after the first stack probed fine: no rank keeps either."""
+    rows = _spawn(2, "broken_later")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == 0 for r in rows), rows
