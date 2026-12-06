@@ -40923,10 +40923,13 @@ class LlamaCppBackend:
                         n_parallel_from_default = False,
                     )
                     if served_ctx:
+                        # Studio-chosen stays Studio-chosen, so an allocation OOM still halves it.
                         fallback = replace(
                             fallback,
                             n_ctx = int(served_ctx),
-                            max_seq_length_auto_derived = False,
+                            max_seq_length_auto_derived = bool(
+                                snapshot.max_seq_length_auto_derived or int(snapshot.n_ctx) <= 0
+                            ),
                         )
                     # Strikes are keyed by intent; move them first so the fit sees the earned headroom.
                     oom_keys = (self._metal_oom_key(snapshot), self._metal_oom_key(fallback))

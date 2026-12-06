@@ -151,7 +151,8 @@ def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch, cut_by
     _settle(b)
     (fallback,) = loads
     assert fallback.speculative_type == "off"
-    assert (fallback.n_ctx, fallback.max_seq_length_auto_derived) == (104192, False)
+    # Auto provenance kept: the OOM halving retry still applies to the pinned size.
+    assert (fallback.n_ctx, fallback.max_seq_length_auto_derived) == (104192, True)
     assert (fallback.n_parallel, fallback.n_parallel_from_default) == (1, False)
     # The user's own ask stays recorded, so their next request matches this server.
     assert b._requested_n_ctx == 1048576
@@ -285,3 +286,15 @@ def test_the_restored_ask_keeps_slot_saves_working(monkeypatch):
     _settle(b)
     assert b._requested_n_ctx == 1048576
     assert b._slot_loaded_identity == ("gguf", b._slot_launch_fingerprint())
+
+
+def test_a_typed_context_stays_typed_on_the_crash_reload(monkeypatch):
+    b = _backend(_Proc(-6))
+    b._last_load_intent = replace(
+        b._last_load_intent, n_ctx = 131072, max_seq_length_auto_derived = False
+    )
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    assert (loads[0].n_ctx, loads[0].max_seq_length_auto_derived) == (104192, False)
