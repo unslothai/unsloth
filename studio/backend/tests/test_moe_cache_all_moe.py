@@ -87,17 +87,26 @@ def test_moe_is_read_from_the_expert_count_not_the_name(
     )
 
 
-@pytest.mark.parametrize("gate", ["kill_switch", "rocm_torch", "hip_lib"])
+@pytest.mark.parametrize("gate", ["kill_switch", "rocm_torch", "hip_lib", "amd_host"])
 def test_the_all_moe_paths_stay_off_where_main_kept_them_off(tmp_path, monkeypatch, gate):
     monkeypatch.setattr(
         LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: gate == "rocm_torch")
     )
-    backends = frozenset({"hip"} if gate == "hip_lib" else {"cuda"})
+    backends = {"hip_lib": frozenset({"hip"}), "amd_host": frozenset({"base", "cpu"})}.get(
+        gate, frozenset({"cuda"})
+    )
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: backends)
     )
     if gate == "kill_switch":
         monkeypatch.setenv(lc._MOE_CACHE_ALL_ENV, "off")
+    if gate == "amd_host":
+        # Torchless ROCm with no HIP lib or marker: only the host's GPU vendor tells (#21766).
+        import utils.llama_cpp_freshness as freshness
+        import utils.llama_cpp_path_settings as path_settings
+
+        monkeypatch.setattr(freshness, "read_install_marker", lambda *a, **k: None)
+        monkeypatch.setattr(path_settings, "host_gpu_vendors", lambda **k: {"amd"})
     backend = LlamaCppBackend()
     backend._architecture = "qwen35moe"
     backend._n_experts = 256

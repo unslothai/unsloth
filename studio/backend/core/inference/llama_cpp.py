@@ -20941,10 +20941,7 @@ class LlamaCppBackend:
                 arch = None
         if arch in _MOE_PIN_FOR_CACHE_ARCHS | _MOE_CACHE_ALL_EXCLUDED_ARCHS:
             return False
-        return not (
-            LlamaCppBackend._host_torch_is_rocm()
-            or "hip" in LlamaCppBackend._installed_ggml_backends()
-        )
+        return not LlamaCppBackend._llama_server_runs_on_rocm()
 
     def _moe_cache_all_min_share(self, model_path: Optional[str]) -> float:
         """Smallest resident share the all_moe gate admits: a few tokens' routed experts and llama.cpp's
