@@ -192,6 +192,10 @@ the serial decode step, as oMLX's host runs its one-row windows; mlx-vlm's ordin
 transitions in the open transaction. `core/inference/mlx_qwen4_moe.py` also splits a fused verify block wider than
 mlx-vlm's `DECODE_BLOCK_SIZE` evenly (9 rows as 5 + 4) instead of leaving mlx-vlm's one-row tail.
 
+`language.py`'s `_ngram_tables_per_head` also recognizes a per-head (mlx-lm layout) pack that was loaded and saved
+again, whose tables are then `language_model.model.layers.N.ple.ple_embedding.ngram_embedding.shards.H`: one shard
+per n-gram head and no shard past the last head, where the padded 128-way split has them all.
+
 `omlx_qwen4_exp/hc_projection.py` gains `stock_quantized_linear`, which `hc_fused._quantized_ok` and
 `compatible_projections` use in place of `type(projection) is nn.QuantizedLinear`. Studio holds unsloth-zoo's
 generation scopes around every request, and on GPUs with NAX its NAX small-row scope (like its dense prefill scope) swaps

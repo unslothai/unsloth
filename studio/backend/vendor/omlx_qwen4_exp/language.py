@@ -4100,13 +4100,20 @@ def _ple_weight_map(model_path: Path) -> dict[str, str]:
     return weight_map
 
 
-def _ngram_tables_per_head(layer_idx: int) -> bool:
+def _ngram_tables_per_head(layer_idx: int, heads: int | None = None) -> bool:
     """Whether the bound checkpoint stores one n-gram table per head, as
     mlx-lm's Qwen4 conversion does, instead of the padded 128-way split."""
     if _PLE_RUNTIME_MODEL_PATH is None:
         return False
+    weight_map = _ple_weight_map(_PLE_RUNTIME_MODEL_PATH)
     key = f"model.layers.{layer_idx}.ple.ple_embedding.ngram_embedding.0.weight"
-    return key in _ple_weight_map(_PLE_RUNTIME_MODEL_PATH)
+    if key in weight_map:
+        return True
+    # Unsloth: such a model saved again keeps its per-head tables as shards.
+    if heads is None:
+        return False
+    shards = f"language_model.model.layers.{layer_idx}.ple.ple_embedding.ngram_embedding.shards."
+    return f"{shards}0.weight" in weight_map and f"{shards}{heads}.weight" not in weight_map
 
 
 class ShardedEmbedding(nn.Module):
@@ -4511,7 +4518,7 @@ class Qwen4ExpNGramEmbedding(nn.Module):
             (offset, offset + size)
             for offset, size in zip(head_offsets, head_vocab_sizes)
         )
-        if _ngram_tables_per_head(layer_idx):
+        if _ngram_tables_per_head(layer_idx, len(head_vocab_sizes)):
             shard_sizes = tuple(head_vocab_sizes)
         else:
             divisor = config.make_ngram_vocab_size_divisible_by

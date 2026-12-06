@@ -207,17 +207,21 @@ def test_mlx_lm_layout_quantization_aliases(monkeypatch, packs):
     assert model.quantization_path_aliases("language_model.model.layers.0.mlp.gate") == ()
 
 
-def test_replayed_sanitize_and_merged_save_reload(monkeypatch, packs, tmp_path):
+@pytest.mark.parametrize("pack", ["lm_no_ple", "lm"])
+def test_replayed_sanitize_and_merged_save_reload(monkeypatch, packs, tmp_path, pack):
     from mlx_vlm.utils import load_model, save_weights
 
     _serve(monkeypatch, True)
-    model = load_model(packs / "lm_no_ple")
+    # Joined PLE shards (hosts of 192 GB or more) save as one table no build reads back.
+    qwen4_exp = importlib.import_module("mlx_vlm.models.qwen4_exp.qwen4_exp")
+    monkeypatch.setattr(qwen4_exp, "fuse_resident_ple_embeddings", lambda model: 0)
+    model = load_model(packs / pack)
     ref = _full(model)
     # unsloth-zoo replays sanitize on a loaded model; it must only rename.
     model.sanitize(dict(tree_flatten(model.parameters())))
     np.testing.assert_array_equal(_full(model), ref)
     save_weights(tmp_path / "saved", model)
-    shutil.copy(packs / "lm_no_ple" / "config.json", tmp_path / "saved")
+    shutil.copy(packs / pack / "config.json", tmp_path / "saved")
     np.testing.assert_array_equal(_full(load_model(tmp_path / "saved")), ref)
 
 
