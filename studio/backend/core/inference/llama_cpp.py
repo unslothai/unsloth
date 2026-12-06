@@ -8580,13 +8580,9 @@ _LLAMA_SERVER_HOST_MIB = 1024
 _PINNED_HOST_SAFE_FRAC = 0.5
 # Windows CUDA keeps less: the desktop compositor and the WDDM sysmem fallback share the same RAM.
 _PINNED_HOST_SAFE_FRAC_WINDOWS = 0.4
-# A spilled MoE on Windows CUDA pins whenever its host-side weights plus growth fit the available
-# RAM: a memory-mapped spill decodes at half speed there even with RAM to spare, and collapses under
-# pressure (RTX 5090, Qwen4-35B-A3B UD-Q4_K_XL, prebuilt b12966: mmap 73 tok/s vs --load-mode none 151
-# with no pressure; 36-38 vs 132-134 with 18 GiB available). "off" keeps the share cap above.
+# A memory-mapped MoE spill on Windows CUDA decodes at about half speed, so it may pin past the share cap
+# while max(4 GiB, 15% of RAM) stays free; "off" keeps the share cap.
 _WIN_MOE_PIN_ENV = "UNSLOTH_WIN_MOE_PIN"
-# RAM a Windows MoE pin past the share cap must leave free: max(4 GiB, 15% of total RAM). Short of it the
-# share cap above decides, as before.
 _WIN_MOE_PIN_FREE_MIB = 4096
 _WIN_MOE_PIN_FREE_FRAC = 0.15
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
@@ -19056,14 +19052,12 @@ class LlamaCppBackend:
         return max(0, cache) + _LLAMA_SERVER_HOST_MIB * 1024 * 1024
 
     def _win_moe_pin_ignores_share(self) -> bool:
-        """Windows CUDA, a mixture-of-experts model (its routed experts are what spills) and the
-        switch not off: a pinned load is judged by the available RAM alone."""
+        """Windows CUDA build, a MoE model and the switch not off."""
         return (
             sys.platform == "win32"
             and (getattr(self, "_n_experts", None) or 0) > 1
             and _moe_switch(_WIN_MOE_PIN_ENV) != "off"
-            and not LlamaCppBackend._host_torch_is_rocm()
-            and not LlamaCppBackend._is_vulkan_backend()
+            and LlamaCppBackend._sysmem_fallback_risk()
         )
 
     def _pinned_load_mode_keeps(
@@ -19104,8 +19098,6 @@ class LlamaCppBackend:
         if not total:
             return True
         if LlamaCppBackend._win_moe_pin_ignores_share(self):
-            # The growth fits the available RAM (checked above); the share cap would keep mmap.
-            # Pin past the share only while RAM stays free beside it (_WIN_MOE_PIN_FREE_*).
             avail = fit_kwargs.get("avail_mib")
             if avail is None:
                 avail = self._available_system_memory_mib()
@@ -19116,7 +19108,6 @@ class LlamaCppBackend:
                     **{
                         **fit_kwargs,
                         "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
-                        # The fit grants avail minus its headroom; grant avail minus keep_free.
                         "avail_mib": int(avail) - keep_free + _HOST_RAM_HEADROOM_MIB,
                         "announce": False,
                     }

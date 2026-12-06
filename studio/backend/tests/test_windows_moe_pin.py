@@ -1,5 +1,4 @@
-"""A spilled MoE on Windows CUDA pins (--load-mode none) whenever its host-side weights fit the
-available RAM; the total-RAM share cap no longer keeps it memory-mapped."""
+"""A spilled MoE on Windows CUDA pins past the RAM share cap while max(4 GiB, 15%) stays free."""
 
 import types
 
@@ -14,9 +13,8 @@ def backend(monkeypatch):
     monkeypatch.delenv(lc._WIN_MOE_PIN_ENV, raising = False)
     fake_sys = types.SimpleNamespace(platform = "win32")
     monkeypatch.setattr(lc, "sys", fake_sys)
-    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: False))
     monkeypatch.setattr(
-        LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary = None: False)
+        LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True)
     )
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._n_experts = 256
@@ -37,13 +35,37 @@ def test_linux_keeps_the_share_cap(backend, monkeypatch):
     assert not backend._win_moe_pin_ignores_share()
 
 
-@pytest.mark.parametrize("rocm, vulkan", [(True, False), (False, True)])
-def test_rocm_and_vulkan_keep_the_share_cap(backend, monkeypatch, rocm, vulkan):
-    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: rocm))
+def test_a_non_cuda_windows_build_keeps_the_share_cap(backend, monkeypatch):
+    # HIP, Vulkan, SYCL and CPU builds have no ggml-cuda library beside llama-server.
     monkeypatch.setattr(
-        LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda binary = None: vulkan)
+        LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: False)
     )
     assert not backend._win_moe_pin_ignores_share()
+
+
+@pytest.mark.parametrize(
+    "libs, pins",
+    [
+        (["ggml-base.dll", "ggml-cuda.dll"], True),
+        (["ggml-base.dll", "ggml-hip.dll"], False),
+        (["ggml-base.dll", "ggml-vulkan.dll"], False),
+        (["ggml-base.dll", "ggml-sycl.dll"], False),
+        (["ggml-base.dll", "ggml-cpu.dll"], False),
+    ],
+)
+def test_the_build_libraries_decide(monkeypatch, tmp_path, libs, pins):
+    monkeypatch.delenv(lc._WIN_MOE_PIN_ENV, raising = False)
+    monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "win32"))
+    for name in libs:
+        (tmp_path / name).write_bytes(b"")
+    binary = str(tmp_path / "llama-server.exe")
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: binary))
+    monkeypatch.setattr(lc, "_llama_lib_dir", lambda b: tmp_path)
+    monkeypatch.setattr(LlamaCppBackend, "_binary_revision", staticmethod(lambda b: None))
+    monkeypatch.setattr(LlamaCppBackend, "_SYSMEM_FALLBACK_RISK", {})
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 128
+    assert b._win_moe_pin_ignores_share() is pins
 
 
 def test_the_switch_restores_the_share_cap(backend, monkeypatch):
@@ -92,3 +114,17 @@ def test_a_small_host_keeps_four_gib_free(backend, monkeypatch):
     # 16 GB host: 15% is 2.4 GB, so the 4 GiB floor applies.
     assert _guarded(backend, monkeypatch, avail_mib = 12288, total_mib = 16384, need_mib = 7168)
     assert not _guarded(backend, monkeypatch, avail_mib = 12288, total_mib = 16384, need_mib = 9216)
+
+
+def test_a_pin_the_share_cap_refused_now_loads(monkeypatch):
+    # 64 GB host, 40 GB available, 29.3 GB to pin: over the 40% share (25.6 GB), under avail less 15%.
+    monkeypatch.delenv("UNSLOTH_WIN_MOE_PIN", raising = False)
+    monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True)
+    )
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 256
+    assert _guarded(b, monkeypatch, avail_mib = 40960, total_mib = 65536, need_mib = 30000)
+    monkeypatch.setenv("UNSLOTH_WIN_MOE_PIN", "off")
+    assert not _guarded(b, monkeypatch, avail_mib = 40960, total_mib = 65536, need_mib = 30000)
