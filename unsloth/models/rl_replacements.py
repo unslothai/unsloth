@@ -5110,6 +5110,11 @@ class _UnslothVllmFrozenSync:
             if param.requires_grad or id(param) in adapted:
                 continue
             self.frozen[(param.data_ptr(), tuple(param.shape), param.dtype)] = param
+        for _, buffer in _unsloth_vllm_persistent_buffers(model):
+            if not buffer.requires_grad:
+                self.frozen.setdefault(
+                    (buffer.data_ptr(), tuple(buffer.shape), buffer.dtype), buffer
+                )
         for module_param_id, module in _unsloth_vllm_gguf_modules(model).items():
             param = module._parameters["weight_packed"]
             if not param.requires_grad and module_param_id not in adapted:
@@ -5329,20 +5334,19 @@ def _unsloth_vllm_iter_peft_merged(
 
 def _unsloth_vllm_persistent_buffers(model):
     """Persistent buffers (Gemma 4 layer_scalar, e_score_correction_bias): vLLM loads them as weights."""
-    seen = set()
+    adapter = set()
     # Adapter state (VeRA's shared projections) is not a base weight; a tuner layer's base keeps its own.
+    # PEFT also sets peft_config on the wrapped model, whose own buffers are base weights.
     for module in model.modules():
         if getattr(module, "base_layer", None) is not None and hasattr(module, "get_base_layer"):
             base_ids = {id(buffer) for buffer in module.get_base_layer().buffers()}
-            seen.update(id(b) for b in module.buffers() if id(b) not in base_ids)
-        elif getattr(module, "peft_config", None) is not None:
-            seen.update(id(b) for b in module._buffers.values() if b is not None)
+            adapter.update(id(b) for b in module.buffers() if id(b) not in base_ids)
+    # Not deduplicated across modules: a buffer two modules share is a weight under each name.
     for module_name, module in model.named_modules():
         skip = getattr(module, "_non_persistent_buffers_set", ())
         for name, buffer in module._buffers.items():
-            if buffer is None or name in skip or id(buffer) in seen:
+            if buffer is None or name in skip or id(buffer) in adapter:
                 continue
-            seen.add(id(buffer))
             yield (f"{module_name}.{name}" if module_name else name), buffer
 
 
