@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Core training options Studio reaches: the keep-layers decision on the status line, the VRAM budget that bounds it,
-DoRA and Muon passed through as requested, and no Core opt-in forced on or off by Studio."""
-
 from __future__ import annotations
 
 import re
@@ -35,7 +32,6 @@ class _Model(torch.nn.Module):
 
 
 def _keep(model, *indices):
-    # The marker Core's _mark_layer_kept sets on a decoder layer it keeps un-checkpointed.
     for i in indices:
         model.layers[i].__dict__["_unsloth_skip_checkpoint"] = True
     return model
@@ -62,8 +58,7 @@ def test_unknown_layer_count_omits_the_total():
 
 
 def test_core_still_sets_the_marker_and_bounds_auto_by_the_vram_budget():
-    # Drift guard: the status line reads this marker, and Studio's VRAM budget (set_per_process_memory_fraction)
-    # bounds "auto" through usable_cuda_bytes, so no separate UNSLOTH_GC_KEEP_MAX_GB wiring is needed for LoRA runs.
+    # Drift guard: Core sets this marker and bounds "auto" by Studio's VRAM budget; LoRA needs no extra env wiring.
     source = CORE_UTILS.read_text(encoding = "utf-8")
     assert 'layer.__dict__["_unsloth_skip_checkpoint"] = True' in source
     usable = source[source.index("def usable_cuda_bytes") :][:1200]
@@ -97,7 +92,6 @@ def test_default_lora_dropout_keeps_the_fused_lora_and_dora_kernels():
     ],
 )
 def test_studio_never_overrides_core_opt_ins(env):
-    # Core's default applies, and a value in the environment Studio was started with reaches the worker unchanged.
     offenders = [
         str(path.relative_to(BACKEND))
         for path in BACKEND.rglob("*.py")

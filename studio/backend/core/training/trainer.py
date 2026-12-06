@@ -1182,7 +1182,6 @@ class UnslothTrainer:
 
         trainer_ref = self
         startup = TrainingStartupProgress()
-        # The training status also says how many layers Core keeps un-checkpointed (UNSLOTH_GC_KEEP_*).
         keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):

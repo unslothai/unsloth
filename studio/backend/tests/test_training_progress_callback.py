@@ -415,7 +415,6 @@ def test_first_loss_status_names_the_layers_core_keeps():
 
 
 def test_status_follows_a_keep_decision_core_makes_after_the_first_loss():
-    # Core plans from the measured first steps, so the markers appear after the first loss line.
     owner = _make_owner()
     model = torch.nn.Module()
     model.config = SimpleNamespace(num_hidden_layers = 4)

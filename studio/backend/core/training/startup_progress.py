@@ -69,8 +69,7 @@ def _decoder_layer_count(model):
 
 
 def checkpoint_keep_note(model, modules = None):
-    """Core's keep-layers decision for the status line, or None when every decoder layer is recomputed.
-    Read from the per-layer marker Core sets, not from its printed text."""
+    """Keep-layers note for the status line, read from Core's per-layer marker rather than its printed text."""
     if model is None or not callable(getattr(model, "modules", None)):
         return None
     try:
@@ -89,13 +88,12 @@ def checkpoint_keep_note(model, modules = None):
 
 
 def active_status(model):
-    """ACTIVE, plus the keep-layers decision when Core kept any layer."""
     note = checkpoint_keep_note(model)
     return f"{ACTIVE} {note}" if note else ACTIVE
 
 
 class CheckpointKeepStatus:
-    """Core plans after the first steps and re-sizes per batch shape, so every later log re-reads the markers."""
+    """Core plans after the first steps, so the markers are re-read on every later log."""
 
     def __init__(self):
         self.note = None
@@ -106,7 +104,6 @@ class CheckpointKeepStatus:
         return f"{ACTIVE} {self.note}" if self.note else ACTIVE
 
     def update(self, status, model, training_active):
-        """``status`` from TrainingStartupProgress.log; ``training_active`` once the first loss was reported."""
         if status != ACTIVE and not training_active:
             return status
         # logging_steps is 1: a cached module list is ~10x cheaper than walking model.modules() per log.
