@@ -40927,9 +40927,20 @@ class LlamaCppBackend:
                             n_ctx = int(served_ctx),
                             max_seq_length_auto_derived = False,
                         )
-                    with _automatic_recovery_load():
-                        started = bool(self.load_model(fallback))
+                    # Strikes are keyed by intent; move them first so the fit sees the earned headroom.
+                    oom_keys = (self._metal_oom_key(snapshot), self._metal_oom_key(fallback))
+                    with self._lock:
+                        moved = self._rekey_oom_strikes(*oom_keys)
+                    try:
+                        with _automatic_recovery_load():
+                            started = bool(self.load_model(fallback))
+                    except Exception:
+                        with self._lock:
+                            self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
+                        raise
                     if not started:
+                        with self._lock:
+                            self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
                         logger.info("MTP-crash reload stopped before the replacement was ready.")
                         return
                     undo_reload = False
@@ -40960,13 +40971,6 @@ class LlamaCppBackend:
                                 self._slots_cut_for_host_ram,
                             ) = asked
                             self._crash_pinned_ask_n_ctx = int(snapshot.n_ctx)
-                            # Strikes are keyed by intent: follow the pinned one, or OOMs never turn terminal.
-                            old_key = self._metal_oom_key(snapshot)
-                            new_key = self._metal_oom_key(self._last_load_intent)
-                            for attr in ("_metal_oom_strikes", "_gpu_oom_strikes"):
-                                prior = getattr(self, attr, None)
-                                if prior is not None and prior[0] == old_key:
-                                    setattr(self, attr, (new_key, prior[1]))
                             # Keep Auto identity so requests match, not a sidecar relaunch.
                             if dropped_draft:
                                 self._mtp_draft_path = None
@@ -42321,6 +42325,21 @@ class LlamaCppBackend:
             proc.poll(),
         )
         return True
+
+    def _rekey_oom_strikes(
+        self,
+        old_key,
+        new_key,
+        only = ("_metal_oom_strikes", "_gpu_oom_strikes"),
+    ):
+        """Moves OOM strikes charged to ``old_key`` onto ``new_key``; returns the attributes moved."""
+        moved = []
+        for attr in only:
+            prior = getattr(self, attr, None)
+            if prior is not None and prior[0] == old_key:
+                setattr(self, attr, (new_key, prior[1]))
+                moved.append(attr)
+        return tuple(moved)
 
     def _note_gpu_oom_strike(self, intent) -> None:
         key = self._metal_oom_key(intent)

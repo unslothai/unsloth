@@ -210,3 +210,23 @@ def test_oom_strikes_and_the_asked_context_follow_the_pinned_reload(monkeypatch)
     # API aliases compare against the ask, not the pinned served context.
     assert b._last_load_intent.n_ctx == 104192
     assert b.asked_n_ctx == 1048576
+
+
+def test_the_pinned_reload_fits_with_the_earned_gpu_oom_headroom(monkeypatch):
+    b = _backend(_Proc(-6))
+    b._gpu_oom_strikes = (b._metal_oom_key(b._last_load_intent), 2)
+    seen, done = [], threading.Event()
+
+    def load_model(intent):
+        seen.append(b._gpu_oom_headroom_mib(intent))
+        done.set()
+        return False
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    snapshot_key = b._metal_oom_key(b._last_load_intent)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    assert seen and seen[0] > 0
+    # A reload that never started hands the strikes back to the load that earned them.
+    assert b._gpu_oom_strikes == (snapshot_key, 2)
