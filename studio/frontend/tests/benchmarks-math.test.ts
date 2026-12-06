@@ -830,6 +830,8 @@ test("a sweep leaves chat's settings byte-identical", async () => {
     reasoningEffort: "low",
     permissionMode: "off",
     supportsTools: true,
+    reasoningStyle: "enable_thinking_effort",
+    reasoningEffortLevels: ["low", "medium", "high"],
     params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" },
   };
   const listeners = new Set<(s: Record<string, unknown>) => void>();
@@ -847,8 +849,16 @@ test("a sweep leaves chat's settings byte-identical", async () => {
   const before = JSON.stringify(Object.fromEntries(HELD_CHAT_KEYS.filter((k) => k in state).map((k) => [k, state[k]])));
   const hold = holdChatSettings(store);
   // Chat adopts a mid-reload status: no tool support, so every pill goes off.
-  store.setState({ supportsTools: false, toolsEnabled: false, codeToolsEnabled: false, mcpEnabledForChat: false });
+  store.setState({
+    supportsTools: false,
+    toolsEnabled: false,
+    codeToolsEnabled: false,
+    mcpEnabledForChat: false,
+    reasoningStyle: "enable_thinking",
+    reasoningEffortLevels: [],
+  });
   assert.equal(state.toolsEnabled, true);
+  assert.equal(state.reasoningStyle, "enable_thinking_effort");
   // A field the hold doesn't own still moves (the restore's own load result).
   store.setState({ params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF", maxSeqLength: 207616 } });
   assert.deepEqual(state.params, { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF", maxSeqLength: 207616 });

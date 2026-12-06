@@ -23,6 +23,12 @@ export const HELD_CHAT_KEYS = [
   "autoCompactEnabled",
   "supportsTools",
   "supportsReasoning",
+  // What buildLocalTokenCountReasoning reads alongside the switches: a mid-reload status rewrites these too.
+  "reasoningStyle",
+  "reasoningAlwaysOn",
+  "reasoningEffortLevels",
+  "supportsReasoningOff",
+  "supportsPreserveThinking",
 ] as const;
 
 export interface StoreLike<S> {
