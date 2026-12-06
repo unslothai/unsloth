@@ -64,39 +64,79 @@ def _cpu_fp32_matmul_full():
 
 
 def _mixed_ns_flags():
-    # oneDNN per-backend fp32_precision (torch >= 2.9); None on older torch, where the opt-in keeps plain float32.
-    flags = getattr(getattr(torch.backends, "mkldnn", None), "matmul", None)
+    # oneDNN per-backend fp32_precision (torch >= 2.9); None on older torch or without oneDNN, where the opt-in keeps
+    # plain float32 (and the Gram form).
+    mkldnn = getattr(torch.backends, "mkldnn", None)
+    flags = getattr(mkldnn, "matmul", None)
     try:
-        return flags if getattr(flags, "fp32_precision", None) is not None else None
+        if getattr(flags, "fp32_precision", None) is None:
+            return None
+        return flags if mkldnn.is_available() and mkldnn.enabled else None
     except RuntimeError:
         return None
 
 
+# UnslothMuon steps with ns_dtype=None (auto) set this; an explicit float32 ns_dtype never takes the bf16 opt-in.
+_AUTO_NS_DTYPE = threading.local()
+
+
+@contextlib.contextmanager
+def _auto_ns_dtype(enabled):
+    depth = getattr(_AUTO_NS_DTYPE, "depth", 0)
+    _AUTO_NS_DTYPE.depth = depth + 1 if enabled else 0
+    try:
+        yield
+    finally:
+        _AUTO_NS_DTYPE.depth = depth
+
+
+# oneDNN keeps float32 matmuls with m * n * k <= 4096 in float32, batch-1 bmm included but not larger batches: below
+# 17 rows a chunked and a stacked step would differ, so small matrices stay float32 (no speed to gain there anyway).
+_MIXED_MIN_ROWS = 17
+
+
 def _use_mixed_ns(Y, dtype):
     # Float32 tensors with bf16 matmul internals: pure bf16 tensors lose most of the update norm on low-rank gradients.
+    # Untraceable checks come after _compiling().
     return (
-        Y.device.type == "cpu"
+        not _compiling()
+        and getattr(_AUTO_NS_DTYPE, "depth", 0) > 0
+        and Y.device.type == "cpu"
         and dtype == torch.float32
         and Y.dtype == torch.float32
+        and min(Y.shape[-2:]) >= _MIXED_MIN_ROWS
         and _cpu_bf16_matmul()
-        and not _compiling()
         and _mixed_ns_flags() is not None
     )
 
 
+_BF16_MATMULS_LOCK = threading.Lock()
+_BF16_MATMULS = {"depth": 0, "restore": None}
+
+
 @contextlib.contextmanager
 def _cpu_bf16_matmuls(enabled):
-    # Process-wide oneDNN setting, restored on exit (also on exceptions).
+    # Process-wide oneDNN setting: refcounted under a lock so overlapping calls (threads) restore the original value
+    # once the last one exits, also on exceptions.
     if not enabled:
         yield
         return
     flags = _mixed_ns_flags()
-    restore = flags.fp32_precision
-    flags.fp32_precision = "bf16"
+    with _BF16_MATMULS_LOCK:
+        if _BF16_MATMULS["depth"] == 0:
+            restore = flags.fp32_precision
+            # The getter resolves "none" to the parent's value; write "none" back so the inheritance survives.
+            parent = getattr(torch.backends.mkldnn, "fp32_precision", None)
+            _BF16_MATMULS["restore"] = "none" if restore == parent else restore
+            flags.fp32_precision = "bf16"
+        _BF16_MATMULS["depth"] += 1
     try:
         yield
     finally:
-        flags.fp32_precision = restore
+        with _BF16_MATMULS_LOCK:
+            _BF16_MATMULS["depth"] -= 1
+            if _BF16_MATMULS["depth"] == 0:
+                flags.fp32_precision = _BF16_MATMULS["restore"]
 
 
 def _use_gram_ns(Y, dtype):
@@ -557,10 +597,23 @@ def _zeropower_2d(
         _no_cpu_autocast(ortho_grad),
         _cpu_bf16_matmuls(mixed),
     ):
-        for _ in range(ns_steps):
-            gram_matrix = ortho_grad @ ortho_grad.T
-            gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
-            ortho_grad = torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a)
+        if mixed:
+            # 2-D float32 matmuls reach bf16 only above a cutoff that moves across torch versions (addmm never on 2.9);
+            # batched kernels match the stacked path, so chunked and stacked steps stay bit identical.
+            Y = ortho_grad[None]
+            del ortho_grad
+            for _ in range(ns_steps):
+                A = torch.bmm(Y, Y.mT)
+                B = torch.baddbmm(A, A, A, beta = b, alpha = c)
+                del A
+                Y = torch.baddbmm(Y, B, Y, beta = a)
+                del B
+            ortho_grad = Y[0]
+        else:
+            for _ in range(ns_steps):
+                gram_matrix = ortho_grad @ ortho_grad.T
+                gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
+                ortho_grad = torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a)
     if tall:
         ortho_grad = ortho_grad.T
     return ortho_grad
@@ -1103,7 +1156,8 @@ class UnslothMuon(torch.optim.Optimizer):
                 if group.get("use_muon", False):
                     depth = getattr(_HALF_GRAM_PAUSED, "depth", 0)
                     try:
-                        self._muon_group(group)
+                        with _auto_ns_dtype(self.ns_dtype is None):
+                            self._muon_group(group)
                     finally:
                         _HALF_GRAM_PAUSED.depth = depth
                 else:
