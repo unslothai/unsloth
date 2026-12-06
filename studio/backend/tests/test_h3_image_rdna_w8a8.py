@@ -580,6 +580,7 @@ def test_the_hosted_int8_hub_lookup_runs_only_for_an_opted_in_rocm_auto(
     monkeypatch, platform, opt_in, quant, lookup
 ):
     (_fake_rocm if platform == "rocm" else _fake_nvidia)(monkeypatch)
+    _stub_torchao(monkeypatch, stubbed = False)
     if opt_in is not None:
         monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, opt_in)
     assert h3i._rdna_auto_may_apply(quant) is lookup
