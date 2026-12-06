@@ -198,6 +198,11 @@ def _autocast_dtype_mismatch(X):
 # only under bfloat16 autocast (cast as below), and float32 training keeps PEFT's own forward.
 _BF16_AUTOCAST_ONLY = "_unsloth_fused_lora_bf16_autocast_only"
 
+# Set by patch_peft_model on attention modules whose QKV input is also read by a sibling branch of the same
+# layer (Cohere's parallel MLP, FalconH1's Mamba mixer). LoRA_QKV's backward then leaves X intact instead of
+# writing dX into it: the sibling's backward may still need X, which autograd reports as an in-place error.
+_QKV_INPUT_SHARED = "_unsloth_fused_lora_qkv_input_shared"
+
 
 def _autocast_master_dtype(module, projs, X):
     # float32 master weights under bf16 autocast (bf16 = True, or neither flag on a bf16 GPU) lose
@@ -997,7 +1002,7 @@ class LoRA_MLP(torch.autograd.Function):
             gateXA = upXA = None
             # Eager only: traced, the shared intermediate fails the block compile (saved output aliasing).
             if fused and not _is_compiling() and gateA is not None and upA is not None:
-                gateXA, upXA = _shared_XA(X.view(-1, X.shape[-1]), (gateA, upA), dtype)
+                gateXA, upXA = _shared_XA(X.reshape(-1, X.shape[-1]), (gateA, upA), dtype)
             checked = dtype if fused else None
             e = matmul_lora(
                 X,
@@ -1123,9 +1128,11 @@ class LoRA_MLP(torch.autograd.Function):
         ) = ctx.saved_tensors
         gate_p, up_p, down_p = ctx.dropout_p
 
-        batch, seq_len, hd = X.shape
+        # [batch, seq_len, hd], or [N, hd] for routed tokens; dX is returned in X's shape.
+        x_shape = X.shape
+        hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, hd)
         e = e.view(-1, e.shape[-1])
         g = g.view(-1, g.shape[-1])
         dtype = X.dtype
@@ -1258,7 +1265,7 @@ class LoRA_MLP(torch.autograd.Function):
             d_gateBias = d_upBias = None
             d_downBias = _lora_bias_grad(dY, downS) if ctx.biases[2] else None
             return (
-                dX.view(batch, seq_len, hd),
+                dX.view(x_shape),
                 None,
                 None,
                 _t(d_gateA),
@@ -1329,7 +1336,7 @@ class LoRA_MLP(torch.autograd.Function):
         _add_lora_dX(dX, gate_dB, gateA, gateS, gate_mask, gate_p)
 
         return (
-            dX.view(batch, seq_len, hd),
+            dX.view(x_shape),
             None,
             None,
             _t(d_gateA),
@@ -1758,7 +1765,7 @@ class LoRA_QKV(torch.autograd.Function):
         orig_shape = X.shape
         X_for_matmul = X
         if X.dim() == 3:
-            X_for_matmul = X.view(-1, X.shape[-1])
+            X_for_matmul = X.reshape(-1, X.shape[-1])  # a sliced X cannot be viewed flat
         if dropout_p is None and QBias is None and KBias is None and VBias is None:
             fused = _qkv_fused_ok(
                 QW, QW_quant, KW, KW_quant, VW, VW_quant, dtype, dora_fp16
@@ -1850,11 +1857,13 @@ class LoRA_QKV(torch.autograd.Function):
         ) = ctx.saved_tensors
         Q_p, K_p, V_p = ctx.dropout_p
 
-        batch, seq_len, hd = X.shape
+        # [batch, seq_len, hd], or [N, hd] for routed tokens; dX is returned in X's shape.
+        x_shape = X.shape
+        hd = x_shape[-1]
         dQ = dQ.reshape(-1, dQ.shape[-1])
         dK = dK.reshape(-1, dK.shape[-1])  # view doesn't work on K.T
         dV = dV.reshape(-1, dV.shape[-1])
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, hd)
         dtype = X.dtype
 
         QA, QB, KA, KB, VA, VB = (
@@ -1902,7 +1911,7 @@ class LoRA_QKV(torch.autograd.Function):
                     _base_dgrad_accum(dX, dY_, W_, W_quant_)
                 del W_
             return (
-                dX.view(batch, seq_len, hd),
+                dX.view(x_shape),
                 None,
                 None,
                 _t(d_QA),
@@ -1966,7 +1975,7 @@ class LoRA_QKV(torch.autograd.Function):
         _add_lora_dX(dX, v_dB, VA, VS, V_mask, V_p)
 
         return (
-            dX.view(batch, seq_len, hd),
+            dX.view(x_shape),
             None,
             None,
             _t(d_QA),
@@ -1997,6 +2006,8 @@ def apply_lora_qkv(
     inplace = True,
 ):
     projs = (self.q_proj, self.k_proj, self.v_proj)
+    if self.__dict__.get(_QKV_INPUT_SHARED, False):
+        inplace = False
     route = _dora_route(self, projs, X)
     if route is not None:
         scales, X = route
@@ -2148,9 +2159,10 @@ class LoRA_W(torch.autograd.Function):
         W, W_quant, S = ctx.custom_saved_tensors
         A, B, X, mask = ctx.saved_tensors
 
-        batch, seq_len, hd = X.shape
+        x_shape = X.shape  # [batch, seq_len, hd], or [N, hd] for routed tokens
+        hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])  # Must be reshape
-        X = X.reshape(-1, X.shape[-1])  # Must be reshape
+        X = X.reshape(-1, hd)  # Must be reshape
         if mask is not None:
             mask = mask.reshape(-1, hd)
         dtype = X.dtype
@@ -2189,7 +2201,7 @@ class LoRA_W(torch.autograd.Function):
             del W
             _add_lora_dX(dX, y_dB, A, S, mask, ctx.dropout_p)
 
-        return dX.view(batch, seq_len, hd), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
+        return dX.view(x_shape), None, None, _t(d_A), _t(d_B), None, None, d_bias, None
 
 
 def apply_lora_o(self, X):

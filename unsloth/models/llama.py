@@ -6069,7 +6069,10 @@ class FastLlamaModel:
         lora_dropout = model.peft_config[active_adapter].lora_dropout
         bias = model.peft_config[active_adapter].bias
 
-        # QKV is not inplace-edited for Cohere.
+        # Parallel blocks feed one normed input to two branches, so neither fused backward may overwrite it:
+        # Cohere's MLP runs with inplace = False, and _QKV_INPUT_SHARED below does the same for QKV (Cohere,
+        # and FalconH1, whose Mamba mixer reads the same hidden_states).
+        _qkv_input_shared = model_type in ("cohere", "falcon_h1")
         _apply_lora_mlp = (
             functools.partial(apply_lora_mlp, inplace = False)
             if model_type == "cohere"
@@ -6146,6 +6149,8 @@ class FastLlamaModel:
                     and not _fast_lora.lora_bias_blocks_fused(v_proj)
                 ):
                     layer.self_attn.apply_qkv = apply_lora_qkv
+                    if _qkv_input_shared:
+                        layer.self_attn.__dict__[_fast_lora._QKV_INPUT_SHARED] = True
                     if float32_base:
                         layer.self_attn.__dict__[_fast_lora._BF16_AUTOCAST_ONLY] = True
                     n_qkv += 1
