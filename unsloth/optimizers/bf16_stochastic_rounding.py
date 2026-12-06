@@ -741,7 +741,15 @@ def _seed_for(optimizer, p, seed, step):
 
 def _step_of(optimizer, p):
     step = (optimizer.state.get(p) or {}).get("step", 0)
-    return int(step.item()) if torch.is_tensor(step) else int(step)
+    if not torch.is_tensor(step):
+        return int(step)
+    try:
+        return int(step.item())
+    except Exception:
+        if not _traced():
+            raise
+        # traced: no step value, so a fixed seed (as torch's non-capturable optimizers bake theirs in)
+        return 0
 
 
 def _reseed(
@@ -786,7 +794,9 @@ class _Float32Step:
 
     def __enter__(self):
         p = self.p
-        copy = torch.nn.Parameter(p.detach().float())
+        stepped = p.detach().float()
+        # traced: make_fx bakes a Parameter in as a constant (replays step stale values); JIT refuses it
+        copy = stepped if _traced() else torch.nn.Parameter(stepped)
         copy.grad = p.grad.float()
         state = self.optimizer.state
         if p in state:
@@ -1170,6 +1180,8 @@ def _zoo_cpu_sr():
 def _cpu_group(optimizer, group):
     if not _cpu_sr_enabled() or not hasattr(torch, "_fused_adamw_"):
         return False
+    if _traced():
+        return False  # host counter read and native calls: torch's route traces
     if group.get("differentiable") or group.get("capturable"):
         return False
     # GradScaler's found_inf: torch's float32 route keeps the overflow skip.
