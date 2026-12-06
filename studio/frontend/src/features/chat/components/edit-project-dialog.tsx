@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   type WorkingFolderSelection,
@@ -25,9 +26,11 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 
 import {
+  getChatProjectInstructions,
   setChatProjectWorkingFolder,
   setChatProjectWorkingFolderPath,
 } from "../api/chat-api";
+import { forgetAgentsMd } from "../utils/agents-md";
 import {
   renameChatProject,
   updateChatProjectInstructions,
@@ -82,6 +85,51 @@ function ProjectWorkingFolder({
       />
       {folder.chosen ? chosenFolderOptions : null}
     </div>
+  );
+}
+
+/** Whether the saved instructions file is the one chats get, read when the dialog opens. */
+function InstructionsFileStatus({
+  projectId,
+  file,
+}: {
+  projectId: string;
+  file: string;
+}) {
+  const [state, setState] = useState<
+    { for: string; error: string | null } | null
+  >(null);
+  const key = `${projectId}
+${file}`;
+  useEffect(() => {
+    let cancelled = false;
+    getChatProjectInstructions(projectId)
+      .then((record) => {
+        if (cancelled) return;
+        setState({
+          for: key,
+          error:
+            record.source === "file"
+              ? null
+              : (record.fileError ?? `${file} could not be read.`),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setState(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, file, key]);
+  if (!state || state.for !== key) return null;
+  return state.error ? (
+    <p role="status" className="text-ui-13 text-amber-600 dark:text-amber-400">
+      {state.error} Chats use the typed instructions instead.
+    </p>
+  ) : (
+    <p role="status" className="text-ui-13 text-muted-foreground">
+      Chats get the text of {file}.
+    </p>
   );
 }
 
@@ -208,6 +256,12 @@ export function EditProjectDialog({
 }) {
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
+  const [useInstructionsFile, setUseInstructionsFile] = useState(
+    Boolean(project?.instructionsFile),
+  );
+  const [instructionsFile, setInstructionsFile] = useState(
+    project?.instructionsFile ?? "",
+  );
   const [mcpServerIds, setMcpServerIds] = useState(project?.mcpServerIds ?? null);
   const [sandboxFolder, setSandboxFolder] = useState(
     project?.sandboxWorkingFolder ?? false,
@@ -230,6 +284,8 @@ export function EditProjectDialog({
     setSeededFor(project?.id ?? null);
     setName(project?.name ?? "");
     setInstructions(project?.instructions ?? "");
+    setUseInstructionsFile(Boolean(project?.instructionsFile));
+    setInstructionsFile(project?.instructionsFile ?? "");
     setMcpServerIds(project?.mcpServerIds ?? null);
     setSandboxFolder(project?.sandboxWorkingFolder ?? false);
     setBusy(false);
@@ -245,6 +301,13 @@ export function EditProjectDialog({
   const nameChanged = trimmedName.length > 0 && trimmedName !== project.name;
   const instructionsChanged =
     trimmedInstructions !== (project.instructions ?? "").trim();
+  // Off, or on with no path, both mean the typed instructions.
+  const draftInstructionsFile = useInstructionsFile
+    ? instructionsFile.trim()
+    : "";
+  const savedInstructionsFile = project.instructionsFile ?? "";
+  const instructionsFileChanged =
+    draftInstructionsFile !== savedInstructionsFile;
   const previousMcpServerIds = project.mcpServerIds ?? null;
   const mcpChanged =
     mcpServerIds !== previousMcpServerIds &&
@@ -255,7 +318,11 @@ export function EditProjectDialog({
   const sandboxChanged =
     sandboxFolder !== (project.sandboxWorkingFolder ?? false);
   const dirty =
-    nameChanged || instructionsChanged || mcpChanged || sandboxChanged;
+    nameChanged ||
+    instructionsChanged ||
+    instructionsFileChanged ||
+    mcpChanged ||
+    sandboxChanged;
 
   function close() {
     if (busy || folderBusy) return;
@@ -275,6 +342,13 @@ export function EditProjectDialog({
       if (instructionsChanged) {
         await updateChatProjectInstructions(target.id, trimmedInstructions);
       }
+      if (instructionsFileChanged) {
+        await updateStoredChatProject(target.id, {
+          instructionsFile: draftInstructionsFile || null,
+        });
+      }
+      // A send within the next moments must not reuse instructions read before the save.
+      if (instructionsChanged || instructionsFileChanged) forgetAgentsMd();
       if (mcpChanged) {
         await updateStoredChatProject(target.id, { mcpServerIds });
         void refreshContextUsage({ invalidate: true });
@@ -382,6 +456,41 @@ export function EditProjectDialog({
             placeholder="How should the model answer in this project?"
             className="mt-0.5 resize-none rounded-xl"
           />
+          <p className="text-ui-13 text-muted-foreground">
+            {"Use {{$project_name}} and {{$project_dir}} for this project's name and folder, and {{$date}}, {{$time}} or {{$now}} for when the chat is sent."}
+          </p>
+          <label className="mt-1 flex items-center gap-2 text-ui-13">
+            <Checkbox
+              checked={useInstructionsFile}
+              disabled={busy || folderBusy}
+              onCheckedChange={(next) => setUseInstructionsFile(next === true)}
+            />
+            Read instructions from a file in the project folder
+          </label>
+          {useInstructionsFile ? (
+            <>
+              <Input
+                value={instructionsFile}
+                onChange={(e) => setInstructionsFile(e.target.value)}
+                disabled={busy || folderBusy}
+                maxLength={1024}
+                placeholder="instructions.md"
+                aria-label="Instructions file"
+                className="rounded-xl"
+              />
+              <p className="text-ui-13 text-muted-foreground">
+                A path inside the project folder, read each time a chat is
+                sent. If it can't be read, chats use the typed instructions.
+              </p>
+              {draftInstructionsFile &&
+              draftInstructionsFile === savedInstructionsFile ? (
+                <InstructionsFileStatus
+                  projectId={project.id}
+                  file={savedInstructionsFile}
+                />
+              ) : null}
+            </>
+          ) : null}
         </div>
         <ProjectMcpServers
           key={`mcp-${project.id}`}
