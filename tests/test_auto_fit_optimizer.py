@@ -788,7 +788,9 @@ def test_planner_is_per_rank_under_fsdp2(af, monkeypatch):
     sharded = af.plan_auto_fit(
         SimpleNamespace(args = _Args(), optimizer_cls_and_kwargs = None), model, usable_bytes = 0
     )
-    assert sharded["grads"] == single["grads"] // 4 and sharded["states"] == single["states"] // 4
+    assert sharded["grads"] == single["grads"] // 4
+    # bitsandbytes 8-bit state follows each rank's shard: every rank keeps its own absmax blocks and code maps.
+    assert single["states"] // 4 <= sharded["states"] <= single["states"] // 4 * 1.01
     assert sharded["in_backward"] < sharded["standard"] < single["standard"]
     # Gradient accumulation: the earlier micro-batches' gradients are held in every tier (shards when reduced each
     # micro-batch, else FSDP2's whole accumulators under no_sync).

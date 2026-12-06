@@ -11,7 +11,13 @@ import sys
 
 import torch
 
-__all__ = ["resolve_optim_name", "state_bytes_fn", "total_state_bytes", "muon_workspace_bytes"]
+__all__ = [
+    "resolve_optim_name",
+    "bnb_layout",
+    "state_bytes_fn",
+    "total_state_bytes",
+    "muon_workspace_bytes",
+]
 
 
 def _sibling(name):
@@ -40,6 +46,43 @@ _TORCHAO_MIN = 4096
 # elements each, and v's float32 column scale; others keep float32 moments.
 _4BIT_BLOCK = 128
 _4BIT_MIN = 4096
+
+# bitsandbytes optimizers (optim = "adamw_8bit", "lion_32bit", "paged_ademamix_8bit", ...): (states, quantile maps)
+# per family. AdEMAMix keeps m1, m2 (one double buffer) and nu; Lion and RMSprop one state; Adam / AdamW two. 8-bit
+# states are uint8 codes with a float32 absmax per 256-element block and a 256-entry float32 code map per mapped
+# state; weights under min_8bit_size (4096) and nn.Embedding weights (the Trainer's 32-bit override) keep float32
+# states. Paged states of weights with at least 1e5 elements live in managed memory.
+_BNB_FAMILIES = (("ademamix", 3, 2), ("lion", 1, 1), ("rmsprop", 1, 1), ("adam", 2, 2))
+_BNB_BLOCK = 256
+_BNB_MIN_8BIT = 4096
+_BNB_PAGED_MIN = 100_000
+
+
+def bnb_layout(label):
+    """(states, code maps, 8-bit, paged) for a bitsandbytes optimizer name / class name, else None."""
+    label = str(getattr(label, "value", label) or "").strip().lower()
+    if any(
+        other in label for other in ("galore", "apollo", "lomo", "torch_8bit", "torch_4bit", "4bit")
+    ):
+        return None
+    eight = "8bit" in label or "8_bit" in label
+    for family, states, maps in _BNB_FAMILIES:
+        if family not in label:
+            continue
+        marked = eight or "32bit" in label or "paged" in label or "bnb" in label
+        if marked or family in (
+            "ademamix",
+            "lion",
+        ):  # the Trainer builds Lion / AdEMAMix from bitsandbytes only
+            return states, maps, eight, "paged" in label
+        return None
+    return None
+
+
+def _bnb_embedding_ids(model):
+    if model is None:
+        return set()
+    return {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Embedding)}
 
 
 def resolve_optim_name(args):
@@ -96,13 +139,28 @@ def state_bytes_fn(
     args = None,
     world = 1,
     options = None,
+    paged_on_host = False,
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
-    rank's FSDP2 dim-0 shard; charged as the costliest rank's shard times world."""
+    rank's FSDP2 dim-0 shard; charged as the costliest rank's shard times world. paged_on_host: bitsandbytes paged
+    states in managed memory are not charged (they can live in host RAM)."""
     name = str(getattr(name, "value", name) or "").strip().lower()
     options = options or {}
-    if name in _TORCHAO:
+    layout = bnb_layout(name) if name not in _TORCHAO else None
+    if layout is not None:
+        states, maps, eight, paged = layout
+        min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
+        embeddings = _bnb_embedding_ids(model) if eight else set()
+
+        def per_shard(p, shape, n):
+            quantized = eight and id(p) not in embeddings and n >= min_8bit
+            scales = states * (-(-n // _BNB_BLOCK)) * 4 + maps * 256 * 4 if quantized else 0
+            if paged and paged_on_host and n >= _BNB_PAGED_MIN:
+                return scales  # absmax and code maps stay on the device
+            return states * n * (1 if quantized else 4) + scales
+
+    elif name in _TORCHAO:
         block, code_bytes, qmap = _TORCHAO[name]
         block = int(options.get("block_size", block))
 
@@ -164,8 +222,9 @@ def total_state_bytes(
     args = None,
     world = 1,
     options = None,
+    paged_on_host = False,
 ):
-    fn = state_bytes_fn(name, model, args, world, options)
+    fn = state_bytes_fn(name, model, args, world, options, paged_on_host)
     if fn is None:
         return None
     return int(sum(fn(p) for p in params))

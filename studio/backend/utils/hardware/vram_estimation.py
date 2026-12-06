@@ -52,10 +52,16 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, float] = {
     "adamw_torch_8bit": 4,
     # 1.0625 B of 4-bit codes + scales per element, at adamw_8bit's 4 / 2.03 calibration.
     "adamw_4bit_unsloth": 2.1,
-    "lion_8bit": 4,
-    "paged_lion_8bit": 4,
-    "ademamix_8bit": 5,
-    "paged_ademamix_8bit": 5,
+    # bitsandbytes Lion keeps one state, AdEMAMix three (m1, m2, nu); 8-bit rates scale like adamw_8bit's 4 for its
+    # two states, 32-bit ones like paged_adamw_32bit's 8.
+    "lion_8bit": 2,
+    "paged_lion_8bit": 2,
+    "lion_32bit": 4,
+    "paged_lion_32bit": 4,
+    "ademamix_8bit": 6,
+    "paged_ademamix_8bit": 6,
+    "ademamix": 12,
+    "paged_ademamix_32bit": 12,
     "sgd": 4,
     "muon": 4,
     # Priced like muon: the flat rate also covers embeddings / lm_head, which still take AdamW's two moments.
