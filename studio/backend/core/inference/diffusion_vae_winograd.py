@@ -17,7 +17,9 @@ bf16 / fp16, channels-last input, and only once both hold for this process:
     card that pairs frames, also at two (each depth binds its own verdict), persisted in the probe cache
     (``diffusion_vae_winograd_cuda.json``) keyed by card, driver, torch / Triton / cuDNN and these sources;
   * warm kernels: the race (or, for a stored verdict, an idle warm-up) has launched every kernel in this process, so no
-    user request ever compiles Triton. Until then the conv stays on cuDNN (counted ``fallback_cold``).
+    user request ever compiles Triton. Until then the conv stays on cuDNN (counted ``fallback_cold``). When every
+    verdict is stored and an earlier process recorded the kernels' Triton cache files (still on disk), the warm-up
+    only loads them, so it runs right after load on the idle thread, without waiting for an idle spell.
 The transformed input is built per band of tile rows, so the workspace stays under ``WORKSPACE_MIB`` at any resolution
 or tile size; a call that cannot get its workspace falls back to cuDNN.
 
@@ -500,6 +502,8 @@ _STATS: dict = {
     "skipped": 0,
     "errors": 0,
     "warmed": 0,
+    "fast_warms": 0,
+    "warm_ms": None,
     "last": {},
 }
 
@@ -805,8 +809,9 @@ def bind_at_load(
     logger: Any = None,
     start: bool = True,
 ) -> dict:
-    """Lookup only: bind stored verdicts, then queue an idle job that races what is missing and warms the kernels.
-    Never races or compiles on the load thread, never raises."""
+    """Lookup only: bind stored verdicts, then queue an idle job that races what is missing and warms the kernels
+    (at once when nothing is missing and the kernels are in the Triton cache). Never races or compiles on the load
+    thread, never raises."""
     vae = getattr(pipe_or_vae, "vae", None) or pipe_or_vae
     # the pipeline names the execution card when offload parks the VAE on the host at load
     pipe = pipe_or_vae if vae is not pipe_or_vae else None
@@ -840,9 +845,15 @@ def bind_at_load(
         need_warm = (_index(device), _dtype_name(dtype)) not in _WARM and _any_winograd(
             out["verdicts"]
         )
+        # Every verdict stored and the kernels already in the Triton cache (an earlier process warmed them): the
+        # warm-up only loads them, so it runs now instead of waiting for an idle spell the first clip never leaves.
+        fast = not missing and (need_warm or mode() == "on") and _kernels_cached(card, dtype)
+        if fast:
+            out["warm"] = "now: kernels cached"
         if missing or need_warm or mode() == "on":
             out["queued"] = (
-                queue_idle(device, dtype, card, plan, records, missing, logger, start) is not None
+                queue_idle(device, dtype, card, plan, records, missing, logger, start, fast)
+                is not None
             )
         _STATS["last"] = out
         _log(logger, out)
@@ -877,11 +888,78 @@ def warm(device: Any, dtype: Any) -> None:
 
 IDLE_S = 10.0
 _POLL_S = 0.25
+# A cached-kernel warm-up held off by CUDA graph captures this many polls falls back to the idle wait.
+_FAST_TRIES = 40
 _JOB: list = [None]
+_KERNEL_NAMES = ("_wino_weight", "_wino_pack", "_wino_unpack")
+
+
+def _warm_key(dtype: Any) -> str:
+    return f"warm|{_dtype_name(dtype)}"
+
+
+def _kernel_files() -> Optional[list]:
+    """Triton cache files of every kernel this process launched (None: a kernel never ran, or no file cache)."""
+    mod = kernels()
+    if mod is None:
+        return None
+    files: set = set()
+    for name in _KERNEL_NAMES:
+        fn = getattr(mod, name, None)
+        caches = getattr(fn, "device_caches", None)
+        tables = (
+            [entry[0] for entry in caches.values()]
+            if caches is not None
+            else list((getattr(fn, "cache", None) or {}).values())
+        )
+        found = [
+            str(path)
+            for table in tables
+            for compiled in dict(table).values()
+            for path in (getattr(compiled, "metadata_group", None) or {}).values()
+        ]
+        if not found:
+            return None
+        files.update(found)
+    return sorted(files)
+
+
+def _kernels_cached(card: str, dtype: Any) -> bool:
+    """An earlier process on this card / driver / Triton / sources warmed these kernels and their cache files are
+    still on disk, so a warm-up loads them and never compiles. Never raises."""
+    try:
+        rec = _store().get(card, _warm_key(dtype))
+        files = rec.get("files") if isinstance(rec, dict) else None
+        return bool(files) and all(isinstance(f, str) and os.path.isfile(f) for f in files)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _note_cached(card: str, dtype: Any) -> None:
+    """After a warm-up: record where Triton cached the kernels, for the next process. Never raises."""
+    try:
+        if _kernels_cached(card, dtype):
+            return
+        files = _kernel_files()
+        if files and all(os.path.isfile(f) for f in files):
+            _store().put(card, _warm_key(dtype), {"files": files})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class _IdleJob:
-    def __init__(self, device, dtype, card, plan, records, missing, logger) -> None:
+    def __init__(
+        self,
+        device,
+        dtype,
+        card,
+        plan,
+        records,
+        missing,
+        logger,
+        fast = False,
+    ) -> None:
+        self.fast = bool(fast)  # warm now (cached kernels), no idle wait
         self.device = device
         self.dtype = dtype
         self.card = card
@@ -959,15 +1037,24 @@ def run_idle_job(job: _IdleJob) -> None:
 
     try:
         key = (_index(job.device), _dtype_name(job.dtype))
+        tries = 0
         while key not in _WARM and not job.cancelled:
-            if not _wait_idle(job):
+            if not job.fast and not _wait_idle(job):
                 return
             try:
                 with hold_device_off_capture(key[0]) as safe:
                     if not safe:
-                        continue  # a capture records on this card: retry in a later idle spell
+                        # a capture records on this card: retry shortly (cached kernels), else in a later idle spell
+                        tries += 1
+                        job.fast = job.fast and tries < _FAST_TRIES
+                        if job.fast:
+                            time.sleep(_POLL_S)
+                        continue
+                    t0 = time.perf_counter()
                     with torch.no_grad(), _device_scope(job.device):
                         warm(job.device, job.dtype)
+                    _STATS["warm_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+                    _STATS["fast_warms"] += int(job.fast)
             except Exception as exc:  # noqa: BLE001 - kernels that cannot run: cuDNN for good
                 if _is_oom(exc):  # a full card, not a broken kernel: the next load retries
                     _STATS["skipped"] += 1
@@ -975,6 +1062,8 @@ def run_idle_job(job: _IdleJob) -> None:
                 _STATE["failed"] = f"warm-up {type(exc).__name__}: {str(exc)[:160]}"
                 _STATS["errors"] += 1
                 return
+            if key in _WARM:
+                _note_cached(job.card, job.dtype)
         while job.left and not job.cancelled:
             if not _wait_idle(job):
                 return
@@ -1028,9 +1117,10 @@ def queue_idle(
     missing,
     logger = None,
     start: bool = True,
+    fast: bool = False,
 ) -> Optional[_IdleJob]:
     try:
-        job = _IdleJob(device, dtype, card, plan, records, missing, logger)
+        job = _IdleJob(device, dtype, card, plan, records, missing, logger, fast)
         cancel_idle()
         with _LOCK:
             _JOB[0] = job
@@ -1099,6 +1189,16 @@ def reset() -> None:
     with _LOCK:
         _WARM.clear()
         _STATE["failed"] = None
-        _STATS.update(races = 0, stored_hits = 0, stored = 0, skipped = 0, errors = 0, warmed = 0, last = {})
+        _STATS.update(
+            races = 0,
+            stored_hits = 0,
+            stored = 0,
+            skipped = 0,
+            errors = 0,
+            warmed = 0,
+            fast_warms = 0,
+            warm_ms = None,
+            last = {},
+        )
         _STORE[0] = None
     reset_counts()
