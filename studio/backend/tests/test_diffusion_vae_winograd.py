@@ -637,6 +637,10 @@ def test_conv3d_launches_on_the_operand_card_with_fp32_accumulation(monkeypatch,
         return real_bmm(a, b, *args, **kw)
 
     monkeypatch.setattr(torch, "bmm", bmm)
+    if not hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
+        pytest.skip(
+            "torch < 2.7 has no fp16-accumulation switch (cuBLAS accumulates fp16 GEMMs in fp32)"
+        )
     prev = torch.backends.cuda.matmul.allow_fp16_accumulation
     torch.backends.cuda.matmul.allow_fp16_accumulation = True
     try:

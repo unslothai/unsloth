@@ -264,6 +264,9 @@ def _on_card(t: Any) -> Any:
 
 def _fp32_accumulation() -> Any:
     import contextlib
+
+    if not hasattr(_torch().backends.cuda.matmul, "allow_fp16_accumulation"):
+        return contextlib.nullcontext()  # torch < 2.7: cuBLAS always accumulates fp16 GEMMs in fp32
     try:
         from .diffusion_speed import fp16_accumulation_scope
     except Exception:  # noqa: BLE001
