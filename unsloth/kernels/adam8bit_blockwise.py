@@ -17,7 +17,7 @@ Per step the update for one weight element is (bitsandbytes' order, Adam and Ada
     p  = p * (1 - lr * weight_decay)                     (only when weight_decay > 0)
     p  = p + (-lr * sqrt(1 - beta2**t) / (1 - beta1**t)) * s1 / (sqrt(s2) + sqrt(1 - beta2**t) * eps)
 with p rounded to the weight dtype after each of the two lines: decoupled decay of the weight before the
-step, as torch.optim.AdamW and bitsandbytes >= 0.51 (bitsandbytes #2040). float32 weights with 32-bit state
+step, as torch.optim.AdamW and bitsandbytes >= 0.51. float32 weights with 32-bit state
 below sm_100 take both in one fma, as ptxas emits there. bitsandbytes <= 0.50 decayed after the step:
 UNSLOTH_BNB_DECAY_AFTER_STEP=1 keeps that order (unsloth/optimizers/own_8bit.py sets it when the installed
 bitsandbytes still does it, so routed steps stay bit-identical to it). 8-bit state dequantizes s1 / s2 as

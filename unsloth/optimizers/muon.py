@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import contextlib
 import math
 import os
 import sys
@@ -35,8 +36,9 @@ def _adjust_lr(lr, adjust_lr_fn, shape):
 
 
 # CPU float32 Gram-space Newton-Schulz: X_k = Q_k X_0 with Q_k a polynomial in X_0 X_0^T, so steps run on m x m
-# matrices; fewer FLOPs than the direct form at n / m >= 1.5. UNSLOTH_CPU_MUON_GRAM_NS=0 restores the direct form.
+# matrices; fewer FLOPs at n / m >= 1.5, but slower below _GRAM_MIN_ROWS. UNSLOTH_CPU_MUON_GRAM_NS=0 disables it.
 _GRAM_MIN_ASPECT = 1.5
+_GRAM_MIN_ROWS = 256
 
 
 def _use_gram_ns(Y, dtype):
@@ -48,8 +50,10 @@ def _use_gram_ns(Y, dtype):
         or Y.dtype != torch.float32
     ):
         return False
+    if _compiling():
+        return False  # avoid shape guards; the direct form is the same iteration
     m, n = Y.shape[-2:]
-    if min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
+    if min(m, n) < _GRAM_MIN_ROWS or min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
         return False
     return os.environ.get("UNSLOTH_CPU_MUON_GRAM_NS", "1") != "0"
 
@@ -82,6 +86,13 @@ def _gram_ns_block(Y, ns_coefficients, ns_steps):
     return Q @ Y
 
 
+def _no_cpu_autocast(X = None):
+    # CPU autocast would round Newton-Schulz matmuls below _ns_dtype; the Gram recurrence amplifies that roundoff.
+    if X is not None and X.device.type != "cpu":
+        return contextlib.nullcontext()
+    return torch.autocast("cpu", enabled = False)
+
+
 class _fp16_accumulation:
     def __init__(self, enabled):
         matmul = torch.backends.cuda.matmul
@@ -105,6 +116,7 @@ _HALF_GRAM_CALLS = {"triton": 0}
 _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
 _HALF_GRAM_PAUSED = threading.local()
+_HALF_GRAM_OOM_SEEN = []
 
 
 def _half_gram_kernel():
@@ -183,6 +195,32 @@ class _cublas_newton_schulz:
         _HALF_GRAM_PAUSED.depth -= 1
 
 
+class _single_owner_newton_schulz:
+    """Newton-Schulz whose result one rank computes and shares (distributed_ns): the half-Gram is safe there."""
+
+    def __enter__(self):
+        _HALF_GRAM_PAUSED.owner = getattr(_HALF_GRAM_PAUSED, "owner", 0) + 1
+
+    def __exit__(self, *exc):
+        _HALF_GRAM_PAUSED.owner -= 1
+
+
+def _replica_ranks():
+    """More than one rank, each running its own Newton-Schulz (DDP replicas unless distributed_ns owns it). A
+    rank-local cuBLAS fallback (out of memory, compile failure) or a card outside the table on one rank would give
+    replicas bitwise different updates of the same reduced gradient, and they would drift apart: replicas take
+    cuBLAS on every rank."""
+    if getattr(_HALF_GRAM_PAUSED, "owner", 0):
+        return False
+    dist = getattr(torch, "distributed", None)
+    return bool(
+        dist is not None
+        and dist.is_available()
+        and dist.is_initialized()
+        and dist.get_world_size() > 1
+    )
+
+
 def _use_half_gram(Y, dtype):
     """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
     if dtype != torch.bfloat16 or _compiling():
@@ -204,6 +242,8 @@ def _use_half_gram(Y, dtype):
     if _capturing(Y.device):
         return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
     if mode != "force":
+        if _replica_ranks():
+            return False
         rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
             return False
@@ -211,17 +251,19 @@ def _use_half_gram(Y, dtype):
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
-    """None (box[0] handed back, kernel off for this process) if its first iteration fails, out of memory
-    included (a cold autotune allocates a 256 MiB flush cuBLAS never needs); later out of memory propagates."""
+    """None (box[0] handed back) if its first iteration fails: a compile / launch failure turns the kernel off for
+    this process; out of memory (a cold autotune allocates a 256 MiB flush cuBLAS never needs) falls back for
+    this call only. Out of memory after the input is consumed propagates."""
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError as exc:
         if not box:
             raise
-        _HALF_GRAM_BROKEN.append(repr(exc))
-        print(
-            f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); using cuBLAS from now on."
-        )
+        if not _HALF_GRAM_OOM_SEEN:
+            _HALF_GRAM_OOM_SEEN.append(repr(exc))
+            print(
+                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this step."
+            )
         return None
     except Exception as exc:
         if not box:
@@ -266,9 +308,13 @@ def _zeropower_2d(
                 return out[0].T if tall else out[0]
             ortho_grad = box.pop()[0]
     if ns_steps > 0 and _use_gram_ns(ortho_grad, dtype):
-        ortho_grad = _gram_newton_schulz(ortho_grad, ns_coefficients, ns_steps)
+        with _no_cpu_autocast():
+            ortho_grad = _gram_newton_schulz(ortho_grad, ns_coefficients, ns_steps)
         return ortho_grad.T if tall else ortho_grad
-    with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
+    with (
+        _fp16_accumulation(fp16_accumulate and dtype == torch.float16),
+        _no_cpu_autocast(ortho_grad),
+    ):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
             gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
@@ -324,9 +370,10 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
             return out.mT if transpose else out
         Y = box.pop()
     if ns_steps > 0 and _use_gram_ns(Y, dtype):
-        Y = _gram_newton_schulz(Y, ns_coefficients, ns_steps)
+        with _no_cpu_autocast():
+            Y = _gram_newton_schulz(Y, ns_coefficients, ns_steps)
         return Y.mT if transpose else Y
-    with _fp16_accumulation(fp16_accumulate and dtype == torch.float16):
+    with _fp16_accumulation(fp16_accumulate and dtype == torch.float16), _no_cpu_autocast(Y):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
             B = torch.baddbmm(A, A, A, beta = b, alpha = c)
@@ -417,40 +464,9 @@ def _per_matrix_device(device):
     )
 
 
-_CPU_BF16_MATMUL = None
-
-
-def _detect_cpu_bf16_matmul():
-    import platform
-    import sys
-
-    machine = platform.machine().lower()
-    if machine in ("aarch64", "arm64"):
-        # Windows / macOS on Arm stay float32: their bfloat16 CPU matmuls ran 15x to 60x slower.
-        if not sys.platform.startswith("linux"):
-            return False
-        try:
-            with open("/proc/cpuinfo") as f:
-                return any(line.startswith("Features") and "bf16" in line.split() for line in f)
-        except OSError:
-            return False
-    try:
-        return bool(torch.cpu._is_amx_tile_supported())
-    except Exception:
-        return False
-
-
 def _cpu_bf16_matmul():
-    # bfloat16 only where CPU bfloat16 GEMMs beat float32 (AMX, Linux Arm BF16). UNSLOTH_CPU_MUON_BF16_NS=1 / 0 forces it.
-    global _CPU_BF16_MATMUL
-    flag = os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "")
-    if flag in ("0", "1"):
-        return flag == "1"
-    if _CPU_BF16_MATMUL is None:
-        if _compiling():
-            return False  # detection is untraceable; UnslothMuon.__init__ caches it eagerly
-        _CPU_BF16_MATMUL = _detect_cpu_bf16_matmul()
-    return _CPU_BF16_MATMUL
+    # Opt-in (UNSLOTH_CPU_MUON_BF16_NS=1): faster on AMX / Arm BF16, but inaccurate on low-rank gradients.
+    return os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "") == "1"
 
 
 def _ns_dtype(device, ns_dtype):
@@ -593,8 +609,6 @@ class UnslothMuon(torch.optim.Optimizer):
             raise ValueError("Number of steps must be less than 100 for computational efficiency")
         self.batched = batched
         self.ns_dtype = ns_dtype
-        if ns_dtype is None:
-            _cpu_bf16_matmul()
         self.ns_fp16_accumulate = ns_fp16_accumulate
         self.distributed_ns = bool(distributed_ns)
         self.process_group = process_group
@@ -1119,7 +1133,10 @@ class UnslothMuon(torch.optim.Optimizer):
         device, dtype = chunks[0][4], chunks[0][5]
         pending = None
         for k in range(max(len(o) for o in owned)):
-            O = self._ns_chunk(chunks[owned[rank][k]], ns) if k < len(owned[rank]) else None
+            O = None
+            if k < len(owned[rank]):
+                with _single_owner_newton_schulz():
+                    O = self._ns_chunk(chunks[owned[rank][k]], ns)
             if pending is not None:
                 self._ns_receive(pending, chunks, owned, apply)
                 pending = None

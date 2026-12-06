@@ -1230,10 +1230,11 @@ def install_portable_resume(trainer):
                 )
             step = inner.__dict__.get("_unsloth_cpu_optimizer_step")
             if getattr(step, "engine", None) is None and isinstance(state_dict.get("state"), dict):
-                from ..optimizers.cpu_offload_step import float_moments
-                state_dict = dict(
-                    state_dict, state = {i: float_moments(v) for i, v in state_dict["state"].items()}
-                )
+                from ..optimizers.adamw_4bit import AdamW4bit
+                from ..optimizers.cpu_offload_step import float_moments_of
+
+                state = float_moments_of(inner, state_dict, keep_4bit = isinstance(inner, AdamW4bit))
+                state_dict = dict(state_dict, state = state)
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
 
         scheduler = getattr(trainer, "lr_scheduler", None)

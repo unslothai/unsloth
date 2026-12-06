@@ -5248,6 +5248,25 @@ def _unsloth_vllm_iter_peft_merged(
     )
 
 
+def _unsloth_vllm_persistent_buffers(model):
+    """Persistent buffers (Gemma 4 layer_scalar, e_score_correction_bias): vLLM loads them as weights."""
+    seen = set()
+    # Adapter state (VeRA's shared projections) is not a base weight; a tuner layer's base keeps its own.
+    for module in model.modules():
+        if getattr(module, "base_layer", None) is not None and hasattr(module, "get_base_layer"):
+            base_ids = {id(buffer) for buffer in module.get_base_layer().buffers()}
+            seen.update(id(b) for b in module.buffers() if id(b) not in base_ids)
+        elif getattr(module, "peft_config", None) is not None:
+            seen.update(id(b) for b in module._buffers.values() if b is not None)
+    for module_name, module in model.named_modules():
+        skip = getattr(module, "_non_persistent_buffers_set", ())
+        for name, buffer in module._buffers.items():
+            if buffer is None or name in skip or id(buffer) in seen:
+                continue
+            seen.add(id(buffer))
+            yield (f"{module_name}.{name}" if module_name else name), buffer
+
+
 @torch.no_grad()
 def _unsloth_vllm_iter_runtime(
     model,
@@ -5324,6 +5343,12 @@ def _unsloth_vllm_iter_runtime(
         else:
             tensor = param.data
         yield name, _unsloth_vllm_full_tensor(tensor), param
+    for full_name, buffer in _unsloth_vllm_persistent_buffers(model):
+        if unserved and full_name.startswith(unserved):
+            continue
+        name = full_name.removeprefix("base_model.model.").replace(".base_layer", "")
+        name = fix_name(_UNSLOTH_VLLM_MODULES_TO_SAVE.sub(".", name))
+        yield name, _unsloth_vllm_full_tensor(buffer), None
 
 
 @torch.no_grad()
