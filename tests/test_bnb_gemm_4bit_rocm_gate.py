@@ -139,9 +139,22 @@ def test_sm89_only_with_low_memory_bandwidth(monkeypatch, clock_khz, bus_bits, o
     assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
 
 
-def test_sm120_not_in_the_table(monkeypatch):
+@pytest.mark.parametrize(
+    "name, ok",
+    [
+        ("NVIDIA GeForce RTX 5090", True),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", False),
+    ],
+)
+def test_sm120_geforce_only(monkeypatch, name, ok):
     _device(monkeypatch, False, None, (12, 0))
-    assert not U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+def test_sm120_rule_caps_at_8_rows(monkeypatch):
+    # RTX 5090: +6.6% end to end at batch 8, -1.1% at 16; bitsandbytes' own choice is not consulted (as measured).
+    assert _rule(monkeypatch, (12, 0)) == (8, True, False)
 
 
 def test_t4_rule_unchanged(monkeypatch):

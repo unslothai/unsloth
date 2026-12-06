@@ -508,9 +508,14 @@ _CAPTURES_WAITING = [0]
 def device_read_outside_capture(device: Any = None):
     """Hold captures off for a background thread's whole device read (sync, side-stream copy, stream sync): a copy
     beside a recording invalidated it on sm120 Windows. Raises ``CaptureRefused`` before any CUDA call when a
-    recording outlasts ``RETIRED_FLUSH_WAIT_S``, so the caller drops the read."""
+    recording outlasts ``RETIRED_FLUSH_WAIT_S``, so the caller drops the read; inside ``held_work`` waiting would deadlock."""
     torch = _torch()
-    if _OUTSIDE_LOCAL.recording or _OUTSIDE_LOCAL.lock_held or _OUTSIDE_LOCAL.device_held:
+    if (
+        _OUTSIDE_LOCAL.recording
+        or _OUTSIDE_LOCAL.lock_held
+        or _OUTSIDE_LOCAL.device_held
+        or _OUTSIDE_LOCAL.depth
+    ):
         _sync_device(torch, device)
         yield
         return
@@ -1111,6 +1116,13 @@ def seen_keys_begin() -> bool:
         return False
     _SEEN_KEYS[0] = set()
     return True
+
+
+def note_seen_key(key: Any) -> None:
+    """Read ``_SEEN_KEYS`` once: a render ending on another thread clears it between the check and the add."""
+    seen = _SEEN_KEYS[0]
+    if seen is not None:
+        seen.add(key)
 
 
 def seen_keys_end(began: bool = True) -> Optional[int]:
@@ -2568,8 +2580,7 @@ class GraphedForward:
         declined = False
         try:
             key = graph_key((args, kwargs))
-            if _SEEN_KEYS[0] is not None:
-                _SEEN_KEYS[0].add(key)
+            note_seen_key(key)
             if self.protect_keyed is None:
                 self.protect_keyed = _protect_keyed(self.module)
                 if self.protect_keyed:

@@ -21,7 +21,8 @@ _PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_blo
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    for key in ("UNSLOTH_BLOCK_MOE", "UNSLOTH_BLOCK_COMPILE"):
+    # The CPU CI shards export UNSLOTH_COMPILE_DISABLE=1, which turns block compile off before any layer is seen.
+    for key in ("UNSLOTH_BLOCK_MOE", "UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE"):
         monkeypatch.delenv(key, raising = False)
     torch._dynamo.reset()
     yield
