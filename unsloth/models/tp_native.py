@@ -1566,7 +1566,26 @@ _FP8_DTYPES = {
     for n in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
     if hasattr(torch, n)
 }
+_FP8_BYTE_DTYPES = _FP8_DTYPES | (
+    {torch.float8_e8m0fnu} if hasattr(torch, "float8_e8m0fnu") else set()
+)
 _FP8_SCALE_NAMES = ("weight_scale_inv", "weight_scale")
+_FP8_TP_WEIGHT_DTYPES = (torch.float8_e4m3fn,)
+_FP8_TP_SCALE_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
+
+
+def _fp8_block_tag(block):
+    return None if block is None or tuple(block) == (128, 128) else list(block)
+
+
+def _tag_fp8_gathered(module, name, tensor):
+    """Gathered whole float8 tensors keep their module's block size, so dequantize does not assume 128 x 128."""
+    scheme = module.__dict__.get("_unsloth_tp_fp8")
+    if scheme is None or name not in ("weight", scheme[0]):
+        return
+    tag = _fp8_block_tag(scheme[2])
+    if tag is not None:
+        tensor.block_size = tag
 
 
 def _fp8_scheme(path, base, weight):
@@ -1579,24 +1598,28 @@ def _fp8_scheme(path, base, weight):
             break
     else:
         raise ValueError(
-            f"Unsloth: tensor parallelism cannot shard the float8 weight of '{path}' ({type(base).__name__}): "
+            f"Unsloth: tensor parallelism cannot shard the fp8 weight of '{path}' ({type(base).__name__}): "
             f"it has no {' / '.join(_FP8_SCALE_NAMES)}."
         )
-    if not isinstance(scale, torch.Tensor) or not scale.is_floating_point():
+    if weight.dtype not in _FP8_TP_WEIGHT_DTYPES:
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards float8_e4m3fn fp8 weights only; '{path}' is {weight.dtype}, "
+            "which the fused LoRA kernels and the merged export cannot read. Load it in 16-bit or 4-bit."
+        )
+    if not isinstance(scale, torch.Tensor) or scale.dtype not in _FP8_TP_SCALE_DTYPES:
         raise ValueError(
             f"Unsloth: tensor parallelism cannot shard '{path}.{name}' ({type(scale).__name__}, "
-            f"{getattr(scale, 'dtype', None)}): float8 scales must be a float tensor."
+            f"{getattr(scale, 'dtype', None)}): fp8 scales must be float32 / bfloat16 / float16 (UE8M0 "
+            "scales are not supported)."
         )
     out_features, in_features = _logical_shape(weight, base)
-    if scale.numel() == 1 and name == "weight_scale":
+    if scale.numel() == 1:
         return name, "tensor", None
     if name == "weight_scale" and tuple(scale.shape) == (out_features, 1):
         return name, "row", None
     if name == "weight_scale_inv":
         block = tuple(int(b) for b in (getattr(base, "block_size", None) or (128, 128)))
         grid = (-(-out_features // block[0]), -(-in_features // block[1]))
-        if scale.numel() == 1 and grid != (1, 1):
-            return name, "tensor", None
         if scale.ndim == 2 and tuple(scale.shape) == grid:
             return name, "block", block
     raise ValueError(
@@ -1631,7 +1654,13 @@ def _check_fp8(path, proj, weight, base, tp):
             f"Unsloth: '{path}' is a float8 weight sharded by sharded_loading, whose scales stay whole; load "
             "the float8 checkpoint in full (UNSLOTH_TP_SHARDED_LOAD=0) before apply_tensor_parallel."
         )
-    if kind != "block":
+    for what, t in (("weight", weight), (name, base._parameters[name])):
+        if t.requires_grad:
+            raise ValueError(
+                f"Unsloth: tensor parallelism cannot train the fp8 base '{path}.{what}' (its kernels return no "
+                "weight gradient); freeze it (LoRA via get_peft_model) before apply_tensor_parallel."
+            )
+    if kind != "block" or tp <= 1:
         return
     out_features, in_features = _logical_shape(weight, base)
     if proj.style == COLWISE:
@@ -1654,13 +1683,13 @@ def _shard_fp8_scale(base, weight, style, parts, mesh, rank, tp):
     scale = base._parameters[name]  # a Parameter (checked by _check_fp8)
     if kind == "row" and style == COLWISE:
         _set_dtensor(base, name, scale, mesh, "shard", parts, 0, rank, tp)
-    elif kind == "block" and style == COLWISE:
+    elif kind == "block" and tp > 1 and style == COLWISE:
         _set_dtensor(
             base, name, scale, mesh, "shard", tuple(p // block[0] for p in parts), 0, rank, tp
         )
-    elif kind == "block":
+    elif kind == "block" and tp > 1:
         _set_dtensor(base, name, scale, mesh, "shard", (scale.shape[1],), 1, rank, tp)
-    else:  # one scale per output row (row parallel) or per tensor: every rank needs all of it
+    else:  # per row (row parallel), per tensor, or tp = 1 (tail blocks unchecked): every rank needs all of it
         _set_dtensor(base, name, scale, mesh, "replicate")
     base.__dict__["_unsloth_tp_fp8"] = (name, kind, block)
 
@@ -1672,6 +1701,7 @@ def _fp8_local_scale(base):
         return None
     name, _, block = scheme
     scale = _local(getattr(base, name))
+    # Tagged even at 128 x 128: an untagged one-column shard grid can read as per-channel scales.
     if block is not None and getattr(scale, "block_size", None) is None:
         scale.block_size = list(block)
     return scale
@@ -4013,6 +4043,7 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
         _is_dtensor(weight)
         or _is_params4bit(weight)
         or not weight.is_floating_point()
+        or weight.dtype in _FP8_DTYPES
         or getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
     ):
         return "a quantized or already distributed lm_head"
@@ -4956,7 +4987,7 @@ def _full(
     """The whole tensor (collective over its mesh), fused / packed parts back in their original order."""
     if not _is_dtensor(tensor):
         return tensor
-    if tensor.dtype in _FP8_DTYPES:
+    if tensor.dtype in _FP8_BYTE_DTYPES:
         # Float8 codes travel as bytes: gloo has no float8 collectives.
         DTensor = _dtensor_api()[0]
         codes = DTensor.from_local(
@@ -4993,6 +5024,8 @@ def tp_full_state_dict(model, adapters_only = False):
             embeddings.add(id(weight))
     out = {}
     layouts = _param_layouts(model)
+    # By name too: a state_dict hook can return a new tensor (compressed-tensors scale reshape); id lookup misses it.
+    params = dict(model.named_parameters(remove_duplicate = False))
     with torch.no_grad():
         for key, value in state.items():
             if (
@@ -5002,7 +5035,13 @@ def tp_full_state_dict(model, adapters_only = False):
                 and id(value) not in embeddings
             ):
                 continue
-            out[key] = _full(value, value, layouts.get(id(value))).detach()
+            param = params.get(key)
+            if (
+                param is None or param.numel() != value.numel()
+            ):  # a collapsed per-tensor scale has no parts
+                param = value
+            layout = layouts.get(id(value), layouts.get(id(param)))
+            out[key] = _full(value, param, layout).detach()
     return out
 
 
