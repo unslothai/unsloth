@@ -149,8 +149,7 @@ def nvfp4_fused_quant_enabled() -> bool:
 
 
 def _declined(*tensors) -> bool:
-    """Fake, traced, mode-dispatched, forward-AD or functorch calls: no real pointer for the raw launch, and a
-    tracer would record only the empty outputs. Eager only; checked before any shape is read as a bool."""
+    """Fake, traced, mode-dispatched, forward-AD or functorch calls: no real pointer; tracers record empty outputs."""
     tensors = tuple(t for t in tensors if isinstance(t, torch.Tensor))
     try:
         from .nvfp4 import _raw_launch_declined

@@ -48,8 +48,7 @@ def _nvfp4_dequantize_torch(packed, scale, global_scale, dtype):
     codes = (
         torch.stack((packed & 0x0F, packed >> 4), dim = -1).reshape(rows, half * 2).to(torch.int32)
     )
-    # No Python indexing (t[...] sets a device guard on the real driver, so a fake cuda:7 failed on a host with
-    # fewer GPUs): an elementwise E2M1 decode, narrow() for slices.
+    # No t[...] / LUT gather: indexing sets a real device guard, so a fake cuda:7 failed on smaller hosts.
     # E2M1: code 1 is 0.5, codes 2..7 are (2 + m) * 2^(e - 2), code 0 is 0; bit 3 is the sign.
     mag = codes & 7
     e, m = (mag >> 1).to(torch.float32), (mag & 1).to(torch.float32)
@@ -828,9 +827,7 @@ def _raw_launch_declined(*tensors):
 
 
 def _fake_or_dispatched(*tensors):
-    """The part of _raw_launch_declined a direct NVFP4Linear_matmul call can still meet (a functorch transform or
-    forward-mode AD already refuses the autograd.Function): a fake or subclass tensor, a TorchDispatchMode
-    (FakeTensorMode, make_fx) or a JIT trace. A fake tensor's data_ptr() is 0, so a launch would read address 0."""
+    """_raw_launch_declined minus functorch / forward AD, which already refuse the autograd.Function."""
     global _DECLINED
     if _DECLINED is None:
         _raw_launch_declined()
