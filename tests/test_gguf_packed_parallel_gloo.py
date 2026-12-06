@@ -750,6 +750,42 @@ def _case_int8_codes_on_shard(rank, world, tmp, path):
     }
 
 
+def _case_replicated_offload_on_shard(rank, world, tmp, path):
+    """Offloaded blocks kept replicated (UNSLOTH_FSDP2_SHARD_PACKED=0) leave the offload in shard_model."""
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _build("llama", path)
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ]
+    for m in bases:
+        # As _offload_gguf_packed leaves a layer (CPU ranks: home is the CPU).
+        m.__dict__["_unsloth_gguf_packed_home"] = m._parameters["weight_packed"].device
+        gp._GGUF_OFFLOADED_LAYERS.add(m)
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "0"
+    try:
+        native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, shard_frozen = True))
+    finally:
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+    from torch.distributed.tensor import DTensor
+
+    offloaded = sum(
+        "_unsloth_gguf_packed_home" in m.__dict__ or m in gp._GGUF_OFFLOADED_LAYERS for m in bases
+    )
+    rollout = gp.restore_offloaded_gguf_packed(model, keep_host = True)
+    return {
+        "layers": len(bases),
+        "replicated": sum(not isinstance(m._parameters["weight_packed"], DTensor) for m in bases),
+        "offloaded": offloaded,
+        "rollout_copies": len(rollout),
+        "host_copies": sum("_unsloth_gguf_packed_host" in m.__dict__ for m in bases),
+    }
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -993,6 +1029,23 @@ def test_fsdp2_sharding_frees_int8_codes_prepared_before_it(tmp_path):
         assert res["sharded"] and res["sharded"] == res["layers"], res
         assert res["kept"] == 0, res
         assert res["refusals"] == ["weight is a DTensor"], res
+
+
+def test_fsdp2_replicated_blocks_leave_the_host_ram_offload(tmp_path):
+    _requirements("llama")
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    from test_gguf_packed_lora import _write_llama_gguf
+
+    path = tmp_path / "tiny.gguf"
+    _write_llama_gguf(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_replicated_offload_on_shard", tmp, path = str(path))
+    for res in results:
+        assert res is not None and "error" not in res, res
+        assert res["layers"] and res["replicated"] == res["layers"], res
+        assert res["offloaded"] == 0, res
+        assert res["rollout_copies"] == 0 and res["host_copies"] == 0, res
 
 
 @pytest.mark.parametrize("kind", ["llama", "moe_file"])

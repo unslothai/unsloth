@@ -1007,6 +1007,25 @@ def _drop_packed_state_caches(model, params):
                 pass
 
 
+def _restore_offloaded_replicated(model, params):
+    """Offloaded packed blocks kept replicated come back as the layer's own storage: moved by _place_replicated
+    instead, a rollout would keep a second device copy as its "host" copy."""
+    try:
+        from .gguf_packed import _restore_gguf_packed
+    except ImportError:
+        return 0
+    restored = 0
+    for module in model.modules():
+        packed = module._parameters.get("weight_packed")
+        if (
+            packed is not None
+            and packed in params
+            and "_unsloth_gguf_packed_home" in module.__dict__
+        ):
+            restored += _restore_gguf_packed(module)
+    return restored
+
+
 def _releasing_packed(fully_shard_fn, model, packed):
     """Frees each whole packed weight once every holder has its shard; shard_model otherwise keeps them alive
     until it returns (1.5x packed bytes at peak)."""
@@ -3016,6 +3035,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     f"Unsloth: native FSDP2 needs torch with fully_shard(ignored_params) (2.7+) to keep "
                     f"parameters replicated; this is torch {torch.__version__}."
                 )
+            _restore_offloaded_replicated(model, replicated)
             _place_replicated([p for p in replicated if id(p) not in on_cpu], device)
         offload_units = config.cpu_offload_units if config.cpu_offload else None
         if offload_units == "auto":
