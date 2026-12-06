@@ -297,6 +297,9 @@ def _unhooked_step(optimizer):
     fast = vars(optimizer).get("_unsloth_torchao_fast_8bit_step")
     if fast is not None:
         return fast
+    chunked = vars(optimizer).get("_unsloth_torchao_chunked_step_fn")
+    if chunked is not None:
+        return chunked
     own = vars(optimizer).get("step")
     if own is not None and getattr(optimizer, "_unsloth_torchao_chunked_step", False):
         # torchao_chunked_step.py patches the step on the instance; the class step would skip it.

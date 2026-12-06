@@ -63,6 +63,31 @@ def test_chunked_step_keeps_the_fast_8bit_instance_step():
     assert len(optimizer.state[p]) > 0
 
 
+def test_chunked_step_keeps_the_row_chunked_4bit_instance_step(monkeypatch):
+    module = _offload()
+    chunk = _load("_unsloth_torchao_chunked_step_ring", "optimizers", "torchao_chunked_step.py")
+    monkeypatch.setenv("UNSLOTH_TORCHAO_CHUNK_ELEMENTS", "4096")
+    p = torch.nn.Parameter(torch.randn(256, 256))
+    optimizer = torchao_optim.AdamW4bit([p], lr = 0.01)
+    if not chunk.chunk_torchao_low_bit_step(optimizer):
+        pytest.skip("this torchao has no row-chunkable 4-bit step")
+    # accelerate swaps in a plain function wrapping the bound step while a GradScaler steps.
+    bound = optimizer.step
+    optimizer.step = lambda *args, **kwargs: bound(*args, **kwargs)
+    step = module._unhooked_step(optimizer)
+    assert step is not getattr(type(optimizer).step, "__wrapped__", None)
+    assert not getattr(step, "hooked", False)
+    before = chunk.STATS["chunked_params"]
+    p.grad = torch.randn_like(p)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            step(optimizer)
+        except (RuntimeError, NotImplementedError) as error:
+            pytest.skip(f"torchao 4-bit cannot step on CPU here ({error})")
+    assert chunk.STATS["chunked_params"] == before + 1  # the row-chunked instance step ran
+
+
 def test_ring_stages_packed_state_by_its_inner_tensors(monkeypatch):
     module = _offload()
     params = [torch.nn.Parameter(torch.randn(256, 256)), torch.nn.Parameter(torch.randn(64))]
