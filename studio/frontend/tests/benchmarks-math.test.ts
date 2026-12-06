@@ -775,12 +775,21 @@ test("a concurrent row isn't called ramping for being an aggregate", () => {
 });
 
 test("a sweep holds the slots and KV chat served before it, not row 1's Auto pick", () => {
-  // Chat ran 1 slot, f16 (no KV flag), MTP: the restore target. Row 1's Auto would pick 4 slots.
-  const chat = { parallel_slots: 1, cache_type_kv: null, cache_type_kv_served: "f16", context_length: 207000 };
-  assert.deepEqual(heldFromChat("spec", {}, chat), { n_parallel: 1, cache_type_kv: "f16" });
-  // Their own axis is never held: the parallel sweep varies slots, the KV sweep the dtype.
-  assert.deepEqual(heldFromChat("parallel", {}, chat), { cache_type_kv: "f16" });
-  assert.deepEqual(heldFromChat("kv", {}, chat), { n_parallel: 1 });
+  // Chat ran 207616 ctx, 1 slot, f16 (no KV flag), MTP: the restore target. Row 1's Auto picked
+  // 236800 ctx and 4 slots, which left no room for the drafter (R9700, Qwen4-35B-A3B).
+  const chat = { parallel_slots: 1, cache_type_kv: null, cache_type_kv_served: "f16", context_length: 207616 };
+  assert.deepEqual(heldFromChat("spec", {}, chat), {
+    max_seq_length: 207616,
+    n_parallel: 1,
+    cache_type_kv: "f16",
+  });
+  // Their own axis is never held: the parallel sweep varies slots, the KV and context sweeps theirs.
+  assert.deepEqual(heldFromChat("parallel", {}, chat), { max_seq_length: 207616, cache_type_kv: "f16" });
+  assert.deepEqual(heldFromChat("kv", {}, chat), { max_seq_length: 207616, n_parallel: 1 });
+  assert.deepEqual(heldFromChat("context", {}, chat), { n_parallel: 1, cache_type_kv: "f16" });
   // A value chat's own settings name is already in the base, so nothing is added over it.
-  assert.deepEqual(heldFromChat("spec", { n_parallel: 2, cache_type_kv: "q8_0" }, chat), {});
+  assert.deepEqual(
+    heldFromChat("spec", { max_seq_length: 8192, n_parallel: 2, cache_type_kv: "q8_0" }, chat),
+    {},
+  );
 });

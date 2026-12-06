@@ -733,7 +733,7 @@ export function pinFromServed(
   return pin;
 }
 
-/** The slot count and KV chat itself served before the sweep, held from the first row on: they are
+/** The context, slot count and KV chat itself served before the sweep, held from the first row on: they are
  *  what chat runs and what the sweep restores, not what Auto happens to pick for row 1. */
 export function heldFromChat(
   sweep: SweepKind,
@@ -742,6 +742,8 @@ export function heldFromChat(
 ): VariantLoad {
   const p = pinFromServed(sweep, base, chatServed);
   return {
+    // With context and slots fixed, Auto can't refit row 1 bigger and squeeze the drafter out.
+    ...(p.max_seq_length !== undefined ? { max_seq_length: p.max_seq_length } : {}),
     ...(p.n_parallel !== undefined ? { n_parallel: p.n_parallel } : {}),
     ...(p.cache_type_kv !== undefined ? { cache_type_kv: p.cache_type_kv } : {}),
   };
