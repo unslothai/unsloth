@@ -11,6 +11,8 @@ import os
 import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FLUX2_FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_FLUX2_FUSED_ROPE"
 _MODULE = "diffusers.models.transformers.transformer_flux2"
@@ -47,6 +49,7 @@ def wanted(dtype: Any, device: Any = "cuda") -> bool:
 
 
 @functools.lru_cache(maxsize = 1)
+@publishes_closure_globals
 def _kernel() -> Optional[Callable]:
     """None when Triton is unavailable."""
     try:
@@ -55,7 +58,7 @@ def _kernel() -> Optional[Callable]:
     except Exception:  # noqa: BLE001
         return None
 
-    @triton.jit
+    @triton.jit(do_not_specialize = ["S"])
     def _rope_fwd(
         X,
         COS,
@@ -71,8 +74,8 @@ def _kernel() -> Optional[Callable]:
         sob,
         sos,
         soh,
-        HALF: tl.constexpr,
-        BLOCK: tl.constexpr,
+        HALF: tl.constexpr,  # hd // 2
+        BLOCK: tl.constexpr,  # block size over heads x pairs
     ):
         row = tl.program_id(0)
         b = row // S
@@ -179,11 +182,9 @@ def _fused_apply_rotary_emb(
     use_real_unbind_dim: int = -1,
     sequence_dim: int = 2,
 ):
-    import torch
-
     stock = _STOCK.get(_ATTR) or _ORIGINAL[0]
     # Checked before _kernel(): Dynamo graph-breaks on Triton's import path, so a compiled block stays whole on stock.
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return stock(
             x,
             freqs_cis,

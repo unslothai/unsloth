@@ -167,12 +167,11 @@ def _low_disk_hub(
         downloaded.append(filename)
         return served or f"/fake/{REPO}/{filename}"
 
-    usage = _types.SimpleNamespace(total = 100 * GIB, used = 100 * GIB - free, free = free)
     with (
         patch("huggingface_hub.list_repo_files", lambda *_a, **_k: list(sizes)),
         patch("huggingface_hub.get_paths_info", fake_get_paths_info),
         patch("huggingface_hub.try_to_load_from_cache", lambda *_a, **_k: None),
-        patch("shutil.disk_usage", lambda *_a, **_k: usage),
+        patch("core.inference.llama_cpp.download_free_bytes", lambda _path: free),
         patch("core.inference.llama_cpp.hf_hub_download_with_xet_fallback", fake_download),
     ):
         yield downloaded
@@ -247,9 +246,9 @@ class TestLoadReusesCachedCopy:
             seen["lookups"].append((repo_id, filename, cache_dir))
             return None
 
-        def disk_usage(path):
+        def free_bytes(path):
             seen["disk"].append(str(path))
-            return _types.SimpleNamespace(free = 1024)
+            return 1024
 
         def download(repo_id, filename, _token, **kwargs):
             seen["downloads"].append((repo_id, filename, kwargs.get("cache_dir")))
@@ -264,7 +263,7 @@ class TestLoadReusesCachedCopy:
                 ],
             ),
             patch("huggingface_hub.try_to_load_from_cache", cached_lookup),
-            patch("core.inference.llama_cpp.shutil.disk_usage", disk_usage),
+            patch("core.inference.llama_cpp.download_free_bytes", free_bytes),
             patch(
                 "core.inference.llama_cpp.hf_hub_download_with_xet_fallback",
                 download,
@@ -572,7 +571,7 @@ class TestLoadReusesCachedCopy:
             patch("huggingface_hub.list_repo_files", lambda *_a, **_k: [MAIN]),
             patch("huggingface_hub.get_paths_info", fake_get_paths_info),
             patch("huggingface_hub.try_to_load_from_cache", lambda *_a, **_k: None),
-            patch("shutil.disk_usage", lambda *_a, **_k: _types.SimpleNamespace(free = 10)),
+            patch("core.inference.llama_cpp.download_free_bytes", lambda _path: 10),
             patch.object(
                 backend,
                 "_find_fitting_variant",
@@ -1187,6 +1186,10 @@ class TestLoadHubDownloadExclusion:
             "parallel_slots",
             "is_mlx",
             "is_npu",
+            "npu_context_fit",
+            "npu_power_mode",
+            "npu_prefill_chunk_len",
+            "npu_img_pre_resize",
             "speaks",
             "mlx_kv_quant",
             "mlx_kv_quant_requested",
@@ -1201,6 +1204,10 @@ class TestLoadHubDownloadExclusion:
             "mlx_ane_prefill",
             "mlx_ane_prefill_requested",
             "mlx_ane_prefill_reason",
+            "mlx_preserve_dtype",
+            "mlx_fast_verify",
+            "mlx_fast_verify_requested",
+            "mlx_fast_verify_reason",
             "mlx_offload",
             "mlx_context_budget",
             "spec_draft_model",
@@ -1221,8 +1228,10 @@ class TestLoadHubDownloadExclusion:
             "audio_options_by_workflow",
             "audio_workflow_tasks",
             "audio_server_task",
+            "audio_separation",
             "audio_convert",
             "audio_convert_route",
+            "audio_clone",
             "audio_music",
         }
         unresolved = sorted(
@@ -1236,6 +1245,7 @@ class TestLoadHubDownloadExclusion:
         assert fields["engine"] == "auto"
         assert fields["is_mlx"] is False
         assert fields["mlx_kv_quant_requested"] is None
+        assert fields["mlx_preserve_dtype"] is None
 
     def test_in_flight_marker_counts_and_normalizes_case(self):
         assert not hf_gguf_load_in_flight(REPO)

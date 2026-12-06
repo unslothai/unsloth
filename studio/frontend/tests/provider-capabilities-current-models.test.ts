@@ -13,6 +13,7 @@ registerBundlerResolver();
 
 const {
   clampReasoningEffortToLevels,
+  reasoningEffortOnLoad,
   getExternalMaxOutputTokens,
   getExternalReasoningCapabilities,
   getProviderCapabilities,
@@ -27,6 +28,46 @@ const {
   providerSupportsPreserveThinking,
   resolveExternalReasoningEffort,
 } = await import("../src/features/chat/provider-capabilities.ts");
+
+test("Gemini image replies are enabled for the native Vertex endpoint", () => {
+  const model = "gemini-3.1-flash-image";
+  const vertex = "https://aiplatform.googleapis.com/v1/publishers/google/models";
+  assert.equal(providerSupportsBuiltinImageGeneration("vertex", model, vertex), true);
+  assert.equal(providerSupportsBuiltinImageGeneration("vertex", model, "https://aiplatform.googleapis.com/v1beta1/projects/demo/locations/global/endpoints/openapi"), false);
+  assert.equal(providerSupportsBuiltinImageGeneration("gemini", model, "https://generativelanguage.googleapis.com"), true);
+  assert.equal(providerSupportsBuiltinImageGeneration("gemini", model, "https://example.com"), false);
+});
+
+test("Gemini Lite image output stays within its published limit", () => {
+  assert.equal(getExternalMaxOutputTokens("gemini", "gemini-3.1-flash-lite-image"), 4096);
+});
+
+test("Gemini 4 and 3.7/3.8 Flash omit presencePenalty and clamp reasoning to low..high", () => {
+  for (const model of [
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+  ]) {
+    const caps = getProviderCapabilities("gemini", undefined, model);
+    assert.equal(caps?.presencePenalty, false, model);
+    assert.equal(caps?.temperature, true, model);
+    const reasoning = getExternalReasoningCapabilities("gemini", model);
+    assert.equal(reasoning.supportsReasoning, true, model);
+    assert.equal(reasoning.supportsReasoningOff, false, model);
+    assert.deepEqual([...reasoning.reasoningEffortLevels], ["low", "medium", "high"], model);
+    assert.equal(getExternalMaxOutputTokens("gemini", model), 65536, model);
+  }
+  assert.equal(getProviderCapabilities("gemini", undefined, "gemini-2.5-flash")?.presencePenalty, true);
+  assert.equal(getProviderCapabilities("gemini", undefined, "gemini-3.5-flash")?.presencePenalty, true);
+});
+
+test("Gemini Nano Banana 2.1 supports Search grounding", () => {
+  assert.equal(providerSupportsBuiltinWebSearch("gemini", "gemini-nano-banana-2.1"), true);
+  assert.equal(providerSupportsBuiltinWebSearch("gemini", "gemini-2.5-flash-image"), false);
+});
 
 const {
   providerModelSupportsStudioTools,
@@ -557,6 +598,11 @@ test("Kimi K3 always thinks at a low/high/max effort and leaves k2.x as they wer
   );
   assert.equal(providerModelReplaysReasoning("kimi", "kimi-k3"), true);
 
+  assert.deepEqual(getExternalReasoningCapabilities("kimi", "kimi-k3.1-pro"), k3);
+  assert.equal(getProviderCapabilities("kimi", undefined, "kimi-k3.1-pro")?.presencePenalty, false);
+  assert.equal(kimiSearchExcludesThinking("kimi", "kimi-k3.1-pro"), false);
+  assert.equal(providerModelReplaysReasoning("kimi", "kimi-k3.1-pro"), true);
+
   const k26 = getExternalReasoningCapabilities("kimi", "kimi-k2.6");
   assert.equal(k26.reasoningStyle, "enable_thinking");
   assert.equal(k26.supportsReasoningOff, true);
@@ -573,5 +619,20 @@ test("a saved Search choice survives selecting or reloading Kimi K3", () => {
     "utf8",
   );
   assert.doesNotMatch(page, /const isKimi = \w+\?\.providerType === "kimi"/);
-  assert.equal(page.match(/const isKimi = kimiSearchExcludesThinking\(/g)?.length, 2);
+  // Both sites key on the helper; an automatic adoption skips the fresh-pick reset.
+  assert.equal(page.match(/const isKimi =\s*!(?:adopted|meta\?\.adoptOnly) &&\s*kimiSearchExcludesThinking\(/g)?.length, 2);
+});
+
+test("a fresh load starts at the model's own effort default when it is offered", () => {
+  const qwen4 = ["low", "high", "xhigh"] as const;
+
+  // Without a default, the global medium clamps down to low.
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, null, true), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", true), "high");
+  assert.equal(reasoningEffortOnLoad("low", qwen4, "high", true), "high");
+  // A reload of the same model keeps the user's level.
+  assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "low");
+  // A default the model does not offer is ignored.
+  assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
 });

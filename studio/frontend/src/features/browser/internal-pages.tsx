@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -20,10 +21,11 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { isTauri } from "@/lib/api-base";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
+import { createHaystackCache, haystackHasTerms, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Cancel01Icon,
-  Delete02Icon,
   Edit03Icon,
   FilterMailIcon,
   InternetIcon,
@@ -33,7 +35,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { DateRange } from "react-day-picker";
 import { hostOf } from "./address";
 import { BookmarkEditPopover, bookmarkTitle, removeBookmarkWithUndo } from "./bookmarks";
@@ -136,7 +138,7 @@ function Row({
       extra={
         <>
           {menu?.rows}
-          <MenuRow icon={Delete02Icon} onSelect={onRemove}>
+          <MenuRow icon={TrashIcon} onSelect={onRemove}>
             {t("browser.pages.remove")}
           </MenuRow>
         </>
@@ -250,7 +252,7 @@ function HistoryRow({
       tabId={tabId}
       extra={
         <MenuRow
-          icon={Delete02Icon}
+          icon={TrashIcon}
           onSelect={() => useBrowserHistoryStore.getState().removeVisit(item.id)}
         >
           {t("browser.pages.removeFromHistory")}
@@ -306,7 +308,7 @@ function HistoryRow({
               {t("browser.pages.openPage")}
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => useBrowserHistoryStore.getState().removeVisit(item.id)}>
-              <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} />
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />
               {t("browser.pages.removeFromHistory")}
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -429,7 +431,7 @@ function SearchWithFilter({
                   range !== "all" && "text-foreground",
                 )}
               >
-                <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5" />
+                <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
@@ -513,6 +515,7 @@ function useDays<Item>(
 }
 
 const visitTime = (item: HistoryItem) => item.visitedAt;
+const titleUrlHaystack = createHaystackCache((item: { title: string; url: string }) => [item.title, item.url]);
 
 function HistoryPage({ tabId }: { tabId: string }) {
   const t = useT();
@@ -523,15 +526,21 @@ function HistoryPage({ tabId }: { tabId: string }) {
   const { range, heading } = filter;
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [clearOpen, setClearOpen] = useState(false);
-  const needle = query.trim().toLowerCase();
+  const deferredQuery = useDeferredValue(query);
+  const listTerms = useMemo(() => searchTerms(deferredQuery), [deferredQuery]);
+  const needle = deferredQuery.trim() !== "";
   const [limit, setLimit] = useState(HISTORY_PAGE_ROWS);
   const matches = useCallback(
-    (item: HistoryItem) =>
-      !needle || item.title.toLowerCase().includes(needle) || item.url.toLowerCase().includes(needle),
-    [needle],
+    (item: HistoryItem) => listTerms.length === 0 || haystackHasTerms(titleUrlHaystack(item), listTerms),
+    [listTerms],
   );
   const { groups, more } = useDays(history, visitTime, matches, filter.bounds, limit);
-  const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, { timeStyle: "short" }), [locale]);
+  const clock = useTimeFormat();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clock is the trigger.
+  const timeFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, withTimeFormat({ timeStyle: "short" }, locale)),
+    [locale, clock],
+  );
   const selected = useMemo(() => {
     const ids = new Set(history.map((item) => item.id));
     return new Set([...selection].filter((id) => ids.has(id)));
@@ -702,7 +711,7 @@ function DownloadRow({
               {revealLabel}
             </MenuRow>
           ) : null}
-          <MenuRow icon={Delete02Icon} onSelect={remove}>
+          <MenuRow icon={TrashIcon} onSelect={remove}>
             {t("browser.pages.removeFromHistory")}
           </MenuRow>
         </>
@@ -775,10 +784,9 @@ function DownloadRow({
   );
 }
 
-const nameMatches = (needle: string) => (item: DownloadItem) =>
-  !needle ||
-  item.name.toLowerCase().includes(needle) ||
-  (item.url?.toLowerCase().includes(needle) ?? false);
+const downloadHaystack = createHaystackCache((item: DownloadItem) => [item.name, item.url]);
+const nameMatches = (terms: readonly string[]) => (item: DownloadItem) =>
+  terms.length === 0 || haystackHasTerms(downloadHaystack(item), terms);
 
 function DownloadsPage() {
   const t = useT();
@@ -786,10 +794,16 @@ function DownloadsPage() {
   const downloads = useBrowserHistoryStore((state) => state.downloads);
   const [query, setQuery] = useState("");
   const filter = useRangeFilter();
-  const needle = query.trim().toLowerCase();
-  const matches = useMemo(() => nameMatches(needle), [needle]);
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const needle = terms.length > 0;
+  const matches = useMemo(() => nameMatches(terms), [terms]);
   const { groups } = useDays(downloads, downloadTime, matches, filter.bounds);
-  const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, { timeStyle: "short" }), [locale]);
+  const clock = useTimeFormat();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clock is the trigger.
+  const timeFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, withTimeFormat({ timeStyle: "short" }, locale)),
+    [locale, clock],
+  );
   const { missing, recheck } = useMissingDownloads(downloads);
   return (
     <div className="size-full overflow-auto bg-background">
@@ -893,13 +907,11 @@ function BookmarksPage({ tabId }: { tabId: string }) {
   const locale = useLocale();
   const bookmarks = useBrowserBookmarksStore((state) => state.bookmarks);
   const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const needle = terms.length > 0;
   const groups = useMemo(() => {
     const matches = needle
-      ? bookmarks.filter(
-          (bookmark) =>
-            bookmark.title.toLowerCase().includes(needle) || bookmark.url.toLowerCase().includes(needle),
-        )
+      ? bookmarks.filter((bookmark) => haystackHasTerms(titleUrlHaystack(bookmark), terms))
       : bookmarks;
     return (["toolbar", "other"] as const)
       .map((folder) => ({
@@ -907,7 +919,7 @@ function BookmarksPage({ tabId }: { tabId: string }) {
         items: matches.filter((bookmark) => bookmark.folder === folder),
       }))
       .filter((group) => group.items.length > 0);
-  }, [bookmarks, needle, t]);
+  }, [bookmarks, needle, terms, t]);
   const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }), [locale]);
   return (
     <PageShell title={t("browser.pages.bookmarks")} query={query} onQueryChange={setQuery} empty={bookmarks.length === 0}>

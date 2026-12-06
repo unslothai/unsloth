@@ -2,6 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { usePlatformStore } from "@/config/env";
+import {
+  LORA_BASE_PRECISIONS,
+  QAT_SCHEMES,
+  type LoraBasePrecision,
+  type QatScheme,
+} from "@/types/training";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import type { ModelDefaultsPatch } from "./model-defaults-edit-policy";
@@ -137,6 +143,8 @@ export function mapBackendModelConfigToTrainingPatch(
 
   const saveSteps = toNumber(training?.save_steps);
   if (saveSteps !== undefined) patch.saveSteps = saveSteps;
+  const saveTotalLimit = toNumber(training?.save_total_limit);
+  if (saveTotalLimit !== undefined) patch.saveTotalLimit = saveTotalLimit;
 
   const evalSteps = toNumber(training?.eval_steps);
   if (evalSteps !== undefined) patch.evalSteps = evalSteps;
@@ -171,6 +179,31 @@ export function mapBackendModelConfigToTrainingPatch(
     const depth = toNumber(training?.prefetch_depth);
     if (depth !== undefined && depth >= 1) patch.prefetchDepth = Math.min(8, Math.floor(depth));
   }
+
+  const ggufInt8Base = String(training?.gguf_int8_base ?? "").trim().toLowerCase();
+  if (ggufInt8Base === "auto" || ggufInt8Base === "on" || ggufInt8Base === "off") {
+    patch.ggufInt8Base = ggufInt8Base;
+  }
+
+  const loraBasePrecision = String(training?.lora_base_precision ?? "").trim().toLowerCase();
+  if ((LORA_BASE_PRECISIONS as readonly string[]).includes(loraBasePrecision)) {
+    patch.loraBasePrecision = loraBasePrecision as LoraBasePrecision;
+  }
+  if (Object.hasOwn(training ?? {}, "qat_scheme")) {
+    const qatScheme = String(training?.qat_scheme ?? "none").trim().toLowerCase();
+    if ((QAT_SCHEMES as readonly string[]).includes(qatScheme)) {
+      patch.qatScheme = qatScheme as QatScheme;
+    }
+  }
+  if (patch.loraBasePrecision && patch.loraBasePrecision !== "default") {
+    patch.qatScheme = "none";
+  } else if (patch.qatScheme && patch.qatScheme !== "none") {
+    patch.loraBasePrecision = "default";
+  }
+  const offloadOptimizerState = toBoolean(training?.offload_optimizer_state);
+  if (offloadOptimizerState !== undefined) patch.offloadOptimizerState = offloadOptimizerState;
+  const asyncCheckpoint = toBoolean(training?.async_checkpoint);
+  if (asyncCheckpoint !== undefined) patch.asyncCheckpoint = asyncCheckpoint;
 
   // Only patch when the config carries the key; model-switch reset lives in setSelectedModel.
   if (Object.hasOwn(training ?? {}, "vision_image_size")) {

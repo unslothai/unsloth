@@ -9,12 +9,12 @@ from __future__ import annotations
 import datetime
 import gc
 import os
-import pickle
 import types
 
 import torch
 import torch.nn as nn
 
+from . import _store_codec
 from . import tp_native as tpn
 
 __all__ = [
@@ -62,11 +62,9 @@ def replica_active(model):
 
 
 def _device(root):
-    for param in root.parameters():
-        if tpn._is_dtensor(param):
-            return param.to_local().device
-        return param.device
-    return torch.device("cpu")
+    # Not a host-served input embedding (tp_native._serve_embedding_from_host): it is often the first
+    # parameter, and its CPU device would send NCCL collectives CPU tensors.
+    return tpn._compute_device(root, torch.device("cpu"))
 
 
 def _gib(n):
@@ -91,6 +89,16 @@ def _fsdp2_units(model):
 def _refusal(root, what):
     """None when `what` can run on this model, else why not."""
     if _marked(root, "_unsloth_pp"):
+        from .pp_native import pipeline_stage_of
+
+        stage = pipeline_stage_of(root)
+        if (
+            stage is not None and stage._kept is not None
+        ):  # UNSLOTH_PP_SIZE (pp_env): why the replica cannot
+            from .pp_env import replica_refusal
+            refusal = replica_refusal(stage, what)
+            if refusal is not None:
+                return refusal
         return (
             f"Unsloth: `{what}` is not supported on a pipeline parallel model (each rank holds one stage); save "
             "the adapter (PipelineParallel.save_adapter) and run it on one GPU."
@@ -153,7 +161,8 @@ def _merge_workspace(items):
     """Peak GPU bytes to merge one CPU-staged 4-bit projection (save.py _merge_lora)."""
     peak = 0
     for p, _ in items:
-        if not tpn._is_dtensor(p):
+        # Expert stacks are gathered (in _workspace), never merged as a Linear4bit projection.
+        if not tpn._is_dtensor(p) and p._unsloth_tp_layout[0] != tpn.EXPERT_STACK:
             numel = p.data.numel() * p.data.element_size() * 2 * p._unsloth_tp_layout[3]
             peak = max(peak, _bytes(p) + numel * (2 + 4 + 4))
     return max(_workspace(items), peak)
@@ -204,11 +213,14 @@ def _full_params4bit(weight, base, group, device, keep):
     import bitsandbytes as bnb
 
     style, parts, rank, tp = weight._unsloth_tp_layout
+    if style == tpn.EXPERT_STACK:
+        return _full_expert_params4bit(weight, base, group, device, keep, tp)
     state = weight.quant_state
     blocksize = state.blocksize
     out_local, in_local = state.shape
     codes = weight.data.reshape(-1).view(torch.uint8).view(out_local, in_local // 2)
-    col = style == tpn.COLWISE
+    kv = style == tpn.KV_REPLICATED
+    col = style == tpn.COLWISE or kv
     dim = 0 if col else 1
     codes = _gather_cat(codes, dim, group, tp)
     full_state = getattr(weight, "_unsloth_tp_quant_state", None)
@@ -217,6 +229,12 @@ def _full_params4bit(weight, base, group, device, keep):
         absmax = _gather_cat(
             state.absmax.float().view(out_local, in_local // blocksize), dim, group, tp
         )
+    if kv:
+        # Replicated key / value heads: tp / num_key_value_heads consecutive ranks hold the same head's rows.
+        step = tp // (sum(parts) // out_local)
+        codes = torch.cat(codes.split(out_local)[::step])
+        absmax = None if absmax is None else torch.cat(absmax.split(out_local)[::step])
+        tp = 1
     if not keep:
         return None
     if col:
@@ -252,6 +270,33 @@ def _full_params4bit(weight, base, group, device, keep):
     if device.type == "cpu" and weight.device.type != "cpu":
         # CPU-staged export replica: save.py _merge_lora dequantizes it on its original GPU.
         full._unsloth_tp_stage_device = weight.device
+    return full
+
+
+def _full_expert_params4bit(weight, base, group, device, keep, tp):
+    """The whole 4-bit expert stack: every rank's experts (packed bytes and float32 absmax) in expert order."""
+    import bitsandbytes as bnb
+
+    state = weight.quant_state
+    codes = _gather_cat(weight.data.reshape(-1), 0, group, tp)
+    absmax = _gather_cat(state.absmax.float().reshape(-1), 0, group, tp)
+    if not keep:
+        return None
+    shape = torch.Size((state.shape[0] * tp,) + tuple(state.shape[1:]))
+    full = torch.Tensor._make_subclass(type(weight), codes.to(device).unsqueeze(-1), False)
+    for attr, value in weight.__dict__.items():
+        if attr != "_unsloth_tp_layout":
+            full.__dict__[attr] = value
+    full.quant_state = bnb.functional.QuantState(
+        absmax = absmax.to(device),
+        shape = shape,
+        code = state.code.to(device),
+        blocksize = state.blocksize,
+        quant_type = state.quant_type,
+        dtype = state.dtype,
+    )
+    full.module = base
+    full._original_shape = shape
     return full
 
 
@@ -385,10 +430,14 @@ def _switch_to_one_gpu(root, replica):
     for region in plan.regions if plan is not None else ():
         module = region.module
         replica.set(module, "_unsloth_tp_gathered", True)  # the region hooks pass through
-        saved = module.__dict__.get("_unsloth_tp_saved_attrs")
-        if saved is not None:
-            for key, value in saved.items():
-                replica.set(module, key, value)
+        owners = [module] + [o for o, *_ in getattr(region, "child_params", ())]
+        owners += [o for o, _ in getattr(region, "local_attrs", ())]
+        for owner in {id(o): o for o in owners}.values():
+            # The region module's head counts, and its sharded children's sizes (Gated DeltaNet conv1d channels).
+            saved = owner.__dict__.get("_unsloth_tp_saved_attrs")
+            if saved is not None:
+                for key, value in saved.items():
+                    replica.set(owner, key, value)
         for key in ("_unsloth_tp_heads", "_unsloth_tp_kv_heads"):
             if key in module.__dict__:
                 replica.set(module, key, tpn._MISSING)
@@ -398,6 +447,11 @@ def _switch_to_one_gpu(root, replica):
                 replica.set(p, "forward", p.__dict__["_unsloth_tp_prior_forward"])
             if "_unsloth_tp_local" in p.__dict__:
                 replica.set(p, "_unsloth_tp_local", tpn._MISSING)
+    for block in plan.moe_blocks if plan is not None else ():
+        replica.set(block, "_unsloth_tp_gathered", True)  # replicated MoE: no tp average
+        shard = block.__dict__.get("_unsloth_tp_expert_shard")
+        for module, key, value in shard.full_attrs if shard is not None else ():
+            replica.set(module, key, value)  # sharded experts: the whole expert count is back
     for level in tpn._tp_chain(root):
         forward = level.__dict__.get("forward")
         original = getattr(forward, "__wrapped__", None)
@@ -519,16 +573,21 @@ def _store():
         return None
 
 
+def _handshake_done(dist, store):
+    """Call after each rank's last store access; rank 0 then outlives the readers (fsdp2_save's guard)."""
+    from .fsdp2_save import _handshake_done as done
+    done(dist, store)
+
+
 def _publish(key, payload):
     store = _store()
     if store is None:
         _dist().barrier()
         return
     try:
-        data = pickle.dumps(payload)
-    except Exception:
-        data = pickle.dumps((payload[0], None) + tuple(payload[2:]))
-    store.set(key, data)
+        store.set(key, _store_codec.encode(tuple(payload)))
+    finally:
+        _handshake_done(_dist(), store)
 
 
 def _wait(key):
@@ -536,35 +595,56 @@ def _wait(key):
     if store is None:
         _dist().barrier()
         return ("ok", None)
-    store.wait([key], _timeout())
-    return pickle.loads(store.get(key))
+    try:
+        store.wait([key], _timeout())
+        raw = store.get(key)
+    finally:
+        _handshake_done(_dist(), store)
+    try:
+        payload = _store_codec.decode(raw)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, tuple) or len(payload) < 2 or payload[0] not in ("ok", "error"):
+        return ("error", "rank 0 left an unreadable result in the store")
+    return payload
 
 
 def _keep_tree(root):
-    """Every module's children, parameters and PEFT merge flags: a writer that unloads or merges in place
-    (merge_and_unload) must leave rank 0 with the module tree the other ranks still have."""
+    """Every module's children, parameters, PEFT merge flags and MoE QAT hook plans: a writer that unloads,
+    merges or bakes in place (merge_and_unload, a torchao export) must leave rank 0 with the module tree the
+    other ranks still have."""
     if not isinstance(root, nn.Module):
         return []
+    from .qat_expert_stacks import _HOOKS
+
     kept = []
     for module in root.modules():
         merged = getattr(module, "merged_adapters", None)
+        hooks = module.__dict__.get(_HOOKS)
         kept.append(
             (
                 module,
                 list(module._modules.items()),
                 list(module._parameters.items()),
                 list(merged) if isinstance(merged, list) else None,
+                dict(hooks) if hooks else None,
             )
         )
     return kept
 
 
 def _restore_tree(kept):
-    for module, children, params, merged in kept:
+    from .qat_expert_stacks import _HOOKS
+    for module, children, params, merged, hooks in kept:
+        if hooks is not None:
+            module.__dict__.setdefault(_HOOKS, {}).update(hooks)
         if list(module._modules.items()) != children:
             module._modules.clear()
             module._modules.update(children)
-        if list(module._parameters.items()) != params:
+        current = list(module._parameters.items())
+        if len(current) != len(params) or any(
+            k != k0 or v is not v0 for (k, v), (k0, v0) in zip(current, params)
+        ):
             module._parameters.clear()
             module._parameters.update(params)
         if merged is not None and getattr(module, "merged_adapters", None) is not None:
@@ -582,6 +662,11 @@ def _on_rank0(
         _ACTIVE.append(what)
         payload = ("error", "rank 0 did not finish")
         kept = _keep_tree(model)
+        from .qat_expert_stacks import bake_out_of_place
+
+        # A torchao export bakes MoE QAT stacks: into copies, since a replicated stack is rank 0's live weight.
+        bake_scope = bake_out_of_place()
+        bake_scope.__enter__()
         try:
             result = call()
             payload = ("ok", result)
@@ -590,6 +675,7 @@ def _on_rank0(
             payload = ("error", f"{type(exc).__name__}: {exc}")
             raise
         finally:
+            bake_scope.__exit__(None, None, None)
             _restore_tree(kept)
             _ACTIVE.pop()
             _publish(key, payload)
@@ -699,11 +785,10 @@ def tp_world_save(what, write, directory):
     import tempfile
 
     absolute = os.path.abspath(target)
-    parent = os.path.dirname(absolute)
     os.makedirs(absolute, exist_ok = True)
-    private = tempfile.mkdtemp(
-        prefix = f".{os.path.basename(absolute)}.unsloth_tp_rank{_rank()}_", dir = parent
-    )
+    # Staged inside the destination: same filesystem for os.replace (a mounted output dir would raise
+    # EXDEV from a sibling), and no write access to the parent needed.
+    private = tempfile.mkdtemp(prefix = f".unsloth_tp_rank{_rank()}_", dir = absolute)
     try:
         result = write(private)
         for root, _, files in os.walk(private):

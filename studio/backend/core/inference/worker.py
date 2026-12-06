@@ -12,6 +12,7 @@ mp.Queue, and exits on shutdown or unload. Pattern follows core/training/worker.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import base64
 import inspect
@@ -253,6 +254,31 @@ def _send_response(resp_queue: Any, response: dict) -> None:
         resp_queue.put(response)
     except (OSError, ValueError) as exc:
         logger.error("Failed to send response: %s", exc)
+
+
+def _exit_after_shutdown(resp_queue: Any) -> None:
+    """Models are unloaded and acked; interpreter shutdown can stall 10s+ on Windows CUDA (#16330)."""
+    try:
+        resp_queue.close()
+        resp_queue.join_thread()
+    except Exception:
+        pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+    try:
+        from utils.worker_stderr import stop_worker_stderr_mirror
+        stop_worker_stderr_mirror()
+    except Exception:
+        pass
+    try:
+        from utils.gpu_exit_drain import drain_gpu_before_exit
+        drain_gpu_before_exit(0)
+    except Exception:
+        pass
+    os._exit(0)
 
 
 def _encode_share_object(obj: Any) -> bytes:
@@ -519,11 +545,7 @@ def _run_security_gates(
                 {
                     "type": "loaded",
                     "success": False,
-                    "message": (
-                        f"Model '{_rc.model_name}' ships custom code flagged as "
-                        f"{_rc.max_severity} by the security scan. Review "
-                        f"and approve it to proceed."
-                    ),
+                    "message": _rc.blocked_message(),
                     "error_kind": "remote_code_blocked",
                     "remote_code": _rc.response_payload(),
                 },
@@ -540,6 +562,9 @@ def _worker_reclaimable_gpu_gb(config: dict) -> dict[str, float] | None:
     if not resolved_gpu_ids or device_backend not in ("cuda", "xpu"):
         return None
     try:
+        if "torch" not in sys.modules:
+            # Never imported (an audio.cpp proxy), so no allocator owns memory here.
+            return {str(int(physical_id)): 0.0 for physical_id in resolved_gpu_ids}
         import torch
 
         device_module = torch.cuda if device_backend == "cuda" else torch.xpu
@@ -577,15 +602,23 @@ def _load_download_repos(
             mapped = mlx_bnb_base_repo(str(base))
         else:
             try:
-                from unsloth.models import loader
-                from unsloth.models.loader_utils import get_model_name
+                from unsloth.models import loader, loader_utils
 
                 quantized = (
                     load_in_4bit
                     and not getattr(mc, "is_audio", False)
                     and getattr(loader, "ALLOW_BITSANDBYTES", True)
                 )
-                mapped = get_model_name(str(base), load_in_4bit = quantized)
+                # Unknown names resolve to themselves; get_model_name would fetch the remote mapper for nothing.
+                mapped = str(base)
+                name = mapped.lower()
+                tables = (
+                    loader_utils.FLOAT_TO_INT_MAPPER,
+                    loader_utils.INT_TO_FLOAT_MAPPER,
+                    loader_utils.MAP_TO_UNSLOTH_16bit,
+                )
+                if name in loader_utils.BAD_MAPPINGS or any(name in t for t in tables):
+                    mapped = loader_utils.get_model_name(str(base), load_in_4bit = quantized)
                 if mapped and not getattr(loader, "ALLOW_PREQUANTIZED_MODELS", True):
                     mapped = loader._strip_unsloth_bnb_4bit_suffix(mapped)
             except Exception:
@@ -658,6 +691,34 @@ def _in_token_rejection_scope(handler):
     return scoped
 
 
+def _loaded_auto_map(backend, mc) -> bool | None:
+    """Whether the opened MLX snapshot declares remote code; None when it is not the requested repo (adapter, precision folder, bnb substitute)."""
+    if getattr(backend, "device", None) != "mlx" or mc.is_lora or getattr(mc, "gguf_variant", None):
+        return None
+    try:
+        from core.inference.mlx_inference import _snapshot_dir
+        from core.inference.model_ids import mlx_host_bnb_base_repo
+        from utils.security.consent import _config_has_auto_map
+
+        if mlx_host_bnb_base_repo(mc.identifier):
+            return None
+        snapshot = _snapshot_dir(getattr(backend, "_model", None), mc.identifier)
+        return _config_has_auto_map(snapshot) if snapshot else None
+    except Exception as exc:
+        logger.warning("Could not read remote-code declarations from the loaded files: %s", exc)
+        return None
+
+
+def _loaded_model_type(model) -> Optional[str]:
+    for cfg in (getattr(model, "config", None), getattr(model, "_config", None)):
+        model_type = (
+            cfg.get("model_type") if isinstance(cfg, dict) else getattr(cfg, "model_type", None)
+        )
+        if isinstance(model_type, str) and model_type:
+            return model_type
+    return None
+
+
 @_in_token_rejection_scope
 def _handle_load(backend, config: dict, resp_queue: Any) -> None:
     _restore_token_environment()
@@ -670,8 +731,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
 
         # Latest-tier models load 16-bit: bnb 4-bit feeds quantized experts into unvalidated paths.
         if load_in_4bit:
-            from utils.transformers_version import latest_tier_active_for
-            if latest_tier_active_for(config["model_name"], hf_token):
+            from utils.transformers_version import latest_tier_forces_16bit
+            if latest_tier_forces_16bit(config["model_name"], hf_token):
                 load_in_4bit = False
                 logger.info(
                     "Latest-transformers sidecar active for %s - forcing a 16-bit "
@@ -773,17 +834,30 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
             if config.get("audio_codec_path") is not None:
                 load_kwargs["audio_codec_path"] = config["audio_codec_path"]
             if getattr(backend, "device", None) == "mlx":
+                if (
+                    config.get("preserve_mlx_dtype")
+                    and not mc.is_lora
+                    and not getattr(mc, "audio_type", None)
+                ):
+                    load_kwargs["preserve_dtype"] = True
                 load_kwargs["parallel_mode"] = config.get("mlx_parallel_mode")
                 load_kwargs["distributed_group"] = config.get("_mlx_distributed_group")
                 load_kwargs["kv_quant"] = config.get("mlx_kv_quant")
                 load_kwargs["int8_prefill"] = bool(config.get("mlx_int8_prefill"))
                 load_kwargs["ane_prefill"] = bool(config.get("mlx_ane_prefill"))
+                load_kwargs["fast_verify"] = bool(config.get("mlx_fast_verify"))
                 load_kwargs["offload"] = tuple(config.get("mlx_offload") or (None, None))
                 load_kwargs["speculative_type"] = config.get("speculative_type")
                 load_kwargs["spec_draft_n_max"] = config.get("spec_draft_n_max")
                 load_kwargs["spec_draft_model"] = config.get("spec_draft_model")
                 load_kwargs["spec_drafters_allowed"] = config.get("spec_drafters_allowed")
                 load_kwargs["chat_template_override"] = config.get("chat_template_override")
+                load_kwargs["disable_vision"] = bool(config.get("disable_vision"))
+                load_kwargs["reasoning_budget"] = config.get("reasoning_budget", -1)
+                load_kwargs["reasoning_budget_message"] = config.get("reasoning_budget_message", "")
+                load_kwargs["prefill_step"] = config.get("mlx_prefill_step")
+                load_kwargs["prefill_batch"] = config.get("mlx_prefill_batch")
+                load_kwargs["prompt_cache_mib"] = config.get("mlx_prompt_cache_mib")
             from utils.security.file_security import escaping_weight_references
 
             # Right before the load: the folder may have been edited since the route checked it.
@@ -804,6 +878,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 "is_gguf": False,
                 # MLX backend sets device="mlx"; lets the UI tag MLX models.
                 "is_mlx": getattr(backend, "device", None) == "mlx",
+                "loaded_auto_map": _loaded_auto_map(backend, mc),
                 "is_audio": getattr(mc, "is_audio", False),
                 "audio_type": getattr(mc, "audio_type", None),
                 "has_audio_input": getattr(mc, "has_audio_input", False),
@@ -832,6 +907,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         model_info[_ctx_field] = int(_ctx_value)
                 except Exception as _ctx_exc:
                     logger.warning("%s forward failed: %s", _ctx_field, _ctx_exc)
+            # The checkpoint actually loaded (an adapter's base, an MLX precision folder), not the repo asked for.
+            model_info["model_type"] = _loaded_model_type(_entry.get("model"))
             # Tri-state: None means the backend does not answer, not False.
             if _entry.get("context_length_enforced") is not None:
                 model_info["context_length_enforced"] = bool(_entry["context_length_enforced"])
@@ -848,6 +925,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "audio_family",
                         "audio_options",
                         "gguf_variant",
+                        "precision_folder",
                         "audio_workflows",
                         "audio_reference_text",
                         "audio_required_inputs",
@@ -855,6 +933,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "audio_options_by_workflow",
                         "audio_workflow_tasks",
                         "audio_server_task",
+                        "audio_separation",
                         "audio_convert",
                         "audio_convert_route",
                         "audio_convert_rules",
@@ -889,7 +968,17 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "mlx_ane_prefill",
                         "mlx_ane_prefill_requested",
                         "mlx_ane_prefill_reason",
+                        "mlx_fast_verify",
+                        "mlx_fast_verify_requested",
+                        "mlx_fast_verify_reason",
                         "mlx_offload",
+                        "disable_vision",
+                        "vision_disabled_by_user",
+                        "reasoning_budget",
+                        "reasoning_budget_message",
+                        "n_ubatch",
+                        "n_batch",
+                        "cache_ram",
                         "chat_template_override_requested",
                         "chat_template_override_reason",
                         "speculative_type",
@@ -957,6 +1046,23 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 **({"failure": failure.payload()} if failure is not None else {}),
             },
         )
+
+
+def _handle_retune(backend, cmd: dict, resp_queue: Any) -> None:
+    try:
+        fields = backend.retune(
+            cmd.get("max_seq_length"),
+            reasoning_budget = cmd.get("reasoning_budget", -1),
+            reasoning_budget_message = cmd.get("reasoning_budget_message", ""),
+            prefill_batch = cmd.get("prefill_batch"),
+            prompt_cache_mib = cmd.get("prompt_cache_mib"),
+        )
+        if fields is not None:
+            fields["can_batch"] = _load_can_batch(backend)
+    except Exception as exc:
+        logger.warning("Could not apply the settings in place: %s", exc)
+        fields = None
+    _send_response(resp_queue, {"type": "retuned", "fields": fields})
 
 
 def _drain_skip_generate(
@@ -1106,18 +1212,39 @@ def _dispatch_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> Non
         _handle_generate(backend, cmd, resp_queue, cancel_event)
 
 
-def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
+def _screenshot_request(backend, tools) -> bool:
+    """Whether a request offering the computer tool can afford precise screenshots: its images reach
+    the processor as taken, since the parent caps all other images."""
+    from core.inference.computer_use import COMPUTER_TOOL_NAME
+    from core.inference.computer_use.budget import affords_precision
+
+    if not _backend_declares(backend, "computer_use") or not any(
+        isinstance(tool, dict) and (tool.get("function") or {}).get("name") == COMPUTER_TOOL_NAME
+        for tool in tools or ()
+    ):
+        return False
+    entry = (getattr(backend, "models", {}) or {}).get(getattr(backend, "active_model_name", None))
+    return affords_precision((entry or {}).get("context_length"))
+
+
+def _decoded_images(
+    backend,
+    encoded,
+    as_taken: bool = False,
+) -> list:
     resize = _resize_image
-    if _active_model_is_deepseek_ocr(backend):
+    if as_taken:
+        resize = lambda image: image  # noqa: E731
+    elif _active_model_is_deepseek_ocr(backend):
         from core.inference.model_ids import DEEPSEEK_OCR_MAX_IMAGE_SIDE
         resize = functools.partial(_resize_image, max_size = DEEPSEEK_OCR_MAX_IMAGE_SIDE)
-    image = None
-    image_b64 = cmd.get("image_base64")
-    if image_b64:
-        image = resize(_decode_image(image_b64))
-    images = [
-        resize(_decode_image(encoded)) for encoded in cmd.get("images_base64") or () if encoded
-    ]
+    return [resize(_decode_image(one)) for one in encoded or () if one]
+
+
+def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
+    screenshots = _screenshot_request(backend, cmd.get("tools"))
+    image = next(iter(_decoded_images(backend, [cmd.get("image_base64")], screenshots)), None)
+    images = _decoded_images(backend, cmd.get("images_base64"), screenshots)
 
     gen_kwargs = {
         "messages": cmd["messages"],
@@ -1146,6 +1273,8 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
 
     if cmd.get("image_ordinal") is not None and _backend_declares(backend, "image_ordinal"):
         gen_kwargs["image_ordinal"] = cmd["image_ordinal"]
+    if screenshots:
+        gen_kwargs["computer_use"] = True
 
     for gated in (
         "seed",
@@ -1179,6 +1308,9 @@ def _handle_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
         backend.diffusion_frame_sink = lambda frame: _send_response(
             resp_queue, {**frame, "request_id": request_id}
         )
+    progress = bool(cmd.get("generation_progress")) and hasattr(backend, "generation_progress_sink")
+    if progress:
+        backend.generation_progress_sink = _progress_sender(resp_queue, request_id)
 
     try:
         gen_kwargs = _generation_kwargs(backend, cmd, cancel_event)
@@ -1232,6 +1364,15 @@ def _handle_generate(backend, cmd: dict, resp_queue: Any, cancel_event) -> None:
     finally:
         if frames:
             backend.diffusion_frame_sink = None
+        if progress:
+            backend.generation_progress_sink = None
+
+
+def _progress_sender(resp_queue: Any, request_id: str):
+    return lambda sample: _send_response(
+        resp_queue,
+        {"type": "generation_progress", "request_id": request_id, "sample": sample},
+    )
 
 
 _COMPLETION_OPTIONS = (
@@ -1310,6 +1451,7 @@ def _handle_prompt_cache_resume(
 def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     """Count prompt tokens for the loaded model and reply with the total."""
     try:
+        screenshots = _screenshot_request(backend, cmd.get("tools"))
         count = backend.count_chat_tokens(
             cmd.get("messages") or [],
             cmd.get("system_prompt") or "",
@@ -1317,6 +1459,8 @@ def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
             enable_thinking = cmd.get("enable_thinking"),
             reasoning_effort = cmd.get("reasoning_effort"),
             preserve_thinking = cmd.get("preserve_thinking"),
+            images = _decoded_images(backend, cmd.get("images_base64"), screenshots),
+            **({"computer_use": True} if screenshots else {}),
         )
     except Exception as exc:
         _send_response(
@@ -1338,6 +1482,17 @@ def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
             "model": backend.active_model_name,
         },
     )
+
+
+def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
+    """Tokens one computer-use screenshot of (width, height) costs; no ``tokens`` when unsupported."""
+    reply = {"type": "image_tokens_response", "request_id": cmd.get("request_id")}
+    try:
+        if _backend_declares(backend, "computer_use"):
+            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]))
+    except Exception as exc:
+        reply["error"] = str(exc)
+    _send_response(resp_queue, reply)
 
 
 def _decline_count_tokens(
@@ -1543,6 +1698,9 @@ class _ResidentBatch:
         rows = cmd.get("rows") or []
         shared = _generation_kwargs(self.backend, cmd, cancel_event)
         shared.pop("cancel_event", None)
+        watched = bool(cmd.get("generation_progress")) and not rows
+        if watched:
+            shared["generation_progress"] = True
         requests = [{**shared, **row} for row in rows] if rows else [shared]
 
         if self.session is None:
@@ -1560,6 +1718,10 @@ class _ResidentBatch:
         handles = [(request_id, row if rows else None) for row in range(len(requests))]
         self._owed[request_id] = None
         prefixes = []
+        watch = getattr(self.session, "watch_progress", None)
+        if watched and callable(watch):
+            # Before admission: a row may prefill while it is admitted.
+            watch(handles[0], _progress_sender(self.resp_queue, request_id))
         try:
             for request, handle in zip(requests, handles):
                 prefixes.append((handle, self.session.admit(request, handle)))
@@ -2080,6 +2242,7 @@ def run_inference_process(
     # Offline auto-detect, run before any HF import: child_env scrubs the parent's scoped guard, so probe here; skipped for filesystem-only loads.
     _probe_model = config["model_name"]
     _probe_base, _probe_needs_hub = _recorded_local_base(_probe_model)
+    _probed_offline = None
     if "HF_HUB_OFFLINE" not in os.environ and (
         _probe_needs_hub or not _hub_targets_are_local(_probe_model, _probe_base)
     ):
@@ -2090,6 +2253,9 @@ def run_inference_process(
             _offline = hf_env_offline()
             if not _offline:
                 _offline = hf_dns_dead()
+            if not _offline and is_apple_silicon():
+                from utils.transformers_version import read_activation_files_ahead
+                read_activation_files_ahead(_probe_model, _config_hf_token(config))
             if not _offline and not hf_probe_disabled():
                 from utils.transformers_version import hf_endpoint_unreachable
 
@@ -2098,6 +2264,7 @@ def run_inference_process(
                     gateway_errors_offline = False,
                     proxy_timeouts_offline = False,
                 )
+                _probed_offline = _offline
             if _offline:
                 os.environ["HF_HUB_OFFLINE"] = "1"
                 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
@@ -2122,7 +2289,13 @@ def run_inference_process(
 
     mark_log_record_continuations()
 
-    apply_gpu_ids(config.get("resolved_gpu_ids"), backend = config.get("device_backend"))
+    # audio.cpp workers only proxy to audiocpp_server: never import torch or transformers.
+    _audio_cpp_worker = bool(config.get("audio_cpp"))
+    apply_gpu_ids(
+        config.get("resolved_gpu_ids"),
+        backend = config.get("device_backend"),
+        rocm_build = config.get("device_is_rocm") if _audio_cpp_worker else None,
+    )
 
     model_name = config["model_name"]
 
@@ -2144,7 +2317,7 @@ def run_inference_process(
 
     _ensure_backend_on_path()
 
-    if is_apple_silicon():
+    if is_apple_silicon() and not _audio_cpp_worker:
         # Non-fatal: fall through with the installed version, but log the cause rather than swallow it.
         try:
             _activate_transformers_version(model_name, _config_hf_token(config))
@@ -2157,13 +2330,35 @@ def run_inference_process(
             )
 
     from utils.hardware import hardware as _hw
+    from utils.utils import hf_env_offline
 
-    _hw.detect_hardware()
+    hub_answers = contextlib.ExitStack()
+    model_info_ahead = None
+    if (
+        is_apple_silicon()
+        and not _native_audio_worker
+        and not hf_env_offline()
+        and (_probe_needs_hub or not _hub_targets_are_local(_probe_model, _probe_base))
+    ):
+        from utils.models.model_config import read_hub_model_info_ahead, shared_hub_model_info
+        hub_answers.enter_context(shared_hub_model_info())
+        model_info_ahead = read_hub_model_info_ahead(model_name, _config_hf_token(config))
+
+    if not _audio_cpp_worker:
+        _hw.detect_hardware()
+    if _hw.DEVICE != _hw.DeviceType.MLX or _native_audio_worker:
+        hub_answers.close()
     if _hw.DEVICE == _hw.DeviceType.MLX and not _native_audio_worker:
         try:
             from core.inference.mlx_inference import MLXInferenceBackend, _init_mlx_distributed
             from utils.models.diffusion_lm import mlx_refusal
+            from utils.models.model_config import shared_hub_model_info
+            from utils.utils import pinned_hf_reachability
 
+            hub_answers.enter_context(pinned_hf_reachability(_probed_offline))
+            hub_answers.enter_context(shared_hub_model_info())
+            if model_info_ahead is not None:
+                model_info_ahead.join()
             refusal = mlx_refusal(model_name, _config_hf_token(config))
             if refusal:
                 raise RuntimeError(refusal)
@@ -2200,10 +2395,13 @@ def run_inference_process(
                 },
             )
             return
+        finally:
+            hub_answers.close()
 
         logger.info("MLX inference subprocess ready, entering command loop")
         batch = _ResidentBatch(backend, resp_queue)
         warmth = _MLXIdleWarmth()
+        warmth.active()
         deferred: list[dict] = []
         stops = _Stops(stop_ledger, resp_queue, batch, deferred)
         waiting = lambda: stops.unread() or not cmd_queue.empty()
@@ -2333,6 +2531,18 @@ def run_inference_process(
                         _decline_count_tokens(cmd, resp_queue, "A generation is in progress.")
                     else:
                         _handle_count_tokens(backend, cmd, resp_queue)
+                elif cmd_type == "image_tokens":
+                    if batch.rows_in_flight:
+                        _send_response(
+                            resp_queue,
+                            {
+                                "type": "image_tokens_response",
+                                "request_id": cmd.get("request_id"),
+                                "error": "A generation is in progress.",
+                            },
+                        )
+                    else:
+                        _handle_image_tokens(backend, cmd, resp_queue)
                 elif cmd_type == "resolve_prompt":
                     _handle_resolve_prompt(backend, cmd, resp_queue)
                 elif cmd_type in _PROMPT_CACHE_RESUME_METHODS:
@@ -2348,6 +2558,11 @@ def run_inference_process(
                     if backend.active_model_name:
                         backend.unload_model(backend.active_model_name)
                     _handle_load(backend, cmd, resp_queue)
+                elif cmd_type == "retune":
+                    batch.cancel_all()
+                    batch.close()
+                    _abandon_held_commands(deferred, resp_queue)
+                    _handle_retune(backend, cmd, resp_queue)
                 elif cmd_type == "unload":
                     batch.cancel_all()
                     batch.close()
@@ -2411,21 +2626,31 @@ def run_inference_process(
                     warmth.active()
         return
 
-    # Gate before the torchao stub; AMD Triton JIT also needs MSVC CRT headers (#7595).
-    if sys.platform == "win32":
-        from core._msvc_env import gate_torch_compile_on_windows
-        gate_torch_compile_on_windows(logger)
+    if not _audio_cpp_worker:
+        # Gate before the torchao stub; AMD Triton JIT also needs MSVC CRT headers (#7595).
+        if sys.platform == "win32":
+            from core._msvc_env import gate_torch_compile_on_windows
+            gate_torch_compile_on_windows(logger)
 
-    # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
-    from core._torchao_stub import install_torchao_windows_rocm_stub
+        # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
+        from core._torchao_stub import install_torchao_windows_rocm_stub
 
-    install_torchao_windows_rocm_stub()
+        install_torchao_windows_rocm_stub()
+
+        # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
+        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+
+        install_windows_rocm_wide_head_sdpa_guard(logger)
 
     # Resolve the base once before activation, gates and install; _lora_base is set only for a genuine adapter, never a full fine-tune's base.
     import json as _json
 
     _ensure_backend_on_path()
-    from utils.transformers_version import _remote_lora_base, _resolve_base_model
+    from utils.transformers_version import (
+        _remote_lora_base,
+        _resolve_base_model,
+        remote_lora_base_scope,
+    )
 
     _hf_token = _config_hf_token(config)
     _lora_base = None
@@ -2440,23 +2665,26 @@ def run_inference_process(
             )
         except Exception:
             _lora_base = None
-    if not _lora_base:
-        _lora_base = _remote_lora_base(model_name, hf_token = _hf_token)
-    # LoRA base, else a full fine-tune's recorded base (its name reveals SSM/sidecar arch).
-    _base = _lora_base or _resolve_base_model(model_name)
+    # One adapter_config.json answer serves this lookup and activation's own.
+    with remote_lora_base_scope():
+        if not _lora_base:
+            _lora_base = _remote_lora_base(model_name, hf_token = _hf_token)
+        # LoRA base, else a full fine-tune's recorded base (its name reveals SSM/sidecar arch).
+        _base = _lora_base or _resolve_base_model(model_name)
 
-    try:
-        _activate_transformers_version(_base, _hf_token)
-    except Exception as exc:
-        _send_response(
-            resp_queue,
-            {
-                "type": "error",
-                "error": f"Failed to activate transformers version: {exc}",
-                "stack": traceback.format_exc(limit = 20),
-            },
-        )
-        return
+        try:
+            if not _audio_cpp_worker:
+                _activate_transformers_version(_base, _hf_token)
+        except Exception as exc:
+            _send_response(
+                resp_queue,
+                {
+                    "type": "error",
+                    "error": f"Failed to activate transformers version: {exc}",
+                    "stack": traceback.format_exc(limit = 20),
+                },
+            )
+            return
 
     # Gates (model and genuine LoRA base only, never a full fine-tune's base), then SSM kernels, both before the transformers import, which snapshots backends.
     _gate_targets = _native_audio_security_targets_or_error(model_name, _hf_token, resp_queue)
@@ -2513,9 +2741,9 @@ def run_inference_process(
 
             from core.inference.inference import InferenceBackend
 
-        import transformers
-
-        logger.info("Subprocess loaded transformers %s", transformers.__version__)
+        if not _audio_cpp_worker:
+            import transformers
+            logger.info("Subprocess loaded transformers %s", transformers.__version__)
 
     except Exception as exc:
         _send_response(
@@ -2588,6 +2816,9 @@ def run_inference_process(
             elif cmd_type == "count_tokens":
                 _decline_count_tokens(cmd, resp_queue)
 
+            elif cmd_type == "image_tokens":
+                _handle_image_tokens(backend, cmd, resp_queue)
+
             elif cmd_type == "resolve_prompt":
                 _handle_resolve_prompt(backend, cmd, resp_queue)
 
@@ -2658,9 +2889,10 @@ def run_inference_process(
 
             elif cmd_type == "shutdown":
                 logger.info("Shutdown command received, exiting")
+                unload = getattr(backend, "unload_model_for_exit", backend.unload_model)
                 for name in list(backend.models.keys()):
                     try:
-                        backend.unload_model(name)
+                        unload(name)
                     except Exception:
                         pass
                 _send_response(
@@ -2669,7 +2901,7 @@ def run_inference_process(
                         "type": "shutdown_ack",
                     },
                 )
-                return
+                _exit_after_shutdown(resp_queue)
 
             else:
                 logger.warning("Unknown command type: %s", cmd_type)

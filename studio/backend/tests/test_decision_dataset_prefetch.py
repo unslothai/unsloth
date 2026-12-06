@@ -1,13 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
+import subprocess
 import sys
+import textwrap
+import time
 from contextvars import ContextVar
+from pathlib import Path
 from queue import Queue
 from threading import Event, current_thread
 from types import ModuleType, SimpleNamespace
 
 import pytest
+
+try:
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
 
 from core.training import decision_trainer as decision
 from utils.account_context import AccountContext, bind_account, current_account_id, reset_account
@@ -120,12 +130,13 @@ def fake_decision_runtime(monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "fixture-token")
     monkeypatch.setattr(import_guards, "ensure_real_packages", lambda *_a: None)
     monkeypatch.setattr(laya_runtime, "_checkpoint_dir", lambda *_a: "local-checkpoint")
-    model = SimpleNamespace()
+    model = SimpleNamespace(rows_problem = lambda *_a: None)
     unsloth = ModuleType("unsloth")
     unsloth.DecisionTrainer = object
     unsloth.FastDecisionModel = model
     unsloth.is_bfloat16_supported = lambda: False
     monkeypatch.setitem(sys.modules, "unsloth", unsloth)
+    use_muon_stand_in(monkeypatch)
     monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
     transformers = ModuleType("transformers")
     transformers.TrainingArguments = object
@@ -210,6 +221,207 @@ def test_raw_rows_overlap_checkpoint_and_model_load_but_preparation_waits(
             "Loading dataset..."
         )
     assert messages[-1] == "Preparing decision rows..."
+
+
+def _decision_config(**overrides):
+    return {
+        "model_name": "example/decision",
+        "decision_layout": "clef",
+        "training_type": "Full Finetuning",
+        "random_seed": 7,
+        "gradient_checkpointing": "none",
+        **overrides,
+    }
+
+
+def test_unusable_local_rows_fail_before_the_model_is_touched(fake_decision_runtime, tmp_path):
+    model_api, worker = fake_decision_runtime
+    touched = []
+    dataset = tmp_path / "decisions.jsonl"
+    dataset.write_text('{"state": "only a state"}\n', encoding = "utf-8")
+    model_api.rows_problem = lambda rows, clef, validate: "row 1 needs state, questions and gold"
+    worker._load_embedding_hf_dataset = None
+    worker._download_decision_checkpoint = lambda *_a: touched.append("download")
+    model_api.from_pretrained = lambda *_a, **_kw: touched.append("load")
+
+    config = _decision_config(local_datasets = [str(dataset)], eval_steps = 0)
+    with pytest.raises(ValueError, match = "No usable decisions in the dataset .row 1 needs state"):
+        decision._run(Queue(), Queue(), config, "unused-output")
+    assert touched == []
+
+
+def test_unusable_hub_rows_end_a_model_download_in_progress(fake_decision_runtime, monkeypatch):
+    model_api, worker = fake_decision_runtime
+    downloading, release = Event(), Event()
+    loaded = []
+
+    def load_rows(*_a):
+        assert downloading.wait(3)
+        return [{"state": "only a state"}], None
+
+    def download(*_a):
+        downloading.set()
+        release.wait(3)
+
+    monkeypatch.setattr(decision, "_load_rows", load_rows)
+    model_api.rows_problem = lambda rows, clef, validate: "row 1 has no gold"
+    worker._download_decision_checkpoint = download
+    model_api.from_pretrained = lambda *_a, **_kw: loaded.append(release.is_set())
+    try:
+        with pytest.raises(ValueError, match = "row 1 has no gold"):
+            decision._run(Queue(), Queue(), _decision_config(), "unused-output")
+        assert not release.is_set() and loaded == []
+        assert decision._abandoned_downloads[-1].is_alive()
+    finally:
+        release.set()
+        while decision._abandoned_downloads:
+            decision._abandoned_downloads.pop().join(3)
+
+
+# Expected = transformers 5.22.1 TrainingArguments.get_warmup_steps.
+@pytest.mark.parametrize(
+    "ratio, max_steps, expected",
+    [(0.05, 10, 1), (0.03, 15, 1), (0.1, 25, 3), (0.1, 45, 5), (0.15, 30, 5)],
+)
+def test_warmup_ratio_rounds_up_like_transformers(
+    fake_decision_runtime, monkeypatch, ratio, max_steps, expected
+):
+    model_api, _ = fake_decision_runtime
+    seen = {}
+
+    class ReachedArguments(Exception):
+        pass
+
+    def training_arguments(**arguments):
+        seen.update(arguments)
+        raise ReachedArguments
+
+    monkeypatch.setattr(sys.modules["transformers"], "TrainingArguments", training_arguments)
+    torch_cuda = SimpleNamespace(is_available = lambda: False)
+    monkeypatch.setattr(sys.modules["torch"], "cuda", torch_cuda, raising = False)
+    monkeypatch.setattr(decision, "_load_rows", lambda *_a: ([{"state": "row"}], None))
+    monkeypatch.setattr(decision, "_is_mlx", lambda: False)
+    model_api.from_pretrained = lambda *_a, **_kw: (object(), object())
+    model_api.build_dataset = lambda *_a: (
+        [{"state": "row"}],
+        {"total": 1, "skipped": 0, "reason": None, "json_text_states": 0},
+    )
+    model_api.split_holdout = lambda items, seed: (items, [])
+    config = _decision_config(
+        batch_size = 1,
+        gradient_accumulation_steps = 1,
+        max_steps = max_steps,
+        num_epochs = 1,
+        learning_rate = 1e-4,
+        weight_decay = 0.0,
+        lr_scheduler_type = "linear",
+        optim = "adamw_torch",
+        warmup_steps = None,
+        warmup_ratio = ratio,
+        max_grad_norm = None,
+        eval_steps = None,
+        enable_wandb = False,
+    )
+    with pytest.raises(ReachedArguments):
+        decision._run(Queue(), Queue(), config, "unused-output")
+    assert seen["warmup_steps"] == expected
+
+
+def test_json_text_states_warn_before_no_decisions(fake_decision_runtime, monkeypatch):
+    model_api, _ = fake_decision_runtime
+    train, held_out = [{"state": "[1, 2]"}], [{"state": '{"b": 1, "a": 2}'}] * 2
+    monkeypatch.setattr(decision, "_load_rows", lambda *_a: (train, held_out))
+    model_api.from_pretrained = lambda *_a, **_kw: (object(), object())
+
+    def build(rows, *_a):
+        # Both splits hold JSON text, so the warning counts each.
+        counted = len(rows)
+        return [], {"total": 1, "skipped": 1, "reason": "does not fit", "json_text_states": counted}
+
+    model_api.build_dataset = build
+    events = Queue()
+    decision._run(events, Queue(), _decision_config(), "unused-output")
+    sent = [event for event in events.queue if event["type"] in ("warning", "error")]
+    # Every row stopped fitting, yet the warning that explains why reaches the UI.
+    assert [event["type"] for event in sent] == ["warning", "error"]
+    assert "states that read differently from the object they hold: 3." in sent[0]["message"]
+
+
+def test_an_abandoned_download_does_not_hold_the_worker_open(tmp_path):
+    script = textwrap.dedent(
+        """
+        import multiprocessing, threading, time
+        from concurrent.futures import ThreadPoolExecutor
+        from core.training import decision_trainer, worker
+
+        def download():
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(time.sleep, [30] * 4))
+
+        thread = threading.Thread(target = download, daemon = True)
+        thread.start()
+        decision_trainer._abandoned_downloads.append(thread)
+        events = multiprocessing.get_context("spawn").Queue()
+        events.put({"type": "error", "error": "bad rows"})
+        # The in-process MLX adapter: a plain queue, or any call off the main thread, must return.
+        import queue
+        worker._end_abandoned_decision_download(queue.Queue())
+        caller = threading.Thread(target = worker._end_abandoned_decision_download, args = (events,))
+        caller.start()
+        caller.join()
+        print("host survived", flush = True)
+        worker._end_abandoned_decision_download(events)
+        """
+    )
+    backend = Path(__file__).resolve().parents[1]
+    started = time.monotonic()
+    # A file, not a pipe: the queue's resource tracker would hold a pipe open past the child.
+    log = tmp_path / "child.log"
+    with log.open("w") as out:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script], cwd = backend, stdout = out, stderr = subprocess.STDOUT
+        )
+        try:
+            returncode = proc.wait(timeout = 25)
+        finally:
+            proc.kill()
+    assert returncode == 0, log.read_text()[-2000:]
+    assert "host survived" in log.read_text()
+    assert time.monotonic() - started < 25
+
+
+def test_a_bad_jsonl_line_names_its_file_and_line(tmp_path):
+    good = json.dumps({"state": "fine"})
+    dataset = tmp_path / "decisions.jsonl"
+    dataset.write_text(f"{good}\n\n{good}\n{{broken\n", encoding = "utf-8")
+    with pytest.raises(ValueError, match = r"Invalid JSON at decisions\.jsonl:4: "):
+        decision._read_local_rows([str(dataset)], None, _no_stop)
+
+
+def test_an_empty_jsonl_shard_beside_real_rows_is_skipped(tmp_path):
+    (tmp_path / "a.jsonl").write_text(json.dumps({"state": "fine"}) + "\n", encoding = "utf-8")
+    (tmp_path / "b.jsonl").write_text("", encoding = "utf-8")
+    (tmp_path / "c.jsonl").write_text("\n", encoding = "utf-8")
+    rows = decision._read_local_rows([str(tmp_path)], None, _no_stop)
+    assert rows == [{"state": "fine"}]
+
+
+def test_a_bad_line_in_an_upload_names_the_file_as_it_was_uploaded(tmp_path):
+    dataset = tmp_path / f"{'a1' * 16}_decisions.jsonl"
+    dataset.write_text('{"state": "fine"}\n{broken\n', encoding = "utf-8")
+    with pytest.raises(ValueError, match = r"Invalid JSON at decisions\.jsonl:2: "):
+        decision._read_local_rows([str(dataset)], None, _no_stop)
+
+
+def test_a_bad_first_line_and_a_pretty_printed_file_report_the_real_line(tmp_path):
+    first = tmp_path / "first.jsonl"
+    first.write_text('{broken\n{"state": "fine"}\n', encoding = "utf-8")
+    pretty = tmp_path / "pretty.json"
+    pretty.write_text('[\n  {"state": "fine"},\n  {"state": }\n]\n', encoding = "utf-8")
+    with pytest.raises(ValueError, match = r"first\.jsonl:1: "):
+        decision._read_local_rows([str(first)], None, _no_stop)
+    with pytest.raises(ValueError, match = r"pretty\.json:3: "):
+        decision._read_local_rows([str(pretty)], None, _no_stop)
 
 
 def test_prefetch_keeps_strict_cached_splits_bounds_revision_and_token(monkeypatch):

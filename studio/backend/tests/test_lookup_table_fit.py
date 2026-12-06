@@ -24,6 +24,7 @@ from test_llama_cpp_placement import (  # noqa: F401, I001 -- fixtures by name
     _cache_launch,
     _discrete_linux_host,
     _moe_cache_host,
+    _pinned_host_ram,
 )
 from test_offload_planner import _StubReader, _StubTensor, _shard_fields, _shard_tensors
 
@@ -388,11 +389,22 @@ def test_a_stale_spelling_from_another_build_is_not_the_users_choice(
     assert _lazy_values(_flash_next_launch(tmp_path)[1]) == ["off"]
 
 
-def test_the_resident_table_is_charged_once_in_the_load_mode_fit(tmp_path, _moe_cache_host):
+def test_the_resident_table_is_charged_once_in_the_load_mode_fit(
+    tmp_path, _moe_cache_host, monkeypatch
+):
     """After the resident verdict the table moves from the pooled weights to host-only RAM."""
+    # Without the MoE cache: with it the table is read lazily so RAM can pin the experts.
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
     _backend, cmd = _flash_next_launch(tmp_path, ram_gib = 72)
     assert _lazy_values(cmd) == ["off"], cmd
     assert _arg(cmd, "--load-mode") == "none", cmd
+
+
+def test_the_moe_cache_reads_the_table_lazily_to_pin_the_experts(tmp_path, _moe_cache_host):
+    """About a third of the experts stay resident here: the cache is admitted and the table is read lazily."""
+    _backend, cmd = _flash_next_launch(tmp_path, ram_gib = 72)
+    assert _arg(cmd, "--moe-cache-mib") == "auto", cmd
+    assert _lazy_values(cmd) == [], cmd
 
 
 def test_a_retry_hands_the_table_back_to_llama_cpp():
@@ -1198,3 +1210,73 @@ def test_a_compact_device_maps_through_the_planned_mask(monkeypatch):
     # The parent's numbering: ROCm0 is the discrete card; the child's mask [1]: ROCm0 is the APU.
     assert backend._lazy_auto_resolves_off(**common) is False
     assert backend._lazy_auto_resolves_off(**common, child_gpu_order = [1]) is True
+
+
+# Qwen4-35B-A3B UD-Q4_K_XL, read from the GGUF header: 33.75 GiB with a 10.73 GiB per-layer table.
+QWEN4_35B_TOTAL = 36_239_364_384
+QWEN4_35B_NAMED = {
+    PLE: 11_520_258_048,
+    "token_embd.weight": 286_064_640,
+    "output.weight": 417_177_600,
+}
+# Two 32 GiB R9700s and a Ryzen APU, as ROCm reports them on Windows (APU total published as 0).
+_TWO_DGPUS_AND_AN_APU = [(0, 32_473, 32_624), (1, 32_473, 32_624), (2, 35_926, 0)]
+
+
+def _qwen4_beside_an_apu(
+    tmp_path,
+    monkeypatch,
+    *,
+    size = QWEN4_35B_TOTAL,
+    **kwargs,
+):
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {2}))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_resolve_visible_physical_ids", staticmethod(lambda: [0, 1, 2])
+    )
+    stub = placement._moe_backend
+
+    def real_apu_check(*args, **kw):
+        backend, gguf = stub(*args, **kw)
+        backend._amd_apu_wants_unified_memory = LlamaCppBackend._amd_apu_wants_unified_memory
+        return backend, gguf
+
+    monkeypatch.setattr(placement, "_moe_backend", real_apu_check)
+    return _cache_launch(
+        tmp_path,
+        size_gib = size / GIB,
+        memory = _TWO_DGPUS_AND_AN_APU,
+        ram_gib = 62,
+        expert_gib = 20.44,
+        lazy = QWEN4_35B_NAMED,
+        arch = "qwen4exp",
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("n_ctx", [65_536, 104_192])
+def test_auto_keeps_qwen4_on_one_card_beside_an_apu(tmp_path, _moe_cache_host, monkeypatch, n_ctx):
+    """The tables stay in host RAM on a dGPU-only pick, so 23 GiB of weights fit one 32 GiB card."""
+    backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, n_ctx = n_ctx)
+    assert _arg(cmd, "--fit") == "off", cmd
+    assert backend._child_gpu_physical_ids == (0,)
+
+
+@pytest.mark.parametrize("card", [0, 1])
+def test_a_picked_card_beside_an_apu_does_not_pay_for_the_tables(
+    tmp_path, _moe_cache_host, monkeypatch, card
+):
+    """An APU the pick leaves out does not put the lookup tables in VRAM."""
+    backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, gpu_ids = [card], n_ctx = 104_192)
+    assert _arg(cmd, "--fit") == "off", cmd
+    assert _arg(cmd, "-ngl") == "-1", cmd
+    assert backend._child_gpu_physical_ids == (card,)
+
+
+def test_a_model_too_big_for_one_card_still_splits_over_the_dgpus(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    """12 GiB more weights than one card holds once the tables are off: two dGPUs, still no APU."""
+    backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, size = QWEN4_35B_TOTAL + 12 * GIB)
+    assert _arg(cmd, "--fit") == "off", cmd
+    assert backend._child_gpu_physical_ids == (0, 1)

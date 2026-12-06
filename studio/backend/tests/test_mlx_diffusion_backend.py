@@ -612,6 +612,51 @@ def test_quant_plan_shrinks_monotonically_with_the_budget(monkeypatch):
     assert seen == {(8, 0), (8, 8), (8, 4), (4, 0), (4, 8), (4, 4)}
 
 
+def test_dense_bit_ladder_per_config(monkeypatch):
+    _clear_quant_env(monkeypatch)
+    assert ZIMAGE.mlx_min_dense_bits == (("z-image", 8),)
+    # The undistilled base never drops its dense tensors to 4 bits.
+    assert mb.dense_bit_options(ZIMAGE, "z-image-turbo") == (0, 8, 4)
+    assert mb.dense_bit_options(None, "z-image") == (0, 8, 4)
+    assert mb.dense_bit_options(ZIMAGE, "z-image") == (0, 8)
+    base = mb.dense_bit_options(ZIMAGE, "z-image")
+    seen = set()
+    for tenth in range(220, 40, -1):
+        plan = mb.plan_quantization(
+            budget_bytes = int(tenth / 10 * GIB),
+            transformer_bytes = ZIMAGE_Q4_0,
+            text_encoder_bf16_bytes = ZIMAGE_TE_BF16,
+            vae_bytes = ZIMAGE_VAE,
+            dense_options = base,
+        )
+        seen.add((plan.te_bits, plan.dense_bits))
+    assert seen == {(8, 0), (8, 8), (4, 0), (4, 8)}
+    assert mb.dense_bits(8 * GIB) == 4 and mb.dense_bits(8 * GIB, options = base) == 8
+    assert mb.dense_bits(64 * GIB, options = base) == 0
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX_DENSE_BITS", "4")
+    assert mb.dense_bits(8 * GIB, options = base) == 4
+    plan = mb.plan_quantization(
+        budget_bytes = int(5.33 * GIB),
+        transformer_bytes = ZIMAGE_Q4_0,
+        text_encoder_bf16_bytes = ZIMAGE_TE_BF16,
+        dense_options = base,
+    )
+    assert plan.dense_bits == 4
+
+
+@pytest.mark.parametrize(
+    "base_repo, dense",
+    [("Tongyi-MAI/Z-Image-Turbo", 4), ("Tongyi-MAI/Z-Image", 8)],
+)
+def test_load_keeps_base_dense_tensors_above_4_bits(env, monkeypatch, base_repo, dense):
+    backend, runtime, calls = env
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_DENSE_BITS", raising = False)
+    monkeypatch.setattr(mb, "_total_ram_bytes", lambda: 8 * GIB)
+    assert _load(backend, base_repo = base_repo)["phase"] == "ready"
+    assert calls["dense_bits"] == dense
+    assert backend.status()["mlx"]["dense_bits"] == dense
+
+
 def test_quant_plan_env_pins_one_axis(monkeypatch):
     _clear_quant_env(monkeypatch)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX_TE_BITS", "16")
@@ -711,6 +756,23 @@ def test_decode_headroom_follows_the_decode_path(monkeypatch):
     assert mb.decode_headroom_bytes(_Tiles()) == mb.UNTILED_DECODE_HEADROOM_BYTES
 
 
+def test_decode_headroom_with_strip_decode_forced_off_reserves_the_whole_image_block_decode(
+    monkeypatch,
+):
+    class _Strips:
+        def vae_tiled(self):
+            return False
+
+        def decodes_in_strips(self):
+            return True
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX_VAE_TILING", "0")
+    expected = max(mb.ACTIVATION_HEADROOM_BYTES, mb.full_decode_bytes(1024, 1024))
+    assert mb.decode_headroom_bytes(_Strips()) == expected
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_VAE_TILING")
+    assert mb.decode_headroom_bytes(_Strips()) == mb.ACTIVATION_HEADROOM_BYTES
+
+
 def test_unquantizable_text_encoder_tensors_stay_full_size(monkeypatch, tmp_path):
     """Norms, biases and odd-width weights are not quantized by the runtime, so the plan keeps them at bf16."""
     _clear_quant_env(monkeypatch)
@@ -784,6 +846,57 @@ def test_policy_helpers(monkeypatch):
     assert mb.compute_precision_name("Apple M3 Pro") == "bfloat16"
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX_PRECISION", "bf16")
     assert mb.compute_precision_name("Apple M1") == "bfloat16"
+
+
+@pytest.mark.parametrize(
+    "chip, model_config, expected",
+    [
+        # Turbo keeps M1 / M2 float16 (mflux's float16 headroom holds it); the undistilled base overflows it.
+        ("Apple M1 (Virtual)", "z-image-turbo", "float16"),
+        ("Apple M2 Max", "z-image-turbo", "float16"),
+        ("Apple M1 (Virtual)", "z-image", "bfloat16"),
+        ("Apple M2 Max", "z-image", "bfloat16"),
+        ("Apple M3 Pro", "z-image", "bfloat16"),
+        ("Apple M4", "z-image-turbo", "bfloat16"),
+    ],
+)
+def test_precision_honours_fp16_incompatible(monkeypatch, chip, model_config, expected):
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_PRECISION", raising = False)
+    assert ZIMAGE.fp16_incompatible and ZIMAGE.mlx_fp16_configs == ("z-image-turbo",)
+    assert mb.compute_precision_name(chip, ZIMAGE, model_config) == expected
+
+
+def test_precision_fp16_flag_scope(monkeypatch):
+    import dataclasses
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_PRECISION", raising = False)
+    assert mb.compute_precision_name("Apple M1") == "float16"
+    plain = dataclasses.replace(ZIMAGE, fp16_incompatible = False, mlx_fp16_configs = ())
+    assert mb.compute_precision_name("Apple M1", plain, "z-image") == "float16"
+    # Flagged with nothing measured clean: every config computes in bfloat16.
+    strict = dataclasses.replace(ZIMAGE, mlx_fp16_configs = ())
+    assert mb.compute_precision_name("Apple M2", strict, "z-image-turbo") == "bfloat16"
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX_PRECISION", "fp16")
+    assert mb.compute_precision_name("Apple M1", ZIMAGE, "z-image") == "float16"
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX_PRECISION", "bf16")
+    assert mb.compute_precision_name("Apple M1", ZIMAGE, "z-image-turbo") == "bfloat16"
+
+
+@pytest.mark.parametrize(
+    "base_repo, config, precision",
+    [
+        ("Tongyi-MAI/Z-Image-Turbo", "z-image-turbo", "float16"),
+        ("Tongyi-MAI/Z-Image", "z-image", "bfloat16"),
+    ],
+)
+def test_load_picks_precision_per_config_on_m1(env, monkeypatch, base_repo, config, precision):
+    backend, runtime, _calls = env
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_PRECISION", raising = False)
+    monkeypatch.setattr(mb, "_chip_name", lambda: "Apple M1 (Virtual)")
+    assert _load(backend, base_repo = base_repo)["phase"] == "ready"
+    assert runtime.builds[-1]["model_config"] == config
+    assert runtime.builds[-1]["precision"] == precision
+    assert backend.status()["mlx"]["precision"] == precision
 
 
 _GIB = 1024**3
@@ -983,8 +1096,7 @@ def test_generate_rejects_sizes_beyond_the_family_limits(env):
 
 
 def test_a_failed_generation_does_not_pin_the_model(env):
-    # Any error raised inside the render holds the model in its frames; a caller or logger that
-    # keeps the exception must not keep the model alive past unload().
+    # Render errors hold the model in its frames; a kept exception must not outlive unload().
     import gc
     import weakref
 
@@ -1133,9 +1245,8 @@ def test_base_fetch_is_cancellable_between_files(monkeypatch):
 
 @pytest.mark.parametrize("predicted", ["mlx", None])
 def test_the_load_route_takes_the_gpu_arbiter_for_mlx_on_a_cpu_torch_host(monkeypatch, predicted):
-    # torch can resolve "cpu" on an Apple-Silicon Mac, but MLX still drives the Apple GPU: the route
-    # must evict / own the GPU through the arbiter instead of releasing it. Also when the prediction
-    # failed and only the activation says MLX.
+    # torch may resolve cpu on Apple Silicon, but MLX drives the GPU: take the arbiter rather than
+    # release it, even when prediction failed and only activation says MLX
     import asyncio
     import types
     from unittest.mock import create_autospec
@@ -2007,6 +2118,72 @@ def test_the_renderer_sees_the_shared_pool_beside_a_chat_model(monkeypatch):
     assert runtime.free_working_set_bytes() == 88 * _GIB
 
 
+def _fake_block_decoder(monkeypatch):
+    import sys
+    import types
+
+    class _VAEBlockDecoder:
+        LEGACY = "legacy"
+        LOW_MEMORY = "low_memory"
+        FULL_PRECISION = "full_precision"
+
+    module = types.ModuleType("mflux.models.common.vae.block_decoder")
+    module.VAEBlockDecoder = _VAEBlockDecoder
+    monkeypatch.setitem(sys.modules, "mflux.models.common.vae.block_decoder", module)
+    tiling = types.ModuleType("mflux.models.common.vae.tiling_config")
+    tiling.TilingConfig = None
+    monkeypatch.setitem(sys.modules, "mflux.models.common.vae.tiling_config", tiling)
+
+
+@pytest.mark.parametrize(
+    "side, free_gib, env, priced, mode",
+    [
+        (1024, 40.0, None, False, "full_precision"),
+        (1024, 2.0, None, False, "low_memory"),
+        (512, 2.0, None, False, "low_memory"),
+        (512, 4.0, None, False, "full_precision"),
+        (1024, 40.0, None, True, "low_memory"),
+        (512, 40.0, "1", False, "low_memory"),
+        (2048, 0.5, "0", False, "full_precision"),
+    ],
+)
+def test_mflux_024_picks_strips_or_the_whole_image_decode_instead_of_tiles(
+    monkeypatch, side, free_gib, env, priced, mode
+):
+    """mflux 0.24 ignores TilingConfig for Z-Image; Studio sets the VAE's decode_mode instead."""
+    import types
+
+    import core.inference.gpu_residency as gr
+
+    _fake_block_decoder(monkeypatch)
+    if env is None:
+        monkeypatch.delenv(mb.VAE_TILING_ENV, raising = False)
+    else:
+        monkeypatch.setenv(mb.VAE_TILING_ENV, env)
+    monkeypatch.setattr(gr, "metal_media_priced", lambda: priced)
+    runtime = mb.MfluxRuntime()
+    monkeypatch.setattr(runtime, "free_working_set_bytes", lambda: int(free_gib * _GIB))
+    model = types.SimpleNamespace(
+        tiling_config = "stale", vae = types.SimpleNamespace(decode_mode = "low_memory")
+    )
+    runtime._plan_vae_tiling(model, side, side)
+    assert model.vae.decode_mode == mode
+    assert model.tiling_config is None
+    assert runtime.vae_tiled() is (mode == "low_memory")
+
+
+# (side, full_precision GiB, low_memory GiB) above the weights, the largest of three runs: mflux 0.24 Z-Image VAE,
+# bf16, Apple M1 (Virtual) via Metal, macos-15.
+_MFLUX_024_DECODE_GIB = ((512, 2.07, 0.47), (768, 4.61, 0.79), (1024, 6.30, 1.34))
+
+
+def test_strip_and_whole_image_decode_estimates_match_the_metal_measurements():
+    for side, full_gib, strip_gib in _MFLUX_024_DECODE_GIB:
+        assert full_gib <= mb.full_decode_bytes(side, side) / _GIB < full_gib + 1.0
+        assert abs(mb.strip_decode_bytes(side, side) / _GIB - strip_gib) < 0.05
+    assert mb.strip_decode_bytes(1024, 1024) <= mb.ACTIVATION_HEADROOM_BYTES
+
+
 @pytest.mark.parametrize("priced, free_gib, expected", [(True, 40.0, True), (False, 40.0, False)])
 def test_a_priced_media_model_on_metal_always_tiles(monkeypatch, priced, free_gib, expected):
     """Its price reserved the tiled decode, and a chat model may join on it while this render runs."""
@@ -2030,3 +2207,331 @@ def test_a_priced_media_model_on_metal_always_tiles(monkeypatch, priced, free_gi
     model = types.SimpleNamespace(tiling_config = None)
     runtime._plan_vae_tiling(model, 1024, 1024)
     assert runtime.vae_tiled() is expected
+
+
+# ── Int8 Prefill on the DiT (unsloth_zoo's M5 int8-activation route) ──────────
+
+
+class FakeVerdict(tuple):
+    """Shaped like unsloth_zoo's Int8PrefillStatus (available, reason, projections)."""
+
+    def __new__(cls, available, reason, projections):
+        return super().__new__(cls, (available, reason, projections))
+
+
+class FakeTransformer:
+    def __init__(self):
+        # mflux leaves its modules in nn.Module's default training mode.
+        self.training = True
+
+    def eval(self):
+        self.training = False
+        return self
+
+    def train(self, mode = True):
+        self.training = bool(mode)
+        return self
+
+
+class FakeModel(dict):
+    def __init__(self, config):
+        super().__init__(model = config)
+        self.transformer = FakeTransformer()
+
+
+class FakeZoo:
+    def __init__(
+        self,
+        verdict = (True, "", 239),
+        available_error = None,
+        scope_error = None,
+    ):
+        self.verdict = FakeVerdict(*verdict)
+        self.available_error = available_error
+        self.scope_error = scope_error
+        self.entered = []
+        self.active = 0
+
+    def int8_prefill_available(self, model):
+        if self.available_error is not None:
+            raise self.available_error
+        return self.verdict
+
+    def nax_quantized_linear(
+        self,
+        model,
+        int8_prefill = None,
+    ):
+        zoo = self
+
+        class _Scope:
+            def __enter__(self):
+                if zoo.scope_error is not None:
+                    raise zoo.scope_error
+                zoo.entered.append((model, int8_prefill))
+                zoo.active += 1
+                return model
+
+            def __exit__(self, *exc):
+                zoo.active -= 1
+                return False
+
+        return _Scope()
+
+
+class Int8FakeRuntime(FakeRuntime):
+    def __init__(
+        self,
+        zoo,
+        preverify_error = None,
+        verified = None,
+    ):
+        super().__init__()
+        self.zoo = zoo
+        self.preverify_error = preverify_error
+        self.verified = verified
+        self.preverifies = []
+        self.seen_in_generate = []
+
+    def build(self, model_path, *, model_config, precision, te_bits):
+        super().build(model_path, model_config = model_config, precision = precision, te_bits = te_bits)
+        return FakeModel(model_config)
+
+    def int8_prefill_preverify(self, model, scope):
+        with scope(model.transformer, int8_prefill = True):
+            self.preverifies.append(
+                dict(training = model.transformer.training, active = self.zoo.active)
+            )
+            if self.preverify_error is not None:
+                raise self.preverify_error
+        return {
+            "shapes": 8,
+            "verified": 8 if self.verified is None else self.verified,
+            "projections": 239,
+        }
+
+    def apply_loras(self, model, loras):
+        super().apply_loras(model, loras)
+        # mflux's LoRA wrappers are new modules: they start in training mode.
+        if loras:
+            model.transformer.training = True
+
+    def generate(self, model, **kw):
+        self.seen_in_generate.append(
+            dict(
+                active = self.zoo.active,
+                training = model.transformer.training,
+                loras = list(model.get("loras", [])),
+            )
+        )
+        return super().generate(model, **kw)
+
+
+@pytest.fixture
+def int8_env(env, monkeypatch):
+    backend, _runtime, calls = env
+    zoo = FakeZoo()
+    runtime = Int8FakeRuntime(zoo)
+    backend.runtime_factory = lambda: runtime
+    monkeypatch.setattr(mb, "_int8_prefill_zoo", lambda: (zoo, ""))
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, "auto")
+    return backend, runtime, zoo
+
+
+def _int8_status(backend):
+    st = backend.status()
+    return st["mlx"]["int8_prefill"], st
+
+
+def test_int8_prefill_auto_engages_evals_and_preverifies_inside_the_scope(int8_env):
+    backend, runtime, zoo = int8_env
+    assert _load(backend)["phase"] == "ready"
+    info, st = _int8_status(backend)
+    assert info["engaged"] is True and info["mode"] == "auto"
+    assert info["projections"] == 239 and info["verified_shapes"] == 8
+    assert info["reason"] == ""
+    # The eager pre-verify ran once, in eval mode, inside the zoo scope.
+    assert runtime.preverifies == [dict(training = False, active = 1)]
+    assert "mlx_int8_prefill" in st["speed_optims"]
+    assert st["resolved"]["mlx_int8_prefill"]["value"] is True
+    assert st["resolved"]["mlx_int8_prefill"]["source"] == "explicit"
+    backend.generate(prompt = "p", steps = 2, seed = 1, batch_size = 2)
+    # Every render runs inside the scope, with int8_prefill on, in eval mode.
+    assert [g["active"] for g in runtime.seen_in_generate] == [1, 1]
+    assert all(g["training"] is False for g in runtime.seen_in_generate)
+    model = backend._state.model
+    assert zoo.entered[-1] == (model.transformer, True)
+    assert zoo.active == 0
+    assert all(img.get("int8_prefill") is True for img in backend.last_timings["images"])
+
+
+def test_int8_prefill_is_off_unless_asked(int8_env, monkeypatch):
+    # Lossy at the image level (LPIPS 0.061 on 24 Z-Image prompts for 1.09x), so an unset env stays on the stock path.
+    backend, runtime, zoo = int8_env
+    monkeypatch.delenv(mb.INT8_PREFILL_ENV, raising = False)
+    assert _load(backend)["phase"] == "ready"
+    info, st = _int8_status(backend)
+    assert info["engaged"] is False and info["mode"] == "off"
+    assert runtime.preverifies == [] and zoo.entered == []
+    assert backend._state.model.transformer.training is True
+    assert "mlx_int8_prefill" not in st["speed_optims"]
+    backend.generate(prompt = "p", steps = 1, seed = 1)
+    assert runtime.seen_in_generate[-1]["active"] == 0
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_int8_prefill_off_is_the_stock_path(int8_env, monkeypatch, value):
+    backend, runtime, zoo = int8_env
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, value)
+    assert _load(backend)["phase"] == "ready"
+    info, st = _int8_status(backend)
+    assert info["engaged"] is False and info["mode"] == "off" and info["reason"] == "disabled"
+    assert runtime.preverifies == []
+    # Stock means stock: the training flag is left as mflux set it.
+    assert backend._state.model.transformer.training is True
+    assert "mlx_int8_prefill" not in st["speed_optims"]
+    assert st["resolved"]["mlx_int8_prefill"]["source"] == "explicit"
+    backend.generate(prompt = "p", steps = 1, seed = 1)
+    assert runtime.seen_in_generate[-1]["active"] == 0 and zoo.entered == []
+
+
+@pytest.mark.parametrize(
+    "verdict, reason",
+    [
+        ((False, "nax_unavailable", 0), "nax_unavailable"),
+        ((False, "no_eligible_projections", 0), "no_eligible_projections"),
+    ],
+)
+@pytest.mark.parametrize("mode", [None, "1"])
+def test_int8_prefill_stays_off_where_the_zoo_says_it_cannot_run(
+    int8_env, monkeypatch, verdict, reason, mode
+):
+    backend, runtime, zoo = int8_env
+    zoo.verdict = FakeVerdict(*verdict)
+    if mode is not None:
+        monkeypatch.setenv(mb.INT8_PREFILL_ENV, mode)
+    assert _load(backend)["phase"] == "ready"
+    info, st = _int8_status(backend)
+    assert info["engaged"] is False and info["reason"] == reason
+    assert runtime.preverifies == []
+    assert backend._state.model.transformer.training is True
+    expected = "unsupported" if mode == "1" else "applied"
+    assert st["resolved"]["mlx_int8_prefill"]["status"] == expected
+    backend.generate(prompt = "p", steps = 1, seed = 1)
+    assert runtime.seen_in_generate[-1]["active"] == 0
+
+
+def test_a_zoo_without_the_api_or_a_failed_import_is_off_with_a_reason(env, monkeypatch):
+    import sys
+    import types
+
+    backend, runtime, _calls = env
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, "auto")
+    # Old zoo: nax_quantized_linear without int8_prefill.
+    old = types.ModuleType("unsloth_zoo.mlx.inference")
+    old.nax_quantized_linear = lambda model: None
+    old.int8_prefill_available = lambda model: (True, "", 1)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.inference", old)
+    zoo, reason = mb._int8_prefill_zoo()
+    assert zoo is None and reason == "unsupported_zoo"
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.inference", None)
+    zoo, reason = mb._int8_prefill_zoo()
+    assert zoo is None and reason.startswith("zoo_unavailable")
+    assert _load(backend)["phase"] == "ready"
+    info, _st = _int8_status(backend)
+    assert info["engaged"] is False
+    assert info["reason"] in ("unsupported_runtime",) or info["reason"].startswith(
+        "zoo_unavailable"
+    )
+
+
+def test_a_preverify_exception_falls_back_to_stock_without_failing_the_load(int8_env):
+    backend, runtime, zoo = int8_env
+    runtime.preverify_error = RuntimeError("kernel build failed")
+    assert _load(backend)["phase"] == "ready"
+    info, st = _int8_status(backend)
+    assert info["engaged"] is False
+    assert info["reason"].startswith("preverify_failed") and "kernel build failed" in info["reason"]
+    # The training flag mflux left is restored: the render is the stock one.
+    assert backend._state.model.transformer.training is True
+    assert zoo.active == 0
+    backend.generate(prompt = "p", steps = 1, seed = 1)
+    assert runtime.seen_in_generate[-1]["active"] == 0
+
+
+def test_an_availability_probe_exception_falls_back(int8_env):
+    backend, runtime, zoo = int8_env
+    zoo.available_error = ValueError("boom")
+    assert _load(backend)["phase"] == "ready"
+    info, _st = _int8_status(backend)
+    assert info["engaged"] is False and info["reason"].startswith("probe_failed")
+    assert runtime.preverifies == []
+
+
+def test_no_verified_shape_means_not_engaged(int8_env):
+    backend, runtime, zoo = int8_env
+    runtime.verified = 0
+    assert _load(backend)["phase"] == "ready"
+    info, _st = _int8_status(backend)
+    assert info["engaged"] is False and info["reason"] == "verify_failed"
+    assert backend._state.model.transformer.training is True
+
+
+def test_a_scope_that_fails_to_open_renders_stock(int8_env):
+    backend, runtime, zoo = int8_env
+    assert _load(backend)["phase"] == "ready"
+    zoo.scope_error = RuntimeError("contract drift")
+    out = backend.generate(prompt = "p", steps = 1, seed = 1)
+    assert out["images"]
+    assert runtime.seen_in_generate[-1]["active"] == 0
+    assert backend.last_timings["images"][0]["int8_prefill"] is False
+
+
+def test_int8_prefill_keeps_routing_with_loras(int8_env, monkeypatch):
+    backend, runtime, zoo = int8_env
+    from core.inference import diffusion_lora
+
+    class _Resolved:
+        def __init__(self, i, w):
+            self.id, self.fmt, self.path, self.weight = i, "safetensors", f"/tmp/{i}.safetensors", w
+
+    monkeypatch.setattr(
+        diffusion_lora,
+        "resolve_specs",
+        lambda specs, **_k: [_Resolved(i, w) for i, w in specs],
+    )
+    assert _load(backend)["phase"] == "ready"
+    backend.generate(prompt = "p", steps = 1, seed = 1, loras = [("style", 0.8)])
+    seen = runtime.seen_in_generate[-1]
+    assert seen["loras"], "the LoRA was applied"
+    # The LoRA wrappers came in training mode; the render still runs in eval mode inside the scope.
+    assert seen["active"] == 1 and seen["training"] is False
+    backend.generate(prompt = "p", steps = 1, seed = 1, loras = [])
+    assert runtime.seen_in_generate[-1]["active"] == 1
+
+
+def test_int8_prefill_mode_parsing(monkeypatch):
+    for raw, mode in [
+        (None, "off"),
+        ("", "off"),
+        ("auto", "auto"),
+        ("1", "on"),
+        ("on", "on"),
+        ("0", "off"),
+        ("OFF", "off"),
+        ("bogus", "off"),
+    ]:
+        if raw is None:
+            monkeypatch.delenv(mb.INT8_PREFILL_ENV, raising = False)
+        else:
+            monkeypatch.setenv(mb.INT8_PREFILL_ENV, raw)
+        assert mb.int8_prefill_mode()[0] == mode, raw
+
+
+def test_the_base_fake_runtime_without_the_hook_loads_stock(env, monkeypatch):
+    backend, runtime, _calls = env
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, "auto")
+    monkeypatch.setattr(mb, "_int8_prefill_zoo", lambda: (FakeZoo(), ""))
+    assert _load(backend)["phase"] == "ready"
+    info, _st = _int8_status(backend)
+    assert info["engaged"] is False and info["reason"] == "unsupported_runtime"

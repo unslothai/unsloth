@@ -8,7 +8,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 import structlog
+from collections import OrderedDict
 from loggers import get_logger
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -138,19 +141,63 @@ def _lookup_base_model(checkpoint_dir: Path, history: _History) -> Optional[str]
     return None
 
 
+# trainer_state.json reaches MBs on long runs. Files changed within the settle window are not
+# cached: a coarse filesystem clock can give a same-size rewrite identical timestamps.
+_LOSS_CACHE: "OrderedDict[str, tuple[tuple, Optional[float]]]" = OrderedDict()
+_LOSS_CACHE_MAX = 4096
+_LOSS_CACHE_SETTLE_NS = 2_000_000_000
+_LOSS_CACHE_LOCK = threading.Lock()
+
+
+def _stat_key(st: os.stat_result) -> tuple:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _cached_loss(cache_id: str, key: tuple):
+    with _LOSS_CACHE_LOCK:
+        hit = _LOSS_CACHE.get(cache_id)
+        if hit is None or hit[0] != key:
+            return False, None
+        _LOSS_CACHE.move_to_end(cache_id)
+        return True, hit[1]
+
+
+def _store_loss(cache_id: str, key: tuple, loss) -> None:
+    if not (loss is None or type(loss) in (int, float)):
+        return
+    if time.time_ns() - max(key[3], key[4]) <= _LOSS_CACHE_SETTLE_NS:
+        return
+    with _LOSS_CACHE_LOCK:
+        _LOSS_CACHE[cache_id] = (key, loss)
+        _LOSS_CACHE.move_to_end(cache_id)
+        while len(_LOSS_CACHE) > _LOSS_CACHE_MAX:
+            _LOSS_CACHE.popitem(last = False)
+
+
 def _read_checkpoint_loss(checkpoint_path: Path) -> Optional[float]:
     """Read the latest training loss from trainer_state.json's log_history, or None."""
     trainer_state = checkpoint_path / "trainer_state.json"
     if not own_entry(trainer_state):
         return None
+    cache_id = str(trainer_state)
     try:
         with open(trainer_state, encoding = "utf-8-sig") as f:
+            key = _stat_key(os.fstat(f.fileno()))
+            hit, loss = _cached_loss(cache_id, key)
+            if hit:
+                return loss
             state = json.load(f)
-        # Not just the last entry: on a step that also evaluates, the Trainer logs the
-        # eval metrics after the training loss and before it saves the checkpoint.
-        for entry in reversed(state.get("log_history") or []):
-            if isinstance(entry, dict) and "loss" in entry:
-                return entry["loss"]
+            loss = None
+            # Not just the last entry: on a step that also evaluates, the Trainer logs the
+            # eval metrics after the training loss and before it saves the checkpoint.
+            for entry in reversed(state.get("log_history") or []):
+                if isinstance(entry, dict) and "loss" in entry:
+                    loss = entry["loss"]
+                    break
+            # A write during the read changes the stat, so that read is not cached.
+            if _stat_key(os.fstat(f.fileno())) == key:
+                _store_loss(cache_id, key, loss)
+            return loss
     except Exception as e:
         logger.debug(f"Could not read loss from {trainer_state}: {e}")
     return None
@@ -211,6 +258,39 @@ def parse_adapter_features(
     }
 
 
+_ADAPTER_WEIGHT_FILES = ("adapter_model.safetensors", "adapters.safetensors")
+_SAFETENSORS_HEADER_MAX = 64 * 1024 * 1024
+
+
+def adapter_weight_stats(adapter_dir: Path) -> Tuple[Optional[int], Optional[int]]:
+    """(parameter count, file bytes) of a run's adapter weights, from the safetensors header only; (None, None) if unreadable."""
+    for name in _ADAPTER_WEIGHT_FILES:
+        weights = adapter_dir / name
+        try:
+            if not own_entry(weights):
+                continue
+            size = weights.stat().st_size
+            with open(weights, "rb") as f:
+                header_len = int.from_bytes(f.read(8), "little")
+                if header_len <= 0 or header_len > min(size - 8, _SAFETENSORS_HEADER_MAX):
+                    return None, None
+                header = json.loads(f.read(header_len))
+            if not isinstance(header, dict):
+                return None, None
+            params = 0
+            for key, entry in header.items():
+                if key == "__metadata__" or not isinstance(entry, dict):
+                    continue
+                count = 1
+                for dim in entry.get("shape") or []:
+                    count *= int(dim)
+                params += count
+            return (params or None), size
+        except (OSError, ValueError, TypeError):
+            return None, None
+    return None, None
+
+
 # Both probe every outputs folder, so an unreadable one is skipped, not fatal to the scan.
 def _has_own_model(path: Path) -> bool:
     try:
@@ -259,7 +339,6 @@ def scan_checkpoints(
 
     Returns:
         [(model_name, [(display_name, checkpoint_path, loss), ...], metadata), ...]
-        metadata keys (optional): base_model, peft_type, lora_rank.
         First entry is the main adapter (loss mirrors the highest-step checkpoint)
         only when the run has a final save. Numbered checkpoints are sorted
         by numeric step descending; non-numbered checkpoint-* dirs keep the
@@ -281,7 +360,7 @@ def _scan_checkpoints(
     outputs_path = resolve_output_dir(outputs_dir)
 
     if not outputs_path.exists():
-        logger.warning(f"Outputs directory not found: {outputs_dir}")
+        logger.warning(f"Outputs directory not found: {outputs_path}")
         return models
 
     try:
@@ -313,6 +392,15 @@ def _scan_checkpoints(
                     metadata["adapter_features"] = parse_adapter_features(
                         str(meta_dir), probe_weights = False
                     )
+                    params, size = adapter_weight_stats(meta_dir)
+                    if params:
+                        metadata["adapter_params"] = params
+                        metadata["adapter_bytes"] = size
+                    from utils.models.gguf_training import gguf_run_base
+
+                    gguf_base = gguf_run_base(meta_dir)
+                    if gguf_base:
+                        metadata["gguf_base"] = gguf_base
                 elif own_entry(config_file):
                     cfg = json.loads(config_file.read_text(encoding = "utf-8-sig"))
                     metadata["base_model"] = cfg.get("_name_or_path")

@@ -23,8 +23,7 @@ STREAM_CHUNK_BYTES = 64 * 1024
 
 _READ_CHUNK_BYTES = 256 * 1024
 
-# Dropped whole, never split: a cut between key and value leaks the credential.
-# Matches the viewer's MAX_LINE_BYTES since _ANSI_RE backtracks quadratically.
+# Dropped whole: a cut leaks the credential. Matches MAX_LINE_BYTES; _ANSI_RE is quadratic.
 MAX_RECORD_BYTES = 32 * 1024
 OVERSIZED_MARKER = "[oversized log record omitted]"
 TRUNCATED_MARKER = "[export time budget reached, rest of this log omitted]"
@@ -116,8 +115,7 @@ def _redact_record(raw: bytes) -> str:
 
 
 def _seek_to_tail(handle: IO[bytes], fd: int, allowance: int) -> tuple[int, int]:
-    """Drops whatever the seek lands inside, since redaction keys on a credential's name beside its
-    value."""
+    """Drop the partial line at the seek: redaction keys on a credential name beside its value."""
     size = os.fstat(fd).st_size
     if size <= allowance:
         return 0, size
@@ -126,8 +124,7 @@ def _seek_to_tail(handle: IO[bytes], fd: int, allowance: int) -> tuple[int, int]
     handle.seek(start - 1)
     if handle.read(1) == b"\n":
         return start, size
-    # Scan to a real newline: starting mid-record can leak a secret whose key was cut off.
-    # Bounded by the fstat size, since a live log has no EOF.
+    # Scan to a newline, else a cut-off secret can leak; fstat bounds it as live logs lack EOF.
     scanned = start
     while scanned < size:
         probe = handle.read(min(MAX_RECORD_BYTES, size - scanned))
@@ -162,16 +159,18 @@ def _redacted_records(handle: IO[bytes], fd: int, limit: int, deadline: float) -
             break
         consumed += len(chunk)
         buffer += chunk
+        # An offset, not a re-slice per record: that copied the rest of the chunk once per line.
+        position = 0
         while True:
             if time.monotonic() > deadline:
                 yield TRUNCATED_MARKER
                 return
-            newline = buffer.find(b"\n")
+            newline = buffer.find(b"\n", position)
             if newline == -1:
                 break
-            record, buffer = buffer[:newline], buffer[newline + 1 :]
+            record = buffer[position:newline]
+            position = newline + 1
             if dropping:
-                # The rest of a record already given up on.
                 dropping = False
                 yield OVERSIZED_MARKER
             elif len(record) > MAX_RECORD_BYTES:
@@ -179,6 +178,8 @@ def _redacted_records(handle: IO[bytes], fd: int, limit: int, deadline: float) -
                 yield OVERSIZED_MARKER
             else:
                 yield _redact_record(record)
+        if position:
+            buffer = buffer[position:]
         if len(buffer) > MAX_RECORD_BYTES:
             # A log with no newline at all must not be held in memory whole.
             dropping = True
@@ -187,8 +188,7 @@ def _redacted_records(handle: IO[bytes], fd: int, limit: int, deadline: float) -
     if dropping:
         yield OVERSIZED_MARKER
     elif buffer:
-        # at_eof alone cannot tell a cut record from a complete one; the descriptor size can.
-        # A cut record can leak the first characters of a secret past the redactor.
+        # The descriptor size, not at_eof, tells a cut record apart; else secret prefixes leak.
         if at_eof:
             cut = False
         else:
@@ -215,8 +215,7 @@ def _newest_first_across_families(
 
 
 def _warning_line(member: str, exc: BaseException) -> str:
-    """Names the member, never the path: str(exc) on an OSError appends the filename, leaking a host
-    path."""
+    """Names the member, never the path: str(exc) on an OSError appends a host path."""
     code = getattr(exc, "errno", None)
     return redact_log_text(
         f"{member}: {type(exc).__name__} (errno {code if code is not None else 'unknown'})"
@@ -251,10 +250,8 @@ def build_log_archive() -> tempfile.SpooledTemporaryFile:
                 try:
                     with handle:
                         skipped, size = _seek_to_tail(handle, fd, allowance)
-                        # Check gid 0 before requiring a name: if lookup fails, unnamed gid 0 would let repair run groupadd -g 0 and usermod into root, the grant to refuse.
                         if size > 0 and skipped >= size:
-                            # remaining is not spent: this is one file's property and the
-                            # next source may still fit.
+                            # Budget kept: a skip is per file; the next source may still fit.
                             if allowance < MAX_SOURCE_TAIL_BYTES:
                                 warnings.append(f"{member}: omitted, export size budget reached")
                             else:
@@ -273,12 +270,26 @@ def build_log_archive() -> tempfile.SpooledTemporaryFile:
                                     f"[skipped the first {skipped} bytes of this log]\n".encode()
                                 )
                             before = handle.tell()
+                            # Batched: per-record writes cost more in per-call overhead than deflate.
+                            pending: list[bytes] = []
+                            pending_bytes = 0
                             try:
                                 for record in _redacted_records(handle, fd, allowance, deadline):
-                                    destination.write((record + "\n").encode("utf-8"))
+                                    encoded = (record + "\n").encode("utf-8")
+                                    pending.append(encoded)
+                                    pending_bytes += len(encoded)
+                                    if pending_bytes >= STREAM_CHUNK_BYTES:
+                                        block = b"".join(pending)
+                                        pending.clear()
+                                        pending_bytes = 0
+                                        destination.write(block)
                             finally:
-                                # Charged even on a partial read; inside the with because
-                                # tell() needs an open handle.
+                                # Also on a reader error, so a partial log keeps every record yielded.
+                                if pending:
+                                    block = b"".join(pending)
+                                    pending.clear()
+                                    destination.write(block)
+                                # Charged even on a partial read; tell() needs the open handle.
                                 remaining -= max(0, handle.tell() - before)
                 except OSError as exc:
                     # Keeps what was copied first; a partial log is worth reading, and the warning says why it stops.

@@ -123,7 +123,6 @@ def _install_lightweight_backend_stubs(monkeypatch):
         "core/inference/model_ids.py",
         monkeypatch,
     )
-
     utils_pkg = types.ModuleType("utils")
     utils_pkg.__path__ = []
     utils_paths = types.ModuleType("utils.paths")
@@ -150,6 +149,7 @@ def _install_lightweight_backend_stubs(monkeypatch):
     )
     utils_utils.canonical_model_repo_id = lambda value: value
     utils_utils.anonymous_and_offline = lambda _hf_token: False
+    utils_utils.hf_env_offline = lambda: False
     utils_utils.safe_error_detail = lambda value: str(value)
     monkeypatch.setitem(sys.modules, "utils.utils", utils_utils)
     utils_security = types.ModuleType("utils.security")
@@ -175,6 +175,7 @@ def _install_lightweight_backend_stubs(monkeypatch):
     ):
         setattr(utils_models, name, lambda *args, **kwargs: None)
     utils_models.is_vision_model = lambda *args, **kwargs: False
+    utils_models.audio_vlm_multimodal_lm_checked = lambda *args, **kwargs: (False, True)
     utils_models.is_embedding_model = lambda *args, **kwargs: False
     utils_models.ModelConfig = object
     monkeypatch.setitem(sys.modules, "utils.models", utils_models)
@@ -232,6 +233,7 @@ def _install_lightweight_backend_stubs(monkeypatch):
     for name in (
         "BrowseEntry",
         "BrowseFoldersResponse",
+        "BrowsePlace",
         "ExportSizeResponse",
         "GgufVariantDetail",
         "GgufVariantsResponse",
@@ -300,6 +302,7 @@ def _install_export_backend_stubs(monkeypatch):
     utils_models = sys.modules["utils.models"]
     utils_models.get_base_model_from_lora = lambda *args, **kwargs: None
     utils_models.is_vision_model = lambda *args, **kwargs: False
+    utils_models.audio_vlm_multimodal_lm_checked = lambda *args, **kwargs: (False, True)
 
     utils_model_config = sys.modules["utils.models.model_config"]
     utils_model_config.detect_audio_type = lambda *args, **kwargs: None
@@ -809,16 +812,15 @@ def test_export_details_does_not_register_contained_exports(tmp_path, monkeypatc
     assert export_route._export_details(str(output)) == {"output_path": "model-gguf"}
 
 
-def test_registered_absolute_export_folder_is_discoverable(tmp_path, monkeypatch):
-    _install_lightweight_backend_stubs(monkeypatch)
-    models_route = _load_module("test_routes_models", "routes/models.py", monkeypatch)
+def test_registered_absolute_export_folder_is_discoverable(tmp_path):
+    from hub.services.models.local_inventory import _scan_models_dir
 
     export_dir = tmp_path / "Gemma4_26B_gguf"
     export_dir.mkdir()
     gguf_file = export_dir / "Gemma4_26B.BF16-00001-of-00002.gguf"
     gguf_file.write_bytes(b"gguf")
 
-    found = models_route._scan_models_dir(export_dir)
+    found = _scan_models_dir(export_dir)
 
     assert len(found) == 1
     assert found[0].path == str(gguf_file)

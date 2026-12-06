@@ -1,35 +1,118 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in torchao float8 training; True = tensorwise, auto only on CC 12.x (else explicit
+"""Opt-in torchao float8 training; True = tensorwise, by name only on CC 8.9 and 12.x (else explicit
 torchao.float8.Float8LinearConfig); with native FSDP2 convert before sharding."""
 
 from __future__ import annotations
 
+import functools
+import os
+from functools import lru_cache
+
 import torch
+
+
+def _is_rocm_torch(torch):
+    # Inlined, not imported: gloo test workers load this file standalone. The +rocm version tag backs up a build
+    # that leaves torch.version.hip unset.
+    if getattr(torch.version, "hip", None):
+        return True
+    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph.
+    version = getattr(torch, "__version__", None)
+    if type(version) is not str:
+        version = getattr(getattr(torch, "version", None), "__version__", None)
+    if type(version) is not str:
+        version = str(version or "")
+    return "rocm" in version.lower()
+
+
+def _load_precision():
+    """unsloth.precision; also when this file is loaded on its own (gloo test workers import it by path
+    without the unsloth package), from the sibling directory."""
+    try:
+        from .. import precision
+        return precision
+    except ImportError:
+        import importlib.util
+        import os
+        import sys
+
+        name = "_unsloth_precision_standalone"
+        if name in sys.modules:
+            return sys.modules[name]
+        root = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "precision"
+        )
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(root, "__init__.py"), submodule_search_locations = [root]
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+
+_precision = _load_precision()
+
+
+def _load_weight_cache():
+    """models/_float8_weight_cache.py, also when this file is loaded on its own (see _load_precision)."""
+    try:
+        from . import _float8_weight_cache
+        return _float8_weight_cache
+    except ImportError:
+        import importlib.util
+        import os
+        import sys
+
+        name = "_unsloth_float8_weight_cache_standalone"
+        if name in sys.modules:
+            return sys.modules[name]
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_float8_weight_cache.py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+
+_PRECISION_NAMES = _precision.FLOAT8_TRAINING_NAMES
+_check_precision_recipe = _precision.check_recipe
+_find_routers = _precision.find_routers
+_precision_measured_faster = _precision.measured_faster
+_precision_named_recipes = _precision.named_recipes
+_record_engagement = _precision.record
+_require_engagement = _precision.require
 
 __all__ = [
     "FLOAT8_TRAINING_RECIPES",
     "resolve_float8_training",
     "float8_training_filter",
     "convert_model_to_float8_training",
+    "resolve_fp8_lora",
+    "mark_fp8_lora",
+    "enable_fp8_lora",
+    "restore_fp8_lora_for_inference",
 ]
 
-FLOAT8_TRAINING_RECIPES = ("tensorwise",)
+# Names and gates come from the precision registry (unsloth/precision/recipes.py).
+FLOAT8_TRAINING_RECIPES = _precision_named_recipes("float8_training")
 
 # Named recipes run only where they were timed faster than bfloat16 at equal loss (Qwen3-1.7B / 4B full
-# finetuning). tensorwise: RTX PRO 6000 (12.0) 15% faster; L4 (8.9) NaN gradients with gradient
-# checkpointing. rowwise: 3% slower on the RTX PRO 6000 and 2% slower on the L4, so it is not offered by
-# name. Any other GPU needs an explicit torchao Float8LinearConfig.
-_MEASURED_FASTER = {"tensorwise": ((12, 0), (12, 1))}
+# finetuning). Evidence per GPU lives in unsloth/precision/recipes.py.
+_MEASURED_FASTER = _precision_measured_faster("float8_training")
 
 # Never fp8: output heads (Unsloth's fused CE reads lm_head.weight directly), MoE routers (tiny, precision sensitive).
 _SKIP_NAME_PARTS = ("lm_head", "embed_out", "output_projection", "router")
 _SKIP_LEAF_NAMES = ("gate", "router", "score", "classifier")
 
 
-def resolve_float8_training(float8_training):
-    """`float8_training` kwarg -> recipe name or a torchao Float8LinearConfig; None when off."""
+def resolve_float8_training(float8_training, dtype = None):
+    """`float8_training` kwarg -> recipe name or a torchao Float8LinearConfig; None when off. A format the
+    precision registry knows but Unsloth cannot train (MXFP6, or one not built yet) raises with its reason,
+    before the model is loaded; `dtype` (the load dtype, None = auto) refuses float16 for formats whose
+    quantizer rejects it."""
     if float8_training is None or float8_training is False:
         return None
     if float8_training is True:
@@ -41,6 +124,16 @@ def resolve_float8_training(float8_training):
                 "Unsloth: float8_training = 'rowwise' trained slower than bfloat16 on every GPU it was "
                 "timed on (L4, RTX PRO 6000). Use float8_training = True (tensorwise), or pass "
                 "torchao.float8.Float8LinearConfig.from_recipe_name('rowwise') to force it."
+            )
+        if recipe not in FLOAT8_TRAINING_RECIPES and recipe in _PRECISION_NAMES:
+            # Raises PrecisionRefused (a ValueError) with the format's own reason.
+            _check_precision_recipe(
+                _PRECISION_NAMES[recipe], gpu = _precision.current_gpu_class(), input_dtype = dtype
+            )
+            raise ValueError(
+                f"Unsloth: float8_training = '{float8_training}' has not been measured faster than bfloat16 "
+                "on any GPU, so it is not offered by name. Pass "
+                f"torchao.float8.Float8LinearConfig.from_recipe_name({recipe!r}) to force it."
             )
         if recipe not in FLOAT8_TRAINING_RECIPES:
             raise ValueError(
@@ -80,6 +173,11 @@ def float8_training_filter(
     except Exception:
         pass
     size_recipe = _recipe_scaling(recipe)
+    # Routers found by shape beside an experts container, on top of the name rules below.
+    try:
+        routers = frozenset(_find_routers(model))
+    except Exception:
+        routers = frozenset()
 
     def module_filter_fn(module, fqn):
         # Exact type: bitsandbytes / QAT / fp8 / PEFT linears subclass nn.Linear and must stay as they are.
@@ -87,7 +185,10 @@ def float8_training_filter(
             return False
         if id(module) in out_heads or any(p in fqn for p in _SKIP_NAME_PARTS):
             return False
-        if fqn.rsplit(".", 1)[-1] in _SKIP_LEAF_NAMES:
+        # A router found structurally can be a gating wrapper: its inner Linear is the router too.
+        if fqn.rsplit(".", 1)[-1] in _SKIP_LEAF_NAMES or any(
+            fqn == r or fqn.startswith(r + ".") for r in routers
+        ):
             return False
         weight = module.weight
         if not weight.is_floating_point() or weight.element_size() < 2 or not weight.requires_grad:
@@ -206,6 +307,71 @@ def _selected_devices(model, module_filter_fn):
     return devices
 
 
+_SQUARE_TRANSPOSE = os.environ.get("UNSLOTH_FLOAT8_SQUARE_TRANSPOSE", "1").strip() != "0"
+
+
+def _square_transpose_available():
+    if not _SQUARE_TRANSPOSE:
+        return False
+    try:
+        from ..kernels.fp8_lora import triton
+        from torchao.float8 import float8_ops
+    except Exception:
+        return False
+    return (
+        triton is not None
+        and callable(getattr(float8_ops, "preprocess_addmm", None))
+        and _square_transpose_op() is not None
+    )
+
+
+def _square_transpose_op():
+    """Raw Triton launches fail on AOTAutograd fake tensors; the registered op does not."""
+    try:
+        from ..kernels import fp8_lora  # noqa: F401
+    except Exception:
+        return None
+    return getattr(getattr(torch.ops, "unsloth", None), "fp8_transpose_square", None)
+
+
+def _square_transpose_routable(t):
+    return t.is_cuda and t.dim() == 2 and t.shape[0] > 1 and t.shape[1] > 1
+
+
+def _install_square_transpose():
+    if not _square_transpose_available():
+        return False
+    from torchao.float8 import float8_ops
+
+    original = float8_ops.preprocess_addmm
+    if getattr(original, "_unsloth_square_transpose", False):
+        return True
+    from torchao.float8.float8_utils import is_row_major
+
+    fp8_transpose_opaque = _square_transpose_op()
+
+    @functools.wraps(original)
+    def preprocess_addmm(a, b):
+        a_data, b_data = a._data, b._data
+        try:
+            if (
+                _square_transpose_routable(a_data)
+                and not is_row_major(a_data.stride())
+                and is_row_major(a_data.t().stride())
+            ):
+                a._data = fp8_transpose_opaque(a_data.t())
+            if _square_transpose_routable(b_data) and is_row_major(b_data.stride()):
+                b._data = fp8_transpose_opaque(b_data).t()
+            return original(a, b)
+        finally:
+            a._data, b._data = a_data, b_data
+
+    preprocess_addmm._unsloth_square_transpose = True
+    preprocess_addmm._unsloth_original = original
+    float8_ops.preprocess_addmm = preprocess_addmm
+    return True
+
+
 def _check_hardware(
     device,
     recipe,
@@ -218,31 +384,31 @@ def _check_hardware(
         )
     major, minor = torch.cuda.get_device_capability(device)
     name = torch.cuda.get_device_name(device)
-    if torch.version.hip is None and (major, minor) < (8, 9):
+    if not _is_rocm_torch(torch) and (major, minor) < (8, 9):
         raise RuntimeError(
             "Unsloth: float8_training needs compute capability 8.9+ (fp8 tensor cores); "
             f"{name} is {major}.{minor}. Train in bfloat16 / float16 instead."
         )
     if (
-        torch.version.hip is None
+        not _is_rocm_torch(torch)
         and _recipe_scaling(recipe) == "tensorwise"
         and (major, minor) < (9, 0)
+        and not _square_transpose_available()
     ):
-        # Measured on an L4: every gradient is NaN from the first step once gradient checkpointing runs.
-        # The scaling is what fails, so explicit Float8LinearConfigs are refused too.
         raise RuntimeError(
-            "Unsloth: float8_training with tensorwise scaling gives NaN gradients on compute capability "
-            f"8.9 ({name}). Train in bfloat16 instead."
+            "Unsloth: float8_training with tensorwise scaling can give NaN weight gradients on compute capability "
+            f"8.9 ({name}) once torch.compile autotunes the fused fp8 cast + transpose kernel in torchao's weight "
+            "gradient (mode='max-autotune', TORCHINDUCTOR_MAX_AUTOTUNE=1 or triton.autotune_pointwise). Unsloth's "
+            "fp8 transpose that avoids it is off (UNSLOTH_FLOAT8_SQUARE_TRANSPOSE=0) or Triton is missing. "
+            "Train in bfloat16 instead."
         )
     if isinstance(recipe, str):
-        if torch.version.hip is not None or (major, minor) not in _MEASURED_FASTER.get(recipe, ()):
-            where = (
-                "ROCm" if torch.version.hip is not None else f"compute capability {major}.{minor}"
-            )
+        if _is_rocm_torch(torch) or (major, minor) not in _MEASURED_FASTER.get(recipe, ()):
+            where = "ROCm" if _is_rocm_torch(torch) else f"compute capability {major}.{minor}"
             raise RuntimeError(
                 f"Unsloth: float8_training = {recipe!r} has not been measured faster than bfloat16 on "
-                f"{name} ({where}); it is enabled by name only on RTX PRO 6000 / RTX 50 class GPUs "
-                "(compute capability 12.x). To try it here, pass "
+                f"{name} ({where}); it is enabled by name only on L4 / RTX 40 (compute capability 8.9) and "
+                "RTX PRO 6000 / RTX 50 class GPUs (12.x). To try it here, pass "
                 f"torchao.float8.Float8LinearConfig.from_recipe_name({recipe!r}) as float8_training."
             )
     probe_recipe = f"{_recipe_scaling(recipe)} scaling"
@@ -254,9 +420,23 @@ def _check_hardware(
         else:
             _probe_float8_gemm(device, recipe)
     except Exception as e:
+        hint = ""
+        if _recipe_scaling(recipe) == "rowwise" and (
+            _is_rocm_torch(torch) or (major, minor) >= (9, 0)
+        ):
+            # Some torch builds (e.g. the Windows wheels) ship only the tensorwise _scaled_mm kernel.
+            # Below 9.0 tensorwise needs the fp8 transpose, so no hint here. The named recipe
+            # (True) passes the gate only where it was measured faster; elsewhere point at the config.
+            if not _is_rocm_torch(torch) and (major, minor) in _MEASURED_FASTER.get(
+                "tensorwise", ()
+            ):
+                fallback = "float8_training = True (the tensorwise recipe)"
+            else:
+                fallback = "torchao.float8.Float8LinearConfig.from_recipe_name('tensorwise') as float8_training"
+            hint = f" This torch build has no row-wise fp8 GEMM here; use {fallback} instead."
         raise RuntimeError(
             f"Unsloth: float8_training ({probe_recipe}) is not supported by torch {torch.__version__} on "
-            f"{torch.cuda.get_device_name(device)} ({type(e).__name__}: {str(e)[:200]})."
+            f"{torch.cuda.get_device_name(device)} ({type(e).__name__}: {str(e)[:200]}).{hint}"
         ) from e
 
 
@@ -317,6 +497,15 @@ def convert_model_to_float8_training(
         dtype = _float8_compute_dtype(model, module_filter_fn)
         for device in devices or [next((p.device for p in model.parameters()), None)]:
             _check_hardware(device, recipe, dtype)
+    if (
+        _recipe_scaling(recipe) == "tensorwise"
+        and not _is_rocm_torch(torch)
+        and any(
+            d is not None and d.type == "cuda" and torch.cuda.get_device_capability(d) == (8, 9)
+            for d in _selected_devices(model, module_filter_fn)
+        )
+    ):
+        _install_square_transpose()
     # torchao's new Float8Linear drops Accelerate dispatch hooks (device_map / offload); re-attach them.
     dispatch_hooks = {
         name: m._hf_hook
@@ -325,8 +514,22 @@ def convert_model_to_float8_training(
     }
     convert_to_float8_training(model, module_filter_fn = module_filter_fn, config = config)
     converted = [name for name, m in model.named_modules() if isinstance(m, Float8Linear)]
+    # Accelerate dispatch-hooked layers (offloaded weights move every forward) keep torchao's per call cast.
+    _load_weight_cache().install_float8_weight_cache(
+        model, [n for n in converted if n not in dispatch_hooks]
+    )
     if dispatch_hooks:
         _reattach_dispatch_hooks(model, converted, dispatch_hooks)
+    name = (
+        recipe if isinstance(recipe, str) else "Float8LinearConfig(" + _recipe_scaling(recipe) + ")"
+    )
+    _record_engagement(model, "float8_training:" + name, len(converted))
+    # UNSLOTH_STRICT_ENGAGE=1 raises here instead of training in the original precision.
+    _require_engagement(
+        "float8_training",
+        len(converted),
+        "no eligible Linear layer: dims divisible by 16 and large enough",
+    )
     if not converted:
         import warnings
         warnings.warn(
@@ -338,4 +541,1056 @@ def convert_model_to_float8_training(
         model._unsloth_float8_linears = converted
     except Exception:
         pass
+    return converted
+
+
+FP8_LORA_RECIPE = "fp8_lora_tensorwise"
+_FP8_LORA_BY_NAME = ("tensorwise",)
+_FP8_LORA_EXPLICIT = ("fp8_lora", FP8_LORA_RECIPE)
+INT8_LORA_RECIPE = "int8_lora_rotated"
+_INT8_LORA_NAMES = ("int8_lora", INT8_LORA_RECIPE)
+
+
+def int8_lora_requested() -> bool:
+    """UNSLOTH_LORA_BASE_INT8=1: LoRA on a 16-bit base runs the frozen base GEMMs as rotated int8 (opt-in)."""
+    import os
+    return os.environ.get("UNSLOTH_LORA_BASE_INT8", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def int8_lora_disabled() -> bool:
+    import os
+    return os.environ.get("UNSLOTH_LORA_BASE_INT8", "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+# Measured GeForce wins (bf16 accumulates fp32 at half rate there, int8 int32 at full rate); the rest of each class stays opt-in.
+INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
+INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
+_INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
+_INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
+_INT8_LORA_AUTO_VRAM_MARGIN = 256 << 20
+
+
+def _is_geforce(index) -> bool:
+    try:
+        name = torch.cuda.get_device_name(index).upper()
+    except Exception:
+        return False
+    return "GEFORCE" in name
+
+
+def _single_cuda_device(model):
+    """The one CUDA device holding every Linear and GPU parameter, else None; host-offloaded embeddings may stay."""
+    device_map = getattr(model, "hf_device_map", None)
+    if isinstance(device_map, dict):
+        gpus = {str(v) for v in device_map.values() if str(v) not in ("cpu", "disk", "meta")}
+        if len(gpus) > 1:
+            return None
+    linears = {
+        id(m.weight)
+        for m in model.modules()
+        if isinstance(m, torch.nn.Linear) and m.weight is not None
+    }
+    device = None
+    for param in model.parameters():
+        if param.device.type != "cuda":
+            if id(param) in linears:
+                return None
+            continue
+        if device is None:
+            device = param.device
+        elif param.device != device:
+            return None
+    return device
+
+
+def _host_ram_available():
+    """Host bytes this process can still allocate (cgroup limit, Windows commit headroom)."""
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        return int(host_memory_bytes()[1])
+    except Exception:
+        import psutil
+        return int(psutil.virtual_memory().available)
+
+
+def _cuda_free_bytes(index):
+    free, _ = torch.cuda.mem_get_info(index)
+    return int(free) + max(
+        0, torch.cuda.memory_reserved(index) - torch.cuda.memory_allocated(index)
+    )
+
+
+def _int8_attach_peak_bytes(model):
+    """Largest Linear's quantize_weight peak beside its resident master: int8 codes plus 4 fp32 chunk temporaries."""
+    head = None
+    try:
+        head = model.get_output_embeddings()
+    except Exception:
+        pass
+    peak = 0
+    for module in model.modules():
+        if module is head or not isinstance(module, torch.nn.Linear):
+            continue
+        weight = getattr(module, "weight", None)
+        if (
+            weight is None
+            or weight.dim() != 2
+            or weight.dtype not in (torch.bfloat16, torch.float16)
+        ):
+            continue
+        N, K = weight.shape
+        peak = max(peak, N * K + 16 * min(N, 4096) * K)
+    return peak
+
+
+def _linear_master_bytes(model):
+    head = None
+    try:
+        head = model.get_output_embeddings()
+    except Exception:
+        pass
+    total = 0
+    for module in model.modules():
+        if module is head or not isinstance(module, torch.nn.Linear):
+            continue
+        weight = getattr(module, "weight", None)
+        if weight is not None and weight.dtype in (torch.bfloat16, torch.float16):
+            total += weight.numel() * weight.element_size()
+    return total
+
+
+def int8_lora_auto_reason(
+    model,
+    full_finetuning = False,
+    qat_scheme = None,
+    fast_inference = False,
+):
+    import os
+
+    if model is None:
+        return "no model"
+    if int8_lora_disabled():
+        return "UNSLOTH_LORA_BASE_INT8=0"
+    if not torch.cuda.is_available() or _is_rocm_torch(torch):
+        return "not an NVIDIA GPU"
+    if full_finetuning:
+        return "full finetuning trains the base weight"
+    if qat_scheme is not None:
+        return "QAT fake-quantizes the base weight"
+    if fast_inference:
+        return "fast_inference shares the weights with vLLM"
+    if getattr(model, "peft_config", None):
+        return "an adapter was loaded (inference or resumed training keeps the loaded precision)"
+    try:
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1 or _parallel_layout_requested():
+            return "multi-GPU run"
+    except ValueError:
+        return "multi-GPU run"
+    # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
+    if _loaded_base_kind(model) is not None:
+        return "the base is not a 16-bit model"
+    device = _single_cuda_device(model)
+    if device is None:
+        return "the model is not on one CUDA device"
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    capability = tuple(torch.cuda.get_device_capability(index))
+    gpu = _precision.gpu_class(capability)
+    if gpu not in INT8_LORA_AUTO_CLASSES:
+        return f"{gpu} is not measured for the automatic int8 base"
+    # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
+    if capability not in INT8_LORA_AUTO_CAPABILITIES:
+        return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
+    if not _is_geforce(index):
+        return "not a GeForce card (no half-rate fp32 accumulation)"
+    if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
+        return f"the int8 LoRA base is not measured on {gpu}"
+    why = int8_lora_unavailable(gpu, device = torch.device("cuda", index))
+    if why is not None:
+        return why
+    from ..kernels import int8_lora
+
+    hidden = _model_hidden_size(model)
+    if hidden is None or hidden < int8_lora.MIN_HIDDEN:
+        return f"hidden size {hidden} is below {int8_lora.MIN_HIDDEN}"
+    fp8_kernels = _load_fp8_lora_kernels()
+    if fp8_kernels is None or not fp8_kernels.offload_supported():
+        return "the 16-bit masters cannot move to host RAM (the int8 codes would add GPU memory)"
+    try:
+        available = _host_ram_available()
+    except Exception:
+        return "free host RAM is unknown"
+    need = _linear_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
+    if available < need:
+        return f"{available / 2**30:.1f} GiB free host RAM, the 16-bit masters need {need / 2**30:.1f} GiB"
+    # Each Linear quantizes before its master leaves the GPU: setup must not OOM where 16-bit LoRA trains.
+    try:
+        free_vram = _cuda_free_bytes(index)
+    except Exception:
+        return "free GPU memory is unknown"
+    need = _int8_attach_peak_bytes(model) + _INT8_LORA_AUTO_VRAM_MARGIN
+    if free_vram < need:
+        return f"{free_vram / 2**20:.0f} MiB free GPU memory, converting a layer needs {need / 2**20:.0f} MiB"
+    return None
+
+
+def int8_lora_unavailable(gpu = "current", device = None):
+    """Why the int8 LoRA base cannot run on this GPU class (registry gate, Triton, device), else None."""
+    if gpu == "current":
+        gpu = _precision.current_gpu_class()
+    if gpu is None:
+        return "no CUDA GPU is visible"
+    gate = _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu)
+    if gate.status == "refused":
+        return f"{gpu}: {gate.reason}"
+    try:
+        from ..kernels import int8_lora
+    except ImportError as exc:
+        return f"the int8 kernels do not import ({exc})"
+    return int8_lora.int8_lora_supported(device if device is not None else torch.device("cuda"))
+
+
+def _parallel_layout_requested() -> bool:
+    try:
+        from .tp_env import env_layout
+        from .ep_native import ep_env_size
+        return env_layout() is not None or ep_env_size() > 1
+    except Exception:
+        return False
+
+
+def _loaded_base_kind(model):
+    """'quantized', 'float32' or None (a 16-bit base) from ALL the loaded model's Linear weights: any quantized
+    Linear makes the base quantized (a bnb 4-bit model keeps 16-bit towers / heads, which may come first), else
+    any 16-bit Linear makes it 16 bit (an fp32 router or head beside it does not), else float32."""
+    seen_16bit = seen_fp32 = False
+    for module in model.modules():
+        if not isinstance(module, torch.nn.Linear):
+            continue
+        # Packed GGUF / MXFP4 bases: `weight` would decode the whole matrix only to be read for its dtype.
+        if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
+            return "quantized"
+        weight = getattr(module, "weight", None)
+        if weight is None:
+            continue
+        if (
+            type(weight).__name__ in ("Params4bit", "Int8Params")
+            or getattr(weight, "quant_state", None) is not None
+        ):
+            return "quantized"
+        if weight.dtype in (torch.bfloat16, torch.float16):
+            seen_16bit = True
+        elif weight.dtype == torch.float32:
+            seen_fp32 = True
+        else:
+            return "quantized"
+    if seen_16bit:
+        return None
+    return "float32" if seen_fp32 else None
+
+
+def int8_lora_from_env(
+    model,
+    full_finetuning = False,
+    qat_scheme = None,
+    fast_inference = False,
+):
+    """UNSLOTH_LORA_BASE_INT8=1 with float8_training unset: INT8_LORA_RECIPE when the LOADED model is a 16-bit
+    base the int8 base can run on, else None. Decided after loading, so precision normalization (a '-bf16'
+    checkpoint loading 16 bit despite the load_in_4bit default) is already applied. Never fails a load: where it
+    cannot run it says why and training stays as loaded."""
+    if model is None:
+        return None
+    if not int8_lora_requested():
+        try:
+            why = int8_lora_auto_reason(
+                model,
+                full_finetuning = full_finetuning,
+                qat_scheme = qat_scheme,
+                fast_inference = fast_inference,
+            )
+        except Exception:
+            why = "probe failed"
+        if why is not None:
+            return None
+        try:
+            name = torch.cuda.get_device_name(_single_cuda_device(model))
+        except Exception:
+            name = "this GeForce card"
+        print(
+            f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
+            f"faster training than bfloat16 on GeForce RTX 50 / 40 / 30 cards ({_INT8_LORA_AUTO_MEASURED}). "
+            "UNSLOTH_LORA_BASE_INT8=0 keeps bfloat16."
+        )
+        try:
+            model._unsloth_int8_lora_auto = True
+        except Exception:
+            pass
+        return INT8_LORA_RECIPE
+    why = None
+    if full_finetuning:
+        why = "full finetuning trains the base weight"
+    elif qat_scheme is not None:
+        why = f"qat_scheme = {qat_scheme!r} fake-quantizes the base weight"
+    elif _parallel_layout_requested():
+        why = "tensor / pipeline / expert parallel runs keep the frozen base in 16 bit"
+    else:
+        kind = _loaded_base_kind(model)
+        if kind == "quantized":
+            why = "the base is loaded quantized (load_in_4bit / 8bit / fp8, or a packed GGUF / MXFP4 base)"
+        elif kind == "float32":
+            why = "the int8 base needs bf16 / fp16 activations, the model loaded in float32"
+    why = why or int8_lora_unavailable()
+    if why is not None:
+        print(f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here ({why}).")
+        return None
+    gpu = _precision.current_gpu_class()
+    if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status == "unprobed":
+        print(f"Unsloth: the int8 LoRA base has not been timed on {gpu}; running it as requested.")
+    return INT8_LORA_RECIPE
+
+
+def is_int8_lora_recipe(recipe) -> bool:
+    return isinstance(recipe, str) and recipe in _INT8_LORA_NAMES
+
+
+def resolve_fp8_lora(
+    float8_training,
+    *,
+    dtype = None,
+    load_in_4bit = False,
+    load_in_8bit = False,
+    load_in_fp8 = False,
+    qat_scheme = None,
+    gpu = "current",
+):
+    """`float8_training` with LoRA / QLoRA -> FP8_LORA_RECIPE or None; refuses (PrecisionRefused, a ValueError)
+    before anything loads. `gpu` is a registry GPU class ('sm89', ...); 'current' reads the CUDA device."""
+    if float8_training is None or float8_training is False:
+        return None
+    refused = _precision.PrecisionRefused
+    if isinstance(float8_training, str) and float8_training.strip().lower() in _INT8_LORA_NAMES:
+        return _resolve_int8_lora(
+            dtype = dtype,
+            load_in_4bit = load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            gpu = gpu,
+        )
+    if float8_training is True:
+        explicit = False
+    elif isinstance(float8_training, str) and float8_training.strip().lower() in (
+        _FP8_LORA_BY_NAME + _FP8_LORA_EXPLICIT
+    ):
+        explicit = float8_training.strip().lower() in _FP8_LORA_EXPLICIT
+    else:
+        raise ValueError(
+            f"Unsloth: float8_training = {float8_training!r} is a full finetuning recipe "
+            "(`full_finetuning = True`). With LoRA, float8_training = 'fp8_lora' (or True where it is "
+            "measured faster) runs the frozen base's forward and input gradient in fp8."
+        )
+    if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
+        raise refused(
+            "Unsloth: float8_training with LoRA quantizes a 16-bit base to fp8 itself; pass "
+            "load_in_4bit = False (and no load_in_8bit / load_in_fp8). QLoRA bases are already 4 / 8 bit."
+        )
+    if qat_scheme is not None:
+        raise refused(
+            "Unsloth: float8_training with LoRA and qat_scheme cannot be combined: QAT fake-quantizes the "
+            "base weight that fp8 LoRA would quantize."
+        )
+    if gpu == "current":
+        gpu = _precision.current_gpu_class()
+    if gpu is None:
+        raise refused(
+            "Unsloth: float8_training with LoRA needs an NVIDIA GPU with compute capability 8.9+ "
+            "(L4, RTX 40 / 50, RTX PRO 6000, H100, B200); no CUDA device is visible."
+        )
+    recipe = fp8_lora_recipe_for(gpu)
+    gate = _check_precision_recipe(recipe, gpu = gpu, input_dtype = dtype, mode = "lora")
+    if not explicit and gate.status != "named":
+        raise refused(
+            f"Unsloth: float8_training = {float8_training!r} with LoRA has not been measured faster than "
+            f"bfloat16 LoRA on {gpu} ({gate.status}), so it is not enabled by name there. Pass "
+            "float8_training = 'fp8_lora' to run the fp8 frozen base anyway."
+        )
+    if gate.status == "unprobed":
+        print(f"Unsloth: fp8 LoRA has not been tested on {gpu}; running it as requested.")
+    return recipe
+
+
+def _resolve_int8_lora(*, dtype, load_in_4bit, load_in_8bit, load_in_fp8, qat_scheme, gpu):
+    refused = _precision.PrecisionRefused
+    if load_in_4bit or load_in_8bit or (load_in_fp8 not in (False, None)):
+        raise refused(
+            "Unsloth: the int8 LoRA base (UNSLOTH_LORA_BASE_INT8=1) quantizes a 16-bit base itself; pass "
+            "load_in_4bit = False (and no load_in_8bit / load_in_fp8), or unset UNSLOTH_LORA_BASE_INT8."
+        )
+    if qat_scheme is not None:
+        raise refused(
+            "Unsloth: the int8 LoRA base and qat_scheme cannot be combined: QAT fake-quantizes the base weight."
+        )
+    if gpu == "current":
+        gpu = _precision.current_gpu_class()
+    if gpu is None:
+        raise refused(
+            "Unsloth: the int8 LoRA base needs an NVIDIA GPU (RTX 50 / RTX PRO 6000 class); no CUDA device is visible."
+        )
+    from ..kernels import int8_lora
+
+    why = int8_lora.int8_lora_supported(torch.device("cuda"))
+    if why is not None:
+        raise refused(f"Unsloth: the int8 LoRA base cannot run here: {why}.")
+    gate = _check_precision_recipe(INT8_LORA_RECIPE, gpu = gpu, input_dtype = dtype, mode = "lora")
+    if gate.status == "unprobed":
+        print(f"Unsloth: the int8 LoRA base has not been timed on {gpu}; running it as requested.")
+    return INT8_LORA_RECIPE
+
+
+def fp8_lora_recipe_for(gpu):
+    """The frozen-base recipe the kernels run on this GPU class: per-token scales on sm120, tensorwise
+    elsewhere (UNSLOTH_FP8_LORA_SCALING overrides; kernels/fp8_lora.scaling_for_class is the one rule)."""
+    scaling = _load_fp8_lora_kernels().scaling_for_class(gpu)
+    return "fp8_lora_rowwise" if scaling == "row" else FP8_LORA_RECIPE
+
+
+def mark_fp8_lora(model, recipe):
+    """Remember the request on the loaded model; get_peft_model converts the LoRA bases. A model that is
+    already a PeftModel (an adapter repo was loaded, so get_peft_model is skipped) is converted now."""
+    if recipe is not None and model is not None:
+        try:
+            model._unsloth_fp8_lora_recipe = recipe
+        except Exception:
+            pass
+        if getattr(model, "peft_config", None):
+            enable_fp8_lora(model, recipe)
+    return model
+
+
+def _model_attr(model, name, kind):
+    stack, seen = [model], set()
+    while stack and len(seen) < 8:
+        m = stack.pop()
+        if m is None or id(m) in seen:
+            continue
+        seen.add(id(m))
+        value = getattr(m, name, None)
+        if isinstance(value, kind):
+            return value
+        stack.extend(getattr(m, attr, None) for attr in ("base_model", "model"))
+    return None
+
+
+def _fp8_lora_request(model):
+    return _model_attr(model, "_unsloth_fp8_lora_recipe", str)
+
+
+def _load_fp8_lora_kernels():
+    try:
+        from ..kernels import fp8_lora
+        return fp8_lora
+    except ImportError:
+        import importlib.util
+        import os
+        import sys
+
+        name = "_unsloth_fp8_lora_standalone"
+        if name in sys.modules:
+            return sys.modules[name]
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kernels", "fp8_lora.py"
+        )
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+
+def _merge_with_master(
+    self,
+    *args,
+    _unsloth_method = "merge",
+    **kwargs,
+):
+    base = getattr(self, "base_layer", None)
+    if base is not None:
+        _load_fp8_lora_kernels().restore_fp8_lora_master(base)
+    out = getattr(type(self), _unsloth_method)(self, *args, **kwargs)
+    state = base.__dict__.get("_unsloth_fp8_lora") if base is not None else None
+    if state is not None:
+        state._key = None
+        state.refresh(base.weight)
+    return out
+
+
+def _unload_fp8_lora(self, *args, **kwargs):
+    restore_fp8_lora_for_inference(self.model)
+    return type(self)._unload_and_optionally_merge(self, *args, **kwargs)
+
+
+def _has_variant(lora_module, adapter_name = None) -> bool:
+    """Variants may read the master directly or initialize tensors on its device."""
+    dora = getattr(lora_module, "use_dora", {}) or {}
+    variants = getattr(lora_module, "lora_variant", {}) or {}
+    if adapter_name is not None:
+        return bool(dora.get(adapter_name, False)) or adapter_name in variants
+    return any(dora.values()) or bool(variants)
+
+
+def _move_adapter_with_master(self, adapter_name, *args, **kwargs):
+    """Place adapters on the compute device; variants also need their master there."""
+    base = getattr(self, "base_layer", None)
+    state = base.__dict__.get("_unsloth_fp8_lora") if base is not None else None
+    if state is not None and state.offloaded and _has_variant(self, adapter_name):
+        _load_fp8_lora_kernels().restore_fp8_lora_master(base)
+    out = type(self)._move_adapter_to_device_of_base_layer(self, adapter_name, *args, **kwargs)
+    if state is None:
+        return out
+    state._key = None
+    state.refresh(base.weight)
+    if not state.offloaded:
+        return out
+    for name in tuple(getattr(self, "adapter_layer_names", ())) + tuple(
+        getattr(self, "other_param_names", ())
+    ):
+        layer = getattr(self, name, None)
+        if (
+            not isinstance(layer, (torch.nn.ModuleDict, torch.nn.ParameterDict))
+            or adapter_name not in layer
+        ):
+            continue
+        entry = layer[adapter_name]
+        tensors = list(entry.parameters()) if isinstance(entry, torch.nn.Module) else [entry]
+        if any(t.device.type == "meta" for t in tensors):
+            # low_cpu_mem_usage: PEFT leaves meta parameters for the checkpoint loader to materialize.
+            continue
+        if isinstance(entry, torch.nn.Module):
+            layer[adapter_name] = entry.to(state.device)
+        else:
+            layer[adapter_name] = torch.nn.Parameter(
+                entry.data.to(state.device), requires_grad = entry.requires_grad
+            )
+    return out
+
+
+def _restore_master_before_merge(lora_module):
+    import functools
+    import types
+
+    for method in ("merge", "unmerge"):
+        if method in lora_module.__dict__ or not callable(getattr(type(lora_module), method, None)):
+            continue
+        fn = functools.partial(_merge_with_master, _unsloth_method = method)
+        object.__setattr__(lora_module, method, types.MethodType(fn, lora_module))
+    move = "_move_adapter_to_device_of_base_layer"
+    if move not in lora_module.__dict__ and callable(getattr(type(lora_module), move, None)):
+        object.__setattr__(
+            lora_module, move, types.MethodType(_move_adapter_with_master, lora_module)
+        )
+
+
+_RAW_READS = {}
+
+
+def _reads_raw_weight(parent, leaf) -> bool:
+    """Direct weight readers bypass the patched forward, so their masters must stay resident."""
+    import inspect
+    import re
+
+    key = (type(parent), leaf)
+    if key not in _RAW_READS:
+        try:
+            source = inspect.getsource(type(parent))
+        except (OSError, TypeError):
+            source = ""
+        _RAW_READS[key] = re.search(rf"\b{re.escape(leaf)}\.weight\b", source) is not None
+    return _RAW_READS[key]
+
+
+def _mamba_raw_weight_leaf(model, name) -> bool:
+    parent_name, _, leaf = name.rpartition(".")
+    try:
+        parent = model.get_submodule(parent_name) if parent_name else model
+    except AttributeError:
+        return False
+    if _reads_raw_weight(parent, leaf):
+        return True
+    try:
+        from ._mamba_lora import _RAW_WEIGHT_LEAVES, _is_mamba_mixer
+    except Exception:
+        return False
+    # Unsloth's fused Mamba LoRA path builds W + delta from these leaves of any Mamba-style mixer.
+    return leaf in _RAW_WEIGHT_LEAVES and _is_mamba_mixer(parent)
+
+
+def _block_swapped_modules(model) -> set:
+    out = set()
+    for module in model.modules():
+        swapper = module.__dict__.get("_unsloth_block_swap")
+        if swapper is None or not isinstance(module, torch.nn.ModuleList):
+            continue
+        for index in getattr(swapper, "indices", ()) or ():
+            if 0 <= index < len(module):
+                out.update(id(m) for m in module[index].modules())
+    return out
+
+
+def _fp8_lora_owner(model):
+    getter = getattr(model, "get_base_model", None)
+    return getter() if getattr(model, "peft_config", None) and callable(getter) else model
+
+
+@lru_cache(maxsize = 128)
+def _fp8_lora_operator_code(code, names):
+    return code.replace(co_varnames = names + code.co_varnames[2:])
+
+
+@lru_cache(maxsize = 128)
+def _fp8_lora_proxy_code(name, receiver, value):
+    source = f"def forward({receiver}, {value}):\n    return {name}({receiver}, {value}={value})\n"
+    return compile(source, "<Unsloth FP8 forwarding contract>", "exec").co_consts[0]
+
+
+def _prepare_fp8_lora_operators(model, allow_cpu = False):
+    import inspect
+    import os
+    import types
+    from transformers.activations import ACT2FN
+    from ..kernels.fast_lora import apply_lora_mlp_swiglu
+    from ..kernels.rms_layernorm import fast_rms_layernorm
+    from unsloth_zoo.temporary_patches.common import unwrap_already_compiled
+
+    owner = _fp8_lora_owner(model)
+    if os.environ.get("UNSLOTH_FP8_LORA_FUSED_OPS", "1") == "0" or owner.__dict__.get(
+        "_unsloth_fp8_lora_kernel_forwards"
+    ):
+        return
+
+    def fingerprint(function):
+        if isinstance(function, types.CodeType):
+            code = function
+        elif isinstance(function, types.FunctionType):
+            code = function.__code__
+        else:
+            return None
+        return (
+            code.co_code,
+            code.co_consts,
+            code.co_names,
+            code.co_argcount,
+            code.co_kwonlyargcount,
+            code.co_posonlyargcount,
+            code.co_flags & (inspect.CO_VARARGS | inspect.CO_VARKEYWORDS),
+        )
+
+    def fused_mlp(self, X):
+        X = X.contiguous()
+        if X.ndim == 2:
+            return apply_lora_mlp_swiglu(self, X.unsqueeze(0), inplace = False).squeeze(0)
+        return apply_lora_mlp_swiglu(self, X, inplace = False)
+
+    def rms_equation(self, x):
+        dtype = x.dtype
+        x = x.to(torch.float32)
+        variance = x.pow(2).mean(-1, keepdim = True)
+        x = x * torch.rsqrt(variance + self.variance_epsilon)
+        return self.weight * x.to(dtype)
+
+    def fused_rms(self, X):
+        if X.dtype not in (torch.float16, torch.bfloat16) or X.dtype != self.weight.dtype:
+            return rms_equation(self, X)
+        return fast_rms_layernorm(self, X)
+
+    def mlp_equation(self, x):
+        output = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return output
+
+    def mlp_expression(self, x):
+        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+
+    templates = (
+        (rms_equation, fused_rms),
+        (mlp_equation, fused_mlp),
+        (mlp_expression, fused_mlp),
+    )
+    cache = owner.__dict__.setdefault("_unsloth_fp8_lora_kernel_cache", {})
+    forwards = []
+    for module in model.modules():
+        if not type(module).__module__.startswith(
+            ("transformers.models.", "unsloth_compiled_module_")
+        ):
+            continue
+        for name in ("forward", "_old_forward"):
+            method = getattr(module, name, None)
+            function = getattr(method, "__func__", None)
+            if function is None or function.__code__.co_argcount != 2:
+                continue
+            equation = function
+            if type(module).__module__.startswith("unsloth_compiled_module_"):
+                name_forward = type(module).__name__ + "_forward"
+                if function.__code__.co_names != (name_forward,):
+                    continue
+                proxy = _fp8_lora_proxy_code(name_forward, *function.__code__.co_varnames[:2])
+                if fingerprint(function) != fingerprint(proxy):
+                    continue
+                equation = unwrap_already_compiled(function.__globals__.get(name_forward))
+            for template, kernel in templates:
+                # Match the installed native equation, including constants, before replacing it.
+                if fingerprint(equation) != fingerprint(template):
+                    continue
+                if function.__code__.co_argcount != 2:
+                    continue
+                if kernel is fused_mlp:
+                    activation = getattr(module, "act_fn", None)
+                    if type(activation) not in (type(ACT2FN["silu"]), torch.nn.SiLU):
+                        continue
+                    if (
+                        getattr(activation, "act", torch.nn.functional.silu)
+                        is not torch.nn.functional.silu
+                    ):
+                        continue
+                    projs = [
+                        getattr(module, part, None)
+                        for part in ("gate_proj", "up_proj", "down_proj")
+                    ]
+                    if any(
+                        getattr(getattr(proj, "base_layer", None), "bias", None) is not None
+                        for proj in projs
+                    ):
+                        continue
+                    states = [
+                        getattr(getattr(proj, "base_layer", None), "__dict__", {}).get(
+                            "_unsloth_fp8_lora"
+                        )
+                        for proj in projs
+                    ]
+                    if not all(
+                        state is not None and (allow_cpu or state.device.type == "cuda")
+                        for state in states
+                    ):
+                        continue
+                else:
+                    weight = getattr(module, "weight", None)
+                    if equation.__globals__.get("torch") is not torch or weight is None:
+                        continue
+                    if weight.dtype not in (torch.float16, torch.bfloat16):
+                        continue
+                    if not allow_cpu and weight.device.type != "cuda":
+                        continue
+                operator = apply_lora_mlp_swiglu if kernel is fused_mlp else fast_rms_layernorm
+                key = (id(module), name, function, operator, kernel.__code__)
+                replacement = cache.get(key)
+                if replacement is None:
+                    # Preserve native keyword names without a Python wrapper in each block.
+                    code = _fp8_lora_operator_code(
+                        kernel.__code__, function.__code__.co_varnames[:2]
+                    )
+                    replacement = types.FunctionType(
+                        code,
+                        kernel.__globals__,
+                        function.__name__,
+                        kernel.__defaults__,
+                        kernel.__closure__,
+                    )
+                    replacement = types.MethodType(replacement, method.__self__)
+                    # Reuse the binding across GRPO inference/training cycles to retain compiled graphs.
+                    cache[key] = replacement
+                forwards.append((module, name, module.__dict__.get(name)))
+                setattr(module, name, replacement)
+                break
+    owner.__dict__["_unsloth_fp8_lora_kernel_forwards"] = tuple(forwards)
+
+
+def _prepare_fp8_lora_loss(model):
+    import functools
+    import types
+
+    owner = _fp8_lora_owner(model)
+    if owner.__dict__.get("_unsloth_fp8_lora_loss_forwards"):
+        return
+    getter = getattr(owner, "get_output_embeddings", None)
+    if not callable(getter) or not isinstance(getter(), torch.nn.Module):
+        return
+    from unsloth_zoo.fused_losses import forward_adapter
+
+    original = forward_adapter.unsloth_fused_lm_head_loss
+
+    @functools.wraps(original)
+    def routed(hidden_states, lm_head, labels, *args, **kwargs):
+        # HF's fixed_cross_entropy ignores these flags; they must not select another loss.
+        kwargs.pop("output_attentions", None)
+        kwargs.pop("output_hidden_states", None)
+        return original(hidden_states, lm_head, labels, *args, **kwargs)
+
+    memo = {}
+
+    def isolate(function):
+        if not isinstance(function, types.FunctionType):
+            return function
+        if function in memo:
+            return memo[function]
+        memo[function] = function
+        inner = getattr(function, "__wrapped__", None)
+        changed_inner = isolate(inner)
+        closure = function.__closure__
+        # Decorators call their closure; changing __wrapped__ alone does not reroute them.
+        if changed_inner is not inner and closure:
+            closure = tuple(
+                types.CellType(changed_inner) if cell.cell_contents is inner else cell
+                for cell in closure
+            )
+        direct = (
+            "unsloth_fused_lm_head_loss" in function.__code__.co_names
+            and function.__globals__.get("unsloth_fused_lm_head_loss") is original
+        )
+        if not direct and closure == function.__closure__:
+            return function
+        namespace = function.__globals__
+        if direct:
+            namespace = {**namespace, "unsloth_fused_lm_head_loss": routed}
+            # Older Dynamo resolves named scopes through the original module instead of this copy.
+            namespace.pop("__name__", None)
+        replacement = types.FunctionType(
+            function.__code__,
+            namespace,
+            function.__name__,
+            function.__defaults__,
+            closure,
+        )
+        replacement.__dict__.update(function.__dict__)
+        for attribute in (
+            "__kwdefaults__",
+            "__annotations__",
+            "__qualname__",
+            "__module__",
+            "__doc__",
+        ):
+            setattr(replacement, attribute, getattr(function, attribute))
+        if changed_inner is not inner:
+            replacement.__wrapped__ = changed_inner
+        memo[function] = replacement
+        return replacement
+
+    forwards = []
+    for module in model.modules():
+        for name in ("forward", "_old_forward"):
+            method = getattr(module, name, None)
+            function = getattr(method, "__func__", method)
+            replacement = isolate(function)
+            if replacement is function:
+                continue
+            forwards.append((module, name, module.__dict__.get(name)))
+            if isinstance(method, types.MethodType):
+                replacement = types.MethodType(replacement, method.__self__)
+            setattr(module, name, replacement)
+    owner.__dict__["_unsloth_fp8_lora_loss_forwards"] = tuple(forwards)
+
+
+def restore_fp8_lora_for_inference(model):
+    owner = _fp8_lora_owner(model)
+    try:
+        from .gguf_packed import drop_gguf_int8_codes
+        drop_gguf_int8_codes(model)
+    except torch.cuda.OutOfMemoryError:
+        # GGUF blocks left in host RAM: decode must not start half switched (the next call retries).
+        raise
+    except Exception:
+        pass
+    for module, name, method in owner.__dict__.pop("_unsloth_fp8_lora_kernel_forwards", ()):
+        if method is None:
+            module.__dict__.pop(name, None)
+        else:
+            setattr(module, name, method)
+    for module, name, method in owner.__dict__.pop("_unsloth_fp8_lora_loss_forwards", ()):
+        if method is None:
+            module.__dict__.pop(name, None)
+        else:
+            setattr(module, name, method)
+    bases = owner.__dict__.get("_unsloth_fp8_lora_bases", ())
+    if not bases:
+        return
+    kernels = _load_fp8_lora_kernels()
+    for module in bases:
+        kernels.detach_fp8_lora_base(module)
+    owner.__dict__["_unsloth_fp8_lora_bases"] = ()
+
+
+def _frozen_base_lora_forward():
+    from ..kernels import fast_lora
+    return fast_lora.frozen_base_lora_forward if fast_lora.frozen_base_fused_enabled() else None
+
+
+def _int8_tower_skips(model):
+    """Module name components the int8 base leaves in 16 bit: what NF4 keeps 16 bit (vision / audio towers,
+    projectors, mamba mixers, per-architecture extras). The int8 base was only measured on text decoder layers.
+    UNSLOTH_INT8_LORA_TOWERS=1 converts them too."""
+    import os
+
+    if os.environ.get("UNSLOTH_INT8_LORA_TOWERS", "0") == "1":
+        return ()
+    try:
+        from .onthefly_quant import _architecture_skips, _skip_names
+
+        config = getattr(model, "config", None)
+        inner = getattr(getattr(model, "base_model", None), "model", None)
+        config = getattr(inner, "config", None) or config
+        return tuple(_skip_names()) + tuple(_architecture_skips(config))
+    except Exception:
+        return ("vision_tower", "visual", "audio_tower", "multi_modal_projector", "merger", "mamba")
+
+
+def _name_in(name, keys):
+    dotted = "." + name + "."
+    return any(("." + key + ".") in dotted for key in keys)
+
+
+def _model_hidden_size(model):
+    seen = set()
+    stack = [model]
+    while stack and len(seen) < 8:
+        m = stack.pop()
+        if m is None or id(m) in seen:
+            continue
+        seen.add(id(m))
+        config = getattr(m, "config", None)
+        for cfg in (getattr(config, "text_config", None), config):
+            hidden = getattr(cfg, "hidden_size", None)
+            if isinstance(hidden, int):
+                return hidden
+        stack.extend(getattr(m, attr, None) for attr in ("base_model", "model"))
+    return None
+
+
+def enable_fp8_lora(
+    model,
+    recipe = None,
+    allow_cpu = False,
+):
+    """Attach the fp8 frozen-base state to every LoRA base nn.Linear (frozen, 16-bit, dims % 16, not a
+    high-precision layer). Returns the converted names. A no-op unless the model was loaded with it."""
+    from .gguf_packed import prepare_gguf_int8
+
+    prepare_gguf_int8(model)
+    recipe = recipe or _fp8_lora_request(model)
+    if recipe is None:
+        return []
+    int8 = is_int8_lora_recipe(recipe)
+    fp8_kernels = _load_fp8_lora_kernels()
+    if int8:
+        from ..kernels import int8_lora as kernels
+    else:
+        kernels = fp8_kernels
+    policy = _precision.get_recipe(recipe).hp_layers
+    try:
+        is_hp = _precision.hp_filter(model, policy)
+    except Exception:
+        is_hp = lambda module, fqn: False
+    converted, skipped = [], {}
+    if int8:
+        hidden = _model_hidden_size(model)
+        if hidden is not None and hidden < kernels.MIN_HIDDEN:
+            print(
+                f"Unsloth: the int8 LoRA base is off for hidden size {hidden} (below {kernels.MIN_HIDDEN}, where it "
+                "was measured slower than bfloat16); training stays in 16 bit. UNSLOTH_INT8_LORA_MIN_HIDDEN=0 forces it."
+            )
+            _record_engagement(model, recipe, 0, detail = {"skipped": "hidden size"})
+            _require_engagement(recipe, 0, f"hidden size {hidden} below {kernels.MIN_HIDDEN}")
+            return []
+    tower_skips = _int8_tower_skips(model) if int8 else ()
+    uses = {}
+    for _, p in model.named_parameters(remove_duplicate = False):
+        uses[id(p)] = uses.get(id(p), 0) + 1
+    swapped = _block_swapped_modules(model)
+    offload = fp8_kernels.offload_supported()
+    auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
+    offloaded = 0
+    for name, module in model.named_modules():
+        base = getattr(module, "base_layer", None)
+        if base is None or not hasattr(module, "lora_A") or not isinstance(base, torch.nn.Module):
+            continue
+        if is_hp(base, name + ".base_layer") or is_hp(module, name):
+            skipped[name] = "high precision layer"
+            continue
+        if tower_skips and _name_in(name, tower_skips):
+            skipped[name] = "vision / audio tower, projector or a layer NF4 keeps in 16 bit"
+            continue
+        why = kernels.eligible_base(base)
+        if why is None and not allow_cpu:
+            state = base.__dict__.get("_unsloth_fp8_lora")
+            device = state.device if state is not None and state.offloaded else base.weight.device
+            if device.type != "cuda" or _is_rocm_torch(torch):
+                why = f"weight on {device}"
+            elif int8:
+                why = kernels._device_refusal(device)
+            elif torch.cuda.get_device_capability(device) < (8, 9):
+                why = "compute capability below 8.9"
+        if why is None and id(base) in swapped:
+            why = "block-swapped layer"
+        if why is None and uses.get(id(base.weight), 0) > 1:
+            why = "weight shared with another module"
+        if why is not None:
+            skipped[name] = why
+            continue
+        reads_raw = _has_variant(module) or _mamba_raw_weight_leaf(model, name)
+        if auto and (reads_raw or not offload):
+            # The automatic pick was sized for a host master; int8 codes beside a GPU master only add memory.
+            skipped[name] = "its 16-bit master cannot move to host RAM (automatic int8 base)"
+            continue
+        attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
+        state = attach(base, offload = offload and not reads_raw)
+        fused = _frozen_base_lora_forward()
+        if fused is not None:
+            # unsloth_zoo's compiled PEFT forward (FastModel) runs this fused op instead of base_layer(x) + LoRA.
+            base.__dict__["_unsloth_fused_lora_forward"] = fused
+        else:
+            base.__dict__.pop("_unsloth_fused_lora_forward", None)
+        offloaded += int(state.offloaded)
+        _restore_master_before_merge(module)
+        converted.append(name)
+    if offloaded and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    _fp8_lora_owner(model).__dict__["_unsloth_fp8_lora_bases"] = tuple(
+        module for module in model.modules() if "_unsloth_fp8_lora" in module.__dict__
+    )
+    detail = {"skipped": len(skipped)} if skipped else {}
+    if offloaded:
+        detail["master_offloaded"] = offloaded
+    _record_engagement(model, recipe, len(converted), detail = detail or None)
+    if not _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base Linear layers"):
+        print(
+            ("Unsloth: the int8 LoRA base" if int8 else "Unsloth: float8_training with LoRA")
+            + " found no eligible base layers"
+            + (f" ({next(iter(skipped.values()))})" if skipped else "")
+            + "; training stays in 16 bit."
+        )
+    else:
+        print(f"Unsloth: {'int8' if int8 else 'fp8'} LoRA base on {len(converted)} Linear layers.")
+    if converted:
+        _prepare_fp8_lora_loss(model)
+        _prepare_fp8_lora_operators(model)
+        import types
+        from peft.tuners.tuners_utils import BaseTuner
+
+        tuner = model if isinstance(model, BaseTuner) else getattr(model, "base_model", None)
+        unload = "_unload_and_optionally_merge"
+        if (
+            isinstance(tuner, BaseTuner)
+            and unload not in tuner.__dict__
+            and callable(getattr(type(tuner), unload, None))
+        ):
+            object.__setattr__(tuner, unload, types.MethodType(_unload_fp8_lora, tuner))
+    if converted and getattr(model, "_unsloth_block_compile_installed", False):
+        from ._block_compile import patch_block_compile
+        patch_block_compile(model)
     return converted

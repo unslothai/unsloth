@@ -17,7 +17,7 @@ _PROMPT_DELIMITER_TAGS = re.compile(
     r"|document_source_catalog|conversation_context_json|research_question"
     r"|approved_plan|untrusted_research_state_json|research_state_json"
     r"|untrusted_query_history_json|query_history_json"
-    r"|untrusted_synthesis_audit_json|synthesis_audit_json)\s*>",
+    r"|untrusted_synthesis_audit_json|synthesis_audit_json|user_attachments)\s*>",
     re.IGNORECASE,
 )
 # Escaped so evidence cannot move the report boundary; spelled out to avoid importing prompts.
@@ -212,9 +212,8 @@ def _escape_link_destination(url: str) -> str:
 
 
 def _shield_untrusted(text: str) -> str:
-    """Escape prompt-delimiter tags and the report boundary marker in untrusted evidence, so
-    gathered content cannot close a wrapper block to inject model instructions, nor move the
-    boundary that selects the published report."""
+    """Escapes delimiter tags and the report boundary marker in untrusted evidence so it cannot
+    close a wrapper block to inject model instructions or move the report boundary."""
     if not text:
         return text
 

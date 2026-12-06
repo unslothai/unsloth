@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import {
   Sheet,
   SheetCloseButton,
@@ -85,10 +86,19 @@ function formatDate(value: Date | number | string | undefined): string | null {
   if (value == null) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "medium",
-  }).format(date);
+  // dateStyle/timeStyle "medium" spelled out, since neither can be combined with timeZoneName.
+  return new Intl.DateTimeFormat(
+    undefined,
+    withTimeFormat({
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+    }),
+  ).format(date);
 }
 
 const TOOL_CATEGORY_LABELS: Record<string, string> = {
@@ -346,6 +356,7 @@ export const MessageResponseDetailsSheet: FC<{
   onOpenChange: (open: boolean) => void;
 }> = ({ open, onOpenChange }) => {
   const [mounted, setMounted] = useState(open);
+  useTimeFormat();
   if (open && !mounted) setMounted(true);
   useEffect(() => {
     if (open) return;

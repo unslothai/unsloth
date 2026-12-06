@@ -82,6 +82,24 @@ UPLOAD_EXTS = (_PARSEABLE_EXTS & _requested_exts) or set(_PARSEABLE_EXTS)
 # 0 disables the cap; bounds parse + vision work at ingest.
 MAX_UPLOAD_BYTES = int(os.environ.get("RAG_MAX_UPLOAD_BYTES", str(200 * 1024 * 1024)))
 
+IMAGE_SOURCE_EXTS = frozenset((".png", ".jpg", ".jpeg", ".webp"))
+VIDEO_SOURCE_EXTS = frozenset((".mp4", ".mov", ".webm", ".mkv", ".m4v"))
+MEDIA_SOURCE_EXTS = IMAGE_SOURCE_EXTS | VIDEO_SOURCE_EXTS
+MEDIA_MAX_EDGE = int(os.environ.get("RAG_MEDIA_MAX_EDGE", "896"))
+VIDEO_FRAME_INTERVAL_S = float(os.environ.get("RAG_VIDEO_FRAME_INTERVAL_S", "5"))
+VIDEO_MAX_FRAMES = int(os.environ.get("RAG_VIDEO_MAX_FRAMES", "24"))
+EMBED_MMPROJ_VARIANT = os.environ.get("RAG_EMBED_MMPROJ_VARIANT", "Q8_0")
+EMBED_MEDIA_BATCH = int(os.environ.get("RAG_EMBED_MEDIA_BATCH", "8"))
+MEDIA_PROJECTOR_IDLE_S = float(os.environ.get("RAG_MEDIA_PROJECTOR_IDLE_S", "120"))
+EMBED_IMAGE_TOKENS = os.environ.get("RAG_EMBED_IMAGE_TOKENS", "").strip()
+
+
+def embed_image_tokens(use_gpu: bool) -> int:
+    if EMBED_IMAGE_TOKENS.isdigit():
+        return int(EMBED_IMAGE_TOKENS)
+    return 280 if use_gpu else 70
+
+
 # Caps prevent an accidentally broad linked folder from becoming an unbounded ingestion queue.
 FOLDER_SYNC_INTERVAL_S = float(os.environ.get("RAG_FOLDER_SYNC_INTERVAL_S", "30"))
 FOLDER_MAX_FILES = int(os.environ.get("RAG_FOLDER_MAX_FILES", "10000"))
@@ -90,6 +108,13 @@ FOLDER_MAX_TEXT_BYTES = int(os.environ.get("RAG_FOLDER_MAX_TEXT_BYTES", str(20 *
 FOLDER_JOB_HISTORY_LIMIT = int(os.environ.get("RAG_FOLDER_JOB_HISTORY_LIMIT", "200"))
 # Linked-folder documents ingested concurrently, clamped to 1..4.
 FOLDER_INGEST_WORKERS = int(os.environ.get("RAG_FOLDER_INGEST_WORKERS", "2"))
+# Linked-folder indexing waits while a local chat generates, else it starves decode (#16992).
+FOLDER_YIELD_TO_CHAT = os.environ.get("RAG_FOLDER_YIELD_TO_CHAT", "1") != "0"
+# Small linked-folder files in flight, clamped to workers..64; past the workers they only wait to embed.
+FOLDER_INGEST_IN_FLIGHT = int(os.environ.get("RAG_FOLDER_INGEST_IN_FLIGHT", "16"))
+FOLDER_INGEST_BATCH_FILE_BYTES = int(
+    os.environ.get("RAG_FOLDER_INGEST_BATCH_FILE_BYTES", str(1024 * 1024))
+)
 
 # Falls back to plain PyMuPDF text when off, when pymupdf4llm is missing, or when extraction fails.
 PDF_MARKDOWN = os.environ.get("RAG_PDF_MARKDOWN", "1") == "1"
@@ -121,7 +146,14 @@ OCR_MAX_TOKENS = int(os.environ.get("RAG_OCR_MAX_TOKENS", "2048"))
 EMBED_BACKEND = os.environ.get("RAG_EMBED_BACKEND", "auto")
 
 # The model name alone is not the embedding space: llama-server embeds through the GGUF companion and pools its own way.
-EMBEDDING_IDENTITY_TAGS = ("sentence-transformers", "llama-server")
+EMBEDDING_IDENTITY_TAGS = ("sentence-transformers", "llama-server", "connection")
+
+# An embedding model of this form is served by a saved connection's /embeddings endpoint (embed_connection).
+CONNECTION_MODEL_PREFIX = "connection:"
+
+
+def is_connection_model(name: str | None) -> bool:
+    return isinstance(name, str) and name.strip().lower().startswith(CONNECTION_MODEL_PREFIX)
 
 
 def _escape_identity_segment(value: str) -> str:
@@ -182,8 +214,7 @@ def effective_embedding_model(fresh: bool = False) -> str:
 
 
 def _names_gguf(model: str) -> bool:
-    """True when "gguf" appears as a whole name segment, so plain substrings
-    like "bigguf" don't count."""
+    """True when `gguf` is a whole name segment; substrings like `bigguf` do not count."""
     return "gguf" in re.split(r"[^a-z0-9]+", model.lower())
 
 
@@ -192,8 +223,7 @@ _QUANT_SUFFIX_RE = re.compile(r"(?:-qat)?(?:-q\d+_\d+[a-z]*)?-unquantized$", re.
 
 
 def gguf_repo_candidates(model: str) -> list[str]:
-    """Repos that may hold ``model``'s GGUF, in preference order. Shared by the
-    loader and the settings resolve endpoint so they cannot pick different repos."""
+    """Repos that may hold the GGUF, in preference order; loader and settings must agree."""
     if "RAG_EMBED_GGUF_REPO" in os.environ:
         return [EMBED_GGUF_REPO]
     if _names_gguf(model):

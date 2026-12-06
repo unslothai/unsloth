@@ -129,7 +129,7 @@ def test_override_store_round_trip():
     assert normalize_model_override({"n_batch": 0, "n_ubatch": True}) == {}
     kwargs = model_override_load_kwargs(entry, is_gguf = True)
     assert kwargs["n_batch"] == 4096 and kwargs["n_ubatch"] == 1024
-    assert "n_batch" not in model_override_load_kwargs(entry, is_gguf = False)
+    assert model_override_load_kwargs(entry, is_gguf = False) == entry  # MLX reads both
 
 
 def test_fast_path_intent_strips_inherited_batch_flags_when_field_set():
@@ -356,16 +356,14 @@ def test_batch_bounds_stay_standard_json_schema():
     ],
 )
 def test_emitted_batch_clears_both_llama_server_floors(n_batch, n_parallel, expected):
-    """Measured against the bundled binary: b1/p1 and b1/p2 abort, b2/p1 and b2/p2 load,
-    b4/p8 aborts, b8/p8 loads, b32/p64 aborts, b64/p64 loads. So the floor is
-    max(slots, 2). The per-field bounds cannot express it, so the loader raises instead."""
+    """The n_batch floor is max(slots, 2) on the bundled llama-server; per-field bounds cannot
+    express it, so the loader raises instead."""
     assert _emitted_n_batch(n_batch, n_parallel) == expected
     assert _emitted_n_batch(None, n_parallel) is None
 
 
 def test_budgets_use_the_raised_batch_not_the_requested_one():
-    """Budget the micro-batch after the loader raises batch size to max(slots, 2).
-    A batch of 1 with 64 slots and ubatch 64 must be priced at ubatch 64."""
+    """Budget the micro-batch from the raised batch size, not the requested one."""
     from unittest.mock import patch
 
     from routes import inference as route
@@ -528,9 +526,8 @@ def test_the_local_guard_charges_diffusion_nothing_for_the_batch_flags():
 
 
 def test_embedding_guard_prices_the_slots_that_will_launch():
-    """The loader clamps embedding slots to a smaller physical micro-batch.
-    The training coexistence guard must not 409 that reduced process by pricing
-    the original slot request."""
+    """The loader clamps embedding slots to a smaller micro-batch, so the coexistence guard must
+    price the clamped slots, not the original request."""
     from unittest.mock import patch
 
     from routes import inference as route
@@ -543,8 +540,7 @@ def test_embedding_guard_prices_the_slots_that_will_launch():
 
 
 def test_embedding_guard_uses_identifier_when_pooling_is_missing():
-    """An embedding name must clamp the admission estimate even when the cached
-    filename and GGUF architecture are generic."""
+    """Embedding identifier must clamp admission when filename and GGUF arch are generic."""
     from unittest.mock import patch
 
     from routes import inference as route
@@ -588,12 +584,7 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         and isinstance(node.func, ast.Name)
         and node.func.id == "_ubatch_for_slots"
     ]
-    # sizing pass, embedding slot clamp, candidate split pricing, fit-time reduction, the
-    # MoE expert-spill raise, the post-launch record, the drafter probe's four
-    # (per-slot compute buffer, candidate footprint, one-slot trim, slot commit; #8872)
-    # the slot restore when GPU selection abandons that cut, and the plan repriced when a
-    # drafterless retry restores it
-    assert len(calls) == 12, f"expected twelve re-derivations, found {len(calls)}"
+    assert len(calls) == 20, f"expected twenty re-derivations, found {len(calls)}"
     # the record must not reuse the sizing pass's value
     compact = "".join(src.split())
     assert "self._n_ubatch=max(0,int(self._DEFAULT_N_UBATCHif_launched_ubatchisNone" in compact
@@ -622,8 +613,7 @@ def test_the_guard_prices_the_output_rows_of_the_build_it_launches():
 
 
 def test_the_remote_guard_charges_the_flat_output_buffer():
-    """Unknown headers still need an activation reserve beyond the KQ mask.
-    Activations scale with ubatch; extra slots add output rows."""
+    """Activations scale with ubatch; slots add output rows; unknown headers need a reserve."""
     from types import SimpleNamespace
     from unittest.mock import patch
 
@@ -684,3 +674,68 @@ def test_the_remote_guard_charges_the_flat_output_buffer():
         tensor_1, tensor_2 = _split(True, 1), _split(True, 2)
     assert layer_2 - layer_1 < 30.0
     assert tensor_2 > tensor_1 * 1.8
+
+
+def test_launched_batch_sizes_apply_llama_defaults_and_clamps():
+    from core.inference.llama_cpp import _launched_batch_sizes
+
+    base = ["llama-server", "-m", "m.gguf", "--parallel", "1"]
+    assert _launched_batch_sizes(base, {}, 32768, causal = True) == (2048, 512)
+    # llama_context caps batch at a causal n_ctx, then ubatch at batch.
+    assert _launched_batch_sizes(base, {}, 1024, causal = True) == (1024, 512)
+    assert _launched_batch_sizes(base, {}, 256, causal = True) == (256, 256)
+    assert _launched_batch_sizes(base, {}, 256, causal = False) == (2048, 512)
+    # Last flag wins over env; ubatch 0 means batch.
+    env = {"LLAMA_ARG_BATCH": "4096", "LLAMA_ARG_UBATCH": "1024"}
+    assert _launched_batch_sizes(base, env, None, causal = True) == (4096, 1024)
+    cmd = [*base, "--batch-size", "1024", "--ubatch-size", "2048", "-b", "512", "-ub", "0"]
+    assert _launched_batch_sizes(cmd, env, None, causal = True) == (512, 512)
+    # The cap uses the launched -c, not /props' padded per-slot context.
+    assert _launched_batch_sizes([*base, "-c", "1000"], {}, 1024, causal = True) == (1000, 512)
+    assert _launched_batch_sizes([*base, "-c", "0"], {}, 1024, causal = True) == (1024, 512)
+    # An embedding or rerank server runs the whole batch in one micro-batch.
+    emb = [*base, "--embedding"]
+    assert _launched_batch_sizes(emb, {}, 8192, causal = False) == (512, 512)
+    assert _launched_batch_sizes([*emb, "-ub", "1024"], {}, 8192, causal = False) == (1024, 1024)
+    assert _launched_batch_sizes([*base, "--rerank"], {}, 8192, causal = False) == (512, 512)
+    assert _launched_batch_sizes([*emb, "-b", "256"], {}, 8192, causal = False) == (256, 256)
+
+
+def test_status_reports_the_running_batch_sizes_beside_the_requested_ones():
+    from models.inference import InferenceStatusResponse, LoadResponse
+    from routes.inference import _llama_runtime_fields
+    from .llama_backend_double import FakeLlamaCppBackend
+
+    assert {"effective_n_batch", "effective_n_ubatch"} <= set(LoadResponse.model_fields)
+    assert {"effective_n_batch", "effective_n_ubatch"} <= set(InferenceStatusResponse.model_fields)
+
+    backend = LlamaCppBackend()
+    assert backend.effective_n_batch is None and backend.effective_n_ubatch is None
+    backend._launched_batch_sizes = (2048, 512)
+    assert (backend.effective_n_batch, backend.effective_n_ubatch) == (2048, 512)
+
+    class _Loaded(FakeLlamaCppBackend):
+        effective_n_batch = 2048
+        effective_n_ubatch = 1120
+        requested_n_batch = None
+        requested_n_ubatch = None
+
+    fields = _llama_runtime_fields(_Loaded())
+    assert (fields["effective_n_batch"], fields["effective_n_ubatch"]) == (2048, 1120)
+    assert (fields["requested_n_batch"], fields["requested_n_ubatch"]) == (None, None)
+
+
+def test_the_running_batch_sizes_are_recorded_from_the_launched_argv_and_cleared_on_unload():
+    import inspect
+    import textwrap
+
+    compact = "".join(textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model)).split())
+    assert (
+        "self._launched_batch_sizes=_launched_batch_sizes(_last_spawn_cmd,env,"
+        "self._kv_cache_context_total" in compact
+    )
+    assert compact.index("self._launched_batch_sizes=_launched_batch_sizes(") > compact.index(
+        "self._reconcile_effective_ctx_with_server("
+    )
+    module = inspect.getsource(sys.modules[LlamaCppBackend.__module__])
+    assert module.count("self._launched_batch_sizes = None") >= 2
