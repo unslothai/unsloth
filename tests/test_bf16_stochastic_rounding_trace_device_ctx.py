@@ -134,7 +134,23 @@ print("OK")
 """
 
 
+def _fake_cuda_copies_work():
+    """A CPU-only torch wheel builds fake CUDA tensors but refuses an in-place copy_ into one (no CUDA device
+    guard): "PyTorch is not linked with support for cuda devices". bitsandbytes' step writes its weight that way."""
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    try:
+        with FakeTensorMode():
+            t = torch.ones(2, device = "cuda:0")
+            t.copy_(t * 2)
+    except RuntimeError:
+        return False
+    return True
+
+
 def test_bnb_step_under_fake_tensors_leaves_kernel_cache_alone():
+    if not _fake_cuda_copies_work():
+        pytest.skip("this torch cannot copy_ into a fake CUDA tensor (CPU-only build)")
     env = dict(
         os.environ, UNSLOTH_BNB_SHIM = "1", UNSLOTH_BNB_SHIM_QUIET = "1", CUDA_VISIBLE_DEVICES = ""
     )
