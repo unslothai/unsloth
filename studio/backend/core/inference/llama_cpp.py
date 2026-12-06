@@ -8580,6 +8580,11 @@ _LLAMA_SERVER_HOST_MIB = 1024
 _PINNED_HOST_SAFE_FRAC = 0.5
 # Windows CUDA keeps less: the desktop compositor and the WDDM sysmem fallback share the same RAM.
 _PINNED_HOST_SAFE_FRAC_WINDOWS = 0.4
+# A spilled MoE on Windows CUDA pins whenever its host-side weights plus growth fit the available
+# RAM: a memory-mapped spill decodes at half speed there even with RAM to spare, and collapses under
+# pressure (RTX 5090, Qwen4-35B-A3B UD-Q4_K_XL, prebuilt b12966: mmap 73 tok/s vs --load-mode none 151
+# with no pressure; 36-38 vs 132-134 with 18 GiB available). "off" keeps the share cap above.
+_WIN_MOE_PIN_ENV = "UNSLOTH_WIN_MOE_PIN"
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
@@ -19046,6 +19051,17 @@ class LlamaCppBackend:
         cache = max(0, int(state_bytes)) if prompt_cache_bytes is None else prompt_cache_bytes
         return max(0, cache) + _LLAMA_SERVER_HOST_MIB * 1024 * 1024
 
+    def _win_moe_pin_ignores_share(self) -> bool:
+        """Windows CUDA, a mixture-of-experts model (its routed experts are what spills) and the
+        switch not off: a pinned load is judged by the available RAM alone."""
+        return (
+            sys.platform == "win32"
+            and (getattr(self, "_n_experts", None) or 0) > 1
+            and _moe_switch(_WIN_MOE_PIN_ENV) != "off"
+            and not self._host_torch_is_rocm()
+            and not self._is_vulkan_backend()
+        )
+
     def _pinned_load_mode_keeps(
         self,
         fit_kwargs: Mapping[str, Any],
@@ -19082,6 +19098,9 @@ class LlamaCppBackend:
             return True
         total = self._host_memory_capacity_mib()
         if not total:
+            return True
+        if self._win_moe_pin_ignores_share():
+            # The growth fits the available RAM (checked above); the share cap would keep mmap.
             return True
         frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
         if (
