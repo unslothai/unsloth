@@ -1007,23 +1007,50 @@ def _drop_packed_state_caches(model, params):
                 pass
 
 
-def _restore_offloaded_replicated(model, params):
+def _restore_offloaded_replicated(model, params, device):
     """Offloaded packed blocks kept replicated come back as the layer's own storage: moved by _place_replicated
-    instead, a rollout would keep a second device copy as its "host" copy."""
+    instead, a rollout would keep a second device copy as its "host" copy. They go straight to the shard device:
+    home can be cuda:0 while the shard device is cuda:LOCAL_RANK or the CPU, and every rank would allocate the
+    whole weight there."""
     try:
-        from .gguf_packed import _restore_gguf_packed
+        from .gguf_packed import _GGUF_OFFLOADED_LAYERS, _restore_gguf_packed, _set_type_tag
     except ImportError:
         return 0
+    ids = {id(p) for p in params}
     restored = 0
     for module in model.modules():
         packed = module._parameters.get("weight_packed")
-        if (
-            packed is not None
-            and packed in params
-            and "_unsloth_gguf_packed_home" in module.__dict__
-        ):
+        if packed is None or id(packed) not in ids:
+            continue
+        home = module.__dict__.get("_unsloth_gguf_packed_home")
+        if home is None or _same_device(home, device):
+            # No home: drops a host copy an earlier rollout kept (no offload follows in a multi-rank world).
             restored += _restore_gguf_packed(module)
+            continue
+        with torch.inference_mode(False), torch.no_grad():
+            packed.data = packed.data.to(device)
+        module.__dict__.pop("_unsloth_gguf_packed_home", None)
+        module.__dict__.pop("_unsloth_gguf_packed_host", None)
+        _GGUF_OFFLOADED_LAYERS.discard(module)
+        # As UnslothGGUFLinear._apply: int8 codes and their eligibility follow the packed weight's device.
+        module.__dict__.pop("_unsloth_gguf_int8_codes", None)
+        if module.__dict__.get("_unsloth_gguf_int8_ok") is True:
+            module.__dict__["_unsloth_gguf_int8_ok"] = False
+        _set_type_tag(module)
+        restored += 1
     return restored
+
+
+def _same_device(a, b):
+    a, b = torch.device(a), torch.device(b)
+    if a.type != b.type:
+        return False
+    if a.index == b.index:
+        return True
+    current = None
+    if a.type == "cuda" and torch.cuda.is_available():
+        current = torch.cuda.current_device()
+    return (current if a.index is None else a.index) == (current if b.index is None else b.index)
 
 
 def _releasing_packed(fully_shard_fn, model, packed):
@@ -3035,7 +3062,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     f"Unsloth: native FSDP2 needs torch with fully_shard(ignored_params) (2.7+) to keep "
                     f"parameters replicated; this is torch {torch.__version__}."
                 )
-            _restore_offloaded_replicated(model, replicated)
+            _restore_offloaded_replicated(model, replicated, device)
             _place_replicated([p for p in replicated if id(p) not in on_cpu], device)
         offload_units = config.cpu_offload_units if config.cpu_offload else None
         if offload_units == "auto":
