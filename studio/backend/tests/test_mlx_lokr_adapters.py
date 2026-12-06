@@ -202,7 +202,6 @@ def test_with_lokr_patterns_adds_lokr_and_alpha_at_each_lora_stem():
     assert "lycoris_layers_{block}_attention_to_q.alpha" in q.possible_alpha_patterns
     assert len(q.possible_alpha_patterns) == len(set(q.possible_alpha_patterns))
     # A global target gets alpha too: rebuild_lokr_factors scales a decomposed factor by alpha / dim.
-    # Its LyCORIS names come from the module path, as no lora_unet_ pattern names it.
     assert cap.possible_lokr_w1_patterns == [
         "diffusion_model.cap_embedder.1.lokr_w1",
         "lycoris_cap_embedder_1.lokr_w1",
@@ -215,7 +214,6 @@ def test_with_lokr_patterns_adds_lokr_and_alpha_at_each_lora_stem():
         "lycoris__cap_embedder_1.alpha",
         "transformer.cap_embedder.1.alpha",
     ]
-    # No DoRA: mflux's LoKr DoRA is not LyCORIS's, so check_lokr_adapter refuses a dora_scale instead.
     assert all(not t.possible_dora_scale_patterns for t in out)
     assert qkv is stock[2] and norm is stock[3]
     # The LoRA patterns, and the stock targets themselves, are untouched.
@@ -247,7 +245,6 @@ def test_check_lokr_adapter_accepts_every_named_layout(tmp_path):
     )
     path = _write_safetensors(tmp_path / "lokr.safetensors", keys)
     mb.check_lokr_adapter(path, mb.with_lokr_patterns(_mapping()))
-    # A plain LoRA is not this check's business, DoRA or not: mflux's own reject_dora handles that.
     lora = _write_safetensors(
         tmp_path / "lora.safetensors",
         [
@@ -275,13 +272,12 @@ def test_check_lokr_adapter_accepts_every_named_layout(tmp_path):
     ],
 )
 def test_check_lokr_adapter_refuses_a_part_applied_file(tmp_path, extra, match):
-    # Beside layers that apply, so mflux alone would apply those, print a warning and return.
     keys = _lokr_layer("diffusion_model.layers.0.attention.to_q") + _lokr_layer(
         "lycoris_layers_2_attention_to_q"
     )
     path = _write_safetensors(tmp_path / "lokr.safetensors", keys + extra)
     mapping = mb.with_lokr_patterns(_mapping())
-    if match is None:  # a factor mflux does derive from a lokr_w2 pattern: matched, mflux judges it
+    if match is None:
         mb.check_lokr_adapter(path, mapping)
         return
     with pytest.raises(ValueError, match = match):
@@ -495,6 +491,6 @@ def test_apply_loras_refuses_a_part_applied_lokr_before_loading(
     model = _model()
     with pytest.raises(ValueError, match = match):
         mb.MfluxRuntime.__new__(mb.MfluxRuntime).apply_loras(model, [(lora, 1.0), (lokr, 0.6)])
-    assert fake_mflux.calls == []  # nothing attached
+    assert fake_mflux.calls == []
     assert stripped == [model, model]
     assert fake_mflux.lokr_cls.__dict__["from_linear"] is fake_mflux.original

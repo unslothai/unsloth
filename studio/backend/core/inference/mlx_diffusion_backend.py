@@ -618,9 +618,7 @@ _LORA_UP_SUFFIXES = (
 
 
 def _adapter_keys(path: str) -> list[str]:
-    """A safetensors adapter's tensor names, from its header alone."""
     import struct
-
     with open(path, "rb") as fh:
         (n,) = struct.unpack("<Q", fh.read(8))
         if n > 100_000_000:
@@ -630,13 +628,11 @@ def _adapter_keys(path: str) -> list[str]:
 
 
 def adapter_has_lokr(path: str) -> bool:
-    """Whether a safetensors adapter holds LoKr tensors, from its header alone."""
     return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in _adapter_keys(path))
 
 
 def _lycoris_names(stem: str) -> list[str]:
-    """LyCORIS names of one module stem: lycoris_ (and lycoris__, as mflux's Flux mapping reads) plus the
-    module path with its dots flattened, the way lora_unet_ names a block layer."""
+    """LyCORIS names of a module stem; mflux's Flux mapping also reads the lycoris__ spelling."""
     if stem.startswith("lora_unet_"):
         rest = stem[len("lora_unet_") :]
     else:
@@ -651,11 +647,7 @@ def _lycoris_names(stem: str) -> list[str]:
 
 def with_lokr_patterns(targets: list[Any]) -> list[Any]:
     """mflux's Z-Image mapping (0.22.0 / 0.24.0) names LoRA tensors only, so every LoKr layer fails as
-    "Missing required LoRA matrices". Copies each target with LoKr (and alpha) patterns at its LoRA stems
-    and their LyCORIS names; mflux's loader then builds a LoKrLinear, which applies kron(w1, w2) factorized.
-    Targets that reshape the LoRA (the fused attention.qkv split) are kept as they are: a Kronecker factor
-    does not split that way, so check_lokr_adapter refuses such a file instead. No DoRA patterns either:
-    check_lokr_adapter refuses a dora_scale."""
+    "Missing required LoRA matrices". Fused attention.qkv targets get no LoKr: a Kronecker factor cannot be split."""
     import dataclasses
 
     out = []
@@ -702,9 +694,7 @@ _FUSED_QKV = re.compile(r"(?:^|[._])attention[._]qkv\.")
 
 
 def check_lokr_adapter(path: str, targets: list[Any]) -> None:
-    """Refuse a LoKr file mflux would apply only in part. mflux skips a tensor no pattern names with a printed
-    warning and raises only when nothing applies, so a DoRA magnitude, a fused attention.qkv layer or a
-    module the mapping does not name would leave a partly applied adapter behind a 200."""
+    """Refuse a LoKr file mflux would only partly apply (it skips unnamed tensors with a warning)."""
     name = Path(path).name
     keys = _adapter_keys(path)
     lokr = sorted(key for key in keys if key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES)
@@ -735,7 +725,7 @@ def check_lokr_adapter(path: str, targets: list[Any]) -> None:
                     continue
                 base = pattern[: -len(full)]
                 alternatives.extend(base + factor for factor in _LOKR_FACTORS[full])
-    # mflux's _match_pattern fills {block} with a number from the key, written without leading zeros.
+    # mflux's _match_pattern fills {block} with a number from the key, without leading zeros.
     regex = re.compile(
         "|".join(
             re.escape(p).replace(re.escape("{block}"), "(?:0|[1-9][0-9]*)")
