@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import os
+import types
 from typing import Optional
 from functools import lru_cache
 
@@ -493,7 +494,11 @@ def convert_model_to_int8_training(model, module_filter_fn = None):
         if why is not None:
             raise RuntimeError(f"Unsloth: float8_training = 'int8' cannot run here ({why}).")
     for _, module in selected:
+        # An Accelerate dispatch hook calls the bound forward it saved as _old_forward: rebind it to the new class.
+        old = module.__dict__.get("_old_forward")
         module.__class__ = Int8TrainingLinear
+        if getattr(old, "__func__", None) is torch.nn.Linear.forward:
+            module._old_forward = types.MethodType(Int8TrainingLinear.forward, module)
     converted = [name for name, _ in selected]
     _record_engagement(model, "float8_training:" + INT8_TRAINING_RECIPE, len(converted))
     _require_engagement(

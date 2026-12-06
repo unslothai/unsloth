@@ -164,3 +164,18 @@ def test_outlier_rows_keep_a_16bit_gemm(monkeypatch):
     assert y.abs().sum() == y[[5, 77]].abs().sum()
     monkeypatch.setattr(IT, "_HP_ROWS_DIV", 0)
     assert IT._fwd_impl(x, w)[0].abs().sum() == 0
+
+
+def test_conversion_follows_accelerate_hooks(monkeypatch):
+    # A device_map dispatch hook keeps the bound forward as _old_forward; it must run the int8 class.
+    from accelerate.hooks import ModelHook, add_hook_to_module
+    from unsloth.kernels.int8_training import Int8TrainingLinear
+
+    monkeypatch.setattr(f8t, "_int8_training_refusal", lambda device: None)
+    model = _Tiny().to(torch.bfloat16)
+    hooked = model.layers[0]["q_proj"]
+    add_hook_to_module(hooked, ModelHook())
+    f8t.convert_model_to_float8_training(model, "int8")
+    assert type(hooked) is Int8TrainingLinear
+    assert hooked._old_forward.__func__ is Int8TrainingLinear.forward
+    assert "_old_forward" not in model.layers[0]["k_proj"].__dict__
