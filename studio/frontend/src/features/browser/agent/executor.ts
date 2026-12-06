@@ -13,7 +13,7 @@ import { unwrapRedirect } from "../address";
 import { captureHiddenPage, screenshotPage } from "../capture";
 import { useBrowserHistoryStore } from "../history-store";
 import { hasNativeView, keepInBackground, nativeAction, releaseBackground, whenViewOpen } from "../native-view";
-import { isLoopbackUrl } from "../address";
+import { isPrivateLanUrl, localOriginOf } from "../address";
 import { callNative, localOriginGranted, useNativeBrowser } from "../native-support";
 import { requestFrameAgent, sendFrameCommand } from "../page-frame";
 import { browserPanelAvailable } from "../panel-availability";
@@ -87,7 +87,7 @@ export type ActionContext = {
 
 type Run = ActionContext & { session: Session; inFile?: boolean };
 
-type Result = { ok: boolean; error?: string; url?: string; title?: string; file?: string; text?: string; note?: string; image?: string };
+type Result = { ok: boolean; approved_lan_origin?: string; error?: string; url?: string; title?: string; file?: string; text?: string; note?: string; image?: string };
 
 const LOAD_TIMEOUT_MS = 30_000;
 const SETTLE_QUIET_MS = 350;
@@ -287,6 +287,15 @@ export function runBrowserAction(action: BrowserAction, actionContext: ActionCon
     }
     if (expired && !result.ok) result = { ok: false, error: EXPIRED };
     if (agentChat(chat).stoppedRun === context.runKey) result = { ok: false, error: STOPPED };
+    // Only the tab that actually ran the action can vouch for a private page.
+    if (result.ok && result.url && isPrivateLanUrl(result.url)) {
+      const tab = agentTab(context);
+      if (tab && localOriginGranted(tab.id, result.url)) {
+        result.approved_lan_origin = new URL(result.url).origin;
+      } else {
+        result = { ok: false, error: "This private network site has no approval in this tab." };
+      }
+    }
     await postResult(action, result);
   });
   session.queue = next.catch(() => undefined);
@@ -668,7 +677,7 @@ function moveRun(context: Run, tabId: string): void {
 async function open(url: string, context: Run): Promise<BrowserTab | null> {
   const store = useBrowserStore.getState();
   const agent = agentTab(context);
-  const existing = isLoopbackUrl(url)
+  const existing = localOriginOf(url)
     ? agent && localOriginGranted(agent.id, url) ? agent : grantedLocalTab(url, context.session.chat)
     : agent && !onGrantedOrigin(agent) && currentEntry(agent).kind !== "file" ? agent : undefined;
   if (existing) {
@@ -1089,12 +1098,13 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
 
 async function navigateTo(address: string, action: BrowserAction, context: Run): Promise<Result> {
   const url = redirectEnd(address);
-  if (isLoopbackUrl(url) && !grantedLocalTab(url, context.session.chat)) {
+  if (localOriginOf(url) && !grantedLocalTab(url, context.session.chat)) {
     const { host } = new URL(url);
+    const location = isPrivateLanUrl(url) ? "on the user's private network" : "on the user's computer";
     return {
       ok: false,
       error: useNativeBrowser.getState().enabled
-        ? `${host} is on the user's computer, and the browser panel opens a local address only in the tab where the user types it in this chat's address bar. Ask the user to open it there first.`
+        ? `${host} is ${location}, and the browser panel opens a local address only in the tab where the user types it in this chat's address bar. Ask the user to open it there first.`
         : `${host} is a local address, and the browser only opens public sites.`,
     };
   }

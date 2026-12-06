@@ -128,6 +128,10 @@ export const en = {
     removeFromMessage: "Remove from message",
   },
   browser: {
+    lanGrant: {
+      title: "Allow this private network site?",
+      description: "Browser Use can read and interact with {origin} in this tab. Access ends when you leave the site or close the tab.",
+    },
     drafts: {
       title: "Unload a page with entered text?",
       description: "To keep the chat responsive, only three hidden pages with entered text stay running. Continuing will unload {pages}, which may lose unsaved text. Cancel returns to the previous tab.",
