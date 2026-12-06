@@ -3716,6 +3716,8 @@ async def stream_training_progress(
 
         last_step = resume_from_step if resume_from_step is not None else -1
         no_update_count = 0
+        last_drafter_status = None
+        last_drafter_update_poll = 0
         # The stall timeout applies only once the run is stepping
         seen_live_step = (resume_from_step is not None and resume_from_step > 0) or bool(
             backend.step_history
@@ -3772,6 +3774,7 @@ async def stream_training_progress(
                         )
                         last_step = current_step
                         no_update_count = 0
+                        last_drafter_update_poll = 0
                         seen_live_step = True
                     else:
                         no_update_count += 1
@@ -3817,8 +3820,18 @@ async def stream_training_progress(
                             event_id = 0,
                         )
 
-                # Fires only once stepping: a long pre-first-step prep phase is not a stall.
-                if seen_live_step and no_update_count > _PROGRESS_STALL_TIMEOUT_POLLS:
+                # Drafter batches and steps advance independently of the frozen fine-tune step.
+                status_message = getattr(tp_inner, "status_message", "") or ""
+                if (
+                    status_message.startswith("Training drafter")
+                    and status_message != last_drafter_status
+                ):
+                    last_drafter_status = status_message
+                    last_drafter_update_poll = no_update_count
+                if (
+                    seen_live_step
+                    and no_update_count - last_drafter_update_poll > _PROGRESS_STALL_TIMEOUT_POLLS
+                ):
                     logger.warning("Progress stream timeout - no updates received")
                     tp_timeout = getattr(
                         getattr(backend, "trainer", None), "training_progress", None
