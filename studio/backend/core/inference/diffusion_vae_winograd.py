@@ -865,23 +865,28 @@ def bind_at_load(
 
 def warm(device: Any, dtype: Any) -> None:
     """Launch every kernel once on tiny inputs (loads them from the Triton cache or compiles them) off the request path."""
+    import contextlib
+
     torch = _torch()
-    x = _input(16, 3, 8, 8, device, dtype, 1)
-    g = torch.Generator(device = device).manual_seed(
-        2
-    )  # never the global RNG: this runs beside renders
-    w = (
-        torch.randn((16, 16, 3, 3, 3), generator = g, device = device, dtype = torch.float32)
-        .mul_(0.05)
-        .to(dtype)
-    )
-    scale = weight_scale(w, 4.0)
-    conv3d(x, w, scale)
-    conv3d(
-        x, w, scale, w[:, 0, 0, 0, 0].contiguous()
-    )  # the bias variant of unpack: a biased call never compiles
-    if getattr(device, "type", None) == "cuda":
-        torch.cuda.current_stream(device).synchronize()
+    # Own stream: the sync waits for these launches only, not a render queued on the card, so the capture hold is short.
+    stream = torch.cuda.Stream(device = device) if getattr(device, "type", None) == "cuda" else None
+    with torch.cuda.stream(stream) if stream is not None else contextlib.nullcontext():
+        x = _input(16, 3, 8, 8, device, dtype, 1)
+        g = torch.Generator(device = device).manual_seed(
+            2
+        )  # never the global RNG: this runs beside renders
+        w = (
+            torch.randn((16, 16, 3, 3, 3), generator = g, device = device, dtype = torch.float32)
+            .mul_(0.05)
+            .to(dtype)
+        )
+        scale = weight_scale(w, 4.0)
+        conv3d(x, w, scale)
+        conv3d(
+            x, w, scale, w[:, 0, 0, 0, 0].contiguous()
+        )  # bias variant of unpack: a biased call never compiles
+    if stream is not None:
+        stream.synchronize()
     _WARM.add((_index(device), _dtype_name(dtype)))
     _STATS["warmed"] += 1
 
