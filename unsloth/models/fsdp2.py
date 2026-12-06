@@ -453,11 +453,8 @@ def fsdp2_full_params_for_generate(module):
 
 
 def _output_head_plan(model, FSDPModule):
-    """This rank's plan for ``fsdp2_gather_output_head``: ``[]`` for a replicated model (nothing to gather), the
-    FSDP2 units to unshard (root first, then the head's unit), or ``None`` when the head cannot be read directly."""
     if not isinstance(model, FSDPModule):
-        # A model accelerate left unwrapped (GKD's teacher, prepared in evaluation mode) is replicated. One with
-        # an FSDP2 unit, an FSDP1 wrapper (TRL wraps a separate reference model in FSDP1) or a DTensor is not.
+        # Unwrapped is replicated (GKD's teacher) unless it holds an FSDP1 wrapper (TRL's ref model) or a DTensor.
         for module in model.modules():
             if (
                 isinstance(module, FSDPModule)
@@ -497,13 +494,8 @@ def fsdp2_gather_output_head(trainer, model):
     """True when the chunked / fused lm_head losses may read ``model``'s output head directly this step.
 
     Outside FSDP / DeepSpeed nothing is done. Under accelerate FSDP2 the root unit (and the unit owning the
-    output head, if accelerate split it off) is gathered now, before the forward, and kept gathered past the
-    forward's end: the chunked loss reads the head after the forward returns, and the units' post-backward
-    reduce-scatters every gradient their unsharded parameters received, so a head read outside
-    ``lm_head.forward`` gets the same gradient as calling it. The first call agrees on the plan across ranks
-    (one all_reduce), so every rank takes the same path; the unshard itself is a collective and raises, OOM
-    included, rather than letting one rank fall back alone. FSDP1 and DeepSpeed (ZeRO-3 partitions the
-    weight) return False: their losses keep the full logits."""
+    output head, if accelerate split it off) is gathered now. Every rank must take the same path, so the plan
+    is agreed by all_reduce, and an OOM in the unshard (a collective) raises instead of falling back alone."""
     if getattr(trainer, "is_deepspeed_enabled", False):
         return False
     if not getattr(trainer, "is_fsdp_enabled", False):
@@ -531,9 +523,7 @@ def fsdp2_gather_output_head(trainer, model):
         if not _all_ranks_agree(plan is not None, device):
             plan = None
         if plan:
-            # accelerate < 1.14 shards the root with reshard_after_forward = True, which would reshard the head
-            # when the forward returns, before the loss reads it. Keep these units gathered until their
-            # post-backward (what FSDP2 does for a root by default, and accelerate >= 1.14 for the head's unit).
+            # Keep them gathered: accelerate < 1.14 reshards the root after forward, before the loss reads it.
             for unit in plan:
                 for group in _param_groups(unit):
                     group.post_forward_mesh_info = None

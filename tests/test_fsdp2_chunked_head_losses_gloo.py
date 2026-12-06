@@ -225,8 +225,6 @@ def _dpo_case(rank, rr, model, accelerator):
 
 
 def _wrap_like_accelerate_1_13(model, mesh, fsdp2, accelerator):
-    """accelerate 1.6 - 1.13: each decoder block, then the root, all with reshard_after_forward = True. The root
-    holds lm_head and reshards it when the forward returns, before the chunked loss reads it."""
     from torch.distributed.fsdp import fully_shard
 
     for module in model.modules():
@@ -242,7 +240,6 @@ def _gather_case(rank, case, fsdp2, model, accelerator):
         accelerator = accelerator, is_fsdp_enabled = True, is_deepspeed_enabled = False
     )
     if case == "disagree" and rank == 1:
-        # Only this rank cannot read its head directly: every rank must still take the same path.
         model.get_output_embeddings = lambda: None
     if case == "oom":
 
@@ -365,7 +362,6 @@ def test_kill_switch_and_fsdp1_keep_the_full_logits(case, tmp_path):
 
 
 def test_ranks_agree_on_the_head_path(tmp_path):
-    """One rank that cannot read its head directly sends every rank to the full-logits path, not just itself."""
     r = _run("disagree", tmp_path)
     assert r["ranks"] == [{"gathered": False}, {"gathered": False}], r
 
