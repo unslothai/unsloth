@@ -89,7 +89,6 @@ def _built(factory, tmp_path):
 
 
 def _params_only(model, saved):
-    # The parameter stream below does not walk persistent buffers (router e_score_correction_bias).
     buffers = {n for n, _ in model.named_buffers()}
     return {k: v for k, v in saved.items() if k not in buffers}
 

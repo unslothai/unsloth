@@ -5172,9 +5172,7 @@ class _UnslothVllmFrozenSync:
 
 
 _UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
-# Fused transformers 5 experts go back to per-expert checkpoint names, which every vLLM loader takes.
-# Only these model types' vLLM loaders (>= 0.26) are known to take the fused tensors as they are;
-# others raise KeyError or silently skip them (a per-expert-only or w1 / w2 / w3 expert mapping).
+# Only these model types' vLLM loaders (>= 0.26) take fused experts as-is; others raise KeyError or silently skip them.
 _UNSLOTH_VLLM_FUSED_EXPERT_LOADERS = frozenset(
     (
         "glm4_moe",
@@ -5302,8 +5300,6 @@ def _unsloth_vllm_checkpoint_names(
             for name, (tensor, param) in group.items():
                 yield name, tensor, param
             return
-        # One source (a fused expert split per expert): its pieces keep the parameter, so a frozen
-        # one is still recognised; several merged sources have no single parameter.
         source = next(iter(group.values()))[1] if len(group) == 1 else None
         for name, tensor in reverted.items():
             yield name, tensor, source

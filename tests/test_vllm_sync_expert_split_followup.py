@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Fused transformers 5 experts reach vLLM as per-expert checkpoint tensors unless the model type's
-vLLM loader is known to take the fused tensors; frozen split experts are not resent every sync; an
-async refit does not merge into a quantized base just because it has persistent buffers."""
 
 import os
 import types
@@ -26,7 +23,6 @@ def test_imports_this_tree():
 
 @pytest.fixture
 def fused_ok(monkeypatch):
-    # vLLM >= 0.26: fused experts are kept only for the model types known to load them.
     monkeypatch.setattr(R, "_unsloth_vllm_fused_experts_ok", True)
 
 
@@ -157,7 +153,6 @@ def test_async_refit_leaves_quantized_buffer_model_to_trl():
 
 
 def test_frozen_split_packed_gguf_experts(tmp_path, monkeypatch, fused_ok):
-    # A packed GGUF expert stack split per expert: its pieces arrive with the stack, which is a tensor.
     monkeypatch.delenv("UNSLOTH_VLLM_SYNC_FROZEN_WEIGHTS", raising = False)
     model, _ = _built(_deepseek_v3, tmp_path)
     for param in model.parameters():
