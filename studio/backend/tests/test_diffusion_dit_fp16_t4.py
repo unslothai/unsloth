@@ -1272,6 +1272,41 @@ def test_fp16_compile_probe_failure_stays_eager(card, monkeypatch):
     assert not dtc.dit_fp16_compile_ok("flux.2-klein")
 
 
+def test_fp16_compile_stays_eager_on_windows_without_the_compile_toolchain(card, monkeypatch):
+    """Windows sm75 trained eager before the fp16 compile path; without Triton / MSVC headers it must stay eager."""
+    import sys
+
+    import core.inference.diffusion_speed as speed
+
+    monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
+    monkeypatch.delenv("TORCHDYNAMO_DISABLE", raising = False)
+    card((7, 5))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "triton", None)  # import triton -> ImportError
+    speed.torch_compile_runtime_available.cache_clear()
+    try:
+        assert not speed.torch_compile_runtime_available()
+        assert not dtc.dit_fp16_compile_ok("flux.2-klein")
+    finally:
+        speed.torch_compile_runtime_available.cache_clear()
+    # Toolchain present: the measured path still compiles on Windows.
+    monkeypatch.setattr(speed, "torch_compile_runtime_available", lambda: True)
+    assert dtc.dit_fp16_compile_ok("flux.2-klein")
+
+
+def test_fp16_compile_honors_torchdynamo_disable(card, monkeypatch):
+    import core.inference.diffusion_speed as speed
+
+    monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
+    card((7, 5))
+    monkeypatch.setenv("TORCHDYNAMO_DISABLE", "1")
+    speed.torch_compile_runtime_available.cache_clear()
+    try:
+        assert not dtc.dit_fp16_compile_ok("flux.2-klein")
+    finally:
+        speed.torch_compile_runtime_available.cache_clear()
+
+
 def test_t4_family_infos_offer_compile_where_the_fp16_path_compiles(card, monkeypatch):
     monkeypatch.setattr(dtc, "dit_accelerator_missing_reason", lambda *a, **k: None)
     monkeypatch.setattr(dtc, "has_functional_torchao", lambda: False)
