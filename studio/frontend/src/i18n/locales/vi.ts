@@ -1167,6 +1167,7 @@ export const vi = {
       settings: "Cài đặt",
       api: "API",
       apiMonitor: "Giám sát API",
+      benchmarks: "Đo hiệu năng",
       lightMode: "Chế độ sáng",
       darkMode: "Chế độ tối",
       guidedTour: "Hướng dẫn tham quan",

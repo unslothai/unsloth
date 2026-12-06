@@ -1065,6 +1065,7 @@ export const ko = {
       settings: "설정",
       api: "API",
       apiMonitor: "API 모니터",
+      benchmarks: "벤치마크",
       lightMode: "라이트 모드",
       darkMode: "다크 모드",
       guidedTour: "가이드 투어",

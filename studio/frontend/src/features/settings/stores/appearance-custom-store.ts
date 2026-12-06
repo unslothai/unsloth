@@ -97,6 +97,7 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   // Last and under "More", so they join every saved layout without moving anything.
   "tasks",
   "translate",
+  "benchmarks",
 ] as const;
 
 export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number];
@@ -143,6 +144,7 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   api: false,
   tasks: false,
   translate: false,
+  benchmarks: false,
 };
 
 /** Every previously shipped layout, so a migration can tell an untouched install from an

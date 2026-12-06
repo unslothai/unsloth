@@ -2179,6 +2179,29 @@ class _InferenceRuntimeFields(BaseModel):
             "None when the platform default is in effect."
         ),
     )
+    speculative_type_served: Optional[str] = Field(
+        None,
+        description = (
+            "Speculative mode llama-server actually runs, as its --spec-type value "
+            "('draft-mtp', 'ngram-mod', 'ngram-mod,draft-mtp', 'none'), 'default' after a "
+            "fallback to --spec-default. Unlike speculative_type, it shows what Auto resolved to."
+        ),
+    )
+    spec_draft_n_max_served: Optional[int] = Field(
+        None,
+        description = (
+            "Draft depth llama-server actually runs with, including Auto's and the platform "
+            "default; None when no drafter is engaged."
+        ),
+    )
+    cache_type_kv_served: Optional[str] = Field(
+        None,
+        description = (
+            "KV cache dtype llama-server actually runs, after environment and pass-through "
+            "flags ('f16', 'q8_0', or 'q8_0/f16' when K and V differ). Unlike cache_type_kv, "
+            "it is set when Studio passed no KV flag."
+        ),
+    )
     spec_draft_model: Optional[str] = Field(
         None,
         description = "The companion drafter an MLX load was asked for; None elsewhere.",

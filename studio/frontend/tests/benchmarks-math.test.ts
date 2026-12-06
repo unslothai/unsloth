@@ -1,0 +1,898 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  type BenchRun,
+  type LoadPayload,
+  type RunResult,
+  type Variant,
+  type VariantOutcome,
+  aggregate,
+  SESSION_THREADS,
+  SESSION_TURNS,
+  acceptText,
+  chatFeaturesText,
+  completionTokens,
+  heldFromChat,
+  runSeries,
+  sessionTurns,
+  baseLine,
+  canonicalSpec,
+  contextSteps,
+  depthSeries,
+  familyOf,
+  footerLines,
+  headline,
+  highlights,
+  looksOutOfMemory,
+  ngramArgs,
+  offloadDemand,
+  offloadVariants,
+  pinFromServed,
+  promptsFor,
+  rampingRows,
+  residentContextTop,
+  servedMismatch,
+  servedNote,
+  sweepVariants,
+  osShort,
+  toMarkdown,
+  toCsv,
+  tuneVerdict,
+  userExtraArgs,
+  variantLoad,
+  withPin,
+} from "../src/features/benchmarks/lib/bench-math.ts";
+
+function result(variant: string, rep: number, tps: number | null, extra: Partial<RunResult> = {}): RunResult {
+  return {
+    variant,
+    rep,
+    warmup: false,
+    promptIndex: 0,
+    tps,
+    promptTps: null,
+    promptTokens: 40,
+    genTokens: 256,
+    ttftMs: 120,
+    wallMs: 5000,
+    clientTps: null,
+    draftN: null,
+    draftAccepted: null,
+    loadMs: null,
+    at: rep,
+    ...extra,
+  };
+}
+
+const OFF: Variant = { label: "Speculation off", load: { speculative_type: "off", spec_draft_n_max: null } };
+const MTP3: Variant = { label: "MTP · 3 draft tokens", load: { speculative_type: "mtp", spec_draft_n_max: 3 } };
+const MTP4: Variant = { label: "MTP · 4 draft tokens", load: { speculative_type: "mtp", spec_draft_n_max: 4 } };
+
+test("aggregate orders every row fastest first, baseline included, and measures against the baseline", () => {
+  const rows = aggregate(
+    [
+      result(OFF.label, 0, 29),
+      result(OFF.label, 1, 30),
+      result(MTP3.label, 0, 55, { draftN: 100, draftAccepted: 78 }),
+      result(MTP3.label, 1, 57, { draftN: 100, draftAccepted: 78 }),
+      result(MTP4.label, 0, 33),
+    ],
+    [OFF, MTP3, MTP4],
+    OFF.label,
+  );
+  assert.deepEqual(
+    rows.map((r) => r.label),
+    [MTP3.label, MTP4.label, OFF.label],
+  );
+  // Total tokens over total time: 512 / (256/55 + 256/57).
+  assert.equal(rows[0].mean.toFixed(3), (512 / (256 / 55 + 256 / 57)).toFixed(3));
+  assert.equal(Math.round(rows[0].pct ?? 0), 90);
+  assert.equal(rows[0].acceptRate, 0.78);
+  assert.equal(rows[2].isBaseline, true);
+  assert.equal(rows[2].pct, null);
+});
+
+test("a baseline that isn't the slowest sits where its speed puts it", () => {
+  const F16: Variant = { label: "KV cache f16", load: { cache_type_kv: "f16" } };
+  const Q8: Variant = { label: "KV cache q8_0", load: { cache_type_kv: "q8_0" } };
+  const Q4: Variant = { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } };
+  const rows = aggregate(
+    [result(F16.label, 0, 109), result(Q8.label, 0, 111), result(Q4.label, 0, 100)],
+    [F16, Q8, Q4],
+    F16.label,
+  );
+  assert.deepEqual(
+    rows.map((r) => r.label),
+    [Q8.label, F16.label, Q4.label],
+  );
+});
+
+test("warm-ups are left out of the mean but a missing server rate falls back to the client one", () => {
+  const rows = aggregate(
+    [result(MTP3.label, 0, 10, { warmup: true }), result(MTP3.label, 1, 50), result(OFF.label, 0, null, { clientTps: 25 })],
+    [OFF, MTP3],
+    null,
+  );
+  const mtp = rows.find((r) => r.label === MTP3.label);
+  const off = rows.find((r) => r.label === OFF.label);
+  assert.equal(mtp?.mean, 50);
+  assert.equal(mtp?.n, 1);
+  assert.equal(off?.mean, 25);
+  assert.equal(off?.clientOnly, true);
+});
+
+test("a row that ramps across runs is flagged as a cache effect", () => {
+  const ngram: Variant = { label: "Ngram", load: { speculative_type: "ngram" } };
+  const rows = aggregate(
+    [41, 96, 117, 123].map((tps, i) => result(ngram.label, i, tps)).concat([55, 56, 57].map((tps, i) => result(MTP3.label, i, tps))),
+    [ngram, MTP3],
+    null,
+  );
+  assert.deepEqual(
+    rampingRows(rows).map((r) => r.label),
+    ["Ngram"],
+  );
+});
+
+test("headline names the winner as a multiple of the baseline", () => {
+  const rows = aggregate([result(OFF.label, 0, 29.25), result(MTP3.label, 0, 56)], [OFF, MTP3], OFF.label);
+  assert.equal(headline(rows), "MTP · 3 draft tokens runs 1.9× speculation off. 1 of 1 settings beat it.");
+});
+
+test("families follow the mode, including legacy spellings", () => {
+  assert.equal(familyOf({ speculative_type: "draft-mtp" }), "mtp");
+  assert.equal(familyOf({ speculative_type: "ngram-mod" }), "ngram");
+  assert.equal(familyOf({ speculative_type: "none" }), "off");
+  assert.equal(familyOf({ cache_type_kv: "q8_0" }), "other");
+  assert.equal(canonicalSpec("draft-mtp,ngram-mod"), "mtp+ngram");
+  assert.equal(canonicalSpec(""), "auto");
+  assert.equal(canonicalSpec("default"), "auto");
+});
+
+test("every preset has unique labels, since a label is a row's identity", () => {
+  for (const kind of ["spec", "draft", "ngram", "dspark", "kv", "context", "parallel", "tune"] as const) {
+    const labels = sweepVariants(kind, 131072).map((v) => v.label);
+    assert.equal(new Set(labels).size, labels.length, kind);
+  }
+});
+
+test("one MTP draft token reads the same in the depth sweep and in Auto-tune", () => {
+  const depth = sweepVariants("draft").find((v) => v.load.spec_draft_n_max === 1);
+  const tune = sweepVariants("tune").find((v) => v.load.speculative_type === "mtp" && v.load.spec_draft_n_max === 1);
+  assert.equal(depth?.label, "MTP · 1 draft token");
+  assert.equal(tune?.label, depth?.label);
+});
+
+test("context steps stop at the model's window and keep at most five rows", () => {
+  assert.deepEqual(contextSteps(32768), [4096, 8192, 16384, 32768]);
+  assert.deepEqual(contextSteps(40000), [4096, 8192, 16384, 32768, 40000]);
+  assert.deepEqual(contextSteps(262144), [16384, 32768, 65536, 131072, 262144]);
+  assert.deepEqual(contextSteps(2048), [2048]);
+});
+
+test("each variant sends its extra args explicitly, so ngram tuning never leaks into the next row", () => {
+  const base: LoadPayload = { model_path: "unsloth/m", llama_extra_args: userExtraArgs(["--threads", "8", ...ngramArgs({ match: 12, min: 8 })]) };
+  assert.deepEqual(base.llama_extra_args, ["--threads", "8"]);
+  const tuned = variantLoad(base, {
+    label: "Ngram · match 16, min 8",
+    load: { speculative_type: "ngram", llama_extra_args: ngramArgs({ match: 16, min: 8 }) },
+  });
+  assert.deepEqual(tuned.llama_extra_args, ["--threads", "8", ...ngramArgs({ match: 16, min: 8 })]);
+  assert.equal(tuned.force_reload, true);
+  const plain = variantLoad(base, MTP3);
+  assert.deepEqual(plain.llama_extra_args, ["--threads", "8"]);
+  assert.equal(plain.speculative_type, "mtp");
+});
+
+test("a fallen-back or silently kept load is caught before it is measured", () => {
+  assert.equal(servedMismatch(MTP3, { speculative_type: "mtp" }), null);
+  assert.equal(servedMismatch(MTP3, { speculative_type: "default", spec_fallback_reason: "binary_no_mtp" }), "this llama.cpp build has no MTP support");
+  assert.equal(servedMismatch(MTP3, { speculative_type: "ngram" }), "The server ran ngram instead of mtp");
+  // A KV row never picked a mode, so an old fallback on the base load is not its problem.
+  const kv: Variant = { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } };
+  assert.equal(servedMismatch(kv, { spec_fallback_reason: "binary_no_mtp", cache_type_kv: "q4_0" }), null);
+  assert.equal(servedMismatch(kv, { cache_type_kv: "f16" }), "The server ran KV f16 instead of q4_0");
+});
+
+test("custom prompts split on --- lines", () => {
+  assert.deepEqual(promptsFor("custom", "one\n---\ntwo\n  ---  \nthree"), ["one", "two", "three"]);
+  assert.deepEqual(promptsFor("custom", "   "), []);
+  assert.equal(promptsFor("code", "").length, 5);
+});
+
+test("depth lines leave out tuned ngram rows and families with a single point", () => {
+  const tuned: Variant = { label: "MTP + ngram · match 8, min 8", load: { speculative_type: "mtp+ngram", spec_draft_n_max: 3, llama_extra_args: ["--spec-ngram-mod-n-match", "8"] } };
+  const rows = aggregate(
+    [result(MTP3.label, 0, 56), result(MTP4.label, 0, 33), result(tuned.label, 0, 130)],
+    [MTP3, MTP4, tuned],
+    null,
+  );
+  const depth = depthSeries(rows, [MTP3, MTP4, tuned]);
+  assert.deepEqual(
+    depth.map((s) => [s.family, s.points.map((p) => p.n)]),
+    [["mtp", [3, 4]]],
+  );
+});
+
+test("the markdown export carries provenance and the rows that did not run", () => {
+  const run: BenchRun = {
+    id: "r",
+    createdAt: Date.UTC(2026, 8, 10),
+    finishedAt: null,
+    model: "unsloth/Qwen3.8-27B-GGUF",
+    ggufVariant: "Q4_K_M",
+    kv: "q8_0",
+    context: 32768,
+    config: {
+      sweep: "draft",
+      variants: [OFF, MTP3],
+      baseline: OFF.label,
+      promptSet: "chat",
+      customPrompt: "",
+      rotatePrompts: true,
+      maxTokens: 256,
+      warmup: 1,
+      repetitions: 3,
+      temperature: 0.7,
+      seed: 3407,
+      restoreAfter: true,
+    },
+    meta: { gpu: "AMD Radeon AI PRO R9700", vramGb: 31.86, backend: "vulkan", llamaTag: "b10840" },
+    outcomes: [
+      { label: OFF.label, state: "done" },
+      { label: "DFlash · 3 draft tokens", state: "skipped", reason: "this model ships no drafter for this mode" },
+    ],
+    results: [result(OFF.label, 0, 29), result(MTP3.label, 0, 56)],
+  };
+  assert.deepEqual(footerLines(run), [
+    "Qwen3.8-27B Q4_K_M · KV q8_0 · ctx 32K · 3 measured runs per setting (+1 warm-up) · 256 max tokens · prompts rotated",
+    "AMD Radeon AI PRO R9700 32 GB · Vulkan",
+    "llama.cpp b10840 · 2026-09-10",
+  ]);
+  assert.equal(
+    footerLines({ ...run, meta: { ...run.meta, outsideRequests: 2 } }).at(-1),
+    "2 other requests reached the server during this run, so some rows may read slow",
+  );
+  const md = toMarkdown(run, aggregate(run.results, run.config.variants, OFF.label));
+  assert.match(md, /\| MTP · 3 draft tokens \| 56\.0 tok\/s \| \+93% \|/);
+  assert.match(md, /- DFlash · 3 draft tokens: skipped, this model ships no drafter for this mode/);
+});
+
+test("chat's settings print in the footer, with the swept one marked varied", () => {
+  const base = [
+    { field: "cache_type_kv", label: "KV Cache Dtype", value: "q8_0" },
+    { field: "speculative_type", label: "Speculative Decoding", value: "MTP+Ngram" },
+    { field: "spec_draft_n_max", label: "Draft Tokens", value: "3" },
+    { field: "n_parallel", label: "Parallel Slots", value: "2" },
+  ];
+  assert.equal(baseLine(base, [OFF, MTP3]), "KV Cache Dtype q8_0 · Speculative Decoding varied · Draft Tokens varied · Parallel Slots 2");
+  const kv: Variant = { label: "KV cache f16", load: { cache_type_kv: "f16" } };
+  assert.equal(baseLine(base, [kv]), "KV Cache Dtype varied · Speculative Decoding MTP+Ngram · Draft Tokens 3 · Parallel Slots 2");
+});
+
+test("auto-tune covers off, MTP depths, ngram and the pair, and prefers the simpler row inside the margin", () => {
+  const variants = sweepVariants("tune");
+  assert.deepEqual(
+    variants.map((v) => v.load.speculative_type),
+    ["off", "mtp", "mtp", "mtp", "mtp", "ngram", "mtp+ngram", "mtp+ngram"],
+  );
+  const results: RunResult[] = [];
+  const rates: Record<string, number> = {
+    "Speculation off": 30,
+    "MTP · 1 draft token": 38,
+    "MTP · 2 draft tokens": 41.5,
+    "MTP · 3 draft tokens": 42, // fastest, but within 3% of the 2-token row
+    "MTP · 4 draft tokens": 39,
+    "Ngram · match 24, min 48 (stock)": 31,
+    "MTP + ngram · 2 draft tokens": 42.5, // fastest of all, one more knob than MTP alone
+    "MTP + ngram · 3 draft tokens": 40,
+  };
+  for (const [label, tps] of Object.entries(rates)) results.push(result(label, 0, tps));
+  const verdict = tuneVerdict(aggregate(results, variants, null), variants);
+  assert.ok(verdict);
+  assert.equal(verdict.pick.label, "MTP · 2 draft tokens");
+  assert.equal(verdict.fastest?.label, "MTP + ngram · 2 draft tokens");
+  assert.equal(verdict.off?.label, "Speculation off");
+  assert.equal(Math.round(verdict.gain ?? 0), 38);
+});
+
+test("os strings read as a person would say them", () => {
+  assert.equal(osShort("Windows-11-10.0.26200-SP0"), "Windows 11 (10.0.26200)");
+  assert.equal(osShort("macOS-15.3-arm64-arm-64bit"), "macOS 15.3 arm64");
+  assert.equal(osShort("Linux-6.8.0-45-generic-x86_64-with-glibc2.39"), "Linux 6.8.0");
+  assert.equal(osShort(null), "");
+});
+
+test("offload rows scale to the MoE layer count and run from the least VRAM to the most", () => {
+  const rows = offloadVariants({ layers: 48, moeLayers: 40 });
+  assert.deepEqual(
+    rows.map((r) => r.label),
+    [
+      "Auto fit",
+      "Experts on CPU · all 40 layers",
+      "Experts on CPU · 30 of 40 layers",
+      "Experts on CPU · 20 of 40 layers",
+      "Experts on CPU · 10 of 40 layers",
+      "All on GPU",
+    ],
+  );
+  assert.equal(rows[0].load.gpu_memory_mode, "auto");
+  // Every row pins the same context, so auto and manual compare.
+  assert.ok(rows.every((r) => r.load.max_seq_length === 8192));
+  const demands = rows.slice(1).map((r) => offloadDemand(r.load) ?? -1);
+  assert.deepEqual([...demands].sort((a, b) => a - b), demands);
+  assert.equal(offloadDemand(rows[0].load), null);
+});
+
+test("a dense model gets GPU layer steps, and an unknown shape still gets sensible rows", () => {
+  const dense = offloadVariants({ layers: 40, moeLayers: 0 });
+  assert.deepEqual(
+    dense.map((r) => r.label),
+    [
+      "Auto fit",
+      "GPU layers · 10 of 40",
+      "GPU layers · 20 of 40",
+      "GPU layers · 30 of 40",
+      "All on GPU",
+    ],
+  );
+  assert.ok(dense.every((r) => (r.load.n_cpu_moe ?? 0) === 0));
+  const unknown = offloadVariants(null);
+  assert.equal(unknown[1].load.n_cpu_moe, 999);
+  assert.equal(new Set(unknown.map((r) => r.label)).size, unknown.length);
+});
+
+test("unknown-shape expert rows that collapse onto another placement are skipped", () => {
+  const [, all, n32, n24, n16, , allGpu] = offloadVariants(null);
+  const served = (want: Variant, moe: number) => ({
+    n_moe_layers: moe,
+    n_cpu_moe: moe ? Math.min(want.load.n_cpu_moe ?? 0, 999) : 0,
+  });
+  assert.equal(servedMismatch(all, served(all, 24)), null);
+  assert.match(servedMismatch(n32, served(n32, 24)) ?? "", /24 expert layers/);
+  assert.match(servedMismatch(n24, served(n24, 24)) ?? "", /24 expert layers/);
+  assert.equal(servedMismatch(n16, served(n16, 24)), null);
+  // Dense: the backend sends no --n-cpu-moe and reports 0, so only All on GPU is left.
+  assert.equal(servedMismatch(all, served(all, 0)), "This model has no expert layers to keep on the CPU");
+  assert.equal(servedMismatch(n16, served(n16, 0)), "This model has no expert layers to keep on the CPU");
+  assert.equal(servedMismatch(allGpu, served(allGpu, 0)), null);
+  // Known shape: the all row asks for exactly the MoE count and still runs.
+  const known = offloadVariants({ layers: 48, moeLayers: 40 });
+  assert.ok(known.every((r) => servedMismatch(r, { n_moe_layers: 40, n_cpu_moe: r.load.n_cpu_moe ?? 0 }) === null));
+});
+
+test("draft-cache rows are skipped on a build that drops the draft KV dtype", () => {
+  const q4: Variant = {
+    label: "DSpark · draft KV q4_0",
+    load: { speculative_type: "dspark", spec_draft_cache_type: "q4_0" },
+  };
+  const plain: Variant = { label: "DSpark · 3", load: { speculative_type: "dspark", spec_draft_n_max: 3 } };
+  const served = { speculative_type: "dspark" };
+  assert.equal(
+    servedMismatch(q4, { ...served, draft_cache_type: false }),
+    "this llama.cpp build has no draft KV cache flags, so the drafter kept its default cache",
+  );
+  assert.equal(servedMismatch(q4, { ...served, draft_cache_type: true }), null);
+  // Unknown: no skip on a guess.
+  assert.equal(servedMismatch(q4, { ...served, draft_cache_type: null }), null);
+  assert.equal(servedMismatch(plain, { ...served, draft_cache_type: false }), null);
+});
+
+test("a value every row shares prints as pinned, not varied", () => {
+  const line = baseLine(
+    [
+      { field: "max_seq_length", label: "Context Length", value: "Auto" },
+      { field: "n_cpu_moe", label: "MoE on CPU", value: "0" },
+    ],
+    offloadVariants({ layers: 48, moeLayers: 40 }),
+  );
+  assert.match(line, /Context Length 8192 \(pinned\)/);
+  assert.match(line, /MoE on CPU varied/);
+});
+
+test("the fastest tile names the baseline when nothing beats it, and the ratio drops below 1", () => {
+  const [auto, gpu12] = offloadVariants({ layers: 48, moeLayers: 0 });
+  const rows = aggregate(
+    [result(auto.label, 0, 112), result(gpu12.label, 0, 4.7)],
+    [auto, gpu12],
+    auto.label,
+  );
+  const hl = highlights(rows);
+  assert.equal(hl.best?.label, "Auto fit");
+  assert.ok(hl.speedup !== null && hl.speedup < 0.05);
+});
+
+test("KV and draft-cache rows drop chat's inherited cache-type flags", () => {
+  const sent = (load: Variant["load"], args: string[]) =>
+    variantLoad({ model_path: "m.gguf", llama_extra_args: args }, { label: "row", load }).llama_extra_args;
+  assert.deepEqual(sent({ cache_type_kv: "f16" }, ["-ctk", "q8_0", "--cache-type-v=q8_0", "-t", "8"]), ["-t", "8"]);
+  assert.deepEqual(
+    sent({ spec_draft_cache_type: "q4_0" }, ["-ctkd", "q8_0", "--spec-draft-type-v", "q8_0", "--jinja"]),
+    ["--jinja"],
+  );
+  // Rows that don't set the field keep chat's flags.
+  assert.deepEqual(sent({ n_parallel: 2 }, ["-ctk", "q8_0"]), ["-ctk", "q8_0"]);
+});
+
+test("offload rows drop chat's --fit with its value and --cpu-moe alone", () => {
+  const row = offloadVariants({ layers: 48, moeLayers: 40 })[1];
+  const own = row.load.llama_extra_args ?? [];
+  const strip = (args: string[]) => {
+    const sent = variantLoad({ model_path: "m.gguf", llama_extra_args: args }, row);
+    return (sent.llama_extra_args ?? []).slice(0, -own.length || undefined);
+  };
+  assert.deepEqual(strip(["--fit", "off", "-t", "8"]), ["-t", "8"]);
+  assert.deepEqual(strip(["-fit=on", "--jinja"]), ["--jinja"]);
+  assert.deepEqual(strip(["--cpu-moe", "-t", "8"]), ["-t", "8"]);
+  assert.deepEqual(strip(["-cmoe", "--jinja"]), ["--jinja"]);
+});
+
+test("offload rows are skipped on a virtualised Mac GPU, where every load runs on the CPU", () => {
+  const manual: Variant = {
+    label: "12 layers on GPU",
+    load: { gpu_memory_mode: "manual", gpu_layers: 12, n_cpu_moe: 0 },
+  };
+  const auto: Variant = { label: "Auto fit", load: { gpu_memory_mode: "auto", gpu_layers: -1 } };
+  assert.equal(
+    servedMismatch(manual, { gpu_placement_paravirtual: true }),
+    "this Mac's GPU is virtualised, so every load runs on the CPU",
+  );
+  assert.equal(servedMismatch(manual, { gpu_placement_paravirtual: false }), null);
+  assert.equal(servedMismatch(auto, { gpu_placement_paravirtual: true }), null);
+});
+
+test("offload rows that land on the CPU are skipped, not charted under GPU labels", () => {
+  const allGpu: Variant = { label: "All on GPU", load: { gpu_memory_mode: "manual", gpu_layers: 999, n_cpu_moe: 0 } };
+  const cpu: Variant = { label: "CPU", load: { gpu_memory_mode: "manual", gpu_layers: 0 } };
+  const auto: Variant = { label: "Auto fit", load: { gpu_memory_mode: "auto", gpu_layers: -1 } };
+  assert.equal(
+    servedMismatch(allGpu, { gpu_backend_unavailable: true, offloaded_layers: 0 }),
+    "llama.cpp's GPU backend did not start, so this load ran on the CPU",
+  );
+  assert.equal(servedMismatch(allGpu, { offloaded_layers: 0 }), "The server placed no layers on the GPU");
+  assert.equal(servedMismatch(allGpu, { offloaded_layers: 33 }), null);
+  // No count reported: nothing to check against.
+  assert.equal(servedMismatch(allGpu, { offloaded_layers: null }), null);
+  assert.equal(servedMismatch(cpu, { offloaded_layers: 0 }), null);
+  assert.equal(servedMismatch(auto, { gpu_backend_unavailable: true, offloaded_layers: 0 }), null);
+});
+
+test("a context row served with a smaller window is skipped, not charted at its label", () => {
+  const ctx128k: Variant = { label: "128K", load: { max_seq_length: 131072 } };
+  assert.equal(
+    servedMismatch(ctx128k, { context_length: 65536 }),
+    "The server ran a 65536-token context instead of 131072",
+  );
+  assert.equal(servedMismatch(ctx128k, { context_length: 131072 }), null);
+  assert.equal(servedMismatch(ctx128k, {}), null);
+  // 0 asks Studio to pick, so whatever it serves is the row.
+  assert.equal(servedMismatch({ label: "auto", load: { max_seq_length: 0 } }, { context_length: 8192 }), null);
+});
+
+test("a row's mean is total tokens over total decode time, not the mean of per-run rates", () => {
+  // 256 tokens at 20 tok/s (12.8 s) and 16 at 80 tok/s (0.2 s): 272 tokens in 13 s.
+  const rows = aggregate(
+    [result(MTP3.label, 0, 20), result(MTP3.label, 1, 80, { genTokens: 16 })],
+    [MTP3],
+    null,
+  );
+  assert.equal(rows[0].mean.toFixed(3), (272 / 13).toFixed(3));
+  assert.equal(rows[0].min, 20);
+  assert.equal(rows[0].max, 80);
+});
+
+test("rows after the first hold its served context, and what Auto ran on non-spec sweeps", () => {
+  const served = {
+    context_length: 148992,
+    speculative_type: "auto",
+    speculative_type_served: "draft-mtp",
+    spec_draft_n_max_served: 1,
+  };
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 0 }, served), {
+    max_seq_length: 148992,
+    speculative_type: "mtp",
+    spec_draft_n_max: 1,
+  });
+  // A spec sweep varies speculation itself: only the context is held.
+  assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992 });
+  // Context and offload rows carry their own context.
+  assert.deepEqual(pinFromServed("context", {}, served), { speculative_type: "mtp", spec_draft_n_max: 1 });
+  // A context chat set itself already holds; Auto that turned drafting off pins to off.
+  assert.deepEqual(
+    pinFromServed("parallel", { max_seq_length: 8192 }, {
+      context_length: 8192,
+      speculative_type: "auto",
+      speculative_type_served: "none",
+      spec_fallback_reason: "mtp_partial_offload",
+    }),
+    { speculative_type: "off", spec_draft_n_max: null },
+  );
+  // Auto falling back to ngram-mod (drafter_no_vram, mla_mtp_disabled) keeps ngram, not off.
+  assert.deepEqual(
+    pinFromServed("kv", { max_seq_length: 8192 }, {
+      speculative_type: "auto",
+      speculative_type_served: "ngram-mod",
+      spec_fallback_reason: "drafter_no_vram",
+    }),
+    { speculative_type: "ngram", spec_draft_n_max: null },
+  );
+  // A fallback on a build without ngram-mod emits no --spec-type: nothing served, held as off.
+  assert.deepEqual(
+    pinFromServed("kv", { max_seq_length: 8192 }, {
+      speculative_type: "auto",
+      speculative_type_served: null,
+      spec_fallback_reason: "drafter_no_vram",
+    }),
+    { speculative_type: "off", spec_draft_n_max: null },
+  );
+  // Nothing served without a fallback reason (a pass-through --model-draft) stays unpinned.
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: null }), {});
+  // --spec-default has no row to name it, and an explicit chat choice needs no pin.
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: "default" }), {});
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 3 }), {});
+});
+
+test("KV and parallel sweeps hold the other axis where the first row ran", () => {
+  const served = { context_length: 207616, parallel_slots: 1, cache_type_kv: "f16" };
+  // KV rows keep the first row's slots, parallel rows its KV dtype; each sweep's own field stays free.
+  assert.deepEqual(pinFromServed("kv", {}, served), { max_seq_length: 207616, n_parallel: 1 });
+  assert.deepEqual(pinFromServed("parallel", {}, served), { max_seq_length: 207616, cache_type_kv: "f16" });
+  assert.deepEqual(pinFromServed("spec", {}, served), { max_seq_length: 207616, n_parallel: 1, cache_type_kv: "f16" });
+  // Auto-tune varies them itself; a value chat set already holds.
+  assert.deepEqual(pinFromServed("tune", {}, served), { max_seq_length: 207616 });
+  assert.deepEqual(pinFromServed("spec", { n_parallel: 4, cache_type_kv: "q8_0" }, served), { max_seq_length: 207616 });
+  // No KV flag passed: Studio's own field is null, so the served pair names what ran (an env
+  // LLAMA_ARG_CACHE_TYPE_K/V included), and it is held by name.
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616, cache_type_kv_served: "f16" }), { max_seq_length: 207616, cache_type_kv: "f16" });
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616, cache_type_kv_served: "q8_0" }), { max_seq_length: 207616, cache_type_kv: "q8_0" });
+  // Unknown, asymmetric K/V, or a KV the user's extra args set: nothing is pinned over it.
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616 }), { max_seq_length: 207616 });
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616, cache_type_kv_served: "q8_0/f16" }), { max_seq_length: 207616 });
+  assert.deepEqual(pinFromServed("parallel", { llama_extra_args: ["-ctk", "q8_0", "-ctv", "q8_0"] }, { context_length: 207616, cache_type_kv_served: "q8_0" }), { max_seq_length: 207616 });
+  // The served pair shows a silent swap even when Studio's own field stays null.
+  const held = withPin({ label: "4 parallel slots", load: { n_parallel: 4 } }, { cache_type_kv: "f16" });
+  assert.equal(servedMismatch(held, { cache_type_kv: null, cache_type_kv_served: "q8_0", parallel_slots: 4 }), "The server ran KV q8_0 instead of f16");
+  // A held f16 the server swapped for q8_0 (4 slots × 207K won't fit) skips the row, visibly.
+  const four = withPin({ label: "4 parallel slots", load: { n_parallel: 4 } }, { cache_type_kv: "f16" });
+  assert.equal(servedMismatch(four, { cache_type_kv: "q8_0", parallel_slots: 4 }), "The server ran KV q8_0 instead of f16");
+  assert.equal(servedMismatch(four, { cache_type_kv: "f16", parallel_slots: 4 }), null);
+  // A pinned KV loses to the row's own dtype.
+  assert.equal(withPin({ label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } }, { cache_type_kv: "f16" }).load.cache_type_kv, "q4_0");
+});
+
+test("a row's own fields win over the pin", () => {
+  const Q4: Variant = { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } };
+  const pinned = withPin(Q4, { max_seq_length: 148992, speculative_type: "off", spec_draft_n_max: null });
+  assert.equal(pinned.load.max_seq_length, 148992);
+  assert.equal(pinned.load.cache_type_kv, "q4_0");
+  assert.deepEqual(withPin(MTP3, { speculative_type: "off", spec_draft_n_max: null }).load, MTP3.load);
+  assert.equal(withPin(Q4, null), Q4);
+});
+
+test("the served note shows Auto's own depth and context", () => {
+  assert.equal(
+    servedNote({ context_length: 8192, speculative_type: "auto", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 1 }),
+    "8K ctx · MTP ×1",
+  );
+  assert.equal(
+    servedNote({ context_length: 148992, speculative_type: "auto", speculative_type_served: "none" }),
+    "148,992 ctx · no drafting",
+  );
+  assert.equal(
+    servedNote({ speculative_type_served: "ngram-mod,draft-mtp", spec_draft_n_max_served: 3 }),
+    "MTP + ngram ×3",
+  );
+  // Off launches without --spec-type, so only the request says so.
+  assert.equal(servedNote({ context_length: 180224, speculative_type: "off" }), "176K ctx · no drafting");
+  assert.equal(servedNote(undefined), "");
+});
+
+test("the CSV carries each row's VRAM and what it ran with", () => {
+  const outcomes: VariantOutcome[] = [
+    {
+      label: MTP3.label,
+      state: "done",
+      served: {
+        vram_used_gb: 20.9,
+        context_length: 148992,
+        speculative_type: "mtp",
+        speculative_type_served: "draft-mtp",
+        spec_draft_n_max_served: 3,
+      },
+    },
+  ];
+  const run = { results: [result(MTP3.label, 1, 35)], outcomes } as unknown as BenchRun;
+  const [head, row] = toCsv(run).split("\n");
+  const cols = head.split(",");
+  const cells = row.split(",");
+  assert.equal(cells[cols.indexOf("vramUsedGb")], "20.9");
+  assert.equal(cells[cols.indexOf("servedContext")], "148992");
+  assert.equal(cells[cols.indexOf("servedSpec")], "draft-mtp");
+  assert.equal(cells[cols.indexOf("servedDraftDepth")], "3");
+});
+
+test("the context sweep's top never falls below the context the server runs", () => {
+  // Seen on an L4 after an offload row: max_context_length 8192 while serving 148,992.
+  assert.equal(residentContextTop({ max_context_length: 8192, context_length: 148992 }), 148992);
+  assert.equal(residentContextTop({ max_context_length: 202496, context_length: 148992 }), 202496);
+  assert.equal(residentContextTop({ native_context_length: 1048576 }), 1048576);
+  assert.equal(residentContextTop(null), null);
+});
+
+test("Studio's own GPU-memory refusals count as out of memory", () => {
+  assert.equal(
+    looksOutOfMemory(
+      "This model needs about 27.3 GB of GPU memory at a 262144 context, and 21.8 GB is free next to the models already loaded. It fits with a 65536 context.",
+    ),
+    true,
+  );
+  assert.equal(
+    looksOutOfMemory(
+      "This model and its context need about 41.2 GiB, but only 30.5 GiB remains in this Mac's unified-memory budget.",
+    ),
+    true,
+  );
+  assert.equal(looksOutOfMemory("Failed to load model: Couldn't allocate memory. Try lowering the context length."), true);
+  assert.equal(looksOutOfMemory("ggml_backend_cuda_buffer_type_alloc_buffer: cudaMalloc failed: out of memory"), true);
+  assert.equal(looksOutOfMemory("Chat completion answered 400: model not loaded"), false);
+});
+
+test("concurrent rows count every stream's tokens over the run's wall time", () => {
+  const one = (variant: string, rep: number, tps: number, wallMs: number, extra: Partial<RunResult> = {}) =>
+    result(variant, rep, tps, { wallMs, genTokens: 256, ...extra });
+  const rows = aggregate(
+    [
+      // One slot: one stream, 256 tokens in 2 s.
+      one("1 parallel slot", 0, 128, 2000, { streams: 1 }),
+      // Four slots: four streams of 256 tokens, the slowest done in 3 s, each decoding at 90.
+      ...[0, 1, 2, 3].map((k) => one("4 parallel slots", 0, 90, 2900 + k * 25, { streams: 4, stream: k })),
+    ],
+    [],
+    "1 parallel slot",
+  );
+  const four = rows.find((r) => r.label === "4 parallel slots")!;
+  const single = rows.find((r) => r.label === "1 parallel slot")!;
+  assert.equal(single.mean.toFixed(3), (256 / 2).toFixed(3));
+  assert.equal(four.mean.toFixed(3), ((4 * 256) / 2.975).toFixed(3));
+  assert.equal(four.perStream?.toFixed(3), "90.000");
+  assert.equal(four.streams, 4);
+  // Without a concurrent row, the mean stays the decode rate and there is no per-stream figure.
+  const plain = aggregate([one("a", 0, 100, 4000)], [], null);
+  assert.equal(plain[0].mean, 100);
+  assert.equal(plain[0].perStream, null);
+});
+
+test("a chat session reports each turn and keeps tool turns out of first-token time", () => {
+  // One distinct conversation per stream of the widest parallel row.
+  assert.ok(SESSION_THREADS.length >= 4);
+  assert.equal(new Set(SESSION_THREADS.map((t) => t[0])).size, SESSION_THREADS.length);
+  assert.ok(SESSION_THREADS.every((t) => t.length >= SESSION_TURNS));
+  const turn = (t: number, extra: Partial<RunResult>) => result("Auto", 1, 100, { turn: t, ...extra });
+  const stats = sessionTurns([
+    turn(0, { ttftMs: 900, promptTps: 1000, promptTokens: 1100, cachedTokens: 0 }),
+    turn(1, { ttftMs: 150, promptTps: 400, promptTokens: 40, cachedTokens: 1350 }),
+    turn(1, { ttftMs: 9000, promptTps: 400, promptTokens: 40, cachedTokens: 1350, tools: "web_search" }),
+    { ...turn(1, { ttftMs: 5000 }), warmup: true },
+    result("Auto", 1, 100),
+  ]);
+  assert.deepEqual(
+    stats.map((s) => [s.turn, s.ttftMs, s.promptTokens, s.cachedTokens, s.toolRuns]),
+    [
+      [0, 900, 1100, 0, 0],
+      [1, 150, 40, 1350, 1],
+    ],
+  );
+  // The row's TTFT leaves the tool turn out too.
+  const [row] = aggregate(
+    [turn(0, { ttftMs: 900 }), turn(1, { ttftMs: 9000, tools: "python" })],
+    [],
+    null,
+  );
+  assert.equal(row.ttftMs, 900);
+});
+
+test("a concurrent chat session times each stream over all of its turns", () => {
+  // Two streams of two 256-token turns: the slowest stream takes 1.0 + 1.5 s.
+  const rows = aggregate(
+    [0, 1].flatMap((k) =>
+      [0, 1].map((t) =>
+        result("2 parallel slots", 0, 90, {
+          genTokens: 256,
+          streams: 2,
+          stream: k,
+          turn: t,
+          wallMs: 1000 + t * 500 - k * 200,
+        }),
+      ),
+    ),
+    [],
+    null,
+  );
+  assert.equal(rows[0].mean.toFixed(3), (1024 / 2.5).toFixed(3));
+});
+
+test("a chat session's settings read as one line", () => {
+  assert.equal(
+    chatFeaturesText({
+      tools: ["web_search", "python"],
+      mcp: true,
+      rag: false,
+      reasoning: "high",
+      systemPrompt: true,
+      permissionMode: "auto",
+    }),
+    "tools web_search, python · MCP on · thinking high · system prompt on · permissions auto",
+  );
+  assert.equal(
+    chatFeaturesText({ tools: [], mcp: false, rag: false, reasoning: null, systemPrompt: false, permissionMode: null }),
+    "tools off · no system prompt",
+  );
+});
+
+test("the run-by-run chart has one point per rep, however many turns or streams it held", () => {
+  const variants: Variant[] = [{ label: "Auto", load: {} }, { label: "2 parallel slots", load: { n_parallel: 2 } }];
+  const series = runSeries(
+    [
+      // A session rep: two turns, 100 tokens at 100 tok/s and 300 at 50.
+      result("Auto", 1, 100, { genTokens: 100, turn: 0 }),
+      result("Auto", 1, 50, { genTokens: 300, turn: 1 }),
+      result("Auto", 2, 80, { genTokens: 100, turn: 0 }),
+    ],
+    variants,
+  );
+  assert.deepEqual(
+    series[0].points.map((p) => [p.seq, Number(p.value.toFixed(3))]),
+    [
+      [2, Number((400 / (1 + 6)).toFixed(3))],
+      [3, 80],
+    ],
+  );
+  const concurrent = runSeries(
+    [0, 1].map((k) =>
+      result("2 parallel slots", 0, 90, { genTokens: 256, streams: 2, stream: k, wallMs: 2000 + k * 500 }),
+    ),
+    variants,
+  );
+  assert.deepEqual(concurrent.map((s) => s.points.map((p) => [p.seq, p.value])), [[[1, 512 / 2.5]]]);
+});
+
+test("a concurrent row isn't called ramping for being an aggregate", () => {
+  // Three steady reps of two streams at 90 tok/s each: the aggregate is ~2× one stream, not a ramp.
+  const rows = aggregate(
+    [0, 1, 2].flatMap((rep) =>
+      [0, 1].map((k) =>
+        result("2 parallel slots", rep, 90, { genTokens: 256, streams: 2, stream: k, wallMs: 2900 }),
+      ),
+    ),
+    [{ label: "2 parallel slots", load: { n_parallel: 2 } }],
+    null,
+  );
+  assert.equal(rows[0].n, 3);
+  assert.equal(rows[0].first?.toFixed(3), (512 / 2.9).toFixed(3));
+  assert.deepEqual(rampingRows(rows), []);
+});
+
+test("a sweep holds the slots and KV chat served before it, not row 1's Auto pick", () => {
+  // Chat ran 207616 ctx, 1 slot, f16 (no KV flag), MTP: the restore target. Row 1's Auto picked
+  // 236800 ctx and 4 slots, which left no room for the drafter (R9700, Qwen4-35B-A3B).
+  const chat = { parallel_slots: 1, cache_type_kv: null, cache_type_kv_served: "f16", context_length: 207616 };
+  assert.deepEqual(heldFromChat("spec", {}, chat), {
+    max_seq_length: 207616,
+    n_parallel: 1,
+    cache_type_kv: "f16",
+  });
+  // Their own axis is never held: the parallel sweep varies slots, the KV and context sweeps theirs.
+  assert.deepEqual(heldFromChat("parallel", {}, chat), { max_seq_length: 207616, cache_type_kv: "f16" });
+  assert.deepEqual(heldFromChat("kv", {}, chat), { max_seq_length: 207616, n_parallel: 1 });
+  assert.deepEqual(heldFromChat("context", {}, chat), { n_parallel: 1, cache_type_kv: "f16" });
+  // A value chat's own settings name is already in the base, so nothing is added over it.
+  assert.deepEqual(
+    heldFromChat("spec", { max_seq_length: 8192, n_parallel: 2, cache_type_kv: "q8_0" }, chat),
+    {},
+  );
+});
+
+test("a reply without server timings still counts its tokens toward throughput", () => {
+  assert.equal(completionTokens({ predicted_n: 256 }, 250), 256);
+  assert.equal(completionTokens({}, 250), 250);
+  assert.equal(completionTokens({}, 0), null);
+  // Two streams, one without timings: both count, not 256 tokens over the slowest stream's wall.
+  const [row] = aggregate(
+    [0, 1].map((k) =>
+      result("2 parallel slots", 0, k === 0 ? 90 : null, {
+        genTokens: completionTokens(k === 0 ? { predicted_n: 256 } : {}, 256),
+        clientTps: k === 0 ? null : 88,
+        streams: 2,
+        stream: k,
+        wallMs: 2000,
+      }),
+    ),
+    [],
+    null,
+  );
+  assert.equal(row.mean, 256);
+});
+
+test("a sweep leaves chat's settings byte-identical", async () => {
+  const { holdChatSettings, HELD_CHAT_KEYS } = await import(
+    "../src/features/benchmarks/lib/chat-hold.ts"
+  );
+  // A minimal zustand-shaped store: setState merges and notifies.
+  let state: Record<string, unknown> = {
+    toolsEnabled: true,
+    codeToolsEnabled: true,
+    mcpEnabledForChat: true,
+    reasoningEnabled: true,
+    reasoningEffort: "low",
+    permissionMode: "off",
+    supportsTools: true,
+    reasoningStyle: "enable_thinking_effort",
+    reasoningEffortLevels: ["low", "medium", "high"],
+    params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" },
+  };
+  const listeners = new Set<(s: Record<string, unknown>) => void>();
+  const store = {
+    getState: () => state,
+    setState: (p: Record<string, unknown>) => {
+      state = { ...state, ...p };
+      for (const l of listeners) l(state);
+    },
+    subscribe: (l: (s: Record<string, unknown>) => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  };
+  const before = JSON.stringify(Object.fromEntries(HELD_CHAT_KEYS.filter((k) => k in state).map((k) => [k, state[k]])));
+  const hold = holdChatSettings(store);
+  // Chat adopts a mid-reload status: no tool support, so every pill goes off.
+  store.setState({
+    supportsTools: false,
+    toolsEnabled: false,
+    codeToolsEnabled: false,
+    mcpEnabledForChat: false,
+    reasoningStyle: "enable_thinking",
+    reasoningEffortLevels: [],
+  });
+  assert.equal(state.toolsEnabled, true);
+  assert.equal(state.reasoningStyle, "enable_thinking_effort");
+  // A field the hold doesn't own still moves (the restore's own load result).
+  store.setState({ params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF", maxSeqLength: 207616 } });
+  assert.deepEqual(state.params, { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF", maxSeqLength: 207616 });
+  hold.release();
+  const after = JSON.stringify(Object.fromEntries(HELD_CHAT_KEYS.filter((k) => k in state).map((k) => [k, state[k]])));
+  assert.equal(after, before);
+  // Released: chat's own changes apply again.
+  store.setState({ toolsEnabled: false });
+  assert.equal(state.toolsEnabled, false);
+});
+
+test("draft accept shows its basis, so a row that rarely drafts doesn't read like MTP", () => {
+  // Ngram on a chat session: 2 of 4 turns drafted at all, 55 of 95 drafted tokens accepted.
+  const [ngram] = aggregate(
+    [
+      result("Ngram", 1, 77, { turn: 0, draftN: 0, draftAccepted: 0 }),
+      result("Ngram", 1, 77, { turn: 1, draftN: 60, draftAccepted: 40 }),
+      result("Ngram", 1, 77, { turn: 2, draftN: 35, draftAccepted: 15 }),
+      result("Ngram", 1, 77, { turn: 3, draftN: null, draftAccepted: null }),
+    ],
+    [],
+    null,
+  );
+  assert.equal(acceptText(ngram), "58% · 55/95 drafted, 2 of 4 turns");
+  const [mtp] = aggregate([result("MTP 2", 0, 114, { draftN: 100, draftAccepted: 58 })], [], null);
+  assert.equal(acceptText(mtp), "58% · 58/100 drafted, 1 of 1 run");
+  const [off] = aggregate([result("off", 0, 76)], [], null);
+  assert.equal(acceptText(off), "");
+});
+
+test("chat's fixed seed is named with the prompt cache it turns off", () => {
+  const base = { tools: [], mcp: false, rag: false, reasoning: null, systemPrompt: false, permissionMode: null };
+  assert.equal(chatFeaturesText({ ...base, seed: 3407 }), "tools off · no system prompt · seed 3407, prompt cache off (fixed seed)");
+  assert.equal(chatFeaturesText({ ...base, seed: null }), "tools off · no system prompt");
+  // 4294967295 is llama.cpp's "draw one", which keeps the cache on.
+  assert.equal(chatFeaturesText({ ...base, seed: 4294967295 }), "tools off · no system prompt");
+});
