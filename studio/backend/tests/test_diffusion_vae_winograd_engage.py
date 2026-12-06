@@ -69,6 +69,9 @@ def _cuda_host(
     monkeypatch.setattr(wino, "kernels", lambda: object())
     monkeypatch.setattr(wino, "_index", lambda device: 0)
     monkeypatch.setattr(wino, "_frames_per_call", lambda device: frames_per_call)
+    monkeypatch.setattr(
+        wino, "is_rocm_torch", lambda torch: False
+    )  # an NVIDIA card even on a ROCm torch build
     store = _Store()
     monkeypatch.setattr(wino, "_store", lambda: store)
     return store
@@ -350,3 +353,56 @@ def test_unindexed_execution_device_is_pinned_at_load(monkeypatch, wino):
     monkeypatch.setattr(wino, "_index", lambda device: 1)
     dev, dtype = wino._race_device(vae, types.SimpleNamespace(_execution_device = "cuda"))
     assert dev == torch.device("cuda", 1) and dtype == torch.bfloat16
+
+
+def test_a_conv_never_takes_another_stages_verdict_at_the_same_depth(monkeypatch, wino):
+    """Paired stage 0 and one-frame stage 1 of the 16x16 class are both 4 deep: stage 1 losing (or not raced yet)
+    must not take a measured stage 0 win away, and stage 0 winning must not reach stage 1."""
+    vae = _tiny_wan()
+    store = _cuda_host(monkeypatch, wino)
+    monkeypatch.setattr(wino, "_race_device", lambda v, pipe = None: (_DEV, torch.bfloat16))
+    _, _, _, plan = wino._plan_race(vae, {})
+    stage0, s0 = _conv_at(wino, vae, (44, 80), fpc = 2)
+    stage1, s1 = _conv_at(wino, vae, (88, 160))
+    assert s0[1] == s1[1] == 4 and stage0 is not stage1
+    stage1_shapes = {
+        shape for shape, pairs, _ in plan.values() if any(c is stage1 for c, _ in pairs)
+    }
+    for missing in (False, True):
+        store.table.clear()
+        for skey, (shape, _, hw) in plan.items():
+            if shape[1] == 4 and shape in stage1_shapes and shape[2] * shape[3] >= 60 * 104:
+                if not missing:
+                    store.table[skey] = {"winograd": False}
+            else:
+                store.table[skey] = {"winograd": True}
+        wino.bind_at_load(vae, start = False)
+        _route_probe(monkeypatch, wino)
+        assert wino.maybe_conv(stage0, _X((1, 16, 4, 44, 80))) == "wino-out"
+        assert wino.maybe_conv(stage1, _X((1, 16, 4, 88, 160))) is None
+
+
+def test_race_rejects_a_candidate_when_the_cudnn_error_is_not_finite(monkeypatch, wino):
+    vae = _tiny_wan(torch.float32)
+    conv, norm = wino.resblock_convs(vae)[0]
+    real = torch.nn.functional.conv3d
+
+    def conv3d(x, w, *a, **k):
+        out = real(x, w, *a, **k)
+        return out if x.dtype == torch.float64 else torch.full_like(out, float("inf"))
+
+    monkeypatch.setattr(torch.nn.functional, "conv3d", conv3d)
+    monkeypatch.setattr(wino, "eligible", lambda x, w: True)
+    monkeypatch.setattr(wino, "_index", lambda device: 0)
+    monkeypatch.setattr(
+        wino, "_input", lambda c, d, h, w, dev, dt, seed: torch.randn((1, c, d, h, w))
+    )
+    monkeypatch.setattr(wino, "conv3d", lambda x, w, s, b = None, budget = None: torch.zeros(1))
+    monkeypatch.setattr(
+        wino, "_rel_l2", lambda y, ref: float("inf") if torch.isinf(y).any() else 1.0
+    )
+    c = conv.weight.shape[1]
+    rec = wino.race_one(
+        conv, norm, (c, 4, 8, 8, conv.weight.shape[0]), conv.weight.device, conv.weight.dtype
+    )
+    assert rec["accurate"] is False and rec["winograd"] is False

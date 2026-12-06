@@ -584,7 +584,10 @@ def race_one(
     finite = bool(torch.isfinite(y_w).all())
     err_c, err_w = _rel_l2(y_c, ref), _rel_l2(y_w, ref)
     del xs, ref, y_c, y_w
-    acc_ok = finite and (err_w <= _ERR_RATIO * err_c or err_w <= _ERR_FLOOR)
+    # a non-finite cuDNN error must not wave any candidate through the ratio test
+    acc_ok = finite and (
+        err_w <= _ERR_FLOOR or (math.isfinite(err_c) and err_w <= _ERR_RATIO * err_c)
+    )
     rec: dict = {"err": {"cudnn": err_c, "winograd": err_w}, "finite": finite, "accurate": acc_ok}
     _WARM.add((_index(device), _dtype_name(dtype)))  # every kernel has now run in this process
     if not acc_ok:
@@ -737,44 +740,64 @@ def _class_key(shape: tuple) -> tuple:
 
 
 def _apply(plan: dict, records: dict, device: Any, dtype: Any) -> dict:
-    """Bind each conv's verdicts from the per-size records, one per conv class and raced temporal depth; returns
-    {class: min_hw} ({class: {"d<depth>": min_hw}} for a class raced at several depths). A depth with any planned size
-    not measured yet (mid-race, or skipped for memory) stays on cuDNN: a verdict never reaches an unraced size, and a
-    call takes the verdict of the deepest raced depth it reaches, never a deeper one's."""
-    depths: dict = {}  # (class, depth) -> [{hw: won}, unmeasured]
-    convs: dict = {}
+    """Bind each conv's verdicts from the records of its own planned sizes, one per raced temporal depth; returns
+    {class: min_hw} ({class: {"d<depth>": min_hw}} for a class raced at several depths; a tuple where its stages
+    differ). A depth with any planned size not measured yet (mid-race, or skipped for memory) stays on cuDNN: a verdict
+    never reaches an unraced size, a call takes the verdict of the deepest raced depth it reaches, never a deeper
+    one's, and a conv never takes another stage's verdict (a paired stage 0 and a one-frame stage 1 share a depth)."""
+    per_conv: dict = {}  # id(conv) -> [conv, norm, class, {depth: [{hw: won}, unmeasured]}]
     for skey, (shape, pairs, hw) in plan.items():
-        cls = _class_key(shape)
         rec = records.get(skey)
-        reg = depths.setdefault((cls, shape[1]), [{}, False])
-        if isinstance(rec, dict) and isinstance(rec.get("winograd"), bool):
-            reg[0][hw] = (
-                reg[0].get(hw, True) and rec["winograd"]
-            )  # two raced shapes of one area: both must win
-        else:
-            reg[1] = True
+        won = (
+            rec["winograd"]
+            if isinstance(rec, dict) and isinstance(rec.get("winograd"), bool)
+            else None
+        )
         for conv, norm in pairs:
-            convs.setdefault(id(conv), (conv, norm, cls))
-    by_class: dict = {}  # class -> {depth: min_hw}
-    for (cls, d), (results, unmeasured) in depths.items():
-        by_class.setdefault(cls, {})[d] = None if unmeasured else _verdict_min_hw(results)
-    for conv, norm, cls in convs.values():
-        order = sorted(by_class[cls].items(), reverse = True)  # deepest first
+            entry = per_conv.setdefault(id(conv), [conv, norm, _class_key(shape), {}])
+            reg = entry[3].setdefault(shape[1], [{}, False])
+            if won is None:
+                reg[1] = True
+            else:
+                reg[0][hw] = (
+                    reg[0].get(hw, True) and won
+                )  # two raced shapes of one area: both must win
+    by_class: dict = {}  # class -> {depth: {min_hw, ...}}
+    for conv, norm, cls, depths in per_conv.values():
+        verdicts = {
+            d: None if unmeasured else _verdict_min_hw(res)
+            for d, (res, unmeasured) in depths.items()
+        }
+        order = sorted(verdicts.items(), reverse = True)  # deepest first
         (min_d, min_hw), more = order[0], tuple(order[1:])
         bind(conv, device, dtype, min_hw, act_bound(norm), min_d, more)
-    return {
-        cls: (
-            next(iter(v.values())) if len(v) == 1 else {f"d{d}": hw for d, hw in sorted(v.items())}
+        for d, hw in verdicts.items():
+            by_class.setdefault(cls, {}).setdefault(d, set()).add(hw)
+
+    def one(hws: set) -> Any:
+        return (
+            next(iter(hws))
+            if len(hws) == 1
+            else tuple(sorted(hws, key = lambda h: -1 if h is None else h))
         )
+
+    return {
+        cls: one(next(iter(v.values())))
+        if len(v) == 1
+        else {f"d{d}": one(hw) for d, hw in sorted(v.items())}
         for cls, v in by_class.items()
     }
 
 
 def _any_winograd(verdicts: dict) -> bool:
-    return any(
-        (any(h is not None for h in v.values()) if isinstance(v, dict) else v is not None)
-        for v in verdicts.values()
-    )
+    def won(v: Any) -> bool:
+        if isinstance(v, dict):
+            return any(won(h) for h in v.values())
+        if isinstance(v, tuple):
+            return any(h is not None for h in v)
+        return v is not None
+
+    return any(won(v) for v in verdicts.values())
 
 
 def bind_at_load(
