@@ -3993,6 +3993,8 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
         try:
             from .gguf_packed import drop_gguf_int8_codes
             drop_gguf_int8_codes(model)
+        except torch.cuda.OutOfMemoryError:
+            raise
         except Exception:
             pass
         if reason is None:
