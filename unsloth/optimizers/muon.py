@@ -802,8 +802,7 @@ _CPU_NATIVE_BF16 = {}
 
 
 def _cpu_native_bf16():
-    """True when the CPU has bf16 matmul instructions (x86 AMX / AVX512-BF16, Arm FEAT_BF16). Without them, bf16
-    matmuls are emulated: 5.6x lower GEMM throughput than float32 on an AVX2 desktop CPU."""
+    # x86 AMX / AVX512-BF16 or Arm FEAT_BF16; without them bf16 matmuls are emulated and slower than float32.
     if "value" not in _CPU_NATIVE_BF16:
         _CPU_NATIVE_BF16["value"] = _probe_cpu_native_bf16()
     return _CPU_NATIVE_BF16["value"]
@@ -844,8 +843,7 @@ def _arm_bf16():
                     return True
     except OSError:
         pass
-    # Windows on Arm and others: no portable probe, keep float32.
-    return False
+    return False  # Windows on Arm: no portable probe
 
 
 def _ns_dtype(device, ns_dtype):

@@ -16,7 +16,7 @@ def _small_gram(monkeypatch, request):
     # Equivalence tests use matrices below _GRAM_MIN_ROWS.
     if not request.node.name.startswith("test_small_matrices_stay_direct"):
         monkeypatch.setattr(muon, "_GRAM_MIN_ROWS", 1, raising = False)
-    # The bf16 opt-in tests check numerics, not speed: run them as on a CPU with bf16 matmul instructions.
+    # Opt-in numerics tests run as on a native-bf16 CPU.
     if not request.node.name.startswith("test_cpu_bf16_opt_in_declines"):
         monkeypatch.setattr(muon, "_cpu_native_bf16", lambda: True, raising = False)
 
@@ -434,7 +434,6 @@ def test_cpu_bf16_opt_in_stack_matches_per_matrix(shape, monkeypatch):
 def test_cpu_bf16_opt_in_declines_without_native_bf16(
     amx, avx512_bf16, native, monkeypatch, capsys
 ):
-    # An AVX2-only CPU ran the bf16 opt-in ~334x slower than float32 (emulated bf16 GEMM); it must keep float32.
     import platform
 
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
@@ -478,8 +477,6 @@ def test_cpu_bf16_opt_in_declines_on_arm_without_bf16(features, native, monkeypa
 
 
 def test_cpu_bf16_opt_in_declines_on_windows_arm(monkeypatch):
-    # Windows on Arm reports platform.machine() "ARM64" and has no /proc/cpuinfo: no probe, keep float32. On an
-    # RTX Spark N1X (torch cpu_capability DEFAULT) the opt-in ran at float32 speed with float32 error anyway.
     import platform
 
     monkeypatch.setattr(platform, "machine", lambda: "ARM64")
