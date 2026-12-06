@@ -991,7 +991,9 @@ def _input_grad_must_leave_pool(hidden_states):
             continue  # the previous block's region: its own input is its own call's decision
         if isinstance(node, torch.autograd.function.BackwardCFunction):
             forward_cls = getattr(node, "_forward_cls", None)
-            if not (isinstance(forward_cls, type) and issubclass(forward_cls, _CloneGrad)):
+            if not (
+                isinstance(forward_cls, type) and issubclass(forward_cls, (_CloneGrad, _PassGrad))
+            ):
                 return True  # a checkpoint (or other Python autograd Function) may recompute first
         if name == "AccumulateGrad" and not fresh:
             return True  # a view / add of a leaf (inputs_embeds = param.view(...)) keeps the pool gradient
@@ -1044,6 +1046,43 @@ class _CloneGrad(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         return grad.clone()
+
+
+# Dim markings the grad-mode view must carry: a guard fails if a tensor compiled unmarked later arrives marked.
+_DIM_MARK_ATTRS = (
+    "_dynamo_dynamic_indices",
+    "_dynamo_weak_dynamic_indices",
+    "_dynamo_unbacked_indices",
+    "_dynamo_strict_unbacked_indices",
+    "_dynamo_static_indices",
+    "_dynamo_dynamic_range",
+    "_dynamo_hint_overrides",
+    "_dynamo_shape_ids",
+    "_dynamo_unbacked_bounds",
+    "_specialize_on",
+    "_has_dynamo_dim_marking",
+)
+
+
+class _PassGrad(torch.autograd.Function):
+    """Identity view with pass-through backward, so the graphed region always gets a view (Dynamo guards its base)."""
+
+    @staticmethod
+    def forward(ctx, x):
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        return grad
+
+
+def _clone_grad(x, clone = True):
+    out = (_CloneGrad if clone else _PassGrad).apply(x)
+    for name in _DIM_MARK_ATTRS:
+        value = getattr(x, name, None)
+        if value is not None:
+            setattr(out, name, value.copy() if hasattr(value, "copy") else value)
+    return out
 
 
 def _clone_outputs(out):
@@ -3804,14 +3843,15 @@ def _wrap(
         _param_grads_out_of_pool(self)
         device = hidden_states.device.index
         if _pool_outputs_stay_valid(self, hidden_states):
-            if _input_grad_must_leave_pool(hidden_states):
-                # Leaf .grad outlives the generation; checkpoint backward recomputes first.
-                hidden_states = _CloneGrad.apply(hidden_states)
+            if hidden_states.requires_grad:
+                hidden_states = _clone_grad(
+                    hidden_states, clone = _input_grad_must_leave_pool(hidden_states)
+                )
             return _note_kept_backward(
                 _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
             )
         if hidden_states.requires_grad and torch.is_grad_enabled():
-            hidden_states = _CloneGrad.apply(hidden_states)
+            hidden_states = _clone_grad(hidden_states)
         return _clone_outputs(
             _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
         )
