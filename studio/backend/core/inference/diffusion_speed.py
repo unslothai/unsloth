@@ -762,7 +762,7 @@ def apply_speed_optims(
         ):
             applied["int8_gemm_eager"] = True
 
-    if mode in (SPEED_DEFAULT, SPEED_MAX) and on_cuda and tf32_enabled():
+    if mode in (SPEED_DEFAULT, SPEED_MAX) and on_cuda and tf32_wanted(family):
         applied["tf32"] = _enable_tf32(logger)
     if mode == SPEED_MAX:
         applied["fused_qkv"] = _fuse_qkv(pipe, logger)
@@ -2270,6 +2270,16 @@ TF32_ENV = "UNSLOTH_DIFFUSION_TF32"
 def tf32_enabled() -> bool:
     import os
     return (os.environ.get(TF32_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def tf32_wanted(family: Any) -> bool:
+    """TF32 on the default tier: "0" / "1" force it; unset keeps it on unless the family declares ``strict_fp32``."""
+    import os
+
+    value = (os.environ.get(TF32_ENV) or "").strip().lower()
+    if value:
+        return value not in ("0", "off", "false", "no")
+    return not bool(getattr(family, "strict_fp32", False))
 
 
 def _enable_tf32(logger: Any) -> bool:
