@@ -837,7 +837,7 @@ def _arm_bf16():
         except Exception:
             return False
     try:
-        with open("/proc/cpuinfo") as f:
+        with open("/proc/cpuinfo", encoding = "utf-8", errors = "replace") as f:
             for line in f:
                 if line.lower().startswith("features") and "bf16" in line.split(":", 1)[-1].split():
                     return True
