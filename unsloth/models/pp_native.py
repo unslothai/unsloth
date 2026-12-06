@@ -320,7 +320,10 @@ def _freeing_stage_class():
             ops = super().get_fwd_send_ops(fwd_chunk_id)
             if not ops or not self.has_backward:
                 return ops
-            outputs, _ = self.fwd_cache[fwd_chunk_id]
+            cache = self.__dict__.get("fwd_cache")
+            if not isinstance(cache, dict) or fwd_chunk_id not in cache:
+                return ops  # not torch's 2.10 - 2.14 layout: keep the outputs
+            outputs = cache[fwd_chunk_id][0]
             sending = self.__dict__.setdefault("_unsloth_pp_sending", [])
             for t in outputs:
                 if not getattr(t, "_unsloth_pp_sent", False) or t.dim() == 0:
@@ -356,6 +359,23 @@ def _freeing_stage_class():
     return _FreeingStage
 
 
+@functools.lru_cache(maxsize = None)
+def _torch_keeps_sent_outputs():
+    """True on the PipelineStage layout _FreeingStage relies on (torch 2.10 - 2.14): forward outputs kept in
+    fwd_cache until their backward. torch 2.15 frees sent outputs itself (release_fwd_send_outputs) and has no
+    fwd_cache; any other layout keeps torch's own stage."""
+    from torch.distributed.pipelining import PipelineStage
+
+    if hasattr(PipelineStage, "release_fwd_send_outputs"):
+        return False
+    for cls in PipelineStage.__mro__:
+        init = cls.__dict__.get("__init__")
+        code = getattr(init, "__code__", None)
+        if code is not None and "fwd_cache" in code.co_names:
+            return True
+    return False
+
+
 def _stage_class(adjacent, train, schedule_cls):
     from torch.distributed.pipelining import PipelineStage, Schedule1F1B, ScheduleGPipe
 
@@ -365,6 +385,7 @@ def _stage_class(adjacent, train, schedule_cls):
         and not adjacent
         and schedule_cls in (ScheduleGPipe, Schedule1F1B)
         and _free_sent_outputs_enabled()
+        and _torch_keeps_sent_outputs()
     )
     if free:
         return _freeing_stage_class()
