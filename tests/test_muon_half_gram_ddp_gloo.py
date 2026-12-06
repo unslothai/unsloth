@@ -16,6 +16,7 @@ import datetime  # noqa: E402
 import importlib.util  # noqa: E402
 import sys  # noqa: E402
 import traceback  # noqa: E402
+import weakref  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
@@ -62,6 +63,11 @@ def _worker(rank, world, port, out, mode):
         # CPU tensors stand in for CUDA ones on a measured card; small matrices qualify.
         M._on_cuda = lambda Y: True
         M._capturing = lambda device: False
+        if mode == "fp32_big":
+            # float32 weights on a "CUDA" device walk the graph plan; these stacks stand in for one over the cap.
+            M._graph_device = lambda device: True
+            M._capturing_on = lambda device: False
+            M._GRAPH_MAX_TOTAL_BYTES = 1024
         M._half_gram_kernel = lambda: None if M._HALF_GRAM_BROKEN else kernel
         M._HALF_GRAM_MIN_ROWS = (("A100", 8),)
         M._HALF_GRAM_ROWS_BY_DEVICE.clear()
@@ -96,7 +102,7 @@ def _worker(rank, world, port, out, mode):
         M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
         layer = torch.nn.Linear(48, 16, bias = False)
-        if mode in ("broken_later", "two_optimizers"):
+        if mode in ("broken_later", "two_optimizers", "late_grad"):
             layer = torch.nn.Sequential(layer, torch.nn.Linear(16, 16, bias = False))
         if mode == "layouts":
             layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
@@ -125,9 +131,19 @@ def _worker(rank, world, port, out, mode):
         g = torch.Generator().manual_seed(
             100 + rank
         )  # different data per rank, DDP averages the gradients
-        for _ in range(STEPS):
+        if mode == "dead_proxy":
+            # Any dead weakref.proxy left in the heap (other libraries make them) while the DDP model is looked up.
+            class _Gone:
+                pass
+
+            gone = _Gone()
+            _DEAD.append(weakref.proxy(gone))
+            del gone
+        for step in range(STEPS):
             opt.zero_grad()
             model(torch.randn(8, 48, generator = g)).square().mean().backward()
+            if mode == "late_grad" and step == 0:
+                params[1].grad = None  # frozen for the first step on every rank, trained after
             opt.step()
             for other in opts:
                 other.step()
@@ -141,12 +157,19 @@ def _worker(rank, world, port, out, mode):
                 calls = calls[0],
                 triton = M._HALF_GRAM_CALLS["triton"],
                 pinned = pinned,
+                plans = [
+                    (plan.failed, plan.static)
+                    for plan in opt.__dict__.get("_muon_graphs", {}).values()
+                ],
             )
         )
         dist.destroy_process_group()
     except Exception:
         out.put(dict(rank = rank, error = traceback.format_exc()))
         raise
+
+
+_DEAD = []
 
 
 def _spawn(world, mode):
@@ -235,3 +258,25 @@ def test_a_kernel_lost_in_another_optimizers_probe_keeps_earlier_agreements_on_e
     rows = _spawn(2, "two_optimizers")
     assert all(r["same"] for r in rows), rows
     assert rows[0]["triton"] == rows[1]["triton"] == STEPS - 1, rows
+
+
+def test_a_dead_weakref_proxy_in_the_heap_does_not_break_the_ddp_lookup():
+    rows = _spawn(2, "dead_proxy")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == STEPS - 1 for r in rows), rows
+
+
+def test_float32_weights_over_the_graph_cap_keep_the_half_gram():
+    """Too big to graph is known from the shapes on every replica: no cuBLAS pause, the first step's agreement
+    covers the stacks and later steps take the kernel."""
+    rows = _spawn(2, "fp32_big")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["plans"] == [(True, True)] for r in rows), rows
+    assert all(r["triton"] == STEPS - 1 for r in rows), rows
+
+
+def test_a_weight_first_stepped_later_joins_the_agreement():
+    """The 16x16 weight has no grad on the first step: agreed at the second step's end, kernel on the third."""
+    rows = _spawn(2, "late_grad")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == (STEPS - 1) + (STEPS - 2) for r in rows), rows

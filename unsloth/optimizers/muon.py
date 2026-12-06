@@ -1122,10 +1122,11 @@ class UnslothMuon(torch.optim.Optimizer):
         return state
 
     def _agree_half_gram(self):
-        """Agree at the first step's end and on param-group changes; replicas must call this equally often or hang."""
+        """Agree at the first step's end, on param-group changes and when stacks no agreement covered stepped (a
+        weight unfrozen later): replicas must call this equally often or hang. Every replica steps the same stacks
+        (DDP gives each the same grads), so each sees the same new ones."""
         state = self._half_gram_agreement
-        if state.groups == len(self.param_groups):
-            state.wanted.clear()
+        if state.groups == len(self.param_groups) and not state.wanted:
             return
         state.groups = len(self.param_groups)
         mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
@@ -1138,6 +1139,8 @@ class UnslothMuon(torch.optim.Optimizer):
         params = [p for group in self.param_groups for p in group["params"]]
         device = _collective_device(pg, params) if pg is not None else None
         if device is None:
+            # No replica group to agree in: these stacks stay on cuBLAS, without asking again every step.
+            state.table.update(dict.fromkeys(state.wanted, False))
             state.wanted.clear()
             return
         _agree_half_gram(state.table, state.wanted, pg, device)
@@ -1305,7 +1308,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if _compiling() or not self.batched or self.distributed_ns:
             return False
         device = params[0].device
-        if device.type != "cuda" or torch.version.hip is not None:
+        if not _graph_device(device) or torch.version.hip is not None:
             return False
         if self.__dict__.get("_unsloth_state_offloader") is not None or not _graph_enabled():
             return False
@@ -1335,10 +1338,13 @@ class UnslothMuon(torch.optim.Optimizer):
             _drop_plan(plans, ids)
             while len(plans) >= _GRAPH_MAX_PLANS:
                 _drop_plan(plans, next(iter(plans)))
-            plans[ids] = _GraphPlan(key)
-            return None
+            plans[ids] = plan = _GraphPlan(key)
+            # Too big or mixed stack dtypes follow from the shapes, the same on every replica: step eagerly from the
+            # first step on, so replicas agree on these stacks and keep the half-Gram.
+            plan.failed = plan.static = _graph_sizes(grads, self.ns_dtype) is None
+            return False if plan.static else None
         if plan.failed:
-            return None
+            return False if plan.static else None
         if plan.graph is None and not plan.build(
             params, grads, bufs, self.ns_dtype, _retained_bytes(plans)
         ):
@@ -1543,6 +1549,10 @@ def _drop_plan(plans, key):
         _WORKSPACE_EPOCH += 1
 
 
+def _graph_device(device):
+    return device.type == "cuda"
+
+
 def _capturing_on(device):
     # The query reads the current device's stream: ask the operands' device, not the caller's.
     with torch.cuda.device(device):
@@ -1619,11 +1629,34 @@ def _bump_versions(params):
                 return
 
 
+def _graph_sizes(grads, ns_dtype):
+    """Segments of a graph plan, or None when the stacks cannot be graphed (mixed stack dtypes, too big)."""
+    layout = _chunk_layout(grads, ns_dtype)
+    if len({str(c[6]) for c in layout}) != 1:
+        return None
+    stack_dtype, device = layout[0][6], layout[0][4]
+    itemsize = torch.empty((), dtype = stack_dtype).element_size()
+    segments, size = [], 0
+    for c in layout:
+        numel = c[1] * c[2] * c[3]
+        if not segments or (size + numel) * itemsize > _GRAPH_SEGMENT_BYTES:
+            segments.append([])
+            size = 0
+        segments[-1].append((c, size))
+        size += numel
+    biggest = max(sum(c[1] * c[2] * c[3] for c, _ in seg) for seg in segments)
+    total = sum(c[1] * c[2] * c[3] for c in layout)
+    if biggest * itemsize > _GRAPH_MAX_BYTES or total * itemsize > _GRAPH_MAX_TOTAL_BYTES:
+        return None
+    return stack_dtype, device, itemsize, segments, biggest
+
+
 class _GraphPlan:
     def __init__(self, key):
         self.key = key
         self.graph = None
         self.failed = False
+        self.static = False
         self.bytes = 0
 
     def build(
@@ -1634,24 +1667,12 @@ class _GraphPlan:
         ns_dtype,
         retained = 0,
     ):
-        layout = _chunk_layout(grads, ns_dtype)
-        if len({str(c[6]) for c in layout}) != 1:
-            self.failed = True
+        sizes = _graph_sizes(grads, ns_dtype)
+        if sizes is None:
+            self.failed = self.static = True
             return False
-        stack_dtype, device = layout[0][6], layout[0][4]
-        itemsize = torch.empty((), dtype = stack_dtype).element_size()
-        segments, size = [], 0
-        for c in layout:
-            numel = c[1] * c[2] * c[3]
-            if not segments or (size + numel) * itemsize > _GRAPH_SEGMENT_BYTES:
-                segments.append([])
-                size = 0
-            segments[-1].append((c, size))
-            size += numel
-        biggest = max(sum(c[1] * c[2] * c[3] for c, _ in seg) for seg in segments)
-        total = sum(c[1] * c[2] * c[3] for c in layout)
-        too_big = biggest * itemsize > _GRAPH_MAX_BYTES or total * itemsize > _GRAPH_MAX_TOTAL_BYTES
-        if too_big or retained + biggest * itemsize > _GRAPH_MAX_RETAINED_BYTES:
+        stack_dtype, device, itemsize, segments, biggest = sizes
+        if retained + biggest * itemsize > _GRAPH_MAX_RETAINED_BYTES:
             self.failed = True
             return False
         self.buffer = torch.empty(biggest, dtype = stack_dtype, device = device)
@@ -1901,7 +1922,8 @@ def _ddp_group_of(params):
     owners = [
         obj
         for obj in gc.get_objects()
-        if isinstance(obj, DistributedDataParallel)
+        # type(), not isinstance(): isinstance reads __class__, which raises on a dead weakref.proxy in the heap.
+        if issubclass(type(obj), DistributedDataParallel)
         and ids <= {id(p) for p in obj.module.parameters()}
     ]
     return owners[0].process_group if len(owners) == 1 else None
