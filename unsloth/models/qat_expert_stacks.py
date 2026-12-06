@@ -71,12 +71,12 @@ def _qdq_2d_or_3d(w, quantizer):
             )
             scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
         w = w.contiguous()
-        try:  # this module also loads standalone (no package), where the fused kernel is not importable
+        try:  # also loads standalone (no package), where the kernel may not import
             from ..kernels.nvfp4_fused_quant import to_nvfp4_fused
-            q = to_nvfp4_fused(w, scale)  # None: the kernel cannot take it
+            q = to_nvfp4_fused(w, scale)
         except ImportError:
             q = None
-        if q is None:  # torchao's eager quantizer
+        if q is None:
             q = NVFP4Tensor.to_nvfp4(w, per_tensor_scale = scale)
         return q.dequantize(w.dtype)
     if name == "MXFakeQuantizeConfig":
