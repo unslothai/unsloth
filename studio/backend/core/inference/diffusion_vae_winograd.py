@@ -34,6 +34,8 @@ import time
 import weakref
 from typing import Any, Optional
 
+from .rocm_bf16 import is_rocm_torch
+
 ENV = "UNSLOTH_VAE_WINOGRAD_CUDA"
 WORKSPACE_ENV = "UNSLOTH_VAE_WINOGRAD_CUDA_WORKSPACE_MIB"
 WORKSPACE_MIB = 256
@@ -215,7 +217,7 @@ def eligible(x: Any, weight: Any) -> bool:
         if (
             x.device.type != "cuda"
             or weight.device != x.device
-            or getattr(torch.version, "hip", None)
+            or is_rocm_torch(torch)  # AMD SDK / Radeon wheels leave torch.version.hip unset
         ):
             return False
         if x.stride(1) != 1:
@@ -666,7 +668,7 @@ def _plan_race(vae: Any, out: dict) -> Optional[tuple]:
     if vae is None or type(vae).__name__ != "AutoencoderKLWan" or not torch.cuda.is_available():
         out["skip"] = "not a CUDA Wan VAE"
         return None
-    if getattr(torch.version, "hip", None):
+    if is_rocm_torch(torch):
         out["skip"] = "ROCm has its own conv3d router"
         return None
     if not getattr(vae, "_unsloth_vae_fused_installed", 0):
