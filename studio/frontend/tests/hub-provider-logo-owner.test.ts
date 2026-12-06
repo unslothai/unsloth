@@ -25,6 +25,17 @@ test("every Meta org shows the Meta mark, whatever the repo is named", () => {
   );
 });
 
+test("official Qwen and Google models use their bundled logos", () => {
+  assert.equal(
+    resolveOwnerProviderLogo("Qwen", "Qwen3-8B")?.logoPath,
+    "/hub/profile/logo/qwen.png",
+  );
+  assert.equal(
+    resolveOwnerProviderLogo("google", "gemma-3-4b-it")?.logoPath,
+    "/hub/profile/logo/google.png",
+  );
+});
+
 test("owners match in full, never as a prefix", () => {
   assert.equal(matchProviderLogoByOwner("META-MODELS")?.id, "meta-llama");
   assert.equal(matchProviderLogoByOwner("  meta-models  ")?.id, "meta-llama");

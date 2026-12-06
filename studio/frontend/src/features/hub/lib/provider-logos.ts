@@ -95,6 +95,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 		treatment: "original",
 		background: "white",
 		prefixes: ["Qwen", "QwQ-", "QVQ-"],
+		owners: ["Qwen"],
 	},
 
 	{
@@ -271,6 +272,7 @@ export const PROVIDER_LOGOS: readonly ProviderLogo[] = [
 			"bert-",
 		],
 		stems: ["gemma"],
+		owners: ["google"],
 	},
 
 	// After NVIDIA so `Mistral-NeMo-` wins.
