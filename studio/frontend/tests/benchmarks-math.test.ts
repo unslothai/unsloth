@@ -512,6 +512,17 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
     }),
     { speculative_type: "ngram", spec_draft_n_max: null },
   );
+  // A fallback on a build without ngram-mod emits no --spec-type: nothing served, held as off.
+  assert.deepEqual(
+    pinFromServed("kv", { max_seq_length: 8192 }, {
+      speculative_type: "auto",
+      speculative_type_served: null,
+      spec_fallback_reason: "drafter_no_vram",
+    }),
+    { speculative_type: "off", spec_draft_n_max: null },
+  );
+  // Nothing served without a fallback reason (a pass-through --model-draft) stays unpinned.
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: null }), {});
   // --spec-default has no row to name it, and an explicit chat choice needs no pin.
   assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: "default" }), {});
   assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 3 }), {});

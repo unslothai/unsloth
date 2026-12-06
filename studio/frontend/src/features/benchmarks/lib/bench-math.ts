@@ -701,7 +701,11 @@ export function pinFromServed(
   if (sweep !== "kv" && sweep !== "tune" && !base.cache_type_kv && typeof kv === "string" && kv)
     pin.cache_type_kv = kv;
   // Auto resolves per load; pin what it ran. "default" (--spec-default) has no row to name it.
-  const ran = served.speculative_type_served;
+  // Auto's fallbacks on a build without ngram-mod emit no --spec-type, so nothing is served: off.
+  const ran =
+    served.speculative_type_served == null && typeof served.spec_fallback_reason === "string" && served.spec_fallback_reason
+      ? "none"
+      : served.speculative_type_served;
   if (
     !SPEC_SWEEPS.has(sweep) &&
     canonicalSpec(served.speculative_type as string | null) === "auto" &&
