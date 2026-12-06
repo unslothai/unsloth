@@ -94,17 +94,23 @@ export class StudioDictationAdapter implements DictationAdapter {
   private readonly chatId: string | null | undefined;
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
+  private readonly stopOnSilence: boolean;
+  private readonly onFinalizing: (() => void) | undefined;
 
   constructor(
     options: {
       chatId?: string | null;
       language?: string;
       detectLanguage?: boolean;
+      stopOnSilence?: boolean;
+      onFinalizing?: () => void;
     } = {},
   ) {
     this.chatId = options.chatId;
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
+    this.stopOnSilence = options.stopOnSilence === true;
+    this.onFinalizing = options.onFinalizing;
   }
 
   static isSupported(
@@ -167,6 +173,8 @@ export class StudioDictationAdapter implements DictationAdapter {
           chatId: this.chatId,
           language: this.language,
           detectLanguage: this.detectLanguage,
+          stopOnSilence: this.stopOnSilence,
+          onFinalizing: this.onFinalizing,
         }).listen();
       }
       throw new Error(
