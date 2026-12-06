@@ -293,19 +293,12 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
-    # torchao_fast_8bit.py's Triton step, kept apart: accelerate swaps the instance's step under a GradScaler.
-    fast = vars(optimizer).get("_unsloth_torchao_fast_8bit_step")
-    if fast is not None:
-        return fast
-    chunked = vars(optimizer).get("_unsloth_torchao_chunked_step_fn")
-    if chunked is not None:
-        return chunked
-    own = vars(optimizer).get("step")
-    if own is not None and getattr(optimizer, "_unsloth_torchao_chunked_step", False):
-        # torchao_chunked_step.py patches the step on the instance; the class step would skip it.
-        inner = getattr(getattr(own, "__func__", own), "__wrapped__", None)
-        if inner is not None:
-            return inner
+    # torchao_fast_8bit.py / torchao_chunked_step.py keep their unhooked step apart: accelerate swaps the
+    # instance's step under a GradScaler, and the class step would skip theirs.
+    for name in ("_unsloth_torchao_fast_8bit_step", "_unsloth_torchao_chunked_step_fn"):
+        own = vars(optimizer).get(name)
+        if own is not None:
+            return own
     step = type(optimizer).step
     if getattr(step, "hooked", False):
         step = getattr(step, "__wrapped__", step)
