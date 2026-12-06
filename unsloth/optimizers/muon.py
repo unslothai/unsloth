@@ -783,7 +783,67 @@ def _per_matrix_device(device):
 
 def _cpu_bf16_matmul():
     # Opt-in (UNSLOTH_CPU_MUON_BF16_NS=1): bf16 matmuls inside float32 Newton-Schulz, faster on AMX / Arm BF16.
-    return os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "") == "1"
+    if os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "") != "1":
+        return False
+    if _cpu_native_bf16():
+        return True
+    global _cpu_bf16_declined
+    if not _cpu_bf16_declined:
+        _cpu_bf16_declined = True
+        print(
+            "Unsloth: UNSLOTH_CPU_MUON_BF16_NS=1 ignored: this CPU has no native bf16 matmul (AMX, AVX512-BF16 or "
+            "Arm BF16), where bf16 matmuls are slower than float32. Muon keeps float32 Newton-Schulz."
+        )
+    return False
+
+
+_cpu_bf16_declined = False
+_CPU_NATIVE_BF16 = {}
+
+
+def _cpu_native_bf16():
+    # x86 AMX / AVX512-BF16 or Arm FEAT_BF16; without them bf16 matmuls are emulated and slower than float32.
+    if "value" not in _CPU_NATIVE_BF16:
+        _CPU_NATIVE_BF16["value"] = _probe_cpu_native_bf16()
+    return _CPU_NATIVE_BF16["value"]
+
+
+def _probe_cpu_native_bf16():
+    import platform
+
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64", "armv8", "armv8l"):
+        return _arm_bf16()
+    for probe in ("_is_amx_tile_supported", "_is_avx512_bf16_supported"):
+        try:
+            if getattr(torch.cpu, probe)():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _arm_bf16():
+    if sys.platform == "darwin":
+        import subprocess
+        try:
+            out = subprocess.run(
+                ["sysctl", "-n", "hw.optional.arm.FEAT_BF16"],
+                capture_output = True,
+                text = True,
+                timeout = 5,
+            )
+            return out.stdout.strip() == "1"
+        except Exception:
+            return False
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.lower().startswith("features") and "bf16" in line.split(":", 1)[-1].split():
+                    return True
+    except OSError:
+        pass
+    return False  # Windows on Arm: no portable probe
 
 
 def _ns_dtype(device, ns_dtype):
