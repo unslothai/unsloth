@@ -935,3 +935,16 @@ def test_offload_respects_the_host_budget(monkeypatch, capsys):
     assert not gp._gguf_offload_host_ok(1 << 20)
     assert "free host RAM" in capsys.readouterr().out
     assert gp._gguf_offload_host_ok(1 << 10)
+
+
+def test_reoffload_keeps_the_host_ram_budget(monkeypatch, fake):
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    monkeypatch.setattr(
+        torch.Tensor, "is_cuda", property(lambda self: self.device.type in ("cpu", "cuda"))
+    )
+    monkeypatch.setattr(gp, "_gguf_offload_host_ok", lambda nbytes, quiet = False: False)
+    # blocks kept on the GPU for lack of host RAM stay there on the next for_training
+    assert gp.offload_prepared_gguf_packed([m]) == 0
+    monkeypatch.setattr(gp, "_gguf_offload_host_ok", lambda nbytes, quiet = False: True)
+    assert gp.offload_prepared_gguf_packed([m]) == 1

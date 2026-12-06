@@ -1094,7 +1094,7 @@ def _gguf_offload_wanted():
     return True
 
 
-def _gguf_offload_host_ok(nbytes):
+def _gguf_offload_host_ok(nbytes, quiet = False):
     """Host RAM for the moved blocks: at most half of what is available now (checkpoint staging, block swap and the
     data loader use the rest)."""
     try:
@@ -1104,10 +1104,11 @@ def _gguf_offload_host_ok(nbytes):
         return True
     if nbytes <= available // 2:
         return True
-    print(
-        f"Unsloth: {nbytes / 2**30:.1f} GiB of packed GGUF blocks would take more than half the free host RAM "
-        f"({available / 2**30:.1f} GiB): they stay on the GPU next to the int8 codes."
-    )
+    if not quiet:
+        print(
+            f"Unsloth: {nbytes / 2**30:.1f} GiB of packed GGUF blocks would take more than half the free host "
+            f"RAM ({available / 2**30:.1f} GiB): they stay on the GPU next to the int8 codes."
+        )
     return False
 
 
@@ -1209,12 +1210,21 @@ def offload_prepared_gguf_packed(layers):
     """Offload again the layers that still run int8 (after a rollout or a block-swap plan)."""
     if not _gguf_offload_wanted():
         return 0
-    n = sum(
-        _offload_gguf_packed(m)
+    layers = [
+        m
         for m in layers
         if m.__dict__.get("_unsloth_gguf_int8_ok") is True
         and "_unsloth_gguf_int8_codes" in m.__dict__
+    ]
+    # Layers without a kept host copy need fresh host RAM: the same budget as the first offload.
+    fresh = sum(
+        m._parameters["weight_packed"].numel()
+        for m in layers
+        if "_unsloth_gguf_packed_host" not in m.__dict__
     )
+    if fresh and not _gguf_offload_host_ok(fresh, quiet = True):
+        layers = [m for m in layers if "_unsloth_gguf_packed_host" in m.__dict__]
+    n = sum(_offload_gguf_packed(m) for m in layers)
     if n:
         torch.cuda.empty_cache()
     return n
