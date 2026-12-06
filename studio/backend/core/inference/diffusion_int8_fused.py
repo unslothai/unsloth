@@ -47,6 +47,8 @@ _MARK = "_unsloth_i8_fused_prev"
 _NO_PREV = object()
 # diffusion_int8_gemm's marker: int8_linear leaves those Linears to their fused-dequant GEMM forward
 _I8_GEMM_MARK = "_unsloth_i8_gemm_prev"
+# FluxSingleTransformerBlock's class forward (stock or the addcmul arch patch) at install, for the fused forward's fallback
+_FLUX_STOCK_ATTR = "_unsloth_i8_flux_stock"
 
 
 def int8_fused_disabled() -> bool:
@@ -563,7 +565,7 @@ def _launch(c: Any, xs: Any, ws: Any, bias: Any, prefix: Any) -> tuple:
             p_ss,
             p_sh,
             HAS_BIAS = bias is not None,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             FP32_SCALE = xs.dtype == torch.float32,
             PIN_RN = _pin_rn(xs.device),
             HAS_PREFIX = prefix is not None,
@@ -602,7 +604,7 @@ def _launch_swiglu(
             c.stride(0),
             q.stride(0),
             HAS_BIAS = bias is not None,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             FP32_SCALE = xs.dtype == torch.float32,
             PIN_RN = _pin_rn(xs.device),
             CHUNK = 2048,
@@ -863,7 +865,7 @@ def _device_ok(index: int) -> bool:
         ws = (torch.rand(200, generator = g) * 1e-4 + 1e-6).to(dev)
         bias = (torch.randn(200, generator = g) * 0.1).to(torch.bfloat16).to(dev)
         for x_scale in (xs.float().to(dev), xs.to(dev)):
-            for w_scale in (ws, ws.to(torch.bfloat16)):
+            for w_scale in (ws, ws.to(torch.bfloat16), ws.to(torch.float16)):
                 q, s = _launch(c, x_scale, w_scale, bias, None)
                 q_ref, s_ref = reference_dq_gelu_quant(c, x_scale, w_scale, bias, None)
                 if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
@@ -1101,12 +1103,15 @@ def _ff_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any
     """``FeedForward.forward`` for GELU(tanh) -> Linear with plain int8 weights."""
     import torch
 
-    proj = self.net[0].proj
-    down = self.net[2]
+    # a baked LoRA's layers run fused only while every adapter is off (None: PEFT's forward must add one)
+    proj = _lora_off_base(self.net[0].proj)
+    down = _lora_off_base(self.net[2])
     lead = hidden_states.shape[:-1]
     x2d = hidden_states.reshape(-1, hidden_states.shape[-1])
     if (
-        args
+        proj is None
+        or down is None
+        or args
         or kwargs
         or x2d.shape[0] < _MIN_ROWS
         or not hidden_states.is_cuda
@@ -1136,8 +1141,20 @@ def _flux_single_forward(
 
     text_seq_len = encoder_hidden_states.shape[1]
     rows = hidden_states.shape[0] * (hidden_states.shape[1] + text_seq_len)
-    if rows < _MIN_ROWS or hidden_states.dtype != torch.bfloat16 or not hidden_states.is_cuda:
-        return type(self).forward(
+    # a baked LoRA's layers run fused only while every adapter is off (None: PEFT's forward must add one)
+    proj_mlp = _lora_off_base(self.proj_mlp)
+    proj_out = _lora_off_base(self.proj_out)
+    if (
+        proj_mlp is None
+        or proj_out is None
+        or rows < _MIN_ROWS
+        or hidden_states.dtype != torch.bfloat16
+        or not hidden_states.is_cuda
+    ):
+        # diffusers marks this block allow_in_graph: Dynamo cannot call type(self).forward, and that failure
+        # sends the whole load to eager. The class forward captured at install traces inline.
+        stock = self.__dict__.get(_FLUX_STOCK_ATTR) or type(self).forward
+        return stock(
             self,
             hidden_states,
             encoder_hidden_states,
@@ -1149,8 +1166,8 @@ def _flux_single_forward(
     residual = hidden_states
     norm_hidden_states, gate = self.norm(hidden_states, emb = temb)
     x2d = norm_hidden_states.reshape(rows, -1)
-    xq, xs = _mlp_act_quant(x2d, self.proj_mlp.weight)
-    c = _int_mm(xq.reshape(rows, -1), self.proj_mlp.weight)
+    xq, xs = _mlp_act_quant(x2d, proj_mlp.weight)
+    c = _int_mm(xq.reshape(rows, -1), proj_mlp.weight)
     joint_attention_kwargs = joint_attention_kwargs or {}
     attn_output = self.attn(
         hidden_states = norm_hidden_states,
@@ -1162,9 +1179,9 @@ def _flux_single_forward(
     if prefix.stride(-1) != 1:
         prefix = prefix.contiguous()
     q, s = _OP_HANDLE.gelu(
-        c, xs.reshape(-1), self.proj_mlp.weight.scale.flatten(), self.proj_mlp.bias, prefix
+        c, xs.reshape(-1), proj_mlp.weight.scale.flatten(), proj_mlp.bias, prefix
     )
-    out = _linear_from_q(q, s, self.proj_out.weight, self.proj_out.bias, hidden_states.dtype)
+    out = _linear_from_q(q, s, proj_out.weight, proj_out.bias, hidden_states.dtype)
     out = out.reshape(*hidden_states.shape[:-1], out.shape[-1])
     gate = gate.unsqueeze(1)
     if getattr(self, "_unsloth_i8_addcmul", False):
@@ -1360,6 +1377,17 @@ def arm_rotated(index: int) -> bool:
     return False
 
 
+def _lora_off_base(module: Any) -> Any:
+    """``module`` if not a LoRA layer, its base Linear with every adapter off, else None (PEFT's forward runs)."""
+    d = module.__dict__
+    base = d.get("_modules", {}).get("base_layer")
+    if base is None or not isinstance(d.get("scaling"), dict):
+        return module
+    if not d.get("_disable_adapters", False) or d.get("merged_adapters"):
+        return None
+    return base
+
+
 def _swiglu_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
     """SwiGLU MLP with plain int8 weights: one act quant, one GEMM over [gate | value], fused SiLU-product quant.
     ConvRot parts: the shared input rotates once; a rotated down projection gets the bf16 product (see module doc)."""
@@ -1380,11 +1408,12 @@ def _swiglu_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) ->
         fused_in, parts, down_name, n, gate_col, value_col, in_group, down_group = rec
         ok = (
             all(_get(self, nm) is mod for nm, mod in parts)
+            and all(_lora_off_base(mod) is not None for _nm, mod in parts)
             and fused_in.weight.device == hidden_states.device
         )
     if not ok:
         return type(self).forward(self, hidden_states, *args, **kwargs)
-    down = _get(self, down_name)
+    down = _lora_off_base(_get(self, down_name))
     if in_group:
         xq, xs = _rotated_act_quant(x2d, in_group, fused_in.weight)
     else:
@@ -1445,7 +1474,14 @@ def _prepare_swiglu(module: Any) -> bool:
     if split is None:
         return False
     gate_name, value_name, down_name = split
-    gate, value, down = _get(module, gate_name), _get(module, value_name), _get(module, down_name)
+    wrappers = [_get(module, gate_name), _get(module, value_name), _get(module, down_name)]
+    # judged by the base Linears; _swiglu_forward serves the fused path only while every adapter is off
+    from .diffusion_int8_gemm import lora_split
+
+    splits = [lora_split(m) for m in wrappers]
+    if any(sp is None for sp in splits):
+        return False
+    gate, value, down = (sp[0] for sp in splits)
     groups = _split_rotation_groups(gate, value, down)
     if groups is None:
         return False
@@ -1457,7 +1493,7 @@ def _prepare_swiglu(module: Any) -> bool:
     if fused is None or not _share_storage(fused, [gate, value]):
         return False
     n = gate.weight.shape[0]
-    parts = ((gate_name, gate), (value_name, value), (down_name, down))
+    parts = ((gate_name, wrappers[0]), (value_name, wrappers[1]), (down_name, wrappers[2]))
     module.__dict__[_SWIGLU_ATTR] = (fused, parts, down_name, n, 0, n, *groups)
     return True
 
@@ -1472,6 +1508,17 @@ def _split_rotation_groups(gate: Any, value: Any, down: Any) -> Optional[tuple]:
     if in_group is None or down_group is None:
         return None
     return in_group, down_group
+
+
+def _lora_bases(*modules: Any) -> Optional[tuple]:
+    """Each module, or a baked LoRA layer's base Linear (the fused forwards run it only while its adapters are off,
+    see ``_lora_off_base``); None when a LoRA layer is one the fused path cannot stand in for (merged, hooked, DoRA)."""
+    from .diffusion_int8_gemm import lora_split
+
+    splits = [lora_split(m) for m in modules]
+    if any(sp is None for sp in splits):
+        return None
+    return tuple(sp[0] for sp in splits)
 
 
 def _exact_linear(*modules: Any) -> bool:
@@ -1494,11 +1541,12 @@ def _ff_eligible(module: Any) -> bool:
     act, drop, down = net[0], net[1], net[2]
     if type(act) is not GELU or getattr(act, "approximate", None) != "tanh":
         return False
-    if type(drop).__name__ != "Dropout" or not _exact_linear(act.proj, down):
+    parts = _lora_bases(act.proj, down)
+    if type(drop).__name__ != "Dropout" or parts is None or not _exact_linear(*parts):
         return False
     if any(type(extra).__name__ != "Dropout" for extra in net[3:]):
         return False
-    return _plain_int8_weight(act.proj.weight) and _plain_int8_weight(down.weight)
+    return all(_plain_int8_weight(m.weight) for m in parts)
 
 
 def _flux_single_eligible(module: Any) -> bool:
@@ -1512,11 +1560,10 @@ def _flux_single_eligible(module: Any) -> bool:
             module.attn, "pre_only", False
         ):
             return False
-        if not _exact_linear(module.proj_mlp, module.proj_out):
+        parts = _lora_bases(module.proj_mlp, module.proj_out)
+        if parts is None or not _exact_linear(*parts):
             return False
-        return _plain_int8_weight(module.proj_mlp.weight) and _plain_int8_weight(
-            module.proj_out.weight
-        )
+        return all(_plain_int8_weight(m.weight) for m in parts)
     except Exception:  # noqa: BLE001
         return False
 
@@ -1683,7 +1730,12 @@ def _swiglu_eligible(module: Any) -> bool:
         split = _split_spec(module)
         if split is None:
             return False
-        parts = tuple(_get(module, name) for name in split)
+        from .diffusion_int8_gemm import lora_split
+
+        splits = [lora_split(_get(module, name)) for name in split]
+        if any(sp is None for sp in splits):
+            return False
+        parts = tuple(sp[0] for sp in splits)
         if _split_rotation_groups(*parts) is None:
             return False
         return all(_plain_int8_weight(m.weight) for m in parts)
@@ -1763,6 +1815,7 @@ def _finalize(transformer: Any, logger: Any = None) -> int:
             elif _flux_single_eligible(module):
                 fn = _flux_single_forward
                 module._unsloth_i8_addcmul = _flux_single_class_is_arch_patched(module)
+                module.__dict__[_FLUX_STOCK_ATTR] = type(module).forward
             else:
                 continue
             bound = types.MethodType(fn, module)
@@ -1976,6 +2029,7 @@ def _restore_module(module: Any) -> None:
             module.forward = prev
     _disarm_fused_inner(module, prev)
     module.__dict__.pop("_unsloth_i8_addcmul", None)
+    module.__dict__.pop(_FLUX_STOCK_ATTR, None)
     module.__dict__.pop(_SWIGLU_ATTR, None)
 
 

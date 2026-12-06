@@ -19,7 +19,7 @@ from trl.trainer import grpo_trainer as gt
 from trl.generation import vllm_generation as vg
 
 ns = {"re": re, "os": os}
-tree = ast.parse(open(RR).read())
+tree = ast.parse(open(RR, encoding = "utf-8").read())
 want = {
     "_TOOL_LOOP_WHILE",
     "_TOOL_LOOP_EMPTY_BREAK",
@@ -42,7 +42,7 @@ if ARM == "head":
     new_loop = ns["_unsloth_sync_server_tool_loop"](loop_src)
     new_gen = ns["_unsloth_rank_count_process_slice"](gen_src)
     assert (
-        new_loop != loop_src and "_unsloth_sync_tool_ranks" in new_loop
+        new_loop != loop_src and "_unsloth_tool_engine_spans_ranks" in new_loop
     ), "loop patch did not engage"
     assert new_gen != gen_src and "_unsloth_rank_counts" in new_gen, "slice patch did not engage"
     loop_src, gen_src = new_loop, new_gen

@@ -7,6 +7,7 @@ import { VramBudgetControl } from "@/features/settings/components/vram-budget-co
 import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
+import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { modelDisplayName } from "../model-config/model-identity";
 import {
@@ -294,8 +295,13 @@ const SELECT_TRIGGER_CLASS = `panel-select-trigger grid h-8! min-w-0 grid-cols-[
 const NUMBER_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS}`;
 const TEXT_INPUT_CLASS = `panel-field h-8 ${INPUT_WIDTH_CLASS} min-w-0`;
 
-// Mirrors the backend's Auto default once GPU-only placement is impossible.
-const AUTO_OFFLOAD_CONTEXT_LENGTH = 8192;
+// Bare number: "auto (2048)" overflows the 84px field.
+function autoFieldProps(served: number | null | undefined) {
+  return served != null
+    ? { placeholder: String(served), title: `Auto: ${served} in use` }
+    : { placeholder: "auto" };
+}
+
 const KV_CACHE_DTYPE_DEFAULT = "f16";
 const MLX_SPECULATIVE_TYPE_LABELS: Record<
   (typeof MLX_SPECULATIVE_TYPES)[number],
@@ -588,7 +594,7 @@ function GgufContextLengthSetting({
   stacked = false,
 }: {
   value: number;
-  autoValue: number;
+  autoValue: number | null;
   min: number;
   max: number;
   nativeContextLength: number | null;
@@ -670,7 +676,7 @@ function GgufContextLengthSetting({
         thumbValueText={(v) =>
           !(isMaxPosition(v) && value === 0)
             ? `${(isMaxPosition(v) ? max : v).toLocaleString()} tokens`
-            : activeLoadedContext != null
+            : activeLoadedContext != null && autoValue != null
               ? `Auto, currently ${autoValue.toLocaleString()} tokens`
               : "Auto"
         }
@@ -681,12 +687,14 @@ function GgufContextLengthSetting({
       {stacked ? reset : null}
       <NumericValueInput
         ref={inputRef}
-        value={isAuto ? autoValue : shown}
+        value={isAuto ? (autoValue ?? 0) : shown}
         min={min}
         max={max}
         step={1}
         onChange={onChange}
         displayValue={isAuto ? "Auto" : undefined}
+        emptyOnFocus={isAuto && autoValue == null}
+        placeholder={isAuto ? "Auto" : undefined}
         ariaLabel="Context"
         className={NUMBER_INPUT_CLASS}
         fixedWidth={true}
@@ -1415,11 +1423,13 @@ function ParallelSlotsRow({
   update,
   hint,
   focusOnMount = false,
+  served = null,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
   hint: string;
   focusOnMount?: boolean;
+  served?: number | null;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -1446,7 +1456,7 @@ function ParallelSlotsRow({
         max={N_PARALLEL_MAX}
         step={1}
         value={config.nParallel ?? ""}
-        placeholder="auto"
+        {...autoFieldProps(served)}
         onChange={(event) => {
           const raw = event.target.value;
           if (raw === "") {
@@ -2209,6 +2219,7 @@ function GgufAdvancedSettings({
   draftKey,
   focusParallelSlots,
   engramSource,
+  served,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
@@ -2226,6 +2237,12 @@ function GgufAdvancedSettings({
   onExtraArgsLoadableChange: (loadable: boolean) => void;
   draftKey: string;
   focusParallelSlots: boolean;
+  /** Null unless this page is the loaded model. */
+  served: {
+    parallelSlots: number | null;
+    nBatch: number | null;
+    nUbatch: number | null;
+  } | null;
 }) {
   const batchAdviceId = useId();
   const ubatchAdviceId = useId();
@@ -2429,6 +2446,7 @@ function GgufAdvancedSettings({
         update={update}
         hint={GGUF_PARALLEL_HINT}
         focusOnMount={focusParallelSlots}
+        served={served?.parallelSlots}
       />
 
       {!isDiffusion && (
@@ -2447,7 +2465,7 @@ function GgufAdvancedSettings({
               max={N_BATCH_MAX}
               step={1}
               value={config.nBatch ?? ""}
-              placeholder="auto"
+              {...autoFieldProps(served?.nBatch)}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2495,7 +2513,7 @@ function GgufAdvancedSettings({
               max={N_BATCH_MAX}
               step={1}
               value={config.nUbatch ?? ""}
-              placeholder="auto"
+              {...autoFieldProps(served?.nUbatch)}
               onChange={(event) => {
                 const raw = event.target.value;
                 if (raw === "") {
@@ -2847,6 +2865,11 @@ export function ModelConfigPage({
   const loadedGpuIndexKind = useChatRuntimeStore((s) => s.loadedGpuIndexKind);
   const loadedCpuFallback = useChatRuntimeStore((s) => s.loadedCpuFallback);
   const loadedGpuLayers = useChatRuntimeStore((s) => s.loadedGpuLayers);
+  const loadedParallelSlots = useChatRuntimeStore((s) => s.loadedParallelSlots);
+  const loadedEffectiveNBatch = useChatRuntimeStore((s) => s.loadedEffectiveNBatch);
+  const loadedEffectiveNUbatch = useChatRuntimeStore(
+    (s) => s.loadedEffectiveNUbatch,
+  );
   const loadedSplitRatio = useChatRuntimeStore((s) => s.loadedSplitRatio);
   const residentModelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const residentEstimateSettings = useChatRuntimeStore(
@@ -3087,7 +3110,11 @@ export function ModelConfigPage({
   const autoOpenForNpuFlm = targetIsNpu && initialNpuFlm;
   // Opened to change one field: show its section for this visit, leaving the saved switch alone.
   const [revealForFocus, setRevealForFocus] = useState(focusField != null);
-  const showAdvanced =
+  const onManagedEngine = ggufOnManagedEngine(
+    target.isGguf,
+    configState.engine,
+  );
+  const advancedExpanded =
     revealForFocus ||
     (advancedPreference ??
       (autoOpenAdvanced ||
@@ -3097,6 +3124,7 @@ export function ModelConfigPage({
         autoOpenForMlxFastVerify ||
         autoOpenForMlxOffload ||
         autoOpenForNpuFlm));
+  const showAdvanced = advancedExpanded && !onManagedEngine;
   const toggleAdvanced = (open: boolean) => {
     setRevealForFocus(false);
     saveAdvancedSettingsOpen(open);
@@ -4522,9 +4550,6 @@ export function ModelConfigPage({
         hasSavedSettings={savedRemember}
       />
       <div data-pinned-footer-above={variant === "page" || undefined} className="space-y-5">
-        {!target.isGguf && !targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={config.engine ?? "auto"} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
-        )}
         {/* LoRA adapters keep the precision they were trained in, so they get no switch. */}
         {!target.isGguf &&
           (!targetIsMlx || localMlxCheckpoint) &&
@@ -4559,7 +4584,7 @@ export function ModelConfigPage({
             once it is loaded.
           </p>
         ) : null}
-        {(memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
+        {!onManagedEngine && (memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
           <MemoryEstimateRow
             estimate={memoryEstimate.estimate}
             loading={memoryEstimate.loading || estimateAwaitingProbe}
@@ -4596,7 +4621,7 @@ export function ModelConfigPage({
             onExpandedChange={setMemoryBreakdownOpen}
           />
         )}
-        {isActiveModel && target.isGguf && !audioRuntimeGguf ? (
+        {isActiveModel && target.isGguf && !onManagedEngine && !audioRuntimeGguf ? (
           // The same pool the estimate above names: "Unified" on Apple Silicon, "Shared" on other one-pool machines.
           <LoadedPlacementRow
             pool={singleMemoryPool ? (isAppleUnifiedMemory ? "unified" : "shared") : null}
@@ -4606,13 +4631,13 @@ export function ModelConfigPage({
           <>
             <GgufContextLengthSetting
               value={contextIsAuto ? 0 : contextValue}
-              autoValue={Math.min(
-                Math.max(
-                  activeLoadedContext ?? AUTO_OFFLOAD_CONTEXT_LENGTH,
-                  minContext,
-                ),
-                maxContext,
-              )}
+              // Only a loaded model's fitted context is known; before a load Auto has no number yet
+              // (the backend fits it at load time), so the editor stays "Auto" instead of a guess.
+              autoValue={
+                activeLoadedContext != null
+                  ? Math.min(Math.max(activeLoadedContext, minContext), maxContext)
+                  : null
+              }
               min={minContext}
               max={maxContext}
               nativeContextLength={nativeContextLength}
@@ -4652,7 +4677,7 @@ export function ModelConfigPage({
             />
 
             <AdvancedSettingsToggle
-              checked={showAdvanced}
+              checked={advancedExpanded}
               onCheckedChange={toggleAdvanced}
             />
 
@@ -4673,9 +4698,20 @@ export function ModelConfigPage({
                 draftKey={draftKey}
                 onExtraArgsLoadableChange={setExtraArgsLoadable}
                 focusParallelSlots={focusField === "parallelSlots"}
+                served={
+                  isActiveModel
+                    ? {
+                        parallelSlots:
+                          loadedConfig?.nParallel == null ? loadedParallelSlots : null,
+                        nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
+                        nUbatch:
+                          loadedConfig?.nUbatch == null ? loadedEffectiveNUbatch : null,
+                      }
+                    : null
+                }
                 engramSource={
                   target.ggufVariant
-                    ? { repoId: target.id, ggufVariant: target.ggufVariant, hfToken: hfToken || null }
+                    ? { repoId: configId, ggufVariant: target.ggufVariant, hfToken: hfToken || null }
                     : null
                 }
               />
@@ -4764,6 +4800,9 @@ export function ModelConfigPage({
                 />
               ))}
           </>
+        )}
+        {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={ids => update({ selectedGpuIds: ids, selectedGpuIndexKind: "physical" })} />
         )}
       </div>
 

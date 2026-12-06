@@ -22,6 +22,22 @@ from typer.testing import CliRunner
 import unsloth_cli.commands.eval as evalmod
 
 
+def _tokenizer(**kw):
+    return SimpleNamespace(
+        encode = lambda text, add_special_tokens = True: text.split(),
+        apply_chat_template = lambda messages, **_: " ".join(
+            [kw.get("chat_template") or ""] + [m["content"] for m in messages]
+        ),
+        **kw,
+    )
+
+
+def _stub_seq2seq_names(monkeypatch, names):
+    auto = types.ModuleType("transformers.models.auto.modeling_auto")
+    auto.MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES = dict.fromkeys(names)
+    monkeypatch.setitem(sys.modules, "transformers.models.auto.modeling_auto", auto)
+
+
 def _eval_app():
     cli = typer.Typer()
     cli.command()(evalmod.evaluate)
@@ -524,7 +540,7 @@ def env(monkeypatch):
                 get_input_embeddings = lambda: SimpleNamespace(weight = SimpleNamespace(shape = (10, 4))),
                 resize_token_embeddings = lambda n: calls.__setitem__("resized", n),
             )
-            return model, SimpleNamespace(name = "tok", chat_template = calls.get("chat_template"))
+            return model, _tokenizer(name = "tok", chat_template = calls.get("chat_template"))
 
         @classmethod
         def for_inference(cls, model):
@@ -688,8 +704,12 @@ def test_hf_backend_reads_chat_template_from_the_tokenizer_lm_eval_loads(
     tok = types.ModuleType("transformers")
     tok.AutoTokenizer = SimpleNamespace(
         from_pretrained = lambda path, **kw: loaded.append((path, kw))
-        or SimpleNamespace(chat_template = template)
+        or _tokenizer(chat_template = template)
     )
+    tok.AutoConfig = SimpleNamespace(
+        from_pretrained = lambda path, **kw: SimpleNamespace(model_type = "llama")
+    )
+    _stub_seq2seq_names(monkeypatch, {"t5"})
     monkeypatch.setitem(sys.modules, "transformers", tok)
     data = tmp_path / "qa.jsonl"
     data.write_text('{"question": "q", "answer": "a"}\n')
@@ -905,6 +925,211 @@ def test_checkpoint_loads_in_the_precision_it_was_trained_in(
     assert env["load_kwargs"]["load_in_4bit"] is expected
 
 
+def _write_dataset(path, rows):
+    if path.suffix == ".csv":
+        import csv
+        with path.open("w", newline = "", encoding = "utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames = ["question", "answer"])
+            writer.writeheader()
+            writer.writerows(rows)
+    else:
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding = "utf-8")
+
+
+@pytest.mark.parametrize("suffix", [".jsonl", ".csv"])
+@pytest.mark.parametrize("words", [3, 358])
+def test_dataset_answers_are_generated_whole(env, tmp_path, monkeypatch, suffix, words):
+    answer = " ".join(f"w{i}" for i in range(words))
+    data = tmp_path / f"long{suffix}"
+    _write_dataset(data, [{"question": "Repeat the words.", "answer": answer}])
+
+    def generate(tasks = None, **kw):
+        (spec_file,) = Path(env["include_path"][0]).glob("*.yaml")
+        budget = int(_read_dataset_task(spec_file)["generation_kwargs"].get("max_gen_toks", 256))
+        reply = " ".join(answer.split()[:budget])
+        return {"results": {tasks[0]: {"exact_match": float(reply == answer)}}, "configs": {}}
+
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", generate)
+    result = _run("fake/model", "--tasks", str(data), "-o", str(tmp_path / "out"))
+    assert result.exit_code == 0, result.output
+    saved = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert saved["results"]["long"]["exact_match"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "question, answer, seq2seq, expected",
+    [
+        ("q", "a", False, 256),
+        ("Read " * 400, "a", False, 112),
+        ("q", "word " * 300, False, 316),
+        ("q", ["a", "word " * 300], False, 316),
+        ("Read " * 400, ["a", "word " * 300], False, 112),
+        ("", ["ok", "word " * 600], False, 511),
+        ("Read " * 400, "word " * 300, True, 316),
+    ],
+)
+def test_dataset_budget_values(tmp_path, question, answer, seq2seq, expected):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": question, "answer": answer}])
+    budget = evalmod._completion_budget(
+        data, "question", "answer", _tokenizer(), 512, seq2seq = seq2seq
+    )
+    assert budget == expected
+
+
+def test_dataset_budget_renders_each_question_through_the_chat_template(tmp_path):
+    def render(messages, **_):
+        if not messages[-1]["content"]:
+            raise ValueError("empty user message")
+        return "wrap " * 50 + messages[-1]["content"]
+
+    tokenizer = _tokenizer()
+    tokenizer.apply_chat_template = render
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(
+        data, [{"question": "q", "answer": "a"}, {"question": "Read " * 300, "answer": "a"}]
+    )
+    budget = evalmod._completion_budget(data, "question", "answer", tokenizer, 512, chat_kwargs = {})
+    assert budget == 512 - 350
+
+
+def test_dataset_budget_follows_a_symlinked_file_without_a_suffix(env, tmp_path, monkeypatch):
+    blob = tmp_path / "blobs" / "3f2a9c"
+    blob.parent.mkdir()
+    _write_dataset(blob.with_suffix(".jsonl"), [{"question": "Repeat.", "answer": "word " * 300}])
+    blob.with_suffix(".jsonl").rename(blob)
+    data = tmp_path / "qa.jsonl"
+    data.symlink_to(blob)
+    seen = {}
+
+    def generate(tasks = None, **kw):
+        (spec_file,) = Path(env["include_path"][0]).glob("*.yaml")
+        seen.update(_read_dataset_task(spec_file))
+        return {"results": {tasks[0]: {"exact_match": 1.0}}, "configs": {}}
+
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", generate)
+    result = _run("fake/model", "--tasks", str(data), "-o", str(tmp_path / "out"))
+    assert result.exit_code == 0, result.output
+    assert seen["dataset_path"] == "json"
+    assert seen["generation_kwargs"]["max_gen_toks"] == "316"
+
+
+def test_dataset_example_longer_than_the_context_is_refused(env, tmp_path):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(
+        data,
+        [
+            {"question": "1+1?", "answer": "2"},
+            {"question": "Repeat " * 50, "answer": "word " * 500},
+        ],
+    )
+    result = _run("fake/model", "--tasks", str(data), "--max-seq-length", "512")
+    assert result.exit_code == 2, result.output
+    assert "Example 2 of 'qa.jsonl'" in result.output and "--max-seq-length 512" in result.output
+    assert "kwargs" not in env
+
+
+def test_dataset_budget_never_cuts_another_prompt(env, tmp_path):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(
+        data,
+        [
+            {"question": "Repeat.", "answer": "word " * 300},
+            {"question": "Read " * 240, "answer": "a"},
+        ],
+    )
+    result = _run("fake/model", "--tasks", str(data), "--max-seq-length", "512")
+    assert result.exit_code == 2, result.output
+    assert "longest prompt plus the longest answer it must fit" in result.output
+    assert "kwargs" not in env
+
+
+@pytest.mark.parametrize("template", [None, "t"])
+def test_dataset_few_shot_examples_do_not_refuse_a_run(env, tmp_path, monkeypatch, template):
+    env["chat_template"] = template
+    data = tmp_path / "qa.jsonl"
+    rows = [{"question": f"{n}+{n}?", "answer": str(2 * n)} for n in (2, 3)]
+    _write_dataset(data, rows + [{"question": "1+1?", "answer": "word " * 300}])
+    seen = {}
+
+    def generate(
+        tasks = None,
+        num_fewshot = None,
+        **kw,
+    ):
+        (spec_file,) = Path(env["include_path"][0]).glob("*.yaml")
+        seen["budget"] = _read_dataset_task(spec_file)["generation_kwargs"]["max_gen_toks"]
+        seen["num_fewshot"] = num_fewshot
+        return {"results": {tasks[0]: {"exact_match": 1.0}}, "configs": {}}
+
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", generate)
+    flags = ("--max-seq-length", "512", "--num-fewshot", "2", "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == 0, result.output
+    assert seen == {"budget": "316", "num_fewshot": 2}
+
+
+@pytest.mark.parametrize("flags, code", [([], 2), (["--no-chat-template"], 0)])
+def test_dataset_budget_counts_the_chat_template(env, tmp_path, flags, code):
+    env["chat_template"] = "wrap " * 100
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": "Repeat.", "answer": "word " * 400}])
+    flags = ("--max-seq-length", "512", *flags, "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == code, result.output
+
+
+@pytest.mark.parametrize("model_type, code", [("t5", 0), ("llama", 2)])
+def test_dataset_budget_leaves_an_encoder_decoder_prompt_whole(
+    env, tmp_path, monkeypatch, model_type, code
+):
+    hf = types.ModuleType("transformers")
+    hf.AutoTokenizer = SimpleNamespace(from_pretrained = lambda path, **kw: _tokenizer())
+    configs = []
+    hf.AutoConfig = SimpleNamespace(
+        from_pretrained = lambda path, **kw: configs.append(kw)
+        or SimpleNamespace(model_type = model_type)
+    )
+    monkeypatch.setitem(sys.modules, "transformers", hf)
+    _stub_seq2seq_names(monkeypatch, {"t5"})
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": "Read " * 400, "answer": "word " * 120}])
+    flags = ("--backend", "hf", "--max-seq-length", "512", "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == code, result.output
+    assert configs == [{"trust_remote_code": False}]
+
+
+@pytest.mark.parametrize("model_type, code", [("t5", 0), ("llama", 2)])
+def test_dataset_budget_reads_a_loaded_model_config(env, tmp_path, monkeypatch, model_type, code):
+    hflm = sys.modules["lm_eval.models.huggingface"].HFLM
+    monkeypatch.setattr(hflm, "config", SimpleNamespace(model_type = model_type), raising = False)
+    _stub_seq2seq_names(monkeypatch, {"t5"})
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": "Read " * 400, "answer": "word " * 120}])
+    flags = ("--max-seq-length", "512", "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == code, result.output
+
+
+@pytest.mark.parametrize("limit", ["1", "0.5"])
+def test_dataset_limit_skips_unselected_examples(env, tmp_path, limit):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(
+        data,
+        [
+            {"question": "1+1?", "answer": "2"},
+            {"question": "Repeat " * 50, "answer": "word " * 500},
+        ],
+    )
+    out = str(tmp_path / "out")
+    result = _run(
+        "fake/model", "--tasks", str(data), "--max-seq-length", "512", "--limit", limit, "-o", out
+    )
+    assert result.exit_code == 0, result.output
+    assert env["kwargs"]["limit"] == float(limit)
+
+
 def test_custom_dataset_builds_one_task_manager(env, tmp_path):
     data = tmp_path / "qa.jsonl"
     data.write_text('{"question": "q", "answer": "a"}\n')
@@ -1113,10 +1338,10 @@ def test_vllm_backend_serves_adapter_as_lora(vllm_env, tmp_path):
 @pytest.mark.parametrize(
     "tokenizer, tasks, expected",
     [
-        (SimpleNamespace(chat_template = "t"), "qa.jsonl", True),
-        (SimpleNamespace(chat_template = None), "qa.jsonl", False),
-        (object(), "qa.jsonl", False),
-        (SimpleNamespace(chat_template = "t"), "qa.jsonl,gsm8k", False),
+        (_tokenizer(chat_template = "t"), "qa.jsonl", True),
+        (_tokenizer(chat_template = None), "qa.jsonl", False),
+        (_tokenizer(), "qa.jsonl", False),
+        (_tokenizer(chat_template = "t"), "qa.jsonl,gsm8k", False),
     ],
 )
 def test_vllm_backend_probes_the_tokenizer_vllm_loads(
@@ -1131,7 +1356,7 @@ def test_vllm_backend_probes_the_tokenizer_vllm_loads(
     assert result.exit_code == 0, result.output
     assert vllm_env["kwargs"]["apply_chat_template"] is expected
     assert vllm_env["model_args"].get("enable_thinking") is (None if "," in tasks else False)
-    assert loaded == ([] if "," in tasks else ["fake/model"])
+    assert loaded == ["fake/model"]
 
 
 def test_vllm_backend_probes_the_adapter_tokenizer(vllm_env, tmp_path):
@@ -1143,7 +1368,7 @@ def test_vllm_backend_probes_the_adapter_tokenizer(vllm_env, tmp_path):
     (adapter / "tokenizer.json").write_text("{}")
     loaded = []
     sys.modules["lm_eval.models.vllm_causallms"].get_tokenizer = lambda path: (
-        loaded.append(path) or SimpleNamespace(chat_template = "t")
+        loaded.append(path) or _tokenizer(chat_template = "t")
     )
     data = tmp_path / "qa.jsonl"
     data.write_text('{"question": "q", "answer": "a"}\n')

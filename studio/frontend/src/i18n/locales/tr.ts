@@ -3252,6 +3252,16 @@ export const tr = {
           "İndirilen modellerin depolandığı yer. Modelleri sistem sürücünüzün dışında tutmak için değiştirin. Yalnızca yeni indirmeler için geçerlidir. Mevcut modelleriniz oldukları yerde kalır.",
         modelsFolderKeywords:
           "modeller klasör dizin yol konum indir indirmeler önbellek depolama disk sürücü taşı yer değiştir hugging face models folder",
+        projectsFolder: {
+          label: "Yeni projeler için varsayılan konum",
+          description: "Yeni proje çalışma alanlarının oluşturulduğu konum. Mevcut projeler bulundukları yerde kalır.",
+          chooseTitle: "Proje klasörünü seç",
+          chooseAction: "Yeni projeler için kullan",
+          saved: "Proje klasörü güncellendi",
+          loadError: "Proje klasörü yüklenemedi",
+          saveError: "Proje klasörü güncellenemedi",
+          keywords: "Proje klasörü projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Yalnızca yeni indirmeler",
         environmentManaged:
           "{variable} ortam değişkeni tarafından yönetiliyor.",
@@ -4598,7 +4608,10 @@ export const tr = {
       reasonTypeMismatch:
         "Bu model, önceki adımda seçilen eğitim türüyle eşleşmiyor.",
       reasonEmptyId: "Bir model kimliği veya yerel model yolu girin.",
-      reasonGguf: "GGUF modelleri eğitim için kullanılamaz.",
+      reasonGguf:
+        "Yalnızca bu cihaza önceden indirilmiş bir GGUF eğitilebilir. Önce Sohbet'te indirin.",
+      reasonGgufNeedsLora:
+        "Bir GGUF üzerinde eğitim, GGUF'un kendi ağırlıkları üzerinde bir LoRA eğitir. Eğitim yöntemi olarak LoRA'yı seçin.",
       reasonAdapter:
         "Adaptör çıktıları temel eğitim modeli olarak kullanılamaz.",
       reasonNotTrainable: "Bu cihazdaki model eğitilemez.",
@@ -4935,7 +4948,7 @@ export const tr = {
       memory: "Bellek",
       optimizer: "Optimize Edici",
       optimizerTooltip:
-        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir.",
+        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir. Lion ve AdEMAMix genellikle AdamW'den daha düşük bir öğrenme oranı gerektirir.",
       optimizerTooltipMlx:
         "Optimizasyon algoritması. Varsayılan AdamW'dir. Lion daha az bellek kullanır ancak genellikle daha düşük bir öğrenme oranı gerektirir.",
       lrScheduler: "Öğrenme Oranı Zamanlayıcısı",
@@ -4944,10 +4957,18 @@ export const tr = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Doğrusal",
@@ -4986,6 +5007,18 @@ export const tr = {
         "Kod çözücü katmanlarını sistem RAM'inde tutar ve her birini çalışmadan hemen önce GPU'ya aktarır; böylece VRAM'inizden büyük bir model LoRA ile eğitilebilir. Otomatik seçeneği sığacak kadar az katman boşaltır; bir sayı girilirse tam olarak o kadar katman boşaltılır. Gradyan kontrol noktası oluşturmayı gerektirir.",
       offloadOff: "Kapalı",
       offloadAuto: "Otomatik",
+      ggufInt8Base: "GGUF int8 tabanı",
+      ggufInt8BaseTooltip: "GGUF dosyasında LoRA: dondurulmuş taban ağırlıkları daha hızlı eğitim için int8 olarak çalışır. Tek GPU'da GGUF ağırlıkları eğitim sırasında sistem RAM'ine taşınır, böylece GPU onların yerine ağırlık başına yaklaşık 1 bayt tutar; birden fazla GPU'da ya da boş RAM yetersizse ağırlık başına yaklaşık 1 bayt ek VRAM kullanır. Otomatik, daha hızlı ölçüldüğü ve kopyanın boş VRAM'e sığdığı yerde açar.",
+      ggufInt8On: "Açık",
+      loraBasePrecision: "LoRA taban hassasiyeti",
+      loraBasePrecisionTooltip: "16 bit model yüklenirken dondurulmuş taban ağırlıklarını 4 bit QLoRA yerine nicemler. FP8 LoRA 16 bit tabanı korur ve matris çarpımlarını FP8 ile yapar (NVIDIA L4 / RTX 40 veya daha yeni). FP8 ve FP8 block ağırlıkları FP8 olarak saklar (H100 veya daha yeni). NVFP4 ve MXFP4 onları 4 bitte saklar. Yalnızca LoRA; QAT'yi kapatır.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Nicemleme farkındalıklı eğitim: modelin bu biçimde dışa aktarıldığında doğru kalması için eğitim sırasında bu nicemlenmiş biçimi taklit eder. 16 bit taban üzerinde eğitir, bu yüzden QLoRA'dan fazla VRAM kullanır.",
+      precisionDefault: "Varsayılan",
+      offloadOptimizerState: "Optimizer durumunu boşalt",
+      offloadOptimizerStateTooltip: "Optimizer durumunu sistem RAM'inde tutar ve her adımda GPU'ya aktarır. Optimizer'ın VRAM'inin çoğunu boşaltır; en çok tam ince ayarda işe yarar. Daha fazla sistem RAM'i kullanır ve her adımı biraz yavaşlatır.",
+      asyncCheckpoint: "Checkpoint'leri arka planda kaydet",
+      asyncCheckpointTooltip: "Eğitim devam ederken checkpoint'leri arka planda yazar, böylece her kayıt eğitimi yalnızca kısa bir süre duraklatır. Kopya için ek sistem RAM'i kullanır. FSDP2, tensor, pipeline ve expert parallel çalıştırmaları normal şekilde kaydeder ve bu ayarı reddeder.",
       offloadCount: "Sayı",
       offloadVramBudget: "VRAM bütçesi (GiB)",
       offloadVramBudgetTooltip:
@@ -5042,6 +5075,8 @@ export const tr = {
         learningRatePositive: "Sıfırdan büyük bir öğrenme oranı girin.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        cptLoraTargetRequired:
+          "q_proj gibi en az bir projeksiyon modülü seçin. embed_tokens ve lm_head tek başına değil, LoRA ile birlikte eğitilir.",
         decisionColumnsMissing:
           "Karar modelleri için state, questions ve gold (veya answers) sütunları gerekir. Eksik: {columns}.",
         decisionOwnerOnly:
@@ -5467,7 +5502,7 @@ export const tr = {
       auto: "Yazarken çevir",
       autoDescription: "Model yüklendiğinde otomatik olarak başlar.",
       saveHistory: "Geçmişi kaydet",
-      saveHistoryDescription: "Yalnızca bu tarayıcıda saklanır.",
+      saveHistoryDescription: "Unsloth'ta saklanır ve tüm cihazlarınızda paylaşılır.",
       showPrompt: "İstemi göster",
       showPromptDescription: "Modele gönderilen talimatların tam halini görün.",
       keepNames: "Orijinal adları koru",
@@ -5475,14 +5510,14 @@ export const tr = {
         "Her adın ardından orijinal yazılışını gösterir, örneğin डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Geçmişe kaydedilmedi: tarayıcı depolama alanı dolu.",
+      notSaved: "Geçmişe kaydedilmedi.",
       title: "Geçmiş",
       search: "Geçmişte ara",
       empty: "Çevirileriniz burada görünür.",
       noMatches: "Eşleşen çeviri yok.",
       clearAll: "Tümünü temizle",
       clearTitle: "Çeviri geçmişi temizlensin mi?",
-      clearDescription: "Bu işlem, kayıtlı tüm çevirileri bu tarayıcıdan kaldırır.",
+      clearDescription: "Bu işlem tüm cihazlarınızdaki kayıtlı çevirilerin tümünü kaldırır.",
       delete: "Çeviriyi sil",
       export: "Dışa aktar",
       chatRecent: "Son çevirilerle sohbet et",
@@ -5584,15 +5619,13 @@ export const tr = {
       projectNone: "Yok",
       model: "Model",
       modelLoaded: "Hangi model yüklüyse",
-      modelOnDevice: "Bu cihazda",
       modelNote:
         "Görev çalıştığında bu model yüklü değilse Unsloth önce size sorar.",
       modelNoteAllowed:
         "Bu modeli yalnızca siz Unsloth'tan uzaktayken yükler, ardından önceki modelinizi geri getirir.",
-      modelEmpty:
-        "Başka bir model seçmek için Model merkezinden bir model indirin veya bir bağlantı ekleyin.",
       modelMissing: "{model} (bu cihazda değil)",
       modelIncompatible: "{model} (metin çıktısını desteklemiyor)",
+      modelAdapter: "{model} bir bağdaştırıcıdır. Birleştirdiğiniz veya dışa aktardığınız modeli seçin.",
       allowLoad: "Uzaktayken otomatik olarak geçiş yap",
       allowLoadHint:
         "Bu görevin zamanı geldiğinde ve Unsloth'u 5 dakikadır kullanmadıysanız, bu modeli sormadan yükler, görevi çalıştırır ve ardından önceki modelinize geri döner. O sırada Unsloth'u kullanıyor veya eğitim yapıyorsanız çalıştırma atlanır ve modelinize dokunulmaz. Kapalıyken Unsloth yüklemeden önce sorar.",

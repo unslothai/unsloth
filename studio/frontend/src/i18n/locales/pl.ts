@@ -3291,6 +3291,16 @@ export const pl = {
           "Gdzie przechowywane są pobrane modele. Zmień, aby trzymać modele poza dyskiem systemowym. Dotyczy tylko nowych pobrań. Już posiadane modele pozostają na miejscu.",
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face modele folder katalog ścieżka lokalizacja pobieranie pamięć podręczna dysk przenieś",
+        projectsFolder: {
+          label: "Domyślna lokalizacja nowych projektów",
+          description: "Miejsce tworzenia obszarów roboczych nowych projektów. Istniejące projekty pozostaną w swoich lokalizacjach.",
+          chooseTitle: "Wybierz folder projektów",
+          chooseAction: "Użyj dla nowych projektów",
+          saved: "Zaktualizowano folder projektów",
+          loadError: "Nie udało się wczytać folderu projektów",
+          saveError: "Nie udało się zaktualizować folderu projektów",
+          keywords: "Folder projektów projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Tylko nowe pobrania",
         environmentManaged: "Zarządzane przez zmienną środowiskową {variable}.",
         locationFree: "Wolne: {free}",
@@ -4649,7 +4659,10 @@ export const pl = {
       reasonTypeMismatch:
         "Ten model nie pasuje do typu trenowania wybranego w poprzednim kroku.",
       reasonEmptyId: "Wpisz identyfikator modelu lub ścieżkę modelu lokalnego.",
-      reasonGguf: "Modeli GGUF nie można używać do trenowania.",
+      reasonGguf:
+        "Trenować można tylko plik GGUF już pobrany na tym urządzeniu. Najpierw pobierz go w Czacie.",
+      reasonGgufNeedsLora:
+        "Trenowanie na GGUF trenuje LoRA na własnych wagach GGUF. Wybierz LoRA jako metodę trenowania.",
       reasonAdapter:
         "Wyników w postaci adapterów nie można używać jako bazowych modeli do trenowania.",
       reasonNotTrainable: "Tego modelu na urządzeniu nie można trenować.",
@@ -4985,7 +4998,7 @@ export const pl = {
       memory: "Pamięć",
       optimizer: "Optymalizator",
       optimizerTooltip:
-        "Algorytm optymalizacji. Warianty 8-bitowe zmniejszają zużycie pamięci. Wariant Fused jest zalecany dla modeli wizyjnych.",
+        "Algorytm optymalizacji. Warianty 8-bitowe zmniejszają zużycie pamięci. Wariant Fused jest zalecany dla modeli wizyjnych. Lion i AdEMAMix zwykle wymagają niższego współczynnika uczenia niż AdamW.",
       optimizerTooltipMlx:
         "Algorytm optymalizacji. Domyślny jest AdamW. Lion zużywa mniej pamięci, ale zwykle wymaga niższego współczynnika uczenia.",
       lrScheduler: "Harmonogram LR",
@@ -4994,10 +5007,18 @@ export const pl = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Liniowy",
@@ -5034,6 +5055,18 @@ export const pl = {
         "Przechowuj warstwy dekodera w systemowej pamięci RAM i przesyłaj każdą do GPU tuż przed jej uruchomieniem, aby model większy niż VRAM mógł trenować z LoRA. Tryb automatyczny odciąża tylko tyle warstw, ile trzeba, aby model się zmieścił; podana liczba odciąża dokładnie tyle warstw. Wymaga punktów kontrolnych gradientu.",
       offloadOff: "Wyłączone",
       offloadAuto: "Automatycznie",
+      ggufInt8Base: "Baza int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA na pliku GGUF: zamrożone wagi bazowe działają w int8, co przyspiesza trening. Na jednym GPU wagi GGUF trafiają podczas treningu do RAM systemu, więc GPU trzyma w ich miejsce około 1 bajta na wagę; przy kilku GPU lub zbyt małej ilości wolnego RAM zajmuje około 1 bajta dodatkowego VRAM na wagę. Auto włącza to tam, gdzie zmierzono przyspieszenie, a kopia mieści się w wolnym VRAM.",
+      ggufInt8On: "Wł.",
+      loraBasePrecision: "Precyzja bazy LoRA",
+      loraBasePrecisionTooltip: "Kwantyzuje zamrożone wagi bazowe podczas ładowania modelu 16-bitowego, zamiast 4-bitowego QLoRA. FP8 LoRA zachowuje bazę 16-bitową i wykonuje mnożenia macierzy w FP8 (NVIDIA L4 / RTX 40 lub nowsze). FP8 i FP8 block przechowują wagi w FP8 (H100 lub nowsze). NVFP4 i MXFP4 przechowują je w 4 bitach. Tylko LoRA; wyłącza QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Trening z uwzględnieniem kwantyzacji: symuluje ten format kwantyzacji podczas treningu, aby model pozostał dokładny po eksporcie w nim. Trenuje na bazie 16-bitowej, więc zużywa więcej VRAM niż QLoRA.",
+      precisionDefault: "Domyślne",
+      offloadOptimizerState: "Odciąż stan optymalizatora",
+      offloadOptimizerStateTooltip: "Przechowuje stan optymalizatora w pamięci RAM systemu i przesyła go na GPU w każdym kroku. Zwalnia większość VRAM optymalizatora, co pomaga głównie przy pełnym dostrajaniu. Zużywa więcej RAM systemu i nieco spowalnia każdy krok.",
+      asyncCheckpoint: "Zapisywanie punktów kontrolnych w tle",
+      asyncCheckpointTooltip: "Zapisuje punkty kontrolne w tle, gdy trening trwa dalej, więc każdy zapis wstrzymuje trening tylko na chwilę. Zużywa dodatkową pamięć RAM na kopię. Przebiegi FSDP2, tensor, pipeline i expert parallel zapisują normalnie i odrzucają to ustawienie.",
       offloadCount: "Liczba",
       offloadVramBudget: "Budżet VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5088,6 +5121,8 @@ export const pl = {
         learningRatePositive: "Wpisz współczynnik uczenia większy od zera.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        cptLoraTargetRequired:
+          "Wybierz co najmniej jeden moduł projekcji, na przykład q_proj. embed_tokens i lm_head trenują razem z LoRA, a nie samodzielnie.",
         decisionColumnsMissing:
           "Modele decyzyjne wymagają kolumn state, questions i gold (lub answers). Brakuje: {columns}.",
         decisionOwnerOnly:
@@ -5518,7 +5553,7 @@ export const pl = {
       auto: "Tłumacz podczas pisania",
       autoDescription: "Uruchamia się automatycznie po załadowaniu modelu.",
       saveHistory: "Zapisuj historię",
-      saveHistoryDescription: "Przechowywana tylko w tej przeglądarce.",
+      saveHistoryDescription: "Zapisywana w Unsloth i wspólna dla wszystkich Twoich urządzeń.",
       showPrompt: "Pokaż prompt",
       showPromptDescription: "Zobacz dokładne instrukcje wysyłane do modelu.",
       keepNames: "Zachowaj oryginalne nazwy",
@@ -5526,14 +5561,14 @@ export const pl = {
         "Pokazuj oryginalną pisownię po każdym imieniu, np. डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Nie zapisano w historii: pamięć przeglądarki jest pełna.",
+      notSaved: "Nie zapisano w historii.",
       title: "Historia",
       search: "Szukaj w historii",
       empty: "Tutaj pojawią się Twoje tłumaczenia.",
       noMatches: "Brak pasujących tłumaczeń.",
       clearAll: "Wyczyść wszystko",
       clearTitle: "Wyczyścić historię tłumaczeń?",
-      clearDescription: "Spowoduje to usunięcie wszystkich zapisanych tłumaczeń z tej przeglądarki.",
+      clearDescription: "Spowoduje to usunięcie wszystkich zapisanych tłumaczeń na wszystkich Twoich urządzeniach.",
       delete: "Usuń tłumaczenie",
       export: "Eksportuj",
       chatRecent: "Czat z ostatnimi tłumaczeniami",
@@ -5636,15 +5671,13 @@ export const pl = {
       projectNone: "Brak",
       model: "Model",
       modelLoaded: "Dowolny wczytany model",
-      modelOnDevice: "Na tym urządzeniu",
       modelNote:
         "Jeśli ten model nie jest wczytany w chwili uruchomienia zadania, Unsloth najpierw zapyta.",
       modelNoteAllowed:
         "Wczytuje ten model tylko wtedy, gdy nie korzystasz z Unsloth, a potem przywraca poprzedni stan.",
-      modelEmpty:
-        "Pobierz model w Centrum modeli lub dodaj połączenie, aby wybrać inny.",
       modelMissing: "{model} (brak na tym urządzeniu)",
       modelIncompatible: "{model} (nie obsługuje wyjścia tekstowego)",
+      modelAdapter: "{model} to adapter. Wybierz model, z którym go scalono lub do którego go wyeksportowano.",
       allowLoad: "Przełączaj automatycznie podczas mojej nieobecności",
       allowLoadHint:
         "Gdy nadejdzie termin zadania, a Unsloth nie był używany przez 5 minut, zadanie wczytuje ten model bez pytania, wykonuje się, a następnie przełącza z powrotem na poprzedni model. Jeśli w tym czasie korzystasz z Unsloth lub trwa trenowanie, uruchomienie jest pomijane, a Twój model pozostaje nietknięty. Po wyłączeniu Unsloth pyta przed wczytaniem.",

@@ -23,6 +23,7 @@ from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_oom import releasable_mib
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WIDE_TILES_ENV = "UNSLOTH_DIFFUSION_VAE_WIDE_TILES"
 
@@ -789,11 +790,9 @@ def full_map_decode(
     """Whole-map decode of a VAE ``strips.full_map_ok`` reproduces, when its peak fits ``FREE_FRACTION`` of free
     memory (per-tile GroupNorm stats shift colour); None to tile."""
     try:
-        import torch
-
         from . import diffusion_vae_strips as strips
 
-        if torch.compiler.is_compiling() or z.dim() != 4 or not strips.full_map_ok(vae):
+        if _thread_compiling() or z.dim() != 4 or not strips.full_map_ok(vae):
             return None
         if (os.environ.get(MAX_TILE_ENV) or "").strip():
             _log_full_map_once(vae, False, f"{MAX_TILE_ENV} is set")
@@ -858,7 +857,8 @@ def install(vae: Any, logger: Any = None) -> bool:
             return full
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
             return _stock(z, return_dict)
-        freed = free_for_whole_map(self, z)
+        # One row, not the batch: a batch-wide output allowance would keep a batch tiled that each row alone frees.
+        freed = free_for_whole_map(self, z[:1])
         if z.shape[0] > 1:
             # Per row: the tile budget and floor fit are priced for one image.
             import torch

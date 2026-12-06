@@ -509,7 +509,7 @@ def _stateful_mixer_kind(module) -> Optional[str]:
     chunked scan) / "short_conv" / "ple" take boundary metadata, "unsupported" leaks with no kernel
     fix (Mamba1 selective scan, lightning attention, RWKV), None is stateless."""
     name = type(module).__name__
-    if name == "Qwen4ExpTextPLELayer":
+    if name in ("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"):
         return "ple"
     if name.endswith("GatedDeltaNet"):
         if hasattr(module, "conv1d"):
@@ -576,6 +576,30 @@ def _iter_stateful_mixers(model):
         found.append((module, kind))
         owned.update(id(m) for m in module.modules())
     return found
+
+
+def _position_blind_mask_builder(model) -> Optional[str]:
+    """Name of the class whose forward calls a position_ids-blind `_update_causal_mask`, else None."""
+    modules = list(model.modules())
+    if not any(type(m).__name__.endswith("Attention") for m in modules):
+        return None
+    for module in modules:
+        cls = type(module)
+        builder = getattr(cls, "_update_causal_mask", None)
+        if not callable(builder):
+            continue
+        try:
+            if "position_ids" in inspect.signature(builder).parameters:
+                continue
+        except (TypeError, ValueError):
+            pass
+        try:
+            source = inspect.getsource(cls.forward)
+        except (OSError, TypeError):
+            source = None  # unreadable forward: assume it calls the builder
+        if source is None or "_update_causal_mask(" in source:
+            return cls.__name__
+    return None
 
 
 def _callable_accepts_named_seq_idx(fn) -> Optional[str]:
@@ -1274,11 +1298,12 @@ def _wrap_ple_boundaries(module) -> None:
             return None
         return varlen
 
+    # transformers >= 5.25 passes decoder kwargs to both; the gapped call drops them (rows no longer match the layout).
     @wraps(conv_orig)
-    def short_conv(hidden_states, past_key_values):
+    def short_conv(hidden_states, past_key_values, **kwargs):
         varlen = packed_input(hidden_states, past_key_values)
         if varlen is None:
-            return conv_orig(hidden_states, past_key_values)
+            return conv_orig(hidden_states, past_key_values, **kwargs)
         output = _ple_gapped_call(
             conv_orig, hidden_states, varlen, module.short_conv_state_len, 0, past_key_values
         )
@@ -1286,10 +1311,10 @@ def _wrap_ple_boundaries(module) -> None:
         return output
 
     @wraps(embedding_orig)
-    def ngram_embedding(input_ids, past_key_values):
+    def ngram_embedding(input_ids, past_key_values, **kwargs):
         varlen = packed_input(input_ids, past_key_values)
         if varlen is None:
-            return embedding_orig(input_ids, past_key_values)
+            return embedding_orig(input_ids, past_key_values, **kwargs)
         # Boundaries need not hold EOS: synthetic EOS history resets the n-gram hash like a separate forward.
         output = _ple_gapped_call(
             embedding_orig,
@@ -1567,6 +1592,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     unsupported = sorted({type(m).__name__ for m, kind in mixers if kind == "unsupported"})
     if unsupported:
         return _hybrid_reject(f"no varlen kernel path for {unsupported}")
+    blind = _position_blind_mask_builder(model)
+    if blind is not None:
+        import transformers
+        return _hybrid_reject(
+            f"{blind} builds its attention mask without position_ids on transformers "
+            f"{transformers.__version__}, so packed documents would attend to each other "
+            "(transformers >= 5.2.0 builds a per-document mask)"
+        )
     gated_delta_modules = [m for m, kind in mixers if kind in ("gated_delta", "gated_delta_qkv")]
     mamba2_modules = [m for m, kind in mixers if kind == "ssd"]
     short_conv_modules = [m for m, kind in mixers if kind == "short_conv"]

@@ -1212,20 +1212,26 @@ def _encode_on(
     prompts: list,
     max_len: int,
     server_reserved_mib: Optional[int] = None,
+    rows: bool = False,
 ) -> tuple[Any, Any, str]:
+    """``rows``: each prompt is its own batch-1 forward under one onload; embeds and masks come back as lists."""
     resident = bool(config.get("resident"))
     device, stream = _encode_plan(config, model, server_reserved_mib)
     tokenizer.padding_side = "left"
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    inputs = tokenizer(
-        [str(p).strip() for p in prompts],
-        padding = "max_length",
-        max_length = int(max_len),
-        truncation = True,
-        add_special_tokens = True,
-        return_tensors = "pt",
-    )
+
+    def _tokenize(texts: list) -> Any:
+        return tokenizer(
+            [str(p).strip() for p in texts],
+            padding = "max_length",
+            max_length = int(max_len),
+            truncation = True,
+            add_special_tokens = True,
+            return_tensors = "pt",
+        )
+
+    inputs = [_tokenize([p]) for p in prompts] if rows else _tokenize(prompts)
     config["_streamed"] = stream is not None
     config["_stream_stats"] = {}
     oom: Optional[str] = None
@@ -1322,15 +1328,11 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
             else _no_context(),
             torch.inference_mode(),
         ):
-            ids = inputs.input_ids.to(device)
-            mask = inputs.attention_mask.to(device)
-            embeds = _pack_hidden_states(model, ids, mask)
-            if config.get("_compact"):
-                # Valid rows only: the connectors zero padded rows before mixing tokens.
-                embeds = compact_valid_rows(embeds, mask)
-            embeds_host = embeds.to("cpu")
-            mask_host = mask.to("cpu")
-            del embeds
+            if isinstance(inputs, list):
+                # One prompt per forward, each exactly its own encode, all under this one onload.
+                rows = [_forward_to_host(model, config, row, device) for row in inputs]
+            else:
+                embeds_host, mask_host = _forward_to_host(model, config, inputs, device)
     finally:
         if whole is not None:
             whole.restore()
@@ -1339,6 +1341,21 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
         # Return the encode's activations (and, onloaded, the weights) to the card: a resident worker otherwise keeps
         # ~1.7 GB cached through the denoise, an onloaded one the whole encoder.
         _empty_accelerator_cache(device)
+    if isinstance(inputs, list):
+        return [e for e, _m in rows], [m for _e, m in rows]
+    return embeds_host, mask_host
+
+
+def _forward_to_host(model: Any, config: dict, inputs: Any, device: str) -> tuple[Any, Any]:
+    ids = inputs.input_ids.to(device)
+    mask = inputs.attention_mask.to(device)
+    embeds = _pack_hidden_states(model, ids, mask)
+    if config.get("_compact"):
+        # Valid rows only: the connectors zero padded rows before mixing tokens.
+        embeds = compact_valid_rows(embeds, mask)
+    embeds_host = embeds.to("cpu")
+    mask_host = mask.to("cpu")
+    del embeds
     return embeds_host, mask_host
 
 
@@ -1371,6 +1388,9 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
     try:
         _activate_sidecar(config.get("venv_dir") or "")
         _bind_device(config)
+        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+
+        install_windows_rocm_wide_head_sdpa_guard()
         tokenizer, model = _load(config)
         import transformers
 
@@ -1412,6 +1432,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
         try:
             config["_pin_host"] = bool(msg.get("pin_host"))
             config["_compact"] = bool(msg.get("compact"))
+            rows = bool(msg.get("rows"))
             embeds, mask, device = _encode_on(
                 tokenizer,
                 model,
@@ -1419,13 +1440,17 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                 msg["prompts"],
                 msg.get("max_sequence_length") or 1024,
                 msg.get("server_reserved_mib"),
+                **({"rows": True} if rows else {}),
             )
             resp_queue.put(
                 {
                     "type": "embeds",
                     "id": msg.get("id"),
-                    "embeds": embeds,
-                    "mask": mask,
+                    **(
+                        {"rows": list(zip(embeds, mask))}
+                        if rows
+                        else {"embeds": embeds, "mask": mask}
+                    ),
                     "compact": bool(config.get("_compact")),
                     "device": device,
                     "streamed": bool(config.get("_streamed")),

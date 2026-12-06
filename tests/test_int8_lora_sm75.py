@@ -314,5 +314,69 @@ def test_int8_dgrad_row_chunks_are_bit_identical(int8_dgrad, monkeypatch):
     delta = (torch.randn((1000, 2048), device = "cuda") * 1e-4).half()
     wq, ws = IL.quantize_weight(w)
     whole = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
-    monkeypatch.setattr(IL, "_DGRAD_ACC_BYTES", 4 * 2048 * 96)  # 96-row chunks, a 40-row tail
+    monkeypatch.setattr(IL, "_DGRAD_ACC_BYTES", (1024 + 4 * 2048) * 96)
     assert torch.equal(IL.int8_lora_dgrad(dy, wq, ws, None, delta), whole)
+    assert IL.INT8_LORA_STATS["dgrad_int_mm_chunked"] == 1
+
+
+def test_int8_dgrad_low_free_memory_shrinks_chunks(int8_dgrad, monkeypatch):
+    M, N, K = 4100, 2048, 6144
+    _, w, dy = _inputs(M, N, K, torch.float16)
+    delta = (torch.randn((M, K), device = "cuda") * 1e-4).half()
+    wq, ws = IL.quantize_weight(w)
+    monkeypatch.setattr(IL, "_DGRAD_QUERY_BYTES", 0)
+    whole = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
+    assert IL.INT8_LORA_STATS["dgrad_int_mm_chunked"] == 0
+    seen = []
+
+    def tight(device):
+        seen.append(device)
+        return 4 * (N + 4 * K) * 1000
+
+    monkeypatch.setattr(IL, "_free_device_bytes", tight)
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    out = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
+    transient = torch.cuda.max_memory_allocated() - base
+    assert seen and IL.INT8_LORA_STATS["dgrad_int_mm_chunked"] == 1
+    assert torch.equal(out, whole)
+    assert transient <= M * K * 2 + N * K + 992 * (N + 4 * K) + (2 << 20)
+
+
+@pytest.mark.skipif(
+    not hasattr(torch.cuda, "get_per_process_memory_fraction"),
+    reason = "needs torch.cuda.get_per_process_memory_fraction",
+)
+def test_int8_dgrad_chunks_respect_process_memory_fraction(int8_dgrad, monkeypatch):
+    # set_per_process_memory_fraction (Studio) leaves this process far less than the card has free.
+    M, N, K = 16384, 2048, 4096
+    _, w, dy = _inputs(M, N, K, torch.float16)
+    wq, ws = IL.quantize_weight(w)
+    del w
+    whole = IL.int8_lora_dgrad(dy, wq, ws, None, None)  # uncapped, warms cuBLAS and Triton
+    rows = []
+    int_mm = IL._int_mm
+
+    def counting(a, b):
+        rows.append(a.shape[0])
+        return int_mm(a, b)
+
+    monkeypatch.setattr(IL, "_int_mm", counting)
+    assert torch.equal(IL.int8_lora_dgrad(dy, wq, ws, None, None), whole)
+    uncapped = len(rows)
+    rows.clear()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    total = torch.cuda.mem_get_info()[1]
+    allocated = torch.cuda.memory_allocated()
+    out_and_wqt = M * K * 2 + N * K
+    headroom = 160 << 20
+    fraction = (torch.cuda.memory_reserved() + out_and_wqt + headroom) / total
+    torch.cuda.set_per_process_memory_fraction(fraction)
+    try:
+        out = IL.int8_lora_dgrad(dy, wq, ws, None, None)
+    finally:
+        torch.cuda.set_per_process_memory_fraction(1.0)
+    usable = int(total * fraction) - allocated - out_and_wqt
+    assert len(rows) > uncapped and max(rows) * (N + 4 * K) <= usable // IL._DGRAD_FREE_SHARE
+    assert torch.equal(out, whole)

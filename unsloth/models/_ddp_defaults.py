@@ -26,6 +26,7 @@ __all__ = [
     "unsloth_default_ddp_find_unused_parameters",
     "install_unsloth_ddp_comm_defaults",
     "install_ddp_skip_anchor",
+    "install_layer_skip_scaler_guard",
 ]
 
 _AUTO_FLAG = "_unsloth_auto_ddp_find_unused_parameters"
@@ -524,6 +525,19 @@ def _reaches_any(tensor, wanted):
     return False
 
 
+class _UndefinedGradAnchor(torch.autograd.Function):
+    """Exact 0 tied to `anchor` whose backward returns None: DDP's hook fires (reducer finalizes) but the
+    parameter stays unused, so grad stays None and AdamW does not step it (a zero grad would)."""
+
+    @staticmethod
+    def forward(ctx, anchor):
+        return anchor.new_zeros(())
+
+    @staticmethod
+    def backward(ctx, grad):
+        return None
+
+
 def install_ddp_skip_anchor(model):
     """Under find_unused_parameters = True, a micro-batch that drops every trainable layer (layerdrop,
     cross-attention) yields a loss reaching no reduced parameter: no DDP hook fires, the reducer never finalizes,
@@ -575,14 +589,45 @@ def install_ddp_skip_anchor(model):
                 continue
             if _reaches_any(value, wanted):
                 return output
-            # An empty slice's sum: exactly 0 (never NaN), and its backward gives the anchor a zero gradient.
-            output[key] = value + anchor.reshape(-1)[:0].sum().to(value.dtype)
+            output[key] = value + _UndefinedGradAnchor.apply(anchor).to(value.dtype)
             DDP_SKIP_ANCHOR_STATS["anchored"] += 1
             return output
         return output
 
     model._unsloth_ddp_skip_anchor = model.register_forward_hook(_anchor_hook)
     DDP_SKIP_ANCHOR_STATS["installed"] += 1
+    return True
+
+
+LAYER_SKIP_SCALER_STATS = {"installed": 0, "empty_steps": 0}
+
+
+def install_layer_skip_scaler_guard(trainer):
+    """float16: GradScaler asserts when no parameter got a gradient (layers skipped); record a finite inf check."""
+    if os.environ.get("UNSLOTH_LAYER_SKIP_SCALER_GUARD", "1") == "0":
+        return False
+    scaler = getattr(getattr(trainer, "accelerator", None), "scaler", None)
+    unscale_grads = getattr(scaler, "_unscale_grads_", None)
+    if not callable(unscale_grads):
+        return False
+    if getattr(unscale_grads, "_unsloth_layer_skip_guard", False):
+        return True
+    try:
+        if not _config_skips_layers(getattr(getattr(trainer, "model", None), "config", None)):
+            return False
+    except Exception:
+        return False
+
+    def _unscale_grads_(optimizer, inv_scale, found_inf, allow_fp16):
+        per_device = unscale_grads(optimizer, inv_scale, found_inf, allow_fp16)
+        if isinstance(per_device, dict) and not per_device and torch.is_tensor(found_inf):
+            per_device[found_inf.device] = found_inf
+            LAYER_SKIP_SCALER_STATS["empty_steps"] += 1
+        return per_device
+
+    _unscale_grads_._unsloth_layer_skip_guard = True
+    scaler._unscale_grads_ = _unscale_grads_
+    LAYER_SKIP_SCALER_STATS["installed"] += 1
     return True
 
 

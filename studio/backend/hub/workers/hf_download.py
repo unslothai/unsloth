@@ -1212,6 +1212,7 @@ def _download_gguf_variant(
                 protected_revisions = frozenset(
                     [state.published_commit, *(sha for _, sha in state.attempts)]
                 ),
+                published_revision = state.published_commit,
             )
         except Exception as e:
             print(

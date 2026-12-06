@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { GgufRunBase } from "../lib/gguf-run";
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
@@ -53,6 +54,7 @@ export interface ModelCheckpoints {
     moe_target_parameters?: boolean | null;
     non_uniform?: boolean | null;
   } | null;
+  gguf_base?: GgufRunBase | null;
 }
 
 export interface CheckpointListResponse {
@@ -238,6 +240,7 @@ export async function exportMerged(params: {
   private?: boolean;
   install_missing_dependencies?: boolean;
   reap?: ReapOptions | null;
+  expected_checkpoint?: string | null;
   op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/merged", {
@@ -277,6 +280,7 @@ export async function exportGGUF(params: {
   /** Also convert a Q4_0/Q4_1/Q4_K_M GGUF to Q4NX for the AMD NPU, into <save_directory>/npu-q4nx. */
   npu_q4nx?: boolean;
   reap?: ReapOptions | null;
+  expected_checkpoint?: string | null;
   op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/gguf", {
@@ -326,6 +330,7 @@ export async function exportLoRA(params: {
   gguf?: boolean;
   gguf_outtype?: string;
   adapter_format?: "mlx" | "peft";
+  expected_checkpoint?: string | null;
   op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/lora", {

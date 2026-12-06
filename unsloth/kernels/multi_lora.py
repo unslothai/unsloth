@@ -530,9 +530,8 @@ class MultiLoRA_W(torch.autograd.Function):
         W, W_quant = ctx.custom_saved_tensors
         X, H, A, B, scales, sorted_idx, seg_start = ctx.saved_tensors
         batch = MultiLoraBatch(sorted_idx, seg_start, A.shape[0])
-        dY = dY.reshape(-1, dY.shape[-1])
-        if not dY.is_contiguous():
-            dY = dY.contiguous()
+        # Not dY.is_contiguous(): torch 2.6 Dynamo bans is_* on backward inputs (graph break / fullgraph error).
+        dY = dY.reshape(-1, dY.shape[-1]).contiguous()
         dtype = X.dtype
         if dY.dtype != dtype:
             dY = dY.to(dtype)
@@ -989,6 +988,12 @@ def _triton_routes_lora(moe_utils, device: torch.device) -> bool:
     return max_rows(index, "lora") != 0
 
 
+def _in_backward() -> bool:
+    """A checkpoint recomputation runs inside backward: it must take the mode its forward took."""
+    task = getattr(torch._C, "_current_graph_task_id", None)
+    return task is not None and task() != -1
+
+
 def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
     """Zoo's grouped GEMM runs as a kernel here: its Triton grouped GEMM (CUDA, half) or torch's grouped GEMM.
     Elsewhere it loops over groups, which at E * (U + 1) groups is slower than one adapter at a time."""
@@ -1003,6 +1008,8 @@ def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
             if moe_grouped_fp16.triton_grouped_available(device):
                 return True
         return bool(moe_utils._grouped_mm_supported_on(device))
+    except torch.OutOfMemoryError:
+        raise  # no verdict: the caller probes again later instead of recording "unsupported"
     except Exception:  # noqa: BLE001
         return False
 
@@ -1013,6 +1020,15 @@ def _is_quantized(param) -> bool:
 
 def _grouped_disabled() -> bool:
     return os.environ.get("UNSLOTH_MULTI_LORA_MOE_GROUPED", "1") == "0"
+
+
+def _expert_gate(base, gate_up: torch.Tensor) -> torch.Tensor:
+    # The class's own epilogue (DeepSeek V4 / Step 3.7 / Bailing clamp); the parity probe rarely hits a clamp.
+    apply_gate = getattr(base, "_apply_gate", None)
+    if callable(apply_gate):
+        return apply_gate(gate_up)
+    gate, up = gate_up.chunk(2, dim = -1)
+    return base.act_fn(gate) * up
 
 
 _WARNED: set = set()
@@ -1070,6 +1086,9 @@ class MultiLoraExperts(nn.Module):
         # ("grouped", or the same as peft_mode); both decided on the first call with an adapter.
         self.peft_mode: Optional[str] = None
         self.mode: Optional[str] = None
+        # After a probe OOM: probe again once no checkpoint recomputation of an earlier forward is pending.
+        self._reprobe = False
+        self._pending_backward = 0
 
     def __getattr__(self, name: str):
         try:
@@ -1144,6 +1163,7 @@ class MultiLoraExperts(nn.Module):
                 break
         if adapter is None:
             return
+        self._reprobe = False
         # Probes run without autograd, so a checkpointed forward and its recompute run the same ops.
         with torch.no_grad():
             probe = self._run_stash(
@@ -1154,12 +1174,23 @@ class MultiLoraExperts(nn.Module):
         # Cold traces cannot run the data-dependent grouped parity probe.
         if torch.compiler.is_compiling() or _grouped_disabled():
             return
+        out_of_memory = False
         try:
             reason = self._grouped_unsupported(hidden_states, args) or self._grouped_parity(
                 hidden_states, args, groups
             )
+        except torch.OutOfMemoryError:
+            # No verdict; handled after the except so the failed probe's tensors are freed first.
+            out_of_memory = True
         except Exception as error:  # noqa: BLE001 - anything unexpected keeps the per-adapter path
             reason = f"{type(error).__name__}: {error}"
+        if out_of_memory:
+            self._reprobe = True
+            _warn_once(
+                f"Unsloth: batched MoE LoRA on {type(self.base_layer).__name__} ran out of memory in its grouped "
+                "probe; this call runs one adapter at a time and the next one probes again."
+            )
+            return
         if reason is None:
             self.mode = "grouped"
             _warn_once(
@@ -1367,8 +1398,7 @@ class MultiLoraExperts(nn.Module):
                 dtype,
                 pair_slots,
             )
-            gate, up = h.chunk(2, dim = -1)
-            inter = base.act_fn(gate) * up
+            inter = _expert_gate(base, h)
             # From here on as Unsloth Zoo's MoE forward combines routes: its gate-gradient identity when enabled,
             # then its fused weighted unpermute (deterministic fallback without Triton).
             weights = torch.where(valid, top_k_weights, 0).reshape(-1)[order]
@@ -1407,7 +1437,12 @@ class MultiLoraExperts(nn.Module):
             raise ValueError(
                 "Call set_multi_lora_batch(model, ...) with this batch's adapter ids first."
             )
-        if self.mode is None:
+        if self.mode is None or (
+            self._reprobe
+            and not torch.compiler.is_compiling()
+            and not _in_backward()
+            and not self._pending_backward
+        ):
             self._choose_mode(hidden_states, args, _adapter_groups(batch))
         grouped = self.mode == "grouped"
         if grouped and torch.compiler.is_compiling():
@@ -1436,7 +1471,19 @@ class MultiLoraExperts(nn.Module):
                 for u in absent
             )
             out = out + zero.to(out.dtype)
+        if (
+            self._reprobe
+            and out.requires_grad
+            and not torch.compiler.is_compiling()
+            and not _in_backward()
+        ):
+            # A checkpoint recomputes this forward in its backward and must take the same path.
+            self._pending_backward += 1
+            out.register_hook(self._backward_done)
         return out
+
+    def _backward_done(self, grad):
+        self._pending_backward = max(0, self._pending_backward - 1)
 
 
 def inject_multi_lora_experts(
@@ -1653,6 +1700,26 @@ def _token_cross_entropy(logits, shift_labels, ignore_index):
     return _ChunkedTokenCrossEntropy.apply(logits, shift_labels, ignore_index, chunk)
 
 
+def _hidden_token_cross_entropy(hidden, head, shift_labels, ignore_index):
+    from unsloth_zoo.fused_losses.fused_linear import fused_linear_logprobs
+
+    weight, bias, (multiply, divide, softcap) = head
+    # No hidden[:, :-1] copy: the padded last position is masked out, so it gets no gradient.
+    labels = F.pad(shift_labels, (0, 1), value = ignore_index)
+    valid = labels != ignore_index
+    logps = fused_linear_logprobs(
+        hidden,
+        weight,
+        torch.where(valid, labels, 0),
+        bias = bias,
+        mask = valid,
+        logit_scale_multiply = multiply,
+        logit_scale_divide = divide,
+        logit_softcapping = softcap,
+    )
+    return -logps[:, :-1]
+
+
 def per_adapter_loss(
     logits: torch.Tensor,
     labels: torch.Tensor,
@@ -1663,6 +1730,7 @@ def per_adapter_loss(
     model: Optional[nn.Module] = None,
     num_items_in_batch: Optional[torch.Tensor] = None,
     grad_scale: Optional[torch.Tensor] = None,
+    head: Optional[tuple] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Causal LM loss averaged within each adapter, summed over adapters.
 
@@ -1670,10 +1738,16 @@ def per_adapter_loss(
     gradient accumulation ``num_items_in_batch`` = per-adapter ``adapter_token_counts`` summed over the window.
     ``grad_scale``: per-row (B,) or per-token (B, T) fp32 factor on each logit's gradient (fp16 loss
     scaling), applied before the gradient is rounded to the logits dtype; values stay unscaled.
+    ``head``: ``(weight, bias, (multiply, divide, softcap))`` of the lm_head; ``logits`` are hidden states (B, T, H).
     Returns (total, this rank's per-adapter losses).
     """
     shift_labels = labels[:, 1:]
-    token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
+    if head is None:
+        token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
+    else:
+        token_loss = _hidden_token_cross_entropy(
+            logits, head, shift_labels.to(logits.device), ignore_index
+        )
     if grad_scale is not None:
         scale = grad_scale.to(token_loss)
         scale = scale[:, :-1] if scale.dim() == 2 else scale[:, None]
@@ -1822,18 +1896,25 @@ def adapter_state_dict(
             layout = "rank_major" if experts.peft_mode == "fold" else b_layout
             A, B = experts.adapters[param].peft_tensors(adapter, layout)
             num_experts = _full(experts.adapters[param].lora_B[adapter]).shape[0]
-            A, B = _vanilla_expert_factors(experts.base_layer, A, B, num_experts, layout)
+            A, B = _vanilla_expert_factors(experts.base_layer, A, B, num_experts, layout, param)
             out[f"{key}.lora_A.weight"] = A
             out[f"{key}.lora_B.weight"] = B
     return out
 
 
 def _vanilla_expert_factors(
-    base: nn.Module, A: torch.Tensor, B: torch.Tensor, num_experts: int, layout: str
+    base: nn.Module,
+    A: torch.Tensor,
+    B: torch.Tensor,
+    num_experts: int,
+    layout: str,
+    param: str | None = None,
 ):
     """Apply Zoo's moe_lora_factor_swap save rules (bypassed by this export) so vanilla PEFT loads it.
 
-    Only flagged classes, never a square pair; a legacy grouped lora_B is saved [out, E, R] as Zoo does."""
+    Only flagged classes, never a square pair; a legacy grouped lora_B is saved [out, E, R] as Zoo does. A Zoo
+    that decides per stack (fast_inference holds vLLM's [E, 2I, H], not the patched class's layout) reads the
+    live stack; an older one reads the class flag."""
     try:
         from unsloth_zoo.temporary_patches import moe_lora_factor_swap as swap
     except Exception:  # noqa: BLE001 - Zoo without the converter: nothing is rewritten on any save
@@ -1842,7 +1923,12 @@ def _vanilla_expert_factors(
         if hasattr(swap, "_flatten_grouped_lora_B") and B.shape[1] % num_experts == 0:
             B = B.reshape(B.shape[0], num_experts, B.shape[1] // num_experts)
         return A, B
-    if A.shape[1] == B.shape[0] or not swap._factors_swapped(type(base)):
+    stack_swapped = getattr(swap, "_stack_factors_swapped", None)
+    if param is not None and stack_swapped is not None:
+        swapped = stack_swapped(base, param.split(".")[-1])
+    else:
+        swapped = swap._factors_swapped(type(base))
+    if A.shape[1] == B.shape[0] or not swapped:
         return A, B
     return swap.swap_expert_lora_factors(A, B, num_experts)
 

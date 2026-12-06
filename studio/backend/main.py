@@ -3133,9 +3133,27 @@ def _checkpoint_quant_formats() -> list[str]:
         from utils.hardware.nvidia import get_checkpoint_quant_formats
 
         if _backend_label(get_device()) != "cuda":
-            return []
-        return get_checkpoint_quant_formats()
+            return _engine_checkpoint_formats()
+        return [*get_checkpoint_quant_formats(), *_engine_checkpoint_formats()]
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        return []
+
+
+def _engine_checkpoint_formats() -> list[str]:
+    """Checkpoint formats only a managed engine loads here (EXL3), so the Hub lists those models."""
+    try:
+        from core.inference.engine_install import support_reason
+        from core.inference.engine_specs import managed_server_engines
+        return sorted(
+            {
+                model_format
+                for name, engine in managed_server_engines().items()
+                if support_reason(name, wait = False) is None
+                for model_format in engine.formats
+                if model_format not in ("gguf", "safetensors")
+            }
+        )
+    except Exception:  # noqa: BLE001
         return []
 
 

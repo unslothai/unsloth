@@ -3175,6 +3175,16 @@ export const sv = {
           "Där hämtade modeller lagras. Ändra detta för att hålla modeller borta från systemdisken. Gäller endast nya hämtningar. Modeller som redan finns ligger kvar där de är.",
         modelsFolderKeywords:
           "modellkatalog modellmapp katalog mapp sökväg plats hämtning hämtningar cache lagring disk enhet flytta hugging face models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "Standardplats för nya projekt",
+          description: "Här skapas arbetsytor för nya projekt. Befintliga projekt ligger kvar på sina nuvarande platser.",
+          chooseTitle: "Välj projektmapp",
+          chooseAction: "Använd för nya projekt",
+          saved: "Projektmappen har uppdaterats",
+          loadError: "Kunde inte läsa in projektmappen",
+          saveError: "Kunde inte uppdatera projektmappen",
+          keywords: "Projektmapp projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Endast nya hämtningar",
         environmentManaged: "Hanteras av miljövariabeln {variable}.",
         locationFree: "{free} ledigt",
@@ -4490,7 +4500,10 @@ export const sv = {
       reasonTypeMismatch:
         "Den här modellen matchar inte träningstypen som valdes i föregående steg.",
       reasonEmptyId: "Ange ett modell-ID eller en lokal modellsökväg.",
-      reasonGguf: "GGUF-modeller kan inte användas för träning.",
+      reasonGguf:
+        "Endast en GGUF som redan har hämtats till den här enheten kan tränas. Hämta den i Chatt först.",
+      reasonGgufNeedsLora:
+        "Träning på en GGUF tränar en LoRA på GGUF:ens egna vikter. Välj LoRA som träningsmetod.",
       reasonAdapter:
         "Utdata från adaptrar kan inte användas som basmodeller för träning.",
       reasonNotTrainable: "Den här lokala modellen går inte att träna.",
@@ -4817,7 +4830,7 @@ export const sv = {
       memory: "Minne",
       optimizer: "Optimerare",
       optimizerTooltip:
-        "Optimeringsalgoritm. 8-bitarsvarianter minskar minnesanvändningen. Fused rekommenderas för bildmodeller.",
+        "Optimeringsalgoritm. 8-bitarsvarianter minskar minnesanvändningen. Fused rekommenderas för bildmodeller. Lion och AdEMAMix behöver oftast en lägre inlärningshastighet än AdamW.",
       optimizerTooltipMlx:
         "Optimeringsalgoritm. AdamW är standard. Lion använder mindre minne men behöver vanligen lägre inlärningshastighet.",
       lrScheduler: "LR-schemaläggare",
@@ -4826,10 +4839,18 @@ export const sv = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linjär",
@@ -4864,6 +4885,18 @@ export const sv = {
       offloadLayersTooltip: "Håll avkodarlager i systemminnet och strömma vart och ett till GPU:n precis innan det körs, så att en modell som är större än ditt VRAM kan tränas med LoRA. Auto avlastar så få som behövs; ett antal avlastar exakt så många. Kräver gradient checkpointing.",
       offloadOff: "Av",
       offloadAuto: "Auto",
+      ggufInt8Base: "GGUF int8-bas",
+      ggufInt8BaseTooltip: "LoRA på en GGUF-fil: de frysta basvikterna körs som int8 för snabbare träning. På en GPU flyttas GGUF-vikterna till system-RAM under träningen, så GPU:n håller ungefär 1 byte per vikt i deras ställe; med flera GPU:er, eller för lite ledigt RAM, använder det ungefär 1 byte extra VRAM per vikt. Auto slår på det där det har uppmätts snabbare och kopian får plats i ledigt VRAM.",
+      ggufInt8On: "På",
+      loraBasePrecision: "LoRA-basprecision",
+      loraBasePrecisionTooltip: "Kvantiserar de frysta basvikterna medan 16-bitarsmodellen laddas, i stället för 4-bitars QLoRA. FP8 LoRA behåller en 16-bitarsbas och kör matrismultiplikationerna i FP8 (NVIDIA L4 / RTX 40 eller nyare). FP8 och FP8 block lagrar vikterna i FP8 (H100 eller nyare). NVFP4 och MXFP4 lagrar dem i 4 bitar. Endast LoRA; stänger av QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Kvantiseringsmedveten träning: simulerar detta kvantiserade format under träningen så att modellen förblir korrekt när den exporteras i det. Tränar på en 16-bitarsbas och använder därför mer VRAM än QLoRA.",
+      precisionDefault: "Standard",
+      offloadOptimizerState: "Avlasta optimerartillstånd",
+      offloadOptimizerStateTooltip: "Håll optimerarens tillstånd i systemminnet och strömma det till GPU:n under varje steg. Frigör det mesta av optimerarens VRAM, vilket hjälper mest vid fullständig finjustering. Använder mer systemminne och gör varje steg något långsammare.",
+      asyncCheckpoint: "Spara checkpoints i bakgrunden",
+      asyncCheckpointTooltip: "Skriv checkpoints i bakgrunden medan träningen fortsätter, så att varje sparning bara pausar träningen kort. Använder extra systemminne för kopian. FSDP2-, tensor-, pipeline- och expert-parallel-körningar sparar som vanligt och nekar den här inställningen.",
       offloadCount: "Antal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip: "Det mesta VRAM den här körningen får använda. Auto avlastar tillräckligt många lager för att hålla sig under det, och två körningar kan dela ett kort genom att ta varsin del. Tomt använder hela kortet.",
@@ -4917,6 +4950,8 @@ export const sv = {
         learningRatePositive: "Ange en inlärningshastighet större än noll.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        cptLoraTargetRequired:
+          "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:
           "Beslutsmodeller behöver kolumnerna state, questions och gold (eller answers). Saknas: {columns}.",
         decisionOwnerOnly:
@@ -5342,7 +5377,7 @@ export const sv = {
       auto: "Översätt medan du skriver",
       autoDescription: "Startar automatiskt när modellen har laddats.",
       saveHistory: "Spara historik",
-      saveHistoryDescription: "Sparas bara i den här webbläsaren.",
+      saveHistoryDescription: "Sparas i Unsloth och delas mellan alla dina enheter.",
       showPrompt: "Visa prompt",
       showPromptDescription: "Se exakta instruktioner som skickas till modellen.",
       keepNames: "Behåll ursprungliga namn",
@@ -5350,14 +5385,14 @@ export const sv = {
         "Visa varje namns ursprungliga stavning efter det, till exempel डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Inte sparad i historiken: webbläsarens lagring är full.",
+      notSaved: "Inte sparad i historiken.",
       title: "Historik",
       search: "Sök i historiken",
       empty: "Dina översättningar visas här.",
       noMatches: "Inga översättningar matchar.",
       clearAll: "Rensa allt",
       clearTitle: "Rensa översättningshistoriken?",
-      clearDescription: "Detta tar bort alla sparade översättningar från den här webbläsaren.",
+      clearDescription: "Detta tar bort alla sparade översättningar på alla dina enheter.",
       delete: "Ta bort översättning",
       export: "Exportera",
       chatRecent: "Chatta med senaste översättningarna",
@@ -5457,12 +5492,11 @@ export const sv = {
       projectNone: "Inget",
       model: "Modell",
       modelLoaded: "Den modell som är inläst",
-      modelOnDevice: "På den här enheten",
       modelNote: "Om modellen inte är inläst när uppgiften körs frågar Unsloth först.",
       modelNoteAllowed: "Byter till den här modellen bara när du inte använder Unsloth och sedan tillbaka.",
-      modelEmpty: "Ladda ner en modell i Model Hub eller lägg till en anslutning för att välja en annan.",
       modelMissing: "{model} (finns inte på den här enheten)",
       modelIncompatible: "{model} (stöder inte textutdata)",
+      modelAdapter: "{model} är en adapter. Välj modellen du slog ihop eller exporterade den till.",
       allowLoad: "Byt automatiskt när jag är borta",
       allowLoadHint:
         "När uppgiften ska köras och du inte har använt Unsloth på 5 minuter läser den in den här modellen utan att fråga, kör uppgiften och byter sedan tillbaka till modellen du hade. Om du använder Unsloth eller tränar just då hoppas körningen över och din modell lämnas orörd. Avstängt frågar Unsloth innan modellen läses in.",

@@ -25,12 +25,14 @@ import importlib
 import importlib.util
 import math
 import os
+import re
 
 __all__ = [
     "AUTO",
     "auto_requested",
     "check_auto_env",
     "decide",
+    "optimizer_state_bytes",
     "training_state_bytes",
     "resolve_for_load",
     "resolve_for_trainer",
@@ -44,6 +46,10 @@ BUDGET = "UNSLOTH_PARALLEL_AUTO_GB"
 OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
 # Exported beside RESOLVED=ddp when the parent streamed its load: a child's first load streams too.
 OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
+# "1": the resolved DDP / EP layout fit only through the chunked optimizer state offload credit.
+OFFLOAD_CREDIT = (
+    "UNSLOTH_PARALLEL_AUTO_OFFLOAD_CREDIT"  # "trainable,largest,charged,headroom" (_offload_credit)
+)
 EP_AUTO = "UNSLOTH_PARALLEL_AUTO_EP"
 EP_SIZE = "UNSLOTH_EP_SIZE"
 DDP, FSDP2, EP = "ddp", "fsdp2", "ep"
@@ -69,7 +75,13 @@ _OFFLOAD_HOST_RESERVE = 4 * 1024**3
 OFFLOAD_RESERVE = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESERVE"
 _FALSY = ("0", "false", "no", "off")
 
-_STATE = {"choice": None, "reason": None, "offload": False, "offload_pending": False}
+_STATE = {
+    "choice": None,
+    "reason": None,
+    "offload": False,
+    "offload_pending": False,
+    "offload_credit": None,
+}
 
 
 def auto_requested(environ = None):
@@ -112,6 +124,7 @@ def check_auto_env(environ = None):
             reason = f"inherited {RESOLVED}={inherited}",
             offload = offload,
             offload_pending = offload,
+            offload_credit = _parse_offload_credit(environ) if inherited == DDP else None,
         )
         return
     if inherited == EP and fsdp2 == "0":
@@ -125,6 +138,7 @@ def check_auto_env(environ = None):
                 reason = f"inherited {RESOLVED}={EP} ({EP_SIZE}={ep})",
                 offload = False,
                 offload_pending = False,
+                offload_credit = _parse_offload_credit(environ),
             )
             return
     if fsdp2:
@@ -144,17 +158,118 @@ def check_auto_env(environ = None):
         )
 
 
+# Names not listed keep the AdamW charge (8 B, or 2 B for 8-bit): an undercount would OOM.
+_OPTIM_STATE_BYTES = {
+    "sgd": 0,
+    "adagrad": 4,
+    "rmsprop": 4,
+    "rmsprop_bnb": 4,
+    "rmsprop_bnb_32bit": 4,
+    "rmsprop_bnb_8bit": 1,
+    "lion_32bit": 4,
+    "paged_lion_32bit": 4,
+    "lion_8bit": 1,
+    "paged_lion_8bit": 1,
+    "ademamix": 12,
+    "paged_ademamix_32bit": 12,
+    "ademamix_8bit": 3,
+    "paged_ademamix_8bit": 3,
+    # 4-bit codes for m and v plus a float32 scale per 128 elements each (optimizers/adamw_4bit.py)
+    "adamw_4bit_unsloth": 1.0625,
+}
+
+
+def _optim_arg_set(optim_args, key):
+    for item in str(optim_args or "").replace(" ", "").split(","):
+        name, _, value = item.partition("=")
+        if name == key:
+            if value.lower() in ("", "0", "0.0", "false", "none"):
+                return False
+            try:
+                return float(value) != 0
+            except ValueError:
+                return True
+    return False
+
+
+def optimizer_state_bytes(optim = None, optim_args = None):
+    name = str(getattr(optim, "value", optim) or "").lower()
+    if name not in _OPTIM_STATE_BYTES:
+        return 2 if "8bit" in name else 8
+    state = _OPTIM_STATE_BYTES[name]
+    if name in ("sgd", "rmsprop") and _optim_arg_set(optim_args, "momentum"):
+        state += 4
+    if name == "rmsprop" and _optim_arg_set(optim_args, "centered"):
+        state += 4
+    return state
+
+
 def training_state_bytes(
     trainable_numel,
     grad_itemsize = 4,
     optim = None,
     bucket_copy = True,
+    optim_args = None,
 ):
-    """Per trainable parameter under DDP: gradient + bucket copy + two AdamW moments (fp32, or 1 byte each 8-bit).
-    `bucket_copy` False: the gradients are the buckets (full finetuning under lazy bucket allocation)."""
-    name = str(getattr(optim, "value", optim) or "").lower()
-    moments = 2 if "8bit" in name else 8
+    moments = optimizer_state_bytes(optim, optim_args)
     return int(trainable_numel) * ((2 if bucket_copy else 1) * int(grad_itemsize) + moments)
+
+
+# Names not listed step unchunked (schedulefree, GaLore, LOMO, ...): the whole state stages on the GPU.
+_OFFLOAD_CHUNKED_OPTIMS = frozenset(
+    (
+        "",
+        "adamw_torch",
+        "adamw_torch_fused",
+        "adafactor",
+        "sgd",
+        "adagrad",
+        "rmsprop",
+        "adamw_bnb_8bit",
+    )
+    + ("adamw_8bit", "ademamix", "ademamix_8bit", "lion_8bit", "lion_32bit")
+    + ("rmsprop_bnb", "rmsprop_bnb_8bit", "rmsprop_bnb_32bit", "custom:chunked")
+    + ("muon",)
+)
+
+
+def _offloaded_state_bytes(
+    state_bytes,
+    optim = None,
+    largest = 0,
+):
+    """Device bytes of optimizer state under UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1: a staged chunk (never below the
+    `largest` parameter's state) plus the _RESIDENT GiB budget. `auto` residency only fills spare memory."""
+    env = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
+    if os.environ.get(env, "0").strip().lower() not in _TRUTHY:
+        return int(state_bytes)
+    if str(getattr(optim, "value", optim) or "").lower() not in _OFFLOAD_CHUNKED_OPTIMS:
+        return int(state_bytes)
+    try:
+        chunk_mb = float(os.environ.get(env + "_CHUNK_MB", "1024"))
+    except ValueError:
+        chunk_mb = 1024.0
+    if not math.isfinite(chunk_mb) or chunk_mb <= 0:
+        return int(state_bytes)
+    resident = os.environ.get(env + "_RESIDENT", "0").strip().lower()
+    resident_bytes = 0
+    if resident not in ("", "0", "false", "no", "off", "1", "auto", "true", "yes", "on"):
+        try:
+            gib = float(resident)
+        except ValueError:
+            gib = 0.0
+        resident_bytes = int(gib * _GiB) if math.isfinite(gib) and gib > 0 else 0
+    staged = max(int(chunk_mb * 2**20), int(largest))
+    return min(int(state_bytes), staged + resident_bytes)
+
+
+def _state_with_offload(
+    state,
+    moments,
+    optim = None,
+    largest = 0,
+):
+    return int(state) - int(moments) + _offloaded_state_bytes(moments, optim, largest)
 
 
 def _full_finetune_bucket_copy():
@@ -744,6 +859,8 @@ def _resolve(
             state = state,
             margin = need - weights - state,
         )
+        if (offload or {}).get("credit"):
+            entry["credit"] = offload["credit"]
         ep = (offload or {}).get("ep")
         if ep is not None:
             ep_fits, ep_need = decide(ep["weights"], ep["state"], capacity, total)
@@ -754,6 +871,8 @@ def _resolve(
                 ep_weights = ep["weights"],
                 ep_state = ep["state"],
             )
+            if ep.get("credit"):
+                entry["ep_credit"] = ep["credit"]
             if not ep_fits:
                 entry["ep_why"] = (
                     f"expert parallel ep={ep['size']} would still need {_gib(ep_need)} of {_gib(capacity)}"
@@ -775,7 +894,7 @@ def _resolve(
     choice = DDP if all(e.get("fits") for e in entries) else FSDP2
     ep_sizes = {e.get("ep_size") for e in entries}
     if choice == FSDP2 and len(ep_sizes) == 1 and None not in ep_sizes:
-        return _resolve_ep(entries, ep_sizes.pop())
+        return _resolve_ep(entries, ep_sizes.pop(), entry)
     streamed = (
         choice == FSDP2
         and all(e.get("fits") or e.get("offload") for e in entries)
@@ -787,6 +906,8 @@ def _resolve(
     os.environ["UNSLOTH_FSDP2"] = "1" if choice == FSDP2 else "0"
     os.environ[RESOLVED] = choice
     _STATE.update(choice = choice, reason = reason, offload = streamed, offload_pending = False)
+    headroom = 0 if streamed else min(e.get("capacity", 0) - e.get("need", 0) for e in entries)
+    _set_offload_credit(entry.get("credit") if choice == DDP else None, headroom)
     reserve = _offload_reserve(entry, offload) if streamed else 0
     if streamed:
         os.environ[OFFLOAD_RESOLVED] = "1"
@@ -807,7 +928,35 @@ def _resolve(
     return choice
 
 
-def _resolve_ep(entries, ep):
+def _set_offload_credit(credit, headroom):
+    """Record (and export for check_auto_env in child processes) a load charged with offload credit: its moments
+    `charged` for `trainable` parameters (the `largest` one staged whole), and the tightest rank's `headroom`."""
+    if not credit:
+        _STATE["offload_credit"] = None
+        os.environ.pop(OFFLOAD_CREDIT, None)
+        return
+    credit = dict(credit, headroom = max(int(headroom), 0))
+    _STATE["offload_credit"] = credit
+    os.environ[OFFLOAD_CREDIT] = ",".join(
+        str(int(credit[k])) for k in ("trainable", "largest", "charged", "headroom")
+    )
+
+
+def _parse_offload_credit(environ):
+    try:
+        values = [int(v) for v in str(environ.get(OFFLOAD_CREDIT, "")).split(",")]
+    except ValueError:
+        return None
+    if len(values) != 4:
+        return None
+    return dict(zip(("trainable", "largest", "charged", "headroom"), values))
+
+
+def _resolve_ep(
+    entries,
+    ep,
+    local = None,
+):
     tight = min(entries, key = lambda e: e["capacity"] - e["ep_need"])
     over = max(entries, key = lambda e: e.get("need", 0) - e.get("capacity", 0))
     reason = (
@@ -824,6 +973,10 @@ def _resolve_ep(entries, ep):
     os.environ[RESOLVED] = EP
     os.environ.pop(OFFLOAD_RESOLVED, None)
     _STATE.update(choice = EP, reason = reason, offload = False, offload_pending = False)
+    _set_offload_credit(
+        (local or {}).get("ep_credit"),
+        min(e["capacity"] - e["ep_need"] for e in entries),
+    )
     if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
         print(reason)
     return EP
@@ -1038,6 +1191,42 @@ def _is_quantizable(key, shape):
     )
 
 
+_NGRAM_TABLE_KEY = re.compile(
+    r"^(?P<table>(?:.*\.)?ple_embedding\.ngram_embedding)\.(?:shard_\d+\.)?(?:weight|weight_scale)$"
+)
+_ENGRAM_TABLE_KEY = re.compile(
+    r"^(?P<table>(?:.*\.)?(?:engram_tables\.\d+|layers\.\d+\.engram\.embed))\.(?:weight|weight_scale_inv|scale)$"
+)
+# Auto's on-GPU size threshold; mirrors unsloth_zoo's frozen_table_store._SMALL_TABLE_BYTES.
+_SMALL_TABLE_BYTES = 256 << 20
+
+
+def _off_gpu_table_keys(tensors, full_finetuning = False):
+    mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+    if mode == "gpu":
+        return set()
+    engram_off = os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
+    ngram_off = not (full_finetuning and mode not in ("disk", "ram"))
+    tables = {}
+    for key, dt, shape in tensors:
+        m = (_NGRAM_TABLE_KEY.match(key) if ngram_off else None) or (
+            _ENGRAM_TABLE_KEY.match(key) if engram_off else None
+        )
+        if m:
+            keys, nbytes = tables.get(m["table"], ([], 0))
+            keys.append(key)
+            tables[m["table"]] = (
+                keys,
+                nbytes + (math.prod(shape) if shape else 1) * _DTYPE_BYTES.get(dt, 2),
+            )
+    return {
+        k
+        for keys, nbytes in tables.values()
+        if mode != "auto" or nbytes > _SMALL_TABLE_BYTES
+        for k in keys
+    }
+
+
 def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, full_finetuning = False,
                         dtype_bytes = 2, lora_rank = _LORA_RANK, skip_modules = None,
                         hidden_size = None, fp8 = "kept"):  # fmt: skip
@@ -1061,7 +1250,10 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
         raise ValueError("quantizing on load is not sized without the loader's skip modules")
     per_quant = 0.53 if load_in_4bit else 1.03  # packed codes + absmax / scales
     weights, numel_total, lora = 0, 0, 0
+    off_gpu = _off_gpu_table_keys(tensors, full_finetuning)
     for key, dt, shape in tensors:
+        if key in off_gpu:
+            continue
         numel = math.prod(shape) if shape else 1
         stored = _DTYPE_BYTES.get(dt, 2)
         if dt in _PACKED:
@@ -1302,12 +1494,21 @@ def _ep_packed_format(method, routed):
     why = _packed_expert_loading_missing()
     if why is not None:
         return None, why
-    found = {}
+    found, fused = {}, []
     for key, dt, shape in routed:
         m = pel._EXPERT_KEY.match(key)
         if m is not None:
             entry = (None, tuple(shape), pel._ST_DTYPES.get(dt), key)
             found.setdefault(m["prefix"], {})[(int(m["idx"]), m["proj"], m["suffix"])] = entry
+        elif len(shape) == 3 and not any(t in key.rsplit(".", 1)[-1] for t in ("bias", "scale")):
+            fused.append(key)
+    if found and fused:
+        # packed_expert_loader._plan is all-or-nothing: one fused stack turns packed loading off everywhere.
+        return (
+            None,
+            f"{method} routed experts mix per-expert packed experts with fused expert stacks "
+            f"({sorted(fused)[0]}), which packed expert loading does not read",
+        )
     formats = {pel._format_of(entries) for entries in found.values()}
     fmt = formats.pop() if len(formats) == 1 else None
     if fmt is None or _EP_PACKED_METHOD.get(fmt) != method:
@@ -1452,12 +1653,22 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         local_weights = _ep_packed_expert_bytes(kind, routed, ep, sizing.get("dtype_bytes", 2))
     gone_lora = expert_lora - expert_lora // ep
     ep_trainable = trainable - gone_lora
+    ep_full = training_state_bytes(ep_trainable, grad_itemsize = 4)
+    largest = probe.get("largest_trainable", 0)
+    ep_state = _state_with_offload(
+        ep_full,
+        ep_trainable * optimizer_state_bytes(),
+        largest = optimizer_state_bytes() * largest,
+    )
     probe["ep"] = dict(
         size = ep,
         experts = experts,
         weights = weights - expert_weights + local_weights - 4 * gone_lora,
-        state = training_state_bytes(ep_trainable, grad_itemsize = 4),
+        state = ep_state,
     )
+    if ep_state < ep_full:
+        moments = ep_trainable * optimizer_state_bytes() - (ep_full - ep_state)
+        probe["ep"]["credit"] = dict(trainable = ep_trainable, largest = largest, charged = moments)
 
 
 def resolve_for_load(loader, args, kwargs):
@@ -1489,8 +1700,7 @@ def resolve_for_load(loader, args, kwargs):
         name = call.get("model_name") or call.get("pretrained_model_name_or_path")
         if not isinstance(name, str):
             raise ValueError(f"model_name {name!r} is not a checkpoint name or path")
-        if call.get("gguf_file"):
-            _gguf_route(call)
+        # Before the gguf_file route: native FSDP2 refuses block swap whatever the checkpoint format.
         requested = call.get("offload_layers", call.get("block_swap_layers"))
         if (
             isinstance(requested, int)
@@ -1503,6 +1713,15 @@ def resolve_for_load(loader, args, kwargs):
                 f"offload_layers = {requested} streams decoder layers from host RAM (block swap), which native "
                 "FSDP2 refuses, so DDP",
             )
+        if call.get("gguf_file"):
+            if requested == "auto" and call.get("gguf_packed") and not call.get("full_finetuning"):
+                # The loader sizes the packed layers from the GGUF itself; FSDP2 refuses any "auto" rank.
+                raise _Route(
+                    DDP,
+                    "offload_layers = 'auto' on a gguf_packed = True load streams decoder layers from host RAM "
+                    "(block swap), which native FSDP2 refuses, so DDP",
+                )
+            _gguf_route(call)
         probe["refusal"] = _block_swap_refusal(call)
         if call.get("quantization_config") is not None or call.get("load_in_fp8") not in (
             None,
@@ -1618,20 +1837,41 @@ def resolve_for_load(loader, args, kwargs):
             fp8 = fp8,
         )
         weights, trainable = checkpoint_estimate(tensors, **sizing)
+        if full:
+            largest_trainable = max((math.prod(s) if s else 1 for _, _, s in tensors), default = 0)
+        else:  # a LoRA A / B matrix: rank x the widest dimension
+            # A fused expert stack [E, in, out] keeps one E x r x max(in, out) factor (staged whole).
+            largest_trainable = _LORA_RANK * max(
+                (math.prod(s[:-2]) * max(s[-2:]) for _, _, s in tensors if s), default = 0
+            )
         if adapter:
             # The adapter's own weights (float32 trainable copies) replace the r = 16 guess.
             numel = sum(math.prod(shape) if shape else 1 for _, _, shape in adapter)
             weights += 4 * numel
             trainable = trainable if full else numel
             probe["adapter"] = 4 * numel
+            if not full:
+                largest_trainable = max(
+                    (math.prod(s) if s else 1 for _, _, s in adapter), default = 0
+                )
         elif not full:
             weights += 4 * trainable  # the fresh adapter's float32 parameters
             probe["adapter"] = 4 * trainable
-        state = training_state_bytes(
+        full_state = training_state_bytes(
             trainable,
             grad_itemsize = dtype_bytes if full else 4,
             bucket_copy = not full or _full_finetune_bucket_copy(),
         )
+        probe["largest_trainable"] = largest_trainable
+        state = _state_with_offload(
+            full_state,
+            trainable * optimizer_state_bytes(),
+            largest = optimizer_state_bytes() * largest_trainable,
+        )
+        if state < full_state:
+            # The Trainer's optimizer is not known yet: resolve_for_trainer re-charges it (_check_load_offload_credit).
+            moments = trainable * optimizer_state_bytes() - (full_state - state)
+            probe["credit"] = dict(trainable = trainable, largest = largest_trainable, charged = moments)
         if _ep_auto_enabled():
             try:
                 _ep_probe(
@@ -1667,8 +1907,126 @@ def resolve_for_load(loader, args, kwargs):
     return choice
 
 
-def resolve_for_trainer(model, training_args = None):
-    """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model."""
+def _supplied(optimizer):
+    """(class, settings) of a Trainer `optimizers[0]` instance or an `optimizer_cls_and_kwargs` (class, kwargs)."""
+    if isinstance(optimizer, (tuple, list)):
+        cls, kwargs = (tuple(optimizer) + (None, None))[:2]
+        return cls, [dict(kwargs or {})]
+    if isinstance(optimizer, type):
+        return optimizer, [{}]
+    groups = [g for g in getattr(optimizer, "param_groups", ()) if isinstance(g, dict)]
+    return type(optimizer), groups or [dict(getattr(optimizer, "defaults", None) or {})]
+
+
+def _custom_state_bytes(optimizer):
+    """Persistent state per parameter of a supplied optimizer, by its class (torch.optim / bitsandbytes names) and
+    settings; any other class keeps the AdamW charge, as an unknown `optim` name does."""
+    cls, groups = _supplied(optimizer)
+    name = getattr(cls, "__name__", "").lower()
+
+    def on(key):
+        return any(bool(g.get(key)) for g in groups)
+
+    if "ademamix" in name:
+        return 3 if "8bit" in name else 12
+    if "lion" in name:
+        return 1 if "8bit" in name else 4
+    if "8bit" in name:
+        return 2
+    if name == "sgd":
+        return 4 if on("momentum") else 0
+    if name == "adagrad":
+        return 4
+    if name == "rmsprop":
+        return 4 + 4 * on("momentum") + 4 * on("centered")
+    return 8 + 4 * on("amsgrad")
+
+
+def _custom_optim(optimizer):
+    """A supplied optimizer (_supplied): "custom:chunked" when state_offload steps it chunked (_grad_only_step, not
+    paged, no Q-GaLore weight_quant), else "custom"."""
+    cls, groups = _supplied(optimizer)
+    if isinstance(optimizer, (tuple, list)):
+        optimizer = cls
+    # Paged bitsandbytes state is not offloaded: a Paged* class, is_paged in its kwargs, or a paged instance.
+    paged = "paged" in getattr(cls, "__name__", "").lower() or getattr(optimizer, "is_paged", False)
+    # Unsloth's bitsandbytes stand-in only claims paging (state_offload._pages_state).
+    if getattr(cls, "_unsloth_state_not_paged", False):
+        paged = False
+    elif any(g.get("is_paged") for g in groups):
+        paged = True
+    if paged or any(g.get("weight_quant", False) for g in groups):
+        return "custom"
+    try:
+        from .optimizers.state_offload import _CHUNK_SAFE_MODULES
+    except Exception:
+        return "custom"
+    for klass in getattr(cls, "__mro__", ()):
+        if "step" in vars(klass):
+            return (
+                "custom:chunked" if klass.__module__.startswith(_CHUNK_SAFE_MODULES) else "custom"
+            )
+    return "custom"
+
+
+def _trainer_optim(training_args, optimizer = None):
+    """The Trainer's optim name; adamw_flash (adamw_torch + an optim_args marker, flash_adamw._is_marked) by its own,
+    and a supplied optimizer (instance or class) by _custom_optim."""
+    if optimizer is not None:
+        return _custom_optim(optimizer)
+    optim = getattr(training_args, "optim", None)
+    optim = str(getattr(optim, "value", optim) or "").strip().lower()
+    optim_args = str(getattr(training_args, "optim_args", None) or "").replace(" ", "")
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_adamw_flash" for item in optim_args.split(",")
+    ):
+        return "adamw_flash"
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_adamw_4bit" for item in optim_args.split(",")
+    ):
+        return "adamw_4bit_unsloth"
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_muon" for item in optim_args.split(",")
+    ):
+        return "muon"
+    return optim
+
+
+def _trainer_state_bytes(training_args, optimizer = None):
+    if optimizer is not None:
+        return _custom_state_bytes(optimizer)
+    return optimizer_state_bytes(
+        _trainer_optim(training_args), getattr(training_args, "optim_args", None)
+    )
+
+
+def _check_load_offload_credit(training_args, optimizer = None):
+    """A DDP / EP load sized with the offload credit assumed AdamW moments stepped in chunks: re-charge them for the
+    Trainer's optimizer (its own state size; full when not chunked) and refuse what no longer fits."""
+    credit = _STATE.get("offload_credit")
+    if _STATE["choice"] not in (DDP, EP) or not credit:
+        return
+    optim = _trainer_optim(training_args, optimizer)
+    per = _trainer_state_bytes(training_args, optimizer)
+    actual = _offloaded_state_bytes(credit["trainable"] * per, optim, credit["largest"] * per)
+    if actual - credit["charged"] <= credit["headroom"]:
+        return
+    raise ValueError(
+        f"Unsloth: UNSLOTH_PARALLEL=auto chose {_STATE['choice']} at load for chunked AdamW optimizer state "
+        f"offload ({_gib(credit['charged'])} on the GPU), but optim={optim!r} keeps {_gib(actual)} there, which "
+        f"does not fit (headroom {_gib(credit['headroom'])}). Use a chunked optimizer (adamw_torch, adamw_8bit, ...), "
+        f'or set UNSLOTH_PARALLEL="fsdp=1".'
+    )
+
+
+def resolve_for_trainer(
+    model,
+    training_args = None,
+    optimizer = None,
+):
+    """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model.
+    `optimizer`: the Trainer's `optimizers[0]` or `optimizer_cls_and_kwargs[0]`, which `optim` does not describe."""
+    _check_load_offload_credit(training_args, optimizer)
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 
@@ -1682,6 +2040,9 @@ def resolve_for_trainer(model, training_args = None):
         seen, weights, trainable, on_cuda = set(), 0, 0, 0
         full = getattr(model, "peft_config", None) is None
         bucket_copy = not full or _full_finetune_bucket_copy()
+        optim = _trainer_optim(training_args, optimizer)
+        per_param = _trainer_state_bytes(training_args, optimizer)
+        moments = largest = 0
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
                 continue
@@ -1691,13 +2052,18 @@ def resolve_for_trainer(model, training_args = None):
                 on_cuda += p.numel() * p.element_size()
             if getattr(p, "requires_grad", False):
                 # Per parameter: mixed trainable dtypes each keep their own gradient and bucket width.
-                trainable += training_state_bytes(
-                    p.numel(),
-                    p.element_size(),
-                    getattr(training_args, "optim", None),
-                    bucket_copy = bucket_copy,
+                trainable += (
+                    training_state_bytes(
+                        p.numel(),
+                        p.element_size(),
+                        "sgd",  # gradient + bucket only; the moments are per_param
+                        bucket_copy = bucket_copy,
+                    )
+                    + p.numel() * per_param
                 )
-        state = trainable
+                moments += p.numel() * per_param
+                largest = max(largest, p.numel() * per_param)
+        state = _state_with_offload(trainable, moments, optim, largest)
         # Already resident: on CPU it is out of the available RAM _budget reads (CUDA counts reserved).
         held = weights
         return weights, state, held, on_cuda

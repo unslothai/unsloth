@@ -3243,6 +3243,16 @@ export const fa = {
           "جایی که مدل‌های دانلودشده ذخیره می‌شوند. برای نگه داشتن مدل‌ها بیرون از درایو سیستم آن را تغییر دهید. فقط بر دانلودهای جدید اعمال می‌شود. مدل‌هایی که از قبل دارید سر جای خود می‌مانند.",
         modelsFolderKeywords:
           "پوشه مدل‌ها مسیر مکان دانلود کش فضای ذخیره‌سازی دیسک درایو جابه‌جایی models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "محل پیش‌فرض برای پروژه‌های جدید",
+          description: "محل ایجاد فضای کاری پروژه‌های جدید. پروژه‌های موجود در محل فعلی خود باقی می‌مانند.",
+          chooseTitle: "انتخاب پوشهٔ پروژه‌ها",
+          chooseAction: "استفاده برای پروژه‌های جدید",
+          saved: "پوشهٔ پروژه‌ها به‌روزرسانی شد",
+          loadError: "بارگیری پوشهٔ پروژه‌ها ممکن نشد",
+          saveError: "به‌روزرسانی پوشهٔ پروژه‌ها ممکن نشد",
+          keywords: "پوشهٔ پروژه‌ها projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "فقط دانلودهای جدید",
         environmentManaged: "با متغیر محیطی {variable} مدیریت می‌شود.",
         locationFree: "{free} آزاد",
@@ -4585,7 +4595,10 @@ export const fa = {
       reasonTypeMismatch:
         "این مدل با نوع آموزشی که در مرحلهٔ قبل انتخاب شده مطابقت ندارد.",
       reasonEmptyId: "یک شناسهٔ مدل یا مسیر مدل محلی وارد کنید.",
-      reasonGguf: "از مدل‌های GGUF نمی‌توان برای آموزش استفاده کرد.",
+      reasonGguf:
+        "فقط GGUFی که از قبل روی این دستگاه دانلود شده قابل آموزش است. ابتدا آن را در گفتگو دانلود کنید.",
+      reasonGgufNeedsLora:
+        "آموزش روی GGUF یک LoRA را روی وزن‌های خود GGUF آموزش می‌دهد. LoRA را به‌عنوان روش آموزش انتخاب کنید.",
       reasonAdapter:
         "از خروجی‌های آداپتر نمی‌توان به‌عنوان مدل پایهٔ آموزش استفاده کرد.",
       reasonNotTrainable: "این مدل روی دستگاه قابل آموزش نیست.",
@@ -4917,7 +4930,7 @@ export const fa = {
       memory: "حافظه",
       optimizer: "بهینه‌ساز",
       optimizerTooltip:
-        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود.",
+        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود. Lion و AdEMAMix معمولاً به نرخ یادگیری کمتری نسبت به AdamW نیاز دارند.",
       optimizerTooltipMlx:
         "الگوریتم بهینه‌سازی. AdamW پیش‌فرض است. Lion حافظهٔ کمتری مصرف می‌کند اما معمولاً به نرخ یادگیری کمتری نیاز دارد.",
       lrScheduler: "زمان‌بند نرخ یادگیری",
@@ -4926,10 +4939,18 @@ export const fa = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "خطی",
@@ -4966,6 +4987,18 @@ export const fa = {
         "لایه‌های رمزگشا در RAM سیستم نگه داشته می‌شوند و هر کدام درست پیش از اجرا به GPU منتقل می‌شود، تا مدلی بزرگ‌تر از VRAM شما با LoRA آموزش ببیند. حالت خودکار تا حد امکان لایه‌های کمتری را برون‌سپاری می‌کند؛ تعیین تعداد، دقیقاً همان تعداد را برون‌سپاری می‌کند. به gradient checkpointing نیاز دارد.",
       offloadOff: "خاموش",
       offloadAuto: "خودکار",
+      ggufInt8Base: "پایهٔ GGUF با int8",
+      ggufInt8BaseTooltip: "LoRA روی فایل GGUF: وزن‌های پایهٔ منجمد برای آموزش سریع‌تر با int8 اجرا می‌شوند. روی یک GPU وزن‌های GGUF هنگام آموزش به RAM سیستم منتقل می‌شوند، پس GPU به جای آن‌ها حدود 1 بایت برای هر وزن نگه می‌دارد؛ با چند GPU، یا وقتی RAM آزاد کم است، برای هر وزن حدود 1 بایت VRAM بیشتر مصرف می‌کند. حالت خودکار آن را جایی روشن می‌کند که سریع‌تر اندازه‌گیری شده و نسخه در VRAM آزاد جا می‌شود.",
+      ggufInt8On: "روشن",
+      loraBasePrecision: "دقت پایه LoRA",
+      loraBasePrecisionTooltip: "وزن‌های پایه منجمد را هنگام بارگذاری مدل ۱۶ بیتی کوانتیزه می‌کند، به جای QLoRA چهار بیتی. FP8 LoRA پایه ۱۶ بیتی را نگه می‌دارد و ضرب ماتریس‌ها را در FP8 انجام می‌دهد (NVIDIA L4 / RTX 40 یا جدیدتر). FP8 و FP8 block وزن‌ها را در FP8 نگه می‌دارند (H100 یا جدیدتر). NVFP4 و MXFP4 آن‌ها را در ۴ بیت نگه می‌دارند. فقط LoRA؛ QAT را خاموش می‌کند.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "آموزش آگاه از کوانتیزه‌سازی: این قالب کوانتیزه را هنگام آموزش شبیه‌سازی می‌کند تا مدل پس از خروجی گرفتن در آن دقیق بماند. روی پایه ۱۶ بیتی آموزش می‌بیند، پس VRAM بیشتری از QLoRA مصرف می‌کند.",
+      precisionDefault: "پیش‌فرض",
+      offloadOptimizerState: "انتقال وضعیت بهینه‌ساز به رم",
+      offloadOptimizerStateTooltip: "وضعیت بهینه‌ساز را در رم سیستم نگه می‌دارد و در هر گام به GPU منتقل می‌کند. بیشتر VRAM بهینه‌ساز را آزاد می‌کند که بیشتر در تنظیم دقیق کامل کمک می‌کند. رم سیستم بیشتری مصرف می‌کند و هر گام را کمی کندتر می‌کند.",
+      asyncCheckpoint: "ذخیرهٔ چک‌پوینت در پس‌زمینه",
+      asyncCheckpointTooltip: "چک‌پوینت‌ها را در پس‌زمینه می‌نویسد در حالی که آموزش ادامه دارد، بنابراین هر ذخیره آموزش را فقط کوتاه متوقف می‌کند. برای نسخه، رم سیستم اضافی مصرف می‌کند. اجراهای FSDP2، تنسوری، پایپ‌لاین و expert parallel به‌طور عادی ذخیره می‌کنند و این تنظیم را رد می‌کنند.",
       offloadCount: "تعداد",
       offloadVramBudget: "بودجهٔ VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5021,6 +5054,8 @@ export const fa = {
         learningRatePositive: "نرخ یادگیری بزرگ‌تر از صفر وارد کنید.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        cptLoraTargetRequired:
+          "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:
           "مدل‌های تصمیم‌گیری به ستون‌های state، questions و gold (یا answers) نیاز دارند. موارد ناموجود: {columns}.",
         decisionOwnerOnly:
@@ -5442,7 +5477,7 @@ export const fa = {
       auto: "ترجمه هنگام تایپ",
       autoDescription: "وقتی مدل بارگذاری شد، خودکار شروع می‌شود.",
       saveHistory: "ذخیرهٔ سابقه",
-      saveHistoryDescription: "فقط در همین مرورگر نگهداری می‌شود.",
+      saveHistoryDescription: "در Unsloth ذخیره می‌شود و در همهٔ دستگاه‌های شما در دسترس است.",
       showPrompt: "نمایش پرامپت",
       showPromptDescription: "دستورالعمل‌های دقیق ارسال‌شده به مدل را ببینید.",
       keepNames: "حفظ نام‌های اصلی",
@@ -5450,7 +5485,7 @@ export const fa = {
         "املای اصلی هر نام را بعد از آن نشان می‌دهد، مانند डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "در تاریخچه ذخیره نشد: فضای ذخیره‌سازی مرورگر پر است.",
+      notSaved: "در سابقه ذخیره نشد.",
       title: "سابقه",
       search: "جستجوی سابقه",
       empty: "ترجمه‌های شما اینجا نمایش داده می‌شوند.",
@@ -5458,7 +5493,7 @@ export const fa = {
       clearAll: "پاک کردن همه",
       clearTitle: "سابقهٔ ترجمه پاک شود؟",
       clearDescription:
-        "این کار همهٔ ترجمه‌های ذخیره‌شده را از این مرورگر حذف می‌کند.",
+        "با این کار همهٔ ترجمه‌های ذخیره‌شده در همهٔ دستگاه‌هایتان حذف می‌شوند.",
       delete: "حذف ترجمه",
       export: "خروجی گرفتن",
       chatRecent: "گفتگو با ترجمه‌های اخیر",
@@ -5563,15 +5598,13 @@ export const fa = {
       projectNone: "هیچ‌کدام",
       model: "مدل",
       modelLoaded: "هر مدلی که بارگذاری شده باشد",
-      modelOnDevice: "روی این دستگاه",
       modelNote:
         "اگر این مدل هنگام اجرای وظیفه بارگذاری نشده باشد، Unsloth ابتدا از شما می‌پرسد.",
       modelNoteAllowed:
         "این مدل را فقط زمانی که از Unsloth دور هستید بارگذاری می‌کند و سپس مدل قبلی شما را برمی‌گرداند.",
-      modelEmpty:
-        "برای انتخاب مدل دیگر، یک مدل را در Model hub دانلود کنید یا یک اتصال اضافه کنید.",
       modelMissing: "{model} (روی این دستگاه نیست)",
       modelIncompatible: "{model} (از خروجی متنی پشتیبانی نمی‌کند)",
+      modelAdapter: "{model} یک آداپتور است. مدلی را انتخاب کنید که آن را در آن ادغام یا به آن صادر کرده‌اید.",
       allowLoad: "وقتی دور هستم به‌طور خودکار جابه‌جا شود",
       allowLoadHint:
         "وقتی زمان این وظیفه برسد و 5 دقیقه از Unsloth استفاده نکرده باشید، این مدل را بدون پرسیدن بارگذاری می‌کند، وظیفه را اجرا می‌کند و سپس به مدل قبلی شما برمی‌گردد. اگر در آن زمان از Unsloth استفاده می‌کنید یا در حال آموزش هستید، اجرا رد می‌شود و مدل شما دست‌نخورده می‌ماند. در حالت خاموش، Unsloth پیش از بارگذاری می‌پرسد.",

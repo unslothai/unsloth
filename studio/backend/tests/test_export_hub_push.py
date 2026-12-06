@@ -706,6 +706,64 @@ def test_mlx_export_push_never_makes_an_existing_private_repo_public(
     assert seen["uploaded"] == _MLX_MERGED_FILES
 
 
+_FULL_WEIGHT_PUSHES = {
+    "merged_16bit": ("export_merged_model", {}),
+    "merged_4bit": ("export_merged_model", {"format_type": "4-bit (FP4)"}),
+    "merged_torchao": ("export_merged_model", {"compressed_method": "torchao_fp8"}),
+    "merged_without_a_folder": ("export_merged_model", {}),
+    "base": ("export_base_model", {}),
+    **{f"mlx_{export}": None for export in _MLX_EXPORTS},
+}
+
+
+def _full_weight_push(monkeypatch, export, calls, seen):
+    if export.startswith("mlx_"):
+        return _mlx_backend(
+            monkeypatch, "test_export_hub_push_adapter_repo", calls, seen, export[4:]
+        )
+    backend = _non_mlx_backend(monkeypatch, "test_export_hub_push_adapter_repo", calls, seen)
+    method, kwargs = _FULL_WEIGHT_PUSHES[export]
+    return backend, functools.partial(getattr(backend, method), **kwargs)
+
+
+@pytest.mark.parametrize("repo_id", ["model", "owner/model"])
+@pytest.mark.parametrize("export", _FULL_WEIGHT_PUSHES)
+def test_full_weight_push_refuses_a_repo_that_holds_an_adapter(
+    tmp_path, monkeypatch, export, repo_id
+):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"adapter_config.json": True, "README.md": True}}
+    backend, push = _full_weight_push(monkeypatch, export, calls, seen)
+    folder = "" if export == "merged_without_a_folder" else str(tmp_path / "export")
+
+    success, message, output_path = push(
+        folder, push_to_hub = True, repo_id = repo_id, hf_token = "hf_fake"
+    )
+
+    assert success is False
+    assert message.startswith("owner/model already holds a LoRA adapter")
+    assert output_path is None
+    assert calls == []
+    assert backend.current_model.merges == []
+    assert not (tmp_path / "export").exists()
+
+
+@pytest.mark.parametrize(
+    "export", [export for export in _FULL_WEIGHT_PUSHES if export != "merged_without_a_folder"]
+)
+def test_full_weight_push_updates_a_repo_without_an_adapter(tmp_path, monkeypatch, export):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"config.json": True, "model.safetensors": True}}
+    _backend, push = _full_weight_push(monkeypatch, export, calls, seen)
+
+    success, message, _path = push(
+        str(tmp_path / "export"), push_to_hub = True, repo_id = "owner/model", hf_token = "hf_fake"
+    )
+
+    assert success is True, message
+    assert "upload_folder" in calls
+
+
 def test_base_export_push_keeps_the_export_metadata_out_of_the_repo(tmp_path, monkeypatch):
     calls: list[str] = []
     seen: dict = {}
