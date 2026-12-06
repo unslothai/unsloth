@@ -123,6 +123,9 @@ _BLOCK_CODES = {}
 
 def _note_recompile_limit(code, limit_type):
     names = _BLOCK_CODES.get(code)
+    if not names and _RUNNING_BLOCK[0] is not None:
+        # A frame inside the block (a function after a graph break) hit the limit: the block runs it eager.
+        names = (_RUNNING_BLOCK[0],)
     for name in sorted(names or ()):
         _class_stats(name)["recompile_limit"] += 1
         cause = f"Dynamo {limit_type}"
@@ -1086,6 +1089,17 @@ def _drop_param_grad_hooks(layer):
             handle.remove()
 
 
+def _after_graphs_off(layer):
+    """Graphs are off: free the pool once no graphed backward is pending, then drop this layer's gradient
+    copy hooks (its gradients no longer come from pool memory)."""
+    if _CUDAGRAPH_STATE["off"] is None:
+        return
+    if _CUDAGRAPH_STATE["release"] is None:
+        _release_graph_pool()
+    if _CUDAGRAPH_STATE["release"] == "done" and "_unsloth_block_grad_hooks" in layer.__dict__:
+        _drop_param_grad_hooks(layer)
+
+
 def _in_nonreentrant_checkpoint():
     """Non-reentrant checkpoint frees recomputed inputs mid graph recording, which cudagraph trees refuse."""
     if _IN_TRIAL[0] == "nonreentrant":
@@ -1848,7 +1862,7 @@ def _isolate_supported():
 
 _ISOLATE_RECOMPILES = _isolate_supported()
 # torch 2.12: per-call recompile_limit without isolation. Its Dynamo config is per context, so a global raise
-# misses the CUDA autograd thread that runs a reentrant checkpoint's recompute.
+# misses the CUDA autograd thread that runs a reentrant checkpoint's recompute (see _call_recompile_limit).
 try:
     _PER_CALL_RECOMPILE_LIMIT = "recompile_limit" in inspect.signature(torch.compile).parameters
 except (TypeError, ValueError):
@@ -1901,6 +1915,28 @@ def _choose_gguf_shared_graph(compiled_layers, kinds):
                 ("gguf_shared_graph", cls.__name__),
                 f"Unsloth: {cls.__name__} has {mixes} GGUF type mixes: {note}",
             )
+
+
+_CLASS_MAY_SPLIT = set()
+
+
+def _call_recompile_limit(cls, kinds, may_split, seen):
+    """torch 2.12: Dynamo config is per context, so the CUDA autograd thread running a reentrant checkpoint's
+    recompute sees the default 8, and a per-call recompile_limit is fixed when the class is first wrapped.
+    Patch the limit around each call: it follows the kinds a later model adds to the class and a limit the
+    user raises after install (kept as the floor for other threads)."""
+    if _ISOLATE_RECOMPILES or not _PER_CALL_RECOMPILE_LIMIT:
+        return contextlib.nullcontext()
+    config = torch._dynamo.config
+    current = config.recompile_limit
+    limit = _env_recompile_limit()
+    if limit is None:
+        split = may_split or cls in _CLASS_MAY_SPLIT
+        need = 4 * max(kinds, _CLASS_KINDS.get(cls, 1)) * (2 if split else 1)
+        limit = seen[0] = max(seen[0], current, need)
+    if current == limit:
+        return contextlib.nullcontext()
+    return config.patch(recompile_limit = limit)
 
 
 def _env_recompile_limit():
@@ -3443,9 +3479,6 @@ def _wrap(
     isolate = {}
     if _ISOLATE_RECOMPILES:
         isolate = dict(isolate_recompiles = True, recompile_limit = _region_recompile_limit(kinds))
-    elif _PER_CALL_RECOMPILE_LIMIT:
-        need = max(torch._dynamo.config.recompile_limit, 4 * kinds * (2 if may_split else 1))
-        isolate = dict(recompile_limit = _env_recompile_limit() or need)
     graphs = bool(compile_options.get("triton.cudagraphs"))
     backend = _block_backend(compile_options) if graphs else None
     owned = {} if backend is None else {"backend": backend}
@@ -3642,6 +3675,7 @@ def _wrap(
         return graphed_box[0]
 
     graph_shapes = set()
+    limit_seen = [0]
 
     def run(
         self,
@@ -3659,7 +3693,7 @@ def _wrap(
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
-        with _gguf_dynamic_params(self):
+        with _gguf_dynamic_params(self), _call_recompile_limit(cls, kinds, may_split, limit_seen):
             out = _run(self, hidden_states, args, kwargs, mode)
         if held is not None and hasattr(held, "update_generation"):
             # A call outside the tree still started a dynamo generation.
@@ -3725,23 +3759,12 @@ def _wrap(
                     or flex
                     or side
                 ):
-                    if _CUDAGRAPH_STATE["off"] is not None:
-                        if _CUDAGRAPH_STATE["release"] is None:
-                            _release_graph_pool()
-                        if (
-                            _CUDAGRAPH_STATE["release"] == "done"
-                            and "_unsloth_block_grad_hooks" in self.__dict__
-                        ):
-                            _drop_param_grad_hooks(self)
+                    _after_graphs_off(self)
                     region = fast(kwargs) if plain is compiled else plain
                     return region(self, hidden_states, *args, **kwargs)
-                if (
-                    ddp_run
-                    and _CUDAGRAPH_STATE["off"] is not None
-                    and _CUDAGRAPH_STATE["release"] is None
-                ):
+                if ddp_run:
                     # DDP: a veto can leave every later call plain; release the pool on those too.
-                    _release_graph_pool()
+                    _after_graphs_off(self)
                 if use_graphs:
                     try:
                         return _graphs_run(self, hidden_states, args, kwargs)
@@ -3840,13 +3863,9 @@ def _wrap(
                 _graphs_off("packed", _PACKED_NOTE)
             elif phase == "probe" and self.training and _packed_kwargs(kwargs):
                 _auto_off(_CUDAGRAPH_STATE["auto"], "packed / padding-free rows")
-            if (
-                ddp_session
-                and not tracing
-                and _CUDAGRAPH_STATE["off"] is not None
-                and _CUDAGRAPH_STATE["release"] is None
-            ):
-                _release_graph_pool()  # every later call may be stock: release here too
+            if not tracing:
+                # Every later call may be stock (DDP, packed rows on a legacy Unsloth block): release here too.
+                _after_graphs_off(self)
             if (
                 unsloth_forward
                 and self.training
@@ -4572,6 +4591,7 @@ def patch_block_compile(model):
         for layer in compiled_layers
         if any(_experts_of(module) is not None for module in layer.modules())
     }
+    _CLASS_MAY_SPLIT.update(may_split)
     # The wrap is per class: instances outside the decoder lists (T5 encoder) stay stock.
     found = {id(layer) for layer, _ in layers}
     for module in model.modules():

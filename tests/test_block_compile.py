@@ -735,6 +735,27 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
     assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
 
 
+def test_recompile_limit_in_a_frame_inside_the_block_is_counted(capsys):
+    """A function the block calls after a graph break is its own Dynamo frame: its limit hit still makes
+    that block run eager, so it counts for the running block."""
+    M = _load()
+    M.reset_block_compile_stats()
+    M._RUNNING_BLOCK[0] = "InnerLimitDecoderLayer"
+    try:
+        M._note_recompile_limit(
+            test_recompile_limit_in_a_frame_inside_the_block_is_counted.__code__, "recompile_limit"
+        )
+    finally:
+        M._RUNNING_BLOCK[0] = None
+    M._note_recompile_limit(
+        test_recompile_limit_in_a_frame_inside_the_block_is_counted.__code__, "recompile_limit"
+    )
+    stats = M.get_block_compile_stats()
+    assert stats["InnerLimitDecoderLayer"]["recompile_limit"] == 1, stats
+    assert "Warning: InnerLimitDecoderLayer block compile hit the Dynamo" in capsys.readouterr().out
+    M.reset_block_compile_stats()
+
+
 def test_failed_recompile_is_counted_and_warned_once(monkeypatch, capsys):
     M = _load()
     real_compile = torch.compile
