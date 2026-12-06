@@ -948,3 +948,16 @@ def test_reoffload_keeps_the_host_ram_budget(monkeypatch, fake):
     assert gp.offload_prepared_gguf_packed([m]) == 0
     monkeypatch.setattr(gp, "_gguf_offload_host_ok", lambda nbytes, quiet = False: True)
     assert gp.offload_prepared_gguf_packed([m]) == 1
+
+
+def test_planner_view_shows_offloaded_blocks_on_their_device(fake):
+    m = _offloaded(_packed_linear())
+    gp._GGUF_OFFLOADED_LAYERS.add(m)
+    packed, host = m.weight_packed, m.weight_packed.detach().clone()
+    codes, nbytes = m.__dict__["_unsloth_gguf_int8_codes"], m.weight_packed.nbytes
+    with gp.gguf_offload_planner_view(nn.ModuleList([m])):
+        # home is the CPU here (the GPU job checks a CUDA home): the view is the stride-0 stand-in
+        assert m.weight_packed.stride() == (0, 0) and m.weight_packed.nbytes == nbytes
+    assert m.weight_packed is packed and m.weight_packed.device.type == "cpu"
+    assert torch.equal(packed.detach(), host) and m.__dict__["_unsloth_gguf_int8_codes"] is codes
+    gp._GGUF_OFFLOADED_LAYERS.discard(m)

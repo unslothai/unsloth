@@ -13592,6 +13592,14 @@ def embedding_tight_at_load(
         return None
 
 
+def _gguf_planner_view(model):
+    try:
+        from .gguf_packed import gguf_offload_planner_view
+    except ImportError:
+        return contextlib.nullcontext()
+    return gguf_offload_planner_view(model)
+
+
 def _auto_block_swap_indices(
     model,
     prefetch_depth,
@@ -13608,10 +13616,12 @@ def _auto_block_swap_indices(
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
     )
-    indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+    with _gguf_planner_view(model):
+        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+        with _gguf_planner_view(model):
+            indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     if not indices:
         print(
             f"Unsloth: offload_layers = 'auto' swaps nothing: every GPU keeps the "
@@ -14080,8 +14090,11 @@ def replan_auto_offload_for_trainer(trainer):
                 f"get_peft_model(offload_layers = {want}) or lower per_device_train_batch_size."
             )
             return swapper
-    elif not auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]:
-        return swapper
+    else:
+        with _gguf_planner_view(model):
+            planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]
+        if not planned:
+            return swapper
     if swapper is not None:
         swapper.remove()
         layers._unsloth_block_swap = None

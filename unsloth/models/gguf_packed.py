@@ -1230,6 +1230,32 @@ def offload_prepared_gguf_packed(layers):
     return n
 
 
+@contextlib.contextmanager
+def gguf_offload_planner_view(model):
+    """Offloaded blocks look resident to the block-swap planner (a stride-0 view on their device, no allocation): it
+    skips layers whose first frozen weight is off the GPU. Swapping such a layer drops its int8 codes, which free at
+    least the packed bytes the view reports."""
+    held = []
+    try:
+        if _GGUF_OFFLOADED_LAYERS:
+            for m in model.modules():
+                home = m.__dict__.get("_unsloth_gguf_packed_home")
+                if home is None:
+                    continue
+                packed = m._parameters["weight_packed"]
+                host = packed.data
+                with torch.no_grad():
+                    packed.data = torch.empty(1, dtype = packed.dtype, device = home).expand(
+                        packed.shape
+                    )
+                held.append((packed, host))
+        yield
+    finally:
+        with torch.no_grad():
+            for packed, host in held:
+                packed.data = host
+
+
 def gguf_packed_offloaded_bytes(model):
     """Bytes of packed GGUF blocks held in host RAM next to their int8 codes."""
     return sum(
