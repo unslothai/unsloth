@@ -2290,8 +2290,8 @@ def fast_linear_forward(
     W, W_quant, lora_A, lora_B, lora_S, bias = get_lora_parameters_bias(proj)
     bsz, q_len, in_dim = X.shape
     # Forward AD: the decode kernels below drop or reject tangents (callers use the return value, not `out`).
-    forward_ad = not _is_compiling() and _forward_ad_active()
-    if q_len != 1 or forward_ad:
+    # Asked only for one-row calls, so prefill graphs carry no forward-AD guard; compiled decode checks it too.
+    if q_len != 1 or _forward_ad_active():
         # A configured lora_dropout keeps the base-then-LoRA order, as the fused training kernels do.
         result = matmul_lora(
             X, W, W_quant, lora_A, lora_B, lora_S, fused = not _has_lora_dropout_module(proj)
@@ -2433,16 +2433,16 @@ def _autocast_available(device_type):
 
 
 def _lora_16bit_autocast_swap(X, W, W_quant):
-    """X in one 16-bit dtype, an autocast to the other, and a base weight in X's dtype."""
-    half = (torch.float16, torch.bfloat16)
-    # Meta and other devices without autocast raise in is_autocast_enabled.
+    """bf16 X under an fp16 autocast, base weight in bf16. An fp16 X keeps the bf16 autocast: its range holds a base
+    product past fp16's before the LoRA term cancels it."""
+    # Meta and other devices without autocast raise in is_autocast_enabled, eager and compiled.
     if (
-        X.dtype not in half
+        X.dtype is not torch.bfloat16
         or not _autocast_available(X.device.type)
         or not _shim_autocast_mismatch(X)
     ):
         return False
-    if torch.get_autocast_dtype(X.device.type) not in half:
+    if torch.get_autocast_dtype(X.device.type) is not torch.float16:
         return False
     base = _quant_state_dtype(W_quant) if W_quant is not None else W.dtype
     return base is X.dtype
@@ -2687,12 +2687,12 @@ def matmul_lora(
     dtype = X.dtype
     if (
         A is not None
-        and not _is_compiling()
-        and _forward_ad_active()
+        and (_is_compiling() or _forward_ad_active())
         and _lora_16bit_autocast_swap(X, W, W_quant)
+        and _forward_ad_active()
     ):
-        # The result keeps X's dtype; under an autocast to the other 16-bit dtype the tangents of the mixed operands
-        # would come back in fp32, so eager forward AD computes in X's dtype. Compiled code follows the autocast.
+        # bf16 X under an fp16 autocast: fp32 tangents and an fp16 base product that can overflow, so forward AD
+        # computes in bf16. Eager asks forward AD first (cheap); compiled asks the dtypes first (no guard otherwise).
         with torch.autocast(X.device.type, enabled = False):
             return matmul_lora(
                 X,
