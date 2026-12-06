@@ -45,13 +45,20 @@ class NVFP4QuantState:
 def _nvfp4_dequantize_torch(packed, scale, global_scale, dtype):
     # Same arithmetic as compressed_tensors NVFP4PackedCompressor.decompress: scale / global_scale in fp32, times E2M1.
     rows, half = packed.shape
-    # Built on the CPU then moved: torch.tensor(..., device=) checks the ordinal on the real device, so a fake
-    # cuda:7 fails on a host with fewer GPUs.
-    lut = torch.tensor(_E2M1, dtype = torch.float32).to(packed.device)
-    codes = torch.stack((packed & 0x0F, packed >> 4), dim = -1).reshape(rows, half * 2)
-    values = lut[(codes & 0x07).long()] * torch.where((codes & 0x08).bool(), -1.0, 1.0)
+    codes = (
+        torch.stack((packed & 0x0F, packed >> 4), dim = -1).reshape(rows, half * 2).to(torch.int32)
+    )
+    # Elementwise ops only (no table index, scalar where or repeat_interleave): under FakeTensorMode those reach
+    # the real driver for the tensor's ordinal, so a fake cuda:7 failed on a host with fewer GPUs.
+    # E2M1: code 1 is 0.5, codes 2..7 are (2 + m) * 2^(e - 2), code 0 is 0; bit 3 is the sign.
+    mag = codes & 7
+    e, m = (mag >> 1).to(torch.float32), (mag & 1).to(torch.float32)
+    values = torch.where(mag >= 2, (m + 2.0) * torch.exp2(e - 2.0), m * 0.5)
+    values = values * (1.0 - 2.0 * ((codes >> 3) & 1).to(torch.float32))
     group_scale = scale.to(torch.float32) / global_scale.to(torch.float32).reshape(-1)[:1]
-    group_scale = group_scale.repeat_interleave(NVFP4_GROUP_SIZE, dim = 1)[:, : half * 2]
+    groups = group_scale.shape[1]
+    group_scale = group_scale.unsqueeze(-1).expand(rows, groups, NVFP4_GROUP_SIZE).reshape(rows, -1)
+    group_scale = group_scale[:, : half * 2]
     return (values * group_scale).to(dtype)
 
 
