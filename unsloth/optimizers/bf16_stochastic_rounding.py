@@ -55,9 +55,8 @@ if triton is not None:
 
     @triton.jit
     def _sqrt_rn(x):
-        # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal, e.g. exp_avg_sq after a 1e-20
-        # gradient. Scaling by 2**64 first is exact, so the result matches a correct sqrt bit for bit. The scale is
-        # selected before the one sqrt: a second sqrt.rn per element cost NVIDIA GPUs up to 25% on this kernel.
+        # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (exp_avg_sq after a 1e-20
+        # gradient). Scaling by 2**64 is exact; select it before the single sqrt (one sqrt per tl.where branch is slow).
         tiny = x < 1.1754943508222875e-38
         y = tl.sqrt_rn(tl.where(tiny, x * 18446744073709551616.0, x))
         return tl.where(tiny, y * 2.3283064365386963e-10, y)
