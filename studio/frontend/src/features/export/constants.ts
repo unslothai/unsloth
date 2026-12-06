@@ -271,10 +271,50 @@ export function buildQuantSizeLabels(
 export const MOE_GGUF_ADAPTER_HINT =
   "This adapter trains MoE expert weights. If your llama.cpp cannot convert those yet, the export stops and says so; the full-model GGUF export works either way.";
 
+/** What the Export page knows about the run's adapter weights (from /api/models/checkpoints). */
+export interface AdapterSizeInfo {
+  params?: number | null;
+  bytes?: number | null;
+  rank?: number | null;
+  /** Set when the adapter is written as a GGUF LoRA (q8_0 / f16 / bf16 / f32). */
+  ggufOuttype?: string | null;
+}
+
+// Q8_0 packs 32 values in 34 bytes along a row. lora_A rows run along the hidden size, lora_B rows are
+// rank long: a rank that is not a multiple of 32 leaves lora_B at F16 (about half the adapter).
+function loraGgufBytesPerParam(outtype: string, rank: number | null | undefined): number | null {
+  switch (outtype.toLowerCase()) {
+    case "q8_0":
+      return rank != null && rank % 32 === 0 ? 34 / 32 : (34 / 32 + 2) / 2;
+    case "f16":
+    case "bf16":
+      return 2;
+    case "f32":
+      return 4;
+    default:
+      return null;
+  }
+}
+
+/** Adapter export size: the GGUF LoRA from the parameter count, a safetensors copy from the file size. */
+export function estimateAdapterBytes(adapter: AdapterSizeInfo | null | undefined): number | null {
+  if (!adapter) {
+    return null;
+  }
+  if (adapter.ggufOuttype) {
+    const perParam = loraGgufBytesPerParam(adapter.ggufOuttype, adapter.rank);
+    return perParam != null && adapter.params && adapter.params > 0
+      ? Math.round(adapter.params * perParam)
+      : null;
+  }
+  return adapter.bytes && adapter.bytes > 0 ? adapter.bytes : null;
+}
+
 export function getEstimatedSize(
   method: ExportMethod | null,
   quantLevels: string[],
   fp16Bytes: number | null | undefined,
+  adapter?: AdapterSizeInfo | null,
 ): string {
   if (method === "gguf" && quantLevels.length > 0) {
     const perQuant = quantLevels.map((q) => estimateQuantBytes(fp16Bytes, q));
@@ -294,7 +334,11 @@ export function getEstimatedSize(
     return fp16Bytes && fp16Bytes > 0 ? `~${formatBytes(fp16Bytes)}` : "";
   }
   if (method === "lora") {
-    // Adapter size is bounded by LoRA rank, not the base model size.
+    const adapterBytes = estimateAdapterBytes(adapter);
+    if (adapterBytes != null) {
+      return `~${formatBytes(adapterBytes)}`;
+    }
+    // Unknown adapter (older server, model source): bounded by LoRA rank, not the base model size.
     return "~100 MB";
   }
   return "";

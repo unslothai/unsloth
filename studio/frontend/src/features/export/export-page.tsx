@@ -799,7 +799,23 @@ export function ExportPage() {
   const estimatedSize =
     estimateMethod === "lora" && moeExpertAdapter
       ? ""
-      : getEstimatedSize(estimateMethod, quantLevels, fp16Bytes);
+      : getEstimatedSize(
+          estimateMethod,
+          quantLevels,
+          fp16Bytes,
+          effectiveIsAdapter
+            ? {
+                params: selectedModelData?.adapter_params,
+                bytes: selectedModelData?.adapter_bytes,
+                rank: loraRank,
+                // estimateMethod "lora" under the GGUF method = the GGUF LoRA target.
+                ggufOuttype:
+                  exportMethod === "gguf" || loraAsGguf
+                    ? loraGgufOuttype
+                    : null,
+              }
+            : null,
+        );
   const selectedExportSource =
     sourceMode === "checkpoint" ? checkpoint : selectedSourceModel;
   // Derived, not reset in an effect: an imatrix is calibrated for one model only.

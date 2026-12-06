@@ -596,3 +596,52 @@ def test_scan_checkpoints_names_the_gguf_a_gguf_run_trained_on(tmp_path, monkeyp
         "quant": "UD-IQ1_S",
     }
     assert "gguf_base" not in found["plain_run"]
+
+
+def _write_safetensors(path: Path, shapes: dict) -> int:
+    """A header-only valid safetensors file of float32 zeros; returns the parameter count."""
+    header, offset, params = {}, 0, 0
+    for name, shape in shapes.items():
+        count = 1
+        for dim in shape:
+            count *= dim
+        header[name] = {
+            "dtype": "F32",
+            "shape": list(shape),
+            "data_offsets": [offset, offset + 4 * count],
+        }
+        offset += 4 * count
+        params += count
+    raw = json.dumps(header).encode()
+    path.write_bytes(len(raw).to_bytes(8, "little") + raw + b"\0" * offset)
+    return params
+
+
+@pytest.mark.parametrize("weights_name", ["adapter_model.safetensors", "adapters.safetensors"])
+def test_scan_checkpoints_reports_adapter_size_for_the_export_estimate(
+    tmp_path, monkeypatch, weights_name
+):
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    run_dir = outputs_dir / "unsloth_Qwen3-0.6B_1796566285"
+    run_dir.mkdir()
+    (run_dir / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "unsloth/Qwen3-0.6B", "peft_type": "LORA", "r": 8})
+    )
+    params = _write_safetensors(
+        run_dir / weights_name,
+        {"q_proj.lora_A.weight": (8, 1024), "q_proj.lora_B.weight": (2048, 8)},
+    )
+    [(_, _, metadata)] = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
+    assert metadata["adapter_params"] == params == 8 * 1024 + 2048 * 8
+    assert metadata["adapter_bytes"] == (run_dir / weights_name).stat().st_size
+
+
+def test_scan_checkpoints_skips_adapter_size_for_a_broken_weights_file(tmp_path, monkeypatch):
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    run_dir = outputs_dir / "broken-run"
+    run_dir.mkdir()
+    (run_dir / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA", "r": 8}))
+    (run_dir / "adapter_model.safetensors").write_bytes((10**12).to_bytes(8, "little") + b"{}")
+    [(_, _, metadata)] = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
+    assert metadata["peft_type"] == "LORA"
+    assert "adapter_params" not in metadata and "adapter_bytes" not in metadata

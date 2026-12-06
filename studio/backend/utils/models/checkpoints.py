@@ -258,6 +258,39 @@ def parse_adapter_features(
     }
 
 
+_ADAPTER_WEIGHT_FILES = ("adapter_model.safetensors", "adapters.safetensors")
+_SAFETENSORS_HEADER_MAX = 64 * 1024 * 1024
+
+
+def adapter_weight_stats(adapter_dir: Path) -> Tuple[Optional[int], Optional[int]]:
+    """(parameter count, file bytes) of a run's adapter weights, read from the safetensors header only.
+
+    The Export page sizes an adapter export from these instead of a fixed guess. (None, None) if unreadable."""
+    for name in _ADAPTER_WEIGHT_FILES:
+        weights = adapter_dir / name
+        try:
+            if not own_entry(weights):
+                continue
+            size = weights.stat().st_size
+            with open(weights, "rb") as f:
+                header_len = int.from_bytes(f.read(8), "little")
+                if header_len <= 0 or header_len > min(size - 8, _SAFETENSORS_HEADER_MAX):
+                    return None, None
+                header = json.loads(f.read(header_len))
+            params = 0
+            for key, entry in header.items():
+                if key == "__metadata__" or not isinstance(entry, dict):
+                    continue
+                count = 1
+                for dim in entry.get("shape") or []:
+                    count *= int(dim)
+                params += count
+            return (params or None), size
+        except (OSError, ValueError, TypeError):
+            return None, None
+    return None, None
+
+
 # Both probe every outputs folder, so an unreadable one is skipped, not fatal to the scan.
 def _has_own_model(path: Path) -> bool:
     try:
@@ -306,7 +339,7 @@ def scan_checkpoints(
 
     Returns:
         [(model_name, [(display_name, checkpoint_path, loss), ...], metadata), ...]
-        metadata keys (optional): base_model, peft_type, lora_rank.
+        metadata keys (optional): base_model, peft_type, lora_rank, adapter_params, adapter_bytes.
         First entry is the main adapter (loss mirrors the highest-step checkpoint)
         only when the run has a final save. Numbered checkpoints are sorted
         by numeric step descending; non-numbered checkpoint-* dirs keep the
@@ -360,6 +393,10 @@ def _scan_checkpoints(
                     metadata["adapter_features"] = parse_adapter_features(
                         str(meta_dir), probe_weights = False
                     )
+                    params, size = adapter_weight_stats(meta_dir)
+                    if params:
+                        metadata["adapter_params"] = params
+                        metadata["adapter_bytes"] = size
                     from utils.models.gguf_training import gguf_run_base
 
                     gguf_base = gguf_run_base(meta_dir)

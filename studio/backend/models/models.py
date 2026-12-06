@@ -37,6 +37,14 @@ class ModelCheckpoints(BaseModel):
         None,
         description = "LoRA rank (r) if applicable",
     )
+    adapter_params: Optional[int] = Field(
+        None,
+        description = "Parameter count of the adapter weights (safetensors header); None if unknown",
+    )
+    adapter_bytes: Optional[int] = Field(
+        None,
+        description = "On-disk size of the adapter weights file; None if unknown",
+    )
     is_quantized: bool = Field(
         False,
         description = "Whether the model uses BNB quantization (e.g. bnb-4bit)",
