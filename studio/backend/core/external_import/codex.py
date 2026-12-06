@@ -115,11 +115,22 @@ def list_projects(home: Path) -> list[SourceProject]:
     ]
 
 
-def _records(path: Path) -> list[tuple[str, int, dict]]:
+def _records(path: Path, seen: frozenset[Path] = frozenset()) -> list[tuple[str, int, dict]]:
     """A fork's prefix comes from the rollout named by ``history_base.thread_id``, not session_meta.id."""
+    resolved = path.resolve(strict = False)
+    if resolved in seen:
+        return []
     own = list(read_jsonl(path))
     origin = session_id_of(path)
-    tagged = [(origin, record.get("ordinal", index), record) for index, record in enumerate(own)]
+    tagged = []
+    for index, record in enumerate(own):
+        raw_ordinal = record.get("ordinal")
+        ordinal = (
+            raw_ordinal
+            if isinstance(raw_ordinal, int) and not isinstance(raw_ordinal, bool)
+            else index
+        )
+        tagged.append((origin, ordinal, record))
     base = _meta(path).get("history_base")
     if not isinstance(base, dict):
         return tagged
@@ -131,7 +142,8 @@ def _records(path: Path) -> list[tuple[str, int, dict]]:
     if base_path is None or base_path == path:
         return tagged  # base rollout deleted: the tail is all there is
     cut = base.get("end_ordinal_exclusive")
-    prefix = [t for t in _records(base_path) if not isinstance(cut, int) or t[1] < cut]
+    has_cut = isinstance(cut, int) and not isinstance(cut, bool)
+    prefix = [t for t in _records(base_path, seen | {resolved}) if not has_cut or t[1] < cut]
     return prefix + tagged
 
 
