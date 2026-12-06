@@ -175,3 +175,54 @@ def test_gram_stays_bounded_on_low_rank_with_many_steps(steps, monkeypatch):
     assert len(calls) == 1
     assert torch.isfinite(out).all()
     assert float(torch.linalg.svdvals(out.double()).max()) < 1.5
+
+
+def _set_precision(how):
+    if how == "legacy_medium":
+        torch.set_float32_matmul_precision("medium")
+    elif how == "legacy_high":
+        torch.set_float32_matmul_precision("high")
+    else:
+        torch.backends.mkldnn.matmul.fp32_precision = "bf16"
+
+
+@pytest.mark.parametrize("how", ["legacy_medium", "legacy_high", "mkldnn_bf16"])
+def test_reduced_fp32_matmul_precision_keeps_the_direct_form(how, monkeypatch):
+    """Reduced internal float32 matmul precision keeps tensors float32; the Gram recurrence would amplify it."""
+    mkldnn = torch.backends.mkldnn
+    if how == "mkldnn_bf16" and not hasattr(getattr(mkldnn, "matmul", None), "fp32_precision"):
+        pytest.skip("no per-backend fp32_precision in this torch")
+    monkeypatch.setattr(muon, "_GRAM_MIN_ROWS", 256, raising = False)
+    saved = [
+        (o, n, getattr(o, n))
+        for o, n in (
+            (torch.backends, "fp32_precision"),
+            (mkldnn, "fp32_precision"),
+            (getattr(mkldnn, "matmul", None), "fp32_precision"),
+            (getattr(mkldnn, "conv", None), "fp32_precision"),
+            (getattr(mkldnn, "rnn", None), "fp32_precision"),
+            (torch.backends.cuda.matmul, "fp32_precision"),
+            (torch.backends.cudnn, "fp32_precision"),
+            (getattr(torch.backends.cudnn, "conv", None), "fp32_precision"),
+            (getattr(torch.backends.cudnn, "rnn", None), "fp32_precision"),
+        )
+        if o is not None and hasattr(o, n)
+    ]
+    legacy = None if saved else torch.get_float32_matmul_precision()
+    calls = _count_gram(monkeypatch)
+    try:
+        assert muon._cpu_fp32_matmul_full()
+        _set_precision(how)
+        assert not muon._cpu_fp32_matmul_full()
+        muon.zeropower_via_newtonschulz(torch.randn(256, 1024), COEFFS, STEPS, EPS, torch.float32)
+        assert calls == []
+        update = _rank_one_step((256, 1024), None, True)
+        assert 0.01 < update < 0.2, update
+    finally:
+        for o, n, v in saved:
+            setattr(o, n, v)
+        if legacy is not None:
+            torch.set_float32_matmul_precision(legacy)
+    assert muon._cpu_fp32_matmul_full()
+    muon.zeropower_via_newtonschulz(torch.randn(256, 1024), COEFFS, STEPS, EPS, torch.float32)
+    assert len(calls) == 1
