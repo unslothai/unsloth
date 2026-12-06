@@ -38,6 +38,7 @@ import {
   looksOutOfMemory,
   offloadDemand,
   canonicalSpec,
+  completionTokens,
   heldFromChat,
   pinFromServed,
   promptsFor,
@@ -687,7 +688,7 @@ export async function runBenchmark(
         for (const [k, turns] of batch.entries()) {
           for (const { c, promptIndex: pi, turn } of turns) {
             const t = c.timings;
-            const genTokens = num(t.predicted_n);
+            const genTokens = completionTokens(t, c.clientTokens);
             const decodeMs = c.ttftMs === null ? null : c.wallMs - c.ttftMs;
             const result: RunResult = {
               variant: variant.label,
@@ -702,7 +703,7 @@ export async function runBenchmark(
               wallMs: c.wallMs,
               clientTps:
                 decodeMs && decodeMs > 0
-                  ? ((genTokens ?? c.clientTokens) / decodeMs) * 1000
+                  ? ((genTokens ?? 0) / decodeMs) * 1000
                   : null,
               draftN: num(t.draft_n),
               draftAccepted: num(t.draft_n_accepted),

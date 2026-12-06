@@ -14,6 +14,7 @@ import {
   SESSION_THREADS,
   SESSION_TURNS,
   chatFeaturesText,
+  completionTokens,
   heldFromChat,
   runSeries,
   sessionTurns,
@@ -792,4 +793,25 @@ test("a sweep holds the slots and KV chat served before it, not row 1's Auto pic
     heldFromChat("spec", { max_seq_length: 8192, n_parallel: 2, cache_type_kv: "q8_0" }, chat),
     {},
   );
+});
+
+test("a reply without server timings still counts its tokens toward throughput", () => {
+  assert.equal(completionTokens({ predicted_n: 256 }, 250), 256);
+  assert.equal(completionTokens({}, 250), 250);
+  assert.equal(completionTokens({}, 0), null);
+  // Two streams, one without timings: both count, not 256 tokens over the slowest stream's wall.
+  const [row] = aggregate(
+    [0, 1].map((k) =>
+      result("2 parallel slots", 0, k === 0 ? 90 : null, {
+        genTokens: completionTokens(k === 0 ? { predicted_n: 256 } : {}, 256),
+        clientTps: k === 0 ? null : 88,
+        streams: 2,
+        stream: k,
+        wallMs: 2000,
+      }),
+    ),
+    [],
+    null,
+  );
+  assert.equal(row.mean, 256);
 });
