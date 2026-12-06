@@ -17,6 +17,7 @@ __all__ = [
     "RL_METRICS_CHANGES",
 ]
 
+import ast
 import os
 import re
 import torch
@@ -4236,7 +4237,8 @@ def _unsloth_sync_server_tool_loop(source):
             return source
         m = syncs[0]
         try:
-            compile(m.group("expr"), "<sync_processes>", "eval")
+            # Parse only, never compile: the expression is spliced back into TRL's source as text.
+            ast.parse(m.group("expr"), mode = "eval")
         except SyntaxError:
             return source
         return (

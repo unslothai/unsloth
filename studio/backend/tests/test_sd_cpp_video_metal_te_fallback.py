@@ -179,7 +179,13 @@ def _fake_sd_cli(tmp_path: Path) -> Path:
         "if '--clip-on-cpu' not in argv:\n"
         f"    print({_METAL_ABORT_LINES[0]!r}, flush=True)\n"
         f"    print({_METAL_ABORT_LINES[1]!r}, flush=True)\n"
-        "    sys.stdout.flush(); os.abort()\n"
+        "    sys.stdout.flush()\n"
+        # Non-dumpable first: a piped core_pattern (apport) reads the whole core of every abort. Linux-only.
+        "    try:\n"
+        "        import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "    os.abort()\n"
         "open(argv[argv.index('--output') + 1], 'wb').write(b'AVI')\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
