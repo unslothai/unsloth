@@ -4607,6 +4607,8 @@ export const en = {
       drafterDraftSteps: "Draft tokens",
       maxSteps: "Max Steps",
       epochs: "Epochs",
+      modelDefaultsReplacedEdits:
+        "Applied the recommended settings for {model}. Replaced your {fields}.",
       useMaxSteps: "Use Max Steps",
       useEpochs: "Use Epochs",
       stepGuidancePass: "About {steps} steps is one pass over your {rows} rows at an effective batch of {batch}.",
