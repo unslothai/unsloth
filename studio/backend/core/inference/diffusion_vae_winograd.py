@@ -73,8 +73,8 @@ _LOCK = threading.Lock()
 _STATE: dict = {"mod": None, "import_error": None, "failed": None}
 # (device index, dtype name) whose kernels ran in this process.
 _WARM: set = set()
-# conv attribute: (device index, dtype name, min H*W or None = cuDNN, act bound, min raced depth, shallower regimes)
-# where the shallower regimes are ((min raced depth, min H*W or None), ...) deepest first: one per frames-per-call
+# conv attribute: (device index, dtype name, min H*W or None = cuDNN, act bound, deepest raced depth, shallower depths)
+# where the shallower depths are ((raced depth, min H*W or None), ...) deepest first
 _ATTR = "_unsloth_wino_cuda"
 # conv -> (weight key, (36, K) filter scales); outside the module so a deep copy never carries a source-card tensor
 _SCALES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
@@ -344,9 +344,9 @@ def bind(
     min_d: int = 3,
     shallower: tuple = (),
 ) -> None:
-    """Attach this card's verdict to a loaded conv (``min_hw`` None = cuDNN; ``min_d`` = shallowest raced depth).
-    ``shallower``: ((min_d, min_hw), ...) verdicts raced at fewer latent frames per decoder call, deepest first; a call
-    shallower than ``min_d`` takes the deepest of them it reaches, never the deeper verdict.
+    """Attach this card's verdict to a loaded conv (``min_hw`` None = cuDNN; ``min_d`` = its raced depth).
+    ``shallower``: ((d, min_hw), ...) verdicts raced at shallower depths (fewer latent frames per decoder call),
+    deepest first; a call shallower than ``min_d`` takes the deepest of them it reaches, never the deeper verdict.
     Plain values only: a multi-GPU replica deep-copies the conv, and its card index then never matches."""
     more = tuple((int(d), None if hw is None else int(hw)) for d, hw in shallower)
     setattr(conv, _ATTR, (_index(device), _dtype_name(dtype), min_hw, bound, int(min_d), more))
@@ -394,7 +394,7 @@ def maybe_conv(
     try:
         index, dname, min_hw, bound, min_d = bound_verdict[:5]
         if x.shape[2] < min_d:
-            # a shallower call (one latent frame on a paired-frame card): only a verdict raced at its own depth
+            # a shallower call (one latent frame on a paired-frame card): only a verdict raced at a depth it reaches
             for d, hw in bound_verdict[5] if len(bound_verdict) > 5 else ():
                 if x.shape[2] >= d:
                     min_hw, min_d = hw, d
@@ -563,7 +563,8 @@ def race_one(
     F = torch.nn.functional
     c, d, h, w, k = shape
     bound = act_bound(norm)
-    weight = conv.weight
+    # detached: an offload hook that swaps the parameter to the host mid-race never pulls the timed tensor with it
+    weight = conv.weight.detach()
     if bound is None or bound * 100.0 > _U_MAX:
         return {"winograd": False, "reason": f"input bound {bound} too large for fp16 transforms"}
     if weight.device != device or weight.dtype != dtype:
@@ -678,7 +679,8 @@ def _race_device(vae: Any, pipe: Any = None) -> tuple:
         dev = None
     if dev is None or dev.type != "cuda" or w.device.type == "meta":
         return None, None
-    return dev, w.dtype
+    # an unindexed "cuda" names the load thread's current card: pin it, the idle race runs on another thread
+    return (dev if dev.index is not None else torch.device("cuda", _index(dev))), w.dtype
 
 
 def _plan_race(
@@ -686,7 +688,7 @@ def _plan_race(
     out: dict,
     pipe: Any = None,
 ) -> Optional[tuple]:
-    """(device, dtype, card, {skey: [shape, [(conv, norm)], hw, frames-per-call set]}) for a fused CUDA Wan VAE, else
+    """(device, dtype, card, {skey: [shape, [(conv, norm)], hw]}) for a fused CUDA Wan VAE, else
     None (``out["skip"]``)."""
     torch = _torch()
     if disabled():
@@ -724,9 +726,7 @@ def _plan_race(
                 if shape is None:
                     continue
                 c, d, h, w, k = shape
-                entry = plan.setdefault(_skey(dtype, c, d, h, w, k), [shape, [], h * w, set()])
-                if fpc not in entry[3]:
-                    entry[3].add(fpc)
+                entry = plan.setdefault(_skey(dtype, c, d, h, w, k), [shape, [], h * w])
                 if (conv, norm) not in entry[1]:
                     entry[1].append((conv, norm))
     return device, dtype, f"cuda:{_index(device)}", plan
@@ -737,44 +737,36 @@ def _class_key(shape: tuple) -> tuple:
 
 
 def _apply(plan: dict, records: dict, device: Any, dtype: Any) -> dict:
-    """Bind each conv's verdicts from the per-size records; returns {class: min_hw} ({class: {"d<min depth>": min_hw}}
-    for a class raced at several frames per call). Per class and frames per call, a regime with any planned size not
-    measured yet (mid-race, or skipped for memory) stays on cuDNN: a verdict never reaches an unraced size or depth."""
-    regimes: dict = {}  # (class, frames per call) -> [min depth, {hw: won}, unmeasured]
+    """Bind each conv's verdicts from the per-size records, one per conv class and raced temporal depth; returns
+    {class: min_hw} ({class: {"d<depth>": min_hw}} for a class raced at several depths). A depth with any planned size
+    not measured yet (mid-race, or skipped for memory) stays on cuDNN: a verdict never reaches an unraced size, and a
+    call takes the verdict of the deepest raced depth it reaches, never a deeper one's."""
+    depths: dict = {}  # (class, depth) -> [{hw: won}, unmeasured]
     convs: dict = {}
-    for skey, entry in plan.items():
-        shape, pairs, hw = entry[0], entry[1], entry[2]
+    for skey, (shape, pairs, hw) in plan.items():
         cls = _class_key(shape)
         rec = records.get(skey)
-        measured = isinstance(rec, dict) and isinstance(rec.get("winograd"), bool)
-        for fpc in entry[3] if len(entry) > 3 else (0,):
-            reg = regimes.setdefault((cls, fpc), [shape[1], {}, False])
-            reg[0] = min(reg[0], shape[1])
-            if measured:
-                reg[1][hw] = rec["winograd"]
-            else:
-                reg[2] = True
+        reg = depths.setdefault((cls, shape[1]), [{}, False])
+        if isinstance(rec, dict) and isinstance(rec.get("winograd"), bool):
+            reg[0][hw] = (
+                reg[0].get(hw, True) and rec["winograd"]
+            )  # two raced shapes of one area: both must win
+        else:
+            reg[1] = True
         for conv, norm in pairs:
             convs.setdefault(id(conv), (conv, norm, cls))
-    by_class: dict = {}  # class -> {min depth: min_hw}; two regimes at one depth must both allow a size
-    for (cls, _), (d, results, unmeasured) in regimes.items():
-        hw = None if unmeasured else _verdict_min_hw(results)
-        depths = by_class.setdefault(cls, {})
-        if d in depths:
-            prev = depths[d]
-            hw = None if prev is None or hw is None else max(prev, hw)
-        depths[d] = hw
+    by_class: dict = {}  # class -> {depth: min_hw}
+    for (cls, d), (results, unmeasured) in depths.items():
+        by_class.setdefault(cls, {})[d] = None if unmeasured else _verdict_min_hw(results)
     for conv, norm, cls in convs.values():
         order = sorted(by_class[cls].items(), reverse = True)  # deepest first
         (min_d, min_hw), more = order[0], tuple(order[1:])
         bind(conv, device, dtype, min_hw, act_bound(norm), min_d, more)
     return {
         cls: (
-            next(iter(depths.values()))
-            if len(depths) == 1
-            else {f"d{d}": hw for d, hw in sorted(depths.items())}
+            next(iter(v.values())) if len(v) == 1 else {f"d{d}": hw for d, hw in sorted(v.items())}
         )
-        for cls, depths in by_class.items()
+        for cls, v in by_class.items()
     }
 
 
@@ -964,7 +956,7 @@ def run_idle_job(job: _IdleJob) -> None:
             if not _wait_idle(job):
                 return
             skey = job.left[0]
-            shape, pairs = job.plan[skey][:2]
+            shape, pairs, _ = job.plan[skey]
             conv, norm = pairs[0]
             try:
                 with hold_device_off_capture(key[0]) as safe:

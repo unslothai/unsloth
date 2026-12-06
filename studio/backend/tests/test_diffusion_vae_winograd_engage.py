@@ -267,3 +267,49 @@ def test_race_one_copies_host_weights_without_moving_the_conv(monkeypatch, wino)
     rec = wino.race_one(conv, norm, (8, 4, 8, 8, 8), target, torch.bfloat16)
     assert rec == {"skip": "not eligible"} and seen == [target]
     assert conv.weight.device.type == "cpu"
+
+
+def _conv_at(
+    wino,
+    vae,
+    hw,
+    fpc = 1,
+    size = (1280, 704),
+):
+    """The residual conv whose ``fpc``-frame shape at ``size`` has spatial ``hw`` (one class spans several stages)."""
+    convs = dict((id(c), c) for c, _ in wino.resblock_convs(vae))
+    for cid, shape in wino.stage_shapes(vae, size[0], size[1], fpc).items():
+        if (shape[2], shape[3]) == hw and shape[0] == shape[4] == 16:
+            return convs[cid], shape
+    raise AssertionError(hw)
+
+
+def test_a_class_spanning_stages_keeps_each_depth_apart(monkeypatch, wino):
+    """The 16x16 class spans stages 0-2: a one-frame stage 1 call (d 4) takes the verdict raced at d 4, which here lost
+    at the stage 1 sizes, never the paired stage 1 verdict (d 6) that won."""
+    vae = _tiny_wan()
+    store = _cuda_host(monkeypatch, wino)
+    monkeypatch.setattr(wino, "_race_device", lambda v, pipe = None: (_DEV, torch.bfloat16))
+    _, _, _, plan = wino._plan_race(vae, {})
+    for skey, (shape, _, hw) in plan.items():
+        store.table[skey] = {"winograd": not (shape[1] == 4 and hw >= 60 * 104)}
+    wino.bind_at_load(vae, start = False)
+    _route_probe(monkeypatch, wino)
+    stage1, shape = _conv_at(wino, vae, (88, 160))
+    assert shape[1] == 4
+    assert (
+        wino.maybe_conv(stage1, _X((1, 16, 4, 88, 160))) is None
+    )  # one-frame stage 1: its depth lost
+    assert (
+        wino.maybe_conv(stage1, _X((1, 16, 6, 88, 160))) == "wino-out"
+    )  # paired stage 1: raced at d 6, won
+    stage2, _ = _conv_at(wino, vae, (176, 320))
+    assert wino.maybe_conv(stage2, _X((1, 16, 6, 176, 320))) == "wino-out"
+    assert wino.maybe_conv(stage2, _X((1, 16, 10, 176, 320))) == "wino-out"
+
+
+def test_unindexed_execution_device_is_pinned_at_load(monkeypatch, wino):
+    vae = _tiny_wan()
+    monkeypatch.setattr(wino, "_index", lambda device: 1)
+    dev, dtype = wino._race_device(vae, types.SimpleNamespace(_execution_device = "cuda"))
+    assert dev == torch.device("cuda", 1) and dtype == torch.bfloat16
