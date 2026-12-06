@@ -137,6 +137,19 @@ def test_default_merged_prompt_keeps_the_input_column():
     assert users == ["What is 2+2?", "Capital of France?"]
 
 
+def test_empty_dataset_with_conversations_is_returned_untouched():
+    from datasets import Dataset
+    dataset = Dataset.from_dict({"conversations": [], "instruction": [], "output": []})
+    assert _load_to_sharegpt()(dataset) is dataset
+
+
+def test_nonempty_sharegpt_dataset_still_raises():
+    from datasets import Dataset
+    dataset = Dataset.from_dict({"conversations": [[{"from": "human", "value": "hi"}]]})
+    with pytest.raises(TypeError, match = "already in ShareGPT format"):
+        _load_to_sharegpt()(dataset)
+
+
 def test_default_merged_prompt_with_renamed_columns():
     from datasets import Dataset
 
