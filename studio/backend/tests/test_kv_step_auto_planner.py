@@ -51,9 +51,10 @@ def _dense_backend(
     native_ctx: int = TARGET,
     architecture: str = "llama",
     head: int = 128,
+    memory = None,
 ):
     tmp_path.mkdir(parents = True, exist_ok = True)
-    backend, gguf = placement._backend(tmp_path, vulkan = False, memory = _CARD)
+    backend, gguf = placement._backend(tmp_path, vulkan = False, memory = memory or _CARD)
     backend._get_gguf_size_bytes = lambda _path: int(weights_gib * GIB)
 
     def read(_path):
@@ -159,6 +160,14 @@ def test_an_explicit_context_steps_instead_of_offloading(tmp_path, monkeypatch):
     assert _kv(cmd) == ("q8_0", "q8_0") and _ctx(cmd) == TARGET, cmd
     assert _flag(cmd, "--fit") == "off", cmd
     assert _kv(off) == (None, None) and _ctx(off) == TARGET and _flag(off, "--fit") == "on", off
+
+
+def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path):
+    two = [(0, 48_000, 49_152), (1, 48_000, 49_152)]
+    _, cmd = _plan(tmp_path, 20, n_ctx = TARGET, backend_kwargs = dict(memory = two))
+
+    assert _kv(cmd) == (None, None), cmd
+    assert _ctx(cmd) == TARGET and _flag(cmd, "--fit") == "off", cmd
 
 
 def test_a_step_that_buys_no_context_is_not_taken(tmp_path):
@@ -462,6 +471,14 @@ def test_an_unstepped_load_reports_its_own_type(
     assert fields["cache_type_kv"] == requested
     assert fields["effective_cache_type_kv"] == effective
     assert fields["cache_type_kv_auto_stepped"] is False
+
+
+def test_a_mixed_running_pair_reports_no_single_type(tmp_path):
+    backend, cmd = _plan(tmp_path, 2, extra_args = ("-ctk", "q8_0", "-ctv", "q4_0"))
+    assert _flag(cmd, "-ctk") == "q8_0" and _flag(cmd, "-ctv") == "q4_0", cmd
+
+    assert backend.effective_cache_type_kv is None
+    assert backend.cache_type_kv_auto_stepped is False
 
 
 def test_the_same_settings_again_reuse_the_stepped_server(tmp_path):

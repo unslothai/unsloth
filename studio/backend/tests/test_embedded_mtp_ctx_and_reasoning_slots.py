@@ -166,6 +166,7 @@ def _spilled(
     n_ctx = 0,
     per_slot_gib = 1.0,
     host_gib = 64,
+    n_parallel = 4,
 ):
     """33 GB on a 24 GB card; KV is 25 KiB a token (unified) plus ``per_slot_gib`` per slot."""
     backend, gguf = placement._moe_backend(
@@ -194,7 +195,7 @@ def _spilled(
 
     backend._read_gguf_metadata = read_reasoning
     result = placement._launch(
-        backend, gguf, n_ctx = n_ctx, n_parallel = 4, n_parallel_from_default = from_default
+        backend, gguf, n_ctx = n_ctx, n_parallel = n_parallel, n_parallel_from_default = from_default
     )
     return backend, result
 
@@ -269,6 +270,20 @@ def test_a_dense_spill_reaches_the_reasoning_floor_when_host_ram_holds_it(
     # One clear line names the limit and a smaller quant, only when the floor is out of reach.
     limited = "a smaller quant" in capsys.readouterr().out.lower()
     assert limited is (reasoning and host_gib < 8)
+
+
+def test_a_slot_cut_keeps_the_host_approved_floor(tmp_path, _moe_cache_host, monkeypatch):
+    # f16 pinned and a small MoE share: the 32K comes from the host check, not the MoE search.
+    monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
+    monkeypatch.setattr(lc, "_SPILLED_MOE_CTX_SHARE", 0.01)
+    (tmp_path / "default").mkdir()
+    (tmp_path / "one").mkdir()
+    _, cut = _spilled(tmp_path / "default", per_slot_gib = 0.0)
+    _, one = _spilled(tmp_path / "one", per_slot_gib = 0.0, n_parallel = 1, from_default = False)
+
+    assert placement._launched(one, "-c") == str(lc._REASONING_SLOT_CTX_FLOOR), one["cmd"]
+    assert placement._launched(cut, "--parallel") == "1", cut["cmd"]
+    assert placement._launched(cut, "-c") == placement._launched(one, "-c"), cut["cmd"]
 
 
 def test_an_explicit_context_keeps_the_default_slots(tmp_path, _moe_cache_host):

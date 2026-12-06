@@ -31012,6 +31012,7 @@ class LlamaCppBackend:
                                 _mtp_eff_n_max
                             nonlocal _spilled_ctx_floor, max_available_ctx, _ctx_capped_for_vram
                             nonlocal _ctx_before_fit, _spilled_moe_ctx_at
+                            _spilled_moe_ctx_at = None
                             # Rank by the active pin fraction so the order matches the fit budget.
                             pin_fraction = _pin_fraction
                             # Max _reserve_at ask: a short card must not hide an iGPU that fits.
@@ -31285,6 +31286,12 @@ class LlamaCppBackend:
                                                 max_available_ctx = max(
                                                     max_available_ctx or 0, _floor_t
                                                 )
+                                                # Fewer slots only shrink the spill: slot searches keep it.
+                                                _spilled_moe_ctx_at = (
+                                                    lambda _f = _spilled_moe_ctx_at, _t = _floor_t: max(
+                                                        _t, _f()
+                                                    )
+                                                )
                                             elif not quiet:
                                                 logger.info(
                                                     "Context is limited to %d tokens on this GPU: host RAM "
@@ -31295,6 +31302,32 @@ class LlamaCppBackend:
                                                     _floor_t,
                                                     _floor_t,
                                                 )
+
+                        def _explicit_placement() -> tuple:
+                            """(GPU indices, --fit on) for the requested context at the current KV type."""
+                            requested_total = (
+                                model_size_fit
+                                + _kv_bytes(effective_ctx)
+                                + _mtp_bytes(effective_ctx)
+                                + _cc_bytes(effective_ctx)
+                            )
+                            # Compute buffer replicates per GPU in a layer split; re-checked at that rate.
+                            return self._select_gpus_split_aware(
+                                requested_total,
+                                gpus,
+                                usable_fraction = _pin_fraction,
+                                total_by_idx = total_by_idx,
+                                per_device_overhead_bytes = _pipeline_overhead_bytes
+                                + _cc_bytes(effective_ctx),
+                                min_gpus = _layer_min_gpus,
+                                split_extra_bytes = _cc_split_extra(effective_ctx),
+                                shared = _shared_gpus,
+                                integrated = _integrated_gpus,
+                                prefer_discrete = bool(_tier_gpus),
+                                discount_prefixes = _discount_prefixes,
+                                discrete_size_bytes = requested_total - _discrete_host_only(),
+                                shared_gpu_ids = _shared_gpu_ids,
+                            )
 
                         # The KV step runs before the cap sweep and fit below, which plan at the type it picks.
                         _kv_step_target = _kv_step_target_ctx(requested_ctx, effective_ctx)
@@ -31342,6 +31375,11 @@ class LlamaCppBackend:
                                     (kv_type, kv_type) if kv_type else _kv_step_base_types
                                 )
                                 try:
+                                    # An explicit context fitting a card set at this type reaches
+                                    # it; else the walk prices what it holds.
+                                    if explicit_ctx and not _explicit_placement()[1]:
+                                        _kv_step_spilled[kv_type] = False
+                                        return effective_ctx
                                     _auto_walk(quiet = True)
                                     _kv_step_spilled[kv_type] = bool(use_fit)
                                     return effective_ctx
@@ -31488,29 +31526,7 @@ class LlamaCppBackend:
                                 max_available_ctx = min(_AUTO_OFFLOAD_CTX, native_ctx_for_cap)
 
                         if explicit_ctx:
-                            requested_total = (
-                                model_size_fit
-                                + _kv_bytes(effective_ctx)
-                                + _mtp_bytes(effective_ctx)
-                                + _cc_bytes(effective_ctx)
-                            )
-                            # Compute buffer replicates per GPU in a layer split; re-checked at that rate.
-                            gpu_indices, use_fit = self._select_gpus_split_aware(
-                                requested_total,
-                                gpus,
-                                usable_fraction = _pin_fraction,
-                                total_by_idx = total_by_idx,
-                                per_device_overhead_bytes = _pipeline_overhead_bytes
-                                + _cc_bytes(effective_ctx),
-                                min_gpus = _layer_min_gpus,
-                                split_extra_bytes = _cc_split_extra(effective_ctx),
-                                shared = _shared_gpus,
-                                integrated = _integrated_gpus,
-                                prefer_discrete = bool(_tier_gpus),
-                                discount_prefixes = _discount_prefixes,
-                                discrete_size_bytes = requested_total - _discrete_host_only(),
-                                shared_gpu_ids = _shared_gpu_ids,
-                            )
+                            gpu_indices, use_fit = _explicit_placement()
                             # No silent shrink: effective_ctx stays requested_ctx. -nkvo keeps the cache on the host, so overflow is not real.
                             if (
                                 use_fit
@@ -39392,6 +39408,14 @@ class LlamaCppBackend:
                     _last_spawn_cmd,
                     env,
                 )
+                if self._effective_cache_type_kv is not None:
+                    # Flash-attention recovery can relaunch with an f16 V: report the running pair.
+                    _ek, _ev = self._effective_cache_types
+                    self._effective_cache_type_kv = _ek if _ek == _ev else None
+                    self._cache_type_kv_auto_stepped = (
+                        self._cache_type_kv_auto_stepped
+                        and self._effective_cache_type_kv is not None
+                    )
                 # Requested pair is kept beside the launched one: launch rewrites (no --flash-attn,
                 # flash-attn crash recovery) reset quantized V to f16, so the matcher needs it or
                 # repeat loads are rejected.
