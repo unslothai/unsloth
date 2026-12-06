@@ -8,6 +8,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -251,7 +252,8 @@ def test_bnb_multi_tensor_seeds_follow_the_kernel_probe(monkeypatch):
         def update_step(self, group, p, gindex, pindex):
             return None
 
-    p = torch.nn.Parameter(torch.zeros(4, dtype = torch.bfloat16, device = "meta"))
+    # active() reads only dtype and device: a stand-in carries a CUDA device on hosts without one
+    p = types.SimpleNamespace(dtype = torch.bfloat16, device = torch.device("cuda", 0))
     opt = Opt([p])
     sr._wrap_bitsandbytes(opt, {id(p)}, 1234)
     seed_for = vars(opt)["_unsloth_sr_seed_for"]
@@ -260,3 +262,30 @@ def test_bnb_multi_tensor_seeds_follow_the_kernel_probe(monkeypatch):
     assert seed_for.active()
     monkeypatch.setattr(sr, "_triton_ok", lambda device: False)
     assert not seed_for.active()
+
+
+@pytest.mark.parametrize("case", ["meta", "compiling", "tracing"])
+def test_bnb_seed_probe_skips_non_cuda_and_tracing(monkeypatch, case):
+    # The probe launches CUDA kernels: a non-CUDA weight, or a compile / fake-tensor trace, must not reach it.
+    sr = _load("_bf16_sr_subnormal_seed_probe")
+
+    class Opt:
+        def __init__(self, params):
+            self.param_groups = [{"params": params}]
+
+        def update_step(self, group, p, gindex, pindex):
+            return None
+
+    device = torch.device("meta") if case == "meta" else torch.device("cuda", 0)
+    p = types.SimpleNamespace(dtype = torch.bfloat16, device = device)
+    opt = Opt([p])
+    sr._wrap_bitsandbytes(opt, {id(p)}, 1234)
+    probed = []
+    monkeypatch.setattr(sr, "_bnb_fused_enabled", lambda: True)
+    monkeypatch.setattr(sr, "_triton_ok", lambda device: probed.append(device) or True)
+    if case == "compiling":
+        monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    if case == "tracing":
+        monkeypatch.setattr(sr, "_tracing", lambda: True)
+    assert not vars(opt)["_unsloth_sr_seed_for"].active()
+    assert probed == []

@@ -74,6 +74,45 @@ def test_stochastic_rounding_specials():
     assert o[6].isnan() and o[7] == 2.5
 
 
+def test_sr_kernel_leaves_per_step_arguments_unspecialised():
+    # seed changes every step and scale / offset every row: specialising them recompiles mid run
+    kernel = _reduce_module()._get_sr_kernel()
+    if not kernel:
+        pytest.skip("triton unavailable")
+    fn = kernel[1]
+    names = [getattr(p, "name", p) for p in fn.params]
+    skipped = {names[i] if isinstance(i, int) else i for i in fn.do_not_specialize}
+    assert {"scale_ptr", "seed", "offset"} <= skipped
+
+
+def _kernel_variants(fn):
+    caches = getattr(fn, "device_caches", None)
+    if caches is not None:
+        return sum(len(c[0]) for c in caches.values())
+    return sum(len(c) for c in fn.cache.values())
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
+def test_sr_kernel_compiles_once_across_steps():
+    m = _reduce_module()
+    kernel = m._get_sr_kernel()
+    if not kernel:
+        pytest.skip("triton unavailable")
+    fn = kernel[1]
+    g = torch.Generator().manual_seed(0)
+    src = torch.randn(4, 4096, device = "cuda")
+    dst = torch.empty(4, 4096, device = "cuda", dtype = torch.float16)
+    scales = torch.rand(4, device = "cuda") + 0.5
+    m._stochastic_round_(dst, src, g, scales)
+    before = _kernel_variants(fn)
+    for _ in range(64):  # 64 fresh seeds, four rows each
+        m._stochastic_round_(dst, src, g, scales)
+    assert m._sr_kernel is kernel
+    assert _kernel_variants(fn) == before
+    assert torch.allclose(dst.float(), src * scales[:, None], rtol = 2e-3, atol = 1e-6)
+
+
 def test_switch(monkeypatch):
     m = _reduce_module()
     monkeypatch.delenv("UNSLOTH_FSDP2_REDUCE_SR", raising = False)

@@ -144,7 +144,8 @@ def _get_sr_kernel():
             _sr_kernel = False
             return False
 
-        @triton.jit
+        # A fresh random seed every step, and per-row scale / offset: unspecialised, so no step recompiles.
+        @triton.jit(do_not_specialize = ["scale_ptr", "seed", "offset"])
         def _kernel(
             src, dst, scale_ptr, n, seed, offset,
             BLOCK: tl.constexpr, MANT: tl.constexpr, MIN_EXP: tl.constexpr, HAS_SCALE: tl.constexpr,
