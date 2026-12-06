@@ -310,6 +310,10 @@ def _chunk_safe(optimizer):
     # size gradients hidden between chunks can no longer be put back on it.
     if any(group.get("weight_quant", False) for group in optimizer.param_groups):
         return False
+    # Muon on FSDP2 shards runs collectives inside its step: per-rank chunks would pair different calls and hang.
+    unsafe = getattr(_innermost(optimizer), "_unsloth_chunk_unsafe", None)
+    if callable(unsafe) and unsafe():
+        return False
     return _grad_only_step(optimizer) or _group_replay_step(optimizer)
 
 
