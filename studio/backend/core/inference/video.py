@@ -6228,8 +6228,19 @@ def _video_offload_vram_floor_mib(
         if isinstance(vae, torch.nn.Module) and ltx2_vae_encoder_parks(vae, policy):
             # on the host except while an image is encoded, before the connectors and the DiT run
             seen |= {id(t) for t in chain(vae.encoder.parameters(), vae.encoder.buffers())}
+        # Components parked resident on a second card beside the stream carry no hook but hold none of this card.
+        from .diffusion_multigpu import parked_components
+
+        planned_away = getattr(plan, "parked_components", None)
+        away = set(
+            parked_components(pipe)
+            if applied
+            else planned_away
+            if isinstance(planned_away, (tuple, list))
+            else ()
+        )
         for name, module in components.items():
-            if not isinstance(module, torch.nn.Module):
+            if not isinstance(module, torch.nn.Module) or str(name) in away:
                 continue
             total = 0
             for tensor in chain(module.parameters(), module.buffers()):
