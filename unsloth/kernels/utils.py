@@ -1684,13 +1684,14 @@ def _gemv_rows_cap(device):
 # fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
 # sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
 # sm120 GeForce (RTX 5090, Qwen3-4B QLoRA decode, bf16): above the GEMV cap up to 8 rows, 6.6% faster end to end at
-# batch 8 and 1.1% slower at 16; RTX PRO Blackwell unmeasured.
+# batch 8 and 1.1% slower at 16, where bitsandbytes fuses: smaller cards (RTX 5050 to 5080, <= 84 SMs) dequantize
+# small weights in bitsandbytes (slower than ours); RTX PRO Blackwell unmeasured.
 # Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice).
 _BNB_GEMM_4BIT_ARCH_RULES = {
     (7, 5): (16, False, False),
     (8, 6): (16, True, True),
     (8, 9): (64, True, True),
-    (12, 0): (8, True, False),
+    (12, 0): (8, True, True),
 }
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
@@ -1781,12 +1782,16 @@ def _bnb_gemm_4bit_device_rule(device):
             if not _is_rocm_torch(torch):
                 cap = tuple(torch.cuda.get_device_capability(device))
                 gbs = _memory_gbs(device) if cap == (8, 9) else None
-                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64.
-                if cap in _BNB_GEMM_4BIT_ARCHS and not (
-                    cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS)
+                forced = os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1"
+                # Forced on, an sm89 card the bandwidth rule rejects gets the 16-row rule, not 64, and a non
+                # GeForce sm86 / sm120 card (A10, RTX PRO 6000) not the GeForce one.
+                if (
+                    cap in _BNB_GEMM_4BIT_ARCHS
+                    and not (cap == (8, 9) and (gbs is None or gbs > _BNB_GEMM_4BIT_SM89_MAX_GBS))
+                    and not (forced and cap in ((8, 6), (12, 0)) and not _is_geforce_device(device))
                 ):
                     rule = _BNB_GEMM_4BIT_ARCH_RULES.get(cap, rule)
-                    if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1":
+                    if forced:
                         rule = (rule[0], True, False)
         except Exception:
             pass
@@ -2363,7 +2368,7 @@ def fast_linear_forward(
         and X.dtype is torch.float16
         and X.is_cuda
         and _bnb_gemm_4bit_device_ok(X.device)
-        # Only where bitsandbytes takes every fp16 batch up to the rule's rows (T4, sm120 GeForce).
+        # Only where bitsandbytes takes every fp16 batch up to the rule's rows (T4).
         and not _bnb_gemm_4bit_device_rule(X.device)[2]
         and bsz <= _bnb_gemm_4bit_device_rule(X.device)[0]
         and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
