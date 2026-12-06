@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native-format Z-Image LoRAs (fused ``attention.qkv`` / ``attention.out``) land on to_q / to_k / to_v / to_out.0."""
-
 from __future__ import annotations
 
 import pytest
@@ -22,7 +20,6 @@ FAMILY = "z-image"
 ENV = "UNSLOTH_DIFFUSION_ZIMAGE_NATIVE_LORA"
 DIM, RANK, ALPHA = 32, 4, 2.0
 BLOCKS = ("layers.0", "layers.1", "noise_refiner.0", "context_refiner.0")
-# (native module, its rows): every block's fused attention plus an FFN layer diffusers already maps.
 MODULES = (("attention.qkv", 3 * DIM), ("attention.out", DIM), ("feed_forward.w1", None))
 
 
@@ -78,7 +75,6 @@ def _native(
     down_up,
     prefix = "diffusion_model.",
 ):
-    """The reference UI's native save: fused names, ``.alpha`` per module, as ``lora_down/up`` or ``lora_A/B``."""
     a_name, b_name = ("lora_down", "lora_up") if down_up else ("lora_A", "lora_B")
     sd = {}
     for stem, (a, b) in pairs.items():
@@ -89,7 +85,6 @@ def _native(
 
 
 def _split_pairs(pairs):
-    """``module -> (A, B)`` in diffusers' names with ``B @ A`` the same delta: q / k / v share the fused ``A``."""
     out = {}
     for stem, (a, b) in pairs.items():
         b = b * (ALPHA / RANK)
@@ -112,7 +107,6 @@ def _diffusers_split(pairs):
 
 
 def _kohya(pairs):
-    """kohya-style ``lora_unet_`` with split to_q / to_k / to_v and to_out_0, which diffusers already converts."""
     sd = {}
     for stem, (a, b) in _split_pairs(pairs).items():
         name = "lora_unet_" + stem.replace(".", "_")
@@ -168,7 +162,6 @@ def test_native_matches_the_diffusers_split_of_the_same_adapter(tmp_path, monkey
 
 @pytest.mark.parametrize("layout", ["diffusers_split", "kohya"])
 def test_other_layouts_load_by_path_unchanged(tmp_path, monkeypatch, layout):
-    """diffusers-format and ``lora_unet_`` files never reach the rewrite: the same path goes to diffusers."""
     monkeypatch.delenv(ENV, raising = False)
     pairs = _pairs()
     path = _save(tmp_path, (_diffusers_split if layout == "diffusers_split" else _kohya)(pairs))
@@ -216,7 +209,6 @@ def test_kill_switch_restores_the_diffusers_path(tmp_path, monkeypatch, value):
     )
     got = _deltas(_load(path))
     assert sources == [path]
-    # diffusers leaves the fused qkv unsplit, so PEFT drops it: no to_q / to_k / to_v delta
     assert not any(m.endswith(("to_q", "to_k", "to_v")) for m in got)
 
 

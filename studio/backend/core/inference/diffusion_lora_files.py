@@ -45,9 +45,7 @@ _QWEN21_GATE_UP = re.compile(
     r"^(.*\.img_mlp\.)gate_up\.(lora_[AB]\.(?:weight|bias)|lora_magnitude_vector(?:\.weight)?|dora_scale)$"
 )
 ZIMAGE_FAMILY = "z-image"
-# The reference UI's native Z-Image LoRAs name the checkpoint's fused ``attention.qkv`` ([Q; K; V] rows) and
-# ``attention.out``; diffusers' model has ``to_q`` / ``to_k`` / ``to_v`` and ``to_out.0``. Its converter leaves ``qkv``
-# whole (PEFT drops it with only a log line) and raises on ``out`` saved as ``lora_A`` / ``lora_B`` with an ``.alpha``.
+# Native Z-Image LoRAs fuse qkv/out: diffusers keeps qkv unsplit (PEFT drops it), raises on out as lora_A/B + .alpha.
 ZIMAGE_NATIVE_LORA_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_NATIVE_LORA"
 _ZIMAGE_NATIVE = re.compile(
     r"^(?:diffusion_model\.|model\.diffusion_model\.|transformer\.)"
@@ -993,8 +991,7 @@ def _load_ideogram4(pipe: Any, path: str, name: str) -> None:
 
 
 def _zimage_native_blocks(keys: list) -> Optional[set]:
-    """The attention blocks holding native ``qkv`` / ``out`` LoRA pairs; None when there are none, or when a block
-    also names ``to_q`` / ``to_k`` / ``to_v`` / ``to_out`` (two deltas for one layer: left to diffusers as before)."""
+    """Blocks with native qkv / out pairs; None if there are none or a block also has split to_* names (two deltas)."""
     native = {m.group(1) for m in map(_ZIMAGE_NATIVE.match, keys) if m is not None}
     if not native:
         return None
@@ -1003,8 +1000,6 @@ def _zimage_native_blocks(keys: list) -> Optional[set]:
 
 
 def zimage_native_lora(state: dict, metadata: Optional[dict] = None) -> dict:
-    """``qkv`` as ``to_q`` / ``to_k`` / ``to_v`` (``A`` shared, ``B``'s rows split in thirds) and ``out`` as
-    ``to_out.0``, with ``.alpha`` (else ``metadata``'s scale) folded into ``lora_B``, every key under ``diffusion_model.``."""
     normalized = normalize_lora(state, ZIMAGE_FAMILY, metadata)
     out: dict = {}
     for key, value in normalized.items():
@@ -1035,8 +1030,6 @@ def zimage_native_lora(state: dict, metadata: Optional[dict] = None) -> dict:
 
 
 def _load_zimage(pipe: Any, path: str, name: str) -> bool:
-    """Loads a native-format Z-Image LoRA (fused ``attention.qkv`` / ``attention.out``) through
-    :func:`zimage_native_lora`; False, with nothing loaded, for any other file."""
     if (os.environ.get(ZIMAGE_NATIVE_LORA_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -1046,7 +1039,7 @@ def _load_zimage(pipe: Any, path: str, name: str) -> bool:
         return False
     try:
         keys = _lora_keys(path)
-    except Exception:  # noqa: BLE001 - not a safetensors file: diffusers' loader reports it as before
+    except Exception:  # noqa: BLE001 - not safetensors: diffusers reports the error
         return False
     blocks = _zimage_native_blocks(keys)
     if blocks is None:
