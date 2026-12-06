@@ -147,19 +147,33 @@ def _sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Optional[P
     root = Path(project["rootPath"])
     sources.append(((root / "AGENTS.md", root / "CLAUDE.md"), None))
     # Where the chat's tools run, so the model can keep notes there; after the user's file, which it refines.
+    folder = project_folder(project)
+    if folder is not None:
+        sources.append(((folder / "AGENTS.md", folder / "CLAUDE.md"), folder))
+    return sources
+
+
+def project_folder(project: Optional[dict]) -> Optional[Path]:
+    """The folder a project's tools run in: its working folder, else its sandbox; None when there is none."""
+    # Host project folders are single-user only (see tools._get_project_workdir).
+    if (
+        not project
+        or project.get("archived")
+        or not is_owner_context()
+        or not project.get("rootPath")
+    ):
+        return None
     from storage.studio_db import available_project_working_folder
 
     working = available_project_working_folder(project)
     if working:
-        folder = Path(working)
-        sources.append(((folder / "AGENTS.md", folder / "CLAUDE.md"), folder))
-        return sources
+        return Path(working)
     sandbox_path = project.get("sandboxPath")
     # Same containment tools._get_project_workdir requires before running anything there.
+    root = project["rootPath"]
     if sandbox_path and os.path.realpath(sandbox_path).startswith(os.path.realpath(root) + os.sep):
-        sandbox = Path(sandbox_path)
-        sources.append(((sandbox / "AGENTS.md", sandbox / "CLAUDE.md"), sandbox))
-    return sources
+        return Path(sandbox_path)
+    return None
 
 
 def agents_md_text(project: Optional[dict]) -> str:
