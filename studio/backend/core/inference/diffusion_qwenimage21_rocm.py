@@ -12,6 +12,9 @@ from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 QUERY_CHUNK_ENV = "UNSLOTH_QWEN_IMAGE_ROCM_QUERY_CHUNKING"
+# "0" chunks INT8-routed queries again; by default a query the INT8 route takes whole is never chunked, since every
+# 512-row chunk is below the route's token floor and would fall back to SDPA.
+INT8_FULL_QUERY_ENV = "UNSLOTH_QWEN_IMAGE_ROCM_INT8_FULL_QUERY"
 QUERY_CHUNK_SIZE = 512
 MIN_QUERY_TOKENS = 8192
 # gfx1151 and gfx1201 are measured; gfx1200 runs gfx1201's AOTriton kernels and tuning.
@@ -66,6 +69,36 @@ def _can_chunk(processor, attn, hidden_states, attention_mask, segments, key_val
     )
 
 
+def _current_dispatch() -> Any:
+    """diffusers' ``dispatch_attention_fn`` as the module holds it now: the INT8 route swaps it in after the class is
+    built, so a closure captured at class creation would bypass the route."""
+    from diffusers.models.transformers import transformer_qwenimage21 as q21_module
+    return q21_module.dispatch_attention_fn
+
+
+def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: Any) -> bool:
+    """True when ``dispatch`` is the INT8 routing wrapper and its route takes this whole call (chunks would not)."""
+    backend = kwargs.get("backend")
+    if (
+        backend is None
+        or type(backend) is str
+        or not getattr(dispatch, "_unsloth_int8_dispatch", False)
+    ):
+        return False
+    setting = (os.environ.get(INT8_FULL_QUERY_ENV) or "1").strip().lower()
+    if setting in ("0", "false", "off", "no"):
+        return False
+    from .diffusion_int8_attention_dispatch import Int8Route, _cached_reason
+
+    if not isinstance(backend, Int8Route):
+        return False
+    # the same verdict, cached per signature, that the wrapper reaches for this call
+    return (
+        _cached_reason(backend, (query, key, value), {**kwargs, "backend": backend.incumbent})
+        is None
+    )
+
+
 def _chunk_attention(query: Any, key: Any, value: Any, dispatch: Any, **kwargs: Any) -> Any:
     import torch
     return torch.cat(
@@ -83,10 +116,12 @@ def _processor_class() -> type:
     from diffusers.models.transformers.transformer_qwenimage21 import (
         QwenImage21AttnProcessor,
         _qwenimage21_prepare_qkv,
-        dispatch_attention_fn,
     )
 
     class ChunkedQwenImage21AttnProcessor(QwenImage21AttnProcessor):
+        # reads dispatch_attention_fn through _current_dispatch, which the INT8 route's code scan cannot see
+        _calls_dispatch_attention_fn = True
+
         def __call__(
             self,
             attn,
@@ -114,16 +149,17 @@ def _processor_class() -> type:
             query, key, value, seq_len_q = _qwenimage21_prepare_qkv(
                 attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
             )
-            output = _chunk_attention(
-                query,
-                key,
-                value,
-                dispatch_attention_fn,
-                attn_mask = None,
-                dropout_p = 0.0,
-                backend = self._attention_backend,
-                parallel_config = self._parallel_config,
-            )
+            dispatch = _current_dispatch()
+            kwargs = {
+                "attn_mask": None,
+                "dropout_p": 0.0,
+                "backend": self._attention_backend,
+                "parallel_config": self._parallel_config,
+            }
+            if int8_takes_whole(dispatch, query, key, value, **kwargs):
+                output = dispatch(query, key, value, **kwargs)
+            else:
+                output = _chunk_attention(query, key, value, dispatch, **kwargs)
             output = output[:, :seq_len_q].flatten(2, 3).type_as(query)
             return attn.to_out[1](attn.to_out[0](output))
 
