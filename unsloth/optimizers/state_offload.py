@@ -88,8 +88,16 @@ def _tile_enabled():
 _TILEABLE_STEP_MODULES = ("torch.optim.adam", "torch.optim.adamw")
 
 
+# torch's step hook wrapper; a user @functools.wraps(Parent.step) override also copies .hooked and __wrapped__.
+_PROFILE_STEP_CODE = torch.optim.Optimizer.profile_hook_step(lambda self: None).__code__
+
+
+def _is_profile_hook(step):
+    return getattr(step, "__code__", None) is _PROFILE_STEP_CODE
+
+
 def _unhooked(step):
-    while getattr(step, "hooked", False) and getattr(step, "__wrapped__", None) is not None:
+    while _is_profile_hook(step) and getattr(step, "__wrapped__", None) is not None:
         step = step.__wrapped__
     return step
 
@@ -300,7 +308,7 @@ def _unhooked_step(optimizer):
         if own is not None:
             return own
     step = type(optimizer).step
-    if getattr(step, "hooked", False):
+    if _is_profile_hook(step):
         step = getattr(step, "__wrapped__", step)
     return step
 
