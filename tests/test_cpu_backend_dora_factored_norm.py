@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: PEFT's DoRA forward takes the factored row norm, as on the GPU stack.
-
-PEFT rebuilds the dense W + s * B @ A for the DoRA row norm on every forward. models/_utils.py swaps in the
-factored norm (kernels/dora.py) at import, but the CPU backend never imports that module, so CPU DoRA training
-kept the dense rebuild (about 5x a plain LoRA step on Qwen3-0.6B).
-"""
 
 from __future__ import annotations
 
@@ -136,10 +130,8 @@ def test_cpu_backend_dora_takes_the_factored_norm():
     probe = _cpu_probe()
     assert probe["patched"], "the CPU backend left PEFT's dense DoRA norm in place"
     assert probe["factored_calls"] >= 1
-    # Same forward and gradients as PEFT's dense norm (the factored norm is the more accurate of the two).
     assert probe["out_rel"] < 2e-2, probe
     assert max(probe["grad_rel"]) < 3e-2, probe
-    # Loaded by file: the GPU model stack and kernel package stay out of the CPU backend.
     gpu = [
         m
         for m in probe["modules"]

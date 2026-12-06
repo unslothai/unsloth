@@ -81,9 +81,7 @@ def _load_by_file(alias, *parts):
 
 
 def _patch_cpu_dora_factored_norm():
-    # PEFT's DoRA forward rebuilds the dense W + s * B @ A for its row norm on every call (twice per step under
-    # gradient checkpointing). The GPU stack swaps in the factored norm when models/_utils.py imports; the CPU
-    # backend never imports that module, so apply the same patch here. UNSLOTH_DORA_FACTORED_NORM=0 turns it off.
+    # GPU applies this patch via models/_utils.py, which CPU never imports. UNSLOTH_DORA_FACTORED_NORM=0 disables it.
     try:
         dora = _load_by_file("_cpu_dora", "kernels", "dora.py")
         # The traced NF4 dequant helpers import unsloth.utils, which pulls in the GPU model stack.
