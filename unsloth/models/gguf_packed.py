@@ -834,9 +834,12 @@ class UnslothGGUFLinear(nn.Linear):
                 if dtype.is_floating_point:
                     self.compute_dtype = dtype
                 return result
-            _restore_gguf_packed(self)
+            # Any other move: the host blocks go straight to the target (no copy back to the old GPU first).
+            self.__dict__.pop("_unsloth_gguf_packed_home", None)
+            self.__dict__.pop("_unsloth_gguf_packed_host", None)
+            _GGUF_OFFLOADED_LAYERS.discard(self)
         packed = self._parameters.get("weight_packed")
-        device = None if packed is None else packed.device
+        device = home if home is not None else (None if packed is None else packed.device)
         result = super()._apply(fn, *args, **kwargs)
         if dtype.is_floating_point:
             self.compute_dtype = dtype

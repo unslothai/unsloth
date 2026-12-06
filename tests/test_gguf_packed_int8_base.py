@@ -1079,3 +1079,20 @@ def test_replan_restores_only_the_swapped_layers_after_freeing_their_codes(monke
     )
     assert "_unsloth_gguf_packed_home" not in swapped.__dict__
     assert swapped.__dict__["_unsloth_gguf_int8_ok"] is False
+
+
+def test_other_device_move_goes_straight_from_host_ram(monkeypatch, fake):
+    m = _really_offloaded(monkeypatch, _packed_linear())
+    m.__dict__["_unsloth_gguf_packed_home"] = torch.device(
+        "meta"
+    )  # the old GPU: nothing may be copied back to it
+    monkeypatch.setattr(
+        gp, "_restore_gguf_packed", lambda *a, **k: pytest.fail("copied back to the old device")
+    )
+    m.to("cpu")
+    assert m.weight_packed.device.type == "cpu" and "_unsloth_gguf_packed_home" not in m.__dict__
+    assert m not in gp._GGUF_OFFLOADED_LAYERS
+    assert (
+        "_unsloth_gguf_int8_codes" not in m.__dict__
+        and m.__dict__["_unsloth_gguf_int8_ok"] is False
+    )
