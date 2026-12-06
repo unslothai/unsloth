@@ -838,6 +838,12 @@ def test_a_dynamo_off_win_is_served_with_dynamo_off_and_nothing_else_is(monkeypa
     assert (
         engine._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
     ), "never under a background compile"
+    engine._bg_compile_running = lambda: False
+    monkeypatch.setattr(diffusion_module.bg_compile, "any_compiling", lambda: True)
+    assert (
+        engine._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
+    ), "never under another backend's (video) background compile"
+    monkeypatch.setattr(diffusion_module.bg_compile, "any_compiling", lambda: False)
     plain = _engine(speed_optims = ())
     assert plain._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
 

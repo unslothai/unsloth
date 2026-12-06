@@ -844,3 +844,68 @@ def test_moe_layers_on_cpu_keep_the_qwen4_default_depth(tmp_path, spec_type):
     assert "--n-cpu-moe" in cmd, cmd
     assert _flag(cmd, "--spec-type") == "draft-mtp", cmd
     assert _flag(cmd, "--spec-draft-n-max") == str(lc._QWEN4_MTP_DRAFT_N_MAX), cmd
+
+
+def _rocm_without_torch(monkeypatch, signal):
+    """A chat-only AMD install: no torch, so only llama-server's backend or the host says ROCm."""
+    import utils.llama_cpp_freshness as freshness
+    import utils.llama_cpp_path_settings as path_settings
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    backends = {"hip_lib": {"cpu", "hip"}, "cuda_lib": {"cpu", "cuda"}}.get(signal, set())
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset(backends))
+    )
+    marker = {"backend": "rocm"} if signal == "rocm_marker" else None
+    monkeypatch.setattr(freshness, "read_install_marker", lambda *a, **k: marker)
+    vendors = {"amd"} if signal == "amd_host" else {"nvidia"}
+    monkeypatch.setattr(path_settings, "host_gpu_vendors", lambda **k: vendors)
+
+
+@pytest.mark.parametrize(
+    "signal, rocm",
+    [
+        ("hip_lib", True),
+        ("rocm_marker", True),
+        ("amd_host", True),
+        ("cuda_lib", False),
+        ("none", False),
+    ],
+)
+def test_rocm_is_read_from_llama_server_not_torch(monkeypatch, signal, rocm):
+    _rocm_without_torch(monkeypatch, signal)
+    assert LlamaCppBackend._host_torch_is_rocm() is False
+    assert LlamaCppBackend._llama_server_runs_on_rocm("/fake/llama-server") is rocm
+
+
+@pytest.mark.parametrize("signal", ["hip_lib", "rocm_marker", "amd_host"])
+@pytest.mark.parametrize("pin_fits", [True, False], ids = ["pin_for_cache", "mapped_cache"])
+def test_a_torchless_rocm_install_keeps_its_plan_without_the_pin_for_cache(
+    tmp_path, _moe_cache_host, monkeypatch, signal, pin_fits
+):
+    limit = 2 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: pin_fits and growth_bytes <= limit,
+    )
+    _rocm_without_torch(monkeypatch, signal)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize("pin_fits", [True, False], ids = ["pin_for_cache", "mapped_cache"])
+def test_a_torchless_cuda_install_keeps_the_pin_for_cache(
+    tmp_path, _moe_cache_host, monkeypatch, pin_fits
+):
+    limit = 2 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: pin_fits and growth_bytes <= limit,
+    )
+    _rocm_without_torch(monkeypatch, "cuda_lib")
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd), cmd
+    assert (_flag(cmd, "--load-mode") == "none") is pin_fits, cmd

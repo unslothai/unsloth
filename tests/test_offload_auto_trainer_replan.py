@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 NAMES = (
     "_training_reserve_bytes",
+    "_gguf_planner_view",
     "_auto_block_swap_indices",
     "install_block_swap",
     "auto_plan_depth",

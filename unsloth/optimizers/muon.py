@@ -63,6 +63,42 @@ def _cpu_fp32_matmul_full():
         return False
 
 
+def _mixed_ns_flags():
+    # oneDNN per-backend fp32_precision (torch >= 2.9); None on older torch, where the opt-in keeps plain float32.
+    flags = getattr(getattr(torch.backends, "mkldnn", None), "matmul", None)
+    try:
+        return flags if getattr(flags, "fp32_precision", None) is not None else None
+    except RuntimeError:
+        return None
+
+
+def _use_mixed_ns(Y, dtype):
+    # Float32 tensors with bf16 matmul internals: pure bf16 tensors lose most of the update norm on low-rank gradients.
+    return (
+        Y.device.type == "cpu"
+        and dtype == torch.float32
+        and Y.dtype == torch.float32
+        and _cpu_bf16_matmul()
+        and not _compiling()
+        and _mixed_ns_flags() is not None
+    )
+
+
+@contextlib.contextmanager
+def _cpu_bf16_matmuls(enabled):
+    # Process-wide oneDNN setting, restored on exit (also on exceptions).
+    if not enabled:
+        yield
+        return
+    flags = _mixed_ns_flags()
+    restore = flags.fp32_precision
+    flags.fp32_precision = "bf16"
+    try:
+        yield
+    finally:
+        flags.fp32_precision = restore
+
+
 def _use_gram_ns(Y, dtype):
     # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
     if (
@@ -141,6 +177,16 @@ _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
 _HALF_GRAM_PAUSED = threading.local()
 _HALF_GRAM_OOM_SEEN = []
+# The kernel module agreed stacks run on: a later rank-local failure elsewhere (distributed_ns, another shape) marks
+# _HALF_GRAM_BROKEN on that rank only, so agreed stacks must not read it.
+_HALF_GRAM_AGREED_KERNEL = []
+# (count, rows, columns, device) stacks that ran out of memory: cuBLAS from then on, else tight memory retries the cold
+# autotune every call.
+_HALF_GRAM_OOM_SHAPES = set()
+
+
+def _half_gram_shape(Y):
+    return (Y.size(0) if Y.dim() == 3 else 1, Y.size(-2), Y.size(-1), str(Y.device))
 
 
 def _half_gram_kernel():
@@ -232,8 +278,7 @@ class _single_owner_newton_schulz:
 def _replica_ranks():
     """More than one rank, each running its own Newton-Schulz (DDP replicas unless distributed_ns owns it). A
     rank-local cuBLAS fallback (out of memory, compile failure) or a card outside the table on one rank would give
-    replicas bitwise different updates of the same reduced gradient, and they would drift apart: replicas take
-    cuBLAS on every rank."""
+    replicas bitwise different updates. Only stacks all ranks agreed on (_agree_half_gram) take the half-Gram."""
     if getattr(_HALF_GRAM_PAUSED, "owner", 0):
         return False
     dist = getattr(torch, "distributed", None)
@@ -245,14 +290,165 @@ def _replica_ranks():
     )
 
 
+_HALF_GRAM_AGREE_SLOTS = 64
+_HALF_GRAM_AGREE_FIELDS = 6
+# Autotuner keys (both Grams) some agreement relies on: not re-pinned for another (overlapping) group. Shapes
+# sharing rows share the epilogue entry.
+_HALF_GRAM_LOCKED = set()
+
+
+def _half_gram_tuner_keys(key):
+    nb, m, k, _ = key
+    return (m, k, nb, False), (m, m, nb, True)
+
+
+class _half_gram_replicas:
+    def __init__(self, table, wanted):
+        self.table, self.wanted = table, wanted
+
+    def __enter__(self):
+        self.outer = getattr(_HALF_GRAM_PAUSED, "replicas", None)
+        _HALF_GRAM_PAUSED.replicas = self
+
+    def __exit__(self, *exc):
+        _HALF_GRAM_PAUSED.replicas = self.outer
+
+
+_half_gram_key = _half_gram_shape
+
+
+def _agreed_half_gram(Y):
+    replicas = getattr(_HALF_GRAM_PAUSED, "replicas", None)
+    if replicas is None:
+        return False
+    key = _half_gram_key(Y)
+    verdict = replicas.table.get(key)
+    if verdict is None:
+        replicas.wanted.add(key)
+        return False
+    return verdict
+
+
+def _half_gram_config(kernel, key):
+    syrk = kernel._syrk
+    for k, config in getattr(syrk, "cache", {}).items():
+        if tuple(k[: len(key)]) == key:
+            for i, c in enumerate(syrk.configs):
+                # A disk-cached autotune (TRITON_CACHE_AUTOTUNING) restores an equal Config, not the same object.
+                if c is config or c == config:
+                    return i
+    return -1
+
+
+def _pin_half_gram_config(kernel, key, index):
+    syrk = kernel._syrk
+    cache = getattr(syrk, "cache", None)
+    if cache is None or not 0 <= index < len(syrk.configs):
+        return False
+    hits = [k for k in cache if tuple(k[: len(key)]) == key]
+    for k in hits:
+        cache[k] = syrk.configs[index]
+    return bool(hits)
+
+
+def _probe_half_gram(key):
+    nb, m, k, device = key
+    device = torch.device(device)
+    mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+    kernel = _half_gram_kernel()
+    if kernel is None:
+        return 0, -1, -1
+    if mode != "force":
+        rows = _half_gram_rows(device)
+        if rows is None or m < rows:
+            return 0, -1, -1
+    # A private generator: the probe must not move the training RNG streams.
+    generator = torch.Generator(device = device).manual_seed(0)
+    for attempt in range(2):
+        try:
+            X = torch.randn((nb, m, k), dtype = torch.bfloat16, device = device, generator = generator)
+            X /= torch.linalg.vector_norm(X.float(), dim = (-2, -1), keepdim = True).to(X.dtype)
+            box = [X]
+            del X
+            kernel.newton_schulz_sym(box, DEFAULT_NS_COEFFICIENTS, 1)
+            del box
+            break
+        except torch.cuda.OutOfMemoryError:
+            box = None
+            kernel._drop_tuner_args()
+            if attempt:
+                return 0, -1, -1
+            if torch.cuda.is_initialized():
+                torch.cuda.empty_cache()
+        except Exception as exc:
+            kernel._drop_tuner_args()
+            _HALF_GRAM_BROKEN.append(repr(exc))
+            print(f"Unsloth: Muon half-Gram kernel failed ({exc!r}); using cuBLAS from now on.")
+            return 0, -1, -1
+    gram, gram_epilogue = _half_gram_tuner_keys(key)
+    return 1, _half_gram_config(kernel, gram), _half_gram_config(kernel, gram_epilogue)
+
+
+def _agree_half_gram(table, wanted, pg, device):
+    """One all_reduce (MIN): tile configs go in as (min, -max); a stack-list hash mismatch turns every stack off."""
+    import torch.distributed as dist
+
+    keys = sorted(wanted, key = lambda key: (key[:3], key[3]))[:_HALF_GRAM_AGREE_SLOTS]
+    wanted.clear()
+    layout = zlib.crc32(repr([key[:3] for key in keys]).encode())
+    fields = _HALF_GRAM_AGREE_FIELDS
+    payload = [-layout, layout, 0] + [0] * (fields * _HALF_GRAM_AGREE_SLOTS)
+    for i, key in enumerate(keys):
+        ok, plain, epilogue = _probe_half_gram(key)
+        locked = int(any(t in _HALF_GRAM_LOCKED for t in _half_gram_tuner_keys(key)))
+        payload[3 + i * fields : 3 + (i + 1) * fields] = [
+            ok,
+            plain,
+            -plain,
+            epilogue,
+            -epilogue,
+            -locked,
+        ]
+    # A later probe can turn the kernel off on this rank only: that must turn every stack down on every rank.
+    payload[2] = int(_half_gram_kernel() is not None)
+    out = torch.tensor(payload, dtype = torch.int64, device = device)
+    dist.all_reduce(out, op = dist.ReduceOp.MIN, group = pg)
+    out = out.tolist()
+    usable = -out[0] == out[1] and out[2] == 1
+    kernel = _half_gram_kernel()
+    for i, key in enumerate(keys):
+        ok, plain, neg_plain, epilogue, neg_epilogue, neg_locked = out[
+            3 + i * fields : 3 + (i + 1) * fields
+        ]
+        agreed = bool(usable and ok and plain >= 0 and epilogue >= 0)
+        if agreed and neg_locked and (plain != -neg_plain or epilogue != -neg_epilogue):
+            agreed = False
+        if agreed and (plain != -neg_plain or epilogue != -neg_epilogue):
+            # Ranks tuned different tiles: every rank pins the smallest index (each holds both tuned entries).
+            gram, gram_epilogue = _half_gram_tuner_keys(key)
+            if not (
+                _pin_half_gram_config(kernel, gram, plain)
+                and _pin_half_gram_config(kernel, gram_epilogue, epilogue)
+            ):
+                raise RuntimeError(
+                    "Unsloth: Muon half-Gram could not pin the agreed tile config; set UNSLOTH_MUON_HALF_GRAM=0."
+                )
+        table[key] = agreed
+        if agreed:
+            _HALF_GRAM_LOCKED.update(_half_gram_tuner_keys(key))
+        if agreed and not _HALF_GRAM_AGREED_KERNEL:
+            _HALF_GRAM_AGREED_KERNEL.append(kernel)
+    return table
+
+
 def _use_half_gram(Y, dtype):
-    """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
+    """Untraceable checks come after _compiling(): no graph break."""
     if dtype != torch.bfloat16 or _compiling():
         return False
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
     if mode in ("0", "false", "no", "off"):
         return False
-    # Raw Triton: plain CUDA tensors only, no torch function / dispatch modes, no autograd or other transforms.
+    # Raw Triton: plain CUDA tensors only; no dispatch modes, autograd or transforms.
     if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
         return False
     if (
@@ -265,28 +461,48 @@ def _use_half_gram(Y, dtype):
         return False
     if _capturing(Y.device):
         return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
+    if _replica_ranks():
+        return bool(_agreed_half_gram(Y))
     if mode != "force":
-        if _replica_ranks():
-            return False
         rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
             return False
+    if _HALF_GRAM_OOM_SHAPES and _half_gram_shape(Y) in _HALF_GRAM_OOM_SHAPES:
+        return False
     return _half_gram_kernel() is not None
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
     """None (box[0] handed back) if its first iteration fails: a compile / launch failure turns the kernel off for
     this process; out of memory (a cold autotune allocates a 256 MiB flush cuBLAS never needs) falls back for
-    this call only. Out of memory after the input is consumed propagates."""
+    this stack shape from then on, other shapes keep the kernel. Out of memory after the input is consumed
+    propagates. Replicas: a rank-local fallback would split them, so OOM retries once, then propagates."""
+    if _replica_ranks():
+        kernel = _HALF_GRAM_AGREED_KERNEL[0] if _HALF_GRAM_AGREED_KERNEL else _half_gram_kernel()
+        out = None
+        try:
+            out = kernel.newton_schulz_sym(box, ns_coefficients, ns_steps)
+        except torch.cuda.OutOfMemoryError:
+            if not box:
+                raise
+            kernel._drop_tuner_args()
+        if out is None:
+            # Retry outside the handler: its traceback would keep the failed Gram buffers alive.
+            torch.cuda.empty_cache()
+            out = kernel.newton_schulz_sym(box, ns_coefficients, ns_steps)
+        _HALF_GRAM_CALLS["triton"] += 1
+        return out
+    shape = _half_gram_shape(box[0])
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError as exc:
         if not box:
             raise
+        _HALF_GRAM_OOM_SHAPES.add(shape)
         if not _HALF_GRAM_OOM_SEEN:
             _HALF_GRAM_OOM_SEEN.append(repr(exc))
             print(
-                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this step."
+                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
             )
         return None
     except Exception as exc:
@@ -331,13 +547,15 @@ def _zeropower_2d(
             if out is not None:
                 return out[0].T if tall else out[0]
             ortho_grad = box.pop()[0]
-    if ns_steps > 0 and _use_gram_ns(ortho_grad, dtype):
+    mixed = ns_steps > 0 and _use_mixed_ns(ortho_grad, dtype)
+    if ns_steps > 0 and not mixed and _use_gram_ns(ortho_grad, dtype):
         with _no_cpu_autocast():
             ortho_grad = _gram_newton_schulz(ortho_grad, ns_coefficients, ns_steps)
         return ortho_grad.T if tall else ortho_grad
     with (
         _fp16_accumulation(fp16_accumulate and dtype == torch.float16),
         _no_cpu_autocast(ortho_grad),
+        _cpu_bf16_matmuls(mixed),
     ):
         for _ in range(ns_steps):
             gram_matrix = ortho_grad @ ortho_grad.T
@@ -393,11 +611,16 @@ def _zeropower_stack(holder, ns_coefficients, ns_steps, eps, dtype, fp16_accumul
         if out is not None:
             return out.mT if transpose else out
         Y = box.pop()
-    if ns_steps > 0 and _use_gram_ns(Y, dtype):
+    mixed = ns_steps > 0 and _use_mixed_ns(Y, dtype)
+    if ns_steps > 0 and not mixed and _use_gram_ns(Y, dtype):
         with _no_cpu_autocast():
             Y = _gram_newton_schulz(Y, ns_coefficients, ns_steps)
         return Y.mT if transpose else Y
-    with _fp16_accumulation(fp16_accumulate and dtype == torch.float16), _no_cpu_autocast(Y):
+    with (
+        _fp16_accumulation(fp16_accumulate and dtype == torch.float16),
+        _no_cpu_autocast(Y),
+        _cpu_bf16_matmuls(mixed),
+    ):
         for _ in range(ns_steps):
             A = torch.bmm(Y, Y.mT)
             B = torch.baddbmm(A, A, A, beta = b, alpha = c)
@@ -489,7 +712,7 @@ def _per_matrix_device(device):
 
 
 def _cpu_bf16_matmul():
-    # Opt-in (UNSLOTH_CPU_MUON_BF16_NS=1): faster on AMX / Arm BF16, but inaccurate on low-rank gradients.
+    # Opt-in (UNSLOTH_CPU_MUON_BF16_NS=1): bf16 matmuls inside float32 Newton-Schulz, faster on AMX / Arm BF16.
     return os.environ.get("UNSLOTH_CPU_MUON_BF16_NS", "") == "1"
 
 
@@ -497,7 +720,7 @@ def _ns_dtype(device, ns_dtype):
     if ns_dtype is not None:
         return ns_dtype
     if device.type == "cpu":
-        return torch.bfloat16 if _cpu_bf16_matmul() else torch.float32
+        return torch.float32  # the bf16 opt-in only lowers matmul internals, see _use_mixed_ns
     if (
         device.type == "cuda"
         and torch.version.hip is None
@@ -874,12 +1097,54 @@ class UnslothMuon(torch.optim.Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
-        for group in self.param_groups:
-            if group.get("use_muon", False):
-                self._muon_group(group)
-            else:
-                self._adamw_group(group)
+        replicas = self._half_gram_replicas()
+        with replicas if replicas is not None else contextlib.nullcontext():
+            for group in self.param_groups:
+                if group.get("use_muon", False):
+                    depth = getattr(_HALF_GRAM_PAUSED, "depth", 0)
+                    try:
+                        self._muon_group(group)
+                    finally:
+                        _HALF_GRAM_PAUSED.depth = depth
+                else:
+                    self._adamw_group(group)
+        if replicas is not None:
+            self._agree_half_gram()
         return loss
+
+    def _half_gram_replicas(self):
+        if not _replica_ranks() or _compiling():
+            return None
+        state = self.__dict__.get("_half_gram_agreement")
+        if state is None:
+            state = self._half_gram_agreement = _half_gram_replicas({}, set())
+            state.groups = None
+        return state
+
+    def _agree_half_gram(self):
+        """Agree at the first step's end and on param-group changes; replicas must call this equally often or hang."""
+        state = self._half_gram_agreement
+        if state.groups == len(self.param_groups):
+            state.wanted.clear()
+            return
+        state.groups = len(self.param_groups)
+        mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
+        if mode in ("0", "false", "no", "off"):
+            state.wanted.clear()
+            return
+        import torch.distributed as dist
+
+        pg = self._ns_process_group()
+        params = [p for group in self.param_groups for p in group["params"]]
+        device = _collective_device(pg, params) if pg is not None else None
+        if device is None:
+            state.wanted.clear()
+            return
+        _agree_half_gram(state.table, state.wanted, pg, device)
+        if dist.get_rank(pg) == 0 and any(state.table.values()):
+            print(
+                f"Unsloth: Muon half-Gram agreed on {sum(state.table.values())} of {len(state.table)} stacks across {dist.get_world_size(pg)} replicas."
+            )
 
     def _muon_group(self, group):
         params, grads, bufs = [], [], []
@@ -923,8 +1188,14 @@ class UnslothMuon(torch.optim.Optimizer):
         adjust_lr_fn = group["adjust_lr_fn"]
 
         fp16_acc = self.ns_fp16_accumulate
-        if not sr_steps and not eight and self._graph_step(group, params, grads, bufs, lr):
-            return
+        if not sr_steps and not eight:
+            graphed = self._graph_step(group, params, grads, bufs, lr)
+            if graphed:
+                return
+            if graphed is None and _replica_ranks():
+                # Graph-eligible on replicas: another rank may replay its cuBLAS capture, so step eagerly on cuBLAS
+                # too (step() restores the depth).
+                _HALF_GRAM_PAUSED.depth = getattr(_HALF_GRAM_PAUSED, "depth", 0) + 1
         held = [t for b in bufs for t in b[:2]] if eight else bufs
         if not self.batched or not _foreach_ok(params + grads + held):
             self._ns_group([], [])
@@ -1065,13 +1336,13 @@ class UnslothMuon(torch.optim.Optimizer):
             while len(plans) >= _GRAPH_MAX_PLANS:
                 _drop_plan(plans, next(iter(plans)))
             plans[ids] = _GraphPlan(key)
-            return False
+            return None
         if plan.failed:
-            return False
+            return None
         if plan.graph is None and not plan.build(
             params, grads, bufs, self.ns_dtype, _retained_bytes(plans)
         ):
-            return False
+            return None
         momentum = group["momentum"]
         with torch.cuda.device(device):
             torch._foreach_lerp_(bufs, grads, 1 - momentum)
@@ -1104,7 +1375,7 @@ class UnslothMuon(torch.optim.Optimizer):
         pg = self._ns_process_group()
         if pg is None or dist.get_world_size(pg) < 2:
             return None
-        device = _collective_device(pg)
+        device = _collective_device(pg, params)
         if device is None:
             return None
         # Hooks may exist on some ranks only: mark ineligible in the exchange, don't return early.
@@ -1518,9 +1789,10 @@ class _GraphPlan:
                 print(f"Unsloth: Muon CUDA graph capture failed ({exc}); stepping without it.")
             torch.cuda.synchronize(device)
             # Fill only reads grads and momentum, so refilling the unreplayed segments is safe.
-            for seg in self.segments[done:]:
-                self.fill(seg, grads, momentum, nesterov)
-                self._body(seg, ns, decay)
+            with _cublas_newton_schulz() if _replica_ranks() else contextlib.nullcontext():
+                for seg in self.segments[done:]:
+                    self.fill(seg, grads, momentum, nesterov)
+                    self._body(seg, ns, decay)
             self.segments = self.buffer = None
             return
         self.graph = True
@@ -1605,11 +1877,15 @@ def _global_step_hooks():
     )
 
 
-def _collective_device(pg):
+def _collective_device(pg, params = ()):
     import torch.distributed as dist
 
     backend = str(dist.get_backend(pg)).lower()
     if "nccl" in backend and torch.cuda.is_available():
+        # The replica's own GPU: DDP on cuda:rank without set_device leaves every rank's current device at cuda:0.
+        for p in params:
+            if p.device.type == "cuda":
+                return p.device
         return torch.device("cuda", torch.cuda.current_device())
     if "gloo" in backend:
         return torch.device("cpu")
