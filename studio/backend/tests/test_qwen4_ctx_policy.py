@@ -63,10 +63,6 @@ def test_below_the_old_target_q4_0_steps_as_before():
     assert _pick(reach, q4_min_gain = 2.0) == "q4_0"
 
 
-def test_the_ub_guard_needs_twice_the_context():
-    assert lc._QWEN4_UB_KEEP_CTX_GAIN == 2.0
-
-
 def test_a_short_resident_plan_spills_only_to_the_cap():
     assert lc._QWEN4_SPILL_CTX_CAP == 65536 <= lc._QWEN4_RESIDENT_MIN_CTX
 

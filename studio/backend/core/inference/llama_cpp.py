@@ -4887,10 +4887,6 @@ _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # q8_0 75.9).
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
 _QWEN4_KV_Q4_MIN_GAIN = 2.0
-# A spilled plan never gives up the prompt micro-batch raise (--ubatch-size 2048) for context unless the
-# context it keeps is at least twice the raised plan's: losing it halved prompt speed at 100K depth
-# (RTX 3060 974 -> 498 tok/s, RTX 3090 2153 -> 1176) for 1.4-1.8x the context.
-_QWEN4_UB_KEEP_CTX_GAIN = 2.0
 
 
 def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
@@ -8436,8 +8432,10 @@ def _embedding_batch_ubatch(
 _MOE_SPILL_N_UBATCH = 2048
 # Smaller raises tried, largest first, when the full one would evict too many resident experts.
 _MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
-# The expert cache serves what a raise evicts only while it keeps this share of its resident room.
-_MOE_SPILL_CACHE_MIN_KEPT = 0.5
+# The expert cache serves what a raise evicts only while it keeps this share of its resident room
+# (the same 10% loss bound as without the cache). Qwen4 UD-IQ2_XXS, 12 GB, 128K, q4_0 KV: -ub 2048
+# shrank the cache 6795 -> 5125 MiB (75% kept) and cost 3-12% decode; -ub 1024 kept 92% (6244 MiB).
+_MOE_SPILL_CACHE_MIN_KEPT = 0.9
 # Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
 # most this share of the smallest card's free memory.
 _MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
@@ -32914,13 +32912,11 @@ class LlamaCppBackend:
                         # Experts the larger compute buffer evicts are served by the expert cache, at
                         # about the same decode hit rate, so its residency loss is not a decode loss.
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
-                        _cache_serves_raise = bool(
+                        # The expert cache will serve the routed experts at this load (any raise).
+                        _cache_holds_experts = bool(
                             _moe_ub_switch == "auto"
-                            and _full_fits
                             and _share_after is not None
                             and _share_before is not None
-                            # The cache keeps at least half its room, or it no longer serves them.
-                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT * _share_before
                             and _cache_switch_now != "off"
                             and self._moe_cache_auto_eligible(
                                 caps = server_caps,
@@ -32941,6 +32937,13 @@ class LlamaCppBackend:
                                 switch = _cache_switch_now,
                                 any_spill = self._moe_cache_on_any_spill(model_path),
                             )
+                        )
+                        # The full raise rides the cache only while the cache keeps most of its room:
+                        # its hit rate, and decode with it, fall with the room it loses.
+                        _cache_serves_raise = bool(
+                            _cache_holds_experts
+                            and _full_fits
+                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT * _share_before
                         )
                         _raise_rides_cache = _cache_serves_raise and not (
                             _moe_spill_raise_keeps_experts(
@@ -33024,12 +33027,11 @@ class LlamaCppBackend:
                             _spilled_ctx_floor
                             and effective_ctx > _spilled_ctx_floor
                             and _share_before is not None
-                            # A stepped KV cache paid for this context, so the raise may not take it
-                            # back; Qwen4's context-first Auto keeps the raise unless the context
-                            # it would give up is at least half (_QWEN4_UB_KEEP_CTX_GAIN).
-                            and (
-                                _kv_step_chosen is None or (_qwen4_ctx_policy and not explicit_ctx)
-                            )
+                            # A stepped KV cache paid for this context, so the raise may not take it back.
+                            and _kv_step_chosen is None
+                            # With the cache serving the experts, a context cap buys no decode
+                            # back: keep the context and the default micro-batch.
+                            and not _cache_holds_experts
                         ):
                             # The spilled Auto context must not cost the raise: keep the largest
                             # context at which it still passes, if it passes at the search's floor.
@@ -33170,14 +33172,6 @@ class LlamaCppBackend:
                                     ) = _floor_tup
                             else:
                                 _kept_ctx = _largest_raise_ctx()
-                            if (
-                                _kv_step_chosen is not None
-                                and _kept_ctx is not None
-                                and _searched_ctx >= _QWEN4_UB_KEEP_CTX_GAIN * _kept_ctx
-                            ):
-                                # Context at least twice what the raise keeps: the context wins.
-                                _kept_ctx = None
-                                _floor_declined = False
                             if _kept_ctx is not None and _kept_ctx >= _searched_ctx:
                                 effective_ctx = _kept_ctx
                                 logger.info(
