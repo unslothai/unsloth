@@ -1,26 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One-pass Triton NVFP4 quantizer, bit-identical to torchao's eager `nvfp4_quantize` on CUDA.
-
-torchao's eager quantizer (the one its NVFP4 QAT config uses: unswizzled scales, no MSLK kernel) runs about 15
-elementwise ops with full-size float32 / int32 temporaries per call, and QAT calls it for every Linear's
-activation and weight on every forward. This kernel reads each 16-value block once and writes the packed E2M1
-codes and the E4M3 block scales, reproducing the eager float32 arithmetic op for op:
-
-- block scale = amax * fp32(1 / 6) (CUDA divides by a Python scalar as a multiply by its reciprocal),
-  divided by the per-tensor scale when there is one, clamped to [E4M3 tiny, 448] and rounded to E4M3
-  (round to nearest even);
-- data * (1 / scale) single level, or data * ((1 / per_tensor_scale) / scale) two level, each division
-  correctly rounded;
-- round to nearest even onto the E2M1 grid, saturating at 6, keeping the sign of negative zeros, even
-  element in the low nibble.
-
-The QAT backward's dequantize (`nvfp4_dequantize_fused`) is one pass too: it reads the packed codes and block
-scales once and writes the dense tensor, bit for bit `NVFP4Tensor.dequantize` (E2M1 value times the float32
-product of per-tensor and block scale, then one cast). `nvfp4_amax` reads a tensor once for the per-tensor
-scale instead of materializing `abs(t)` first.
-
-`UNSLOTH_NVFP4_FUSED_QUANT=0` keeps torchao's eager quantizer and dequantizer."""
+"""One-pass Triton NVFP4 quantizer and dequantizer, bit-identical to torchao's eager path on CUDA (same float32 op order)."""
 
 import os
 from contextlib import nullcontext as _nullcontext
@@ -38,28 +18,28 @@ __all__ = [
 ]
 
 NVFP4_FUSED_QUANT_ENV = "UNSLOTH_NVFP4_FUSED_QUANT"
-# float32(1) / float32(6), the reciprocal CUDA multiplies by for `max_abs / F4_E2M1_MAX`.
+# CUDA evaluates `max_abs / F4_E2M1_MAX` as a multiply by this float32 reciprocal.
 _INV_E2M1_MAX = float(np.float32(1.0) / np.float32(6.0))
-_BLOCK_GROUPS = 128  # 16-value blocks per program
+_BLOCK_GROUPS = 128
 
 try:
     import triton
     import triton.language as tl
-except Exception:  # no Triton: torchao's eager quantizer
+except Exception:
     triton = None
 
 if triton is not None:
 
     @triton.jit
     def _e4m3_round(s):
-        # s is a normal E4M3 value range [2**-6, 448]: round the float32 mantissa to 3 bits, ties to even.
+        # Round to E4M3 (3 mantissa bits, ties to even); valid for normal values in [2**-6, 448].
         bits = s.to(tl.int32, bitcast = True)
-        bits = (bits + 0x7FFFF + ((bits >> 20) & 1)) & -1048576  # clear the low 20 mantissa bits
+        bits = (bits + 0x7FFFF + ((bits >> 20) & 1)) & -1048576
         return bits
 
     @triton.jit
     def _e2m1_codes(v):
-        # Nearest E2M1 code of v, ties to the even code, saturating at 6; bit 3 = the float sign bit.
+        # E2M1 code of v: ties to even, saturating at 6; bit 3 is the sign of v.
         a = tl.abs(v)
         mag = (
             (a > 0.25).to(tl.int32)
@@ -98,7 +78,7 @@ if triton is not None:
         if HAS_PTS:
             pts = tl.load(pts_ptr + g // groups_per_scale, mask = gmask, other = 1.0)
             block_scale = tl.math.div_rn(block_scale, pts)
-        # tl.max / tl.maximum drop NaN; torchao's block scale is NaN (0x7F), so the block dequantizes to NaN.
+        # tl.max / tl.maximum drop NaN; torchao's NaN block scale (0x7F) must still dequantize to NaN.
         nan = (block_scale != block_scale) | (
             tl.max(((x0 != x0) | (x1 != x1)).to(tl.int32), axis = 1) > 0
         )
@@ -173,7 +153,7 @@ def nvfp4_fused_quant_enabled() -> bool:
 
 
 def _usable(data_hp, per_tensor_scale) -> bool:
-    # Under torch.compile Dynamo cannot trace the launch (graph breaks, fullgraph fails): keep torchao's path.
+    # Dynamo cannot trace the Triton launch: under torch.compile, use torchao's path.
     if not nvfp4_fused_quant_enabled() or not data_hp.is_cuda or torch.compiler.is_compiling():
         return False
     if data_hp.dtype not in (torch.bfloat16, torch.float32) or not data_hp.is_contiguous():
@@ -190,9 +170,6 @@ def _usable(data_hp, per_tensor_scale) -> bool:
 
 
 def nvfp4_quantize_fused(data_hp, per_tensor_scale = None):
-    """(block scales float8_e4m3fn, packed uint8) exactly as torchao's eager `nvfp4_quantize(data_hp, 16,
-    per_tensor_scale)` returns them on CUDA. `per_tensor_scale` is a scalar, or one value per index of dim 0
-    (torchao's 3-D per-expert form, (E, 1, 1))."""
     shape = data_hp.shape
     K = shape[-1]
     n_groups = data_hp.numel() // 16
@@ -234,9 +211,7 @@ def to_nvfp4_fused(
     per_tensor_scale = None,
     is_swizzled_scales = False,
 ):
-    """`NVFP4Tensor.to_nvfp4(data_hp, per_tensor_scale = ..., is_swizzled_scales = ...)` (eager quantizer, not the
-    MSLK one) through the fused kernel, or None when the kernel cannot take this input (the caller keeps torchao's
-    path). Swizzled scales take torchao's own `to_blocked` relayout, as `to_nvfp4` does."""
+    """`NVFP4Tensor.to_nvfp4` via the fused kernel (eager quantizer, not MSLK), or None if the kernel cannot take it."""
     if data_hp.dim() not in (2, 3) or not _usable(data_hp, per_tensor_scale):
         return None
     if is_swizzled_scales and data_hp.dim() != 2:
@@ -259,7 +234,7 @@ def to_nvfp4_fused(
         raise
     except Exception:
         return None
-    # Positional: torchao 0.15 names the swizzle flag `_is_swizzled_scales`, later releases `is_swizzled_scales`.
+    # Positional: this flag is `_is_swizzled_scales` in torchao 0.15, `is_swizzled_scales` later.
     return NVFP4Tensor(
         qdata, scales, 16, data_hp.dtype, per_tensor_scale, None, bool(is_swizzled_scales)
     )
