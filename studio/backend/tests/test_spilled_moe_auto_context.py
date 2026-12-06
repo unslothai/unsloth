@@ -633,10 +633,19 @@ def _spilled_qwen4(tmp_path, **load_kwargs):
     return _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF", **load_kwargs)
 
 
-def _spilled_arch(tmp_path, arch, model_identifier, **load_kwargs):
+def _spilled_arch(
+    tmp_path,
+    arch,
+    model_identifier,
+    *,
+    expert_used = None,
+    **load_kwargs,
+):
     backend, gguf = placement._moe_backend(
         tmp_path, size_gib = 33, memory = [(0, 23_900, 24_576)], moe = True
     )
+    if expert_used is not None:
+        backend._expert_used_count = expert_used
     backend._context_length = 1048576
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 25 * 1024
@@ -758,28 +767,34 @@ def test_the_expert_cache_pins_only_the_experts_the_fit_leaves_on_the_cpu():
     "arch, ident, pins",
     [
         ("gemma4", "unsloth/gemma-4-26B-A4B-it-GGUF", True),
-        ("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", False),
+        ("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", True),
+        ("gpt-oss", "unsloth/gpt-oss-20b-GGUF", False),
     ],
-    ids = ["gemma4_pins", "unmeasured_stays_mmap"],
+    ids = ["gemma4_pins", "qwen3moe_pins", "gpt_oss_keeps_its_plan"],
 )
-def test_measured_families_pin_for_the_expert_cache(
+def test_moe_families_pin_for_the_expert_cache(
     tmp_path, _moe_cache_host, monkeypatch, arch, ident, pins
 ):
     # A spilled gemma-4 left memory-mapped thrashes the page cache on a 12 GB card (4.4 to 6.9 tok/s
     # against 56.5 pinned with the cache): like Qwen4 it is pinned for the expert cache when only the
-    # default prompt cache keeps the plain pin out. A family not measured keeps its plan.
+    # default prompt cache keeps the plain pin out. Every other MoE takes the same path.
     limit = 2 * GIB
     monkeypatch.setattr(
         LlamaCppBackend,
         "_pinned_load_mode_keeps",
         lambda self, fit_kwargs, growth_bytes, *, announce = True: growth_bytes <= limit,
     )
-    backend, cmd = _spilled_arch(tmp_path, arch, ident)
+    backend, cmd = _spilled_arch(tmp_path, arch, ident, expert_used = 8)
     if pins:
         assert placement._has_moe_cache(cmd), cmd
         assert _flag(cmd, "--load-mode") == "none", cmd
     else:
-        assert _flag(cmd, "--load-mode") != "none", cmd
+        # The plan the kill switch launches, i.e. main's.
+        monkeypatch.setenv(lc._MOE_CACHE_ALL_ENV, "off")
+        (tmp_path / "off").mkdir()
+        _b, off = _spilled_arch(tmp_path / "off", arch, ident, expert_used = 8)
+        keys = ("--load-mode", "--moe-cache-mib", "--cache-ram", "--ubatch-size", "-c")
+        assert [_flag(cmd, k) for k in keys] == [_flag(off, k) for k in keys]
     assert backend._moe_pins_for_cache(None) is pins
 
 

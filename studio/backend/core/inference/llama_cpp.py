@@ -8648,6 +8648,16 @@ def _moe_resident_expert_share(
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
 # Beyond Qwen4, archs whose spilled loads get the expert cache when a plain pin is refused (measured, see _moe_pins_for_cache).
 _MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
+# Any other MoE gets the Qwen4 / gemma4 cache paths with the all_moe share gate; "off" restores main's.
+_MOE_CACHE_ALL_ENV = "UNSLOTH_MOE_CACHE_ALL"
+# Below 0.80 the cache won or tied every timed case vs the --fit split (48 cases, 8-24 GB cards).
+_MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
+# A cache holding about one token's routed experts reloads most of them every token.
+_MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
+# Smaller caches lost prefill (Qwen3.6-35B-A3B, 2.9 GB cache: 0.89-0.93x).
+_MOE_CACHE_ALL_MIN_MIB = 3072
+# gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
+_MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their experts spill: one drafted token gains, two lose.
 _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -8663,15 +8673,22 @@ def _moe_cache_share_admits(
     drafter: bool,
     switch: str = "auto",
     any_spill: bool = False,
+    all_moe: bool = False,
+    min_share: float = 0.0,
 ) -> bool:
     """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share; ``any_spill``
-    admits every spilled share (see _is_qwen4_family)."""
+    admits every spilled share (see _is_qwen4_family), ``all_moe`` every share in [min_share, 0.80)."""
     if switch != "auto":
         return switch == "on"
     if drafter and not _MOE_CACHE_WITH_DRAFTER:
         return False
     if any_spill:
         return resident_share is not None and resident_share < 1.0
+    if all_moe:
+        return (
+            resident_share is not None
+            and min_share <= resident_share < _MOE_CACHE_ALL_MAX_RESIDENT_SHARE
+        )
     return (
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
@@ -10119,6 +10136,7 @@ class LlamaCppBackend:
         self._requested_n_ubatch: Optional[int] = None
         # The expert-spill micro-batch raise: the pair before it, and the argv tokens.
         self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+        self._moe_cache_follow_main = False
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
@@ -20915,7 +20933,7 @@ class LlamaCppBackend:
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
-        for the cache, else memory-mapped with it): Qwen4 and gemma4, the measured families."""
+        for the cache, else memory-mapped with it): Qwen4, gemma4 and, see _moe_cache_all_moe, any other MoE."""
         if self._moe_cache_on_any_spill(model_path):
             return True
         arch = getattr(self, "_architecture", None)
@@ -20924,7 +20942,45 @@ class LlamaCppBackend:
                 arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
             except Exception:
                 arch = None
-        return arch in _MOE_PIN_FOR_CACHE_ARCHS
+        return arch in _MOE_PIN_FOR_CACHE_ARCHS or self._moe_cache_all_moe(model_path)
+
+    def _moe_cache_all_moe(self, model_path: Optional[str]) -> bool:
+        """A MoE outside Qwen4 / gemma4 (expert_count > 1, expert_used_count known) on a CUDA build: it
+        takes their cache paths with the all_moe share gate. ROCm keeps the band (measured on CUDA only)."""
+        if (
+            _moe_switch(_MOE_CACHE_ALL_ENV) == "off"
+            or (getattr(self, "_n_experts", None) or 0) <= 1
+        ):
+            return False
+        if not getattr(self, "_expert_used_count", None):
+            return False
+        if self._moe_cache_on_any_spill(model_path) or getattr(
+            self, "_moe_cache_follow_main", False
+        ):
+            return False
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        if arch in _MOE_PIN_FOR_CACHE_ARCHS | _MOE_CACHE_ALL_EXCLUDED_ARCHS:
+            return False
+        return not LlamaCppBackend._llama_server_runs_on_rocm()
+
+    def _moe_cache_all_min_share(self, model_path: Optional[str]) -> float:
+        """Smallest resident share the all_moe gate admits: a few tokens' routed experts and llama.cpp's
+        smallest cache (see _MOE_CACHE_ALL_MIN_TOKEN_SETS); 1.0 (nothing) when the experts are unpriced."""
+        n_experts = getattr(self, "_n_experts", None) or 0
+        n_used = getattr(self, "_expert_used_count", None) or 0
+        try:
+            expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+        except Exception:
+            expert_bytes = 0
+        if n_experts <= 1 or n_used <= 0 or not expert_bytes or expert_bytes <= 0:
+            return 1.0
+        token_sets = _MOE_CACHE_ALL_MIN_TOKEN_SETS * min(n_used, n_experts) / n_experts
+        return min(1.0, max(token_sets, _MOE_CACHE_ALL_MIN_MIB * 1024 * 1024 / expert_bytes))
 
     def _spilled_mtp_scratch_mib(
         self,
@@ -28231,6 +28287,7 @@ class LlamaCppBackend:
             _spill_mtp_share: Optional[float] = None
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
+            _all_moe_raise_ok = False
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             _fit_target_margins_by_idx: Optional[dict[int, float]] = None
             # --fit-target pair a paged iGPU launch appended, withdrawn if a retry leaves the iGPU.
@@ -29240,6 +29297,7 @@ class LlamaCppBackend:
                 self._pending_plan_mib = {}
                 self._host_peak_estimate_bytes = None
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+                self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_cache_ram_ok = False
                 _moe_table_bytes = 0
@@ -33170,6 +33228,22 @@ class LlamaCppBackend:
                                 >= _MOE_SPILL_CACHE_MIN_KEPT_LEGACY * _share_before
                             )
                         )
+                        _all_moe_raise_ok = bool(
+                            not _cache_serves_raise
+                            and _moe_ub_switch == "auto"
+                            and _full_fits
+                            and _share_after is not None
+                            and _share_before is not None
+                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT_LEGACY * _share_before
+                            and self._moe_cache_all_moe(model_path)
+                            and _moe_cache_share_admits(
+                                _share_after,
+                                drafter = _mtp_will_engage,
+                                switch = _cache_switch_now,
+                                all_moe = True,
+                                min_share = self._moe_cache_all_min_share(model_path),
+                            )
+                        )
                         _raise_rides_cache = _cache_serves_raise and not (
                             _moe_spill_raise_keeps_experts(
                                 _share_before, _share_after, switch = _moe_ub_switch
@@ -34434,11 +34508,22 @@ class LlamaCppBackend:
                         _moe_share = (
                             _moe_resident_share_now() if _moe_cache_switch == "auto" else None
                         )
+                        if (
+                            _moe_cache_switch == "auto"
+                            and self._moe_cache_all_moe(model_path)
+                            and not _moe_cache_dropped_by_mmap(
+                                _fit_load_mode, load_mode, _fit_extras, _fit_env
+                            )
+                        ):
+                            if _moe_cache_share_admits(_moe_share, drafter = _mtp_will_engage):
+                                self._moe_cache_follow_main = True
                         if not _moe_cache_share_admits(
                             _moe_share,
                             drafter = _mtp_will_engage,
                             switch = _moe_cache_switch,
                             any_spill = self._moe_cache_on_any_spill(model_path),
+                            all_moe = self._moe_cache_all_moe(model_path),
+                            min_share = self._moe_cache_all_min_share(model_path),
                         ):
                             _moe_cache_candidate = False
                             if _moe_cache_switch == "off":
@@ -34648,6 +34733,102 @@ class LlamaCppBackend:
                         if self._moe_cache_on_any_spill(model_path):
                             _spill_mtp_share = _moe_resident_share_now()
                         _raise_rides_cache = False
+
+                    def _all_moe_raise_admits() -> bool:
+                        # Reprice host RAM at the full raise: its larger compute buffer leaves more experts on the CPU.
+                        nonlocal \
+                            _fit_load_mode_kwargs, \
+                            _moe_host_expert_bytes, \
+                            _pin_for_cache_kwargs
+                        _flat = _fit_devices * _full_raise[4] if _tp_planned else _full_raise[3]
+                        _raised = {
+                            **_fit_load_mode_kwargs,
+                            "compute_buffer_flat": _flat,
+                            "mtp_bytes": _mtp_bytes(effective_ctx, ubatch = _full_raise[2]),
+                        }
+                        _host_exp = (
+                            _moe_host_expert_bytes
+                            if _moe_host_short is None
+                            else _moe_cache_host_expert_bytes(
+                                _moe_expert_bytes,
+                                _moe_host_short
+                                + max(0, _flat - _fit_load_mode_kwargs["compute_buffer_flat"]),
+                            )
+                        )
+                        _table = _moe_table_bytes if _moe_cache_lazy_table else 0
+                        _pinned = {
+                            **_raised,
+                            "model_size": max(1, _raised["model_size"] - _host_exp),
+                            "host_only_bytes": max(0, _raised["host_only_bytes"] - _table)
+                            + _host_exp,
+                        }
+                        _pin_kwargs = None
+                        if _moe_cache_on_mmap:
+                            _ok = (
+                                self._fit_derived_load_mode(
+                                    **{
+                                        **_raised,
+                                        "host_only_bytes": _raised["host_only_bytes"]
+                                        + _cache_growth_floor,
+                                        "announce": False,
+                                    }
+                                )
+                                == self._FIT_LOAD_MODE
+                            )
+                        elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
+                            _pin_kwargs = {
+                                **_pinned,
+                                "lazy_read_bytes": _raised.get("lazy_read_bytes", 0) + _table,
+                            }
+                            _ok = self._pinned_load_mode_keeps(
+                                _pin_kwargs, _cache_growth_floor, announce = False
+                            )
+                        else:
+                            _ok = (
+                                _moe_prompt_cache_bytes is not None
+                                and self._fit_derived_load_mode(
+                                    **{
+                                        **_pinned,
+                                        "host_only_bytes": _pinned["host_only_bytes"]
+                                        + _moe_prompt_cache_bytes,
+                                        "announce": False,
+                                    }
+                                )
+                                == self._FIT_LOAD_MODE
+                            )
+                        if _ok:
+                            _fit_load_mode_kwargs = _raised
+                            _moe_host_expert_bytes = _host_exp
+                            if _pin_kwargs is not None:
+                                _pin_for_cache_kwargs = _pin_kwargs
+                        return bool(_ok)
+
+                    if (
+                        _all_moe_raise_ok
+                        and _moe_cache_candidate
+                        and _moe_cache_ram_ok
+                        and self._moe_cache_all_moe(model_path)
+                        # Only a raise the band rules already started (a partial one) is completed.
+                        and n_ubatch is not None
+                        and n_ubatch != _full_raise[1]
+                        and _all_moe_raise_admits()
+                    ):
+                        _raised_from = n_ubatch
+                        (
+                            n_batch,
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        ) = _full_raise
+                        self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                        _raise_rides_cache = True
+                        logger.info(
+                            "MoE cache: it serves the experts a larger micro-batch evicts; "
+                            "--ubatch-size %s -> %s.",
+                            _raised_from or "default",
+                            n_ubatch,
+                        )
                     # Sized last, so it takes only RAM the decisions above (priced at the default) left.
                     if (
                         cache_ram is None
