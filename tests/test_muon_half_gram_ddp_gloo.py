@@ -103,7 +103,7 @@ def _worker(rank, world, port, out, mode):
         params = list(model.parameters())
         opts = []
         if mode == "two_optimizers":
-            # The second optimizer's probe breaks rank 1's kernel after the first agreed: neither keeps it.
+            # The second optimizer's probe breaks rank 1's kernel after the first agreed: the first keeps it everywhere.
             opts.append(
                 M.UnslothMuon(
                     [{"params": params[1:], "use_muon": True}], lr = 0.05, ns_dtype = torch.bfloat16
@@ -226,7 +226,7 @@ def test_a_later_probe_breaking_the_kernel_on_one_rank_turns_every_stack_down():
     assert all(r["triton"] == 0 for r in rows), rows
 
 
-def test_a_kernel_lost_in_another_optimizers_probe_turns_every_optimizer_down():
+def test_a_kernel_lost_in_another_optimizers_probe_keeps_earlier_agreements_on_every_rank():
     rows = _spawn(2, "two_optimizers")
     assert all(r["same"] for r in rows), rows
-    assert all(r["triton"] == 0 for r in rows), rows
+    assert rows[0]["triton"] == rows[1]["triton"] == STEPS - 1, rows
