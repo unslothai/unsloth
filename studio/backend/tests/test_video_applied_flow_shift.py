@@ -59,9 +59,8 @@ def test_dynamic_or_terminal_flow_match_is_none():
 
 
 def test_h3_scheduler_reports_the_request_shift():
-    from diffusers.schedulers.scheduling_minimax_h3 import MiniMaxH3Scheduler
-
-    sched = MiniMaxH3Scheduler()
+    h3 = pytest.importorskip("diffusers.schedulers.scheduling_minimax_h3")
+    sched = h3.MiniMaxH3Scheduler()
     assert scheduler_flow_shift(sched) == 12.0
     sched.set_shift(6.5)
     assert scheduler_flow_shift(sched) == 6.5
@@ -75,3 +74,28 @@ def test_unshifted_or_fixed_schedules_are_none():
     assert scheduler_flow_shift(types.SimpleNamespace()) is None
     dmd = types.SimpleNamespace(_unsloth_dmd = True, config = {"shift": 1.0})
     assert scheduler_flow_shift(dmd) is None
+
+
+def test_gallery_record_keeps_the_applied_shift():
+    from models.inference import GalleryVideo
+
+    record = dict(
+        id = "c",
+        url = "/c.mp4",
+        prompt = "a",
+        width = 64,
+        height = 64,
+        num_frames = 5,
+        fps = 16,
+        duration_s = 0.3,
+        steps = 2,
+        guidance = 5.0,
+        seed = 0,
+        created_at = "2026-01-01T00:00:00Z",
+        flow_shift = None,
+        applied_flow_shift = 8.0,
+    )
+    clip = GalleryVideo(**record).model_dump()
+    assert clip["flow_shift"] is None and clip["applied_flow_shift"] == 8.0
+    record.pop("applied_flow_shift")  # sidecars written before the field read it as null
+    assert GalleryVideo(**record).applied_flow_shift is None
