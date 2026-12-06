@@ -766,6 +766,162 @@ def test_idle_job_waits_for_the_fold_race_and_holds_no_vae(monkeypatch, wino):
     assert not hasattr(job, "vae")
 
 
+def test_race_input_peaks_at_its_priced_size(wino):
+    """race_one prices the timing input at its element size; an fp32 draw + fp32 silu copy peaked at 5x that."""
+    import weakref
+
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class Peak(TorchDispatchMode):
+        def __init__(self):
+            super().__init__()
+            self.live, self.peak = {}, 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types_,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in out if isinstance(out, (tuple, list)) else (out,):
+                if torch.is_tensor(t):
+                    st = t.untyped_storage()
+                    ptr = st.data_ptr()
+                    self.live[ptr] = weakref.ref(st, lambda _r, p = ptr: self.live.pop(p, None))
+            self.peak = max(
+                self.peak, sum(r().nbytes() for r in list(self.live.values()) if r() is not None)
+            )
+            return out
+
+    c, d, h, w = 16, 2, 8, 8
+    for dtype in (torch.bfloat16, torch.float16):
+        with Peak() as pk:
+            x = wino._input(c, d, h, w, "cpu", dtype, 11)
+        assert x.dtype == dtype and tuple(x.shape) == (1, c, d, h, w)
+        assert pk.peak == c * d * h * w * x.element_size(), (dtype, pk.peak)
+        assert x.min() >= -0.2785 and x.max() > 0.5  # silu of a standard normal draw
+
+
+def _idle_job_env(monkeypatch, wino, race):
+    import contextlib
+
+    monkeypatch.setattr(wino, "_index", lambda d: 0)
+    monkeypatch.setattr(wino, "_device_scope", lambda d: contextlib.nullcontext())
+    monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
+    monkeypatch.setattr(
+        wino,
+        "_store",
+        lambda: types.SimpleNamespace(get = lambda c, k: None, put = lambda c, k, v: True),
+    )
+    monkeypatch.setattr(wino, "race_one", race)
+
+
+def test_finished_idle_job_releases_the_vae_convs(monkeypatch, wino):
+    """A finished job must not keep the loaded VAE's (conv, norm) alive through the idle-job slot."""
+    import gc
+    import weakref
+
+    _idle_job_env(monkeypatch, wino, lambda *a, **k: {"winograd": False, "ms": {}})
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+    monkeypatch.setattr(wino, "_apply", lambda *a, **k: {})
+    conv, norm = _conv_norm()
+    ref = weakref.ref(conv)
+    skey = wino._skey(torch.bfloat16, 8, 4, 16, 16, 8)
+    plan = {skey: [(8, 4, 16, 16, 8), [(conv, norm)], 256]}
+    job = wino.queue_idle(
+        torch.device("cpu"), torch.bfloat16, "cuda:0", plan, {}, [skey], start = False
+    )
+    del conv, norm, plan
+    wino.run_idle_job(job)
+    assert job.done[skey]["winograd"] is False
+    del job
+    gc.collect()
+    assert wino._JOB[0] is None
+    assert ref() is None
+
+
+def test_warm_oom_is_not_a_broken_kernel(monkeypatch, wino):
+    """A full card during warm-up leaves the route available for the next load (not failed for the process)."""
+    _idle_job_env(monkeypatch, wino, lambda *a, **k: {"winograd": True, "ms": {}})
+    monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
+
+    def oom(device, dtype):
+        raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 MiB")
+
+    monkeypatch.setattr(wino, "warm", oom)
+    wino.run_idle_job(
+        wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", {}, {}, [], None)
+    )
+    assert wino._STATE["failed"] is None
+
+    def broken(device, dtype):
+        raise RuntimeError("PTX compile failed")
+
+    monkeypatch.setattr(wino, "warm", broken)
+    wino.run_idle_job(
+        wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", {}, {}, [], None)
+    )
+    assert "PTX compile failed" in (wino._STATE["failed"] or "")
+
+
+def test_idle_race_holds_off_a_capture_on_its_card(monkeypatch, wino):
+    """While a CUDA graph records on the card, the race and warm-up launch nothing and empty_cache is not called."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    raced, warmed, emptied = [], [], []
+    _idle_job_env(
+        monkeypatch, wino, lambda *a, **k: raced.append(1) or {"winograd": True, "ms": {}}
+    )
+    monkeypatch.setattr(
+        wino, "warm", lambda d, t: warmed.append(1) or wino._WARM.add((0, "bfloat16"))
+    )
+    monkeypatch.setattr(wino, "_apply", lambda *a, **k: {})
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(cg._CAPTURE_DEPTH))
+    monkeypatch.setattr(cg, "_DEVICE_DEPTH", {0: 1})
+    monkeypatch.setattr(cg, "_CAPTURE_DEPTH", 1)
+    skey = wino._skey(torch.bfloat16, 8, 4, 16, 16, 8)
+    conv, norm = _conv_norm()
+    plan = {skey: [(8, 4, 16, 16, 8), [(conv, norm)], 256]}
+
+    def spells(n):
+        left = [n]
+
+        def wait(job):
+            left[0] -= 1
+            if left[0] < 0:
+                job.cancelled = True
+                return False
+            return True
+
+        return wait
+
+    monkeypatch.setattr(wino, "_wait_idle", spells(3))
+    job = wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", plan, {}, [skey], None)
+    wino.run_idle_job(job)
+    assert not warmed and not raced and not emptied  # capture recording: nothing ran
+    # Warm already done, capture still recording: the shape is put back (aborted), never raced or emptied.
+    wino._WARM.add((0, "bfloat16"))
+    monkeypatch.setattr(wino, "_wait_idle", spells(3))
+    job = wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", plan, {}, [skey], None)
+    wino.run_idle_job(job)
+    assert not raced and not emptied and job.aborts == 3 and job.left == [skey]
+    # Capture over: it races and hands memory back.
+    monkeypatch.setattr(cg, "_DEVICE_DEPTH", {})
+    monkeypatch.setattr(cg, "_CAPTURE_DEPTH", 0)
+    monkeypatch.setattr(wino, "_wait_idle", spells(3))
+    job = wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", plan, {}, [skey], None)
+    wino.run_idle_job(job)
+    assert raced == [1] and emptied == [0] and not job.left
+
+
+def test_video_unload_joins_the_idle_race():
+    """Unload waits (bounded) for the race thread, which holds the VAE's convs until it sees the cancel."""
+    src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text()
+    assert "wino.cancel_idle(timeout = 5.0)" in src
+
+
 def test_verdict_key_carries_workspace_and_pairing(monkeypatch, wino):
     extra = wino._cudnn_extra()
     assert {"cudnn", "workspace_mib", "pair_frames"} <= set(extra)

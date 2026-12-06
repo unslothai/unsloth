@@ -1171,7 +1171,7 @@ _STANCE_RANK = {"force_eager": 3, "eager_on_recompile": 2, "fail_on_recompile": 
 _STANCE_LOCK = threading.Lock()
 _STANCE_HELD: dict = {}
 # overrides: times a fail_on_recompile holder (the idle race) found a stronger stance applied
-_STANCE_STATE: dict = {"restore": None, "applied": None, "overrides": 0}
+_STANCE_STATE: dict = {"restore": None, "applied": None, "entries": 0, "overrides": 0}
 
 
 def _held_stance() -> Optional[str]:
@@ -1186,6 +1186,7 @@ def process_stance(name: str) -> Iterator[None]:
 
     with _STANCE_LOCK:
         _STANCE_HELD[name] = _STANCE_HELD.get(name, 0) + 1
+        _STANCE_STATE["entries"] += 1
         try:
             _apply_held_stance(torch)
         except BaseException:
@@ -1196,6 +1197,12 @@ def process_stance(name: str) -> Iterator[None]:
     finally:
         with _STANCE_LOCK:
             _release_stance(name, torch)
+
+
+def stance_mark() -> tuple:
+    """(holders entered so far, whether any holds a stance now): a background compile spanning a change saw it."""
+    with _STANCE_LOCK:
+        return (_STANCE_STATE["entries"], _held_stance() is not None)
 
 
 def _release_stance(name: str, torch: Any) -> None:
