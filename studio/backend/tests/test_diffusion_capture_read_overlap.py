@@ -127,7 +127,6 @@ def test_a_read_that_cannot_wait_out_a_capture_is_dropped_not_run(reader, monkey
 def test_the_capture_waits_for_a_read_in_progress(reader, monkeypatch):
     entered: list = []
     worker = _capture_thread(entered, hold_s = 0.0)
-    done: list = []
 
     def sync(device = None):
         _EVENTS.append(("device_sync", CG._CAPTURE_DEPTH))
@@ -142,14 +141,17 @@ def test_the_capture_waits_for_a_read_in_progress(reader, monkeypatch):
         ):
             worker.start()
             time.sleep(0.3)
-            done.append(time.monotonic())
             _EVENTS.append(("copy", CG._CAPTURE_DEPTH))
             return torch.zeros(1)
 
     monkeypatch.setattr(CC, "_resolve_ref", lambda module, name: _Slow())
     reader.tensor("w")
     worker.join(5)
-    assert entered and done and entered[0] >= done[0], (entered, done)
+    assert not worker.is_alive() and entered, _EVENTS
+    # Event order, not clock stamps: a capture that entered mid-read lands before "copy" whatever the scheduling.
+    kinds = [k for k, _d in _EVENTS]
+    assert kinds.index("capture") > kinds.index("copy"), _EVENTS
+    assert all(d == 0 for k, d in _EVENTS if k != "capture"), _EVENTS
 
 
 class _Graph:
