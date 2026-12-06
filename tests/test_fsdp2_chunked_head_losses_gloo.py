@@ -137,7 +137,12 @@ def _gkd_case(rank, rr, model, teacher, accelerator):
         "def _unsloth_trl_compute_loss(", "def compute_loss("
     )
     layout = rr._unsloth_gkd_layout(source)
-    assert layout is not None and layout["shift"] == "prompt", layout
+    # TRL < 1.7 slices the completion after the prompt; TRL >= 1.7 shifts the whole sequence by one.
+    from packaging.version import Version
+    import trl
+
+    expected = "prompt" if Version(trl.__version__) < Version("1.7") else "shift"
+    assert layout is not None and layout["shift"] == expected, (trl.__version__, layout)
 
     class Trainer:
         compute_loss = stock_loss
