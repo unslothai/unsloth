@@ -42218,11 +42218,11 @@ class LlamaCppBackend:
         cmd: Sequence[str],
         timeout: float = 60.0,
     ) -> None:
-        """With --moe-cache-mib the first prompt over 32 tokens after a load pays a one-time cost;
-        pay it here with one such prompt before the load is published. UNSLOTH_MOE_CACHE_WARMUP=0: off."""
+        """Pay the expert cache's one-time first large-batch cost before the load is published.
+        UNSLOTH_MOE_CACHE_WARMUP=0: off."""
         if os.environ.get("UNSLOTH_MOE_CACHE_WARMUP", "1").strip() == "0":
             return
-        if "--moe-cache-mib" not in cmd:
+        if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
             return
         t0 = time.monotonic()
         try:
