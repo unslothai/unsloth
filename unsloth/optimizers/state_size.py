@@ -47,34 +47,32 @@ _TORCHAO_MIN = 4096
 _4BIT_BLOCK = 128
 _4BIT_MIN = 4096
 
-# bitsandbytes optimizers (optim = "adamw_8bit", "lion_32bit", "paged_ademamix_8bit", ...): (states, quantile maps)
-# per family. AdEMAMix keeps m1, m2 (one double buffer) and nu; Lion and RMSprop one state; Adam / AdamW two. 8-bit
-# states are uint8 codes with a float32 absmax per 256-element block and a 256-entry float32 code map per mapped
-# state; weights under min_8bit_size (4096) and nn.Embedding weights (the Trainer's 32-bit override) keep float32
-# states. Paged states of weights with at least 1e5 elements live in managed memory.
-_BNB_FAMILIES = (("ademamix", 3, 2), ("lion", 1, 1), ("rmsprop", 1, 1), ("adam", 2, 2))
+# bitsandbytes optimizers (optim = "adamw_8bit", "lion_32bit", "paged_ademamix_8bit", ...): states per family
+# (AdEMAMix m1, m2, nu; Lion and RMSprop one; Adam / AdamW two). 8-bit states are uint8 codes plus a float32 absmax
+# per 256-element block (the code maps are shared by every weight); weights under min_8bit_size and nn.Embedding
+# weights (the Trainer's 32-bit override) keep float32 states. Paged states of weights >= 1e5 elements live in
+# managed memory.
+_BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
 _BNB_PAGED_MIN = 100_000
 
 
 def bnb_layout(label):
-    """(states, code maps, 8-bit, paged) for a bitsandbytes optimizer name / class name, else None."""
+    """(states, 8-bit, paged) for a bitsandbytes optimizer name / class name, else None."""
     label = str(getattr(label, "value", label) or "").strip().lower()
     if any(
         other in label for other in ("galore", "apollo", "lomo", "torch_8bit", "torch_4bit", "4bit")
     ):
         return None
     eight = "8bit" in label or "8_bit" in label
-    for family, states, maps in _BNB_FAMILIES:
+    for family, states in _BNB_FAMILIES:
         if family not in label:
             continue
         marked = eight or "32bit" in label or "paged" in label or "bnb" in label
-        if marked or family in (
-            "ademamix",
-            "lion",
-        ):  # the Trainer builds Lion / AdEMAMix from bitsandbytes only
-            return states, maps, eight, "paged" in label
+        # The Trainer builds Lion / AdEMAMix from bitsandbytes only.
+        if marked or family in ("ademamix", "lion"):
+            return states, eight, "paged" in label
         return None
     return None
 
@@ -149,15 +147,15 @@ def state_bytes_fn(
     options = options or {}
     layout = bnb_layout(name) if name not in _TORCHAO else None
     if layout is not None:
-        states, maps, eight, paged = layout
+        states, eight, paged = layout
         min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
         embeddings = _bnb_embedding_ids(model) if eight else set()
 
         def per_shard(p, shape, n):
             quantized = eight and id(p) not in embeddings and n >= min_8bit
-            scales = states * (-(-n // _BNB_BLOCK)) * 4 + maps * 256 * 4 if quantized else 0
+            scales = states * (-(-n // _BNB_BLOCK)) * 4 if quantized else 0
             if paged and paged_on_host and n >= _BNB_PAGED_MIN:
-                return scales  # absmax and code maps stay on the device
+                return scales  # absmax stays on the device
             return states * n * (1 if quantized else 4) + scales
 
     elif name in _TORCHAO:

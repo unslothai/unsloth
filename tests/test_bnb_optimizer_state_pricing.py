@@ -3,7 +3,8 @@
 
 """The memory planners (optimizers/auto_fit.py, models/fsdp2_perf.py) price bitsandbytes optimizer state per family:
 Lion keeps one state, Adam / AdamW two and AdEMAMix three, 8-bit or float32, with embeddings and weights under
-min_8bit_size in float32. Each estimate must equal the state a real bitsandbytes step allocates on CPU."""
+min_8bit_size in float32. Each estimate must equal the per-weight state a real bitsandbytes step allocates on CPU
+(the code maps are one shared tensor per optimizer, not charged per weight)."""
 
 import importlib.util
 import sys
@@ -66,7 +67,7 @@ def _real_state(name, model):
     cls_name, kwargs = _OPTIMS[name]
     cls = getattr(bnb.optim, cls_name, None)
     if cls is None:
-        pytest.skip(f"bitsandbytes has no {cls_name}")
+        pytest.skip(reason = f"this bitsandbytes build has no {cls_name}")
     manager = bnb.optim.GlobalOptimManager.get_instance()
     manager.initialize()  # overrides are keyed by id(p): drop the previous model's
     if "8bit" in name:  # the Trainer's 32-bit override for nn.Embedding under 8-bit bitsandbytes
@@ -77,12 +78,22 @@ def _real_state(name, model):
             p.grad = torch.full_like(p, 1e-3)
         opt.step()
     except (RuntimeError, NotImplementedError) as error:
-        pytest.skip(f"{cls_name} cannot step on CPU here ({error})")
+        pytest.skip(reason = f"{cls_name} cannot step on CPU in this bitsandbytes build ({error})")
     finally:
         manager.initialize()
+    shared = {
+        v.data_ptr()
+        for st in opt.state.values()
+        for k, v in st.items()
+        if k.startswith("qmap") and torch.is_tensor(v)
+    }
+    # One code map per state, shared by every weight on the device.
+    assert len(shared) <= 2, shared
     return {
         id(p): sum(
-            v.numel() * v.element_size() for k, v in st.items() if torch.is_tensor(v) and v.ndim > 0
+            v.numel() * v.element_size()
+            for k, v in st.items()
+            if torch.is_tensor(v) and v.ndim > 0 and not k.startswith("qmap")
         )
         for p, st in opt.state.items()
     }
@@ -105,7 +116,7 @@ def test_planned_state_equals_the_real_bitsandbytes_state(mods, name, dtype):
     planned = af._state_bytes(name, None, params, model)
     if "paged" in name:
         # auto_fit charges only what stays on the GPU: the 131072-element weight's states are paged, its absmax
-        # and code maps are not.
+        # is not.
         big = model.big.weight
         states = {"lion": 1, "ademamix": 3}.get(name.split("_")[1], 2)
         paged = states * big.numel() * (1 if "8bit" in name else 4)
@@ -119,13 +130,13 @@ def test_state_counts_per_family(mods):
     _, _, S = mods
     w = torch.nn.Parameter(torch.zeros(1024, 1024, dtype = torch.bfloat16))
     n, scales = w.numel(), (1024 * 1024 // 256) * 4
-    assert S.state_bytes_fn("lion_8bit")(w) == n + scales + 1024
-    assert S.state_bytes_fn("adamw_8bit")(w) == 2 * (n + scales + 1024)
-    assert S.state_bytes_fn("ademamix_8bit")(w) == 3 * (n + scales) + 2 * 1024
+    assert S.state_bytes_fn("lion_8bit")(w) == n + scales
+    assert S.state_bytes_fn("adamw_8bit")(w) == 2 * (n + scales)
+    assert S.state_bytes_fn("ademamix_8bit")(w) == 3 * (n + scales)
     assert S.state_bytes_fn("ademamix")(w) == 12 * n
     assert S.state_bytes_fn("paged_ademamix_32bit")(w) == 12 * n
     assert S.state_bytes_fn("lion_32bit")(w) == 4 * n
-    assert S.state_bytes_fn("paged_lion_8bit", paged_on_host = True)(w) == scales + 1024
+    assert S.state_bytes_fn("paged_lion_8bit", paged_on_host = True)(w) == scales
     assert S.state_bytes_fn("paged_adamw_32bit", paged_on_host = True)(w) == 0
     for other in (
         "adamw_torch",
