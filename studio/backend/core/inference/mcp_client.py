@@ -759,6 +759,7 @@ def _oauth(
         token_storage = store,
         client_id = oauth_client_id,
         client_secret = oauth_client_secret,
+        callback_host = "127.0.0.1",
     )
     _strip_client_id_under_basic_auth(auth)
     _accept_root_issuer_slash(auth)
