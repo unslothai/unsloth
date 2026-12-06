@@ -179,3 +179,28 @@ def test_conversion_follows_accelerate_hooks(monkeypatch):
     assert type(hooked) is Int8TrainingLinear
     assert hooked._old_forward.__func__ is Int8TrainingLinear.forward
     assert "_old_forward" not in model.layers[0]["k_proj"].__dict__
+
+
+def test_float32_master_weights(monkeypatch):
+    # float16 full finetuning keeps float32 master weights: the GEMMs run in the activation dtype, the grad stays float32.
+    from unsloth.kernels import int8_training as IT
+
+    seen = []
+    monkeypatch.setattr(
+        IT._i8,
+        "quantize_rotated_rows",
+        lambda t: (seen.append(t.dtype) or t, t.float().abs().amax(1)),
+    )
+    monkeypatch.setattr(IT._i8, "_mm", lambda xq, xs, wq, ws, d, dt: xq.mm(wq.t()).to(dt))
+    monkeypatch.setattr(IT, "_dgrad_impl", lambda dy, wq, ws: dy.mm(wq.to(dy.dtype)))
+    x = torch.randn(64, 128, dtype = torch.bfloat16, requires_grad = True)
+    w = torch.randn(256, 128, dtype = torch.float32, requires_grad = True)
+    y = IT._linear_op(x, w)[0]
+    assert y.dtype == torch.bfloat16 and seen == [torch.bfloat16, torch.bfloat16]
+    y.float().sum().backward()
+    assert w.grad.dtype == torch.float32 and x.grad.dtype == torch.bfloat16
+    torch.testing.assert_close(
+        w.grad, torch.ones(64, 256).t().mm(x.detach().float()), rtol = 1e-2, atol = 1e-2
+    )
+    layer = torch.nn.Linear(128, 256)
+    assert IT.eligible_linear(layer) is None

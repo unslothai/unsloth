@@ -37,6 +37,9 @@ _HP_ROWS_DIV = int(os.environ.get("UNSLOTH_INT8_TRAINING_HP_ROWS", "16"))
 
 def _fwd_impl(x: torch.Tensor, weight: torch.Tensor):
     INT8_TRAINING_STATS["fwd"] += 1
+    weight = weight.to(
+        x.dtype
+    )  # float32 master weights (float16 / float32_mixed_precision training)
     wq, ws = _i8.quantize_rotated_rows(weight)
     xq, xs = _i8.quantize_rotated_rows(x)
     y = _i8._mm(xq, xs, wq, ws, None, x.dtype)
@@ -79,8 +82,9 @@ def _(dy, wq, ws):
 
 
 def _setup_context(ctx, inputs, output):
-    x, _weight = inputs
+    x, weight = inputs
     _y, wq, ws = output
+    ctx.weight_dtype = weight.dtype
     ctx.save_for_backward(x, wq, ws)
     ctx.mark_non_differentiable(wq, ws)
 
@@ -88,7 +92,7 @@ def _setup_context(ctx, inputs, output):
 def _backward(ctx, dy, _dwq, _dws):
     x, wq, ws = ctx.saved_tensors
     dx = _dgrad_op(dy, wq, ws) if ctx.needs_input_grad[0] else None
-    dw = dy.t().mm(x) if ctx.needs_input_grad[1] else None
+    dw = dy.t().mm(x).to(ctx.weight_dtype) if ctx.needs_input_grad[1] else None
     return dx, dw
 
 
@@ -97,8 +101,8 @@ _linear_op.register_autograd(_backward, setup_context = _setup_context)
 
 def eligible_linear(module) -> Optional[str]:
     weight = module.weight
-    if weight.dim() != 2 or weight.dtype not in (torch.bfloat16, torch.float16):
-        return "the weight is not a 16-bit matrix"
+    if weight.dim() != 2 or weight.dtype not in (torch.bfloat16, torch.float16, torch.float32):
+        return "the weight is not a floating-point matrix"
     if module.in_features % _i8.GROUP:
         return f"in_features {module.in_features} is not a multiple of {_i8.GROUP}"
     if module.out_features < _i8.GROUP:
@@ -119,11 +123,12 @@ class Int8TrainingLinear(torch.nn.Linear):
         x2 = x.reshape(-1, x.shape[-1])
         if (
             x2.shape[0] < _i8._MIN_ROWS
-            or x.dtype != weight.dtype
+            or x.dtype not in (torch.bfloat16, torch.float16)
+            or weight.dtype not in (x.dtype, torch.float32)
             or not x.is_cuda
             or getattr(weight, "_local_tensor", None) is not None  # DTensor (FSDP2 / TP) shards
         ):
             return F.linear(x, weight, self.bias)
         y = _linear_op(x2.contiguous(), weight)[0]
         y = y.view(*x.shape[:-1], self.out_features)
-        return y if self.bias is None else y + self.bias
+        return y if self.bias is None else y + self.bias.to(y.dtype)
