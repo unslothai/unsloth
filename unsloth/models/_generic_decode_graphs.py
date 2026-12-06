@@ -647,17 +647,28 @@ def set_rng_state(saved):
         torch.cuda.set_rng_state(cuda, device)
 
 
-def redo_eagerly(model):
-    """After an out-of-memory graphed call: free graphs, kept cache and allocator blocks before the redo."""
+def redoable(model, kwargs, graphed):
+    """An out-of-memory call is redone eagerly when graphed, or eager with int8 GGUF LoRA codes kept to free."""
+    return replayable(kwargs) and (graphed or G._holds_gguf_int8_codes(model))
+
+
+def redo_eagerly(model, graphed = True):
+    """After an out-of-memory call: free graphs, kept cache, kept int8 GGUF LoRA codes (for_training prepares them
+    again) and allocator blocks before the redo."""
     global EAGER_REDOS, _OOM_WARNED
     release(model)
     model.__dict__.pop("_unsloth_generic_call_cache", None)
+    try:
+        from .gguf_packed import drop_gguf_int8_codes
+        drop_gguf_int8_codes(model, force = True)
+    except ImportError:
+        pass
     try:
         G._empty_cache()
     except Exception:
         pass
     EAGER_REDOS += 1
-    if not _OOM_WARNED:
+    if graphed and not _OOM_WARNED:
         _OOM_WARNED = True
         import warnings
         warnings.warn(

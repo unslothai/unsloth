@@ -708,6 +708,43 @@ def _case_offload_maps(rank, world, tmp, path, maps):
     return out
 
 
+def _case_int8_codes_on_shard(rank, world, tmp, path):
+    """int8 codes prepared before shard_model (get_peft_model runs before the Trainer shards): sharding the blocks
+    frees them, so the next prepare decides again and refuses the DTensor."""
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _build("llama", path)
+    bases = [m for m in model.modules() if isinstance(m, gp.UnslothGGUFLinear)]
+    for m in bases:
+        packed = m._parameters["weight_packed"]
+        m.__dict__["_unsloth_gguf_int8_ok"] = True  # as prepare_gguf_int8 marks an accepted layer
+        m.__dict__["_unsloth_gguf_int8_codes"] = (
+            packed,
+            packed._version,
+            torch.zeros(m.shape, dtype = torch.int8),
+            torch.ones(m.shape[0]),
+        )
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "1"
+    try:
+        native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, shard_frozen = True))
+    finally:
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+    from torch.distributed.tensor import DTensor
+
+    sharded = [m for m in bases if isinstance(m._parameters["weight_packed"], DTensor)]
+    return {
+        "layers": len(bases),
+        "sharded": len(sharded),
+        "kept": sum(
+            "_unsloth_gguf_int8_ok" in m.__dict__ or "_unsloth_gguf_int8_codes" in m.__dict__
+            for m in sharded
+        ),
+        "refusals": sorted({gp._gguf_int8_refusal(m) for m in sharded}),
+    }
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -934,6 +971,23 @@ def test_packed_gguf_sharded_under_fsdp2_matches_one_process(kind, tmp_path):
         routes = ("fsdp2_packed", "fsdp2_capacity", "fsdp2_default", "fsdp2_replicated")
         results = _spawn("_case_routes", tmp, kind = kind, path = path, routes = routes)
     _check(results, routes, kind)
+
+
+def test_fsdp2_sharding_frees_int8_codes_prepared_before_it(tmp_path):
+    _requirements("llama")
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    from test_gguf_packed_lora import _write_llama_gguf
+
+    path = tmp_path / "tiny.gguf"
+    _write_llama_gguf(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_int8_codes_on_shard", tmp, path = str(path))
+    for res in results:
+        assert res is not None and "error" not in res, res
+        assert res["sharded"] and res["sharded"] == res["layers"], res
+        assert res["kept"] == 0, res
+        assert res["refusals"] == ["weight is a DTensor"], res
 
 
 @pytest.mark.parametrize("kind", ["llama", "moe_file"])

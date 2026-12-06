@@ -1033,6 +1033,89 @@ def test_generate_oom_retry_frees_kept_codes(monkeypatch, fake):
     assert calls == [True, False]
 
 
+def _kept_codes_model():
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    return m, model
+
+
+def _oom_once(m, calls):
+    def generate():
+        calls.append("_unsloth_gguf_int8_codes" in m.__dict__)
+        if len(calls) == 1:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return "ok"
+
+    return generate
+
+
+@pytest.mark.parametrize("graphs", [False, True])
+def test_eager_generate_oom_retry_frees_kept_codes(monkeypatch, fake, graphs):
+    # Plain training-time generate() and eager rollouts decode without graphs (or on a model that cannot graph).
+    from unsloth.models import _decode_graphs as dg
+
+    m, model = _kept_codes_model()
+    calls = []
+    monkeypatch.setattr(dg, "graphable", lambda model: False)
+    monkeypatch.setattr(dg, "release_for_training", lambda model, force = False: None)
+    monkeypatch.setattr(dg, "_empty_cache", lambda: None)
+    with gp.keep_gguf_int8_codes():
+        assert dg.generate_with_fallback(model, _oom_once(m, calls), graphs, (), {}) == "ok"
+    assert calls == [True, False]
+
+
+def test_eager_generate_oom_without_codes_still_raises(monkeypatch, fake):
+    from unsloth.models import _decode_graphs as dg
+
+    m = _packed_linear()
+    calls = []
+    monkeypatch.setattr(dg, "_empty_cache", lambda: None)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        dg.generate_with_fallback(nn.ModuleList([_Lora(m)]), _oom_once(m, calls), False, (), {})
+    assert calls == [False]
+
+
+def test_fastmodel_oom_redo_frees_kept_codes(monkeypatch, fake):
+    # FastModel (Gemma 3 / 4, Qwen3-VL, Qwen3.5, Mistral 3) redoes an out-of-memory call through redo_eagerly.
+    from unsloth.models import _generic_decode_graphs as gg
+
+    m, model = _kept_codes_model()
+    monkeypatch.setattr(gg, "release", lambda model: None)
+    monkeypatch.setattr(gg.G, "_empty_cache", lambda: None)
+    with gp.keep_gguf_int8_codes():
+        gg.redo_eagerly(model)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+    # An eager call is redone only when it has kept codes to free.
+    m, model = _kept_codes_model()
+    assert not gg.redoable(model, {"streamer": object()}, graphed = True)
+    assert gg.redoable(model, {}, graphed = False)
+    with gp.keep_gguf_int8_codes():
+        gg.redo_eagerly(model, graphed = False)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+    assert not gg.redoable(model, {}, graphed = False)
+
+
+@pytest.mark.parametrize("attr", ["module", "policy"])
+def test_wrapped_model_reprepared_after_an_oom_still_drops(monkeypatch, fake, attr):
+    # DDP (.module) / PPO's PolicyAndValueWrapper (.policy): the rollout frees the codes of the inner model on an
+    # OOM, then for_training prepares the wrapper; the next drop on the inner model must still free them.
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    m = _packed_linear(prepared = False)
+    inner = nn.ModuleList([_Lora(m)])
+    wrapper = nn.Module()
+    setattr(wrapper, attr, inner)
+    assert gp.prepare_gguf_int8(inner) == 1
+    gp.drop_gguf_int8_codes(inner, force = True)
+    assert gp.prepare_gguf_int8(wrapper) == 1
+    assert "_unsloth_gguf_int8_codes" in m.__dict__
+    gp.drop_gguf_int8_codes(inner)
+    assert (
+        "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
+    )
+
+
 def test_dtensor_like_weights_are_refused(monkeypatch):
     from unsloth.kernels import int8_lora
 

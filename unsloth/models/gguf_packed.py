@@ -1279,15 +1279,31 @@ _GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
 
 
 def _gguf_int8_roots(model):
-    """The model and, for a PEFT wrapper, its base: prepare and drop may be handed either."""
-    roots = [model]
-    getter = getattr(model, "get_base_model", None)
-    if getattr(model, "peft_config", None) and callable(getter):
-        try:
-            roots.append(getter())
-        except Exception:
-            pass
+    """The model, the model a DDP / accelerate wrapper (.module) or PPO's PolicyAndValueWrapper (.policy) holds, and
+    for a PEFT wrapper its base: prepare and drop may be handed any of them."""
+    roots = []
+    pending = [model]
+    while pending:
+        root = pending.pop(0)
+        if root is None or any(root is r for r in roots):
+            continue
+        roots.append(root)
+        children = getattr(root, "_modules", None) or {}
+        pending.extend(children.get(name) for name in ("module", "policy"))
+        getter = getattr(root, "get_base_model", None)
+        if getattr(root, "peft_config", None) and callable(getter):
+            try:
+                pending.append(getter())
+            except Exception:
+                pass
     return roots
+
+
+def holds_gguf_int8_codes(model):
+    """Whether a layer holds int8 codes: a generate() that ran out of memory with them kept frees them and retries."""
+    return model is not None and any(
+        "_unsloth_gguf_int8_codes" in m.__dict__ for m in model.modules()
+    )
 
 
 # In training, generate()/rollouts keep the codes (not rebuilt each time): decode runs packed under the int8 row floor.

@@ -988,11 +988,16 @@ def _mark_packed_for_sharding(params):
 
 
 def _drop_packed_state_caches(model, params):
-    """`_unsloth_packed_state` holds the whole weight _releasing_packed frees; the next forward rebuilds it."""
+    """`_unsloth_packed_state` holds the whole weight _releasing_packed frees; the next forward rebuilds it. Int8
+    codes prepared before sharding (get_peft_model runs before the Trainer shards) hold it and the whole codes: they
+    go with the decision, so the next prepare_gguf_int8 decides again and refuses the DTensor shard."""
     for module in model.modules():
         packed = module._parameters.get("weight_packed")
         if packed is not None and packed in params:
             module.__dict__.pop("_unsloth_packed_state", None)
+            module.__dict__.pop("_unsloth_gguf_int8_codes", None)
+            module.__dict__.pop("_unsloth_gguf_int8_ok", None)
+            module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
 
 
 def _releasing_packed(fully_shard_fn, model, packed):
