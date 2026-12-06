@@ -1100,7 +1100,10 @@ def fast_swiglu_inference(
     gate = torch_nn_functional_silu(gate, inplace = True)
     gate *= up
 
-    down = fast_linear_forward(self.down_proj, gate, out = up[:, :, :hd])
+    # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
+    down = fast_linear_forward(
+        self.down_proj, gate, out = up[:, :, :hd] if up.shape[-1] >= hd else None
+    )
 
     if down_multiplier is not None:
         down *= down_multiplier
