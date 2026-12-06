@@ -100,11 +100,12 @@ def _no_leftover_torch_function_mode():
     """A test that leaves a default device or TorchFunctionMode active (set_default_device("meta") restored
     with set_default_device(<cpu>) keeps a DeviceContext pushed) makes later tests in its worker see a
     mode: offload_layers then refuses its windows. Fail the leaking test at its teardown and pop the mode."""
-    if "torch" not in sys.modules:
+    torch = sys.modules.get("torch")
+    overrides = getattr(torch, "overrides", None)
+    _get_current_function_mode_stack = getattr(overrides, "_get_current_function_mode_stack", None)
+    if _get_current_function_mode_stack is None:
         yield
         return
-    import torch
-    from torch.overrides import _get_current_function_mode_stack
 
     holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
     device_before = getattr(holder, "device_context", None)
