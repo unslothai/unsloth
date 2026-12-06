@@ -34,6 +34,7 @@ import {
 } from "../hooks/use-chat-projects";
 import type { ProjectRecord } from "../types";
 import { listMcpServers, type McpServerConfig } from "../api/mcp-servers-api";
+import { listSkills, type SkillRecord } from "../api/skills-api";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { projectFolderState } from "../utils/project-folder-state";
@@ -195,7 +196,109 @@ function ProjectMcpServers({
   );
 }
 
-/** Name, instructions, MCP servers, working folder and source folders for one project.
+function ProjectSkills({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string[] | null;
+  onChange: (value: string[] | null) => void;
+  disabled: boolean;
+}) {
+  const [skills, setSkills] = useState<SkillRecord[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listSkills().then(
+      (rows) => {
+        if (!cancelled) {
+          setSkills(
+            rows.filter(
+              (skill) => skill.valid && !skill.shadowed && skill.enabled,
+            ),
+          );
+        }
+      },
+      () => {
+        if (!cancelled) setLoadFailed(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // A chosen skill that is no longer enabled globally stays saved, but is not offered here.
+  return (
+    <fieldset disabled={disabled} className="flex flex-col gap-1.5">
+      <legend className="text-ui-15 font-medium text-foreground">Skills</legend>
+      <label className="flex items-center gap-2 text-ui-13">
+        <Checkbox
+          checked={value !== null}
+          disabled={value === null && skills === null}
+          onCheckedChange={(checked) => {
+            if (checked !== true) onChange(null);
+            else if (skills) onChange(skills.map((skill) => skill.name));
+          }}
+        />
+        Use a specific set of skills for this project
+      </label>
+      <p className="text-ui-13 text-muted-foreground">
+        Chats in this project see only the chosen skills. Skills turned off
+        globally stay off.
+      </p>
+      {loadFailed ? (
+        <p role="status" className="text-ui-13 text-muted-foreground">
+          Could not load skills.
+        </p>
+      ) : value !== null && skills ? (
+        <div className="max-h-28 space-y-1 overflow-y-auto">
+          {skills.length === 0 ? (
+            <p className="text-ui-13 text-muted-foreground">
+              No skills enabled globally.
+            </p>
+          ) : (
+            skills.map((skill) => (
+              <label
+                key={skill.name}
+                className="flex items-center gap-2 text-ui-13"
+                title={skill.description}
+              >
+                <Checkbox
+                  checked={value.includes(skill.name)}
+                  onCheckedChange={(checked) =>
+                    onChange(
+                      checked === true
+                        ? [...value, skill.name]
+                        : value.filter((name) => name !== skill.name),
+                    )
+                  }
+                />
+                <span className="truncate">{skill.name}</span>
+              </label>
+            ))
+          )}
+        </div>
+      ) : null}
+    </fieldset>
+  );
+}
+
+function selectionChanged(
+  next: string[] | null,
+  previous: string[] | null,
+): boolean {
+  return (
+    next !== previous &&
+    (next === null ||
+      previous === null ||
+      next.length !== previous.length ||
+      next.some((id) => !previous.includes(id)))
+  );
+}
+
+/** Name, instructions, MCP servers, skills, working folder and source folders for one project.
  *  Deleting hands back to the caller, which owns the confirmation. */
 export function EditProjectDialog({
   project,
@@ -209,6 +312,7 @@ export function EditProjectDialog({
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
   const [mcpServerIds, setMcpServerIds] = useState(project?.mcpServerIds ?? null);
+  const [skillNames, setSkillNames] = useState(project?.skillNames ?? null);
   const [sandboxFolder, setSandboxFolder] = useState(
     project?.sandboxWorkingFolder ?? false,
   );
@@ -231,6 +335,7 @@ export function EditProjectDialog({
     setName(project?.name ?? "");
     setInstructions(project?.instructions ?? "");
     setMcpServerIds(project?.mcpServerIds ?? null);
+    setSkillNames(project?.skillNames ?? null);
     setSandboxFolder(project?.sandboxWorkingFolder ?? false);
     setBusy(false);
     setFolderBusy(false);
@@ -245,17 +350,22 @@ export function EditProjectDialog({
   const nameChanged = trimmedName.length > 0 && trimmedName !== project.name;
   const instructionsChanged =
     trimmedInstructions !== (project.instructions ?? "").trim();
-  const previousMcpServerIds = project.mcpServerIds ?? null;
-  const mcpChanged =
-    mcpServerIds !== previousMcpServerIds &&
-    (mcpServerIds === null ||
-      previousMcpServerIds === null ||
-      mcpServerIds.length !== previousMcpServerIds.length ||
-      mcpServerIds.some((id) => !previousMcpServerIds.includes(id)));
+  const mcpChanged = selectionChanged(
+    mcpServerIds,
+    project.mcpServerIds ?? null,
+  );
+  const skillsChanged = selectionChanged(
+    skillNames,
+    project.skillNames ?? null,
+  );
   const sandboxChanged =
     sandboxFolder !== (project.sandboxWorkingFolder ?? false);
   const dirty =
-    nameChanged || instructionsChanged || mcpChanged || sandboxChanged;
+    nameChanged ||
+    instructionsChanged ||
+    mcpChanged ||
+    skillsChanged ||
+    sandboxChanged;
 
   function close() {
     if (busy || folderBusy) return;
@@ -277,6 +387,11 @@ export function EditProjectDialog({
       }
       if (mcpChanged) {
         await updateStoredChatProject(target.id, { mcpServerIds });
+        void refreshContextUsage({ invalidate: true });
+      }
+      if (skillsChanged) {
+        await updateStoredChatProject(target.id, { skillNames });
+        // The skill catalog is part of the prompt, so its size changes with the selection.
         void refreshContextUsage({ invalidate: true });
       }
       if (sandboxChanged) {
@@ -387,6 +502,12 @@ export function EditProjectDialog({
           key={`mcp-${project.id}`}
           value={mcpServerIds}
           onChange={setMcpServerIds}
+          disabled={busy || folderBusy}
+        />
+        <ProjectSkills
+          key={`skills-${project.id}`}
+          value={skillNames}
+          onChange={setSkillNames}
           disabled={busy || folderBusy}
         />
         <ProjectWorkingFolder

@@ -21,6 +21,8 @@ export interface ProjectRecord {
   name: string;
   instructions?: string;
   mcpServerIds?: string[] | null;
+  /** null uses every globally enabled skill; a list limits the project's chats to those. */
+  skillNames?: string[] | null;
   rootPath?: string | null;
   sandboxPath?: string | null;
   workingFolder?: string | null;
