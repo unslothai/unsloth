@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -616,8 +617,8 @@ _LORA_UP_SUFFIXES = (
 )
 
 
-def adapter_has_lokr(path: str) -> bool:
-    """Whether a safetensors adapter holds LoKr tensors, from its header alone."""
+def _adapter_keys(path: str) -> list[str]:
+    """A safetensors adapter's tensor names, from its header alone."""
     import struct
 
     with open(path, "rb") as fh:
@@ -625,14 +626,36 @@ def adapter_has_lokr(path: str) -> bool:
         if n > 100_000_000:
             raise ValueError(f"{Path(path).name}: implausible safetensors header")
         header = json.loads(fh.read(n))
-    return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in header if key != "__metadata__")
+    return [key for key in header if key != "__metadata__"]
+
+
+def adapter_has_lokr(path: str) -> bool:
+    """Whether a safetensors adapter holds LoKr tensors, from its header alone."""
+    return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in _adapter_keys(path))
+
+
+def _lycoris_names(stem: str) -> list[str]:
+    """LyCORIS names of one module stem: lycoris_ (and lycoris__, as mflux's Flux mapping reads) plus the
+    module path with its dots flattened, the way lora_unet_ names a block layer."""
+    if stem.startswith("lora_unet_"):
+        rest = stem[len("lora_unet_") :]
+    else:
+        rest = stem
+        for prefix in ("diffusion_model.", "transformer."):
+            if rest.startswith(prefix):
+                rest = rest[len(prefix) :]
+                break
+        rest = rest.replace(".", "_")
+    return ["lycoris_" + rest, "lycoris__" + rest]
 
 
 def with_lokr_patterns(targets: list[Any]) -> list[Any]:
     """mflux's Z-Image mapping (0.22.0 / 0.24.0) names LoRA tensors only, so every LoKr layer fails as
-    "Missing required LoRA matrices". Copies each target with LoKr (and alpha) patterns at its LoRA stems;
-    mflux's loader then builds a LoKrLinear, which applies kron(w1, w2) factorized. Targets that reshape the
-    LoRA (the fused attention.qkv split) are kept as they are: a Kronecker factor does not split that way."""
+    "Missing required LoRA matrices". Copies each target with LoKr (and alpha) patterns at its LoRA stems
+    and their LyCORIS names; mflux's loader then builds a LoKrLinear, which applies kron(w1, w2) factorized.
+    Targets that reshape the LoRA (the fused attention.qkv split) are kept as they are: a Kronecker factor
+    does not split that way, so check_lokr_adapter refuses such a file instead. No DoRA patterns either:
+    check_lokr_adapter refuses a dora_scale."""
     import dataclasses
 
     out = []
@@ -651,9 +674,7 @@ def with_lokr_patterns(targets: list[Any]) -> list[Any]:
                 if not pattern.endswith(suffix):
                     continue
                 stem = pattern[: -len(suffix)]
-                names = [stem]
-                if stem.startswith("lora_unet_"):
-                    names.append("lycoris_" + stem[len("lora_unet_") :])
+                names = [stem, *_lycoris_names(stem)]
                 stems.extend(name for name in names if name not in stems)
                 break
         if not stems:
@@ -670,6 +691,63 @@ def with_lokr_patterns(targets: list[Any]) -> list[Any]:
             )
         )
     return out
+
+
+# Every tensor name mflux's loader derives from a lokr_w1 / lokr_w2 pattern (LoRALoader._lokr_factor_pattern_matches).
+_LOKR_FACTORS = {
+    "lokr_w1": ("lokr_w1", "lokr_w1_a", "lokr_w1_b"),
+    "lokr_w2": ("lokr_w2", "lokr_w2_a", "lokr_w2_b", "lokr_t2"),
+}
+_FUSED_QKV = re.compile(r"(?:^|[._])attention[._]qkv\.")
+
+
+def check_lokr_adapter(path: str, targets: list[Any]) -> None:
+    """Refuse a LoKr file mflux would apply only in part. mflux skips a tensor no pattern names with a printed
+    warning and raises only when nothing applies, so a DoRA magnitude, a fused attention.qkv layer or a
+    module the mapping does not name would leave a partly applied adapter behind a 200."""
+    name = Path(path).name
+    keys = _adapter_keys(path)
+    lokr = sorted(key for key in keys if key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES)
+    if not lokr:
+        return
+    dora = sorted(key for key in keys if key.endswith(".dora_scale"))
+    if dora:
+        # mflux folds the user scale and alpha / dim outside the DoRA norm, which LyCORIS applies inside it.
+        raise ValueError(
+            f"{name}: LoKr modules trained with DoRA (dora_scale) are not supported "
+            f"({len(dora)} tensors, e.g. {dora[0]})"
+        )
+    fused = [key for key in lokr if _FUSED_QKV.search(key)]
+    if fused:
+        raise ValueError(
+            f"{name}: a fused attention.qkv LoKr layer cannot be split into to_q / to_k / to_v "
+            f"({len(fused)} tensors, e.g. {fused[0]})"
+        )
+    alternatives = []
+    for target in targets:
+        for patterns, full in (
+            (target.possible_lokr_w1_patterns, "lokr_w1"),
+            (target.possible_lokr_w2_patterns, "lokr_w2"),
+        ):
+            for pattern in patterns:
+                if not pattern.endswith("." + full):
+                    alternatives.append(pattern)
+                    continue
+                base = pattern[: -len(full)]
+                alternatives.extend(base + factor for factor in _LOKR_FACTORS[full])
+    # mflux's _match_pattern fills {block} with a number from the key, written without leading zeros.
+    regex = re.compile(
+        "|".join(
+            re.escape(p).replace(re.escape("{block}"), "(?:0|[1-9][0-9]*)")
+            for p in dict.fromkeys(alternatives)
+        )
+    )
+    unmatched = [key for key in lokr if not regex.fullmatch(key)]
+    if unmatched:
+        raise ValueError(
+            f"{name}: {len(unmatched)} LoKr tensors name no layer of this model "
+            f"(e.g. {unmatched[0]}); the rest would apply only part of the adapter"
+        )
 
 
 _LOKR_INIT_PARAMS = (
@@ -821,6 +899,8 @@ class MfluxRuntime:
                     from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
 
                     mapping = with_lokr_patterns(mapping)
+                    for path, _scale in loras:
+                        check_lokr_adapter(path, mapping)
                     stack.enter_context(exact_lokr_width(LoKrLinear, nn.QuantizedLinear))
                 LoRALoader.load_and_apply_lora(
                     lora_mapping = mapping,

@@ -197,23 +197,95 @@ def test_with_lokr_patterns_adds_lokr_and_alpha_at_each_lora_stem():
     assert "layers.{block}.attention.to_q.lokr_w1" in q.possible_lokr_w1_patterns
     assert "lora_unet_layers_{block}_attention_to_q.lokr_w1" in q.possible_lokr_w1_patterns
     assert "lycoris_layers_{block}_attention_to_q.lokr_w2" in q.possible_lokr_w2_patterns
-    assert len(q.possible_lokr_w1_patterns) == len(set(q.possible_lokr_w1_patterns)) == 5
+    assert "lycoris__layers_{block}_attention_to_q.lokr_w1" in q.possible_lokr_w1_patterns
+    assert len(q.possible_lokr_w1_patterns) == len(set(q.possible_lokr_w1_patterns)) == 6
     assert "lycoris_layers_{block}_attention_to_q.alpha" in q.possible_alpha_patterns
     assert len(q.possible_alpha_patterns) == len(set(q.possible_alpha_patterns))
     # A global target gets alpha too: rebuild_lokr_factors scales a decomposed factor by alpha / dim.
+    # Its LyCORIS names come from the module path, as no lora_unet_ pattern names it.
     assert cap.possible_lokr_w1_patterns == [
         "diffusion_model.cap_embedder.1.lokr_w1",
+        "lycoris_cap_embedder_1.lokr_w1",
+        "lycoris__cap_embedder_1.lokr_w1",
         "transformer.cap_embedder.1.lokr_w1",
     ]
     assert cap.possible_alpha_patterns == [
         "diffusion_model.cap_embedder.1.alpha",
+        "lycoris_cap_embedder_1.alpha",
+        "lycoris__cap_embedder_1.alpha",
         "transformer.cap_embedder.1.alpha",
     ]
+    # No DoRA: mflux's LoKr DoRA is not LyCORIS's, so check_lokr_adapter refuses a dora_scale instead.
+    assert all(not t.possible_dora_scale_patterns for t in out)
     assert qkv is stock[2] and norm is stock[3]
     # The LoRA patterns, and the stock targets themselves, are untouched.
     assert q.possible_up_patterns == stock[0].possible_up_patterns
     assert q.possible_down_patterns == stock[0].possible_down_patterns
     assert stock[0].possible_lokr_w1_patterns == [] and stock[1].possible_alpha_patterns == []
+
+
+def _lokr_layer(prefix):
+    return [f"{prefix}.lokr_w1", f"{prefix}.lokr_w2", f"{prefix}.alpha"]
+
+
+def test_check_lokr_adapter_accepts_every_named_layout(tmp_path):
+    keys = (
+        _lokr_layer("diffusion_model.layers.0.attention.to_q")
+        + _lokr_layer("lycoris__layers_1_attention_to_q")
+        + _lokr_layer("lycoris_layers_2_attention_to_q")
+        + _lokr_layer("lora_unet_layers_3_attention_to_q")
+        + [
+            "lycoris_cap_embedder_1.lokr_w1_a",
+            "lycoris_cap_embedder_1.lokr_w1_b",
+            "lycoris_cap_embedder_1.lokr_w2_a",
+            "lycoris_cap_embedder_1.lokr_w2_b",
+            "lycoris_cap_embedder_1.alpha",
+            "diffusion_model.layers.0.attention_norm1.diff",
+            "diffusion_model.layers.10.attention.to_q.lora_A.weight",
+            "diffusion_model.layers.10.attention.to_q.lora_B.weight",
+        ]
+    )
+    path = _write_safetensors(tmp_path / "lokr.safetensors", keys)
+    mb.check_lokr_adapter(path, mb.with_lokr_patterns(_mapping()))
+    # A plain LoRA is not this check's business, DoRA or not: mflux's own reject_dora handles that.
+    lora = _write_safetensors(
+        tmp_path / "lora.safetensors",
+        [
+            "diffusion_model.layers.0.attention.to_q.lora_A.weight",
+            "diffusion_model.layers.0.attention.to_q.lora_B.weight",
+            "diffusion_model.layers.0.attention.to_q.dora_scale",
+            "lora_te_text_model_encoder_layers_0_mlp_fc1.lora_down.weight",
+        ],
+    )
+    mb.check_lokr_adapter(lora, mb.with_lokr_patterns(_mapping()))
+
+
+@pytest.mark.parametrize(
+    "extra, match",
+    [
+        (["diffusion_model.layers.0.attention.to_q.dora_scale"], "DoRA"),
+        (["lycoris_layers_1_attention_to_q.dora_scale"], "DoRA"),
+        (_lokr_layer("diffusion_model.layers.1.attention.qkv"), "fused attention.qkv"),
+        (_lokr_layer("lycoris_layers_1_attention_qkv"), "fused attention.qkv"),
+        (["diffusion_model.layers.1.attention.qkv.lokr_w2_a"], "fused attention.qkv"),
+        (_lokr_layer("diffusion_model.layers.1.attention.to_z"), "name no layer"),
+        (_lokr_layer("lycoris_te_text_model_layers_0_mlp_fc1"), "name no layer"),
+        (["diffusion_model.layers.01.attention.to_q.lokr_w1"], "name no layer"),
+        (["diffusion_model.cap_embedder.1.lokr_t2"], None),
+    ],
+)
+def test_check_lokr_adapter_refuses_a_part_applied_file(tmp_path, extra, match):
+    # Beside layers that apply, so mflux alone would apply those, print a warning and return.
+    keys = _lokr_layer("diffusion_model.layers.0.attention.to_q") + _lokr_layer(
+        "lycoris_layers_2_attention_to_q"
+    )
+    path = _write_safetensors(tmp_path / "lokr.safetensors", keys + extra)
+    mapping = mb.with_lokr_patterns(_mapping())
+    if match is None:  # a factor mflux does derive from a lokr_w2 pattern: matched, mflux judges it
+        mb.check_lokr_adapter(path, mapping)
+        return
+    with pytest.raises(ValueError, match = match):
+        mb.check_lokr_adapter(path, mapping)
 
 
 def test_with_lokr_patterns_keeps_a_target_that_already_has_lokr():
@@ -390,3 +462,39 @@ def test_apply_loras_restores_sizing_when_the_loader_raises(fake_mflux, tmp_path
         mb.MfluxRuntime.__new__(mb.MfluxRuntime).apply_loras(model, [(lokr, 1.0)])
     assert fake_mflux.lokr_cls.__dict__["from_linear"] is fake_mflux.original
     assert stripped == [model, model]
+
+
+@pytest.mark.parametrize(
+    "keys, match",
+    [
+        (
+            _lokr_layer("diffusion_model.layers.0.attention.to_q")
+            + ["diffusion_model.layers.0.attention.to_q.dora_scale"],
+            "DoRA",
+        ),
+        (
+            _lokr_layer("diffusion_model.layers.0.attention.to_q")
+            + _lokr_layer("diffusion_model.layers.0.attention.qkv"),
+            "fused attention.qkv",
+        ),
+        (
+            _lokr_layer("lycoris_layers_0_attention_to_q") + _lokr_layer("lycoris_unknown_module"),
+            "name no layer",
+        ),
+    ],
+)
+def test_apply_loras_refuses_a_part_applied_lokr_before_loading(
+    fake_mflux, tmp_path, monkeypatch, keys, match
+):
+    lora = _write_safetensors(
+        tmp_path / "lora.safetensors", ["diffusion_model.layers.0.attention.to_q.lora_A.weight"]
+    )
+    lokr = _write_safetensors(tmp_path / "lokr.safetensors", keys)
+    stripped = []
+    monkeypatch.setattr(mb.MfluxRuntime, "strip_loras", lambda self, model: stripped.append(model))
+    model = _model()
+    with pytest.raises(ValueError, match = match):
+        mb.MfluxRuntime.__new__(mb.MfluxRuntime).apply_loras(model, [(lora, 1.0), (lokr, 0.6)])
+    assert fake_mflux.calls == []  # nothing attached
+    assert stripped == [model, model]
+    assert fake_mflux.lokr_cls.__dict__["from_linear"] is fake_mflux.original
