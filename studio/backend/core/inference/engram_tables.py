@@ -24,7 +24,6 @@ from typing import Iterable, Optional, Sequence
 
 ENGRAM_FOLDER = "engram"
 
-# A split shard: ``<name>-00002-of-00003.gguf``.
 _SHARD_RE = re.compile(r"^.+-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 _TABLE_RE = re.compile(
@@ -191,8 +190,7 @@ def repo_snapshots(repo_id: str) -> list[Path]:
 
 
 def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
-    """A whole cached copy of ``table`` in any snapshot of the repo: the standalone file, else
-    another quant's split shard that holds the same table (:func:`cached_table_shard`)."""
+    """A cached copy of ``table`` in any snapshot: the standalone file, else another quant's shard."""
     snapshots = repo_snapshots(repo_id)
     for snapshot in snapshots:
         path = snapshot.joinpath(*table.filename.split("/"))
@@ -205,12 +203,8 @@ def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
 
 
 def cached_table_shard(repo_id: str, table: EngramTable) -> Optional[str]:
-    """A cached split shard of any quant of the repo that holds ``table``.
-
-    Quants publish their own table as a split shard that differs from the standalone file only in
-    the ``split.*`` integers, so the byte sizes are equal; llama.cpp ignores the split numbering of
-    an appended ``--ple`` file. A shard of equal size holding nothing but the table is that table.
-    """
+    """A split shard of any quant holding only ``table``. It matches the standalone file's size
+    (only the ``split.*`` integers differ, which llama.cpp ignores for ``--ple``)."""
     return _table_shard_in(repo_snapshots(repo_id), table)
 
 

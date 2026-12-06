@@ -73,8 +73,7 @@ class GgufVariantPlan:
         )
 
     def without_engram_tables(self) -> "GgufVariantPlan":
-        """This plan minus any standalone table, for a swap whose table is already on disk as
-        another quant's split shard: the load reads that shard, so nothing else is expected."""
+        """This plan minus its standalone tables, which another quant's split shard already holds."""
         dropped = {t.path for t in self.engram_tables}
         expected = tuple(f for f in self.expected_files if f.path not in dropped)
         if len(expected) == len(self.expected_files):

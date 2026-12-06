@@ -952,8 +952,6 @@ async def get_gguf_download_progress_response(
             "cache_path": None,
         }
 
-    # Once resolved for a repo that publishes Engram tables: (compare tables only, paths). A
-    # manifest that names other ones was written for another table choice.
     plan_files: list[tuple[bool, frozenset[str]]] = []
 
     def _progress_plan(resolved_repo_id: str, token: Optional[str]):
@@ -978,16 +976,13 @@ async def get_gguf_download_progress_response(
             else requirement
         )
         if plan is not requirement:
-            # A swap reads exactly this file set.
             plan_files[:] = [(False, frozenset(f.path for f in plan.expected_files))]
         elif getattr(plan, "engram_tables", ()):
             plan_files[:] = [(True, _engram_table_paths(plan.expected_files))]
         return plan
 
     def _manifest_accepts(manifest: download_manifest.Manifest) -> bool:
-        # A manifest of the same quant fetched with another Engram table (or with its own, for a
-        # swapped load) lists other files; verifying against it can never complete, so the
-        # reading stayed at 99% after the table was on disk.
+        # A manifest for another Engram table never verifies: without this check, progress stuck at 99%.
         if not plan_files:
             return True
         tables_only, wanted = plan_files[0]
@@ -1092,7 +1087,6 @@ def _engram_table_paths(files) -> frozenset[str]:
 
 
 def _download_worker_live(key: str) -> bool:
-    """A download job (not a load) is running for ``key``."""
     if _registry.get_job(key).state not in {"running", "cancelling"}:
         return False
     return not load_downloads.is_load_owned(_registry, key)
@@ -1105,8 +1099,7 @@ def _engram_progress_plan(
     *,
     table_shard_ok: bool = True,
 ):
-    """What a load with ``precision``'s Engram table reads: the swapped plan, minus the standalone
-    table when another quant's split shard already holds it (the load passes that shard)."""
+    """The swapped plan, minus the standalone table when another quant's shard already holds it."""
     swapped = requirement.with_engram(precision)
     if swapped is requirement or not table_shard_ok:
         return swapped

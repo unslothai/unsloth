@@ -2835,8 +2835,6 @@ async def get_gguf_variants_answer(
             return ready
 
         def _table_cached(table_path: str, size: int) -> bool:
-            """The standalone table is cached, or a quant that ships it as its own split shard
-            has that shard cached: the load passes the shard to --ple, nothing to download."""
             if _filenames_cached(frozenset({table_path}), size):
                 return True
             precision = (engram_table_precision(table_path) or "").upper()

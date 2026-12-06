@@ -373,11 +373,7 @@ def compute_snapshot_progress(
     expected_files_resolver: Optional[SnapshotExpectedFilesResolver] = None,
     manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
 ) -> dict:
-    """Synchronous progress reading. Safe to run under ``asyncio.to_thread``.
-
-    ``manifest_accepts`` vets the variant's on-disk manifest: one it refuses was written for a
-    different file set (a GGUF load with another Engram table), so the reading verifies against
-    ``expected_files_resolver`` instead."""
+    """Synchronous, for ``asyncio.to_thread``. A manifest ``manifest_accepts`` refuses is ignored."""
     empty = _empty_progress(expected_bytes)
     if not _is_valid_repo_id(repo_id):
         return empty

@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Switching a GGUF quant's Engram table to one another cached quant already ships.
-
-unsloth/Qwen4-35B-A3B-GGUF ships each quant's table as split shard 2, the same bytes as the
-standalone ``engram/*-engram-<PRECISION>.gguf_file`` except for the ``split.*`` integers. With
-UD-Q4_K_XL (IQ4_NL table) and UD-Q8_K_XL (Q8_0 table) both on disk, choosing Q8_0 for UD-Q4_K_XL
-must not download the Q8_0 table, and the load's progress reading must reach 100%.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -36,7 +28,6 @@ from hub.utils.gguf_plan import build_gguf_variant_plans  # noqa: E402
 from test_engram_tables import IQ4_NL, PLE, Q8_0, _gguf  # noqa: E402
 
 REPO = "unsloth/Qwen4-35B-A3B-GGUF"
-# Published sizes (bytes) of the tables, as split shard 2 and as the standalone file.
 REAL = {"IQ4_NL": 11_520_258_240, "Q8_0": 21_760_487_616}
 
 
@@ -80,7 +71,6 @@ class TestTableFromAnotherQuant:
         assert cached_table_path(REPO, q8) == str(snap / _shard("UD-Q8_K_XL", 2))
         iq4 = EngramTable("IQ4_NL", _table("IQ4_NL"), REAL["IQ4_NL"])
         assert cached_table_path(REPO, iq4) == str(snap / _shard("UD-Q4_K_XL", 2))
-        # A published size nothing on disk matches is still a download.
         q5 = EngramTable("Q5_1", _table("Q5_1"), 15_360_344_256)
         assert cached_table_path(REPO, q5) is None
 
@@ -109,7 +99,6 @@ class TestTableFromAnotherQuant:
         assert lc._engram_table_unfetchable_reason(REPO, table) is None
 
 
-# Small stand-ins for the progress and listing tests: the tables differ by size only.
 SIZES = {"Q8_0": 5000, "IQ4_NL": 3000}
 FILES = {
     _shard("UD-Q4_K_XL", 1): 700,
@@ -141,8 +130,6 @@ def _content(name: str) -> bytes:
 
 
 class TestLoadProgress:
-    """GET gguf-download-progress for a load of UD-Q4_K_XL with a table swap."""
-
     @pytest.fixture
     def cache(self, tmp_path, monkeypatch):
         from hub.services import snapshot_progress
@@ -211,7 +198,6 @@ class TestLoadProgress:
         cache.put(*q4, _shard("UD-Q8_K_XL", 1), _shard("UD-Q8_K_XL", 2))
         cache.manifest(*q4)
         result = self._progress("Q8_0")
-        # Nothing to fetch: the backbone is here and UD-Q8_K_XL's shard 2 is the Q8_0 table.
         assert result["complete_on_disk"] is True
         assert result["progress"] == 1.0
         assert result["expected_bytes"] == FILES[q4[0]]
@@ -225,7 +211,7 @@ class TestLoadProgress:
         assert result["progress"] == 1.0
 
     def test_switching_back_to_the_built_in_table_reads_complete(self, cache):
-        # Fetched earlier with the Q8_0 table in place of its own; then its own shard came back.
+        # Fetched with the Q8_0 table swapped in; the built-in shard has since come back.
         q4_swapped = [_shard("UD-Q4_K_XL", 1), _table("Q8_0")]
         cache.put(*q4_swapped, _shard("UD-Q4_K_XL", 2))
         cache.manifest(*q4_swapped)
@@ -260,8 +246,6 @@ class TestLoadProgress:
 
 
 class TestListing:
-    """The Engram selector marks a table another cached quant ships as on disk."""
-
     @pytest.fixture
     def repo(self, monkeypatch, tmp_path):
         from hub.services.models import gguf_variants as gv
