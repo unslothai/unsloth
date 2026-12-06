@@ -88,7 +88,6 @@ def _built(factory, tmp_path):
 
 
 def test_unlisted_fused_moe_syncs_per_expert_checkpoint_names(tmp_path, fused_ok):
-    # LFM2-MoE: vLLM maps its experts as w1 / w2 / w3 and silently skips fused gate_up_proj.
     model, saved = _built(_lfm2_moe, tmp_path)
     items = ((n, p.data, p) for n, p in model.named_parameters())
     sent = {n: t.detach().clone() for n, t, _ in R._unsloth_vllm_checkpoint_names(model, items)}

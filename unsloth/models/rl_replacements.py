@@ -5106,7 +5106,7 @@ class _UnslothVllmFrozenSync:
         state["syncs"] += 1
         self.state = state
         adapted = set(adapted_ids) | _unsloth_vllm_adapter_param_ids(model)
-        # By identity too: a fused expert split into per-expert tensors arrives with its parameter.
+        # Also by identity: split per-expert tensors arrive with their fused parameter.
         self.frozen_params = {}
         for param in model.parameters():
             if param.requires_grad or id(param) in adapted:
@@ -5172,7 +5172,7 @@ class _UnslothVllmFrozenSync:
 
 
 _UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
-# Only these model types' vLLM loaders (>= 0.26) take fused experts as-is; others raise KeyError or silently skip them.
+# Only these model types' vLLM loaders (>= 0.26) take fused experts; others raise KeyError or silently skip them.
 _UNSLOTH_VLLM_FUSED_EXPERT_LOADERS = frozenset(
     (
         "glm4_moe",
