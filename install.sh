@@ -3874,12 +3874,15 @@ _uv_is_astral() {
     # No temp file: no way to ask safely, so trust it as before this check.
     _uia_file=$(mktemp 2>/dev/null) || return 0
     _uia_rc=1
+    # The venv subcommand's own line: COLUMNS wraps its description and CLICOLOR_FORCE colours the name.
+    _uia_esc=$(printf '\033')
     if _uv_probe_exec "$1" --help "$_uia_file" \
-       && grep -q 'Create a virtual environment' "$_uia_file" 2>/dev/null; then
+       && grep -Eq "^[[:space:]]*(${_uia_esc}\[[0-9;]*m)*venv(${_uia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
+            "$_uia_file" 2>/dev/null; then
         _uia_rc=0
     fi
     rm -f "$_uia_file" 2>/dev/null || :
-    unset _uia_file
+    unset _uia_file _uia_esc
     return $_uia_rc
 }
 

@@ -2886,12 +2886,15 @@ _setup_uv_is_astral() {
     # No temp file: no way to ask safely, so trust it as before this check.
     _suia_file=$(mktemp 2>/dev/null) || return 0
     _suia_rc=1
+    # The venv subcommand's own line: COLUMNS wraps its description and CLICOLOR_FORCE colours the name.
+    _suia_esc=$(printf '\033')
     if _setup_probe_version "$1" "$_suia_file" --help \
-       && grep -q 'Create a virtual environment' "$_suia_file" 2>/dev/null; then
+       && grep -Eq "^[[:space:]]*(${_suia_esc}\[[0-9;]*m)*venv(${_suia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
+            "$_suia_file" 2>/dev/null; then
         _suia_rc=0
     fi
     rm -f "$_suia_file" 2>/dev/null || :
-    unset _suia_file
+    unset _suia_file _suia_esc
     return $_suia_rc
 }
 
@@ -3046,17 +3049,26 @@ elif {
 fi
 # No download (offline): the old uv on PATH still beats pip, as it did before the floor moved.
 [ -z "$_SETUP_UV_PATH_OLD" ] || [ "$USE_UV" = true ] || ! command -v uv &>/dev/null || USE_UV=true
-# Never hand the rest of setup that other program: after astral's fallback installer, setup puts
-# ~/.local/bin first, not Studio's directory. Use the astral uv beside Studio, else pip.
-if [ "$USE_UV" = true ] && [ -n "$_SETUP_UV_PATH_FOREIGN" ] && ! _setup_uv_is_astral "$(command -v uv)"; then
-    if [ -n "${UV_UNMANAGED_INSTALL:-}" ] && [ -x "$UV_UNMANAGED_INSTALL/uv" ] \
-       && _setup_uv_is_astral "$UV_UNMANAGED_INSTALL/uv"; then
-        PATH="$UV_UNMANAGED_INSTALL:$PATH"
-        [ -z "${VIRTUAL_ENV:-}" ] || PATH="$VIRTUAL_ENV/bin:$PATH"
-        export PATH
-    else
+# Never hand the rest of setup that other program: astral's fallback installer puts ~/.local/bin
+# first, and the venv's bin stays ahead of the uv chosen above. Run astral's uv by its path, else pip.
+_SETUP_UV_EXE=""
+if [ "$USE_UV" = true ] && [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
+    for _setup_uv_try in "$(command -v uv 2>/dev/null)" "${_SETUP_UV_DIR:+$_SETUP_UV_DIR/uv}" \
+        "${UV_UNMANAGED_INSTALL:+$UV_UNMANAGED_INSTALL/uv}"; do
+        if [ -n "$_setup_uv_try" ] && [ -x "$_setup_uv_try" ] && _setup_uv_is_astral "$_setup_uv_try"; then
+            _SETUP_UV_EXE="$_setup_uv_try"
+            break
+        fi
+    done
+    unset _setup_uv_try
+    if [ -z "$_SETUP_UV_EXE" ]; then
         USE_UV=false
         step "uv" "using pip: the uv at $_SETUP_UV_PATH_FOREIGN is a different program"
+    elif [ "$(command -v uv 2>/dev/null)" != "$_SETUP_UV_EXE" ]; then
+        # Helpers that look uv up by name find this one too, behind the venv's bin.
+        PATH="${_SETUP_UV_EXE%/*}:$PATH"
+        [ -z "${VIRTUAL_ENV:-}" ] || PATH="$VIRTUAL_ENV/bin:$PATH"
+        export PATH
     fi
 fi
 # Still on a uv below the floor: its bundled roots trust the compromised emSign CA, so the OS store
@@ -3066,7 +3078,7 @@ if [ "$USE_UV" = true ] && [ -n "${_SETUP_UV_TOO_OLD:-}${_SETUP_UV_PATH_OLD}" ] 
    && command -v mktemp >/dev/null 2>&1; then
     _spu_file=$(mktemp 2>/dev/null) || _spu_file=""
     _spu_ver=""
-    if [ -n "$_spu_file" ] && _setup_probe_version "$(command -v uv)" "$_spu_file"; then
+    if [ -n "$_spu_file" ] && _setup_probe_version "${_SETUP_UV_EXE:-$(command -v uv)}" "$_spu_file"; then
         read -r _spu_ver < "$_spu_file" 2>/dev/null || _spu_ver=""
     fi
     if [ -n "$_spu_file" ]; then rm -f "$_spu_file" 2>/dev/null || :; fi
@@ -3082,7 +3094,7 @@ fi
 
 fast_install() {
     if [ "$USE_UV" = true ]; then
-        uv pip install --python "$(command -v python)" "$@" && return 0
+        "${_SETUP_UV_EXE:-uv}" pip install --python "$(command -v python)" "$@" && return 0
     fi
     python -m pip install "$@"
 }

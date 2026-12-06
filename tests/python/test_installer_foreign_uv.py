@@ -40,14 +40,26 @@ def _function(source: str, name: str) -> str:
 
 
 def _astral_uv(directory: Path, version: str = "0.13.5") -> Path:
+    """Answers --help as astral's uv does: CLICOLOR_FORCE colours the subcommand name unless
+    NO_COLOR is set, and a narrow COLUMNS wraps its description onto the next line."""
     directory.mkdir(parents = True, exist_ok = True)
     uv = directory / "uv"
     uv.write_text(
         "#!/bin/sh\n"
         'case "$1" in\n'
-        '  --help) printf "Usage: uv [OPTIONS] <COMMAND>\\n\\nCommands:\\n'
-        '  venv  Create a virtual environment\\n" ;;\n'
+        "  --help)\n"
+        "    name=venv\n"
+        '    if [ -n "${CLICOLOR_FORCE:-}" ] && [ -z "${NO_COLOR:-}" ]; then\n'
+        "      name=$(printf '\\033[1m\\033[36mvenv\\033[0m')\n"
+        "    fi\n"
+        '    printf "Usage: uv [OPTIONS] <COMMAND>\\n\\nCommands:\\n"\n'
+        '    if [ "${COLUMNS:-100}" -lt 60 ]; then\n'
+        '      printf "  %s       Create a virtual\\n             environment\\n" "$name"\n'
+        "    else\n"
+        '      printf "  %s       Create a virtual environment\\n" "$name"\n'
+        "    fi ;;\n"
         f'  --version) echo "uv {version} (0123456 2026-10-21)" ;;\n'
+        '  pip) echo "ran=astral" ;;\n'
         "esac\n"
         "exit 0\n"
     )
@@ -110,6 +122,34 @@ done
     found = _run("sh", script, {"PATH": BASE_PATH})
     # "uv 1.4.2" clears the 0.13.4 floor; only the --help check stops it.
     assert found == {str(other): "refused", str(astral): "ok", str(old): "refused"}
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "env",
+    [{"COLUMNS": "40"}, {"CLICOLOR_FORCE": "1"}, {"COLUMNS": "40", "CLICOLOR_FORCE": "1"}],
+    ids = ["narrow", "coloured", "narrow-coloured"],
+)
+def test_a_narrow_or_coloured_help_is_still_astrals(tmp_path, env):
+    # uv wraps --help to COLUMNS and colours it under CLICOLOR_FORCE, so the description cannot be
+    # matched; the venv subcommand's own line still can.
+    other = _other_uv(tmp_path / "cargo")
+    astral = _astral_uv(tmp_path / "astral")
+    script = f"""
+{_install_version_check()}
+{_setup_helpers()}
+for uv in '{other}' '{astral}'; do
+    if _uv_version_ok "$uv"; then echo "install:$uv=ok"; else echo "install:$uv=refused"; fi
+    if _setup_uv_is_astral "$uv"; then echo "setup:$uv=ok"; else echo "setup:$uv=refused"; fi
+done
+"""
+    found = _run("bash", script, {"PATH": BASE_PATH, **env})
+    assert found == {
+        f"install:{other}": "refused",
+        f"setup:{other}": "refused",
+        f"install:{astral}": "ok",
+        f"setup:{astral}": "ok",
+    }
 
 
 def _install_uv_dir(
@@ -329,7 +369,12 @@ def test_setup_passes_over_another_uv_on_path(tmp_path):
     assert found == {"foreign": "", "old": "", "unmanaged": ""}
 
 
-def _setup_final_guard(path: str, foreign: str, unmanaged: str) -> dict[str, str]:
+def _setup_final_guard(
+    path: str,
+    foreign: str,
+    unmanaged: str,
+    venv: str = "",
+) -> dict[str, str]:
     guard = _between(
         SETUP_SH,
         "# Never hand the rest of setup that other program",
@@ -338,13 +383,18 @@ def _setup_final_guard(path: str, foreign: str, unmanaged: str) -> dict[str, str
     script = f"""
 set -euo pipefail
 {_setup_helpers()}
+{_function(SETUP_SH, "fast_install")}
 step() {{ :; }}
 USE_UV=true
+_SETUP_UV_DIR=""
 _SETUP_UV_PATH_FOREIGN='{foreign}'
 UV_UNMANAGED_INSTALL='{unmanaged}'
+VIRTUAL_ENV='{venv}'
 {guard}
 echo "use_uv=$USE_UV"
+echo "exe=$_SETUP_UV_EXE"
 echo "uv=$(command -v uv || true)"
+if [ "$USE_UV" = true ]; then fast_install some-package 2>/dev/null || echo "ran=other"; fi
 """
     return _run("bash", script, {"PATH": path})
 
@@ -357,11 +407,28 @@ def test_setup_never_runs_the_other_program(tmp_path):
 
     # No astral uv beside Studio (offline): pip, not the other program.
     found = _setup_final_guard(path, str(other), str(private))
-    assert found == {"use_uv": "false", "uv": str(other)}
+    assert found == {"use_uv": "false", "exe": "", "uv": str(other)}
 
     _astral_uv(private)
     found = _setup_final_guard(path, str(other), str(private))
-    assert found == {"use_uv": "true", "uv": f"{private}/uv"}
+    assert found == {
+        "use_uv": "true",
+        "exe": f"{private}/uv",
+        "uv": f"{private}/uv",
+        "ran": "astral",
+    }
+
+
+@needs_bash
+def test_setup_runs_astral_uv_even_behind_the_venvs_bin(tmp_path):
+    # The venv's bin goes back in front of the uv setup chose, so a uv there wins by name; setup
+    # runs astral's by its path instead.
+    venv = tmp_path / "venv"
+    other = _other_uv(venv / "bin")
+    private = tmp_path / "studio" / "uv"
+    _astral_uv(private)
+    found = _setup_final_guard(f"{venv}/bin:{BASE_PATH}", str(other), str(private), str(venv))
+    assert found == {"use_uv": "true", "exe": f"{private}/uv", "uv": str(other), "ran": "astral"}
 
 
 # ── Studio backend ──
