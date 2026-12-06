@@ -759,6 +759,14 @@ def patch_peft_dora_factored_norm():
 _SCALE_KERNEL_OK = True
 
 
+def _scale_kernel_failed(what, e):
+    global _SCALE_KERNEL_OK
+    _SCALE_KERNEL_OK = False
+    import warnings
+
+    warnings.warn(f"Unsloth: DoRA Triton {what} failed ({e!r}); using PyTorch from now on.")
+
+
 def dora_scale_backward(
     dY,
     Z,
@@ -768,7 +776,6 @@ def dora_scale_backward(
     """Backward of Y = Z * c (c per column, float32): returns (dY * c, sum over rows of dY * Z in float32).
 
     dY and Z are 2D (rows, N). out may alias dY or Z (each element is read before it is written)."""
-    global _SCALE_KERNEL_OK
     M, N = Z.shape
     if (
         _SCALE_KERNEL_OK
@@ -806,11 +813,7 @@ def dora_scale_backward(
         except torch.OutOfMemoryError:
             raise
         except Exception as e:
-            _SCALE_KERNEL_OK = False
-            import warnings
-            warnings.warn(
-                f"Unsloth: DoRA Triton scale backward failed ({e!r}); using PyTorch from now on."
-            )
+            _scale_kernel_failed("scale backward", e)
     acc = c.dtype
     dY_acc = dY.to(acc)
     dm = (dY_acc * Z.to(acc)).sum(0)
@@ -828,7 +831,6 @@ def dora_scale_forward(
 ):
     """Z * c (c per column, float32), the product in float32, returned in out_dtype (default Z's dtype)."""
     out_dtype = Z.dtype if out_dtype is None else out_dtype
-    global _SCALE_KERNEL_OK
     shape = Z.shape
     N = shape[-1]
     if (
@@ -852,11 +854,7 @@ def dora_scale_forward(
         except torch.OutOfMemoryError:
             raise
         except Exception as e:
-            _SCALE_KERNEL_OK = False
-            import warnings
-            warnings.warn(
-                f"Unsloth: DoRA Triton scale forward failed ({e!r}); using PyTorch from now on."
-            )
+            _scale_kernel_failed("scale forward", e)
     return (Z.to(c.dtype) * c).to(out_dtype)
 
 
@@ -878,11 +876,16 @@ def dora_glu_forward(ez, gz, cg, cu):
         h = torch.empty_like(ez)
         M = ez.numel() // N
         bm, bn = 32, 128
-        with torch.cuda.device(ez.device):
-            _dora_glu_forward_kernel[(triton.cdiv(M, bm), triton.cdiv(N, bn))](
-                ez, gz, cg.contiguous(), cu.contiguous(), h, M, N, bm, bn
-            )
-        return h
+        try:
+            with torch.cuda.device(ez.device):
+                _dora_glu_forward_kernel[(triton.cdiv(M, bm), triton.cdiv(N, bn))](
+                    ez, gz, cg.contiguous(), cu.contiguous(), h, M, N, bm, bn
+                )
+            return h
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as e:
+            _scale_kernel_failed("GLU forward", e)
     e = ez.to(cg.dtype) * cg
     return (F.silu(e) * (gz.to(cu.dtype) * cu)).to(ez.dtype)
 
@@ -908,24 +911,30 @@ def dora_glu_backward(
         grid = (triton.cdiv(M, bm), triton.cdiv(N, bn))
         part_g = torch.empty((grid[0], N), dtype = torch.float32, device = ez.device)
         part_u = torch.empty_like(part_g)
-        with torch.cuda.device(ez.device):
-            _dora_glu_backward_kernel[grid](
-                dh,
-                ez,
-                gz,
-                cg.contiguous(),
-                cu.contiguous(),
-                h,
-                dez,
-                dgz,
-                part_g,
-                part_u,
-                M,
-                N,
-                bm,
-                bn,
-            )
-        return h, dgz, dez, part_g.sum(0), part_u.sum(0)
+        try:
+            with torch.cuda.device(ez.device):
+                _dora_glu_backward_kernel[grid](
+                    dh,
+                    ez,
+                    gz,
+                    cg.contiguous(),
+                    cu.contiguous(),
+                    h,
+                    dez,
+                    dgz,
+                    part_g,
+                    part_u,
+                    M,
+                    N,
+                    bm,
+                    bn,
+                )
+            return h, dgz, dez, part_g.sum(0), part_u.sum(0)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as e:
+            # A launch error is raised before the kernel writes, so the inputs are intact.
+            _scale_kernel_failed("GLU backward", e)
     acc = cg.dtype
     dh_ = dh.to(acc)
     ez_, gz_ = ez.to(acc), gz.to(acc)
