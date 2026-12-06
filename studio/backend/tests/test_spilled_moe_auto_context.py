@@ -883,8 +883,6 @@ def test_rocm_is_read_from_llama_server_not_torch(monkeypatch, signal, rocm):
 def test_a_torchless_rocm_install_keeps_its_plan_without_the_pin_for_cache(
     tmp_path, _moe_cache_host, monkeypatch, signal, pin_fits
 ):
-    # Pin-for-cache and the mapped cache were measured on CUDA only; a ROCm llama-server keeps the
-    # memory-mapped split without the cache even when torch is absent.
     limit = 2 * GIB
     monkeypatch.setattr(
         LlamaCppBackend,
