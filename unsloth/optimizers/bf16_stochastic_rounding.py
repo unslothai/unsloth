@@ -912,7 +912,8 @@ def _wrap_bitsandbytes(optimizer, tracked, seed):
     def active():
         # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route, and
         # so does a device whose kernel probe failed (_triton_ok steps a subnormal exp_avg_sq), as update_step would.
-        if not _bnb_fused_enabled():
+        # The probe runs CUDA kernels: never while tracing, and only CUDA weights take the kernel route.
+        if not _bnb_fused_enabled() or torch.compiler.is_compiling() or _tracing():
             return False
         devices = {
             p.device
@@ -920,7 +921,7 @@ def _wrap_bitsandbytes(optimizer, tracked, seed):
             for p in group["params"]
             if id(p) in tracked and p.dtype == torch.bfloat16 and p.device.type != "cpu"
         }
-        return all(_triton_ok(device) for device in devices)
+        return all(device.type == "cuda" and _triton_ok(device) for device in devices)
 
     seed_for.active = active
     optimizer.__dict__["_unsloth_sr_seed_for"] = seed_for
