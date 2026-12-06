@@ -324,13 +324,23 @@ def with_trl_known_chat_template(processing_class):
     conversation = {
         name for name, _ in _matching_families(trl_module, tokenizer, template, "conversation")
     }
+    training_of = getattr(trl_module, "get_training_chat_template", None)
+    training_of = getattr(training_of, "__wrapped__", training_of)
     found = {}
     for name, known in _matching_families(trl_module, tokenizer, template, "completion"):
-        if name in conversation and _parser_for(original, tokenizer, known) is not None:
-            found.setdefault(known, name)
+        if name not in conversation:
+            continue
+        parser = _parser_for(original, tokenizer, known)
+        if parser is None:
+            continue
+        # TRL keeps revisions of one family (qwen3 and qwen3_v2) that render alike: any of them is fine as long
+        # as the worker then gets the same parser and a training template rendering the same conversations.
+        found.setdefault(
+            (repr(parser), _training_signature(training_of, tokenizer, known)), (known, name)
+        )
     if len(found) != 1:
         return processing_class
-    ((known, name),) = found.items()
+    ((known, name),) = found.values()
     clone = copy.copy(processing_class)
     clone.chat_template = known
     if clone is not tokenizer and getattr(clone, "tokenizer", None) is tokenizer:
@@ -340,6 +350,17 @@ def with_trl_known_chat_template(processing_class):
         f"Unsloth: the rollout process uses TRL's `{name}`, which renders this chat template identically."
     )
     return clone
+
+
+def _training_signature(training_of, tokenizer, known):
+    """How the training template the worker derives from `known` renders the probe conversations."""
+    if training_of is None:
+        return None
+    try:
+        training = training_of(_template_copy(tokenizer, known))
+    except Exception:
+        return None
+    return _conversation_signature(tokenizer, known if training is None else training)
 
 
 def _rebind(name, original, replacement):
