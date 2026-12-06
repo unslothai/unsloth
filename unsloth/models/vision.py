@@ -2658,7 +2658,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 raise
         finally:
             _clear_generation_caches(self)
-        # Outside the handler: its traceback would keep the failed call's frames allocated.
+        # Outside the handler: its traceback would keep the failed frames allocated.
         _generic_decode_graphs.redo_eagerly(self, graphed = False)
         try:
             with (

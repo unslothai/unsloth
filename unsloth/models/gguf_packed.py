@@ -1291,7 +1291,6 @@ _GGUF_INT8_WRAPPED = (
 
 
 def _gguf_int8_roots(model):
-    """The model, what a wrapper holds, and a PEFT base: prepare and drop see any."""
     roots = []
     pending = [model]
     while pending:
@@ -1347,7 +1346,7 @@ def drop_gguf_int8_codes(model, force = False):
     if model is None:
         return
     marked = any([root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)])
-    # force (an OOM retry) also frees codes under an outer wrapper's mark (a submodel's generate()).
+    # force (OOM retry) also frees codes under an outer wrapper's mark.
     if not marked and not (force and holds_gguf_int8_codes(model)):
         return
     modules = [

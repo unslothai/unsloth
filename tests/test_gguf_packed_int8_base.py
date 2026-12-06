@@ -1028,7 +1028,7 @@ def test_generate_oom_retry_frees_kept_codes(monkeypatch, fake):
     monkeypatch.setattr(dg, "graphable", lambda model: True)
     monkeypatch.setattr(dg, "release_for_training", lambda model, force = False: None)
     monkeypatch.setattr(dg, "_empty_cache", lambda: None)
-    # Set to its own value so monkeypatch restores the one-time OOM warning after this test.
+    # Self-assign: monkeypatch restores the one-time OOM warning after the test.
     monkeypatch.setattr(dg, "_OOM_WARNED", dg._OOM_WARNED)
     with gp.keep_gguf_int8_codes():
         assert dg.generate_with_fallback(model, generate, True, (), {}) == "ok"
