@@ -4873,10 +4873,15 @@ _QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
 # when spilling the routed experts (expert cache on) would not reach at least twice its context.
 _QWEN4_RESIDENT_MIN_CTX = 65536
 _QWEN4_SPILL_CTX_GAIN = 2.0
-# Its KV step keeps f16 once the f16 plan holds 1.5x the old 131072 target, and takes q4_0 only for at
-# least twice q8_0's context: a quantized KV cache decodes 11-16% slower at depth (RTX 5090, 225K f16
-# 320 / 231 tok/s at 0 / 100K depth vs 326K q8_0 285 / 193).
-_QWEN4_KV_F16_ENOUGH_CTX = 196608
+# A Qwen4 that spills only because its resident plan keeps under _QWEN4_RESIDENT_MIN_CTX spills just
+# enough for this context: the fewer experts leave the GPU, the closer decode stays to the resident plan
+# (RTX 4090, UD-IQ4_XS, 21 GB free: resident 26.6K 180 tok/s at 24K depth, spilled to 243K 122).
+_QWEN4_SPILL_CTX_CAP = 65536
+# Its KV step keeps f16 once the f16 plan holds the old 131072 target, and takes q4_0 only for at least
+# twice q8_0's context: a quantized KV cache decodes 16-21% slower at 100K depth for 1.4-1.45x the
+# context (RTX 5090, 225K f16 231 tok/s vs 326K q8_0 193; RTX 3090 spilled, 155K f16 96.6 vs 211K
+# q8_0 75.9).
+_QWEN4_KV_F16_ENOUGH_CTX = 131072
 _QWEN4_KV_Q4_MIN_GAIN = 2.0
 # A spilled plan never gives up the prompt micro-batch raise (--ubatch-size 2048) for context unless the
 # context it keeps is at least twice the raised plan's: losing it halved prompt speed at 100K depth
@@ -31344,6 +31349,10 @@ class LlamaCppBackend:
                                             ),
                                         )
                                         _moe_ctx = _spilled_moe_ctx_at()
+                                        if _qwen4_spills:
+                                            # Spilled only because the resident plan was short:
+                                            # spill just enough for _QWEN4_SPILL_CTX_CAP.
+                                            _moe_ctx = min(_moe_ctx, _QWEN4_SPILL_CTX_CAP)
                                         if _moe_ctx > effective_ctx:
                                             if not quiet:
                                                 logger.info(

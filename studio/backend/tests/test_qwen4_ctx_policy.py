@@ -40,10 +40,13 @@ def _pick(reach, **kw):
     return lc._kv_step_pick(lambda t: reach[t or "f16"], 262144, ("q8_0", "q4_0"), **kw)[0]
 
 
-def test_f16_holding_one_and_a_half_times_the_old_target_is_kept():
+def test_f16_holding_the_old_target_is_kept():
     reach = {"f16": 225024, "q8_0": 326144, "q4_0": 400000}
     assert _pick(reach) == "q8_0"
-    assert _pick(reach, f16_enough = 196608) is None
+    assert _pick(reach, f16_enough = lc._QWEN4_KV_F16_ENOUGH_CTX) is None
+    assert lc._QWEN4_KV_F16_ENOUGH_CTX == 131072
+    # A spilled 24 GB card: f16 155K is kept over q8_0 211K.
+    assert _pick({"f16": 155136, "q8_0": 210944, "q4_0": 274432}, f16_enough = 131072) is None
 
 
 def test_q4_0_needs_twice_the_q8_0_context():
@@ -62,3 +65,7 @@ def test_below_the_old_target_q4_0_steps_as_before():
 
 def test_the_ub_guard_needs_twice_the_context():
     assert lc._QWEN4_UB_KEEP_CTX_GAIN == 2.0
+
+
+def test_a_short_resident_plan_spills_only_to_the_cap():
+    assert lc._QWEN4_SPILL_CTX_CAP == 65536 <= lc._QWEN4_RESIDENT_MIN_CTX
