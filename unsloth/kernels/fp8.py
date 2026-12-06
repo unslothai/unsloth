@@ -831,6 +831,9 @@ _HAS_CUBLAS_BLOCKWISE = callable(getattr(F, "scaled_mm", None)) and all(
 def _fp8_cublas_blockwise_ok(A, B, As, Bs, block_size, output_dtype):
     if not (_FP8_CUBLAS_BLOCKWISE and _HAS_CUBLAS_BLOCKWISE) or _is_rocm_torch(torch):
         return False
+    index = _fp8_cublas_blockwise_device(A)
+    if index is None or index in _FP8_CUBLAS_BLOCKWISE_OFF:
+        return False
     if block_size is None or list(block_size) != [128, 128]:
         return False
     if output_dtype not in (torch.bfloat16, torch.float16):
@@ -846,10 +849,7 @@ def _fp8_cublas_blockwise_ok(A, B, As, Bs, block_size, output_dtype):
         return False
     if tuple(As.shape) != tuple(A.shape[:-1]) + (K // 128,) or As.dtype != torch.float32:
         return False
-    if Bs.dtype not in (torch.float32, torch.bfloat16, torch.float16):
-        return False
-    index = _fp8_cublas_blockwise_device(A)
-    return index is not None and index not in _FP8_CUBLAS_BLOCKWISE_OFF
+    return Bs.dtype in (torch.float32, torch.bfloat16, torch.float16)
 
 
 @functools.lru_cache(maxsize = None)
