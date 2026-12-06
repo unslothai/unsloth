@@ -452,6 +452,54 @@ def fsdp2_full_params_for_generate(module):
             unit.reshard()
 
 
+def fsdp2_gather_output_head(trainer, model):
+    """True when the chunked / fused lm_head losses may read ``model``'s output head directly this step.
+
+    Outside FSDP / DeepSpeed nothing is done. Under accelerate FSDP2 the root unit (and the unit owning the
+    output head, if accelerate split it off) is gathered now, before the forward: the root keeps its
+    parameters gathered after forward and reduce-scatters every gradient they received in its
+    post-backward, so a head read outside ``lm_head.forward`` gets the same gradient as calling it.
+    FSDP1 and DeepSpeed (ZeRO-3 partitions the weight) return False: their losses keep the full logits."""
+    if getattr(trainer, "is_deepspeed_enabled", False):
+        return False
+    if not getattr(trainer, "is_fsdp_enabled", False):
+        return True
+    if os.environ.get("UNSLOTH_FSDP2_CHUNKED_HEAD", "1").strip().lower() in _FALSY:
+        return False
+    plugin = getattr(
+        getattr(getattr(trainer, "accelerator", None), "state", None), "fsdp_plugin", None
+    )
+    if getattr(plugin, "fsdp_version", 1) != 2:
+        return False
+    FSDPModule = _fsdp_module_class()
+    if FSDPModule is None or not isinstance(model, FSDPModule) or not hasattr(model, "unshard"):
+        return False
+    units = model.__dict__.get("_unsloth_output_head_units")
+    if units is None:
+        get_output = getattr(model, "get_output_embeddings", None)
+        try:
+            output = get_output() if callable(get_output) else None
+        except Exception:
+            output = None
+        if not isinstance(output, torch.nn.Module):
+            return False
+        owner = _fsdp_owner(output, _parents(model), FSDPModule)
+        if owner is None:
+            return False
+        units = [model] if owner is model else [model, owner]
+        model.__dict__["_unsloth_output_head_units"] = units
+    try:
+        # Unsharding before the root's first forward would let a later unit claim the root.
+        lazy_init = getattr(model._get_fsdp_state(), "_lazy_init", None)
+        if lazy_init is not None:
+            lazy_init()
+        for unit in units:
+            unit.unshard()
+    except Exception:
+        return False
+    return True
+
+
 def after_fsdp2_wrap(accelerator, model):
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not isinstance(model, FSDPModule):
