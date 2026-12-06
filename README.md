@@ -373,7 +373,7 @@ Local flags go after `--local`, e.g. `./install.sh --local --no-rollback` or `.\
 
 Setup also installs [audio.cpp](https://github.com/0xShug0/audio.cpp) (prebuilt by [unslothai/audio.cpp](https://github.com/unslothai/audio.cpp)) for the speech, music and speech-to-text models on the Audio page, in Voice settings and behind `/v1/audio/*`. It is optional and never blocks setup:
 - `UNSLOTH_SKIP_AUDIO_CPP_INSTALL=1` skips it.
-- `UNSLOTH_AUDIO_CPP_ACCELERATOR=cpu` (or `cuda`, `vulkan`, `metal`) picks the bundle instead of auto-detecting.
+- `UNSLOTH_AUDIO_CPP_ACCELERATOR=cpu` (or `cuda`, `vulkan`, `metal`) picks the bundle instead of auto-detecting. On a host with both NVIDIA and AMD cards, `vulkan` runs voice on the AMD card.
 - `AUDIOCPP_SERVER_PATH=/path/to/audiocpp_server` uses your own build.
 
 </details>
