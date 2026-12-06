@@ -716,10 +716,15 @@ def _case_int8_codes_on_shard(rank, world, tmp, path):
     gp = _gp()
     native = load_models_module("fsdp2_native")
     model = _build("llama", path)
-    bases = [m for m in model.modules() if isinstance(m, gp.UnslothGGUFLinear)]
+    # LoRA bases only, as prepare_gguf_int8 picks them: shard_model decodes a packed output head.
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ]
     for m in bases:
         packed = m._parameters["weight_packed"]
-        m.__dict__["_unsloth_gguf_int8_ok"] = True  # as prepare_gguf_int8 marks an accepted layer
+        m.__dict__["_unsloth_gguf_int8_ok"] = True
         m.__dict__["_unsloth_gguf_int8_codes"] = (
             packed,
             packed._version,
