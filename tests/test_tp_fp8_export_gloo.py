@@ -72,7 +72,6 @@ def _fp8_llama(
             q = FP8Linear(
                 child.in_features,
                 child.out_features,
-                bias = False,
                 block_size = block,
                 activation_scheme = "dynamic",
             )
@@ -373,6 +372,9 @@ def test_fp8_scheme_edge_cases():
         assert tpn._fp8_scheme("p", m, m.weight)[1] == "tensor"
     m = base(256, 128, torch.ones(4, 2), [64, 64])
     assert tpn._fp8_scheme("p", m, m.weight) == ("weight_scale_inv", "block", (64, 64))
+    # No block_size attribute: the kernels' implicit 128 x 128.
+    m = base(256, 256, torch.ones(2, 2), None)
+    assert tpn._fp8_scheme("p", m, m.weight) == ("weight_scale_inv", "block", (128, 128))
     # tp = 1 splits nothing: a tail block is fine.
     m = base(64, 128, torch.ones(1, 1) * 2, [128, 128])
     proj = type("P", (), {"style": tpn.COLWISE, "parts": (64,)})()
@@ -404,3 +406,7 @@ def test_fp8_lm_head_is_not_vocab_sharded():
     head.weight_scale_inv = nn.Parameter(torch.ones(1, 2), requires_grad = False)
     why = tpn._vocab_head_refusal(model, head, model.model.embed_tokens, 2, [model])
     assert why == "a quantized or already distributed lm_head", why
+    # A dense head keeping an unused scale is still a dense head.
+    head.weight = nn.Parameter(head.weight.detach().to(torch.bfloat16), requires_grad = False)
+    why = tpn._vocab_head_refusal(model, head, model.model.embed_tokens, 2, [model])
+    assert why != "a quantized or already distributed lm_head", why

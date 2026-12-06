@@ -1617,9 +1617,8 @@ def _fp8_scheme(path, base, weight):
         return name, "tensor", None
     if name == "weight_scale" and tuple(scale.shape) == (out_features, 1):
         return name, "row", None
-    block = getattr(base, "block_size", None)
-    if name == "weight_scale_inv" and block is not None:
-        block = tuple(int(b) for b in block)
+    if name == "weight_scale_inv":
+        block = tuple(int(b) for b in (getattr(base, "block_size", None) or (128, 128)))
         grid = (-(-out_features // block[0]), -(-in_features // block[1]))
         if scale.ndim == 2 and tuple(scale.shape) == grid:
             return name, "block", block
@@ -4045,7 +4044,6 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
         or _is_params4bit(weight)
         or not weight.is_floating_point()
         or weight.dtype in _FP8_DTYPES
-        or any(getattr(base, n, None) is not None for n in _FP8_SCALE_NAMES)
         or getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
     ):
         return "a quantized or already distributed lm_head"
