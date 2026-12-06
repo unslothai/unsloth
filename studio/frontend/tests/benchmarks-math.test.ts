@@ -517,6 +517,19 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
   assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 3 }), {});
 });
 
+test("KV and parallel sweeps hold the other axis where the first row ran", () => {
+  const served = { context_length: 207616, parallel_slots: 1, cache_type_kv: "f16" };
+  // KV rows keep the first row's slots, parallel rows its KV dtype; each sweep's own field stays free.
+  assert.deepEqual(pinFromServed("kv", {}, served), { max_seq_length: 207616, n_parallel: 1 });
+  assert.deepEqual(pinFromServed("parallel", {}, served), { max_seq_length: 207616, cache_type_kv: "f16" });
+  assert.deepEqual(pinFromServed("spec", {}, served), { max_seq_length: 207616, n_parallel: 1, cache_type_kv: "f16" });
+  // Auto-tune varies them itself; a value chat set already holds.
+  assert.deepEqual(pinFromServed("tune", {}, served), { max_seq_length: 207616 });
+  assert.deepEqual(pinFromServed("spec", { n_parallel: 4, cache_type_kv: "q8_0" }, served), { max_seq_length: 207616 });
+  // A pinned KV loses to the row's own dtype.
+  assert.equal(withPin({ label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } }, { cache_type_kv: "f16" }).load.cache_type_kv, "q4_0");
+});
+
 test("a row's own fields win over the pin", () => {
   const Q4: Variant = { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } };
   const pinned = withPin(Q4, { max_seq_length: 148992, speculative_type: "off", spec_draft_n_max: null });

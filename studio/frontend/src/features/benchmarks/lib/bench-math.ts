@@ -693,6 +693,13 @@ export function pinFromServed(
   const ownContext = sweep === "context" || sweep === "offload";
   if (!ownContext && !(base.max_seq_length && base.max_seq_length > 0) && typeof ctx === "number" && ctx > 0)
     pin.max_seq_length = ctx;
+  // Auto picks slots and KV per load (fewer slots for f16, q8_0 when slots × context won't fit).
+  const slots = served.parallel_slots;
+  if (sweep !== "parallel" && sweep !== "tune" && base.n_parallel == null && typeof slots === "number" && slots > 0)
+    pin.n_parallel = slots;
+  const kv = served.cache_type_kv;
+  if (sweep !== "kv" && sweep !== "tune" && !base.cache_type_kv && typeof kv === "string" && kv)
+    pin.cache_type_kv = kv;
   // Auto resolves per load; pin what it ran. "default" (--spec-default) has no row to name it.
   const ran = served.speculative_type_served;
   if (
