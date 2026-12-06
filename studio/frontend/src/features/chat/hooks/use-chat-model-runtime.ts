@@ -576,6 +576,7 @@ function toLoraSummary(lora: {
   size_bytes?: number | null;
   audio_type?: string | null;
   gguf_base?: string | null;
+  gguf_adapter?: string | null;
 }): ChatLoraSummary {
   const idTail = lora.adapter_path.split("/").filter(Boolean).at(-1) ?? "";
   const updatedAt =
@@ -591,6 +592,7 @@ function toLoraSummary(lora: {
     sizeBytes: lora.size_bytes ?? null,
     audioType: lora.audio_type ?? null,
     ggufBase: lora.gguf_base ?? null,
+    ggufAdapter: lora.gguf_adapter ?? null,
   };
 }
 

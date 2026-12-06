@@ -2446,18 +2446,16 @@ def _disk_bytes(model_path: str, export_type: Optional[str]) -> Optional[int]:
         return None
 
 
-def _gguf_lora_base(model_path: str) -> Optional[str]:
+def _gguf_lora_target(model_path: str):
     from utils.models.gguf_lora import resolve_gguf_lora
     from utils.models.model_config import detect_gguf_model
-
     try:
         # Same GGUF pick as ModelConfig's default load (no variant).
         gguf_file = detect_gguf_model(model_path) if os.path.isdir(model_path) else None
-        target = resolve_gguf_lora(model_path, gguf_file)
+        return resolve_gguf_lora(model_path, gguf_file)
     except Exception as exc:
         logger.debug("GGUF LoRA base lookup failed for %r: %s", model_path, exc)
         return None
-    return target.base_gguf if target is not None else None
 
 
 def _scan_loras_sync(
@@ -2470,7 +2468,7 @@ def _scan_loras_sync(
     trained_models = scan_trained_models(outputs_dir = resolved_outputs_dir)
     for display_name, model_path, model_type in trained_models:
         base_model = get_base_model_from_checkpoint(model_path)
-        gguf_base = _gguf_lora_base(model_path)
+        gguf_target = _gguf_lora_target(model_path)
         lora_list.append(
             LoRAInfo(
                 display_name = display_name,
@@ -2478,7 +2476,8 @@ def _scan_loras_sync(
                 base_model = base_model,
                 source = "training",
                 export_type = model_type,
-                gguf_base = gguf_base,
+                gguf_base = gguf_target.base_gguf if gguf_target is not None else None,
+                gguf_adapter = gguf_target.lora_gguf if gguf_target is not None else None,
                 size_bytes = _disk_bytes(model_path, model_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
@@ -2488,7 +2487,7 @@ def _scan_loras_sync(
 
     exported = scan_exported_models(exports_dir = resolved_exports_dir)
     for display_name, model_path, export_type, base_model in exported:
-        gguf_base = _gguf_lora_base(model_path) if export_type == "gguf" else None
+        gguf_target = _gguf_lora_target(model_path) if export_type == "gguf" else None
         lora_list.append(
             LoRAInfo(
                 display_name = display_name,
@@ -2496,7 +2495,8 @@ def _scan_loras_sync(
                 base_model = base_model,
                 source = "exported",
                 export_type = export_type,
-                gguf_base = gguf_base,
+                gguf_base = gguf_target.base_gguf if gguf_target is not None else None,
+                gguf_adapter = gguf_target.lora_gguf if gguf_target is not None else None,
                 size_bytes = _disk_bytes(model_path, export_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),

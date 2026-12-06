@@ -186,6 +186,12 @@ class LoRAInfo(BaseModel):
         "that base's path. Chat loads adapter_path directly and llama.cpp applies the adapter "
         "to this base.",
     )
+    gguf_adapter: Optional[str] = Field(
+        None,
+        description = "Absolute path of the LoRA adapter GGUF this row holds (a GGUF training "
+        "run or a LoRA Only > GGUF export), whether or not its base was found. Chat can attach "
+        "it to a matching base GGUF with llama-server --lora.",
+    )
 
 
 class LoRAScanResponse(BaseModel):
