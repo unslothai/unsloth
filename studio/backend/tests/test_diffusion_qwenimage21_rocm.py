@@ -209,7 +209,6 @@ def int8_route(monkeypatch):
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_int8_attention_dispatch as D
 
-    # CPU stand-in for the route's card: the meta tensors below have no CUDA index, so the card's floor applies
     monkeypatch.setattr(D, "_on_card", lambda x, route: True)
     D._DECISIONS.clear()
     yield D.Int8Route(None, D.MIN_TOKENS, torch.bfloat16, 0, 128, "triton", cards = {0: 1024})
@@ -224,7 +223,6 @@ def _qkv(rows, keys = None):
 
 
 def test_int8_route_takes_the_whole_query_not_short_chunks(monkeypatch, int8_route):
-    # Int8Route equals "native", so the processor is chunk-eligible; each 512-row chunk is below the 1024 floor
     assert int8_route == "native"
     calls = []
     dispatch = _routed(calls)
@@ -234,9 +232,7 @@ def test_int8_route_takes_the_whole_query_not_short_chunks(monkeypatch, int8_rou
     assert not chunks.int8_takes_whole(dispatch, *_qkv(chunks.QUERY_CHUNK_SIZE, 9216), **kwargs)
     # plain native SDPA keeps the chunks the AOTriton slowdown needs
     assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **{**kwargs, "backend": "native"})
-    # without the routing wrapper the route would hand the whole query to SDPA
     assert not chunks.int8_takes_whole(lambda *a, **k: None, *_qkv(9216), **kwargs)
-    # a raised floor on the card (torch's attention won the long race) keeps SDPA, so the chunks stay
     int8_route.cards[0] = int8_route.min_tokens = 16384
     from core.inference import diffusion_int8_attention_dispatch as D
 
@@ -244,7 +240,6 @@ def test_int8_route_takes_the_whole_query_not_short_chunks(monkeypatch, int8_rou
     assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
     int8_route.cards[0] = int8_route.min_tokens = 1024
     D._DECISIONS.clear()
-    # while tracing the verdict is not memoised, as in the routing wrapper
     monkeypatch.setattr(chunks, "_thread_compiling", lambda: True)
     assert chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs) and not D._DECISIONS
     monkeypatch.setenv(chunks.INT8_FULL_QUERY_ENV, "0")
@@ -266,7 +261,6 @@ def test_processor_sends_int8_routed_query_whole(monkeypatch, route_kind):
     monkeypatch.setattr(D, "_on_card", lambda x, r: True)
     D._DECISIONS.clear()
     calls = []
-    # installed after the processor class exists, as the INT8 route does at load
     monkeypatch.setattr(module, "dispatch_attention_fn", _routed(calls))
     monkeypatch.setattr(chunks, "_can_chunk", lambda *a: True)
     with torch.inference_mode():

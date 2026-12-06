@@ -12,8 +12,6 @@ from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 QUERY_CHUNK_ENV = "UNSLOTH_QWEN_IMAGE_ROCM_QUERY_CHUNKING"
-# "0" chunks INT8-routed queries again; by default a query the INT8 route takes whole is never chunked, since every
-# 512-row chunk is below the route's token floor and would fall back to SDPA.
 INT8_FULL_QUERY_ENV = "UNSLOTH_QWEN_IMAGE_ROCM_INT8_FULL_QUERY"
 QUERY_CHUNK_SIZE = 512
 MIN_QUERY_TOKENS = 8192
@@ -76,7 +74,7 @@ def _current_dispatch() -> Any:
 
 
 def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: Any) -> bool:
-    """True when ``dispatch`` is the INT8 routing wrapper and its route takes this whole call (chunks would not)."""
+    """Whether the INT8 route takes this whole call (chunks would not); INT8_FULL_QUERY_ENV can turn that off."""
     backend = kwargs.get("backend")
     if (
         backend is None
