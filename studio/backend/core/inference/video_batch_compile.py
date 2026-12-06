@@ -137,7 +137,12 @@ def release(
             except Exception:  # noqa: BLE001
                 pass
     if found is not None and enabled():
-        found.schedule(logger)
+        # Runs in the render's finally: a failed schedule must not fail a finished render.
+        try:
+            found.schedule(logger)
+        except Exception as exc:  # noqa: BLE001
+            if logger is not None:
+                logger.warning("video.batch_compile: the idle compile did not start (%s)", exc)
 
 
 def close(state: Any) -> None:

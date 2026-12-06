@@ -88,7 +88,7 @@ def resident(monkeypatch):
     monkeypatch.setenv(video_batch_compile.IDLE_ENV, "0")
     monkeypatch.setattr(video_batch, "resident_card", lambda state: True)
     if not video_batch.eager_batch_available():
-        pytest.skip("torch has no compiler.set_stance")
+        pytest.skip(reason = "torch has no compiler.set_stance: the ready-batch stance needs it")
     _torch()._dynamo.reset()
     from core.inference.video_ltx2 import ensure_recompile_limit
 
@@ -169,7 +169,7 @@ def test_a_resident_compiled_ltx25_shape_batches_only_once_compiled(resident):
     assert not video_batch_compile.batch_ready(state, KEY, 3)
 
 
-def test_idle_compile_builds_sizes_2_and_4_off_the_request_and_a_ready_batch_never_compiles(
+def test_idle_compile_builds_the_gated_size_off_the_request_and_a_ready_batch_never_compiles(
     resident,
 ):
     torch = _torch()
@@ -384,4 +384,16 @@ def test_only_sizes_that_passed_the_gate_compile_and_others_render_one_at_a_time
     assert "not 4" in video_batch.auto_size_decline(state, 4, other)
     low = _state(dit, memory_mode = "low_vram", offload_policy = "streaming")
     assert video_batch.auto_size_decline(low, 2, KEY) is None
+    video_batch_compile.close(state)
+
+
+def test_a_failed_idle_compile_schedule_never_fails_the_render(resident, monkeypatch):
+    state = _state(_dit([]))
+    found = video_batch_compile.shapes(state, create = True)
+
+    def boom(logger = None):
+        raise RuntimeError("no thread")
+
+    monkeypatch.setattr(found, "schedule", boom)
+    video_batch_compile.release(state, None, None)
     video_batch_compile.close(state)
