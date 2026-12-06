@@ -54,6 +54,8 @@ def _backend(proc, tail = IDLE_TAIL):
         speculative_type = "auto",
     )
     b._kv_cache_context_total = 104192
+    b._requested_n_ctx = 1048576
+    b._requested_n_parallel = 4
     b._commit_effective_parallel_slots(1)
     b._slots_cut_for_drafter = True
     return b
@@ -155,3 +157,36 @@ def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch, cut_by
         cut_by == "host_ram",
     )
     assert b._spec_fallback_reason == "runtime_error"
+
+
+def test_a_quiet_crash_loop_falls_back_after_two_respawns(monkeypatch):
+    # Exit 1 with an idle tail every time: past the cap it is treated as an MTP failure.
+    b = _backend(_Proc(1))
+    loads, done = _record_loads(monkeypatch, b)
+    for _ in range(2):
+        b._process = _Proc(1)
+        assert b._maybe_recover_from_mtp_crash() is False
+    b._process = _Proc(1)
+    assert b._maybe_recover_from_mtp_crash() is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    (fallback,) = loads
+    assert fallback.speculative_type == "off"
+
+
+def test_the_same_dead_child_counts_once(monkeypatch):
+    b = _backend(_Proc(1))
+    _record_loads(monkeypatch, b)
+    for _ in range(5):
+        assert b._maybe_recover_from_mtp_crash() is False
+
+
+def test_the_crash_reload_restores_the_requested_ctx_as_it_was(monkeypatch):
+    # A refit replay records what launched as the request; the reload must not swap in the intent's.
+    b = _backend(_Proc(-6))
+    b._requested_n_ctx = 104192
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    assert b._requested_n_ctx == 104192

@@ -38202,6 +38202,7 @@ class LlamaCppBackend:
                     self._metal_oom_strikes = None
                     self._metal_oom_terminal_key = None
                     self._gpu_oom_strikes = None
+                    self._stop_respawns = (None, 0)
                 self._mtp_runtime_fallback_active = _mtp_active_for_launched_server
                 self._start_mtp_crash_watchdog()
 
@@ -40830,8 +40831,7 @@ class LlamaCppBackend:
         if proc.poll() is None and self._server_socket_is_open():
             return False
         # Stopped from outside, not crashed: the caller's respawn replays the plan with MTP.
-        if not sidecar_oom and proc.poll() is not None and not self._exit_shows_a_crash(proc):
-            self._log_stopped_not_crashed(proc)
+        if not sidecar_oom and proc.poll() is not None and self._respawn_as_stopped(proc):
             return False
         with self._mtp_runtime_fallback_lock:
             if self._mtp_runtime_fallback_in_progress:
@@ -40847,8 +40847,7 @@ class LlamaCppBackend:
                 if proc.poll() is None:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
                     return
-                if not sidecar_oom and not self._exit_shows_a_crash(proc):
-                    self._log_stopped_not_crashed(proc)
+                if not sidecar_oom and self._respawn_as_stopped(proc):
                     # Release first: _respawn_if_dead defers to a reload in progress.
                     with self._mtp_runtime_fallback_lock:
                         self._mtp_runtime_fallback_in_progress = False
@@ -40885,7 +40884,12 @@ class LlamaCppBackend:
                         # drafter would give Auto back the slots and context it traded for it.
                         served_ctx = getattr(self, "_kv_cache_context_total", None)
                         served_slots = self.effective_parallel_slots
-                        slots_were_cut = (self._slots_cut_for_drafter, self._slots_cut_for_host_ram)
+                        asked = (
+                            self._requested_n_ctx,
+                            self._requested_n_parallel,
+                            self._slots_cut_for_drafter,
+                            self._slots_cut_for_host_ram,
+                        )
                     # llama.cpp appends spec types, so strip them from extras.
                     _ea = list(snapshot.extra_args or ())
                     fallback_extra_args = snapshot.extra_args
@@ -40939,11 +40943,12 @@ class LlamaCppBackend:
                             )
                             self._spec_fallback_reason = "runtime_error"
                             # Requested against requested: the pinned ask must not read as a new load.
-                            self._requested_n_ctx = int(snapshot.n_ctx)
-                            self._requested_n_parallel = max(1, int(snapshot.n_parallel))
-                            self._slots_cut_for_drafter, self._slots_cut_for_host_ram = (
-                                slots_were_cut
-                            )
+                            (
+                                self._requested_n_ctx,
+                                self._requested_n_parallel,
+                                self._slots_cut_for_drafter,
+                                self._slots_cut_for_host_ram,
+                            ) = asked
                             # Keep Auto identity so requests match, not a sidecar relaunch.
                             if dropped_draft:
                                 self._mtp_draft_path = None
@@ -42272,12 +42277,32 @@ class LlamaCppBackend:
                 return True
         return False
 
-    def _log_stopped_not_crashed(self, proc) -> None:
+    # Unreadable crashes (exit 1, quiet log) would respawn with MTP forever: cap per user load.
+    _MAX_STOP_RESPAWNS = 2
+
+    def _respawn_as_stopped(self, proc) -> bool:
+        """Whether the dead child reads as stopped from outside and may respawn with MTP."""
+        if self._exit_shows_a_crash(proc):
+            return False
+        with self._mtp_runtime_fallback_lock:
+            counted, n = getattr(self, "_stop_respawns", (None, 0))
+            if counted is not proc:
+                n += 1
+                self._stop_respawns = (proc, n)
+        if n > self._MAX_STOP_RESPAWNS:
+            logger.warning(
+                "llama-server exited (code %s) %d times since this load with no crash in its log; "
+                "treating it as an MTP failure.",
+                proc.poll(),
+                n,
+            )
+            return False
         logger.warning(
             "llama-server exited (code %s) with no crash in its log, so it was stopped, not an MTP "
             "failure; respawning with the same settings.",
             proc.poll(),
         )
+        return True
 
     def _note_gpu_oom_strike(self, intent) -> None:
         key = self._metal_oom_key(intent)
