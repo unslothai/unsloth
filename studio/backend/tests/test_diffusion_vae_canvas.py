@@ -563,7 +563,7 @@ def test_pipeline_release_drops_the_tile_graphs_while_the_vae_is_still_reference
 
 def test_a_failed_tile_graph_capture_settles_its_card_before_the_eager_decode(monkeypatch):
     if not torch.cuda.is_available():
-        pytest.skip("needs CUDA")
+        pytest.skip(reason = "needs CUDA: records a real CUDA graph")
     import core.inference.diffusion_cuda_graph as cg
 
     calls = []
