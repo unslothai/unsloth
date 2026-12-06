@@ -1340,6 +1340,13 @@ class UnslothMuon(torch.optim.Optimizer):
         adjust_lr_fn = group["adjust_lr_fn"]
 
         fp16_acc = self.ns_fp16_accumulate
+        if not eight and not _compiling():
+            rows = self._row_shards(group, params, grads, bufs, sr_steps, lr)
+            if rows is not None:
+                params, grads, bufs = rows
+                if not params:
+                    self._ns_group([], [])
+                    return
         if not sr_steps and not eight:
             graphed = self._graph_step(group, params, grads, bufs, lr)
             if graphed:
@@ -1402,6 +1409,203 @@ class UnslothMuon(torch.optim.Optimizer):
             return self._ns_owned(chunks, ns, apply, pg)
         for c in chunks:
             self._ns_apply(c, self._ns_chunk(c, ns), apply)
+
+    def _row_shards(self, group, params, grads, bufs, sr_steps, lr):
+        """FSDP2 / HSDP row shards (Shard(0) DTensors). Expert stacks hold whole matrices per rank, so they step on
+        their local tensors with the rest; each 2-D weight goes to one owner rank (_owner_ns). Returns the lists
+        left for the regular path, or None when nothing here is row sharded."""
+        specs = {}
+        for i, p in enumerate(params):
+            if id(p) not in sr_steps:
+                spec = _row_sharded(p, grads[i], bufs[i])
+                if spec is not None:
+                    specs[i] = spec
+        if not specs:
+            return None
+        params, grads, bufs = list(params), list(grads), list(bufs)
+        drop = {i for i in specs if params[i].ndim == 2}
+        owned = []
+        for i, spec in specs.items():
+            if params[i].ndim == 2:
+                owned.append((params[i], grads[i], bufs[i], spec))
+            else:
+                _SHARDED_CALLS["local_stacks"] += 1
+                params[i], grads[i], bufs[i] = (
+                    t.to_local() for t in (params[i], grads[i], bufs[i])
+                )
+        if owned:
+            self._owner_ns(group, owned, lr)
+        keep = [i for i in range(len(params)) if i not in drop]
+        return [params[i] for i in keep], [grads[i] for i in keep], [bufs[i] for i in keep]
+
+    def _owner_ns(self, group, members, lr):
+        """Newton-Schulz once per 2-D weight, on one owner rank, in a few all_to_all rounds: the rows of the
+        momentum update go to the owner and the orthogonalized rows come back. A DTensor Newton-Schulz would
+        instead run collectives inside every iteration and repeat the whole matmul chain on every rank."""
+        meshes = {}
+        for p, g, buf, spec in members:
+            if spec not in meshes:
+                meshes[spec] = []
+            meshes[spec].append((p, g, buf))
+        for (mesh, dim), items in meshes.items():
+            self._owner_ns_mesh(group, mesh, dim, items, lr)
+
+    def _owner_ns_mesh(self, group, mesh, dim, items, lr):
+        import torch.distributed as dist
+
+        momentum, nesterov = group["momentum"], group["nesterov"]
+        ns = (group["ns_coefficients"], group["ns_steps"], group["eps"], self.ns_fp16_accumulate)
+        weight_decay = group["weight_decay"]
+        pg, world, rank = mesh.get_group(dim), mesh.size(dim), mesh.get_local_rank(dim)
+        shapes = [tuple(p.shape) for p, _, _ in items]
+        lp = [p.to_local() for p, _, _ in items]
+        lg = [g.to_local() for _, g, _ in items]
+        lb = [buf.to_local() for _, _, buf in items]
+        device = lp[0].device
+        dtype = _ns_dtype(device, self.ns_dtype)
+        stack_dtype = torch.float32 if dtype == torch.float16 else dtype
+        spans = [_row_spans(m, world) for m, _ in shapes]
+        for t, (m, n), span in zip(lp, shapes, spans):
+            lo, hi = span[rank]
+            if tuple(t.shape) != (hi - lo, n) or t.device != device:
+                raise RuntimeError(
+                    f"Unsloth: Muon expected rows {lo}:{hi} of a {m} x {n} weight on {device}, "
+                    f"got a local shard of shape {tuple(t.shape)} on {t.device}."
+                )
+        torch._foreach_lerp_(lb, lg, 1 - momentum)
+        owners = _assign_owners(shapes, world)
+        rounds = _owner_rounds(shapes, owners, world, stack_dtype)
+        _SHARDED_CALLS["owner_matrices"] += sum(1 for o in owners if o == rank)
+        decay = None
+        if weight_decay != 0 and lr != 0:
+            # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
+            decay = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
+        adjust_lr_fn = group["adjust_lr_fn"]
+
+        def send_rows(owned):
+            # Rank-major: every owner's weights in round order, this rank's rows of each.
+            order = [i for o in range(world) for i in owned[o]]
+            splits = [sum(lp[i].numel() for i in owned[o]) for o in range(world)]
+            recv_splits = [
+                sum((spans[i][s][1] - spans[i][s][0]) * shapes[i][1] for i in owned[rank])
+                for s in range(world)
+            ]
+            return order, splits, recv_splits
+
+        def gather(k):
+            owned = rounds[k]
+            order, splits, recv_splits = send_rows(owned)
+            send = torch.empty(sum(splits), dtype = stack_dtype, device = device)
+            views, offset = [], 0
+            for i in order:
+                views.append(send[offset : offset + lp[i].numel()].view(lp[i].shape))
+                offset += lp[i].numel()
+            g_, b_ = [lg[i] for i in order], [lb[i] for i in order]
+            if views:
+                # The same ops as _ns_chunk, so the owner stacks exactly what one process would.
+                if not nesterov:
+                    torch._foreach_copy_(views, b_)
+                elif all(g.dtype == stack_dtype for g in g_):
+                    torch._foreach_copy_(views, g_)
+                    torch._foreach_lerp_(views, b_, momentum)
+                else:
+                    torch._foreach_copy_(views, torch._foreach_lerp(g_, b_, momentum))
+            del views
+            recv = torch.empty(sum(recv_splits), dtype = stack_dtype, device = device)
+            work = dist.all_to_all_single(recv, send, recv_splits, splits, group = pg, async_op = True)
+            _SHARDED_CALLS["collectives"] += 1
+            return work, send, recv, owned, splits, recv_splits
+
+        def orthogonalize(owned, recv, splits, recv_splits):
+            mine = owned[rank]
+            # recv: from each source rank, its rows of every weight this rank owns.
+            src, base = {}, 0
+            for s in range(world):
+                for i in mine:
+                    lo, hi = spans[i][s]
+                    k = (hi - lo) * shapes[i][1]
+                    src[(i, s)] = recv[base : base + k].view(hi - lo, shapes[i][1])
+                    base += k
+            out_rows = {}
+            if mine:
+                placeholders = [_Matrix(shapes[i], device) for i in mine]
+                layout = (
+                    _chunk_layout(placeholders, self.ns_dtype)
+                    if self.batched
+                    else [
+                        ([(j, None, 1)], 1, *shapes[i], device, dtype, stack_dtype)
+                        for j, i in enumerate(mine)
+                    ]
+                )
+                for pieces, count, m, n, _, ns_dtype, sdtype in layout:
+                    X = torch.empty((count, m, n), dtype = sdtype, device = device)
+                    dst, srcs = [], []
+                    for pos, (j, _, _) in enumerate(pieces):
+                        i = mine[j]
+                        for s in range(world):
+                            lo, hi = spans[i][s]
+                            if hi > lo:
+                                dst.append(X[pos, lo:hi])
+                                srcs.append(src[(i, s)])
+                    torch._foreach_copy_(dst, srcs)
+                    del dst, srcs
+                    holder = [X]
+                    del X
+                    with _single_owner_newton_schulz():
+                        O = _orthogonalize_owned(holder, ns[0], ns[1], ns[2], ns_dtype, ns[3])
+                    O = O.to(dtype)
+                    for pos, (j, _, _) in enumerate(pieces):
+                        out_rows[mine[j]] = O[pos]
+            del src, recv
+            back = torch.empty(sum(recv_splits), dtype = dtype, device = device)
+            dst, srcs, base = [], [], 0
+            for s in range(world):
+                for i in mine:
+                    lo, hi = spans[i][s]
+                    k = (hi - lo) * shapes[i][1]
+                    if k:
+                        dst.append(back[base : base + k].view(hi - lo, shapes[i][1]))
+                        srcs.append(out_rows[i][lo:hi])
+                    base += k
+            if dst:
+                torch._foreach_copy_(dst, srcs)
+            del dst, srcs, out_rows
+            ret = torch.empty(sum(splits), dtype = dtype, device = device)
+            work = dist.all_to_all_single(ret, back, splits, recv_splits, group = pg, async_op = True)
+            _SHARDED_CALLS["collectives"] += 1
+            return work, back, ret, owned
+
+        def apply(pending):
+            work, back, ret, owned = pending
+            work.wait()
+            del back
+            buckets, offset = {}, 0
+            for i in [i for o in range(world) for i in owned[o]]:
+                k = lp[i].numel()
+                key = shapes[i]
+                if key not in buckets:
+                    buckets[key] = ([], [])
+                buckets[key][0].append(lp[i])
+                buckets[key][1].append(ret[offset : offset + k].view(lp[i].shape))
+                offset += k
+            for (m, n), (targets, outs) in buckets.items():
+                if decay is not None:
+                    torch._foreach_mul_(targets, decay)
+                torch._foreach_add_(targets, outs, alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n)))
+
+        pending_gather, pending_back = gather(0), None
+        for k in range(len(rounds)):
+            work, send, recv, owned, splits, recv_splits = pending_gather
+            work.wait()
+            del send
+            pending_gather = gather(k + 1) if k + 1 < len(rounds) else None
+            back = orthogonalize(owned, recv, splits, recv_splits)
+            del recv
+            if pending_back is not None:
+                apply(pending_back)
+            pending_back = back
+        apply(pending_back)
+        _SHARDED_CALLS["rounds"] += len(rounds)
 
     @staticmethod
     def _ns_chunk(c, ns):
@@ -2138,6 +2342,105 @@ def _default_routes():
         },
         False: {"betas": (0.9, 0.999), "eps": 1e-8, "amsgrad": False, "maximize": False},
     }
+
+
+_ROW_SHARD_ENV = "UNSLOTH_MUON_FSDP2_OWNER"
+_ROUND_MB_ENV = "UNSLOTH_MUON_FSDP2_ROUND_MB"
+_ROUND_BYTES = 256 << 20
+# Engagement counters for the row-sharded (FSDP2) path.
+_SHARDED_CALLS = {"owner_matrices": 0, "local_stacks": 0, "rounds": 0, "collectives": 0}
+
+
+def _row_sharded(p, grad, buf):
+    """(mesh, mesh dim) when the weight, its grad and its momentum are DTensors sharded by rows on one mesh dim
+    and replicated on any other (FSDP2, HSDP), else None (UNSLOTH_MUON_FSDP2_OWNER=0: always None)."""
+    DTensor = getattr(sys.modules.get("torch.distributed.tensor"), "DTensor", None)
+    if DTensor is None or not isinstance(p, DTensor):
+        return None
+    if os.environ.get(_ROW_SHARD_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    placements = tuple(p.placements)
+    for t in (grad, buf):
+        if (
+            not isinstance(t, DTensor)
+            or t.device_mesh != p.device_mesh
+            or tuple(t.placements) != placements
+            or t.shape != p.shape
+        ):
+            return None
+    sharded = [d for d, placement in enumerate(placements) if not placement.is_replicate()]
+    if len(sharded) != 1:
+        return None
+    placement = placements[sharded[0]]
+    # Exactly Shard(0): a strided shard (FSDP2 over tensor parallel) interleaves rows.
+    if type(placement).__name__ != "Shard" or placement.dim != 0:
+        return None
+    return p.device_mesh, sharded[0]
+
+
+def _row_spans(rows, world):
+    # DTensor Shard(0) splits like torch.chunk: ceil(rows / world) rows per rank, the last ranks may get fewer or none.
+    size = -(-rows // world)
+    return [(min(r * size, rows), min((r + 1) * size, rows)) for r in range(world)]
+
+
+def _assign_owners(shapes, world):
+    """Owner rank per weight, longest Newton-Schulz first onto the least loaded rank (same on every rank)."""
+    costs = [m * n * min(m, n) for m, n in shapes]
+    owners, load = [0] * len(shapes), [0] * world
+    for i in sorted(range(len(shapes)), key = lambda i: (-costs[i], i)):
+        r = min(range(world), key = lambda r: (load[r], r))
+        owners[i] = r
+        load[r] += costs[i]
+    return owners
+
+
+def _round_bytes():
+    raw = os.environ.get(_ROUND_MB_ENV, "").strip()
+    try:
+        return max(1, int(float(raw) * (1 << 20))) if raw else _ROUND_BYTES
+    except ValueError:
+        return _ROUND_BYTES
+
+
+def _owner_rounds(shapes, owners, world, dtype):
+    """Rounds of [weights per owner]: each owner holds at most _round_bytes() of whole matrices per round (at least
+    one), so the gathered matrices never all sit on one rank at once."""
+    budget = _round_bytes()
+    itemsize = torch.empty((), dtype = dtype).element_size()
+    per_rank = [[] for _ in range(world)]
+    for r in range(world):
+        current, size = [], 0
+        for i, owner in enumerate(owners):
+            if owner != r:
+                continue
+            nbytes = shapes[i][0] * shapes[i][1] * itemsize
+            if current and size + nbytes > budget:
+                per_rank[r].append(current)
+                current, size = [], 0
+            current.append(i)
+            size += nbytes
+        if current:
+            per_rank[r].append(current)
+    count = max(1, max(len(segments) for segments in per_rank))
+    return [
+        [segments[k] if k < len(segments) else [] for segments in per_rank] for k in range(count)
+    ]
+
+
+class _Matrix:
+    """Shape stand-in for _chunk_layout: an owner's whole matrix before it is gathered."""
+
+    def __init__(self, shape, device):
+        self.shape = torch.Size(shape)
+        self.ndim = len(shape)
+        self.device = device
+
+    def numel(self):
+        return math.prod(self.shape)
+
+    def size(self, dim):
+        return self.shape[dim]
 
 
 def _foreach_ok(tensors):
