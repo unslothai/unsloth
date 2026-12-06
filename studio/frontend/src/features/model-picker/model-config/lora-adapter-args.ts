@@ -6,7 +6,6 @@ const SCALE = /^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/;
 export interface AttachedLoraAdapter {
   path: string;
   scale: number | null;
-  /** Index of the flag token and how many tokens the entry spans. */
   start: number;
   length: number;
 }
@@ -101,7 +100,7 @@ export function withLoraAdapter(
   return [...current, "--lora", trimmed];
 }
 
-/** Drops every entry that attaches PATH; null when nothing is left, as the settings store it. */
+/** Returns null when nothing is left, as the settings store it. */
 export function withoutLoraAdapter(
   tokens: readonly string[] | null | undefined,
   path: string,
