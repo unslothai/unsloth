@@ -129,6 +129,7 @@ from core.inference.llama_server_args import (
     _CACHE_TYPE_K_FLAGS,
     _CACHE_TYPE_V_FLAGS,
     _DEVICE_FLAGS,
+    _FIT_FLAGS,
     _GPU_LAYER_FLAGS,
     _LAYER_OFFLOAD_FLAGS,
     _MOE_OFFLOAD_FLAGS,
@@ -12389,6 +12390,8 @@ class LlamaCppBackend:
                 "supports_api_key_file": True,
                 "supports_flash_attn": True,
                 "flash_attn_takes_value": True,
+                "standalone_fit": False,
+                "supports_spec_default": True,
                 "supports_fit_ctx": False,
                 "supports_fit_target": False,
                 "fit_measures_borrowed_drafts": False,
@@ -12800,8 +12803,20 @@ class LlamaCppBackend:
             except Exception as exc:
                 logger.debug("Could not inspect llama.cpp prebuilt identity: %s", exc)
 
+        # ik_llama prints indented declarations and exits 1 for --help. A bare --fit
+        # has padding before its description; a value-taking --fit has a placeholder.
+        standalone_fit = bool(re.search(r"(?m)^[ \t]*(?:-fit,[ \t]+)?--fit[ \t]{2,}\S", help_text))
+        if standalone_fit and (probe_ok or "\nserver:" in help_text):
+            supports_spec_default = bool(
+                re.search(r"(?m)^[ \t]*--spec-default(?:[ \t]|$)", help_text)
+            )
+        else:
+            supports_spec_default = not (probe_ok and blocks) or _is_real("--spec-default")
+
         info = {
             "found": True,
+            "standalone_fit": standalone_fit,
+            "supports_spec_default": supports_spec_default,
             "mtp_token": mtp_token,
             "supports_mtp": supports_mtp,
             "supports_dspark": bool(supports_dspark and saw_spec_type and probe_ok),
@@ -27110,6 +27125,20 @@ class LlamaCppBackend:
                     break
         return out
 
+    @classmethod
+    def _fit_argv_for_server(cls, cmd: list[str], caps: Mapping[str, object]) -> list[str]:
+        """Translate Studio's last-wins fit setting only at spawn, after planning and retries."""
+        if not caps.get("standalone_fit"):
+            return cmd
+        mode = (_last_flag_value(cmd, _FIT_FLAGS) or "").lower()
+        if mode not in _LLAMA_ARG_TRUE_VALUES and mode not in _LLAMA_ARG_FALSE_VALUES:
+            return cmd
+        argv = cls._without_flags(cmd, _FIT_FLAGS)
+        assert argv is not None  # _last_flag_value found a fit flag.
+        if mode in _LLAMA_ARG_TRUE_VALUES:
+            argv.append("--fit")
+        return argv
+
     @staticmethod
     def _without_tensor_split(cmd: list[str]) -> Optional[list[str]]:
         """Drops the flag: split shares are positional over visible devices, and masking re-indexes them."""
@@ -35746,6 +35775,11 @@ class LlamaCppBackend:
                     and not _spill_mtp_stands_down,
                     draft_device = _draft_device,
                 )
+                default_spec = (
+                    ["--spec-default"] if server_caps.get("supports_spec_default", True) else []
+                )
+                if spec_flags == ["--spec-default"]:
+                    spec_flags = default_spec.copy()
                 # Restore the requested spec view, or the spec-mode compare never matches.
                 if _extra_args_set_spec_type(_pv_suppressed_spec_extra_args):
                     self._requested_spec_mode = None
@@ -37755,8 +37789,9 @@ class LlamaCppBackend:
                                 _sidecar_fit_reserve_mib,
                                 _sidecar_reserve_logged,
                             )
+                        child_cmd = self._fit_argv_for_server(run_cmd, server_caps)
                         logger.info(
-                            f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
+                            f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(child_cmd))}"
                         )
                         _last_spawn_cmd = list(run_cmd)
                         # Read the spawned argv, not the intent, so every emitter is covered.
@@ -37773,7 +37808,7 @@ class LlamaCppBackend:
                                 return False
                             _spawned = _spawn_on_lifetime_thread(
                                 lambda: subprocess.Popen(
-                                    run_cmd,
+                                    child_cmd,
                                     stdout = subprocess.PIPE,
                                     stderr = subprocess.STDOUT,
                                     text = True,
@@ -39401,7 +39436,7 @@ class LlamaCppBackend:
                             strip_template = False,
                             strip_split_mode = False,
                         )
-                    fallback_cmd = cmd[:_spec_at] + ["--spec-default"] + _fb_tail
+                    fallback_cmd = cmd[:_spec_at] + default_spec + _fb_tail
                     # A user-owned drafter in the extras or env still loads and keeps its reserve.
                     if _sidecar_fit_reserve_mib and not _extra_args_mtp_draft_path(
                         fallback_cmd, env = env
@@ -39682,7 +39717,7 @@ class LlamaCppBackend:
                             self._is_vision = False
                             self._mmproj_has_audio = False
                             if not self._start_llama_process(
-                                cmd,
+                                self._fit_argv_for_server(cmd, server_caps),
                                 env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                             ):
