@@ -1,22 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batch shapes of a resident, compiled LTX-2.5 load, compiled in idle time and never on a user's request.
+"""Batch shapes of a resident, compiled LTX-2.5 load: compiled in idle time, never on a user's request.
 
-The DiT is compiled statically (one graph per input shape), so a batch of 2 or 4 clips is a new shape for every
-compiled block. On a resident load the compiled batch is the one that wins (A100-80, 768x512x49, 8 steps, two
-stages: 1.30x by 2, 1.60x by 4; RTX PRO 6000: 1.19x, 1.25x; an eager batch is about 1.0x), but its first run
-compiles for 15-21 s.
-
-So a solo render on such a load records the DiT calls of each stage it denoises (their inputs, one per call shape).
-Once it ends, those calls are replayed at each size in ``SIZES`` (4 rows) on a ``diffusion_bg_compile.BackgroundCompile``
-thread in idle-only mode: it waits ``UNSLOTH_VIDEO_BATCH_COMPILE_IDLE_S`` seconds after the last render and starts
-no call while any other request is in flight (an image render, a chat), a render that starts stops it at its next Python call (``pause(freeze=True)``) and it resumes after that render, and an unload
-closes it. A (request shape, batch size) pair is ready once every recorded call ran at that size. Until then Auto
-serves that shape one clip at a time, exactly as before. A ready batch runs under the ``eager_on_recompile`` stance:
-graphs the idle compile built run, and anything else runs eager instead of compiling.
-
-``UNSLOTH_VIDEO_BATCH_RESIDENT_COMPILE=0`` turns it off (no recording, no idle compile, resident loads serial)."""
+A solo render records its DiT calls; an idle-only thread replays them at each size in ``SIZES`` while Studio is idle,
+paused by renders and closed on unload. Until a (shape, size) pair is ready, Auto renders that shape one clip at a time."""
 
 from __future__ import annotations
 
@@ -30,13 +18,9 @@ ENV = "UNSLOTH_VIDEO_BATCH_RESIDENT_COMPILE"
 IDLE_ENV = "UNSLOTH_VIDEO_BATCH_COMPILE_IDLE_S"
 _IDLE_S = 5.0
 _IDLE_MAX_S = 600.0
-# The batch sizes compiled in idle time, in this order: the sizes whose paired quality gate passed on this path.
-# Resident, compiled, two stages, 768x512x49, 8 steps, against the bf16 eager reference, 48 pairs per size (24 on an
-# RTX PRO 6000, 24 on an A100-80): upper bound of LPIPS(batched, ref) - LPIPS(solo, ref) 0.0070 by 4 (pass), 0.0106 by 2
-# (mean +0.0002, fail at the 0.01 bar), so a burst of 2 or 3 renders one clip at a time.
+# Sizes that passed the paired quality gate: 4 (LPIPS gap 0.0070); 2 failed the 0.01 bar (0.0106).
 SIZES = (4,)
-# Distinct DiT call shapes kept per request shape (two stages = 2) and request shapes compiled per load: each shape
-# costs 2 graphs per size, below LTX2_RECOMPILE_LIMIT (64) with the solo shapes.
+# Caps keep the graphs under LTX2_RECOMPILE_LIMIT (64) with the solo shapes: 2 graphs per call shape per size.
 _MAX_CALLS = 4
 _MAX_SHAPES = 2
 # The stance a ready batch runs under: its graphs replay, a guard miss runs eager (never compiles).
@@ -62,7 +46,6 @@ def _denoiser(state: Any) -> Any:
 
 
 def shapes(state: Any, create: bool = False) -> Optional["BatchShapes"]:
-    """This load's record of batch shapes (None before its first solo render, or when it is not a candidate)."""
     pipe = getattr(state, "pipe", None)
     found = getattr(pipe, ATTR, None)
     if found is not None or not create:
@@ -73,7 +56,7 @@ def shapes(state: Any, create: bool = False) -> Optional["BatchShapes"]:
     found = BatchShapes(module)
     try:
         setattr(pipe, ATTR, found)
-    except Exception:  # noqa: BLE001 -- a pipe that refuses attributes: nothing is recorded
+    except Exception:  # noqa: BLE001
         return None
     return found
 
@@ -91,8 +74,7 @@ def ready_sizes(state: Any, key: Any) -> frozenset:
 
 
 def shape_decline(state: Any, key: Any) -> Optional[str]:
-    """Why Auto renders this request shape one clip at a time on a resident compiled load, else None (other loads:
-    None, their reasons live in ``video_batch``)."""
+    """Why a resident compiled load renders this shape one clip at a time, else None."""
     if key is None or not _candidate(state):
         return None
     if ready_sizes(state, key):
@@ -101,7 +83,6 @@ def shape_decline(state: Any, key: Any) -> Optional[str]:
 
 
 def batch_limit(state: Any, key: Any, limit: int) -> int:
-    """At most the largest batch size compiled for ``key`` on a resident compiled load; ``limit`` elsewhere."""
     if key is None or not _candidate(state):
         return limit
     sizes = ready_sizes(state, key)
@@ -109,8 +90,6 @@ def batch_limit(state: Any, key: Any, limit: int) -> int:
 
 
 def size_decline(state: Any, key: Any, rows: int) -> Optional[str]:
-    """Why a sealed batch of ``rows`` renders one clip at a time on a resident compiled load (that size was not
-    compiled in idle time for ``key``), else None (other loads: None)."""
     if int(rows) <= 1 or key is None or not _candidate(state):
         return None
     sizes = ready_sizes(state, key)
@@ -120,7 +99,6 @@ def size_decline(state: Any, key: Any, rows: int) -> Optional[str]:
 
 
 def batch_ready(state: Any, key: Any, rows: int) -> bool:
-    """A batch of ``rows`` at ``key`` may run the compiled graphs (resident compiled load, that size compiled)."""
     return int(rows) > 1 and _candidate(state) and int(rows) in ready_sizes(state, key)
 
 
@@ -129,7 +107,6 @@ def recording(
     key: Any,
     logger: Any = None,
 ):
-    """While active, a solo render records its DiT calls for ``key``'s idle compile (a no-op once it has them)."""
     if key is None or not _candidate(state):
         return contextlib.nullcontext()
     found = shapes(state, create = True)
@@ -151,14 +128,13 @@ def release(
     held: Optional[tuple],
     logger: Any = None,
 ) -> None:
-    """The render ended: the idle compile resumes after the idle grace, and a newly recorded shape is queued."""
     found = shapes(state)
     if held is not None:
         job, paused = held
         if paused:
             try:
                 job.resume()
-            except Exception:  # noqa: BLE001 -- the compile resumes on close at worst
+            except Exception:  # noqa: BLE001
                 pass
     if found is not None and enabled():
         found.schedule(logger)
@@ -177,7 +153,6 @@ def describe(state: Any) -> Optional[dict]:
 
 
 def _batched(sample: tuple, rows: int) -> tuple:
-    """A recorded one-clip DiT call as ``rows`` clips: every tensor whose leading size is 1 repeated along it."""
     import torch
 
     spec, tensors, inference, grad, device = sample
@@ -190,9 +165,6 @@ def _batched(sample: tuple, rows: int) -> tuple:
 
 
 class BatchShapes:
-    """Per load: the recorded solo calls of each request shape, the batch sizes compiled for each, and its one idle
-    compile at a time."""
-
     def __init__(self, module: Any) -> None:
         self.module = module
         self._lock = threading.Lock()
@@ -253,7 +225,7 @@ class BatchShapes:
                     )
                 )
                 seen.add(call_key)
-            except Exception as exc:  # noqa: BLE001 -- an unrecordable call: this shape stays serial
+            except Exception as exc:  # noqa: BLE001
                 failed.append(f"{type(exc).__name__}: {exc}")
             return None
 
@@ -324,7 +296,6 @@ class BatchShapes:
             else:
                 self.failed[key] = error
             if error is not None or int(size) == SIZES[-1]:
-                # Done with this shape: drop its recorded calls.
                 self.calls.pop(key, None)
 
     def close(self) -> None:
@@ -337,7 +308,7 @@ class BatchShapes:
         if job is not None:
             try:
                 job.close(timeout = 60.0)
-            except Exception:  # noqa: BLE001 -- teardown is best effort
+            except Exception:  # noqa: BLE001
                 pass
         self.module = None
 
@@ -360,8 +331,7 @@ _IDLE_COMPILE: list = []
 
 
 def _IdleCompile(owner: BatchShapes, key: Any, calls: list, logger: Any) -> Any:
-    """An idle compile of ``key``'s calls (the class is built on first use: importing this module never imports
-    torch)."""
+    """Idle compile of ``key``'s calls; built on first use, so importing this module never imports torch."""
     if not _IDLE_COMPILE:
         _IDLE_COMPILE.append(_make_idle_compile())
     return _IDLE_COMPILE[0](owner, key, calls, logger)
@@ -381,11 +351,7 @@ def _work_in_flight() -> int:
 def _make_idle_compile() -> Any:
     from .diffusion_bg_compile import BackgroundCompile
     class IdleCompile(BackgroundCompile):
-        """The replay of one request shape's recorded DiT calls at each batch size, on a ``BackgroundCompile`` thread
-        in idle-only mode (renders freeze it; unload closes it)."""
-
-        # diffusion_bg_compile.any_compiling skips it while a render holds it: frozen or parked, it starts no frame
-        # under that render's process-wide stance.
+        # any_compiling skips it while a render holds it: no frame starts under that render's process-wide stance.
         stopped_while_held = True
 
         def __init__(self, owner: BatchShapes, key: Any, calls: list, logger: Any) -> None:
@@ -398,12 +364,11 @@ def _make_idle_compile() -> Any:
             self.size_logger = logger
             self.idle = True
             self._idle_grace_s = idle_seconds()
-            # Non-empty so kick() starts the thread; each size replaces it with that size's calls.
+            # Non-empty so kick() starts the thread; each size replaces it.
             self.samples = list(calls)
 
         def _boundary(self) -> None:
-            # Idle means no request at all, not only no video render: an image render or a chat request in
-            # flight (diffusion_gc_settle work tracking) keeps the next call from starting.
+            # Idle means no request at all, not only no video render (an image or chat request counts too).
             while not self._closed.is_set() and _work_in_flight() > 0:
                 self._closed.wait(_WORK_POLL_S)
             super()._boundary()
@@ -414,7 +379,7 @@ def _make_idle_compile() -> Any:
 
                 # Per thread on torch 2.12+: the render threads raise it before each LTX-2.5 render.
                 ensure_recompile_limit()
-            except Exception:  # noqa: BLE001 -- optimisation only
+            except Exception:  # noqa: BLE001
                 pass
             run = super()._run
             for size in self.sizes:
@@ -422,7 +387,7 @@ def _make_idle_compile() -> Any:
                     return
                 try:
                     self.samples = [_batched(call, size) for call in self.calls]
-                except Exception as exc:  # noqa: BLE001 -- this shape stays serial
+                except Exception as exc:  # noqa: BLE001
                     self.owner.note(
                         self.key, size, None, f"batch {size}: {type(exc).__name__}: {exc}"
                     )
@@ -452,7 +417,6 @@ def _make_idle_compile() -> Any:
                         self.pauses,
                         size,
                     )
-                # The next size: the counters describe one size at a time.
                 self.state = "compiling"
             self.state = "done"
 

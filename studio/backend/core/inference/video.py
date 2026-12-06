@@ -2391,7 +2391,7 @@ class _VideoResolvedInputs:
     flow_shift: Optional[float]
     audio_flow_shift: Optional[float]
     continuation: Any = None
-    # The request's video_batch.request_key when it could batch: a resident compiled load records its DiT calls.
+    # video_batch.request_key when this request could batch.
     batch_shape: Optional[tuple] = None
 
 
@@ -16275,7 +16275,7 @@ class VideoBackend:
             batch_shape = None
             from . import video_batch
 
-            # A resident compiled LTX-2.5 load resolves the shape of a lone request too: its idle batch compile.
+            # Lone requests too on a resident compiled load: their shape is recorded for the idle compile.
             if batch_open or join or video_batch.resident_compiled(state):
                 key_steps, key_guidance = _resolved_steps_guidance(state, steps, guidance)
                 declined = video_batch.request_decline_reason(
@@ -16317,7 +16317,6 @@ class VideoBackend:
                     )
                     from . import video_batch_compile
 
-                    # A resident compiled load batches only at shapes compiled in idle time.
                     declined = video_batch_compile.shape_decline(state, batch_shape)
                     resolved_inputs = dataclasses.replace(resolved_inputs, batch_shape = batch_shape)
                 if declined is None and (batch_open or join):
@@ -17439,7 +17438,6 @@ class VideoBackend:
             finish_encode = encode_args = None
             from . import video_batch_compile
 
-            # A render stops a resident load's idle batch compile at once; it resumes once idle (finally below).
             batch_compile_held = video_batch_compile.hold(state, logger)
             try:
                 # First: on a fresh thread, un-indexed device calls resolve to the default card.
@@ -17567,7 +17565,7 @@ class VideoBackend:
                     from .video_batch import BatchDoesNotFit, auto_size_decline
                     unmeasured = auto_size_decline(state, batch_rows, getattr(_batch, "key", None))
                     if unmeasured is not None:
-                        # Before any denoise: the clips render one at a time, none lost or rendered twice.
+                        # Before any denoise: no clip is lost or rendered twice.
                         raise BatchDoesNotFit(unmeasured)
                 ltx25_fused = None
                 ltx25_fused_priced = False
@@ -18369,8 +18367,6 @@ class VideoBackend:
 
                             # Outermost: each clip decodes alone, through every layer above.
                             stack.enter_context(per_row_decode(pipe, lambda: batch_rows))
-                            # The batch shape never compiles or captures on a user's request: a resident
-                            # compiled load replays the graphs its idle compile built for this size.
                             stack.enter_context(
                                 eager_render(
                                     pipe,
@@ -18389,7 +18385,6 @@ class VideoBackend:
                                     )
                                 )
                         elif getattr(_resolved_inputs, "batch_shape", None) is not None:
-                            # A resident compiled load records this clip's DiT calls for its idle batch compile.
                             stack.enter_context(
                                 video_batch_compile.recording(
                                     state, _resolved_inputs.batch_shape, logger
@@ -19739,7 +19734,6 @@ class VideoBackend:
                     state.bg_compile.close()
                 except Exception:  # noqa: BLE001 -- teardown is best effort
                     pass
-            # So does an idle batch compile of a resident LTX-2.5 load.
             from . import video_batch_compile
 
             video_batch_compile.close(state)

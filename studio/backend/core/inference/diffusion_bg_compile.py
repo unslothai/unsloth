@@ -1231,7 +1231,6 @@ def any_compiling() -> bool:
     for bg in list(_INSTANCES):
         try:
             if getattr(bg, "stopped_while_held", False) and bg._pause_depth:
-                # An idle-only compile a render holds (video_batch_compile): stopped for that render's length.
                 continue
             if bg.compiling():
                 return True
