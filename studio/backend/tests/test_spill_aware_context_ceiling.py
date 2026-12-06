@@ -38,6 +38,8 @@ def _load(
     expert_gib = 20,
     moe = True,
     kv_per_cell = 25 * 1024,
+    nextn = 0,
+    **load_kwargs,
 ):
     tmp_path.mkdir(parents = True, exist_ok = True)
     backend, gguf = placement._moe_backend(
@@ -54,8 +56,17 @@ def _load(
     )
     caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
     caps.update(placement._CACHE_CAPS_ON)
+    if nextn:
+        read = backend._read_gguf_metadata
+
+        def read_with_head(path):
+            read(path)
+            backend._nextn_predict_layers = nextn
+
+        backend._read_gguf_metadata = read_with_head
+        caps.update(mtp_token = "draft-mtp", spec_draft_n_max_flag = "--spec-draft-n-max")
     backend.probe_server_capabilities = lambda _binary = None: caps
-    cmd = placement._launch(backend, gguf, n_ctx = n_ctx)["cmd"]
+    cmd = placement._launch(backend, gguf, n_ctx = n_ctx, **load_kwargs)["cmd"]
     return backend, cmd
 
 
@@ -144,6 +155,26 @@ def test_the_notice_names_the_spilled_ceiling_past_it(tmp_path, _moe_cache_host,
     assert resident_cap < 20480 < spilled_cap < 131072
     # Growth stays inside Auto's share of the budget, like the Auto spilled context.
     assert spilled_cap * 100 * 1024 <= lc._SPILLED_MOE_CTX_SHARE * 23_900 * 1024**2
+
+
+@pytest.mark.parametrize("mode", ["auto", "mtp", "mtp+ngram"])
+def test_the_spilled_ceiling_reserves_mtp_scratch_in_every_mtp_mode(
+    tmp_path, _moe_cache_host, _spill_aware_on, monkeypatch, mode
+):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_estimate_mtp_overhead_bytes", lambda self, *a, **k: 1 << 20
+    )
+
+    def ceiling(name, scratch_mib):
+        monkeypatch.setattr(
+            LlamaCppBackend, "_spilled_mtp_scratch_mib", lambda *a, **k: scratch_mib
+        )
+        backend, _ = _load(
+            tmp_path / name, n_ctx = 131072, nextn = 1, speculative_type = mode, **_RESIDENT_SHORT
+        )
+        return backend.max_context_length
+
+    assert ceiling("scratch", 12000) < ceiling("none", 0)
 
 
 def test_the_switch_reads_off_values(monkeypatch):

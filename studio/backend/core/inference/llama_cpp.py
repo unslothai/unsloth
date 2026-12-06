@@ -31738,7 +31738,7 @@ class LlamaCppBackend:
                                     self._spilled_mtp_scratch_mib(
                                         model_path, _spec_canon, mtp_draft_path, extra_args
                                     )
-                                    if mtp_overhead_fn is not None and _spec_canon == "auto"
+                                    if mtp_overhead_fn is not None and not _draft_cpu_no_embedded
                                     else 0
                                 )
                                 if _spill_scratch:
@@ -31746,7 +31746,9 @@ class LlamaCppBackend:
                                         mtp_overhead_fn,
                                         _n = (
                                             _SPILLED_MOE_MTP_DRAFT_N_MAX
-                                            if spec_draft_n_max is None and _extra_n_max is None
+                                            if _spec_canon == "auto"
+                                            and spec_draft_n_max is None
+                                            and _extra_n_max is None
                                             else _mtp_eff_n_max
                                         ),
                                         _scratch = _spill_scratch * 1024 * 1024,
