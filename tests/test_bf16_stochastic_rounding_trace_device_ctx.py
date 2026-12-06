@@ -134,6 +134,10 @@ print("OK")
 """
 
 
+@pytest.mark.skipif(
+    torch.version.cuda is None and torch.version.hip is None,
+    reason = "fake CUDA weights need a torch build with CUDA or ROCm support (a +cpu wheel rejects them)",
+)
 def test_bnb_step_under_fake_tensors_leaves_kernel_cache_alone():
     env = dict(
         os.environ, UNSLOTH_BNB_SHIM = "1", UNSLOTH_BNB_SHIM_QUIET = "1", CUDA_VISIBLE_DEVICES = ""
