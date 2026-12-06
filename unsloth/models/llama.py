@@ -3551,7 +3551,7 @@ def _lora_variant_note(model, adapter) -> str:
         variants = module.__dict__.get("lora_variant")
         if variants and adapter in variants:
             name = type(variants[adapter]).__name__
-            if name == "DoraLinearVariant" and _fast_lora.FUSED_DORA:
+            if name == "DoraLinearVariant" and _fast_lora.fused_dora_enabled():
                 continue
             return (
                 f" The adapter is a PEFT LoRA variant ({name}), so its layers run PEFT's own forward "
