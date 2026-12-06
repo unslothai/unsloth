@@ -142,3 +142,24 @@ def test_fused_quant_matches_torchao_on_cuda(monkeypatch):
                 assert torch.equal(got.qdata, ref.qdata), name
     monkeypatch.setenv(fq.NVFP4_FUSED_QUANT_ENV, "0")
     assert fq.to_nvfp4_fused(torch.randn(4, 32, device = "cuda")) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA")
+def test_fused_quant_nan_blocks_and_compile():
+    nt = pytest.importorskip("torchao.prototype.mx_formats.nvfp4_tensor")
+    from torchao.prototype.qat import NVFP4FakeQuantizeConfig
+    from unsloth.kernels import nvfp4_fused_quant as fq
+    from unsloth.models import qat_expert_stacks as qes
+
+    x = torch.randn(4, 64, device = "cuda")
+    x[0, 3], x[1, 20] = float("nan"), float("inf")
+    for pts in (None, torch.tensor(0.01, device = "cuda")):
+        ref = nt.NVFP4Tensor.to_nvfp4(x, per_tensor_scale = pts).dequantize(torch.float32)
+        got = fq.to_nvfp4_fused(x, pts).dequantize(torch.float32)
+        assert torch.equal(ref.isnan(), got.isnan()) and ref.isnan().any()
+        assert torch.equal(ref.nan_to_num(), got.nan_to_num())
+    # Traced by Dynamo (expert stacks in a compiled forward), the fused launch steps aside for torchao's path.
+    cfg = NVFP4FakeQuantizeConfig(use_per_tensor_scale = True)
+    w = torch.randn(2, 128, 64, device = "cuda", dtype = torch.bfloat16)
+    torch._dynamo.reset()
+    torch.compile(lambda t: qes.fake_quantize_expert_stack(t, cfg), fullgraph = True)(w)
