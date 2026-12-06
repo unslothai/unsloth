@@ -4754,7 +4754,7 @@ export const de = {
       offloadOff: "Aus",
       offloadAuto: "Auto",
       ggufInt8Base: "GGUF-int8-Basis",
-      ggufInt8BaseTooltip: "LoRA auf einer GGUF-Datei: die eingefrorenen Basisgewichte laufen als int8 für schnelleres Training. Belegt etwa 1 Byte VRAM pro Gewicht zusätzlich. Auto schaltet es ein, wo es schneller gemessen wurde und die Kopie in den freien VRAM passt.",
+      ggufInt8BaseTooltip: "LoRA auf einer GGUF-Datei: die eingefrorenen Basisgewichte laufen als int8 für schnelleres Training. Auf einer GPU wandern die GGUF-Gewichte während des Trainings in den System-RAM, sodass die GPU an ihrer Stelle etwa 1 Byte pro Gewicht hält; mit mehreren GPUs oder zu wenig freiem RAM belegt es etwa 1 Byte VRAM pro Gewicht zusätzlich. Auto schaltet es ein, wo es schneller gemessen wurde und die Kopie in den freien VRAM passt.",
       ggufInt8On: "An",
       loraBasePrecision: "LoRA-Basispräzision",
       loraBasePrecisionTooltip: "Quantisiert die eingefrorenen Basisgewichte beim Laden des 16-Bit-Modells, statt 4-Bit-QLoRA. FP8 LoRA behält eine 16-Bit-Basis und rechnet die Matrixmultiplikationen in FP8 (NVIDIA L4 / RTX 40 oder neuer). FP8 und FP8 block speichern die Gewichte in FP8 (H100 oder neuer). NVFP4 und MXFP4 speichern sie in 4 Bit. Nur LoRA; schaltet QAT aus.",

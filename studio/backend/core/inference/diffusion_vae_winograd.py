@@ -34,6 +34,8 @@ import time
 import weakref
 from typing import Any, Optional
 
+from .rocm_bf16 import is_rocm_torch
+
 ENV = "UNSLOTH_VAE_WINOGRAD_CUDA"
 WORKSPACE_ENV = "UNSLOTH_VAE_WINOGRAD_CUDA_WORKSPACE_MIB"
 WORKSPACE_MIB = 256
@@ -212,11 +214,7 @@ def eligible(x: Any, weight: Any) -> bool:
             return False
         if x.dtype not in (torch.bfloat16, torch.float16) or weight.dtype != x.dtype:
             return False
-        if (
-            x.device.type != "cuda"
-            or weight.device != x.device
-            or getattr(torch.version, "hip", None)
-        ):
+        if x.device.type != "cuda" or weight.device != x.device or is_rocm_torch(torch):
             return False
         if x.stride(1) != 1:
             return False
@@ -530,8 +528,10 @@ class RaceAborted(Exception):
 def _input(c: int, d: int, h: int, w: int, device: Any, dtype: Any, seed: int) -> Any:
     torch = _torch()
     g = torch.Generator(device = device).manual_seed(seed)
-    x = torch.randn((1, d, h, w, c), generator = g, device = device, dtype = torch.float32)
-    return torch.nn.functional.silu(x).to(dtype).permute(0, 4, 1, 2, 3)
+    # Drawn in ``dtype`` and activated in place: race_one prices this tensor at its element size, and an fp32 draw
+    # plus an fp32 silu copy peaked at 5x that (11 GB at 1280x704), OOMing past the free-memory check.
+    x = torch.randn((1, d, h, w, c), generator = g, device = device, dtype = dtype)
+    return torch.nn.functional.silu(x, inplace = True).permute(0, 4, 1, 2, 3)
 
 
 def _rel_l2(y: Any, ref: Any) -> float:
@@ -666,7 +666,7 @@ def _plan_race(vae: Any, out: dict) -> Optional[tuple]:
     if vae is None or type(vae).__name__ != "AutoencoderKLWan" or not torch.cuda.is_available():
         out["skip"] = "not a CUDA Wan VAE"
         return None
-    if getattr(torch.version, "hip", None):
+    if is_rocm_torch(torch):
         out["skip"] = "ROCm has its own conv3d router"
         return None
     if not getattr(vae, "_unsloth_vae_fused_installed", 0):
@@ -856,19 +856,45 @@ def _wait_idle(job: _IdleJob) -> bool:
     return False
 
 
+def _empty_cache_outside_capture() -> None:
+    """``empty_cache`` is process-wide: skipped while a CUDA graph records anywhere (the next spell frees it)."""
+    try:
+        from .diffusion_cuda_graph import run_if_capture_idle
+        run_if_capture_idle(_torch().cuda.empty_cache)
+    except Exception:  # noqa: BLE001 - memory hand-back is best effort
+        pass
+
+
+def _release_job(job: _IdleJob) -> None:
+    """A finished job drops its (conv, norm) references so an unloaded VAE is not pinned by the idle-job slot."""
+    with _LOCK:
+        if _JOB[0] is job:
+            _JOB[0] = None
+    job.plan = {}
+
+
 def run_idle_job(job: _IdleJob) -> None:
-    """Warm first, then one shape per idle spell (an aborted shape re-runs later); verdicts bind as they land."""
+    """Warm first, then one shape per idle spell (an aborted shape re-runs later); verdicts bind as they land.
+    The GPU work holds CUDA graph captures off this card (a capture there waits for it, then runs eager)."""
     torch = _torch()
     abort = lambda: job.cancelled or _busy()  # noqa: E731
+    from .diffusion_cuda_graph import hold_device_off_capture
+
     try:
         key = (_index(job.device), _dtype_name(job.dtype))
         while key not in _WARM and not job.cancelled:
             if not _wait_idle(job):
                 return
             try:
-                with torch.no_grad(), _device_scope(job.device):
-                    warm(job.device, job.dtype)
+                with hold_device_off_capture(key[0]) as safe:
+                    if not safe:
+                        continue  # a capture records on this card: retry in a later idle spell
+                    with torch.no_grad(), _device_scope(job.device):
+                        warm(job.device, job.dtype)
             except Exception as exc:  # noqa: BLE001 - kernels that cannot run: cuDNN for good
+                if _is_oom(exc):  # a full card, not a broken kernel: the next load retries
+                    _STATS["skipped"] += 1
+                    return
                 _STATE["failed"] = f"warm-up {type(exc).__name__}: {str(exc)[:160]}"
                 _STATS["errors"] += 1
                 return
@@ -879,8 +905,11 @@ def run_idle_job(job: _IdleJob) -> None:
             shape, pairs, _ = job.plan[skey]
             conv, norm = pairs[0]
             try:
-                with torch.no_grad(), _device_scope(job.device):
-                    rec = race_one(conv, norm, shape, job.device, job.dtype, abort)
+                with hold_device_off_capture(key[0]) as safe:
+                    if not safe:
+                        raise RaceAborted
+                    with torch.no_grad(), _device_scope(job.device):
+                        rec = race_one(conv, norm, shape, job.device, job.dtype, abort)
             except RaceAborted:
                 job.aborts += 1
                 continue
@@ -891,10 +920,7 @@ def run_idle_job(job: _IdleJob) -> None:
                     _STATS["errors"] += 1
                     rec = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
             finally:
-                try:
-                    torch.cuda.empty_cache()
-                except Exception:  # noqa: BLE001
-                    pass
+                _empty_cache_outside_capture()
             job.left.pop(0)
             if job.cancelled:
                 return
@@ -912,6 +938,8 @@ def run_idle_job(job: _IdleJob) -> None:
     except Exception as exc:  # noqa: BLE001
         _STATS["errors"] += 1
         job.done["error"] = repr(exc)[:200]
+    finally:
+        _release_job(job)
 
 
 def queue_idle(

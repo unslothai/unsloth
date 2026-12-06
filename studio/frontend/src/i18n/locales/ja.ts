@@ -4645,7 +4645,7 @@ export const ja = {
       offloadOff: "オフ",
       offloadAuto: "自動",
       ggufInt8Base: "GGUF int8 ベース",
-      ggufInt8BaseTooltip: "GGUF ファイルでの LoRA: 凍結したベースの重みを int8 で実行して学習を高速化します。重み 1 つあたり約 1 バイトの VRAM を追加で使います。自動では、高速化が計測されていて、コピーが空き VRAM に収まる場合にオンになります。",
+      ggufInt8BaseTooltip: "GGUF ファイルでの LoRA: 凍結したベースの重みを int8 で実行して学習を高速化します。GPU が 1 つなら学習中は GGUF の重みをシステム RAM に移すため、GPU には代わりに重み 1 つあたり約 1 バイトだけが残ります。複数 GPU の場合や空き RAM が足りない場合は、重み 1 つあたり約 1 バイトの VRAM を追加で使います。自動では、高速化が計測されていて、コピーが空き VRAM に収まる場合にオンになります。",
       ggufInt8On: "オン",
       loraBasePrecision: "LoRA ベース精度",
       loraBasePrecisionTooltip: "16 ビットモデルの読み込み中に、凍結したベース重みを 4 ビット QLoRA の代わりに量子化します。FP8 LoRA は 16 ビットのベースを保ち、行列積を FP8 で実行します (NVIDIA L4 / RTX 40 以降)。FP8 と FP8 block は重みを FP8 で保持します (H100 以降)。NVFP4 と MXFP4 は 4 ビットで保持します。LoRA のみ。QAT はオフになります。",

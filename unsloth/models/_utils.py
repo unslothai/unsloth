@@ -13739,8 +13739,19 @@ def _layer_devices(layers):
     devices = set()
     for layer in layers:
         p = next(layer.parameters(), None)
-        if p is not None and p.device.type == "cuda":
-            devices.add(p.device)
+        device = None if p is None else p.device
+        if device is not None and device.type != "cuda":
+            # GGUF blocks held in host RAM next to their int8 codes: the layer still lives on their GPU.
+            device = next(
+                (
+                    m.__dict__["_unsloth_gguf_packed_home"]
+                    for m in layer.modules()
+                    if "_unsloth_gguf_packed_home" in m.__dict__
+                ),
+                device,
+            )
+        if device is not None and device.type == "cuda":
+            devices.add(device)
     return devices
 
 
@@ -13771,7 +13782,14 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
     except ImportError:
         pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
-    swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+    try:
+        swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+    except BaseException:
+        if restored:
+            # No swap after all (host RAM, a bad index): the restored blocks go back to host RAM.
+            from .gguf_packed import offload_prepared_gguf_packed
+            offload_prepared_gguf_packed(restored)
+        raise
     if swapper is not None:
         from ._qat_lora_merged_experts import place_masters_for_offload
         try:
