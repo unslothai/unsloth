@@ -276,7 +276,7 @@ def test_eligible_shape_gate(wino):
 
 
 class _CudaLike:
-    """A channels-last bf16 activation / weight that reports a CUDA device: eligible() reads only these."""
+    """Channels-last bf16 tensor on a CUDA device, as far as eligible() looks."""
 
     def __init__(self, shape, strides):
         self.shape, self._strides = shape, strides
@@ -291,7 +291,6 @@ class _CudaLike:
 
 
 def _sdk_rocm_torch(monkeypatch):
-    # AMD SDK / Radeon wheels: ROCm tag in __version__, torch.version.hip left unset.
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.10.0+rocm7.2")
 

@@ -214,11 +214,7 @@ def eligible(x: Any, weight: Any) -> bool:
             return False
         if x.dtype not in (torch.bfloat16, torch.float16) or weight.dtype != x.dtype:
             return False
-        if (
-            x.device.type != "cuda"
-            or weight.device != x.device
-            or is_rocm_torch(torch)  # AMD SDK / Radeon wheels leave torch.version.hip unset
-        ):
+        if x.device.type != "cuda" or weight.device != x.device or is_rocm_torch(torch):
             return False
         if x.stride(1) != 1:
             return False
