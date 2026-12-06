@@ -127,7 +127,7 @@ def _dynamo_traces_params4bit():
 
 def _eager_rows_on_bnb(bsz):
     """Eager rows that may run bitsandbytes' fused matmul while compiled code dequantizes, so the two agree to
-    rounding only: gfx1151 2-16 rows, and the arches that follow bitsandbytes' own choice (sm89, low bandwidth)."""
+    rounding only: gfx1151 2-16 rows, and each CUDA arch rule's rows."""
     device = torch.device(DEVICE)
     if not (
         2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
@@ -137,8 +137,7 @@ def _eager_rows_on_bnb(bsz):
         return False
     if torch.version.hip is not None:
         return bsz <= 16
-    rows, _, ask_bnb = U._bnb_gemm_4bit_device_rule(device)
-    return ask_bnb and bsz <= rows
+    return bsz <= U._bnb_gemm_4bit_device_rule(device)[0]
 
 
 def _assert_compiled_matches(

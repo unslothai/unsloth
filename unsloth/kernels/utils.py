@@ -1681,14 +1681,16 @@ def _gemv_rows_cap(device):
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
 # gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
-# fuses (its dequantize fallback is slower than ours). Faster memory loses: sm120 at 1.8 TB/s decodes 6-12% slower,
-# RTX 4090 too at 16 rows. sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses;
-# A10 / A40 / RTX A6000 unmeasured.
+# fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
+# sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
+# sm120 GeForce (RTX 5090, Qwen3-4B QLoRA decode, bf16): above the GEMV cap up to 8 rows, 6.6% faster end to end at
+# batch 8 and 1.1% slower at 16; RTX PRO Blackwell unmeasured.
 # Per CUDA arch: (most rows, bf16 too, follow bitsandbytes' fused-or-dequantize choice).
 _BNB_GEMM_4BIT_ARCH_RULES = {
     (7, 5): (16, False, False),
     (8, 6): (16, True, True),
     (8, 9): (64, True, True),
+    (12, 0): (8, True, False),
 }
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
@@ -1720,7 +1722,7 @@ def _bnb_gemm_4bit_arch_ok(device, unknown = False):
         if gbs is None:
             return unknown
         return gbs <= _BNB_GEMM_4BIT_SM89_MAX_GBS
-    if cap == (8, 6):
+    if cap in ((8, 6), (12, 0)):
         return _is_geforce_device(device)
     return True
 
@@ -2361,8 +2363,9 @@ def fast_linear_forward(
         and X.dtype is torch.float16
         and X.is_cuda
         and _bnb_gemm_4bit_device_ok(X.device)
-        # Only where bitsandbytes takes every 2 to 16 row fp16 batch (T4): elsewhere it may dequantize.
+        # Only where bitsandbytes takes every fp16 batch up to the rule's rows (T4, sm120 GeForce).
         and not _bnb_gemm_4bit_device_rule(X.device)[2]
+        and bsz <= _bnb_gemm_4bit_device_rule(X.device)[0]
         and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
     ):
         out = rows if out is None else out.copy_(rows)
