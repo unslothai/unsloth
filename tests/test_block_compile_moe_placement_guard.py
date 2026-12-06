@@ -326,7 +326,9 @@ def test_torch_2_12_region_limit_follows_a_later_hybrid_on_another_thread(monkey
     sees the default 8, not a global raise. The class region was wrapped by the first model, so its limit must
     follow the kinds a later hybrid model of the same class adds (2 kinds, split-ready for MoE)."""
     if not _torch_2_12_limits():
-        pytest.skip("torch 2.12 only: per-context Dynamo config with a per-call recompile_limit")
+        pytest.skip(
+            reason = "torch 2.12 only: per-context Dynamo config with a per-call recompile_limit"
+        )
     transformers = pytest.importorskip("transformers")
     base = transformers.modeling_layers.GradientCheckpointingLayer
     M = _load()

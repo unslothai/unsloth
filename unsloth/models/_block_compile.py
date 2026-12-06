@@ -124,7 +124,7 @@ _BLOCK_CODES = {}
 def _note_recompile_limit(code, limit_type):
     names = _BLOCK_CODES.get(code)
     if not names and _RUNNING_BLOCK[0] is not None:
-        # A frame inside the block (a function after a graph break) hit the limit: the block runs it eager.
+        # A frame inside the block (after a graph break) hit the limit.
         names = (_RUNNING_BLOCK[0],)
     for name in sorted(names or ()):
         _class_stats(name)["recompile_limit"] += 1
@@ -1090,8 +1090,7 @@ def _drop_param_grad_hooks(layer):
 
 
 def _after_graphs_off(layer):
-    """Graphs are off: free the pool once no graphed backward is pending, then drop this layer's gradient
-    copy hooks (its gradients no longer come from pool memory)."""
+    """Graphs off: free the pool once no graphed backward is pending, then drop this layer's grad copy hooks."""
     if _CUDAGRAPH_STATE["off"] is None:
         return
     if _CUDAGRAPH_STATE["release"] is None:
@@ -1862,7 +1861,7 @@ def _isolate_supported():
 
 _ISOLATE_RECOMPILES = _isolate_supported()
 # torch 2.12: per-call recompile_limit without isolation. Its Dynamo config is per context, so a global raise
-# misses the CUDA autograd thread that runs a reentrant checkpoint's recompute (see _call_recompile_limit).
+# misses the CUDA autograd thread that runs a reentrant checkpoint's recompute.
 try:
     _PER_CALL_RECOMPILE_LIMIT = "recompile_limit" in inspect.signature(torch.compile).parameters
 except (TypeError, ValueError):
@@ -1921,10 +1920,8 @@ _CLASS_MAY_SPLIT = set()
 
 
 def _call_recompile_limit(cls, kinds, may_split, seen):
-    """torch 2.12: Dynamo config is per context, so the CUDA autograd thread running a reentrant checkpoint's
-    recompute sees the default 8, and a per-call recompile_limit is fixed when the class is first wrapped.
-    Patch the limit around each call: it follows the kinds a later model adds to the class and a limit the
-    user raises after install (kept as the floor for other threads)."""
+    """torch 2.12: per-call compile kwargs are fixed at first wrap and the autograd thread sees the default
+    limit, so patch it per call to follow later models' kinds and user raises (kept as a floor)."""
     if _ISOLATE_RECOMPILES or not _PER_CALL_RECOMPILE_LIMIT:
         return contextlib.nullcontext()
     config = torch._dynamo.config
@@ -3864,7 +3861,7 @@ def _wrap(
             elif phase == "probe" and self.training and _packed_kwargs(kwargs):
                 _auto_off(_CUDAGRAPH_STATE["auto"], "packed / padding-free rows")
             if not tracing:
-                # Every later call may be stock (DDP, packed rows on a legacy Unsloth block): release here too.
+                # Every later call may be stock (DDP, packed legacy rows): release here too.
                 _after_graphs_off(self)
             if (
                 unsloth_forward
