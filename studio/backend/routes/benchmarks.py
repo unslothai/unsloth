@@ -216,8 +216,7 @@ def _drafter_offered(backend, kind: str) -> Optional[bool]:
 
 @router.get("/capabilities")
 def capabilities(
-    drafters: bool = Query(default = False),
-    current_subject: str = Depends(get_current_subject),
+    drafters: bool = Query(default = False), current_subject: str = Depends(get_current_subject)
 ):
     """What the installed llama-server takes that a load's status can't show. The draft KV dtype
     is dropped silently on builds without its flags, so a draft-cache row would chart the default.
