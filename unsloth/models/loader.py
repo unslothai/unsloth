@@ -36,6 +36,11 @@ from transformers import __version__ as transformers_version
 from peft import PeftConfig, PeftModel
 from .grouped_linear_lora import register_grouped_linear_lora_for_adapter
 from .fp8_to_nf4 import track_explicit_4bit_request
+from .inkling2_default_load import (
+    inkling2_default_load_device_map,
+    inkling2_default_load_scope,
+    resolve_inkling2_default_load,
+)
 from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
@@ -1492,6 +1497,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
     def from_pretrained(
@@ -1749,6 +1755,24 @@ class FastLanguageModel(FastLlamaModel):
             if _wants_bnb:
                 kwargs.pop("quantization_config", None)
 
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            model_name,
+            load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_16bit = load_in_16bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
+            quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:
@@ -2560,6 +2584,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
     def from_pretrained(
@@ -2807,6 +2832,24 @@ class FastModel(FastBaseModel):
                         break
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            model_name,
+            load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_16bit = load_in_16bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
+            quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:

@@ -22,14 +22,25 @@ import {
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
-import type { GgufInt8Base, GradientCheckpointing } from "@/types/training";
+import {
+  LORA_BASE_PRECISIONS,
+  QAT_SCHEMES,
+  type GgufInt8Base,
+  type GradientCheckpointing,
+  type LoraBasePrecision,
+  type QatScheme,
+} from "@/types/training";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useId } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow } from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
-import { offloadHardwareSupported, offloadSupported } from "@/features/training/api/mappers";
+import {
+  lowPrecisionSupported,
+  offloadHardwareSupported,
+  offloadSupported,
+} from "@/features/training/api/mappers";
 import { useSystemInfo } from "@/hooks/use-system";
 
 const VISION_IMAGE_SIZE_PRESETS = [256, 384, 512, 768, 1024, 1536, 2048];
@@ -115,6 +126,21 @@ function TrainOnCompletionsOption({
   );
 }
 
+const LOW_PRECISION_LABELS: Record<string, string> = {
+  fp8_lora: "FP8 LoRA",
+  fp8: "FP8",
+  fp8_block: "FP8 block",
+  nvfp4: "NVFP4",
+  mxfp4: "MXFP4",
+  int4: "INT4",
+  int8: "INT8",
+  "int8-int4": "INT8 / INT4",
+  "fp8-int4": "FP8 / INT4",
+  "fp8-fp8": "FP8 / FP8",
+  mxfp8: "MXFP8",
+  cactus: "Cactus",
+};
+
 export function TrainingMemoryParams(): ReactElement {
   const t = useT();
   const isMac = usePlatformStore((state) => state.deviceType === "mac");
@@ -129,6 +155,8 @@ export function TrainingMemoryParams(): ReactElement {
       trainOnCompletions: state.trainOnCompletions,
       gradientCheckpointing: state.gradientCheckpointing,
       ggufInt8Base: state.ggufInt8Base,
+      loraBasePrecision: state.loraBasePrecision,
+      qatScheme: state.qatScheme,
       offloadOptimizerState: state.offloadOptimizerState,
       trainingGguf: state.trainingGguf,
       isVisionModel: state.isVisionModel,
@@ -143,6 +171,8 @@ export function TrainingMemoryParams(): ReactElement {
       setTrainOnCompletions: state.setTrainOnCompletions,
       setGradientCheckpointing: state.setGradientCheckpointing,
       setGgufInt8Base: state.setGgufInt8Base,
+      setLoraBasePrecision: state.setLoraBasePrecision,
+      setQatScheme: state.setQatScheme,
       setOffloadOptimizerState: state.setOffloadOptimizerState,
     })),
   );
@@ -164,6 +194,9 @@ export function TrainingMemoryParams(): ReactElement {
     !isMac &&
     store.trainingGguf != null &&
     store.trainingGguf.model === store.selectedModel;
+  const trainsOnCpu = usePlatformStore((state) => state.isCpuTrainingHost());
+  const showLowPrecision = !isMac && lowPrecisionSupported(store, system, trainsOnCpu);
+  const showLoraBasePrecision = showLowPrecision && store.trainingMethod !== "full";
   const offloadOptimizerStateId = useId();
   // Unified-memory APUs already keep this state in RAM.
   const showOffloadOptimizerState = !isMac && offloadHardwareSupported(system);
@@ -281,6 +314,56 @@ export function TrainingMemoryParams(): ReactElement {
               <SelectItem value="auto">{t("studio.params.offloadAuto")}</SelectItem>
               <SelectItem value="on">{t("studio.params.ggufInt8On")}</SelectItem>
               <SelectItem value="off">{t("studio.params.offloadOff")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </ParamsRow>
+      )}
+      {showLoraBasePrecision && (
+        <ParamsRow
+          label={t("studio.params.loraBasePrecision")}
+          tooltip={t("studio.params.loraBasePrecisionTooltip")}
+        >
+          <Select
+            value={store.loraBasePrecision}
+            onValueChange={(value) =>
+              store.setLoraBasePrecision(value as LoraBasePrecision)
+            }
+          >
+            <SelectTrigger className="w-32" data-testid="lora-base-precision">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {LORA_BASE_PRECISIONS.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {value === "default"
+                    ? t("studio.params.precisionDefault")
+                    : LOW_PRECISION_LABELS[value]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </ParamsRow>
+      )}
+      {showLowPrecision && (
+        <ParamsRow
+          label={t("studio.params.qatScheme")}
+          tooltip={t("studio.params.qatSchemeTooltip")}
+        >
+          <Select
+            value={store.qatScheme}
+            onValueChange={(value) => store.setQatScheme(value as QatScheme)}
+          >
+            <SelectTrigger className="w-32" data-testid="qat-scheme">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {QAT_SCHEMES.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {value === "none"
+                    ? t("studio.params.offloadOff")
+                    : LOW_PRECISION_LABELS[value]}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </ParamsRow>

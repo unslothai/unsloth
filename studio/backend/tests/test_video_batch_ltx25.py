@@ -551,6 +551,215 @@ def test_auto_batches_the_one_stage_recipe_too(monkeypatch):
     )
 
 
+def _compiled_dit():
+    torch = pytest.importorskip("torch")
+    dit = torch.nn.Linear(2, 2)
+    dit.compile()
+    return dit
+
+
+@pytest.mark.parametrize("two_stage", ["0", "1"])
+def test_auto_batches_a_compiled_low_vram_ltx25_load_eager(two_stage, monkeypatch):
+    """Under Low VRAM Auto batches the compiled DiT eager: the weight stream dominates."""
+    from core.inference import video_ltx25
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, two_stage)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    for policy in ("streaming", "group", "sequential"):
+        state = _state(
+            offload_policy = policy, pipe = types.SimpleNamespace(transformer = _compiled_dit())
+        )
+        assert video_batch.load_decline_reason(state) is None, policy
+        assert video_batch.auto_size_decline(state, 2) is None
+        assert video_batch.auto_size_decline(state, 4) is None
+        assert "not 3" in video_batch.auto_size_decline(state, 3)
+
+
+def test_auto_keeps_a_compiled_resident_ltx25_load_serial(monkeypatch):
+    """A DiT kept on the card stays serial on Auto: compiled or not, it is compute bound."""
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    pipe = types.SimpleNamespace(transformer = _compiled_dit())
+    for fields in (
+        dict(memory_mode = "auto", offload_policy = "none"),
+        dict(memory_mode = "auto", offload_policy = "group"),
+        dict(memory_mode = "low_vram", offload_policy = "none"),
+    ):
+        why = video_batch.load_decline_reason(_state(pipe = pipe, **fields))
+        assert why is not None and "compiled" in why, fields
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert (
+        video_batch.load_decline_reason(
+            _state(pipe = pipe, memory_mode = "auto", offload_policy = "none")
+        )
+        is None
+    )
+
+
+def test_a_compiled_low_vram_ltx25_load_renders_alone_without_an_eager_stance(monkeypatch):
+    """Without torch.compiler.set_stance a batch could only run compiled, compiling on a user's request."""
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: False)
+    state = _state(pipe = types.SimpleNamespace(transformer = _compiled_dit()))
+    assert "compiled" in video_batch.load_decline_reason(state)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert "compiled" in video_batch.load_decline_reason(state)
+
+
+def test_a_compiled_low_vram_wan_load_keeps_its_measured_refusal(monkeypatch):
+    """Wan 2.2 5B measured an eager batch slower than one compiled clip, streamed too: Auto keeps it serial."""
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    monkeypatch.setattr(video_batch, "auto_card_decline", lambda state: None)
+    state = _state(
+        family = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"),
+        offload_policy = "group",
+        pipe = types.SimpleNamespace(transformer = _compiled_dit()),
+    )
+    assert "compiled" in video_batch.load_decline_reason(state)
+    assert (
+        video_batch.load_decline_reason(_state(family = state.family, offload_policy = "group")) is None
+    )
+
+
+def test_a_compiled_low_vram_ltx25_batch_runs_eager(monkeypatch):
+    """The batch enters eager_render: compiled blocks run their eager code, so no batch shape compiles."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    compiles = []
+
+    def _backend_fn(gm, example_inputs):
+        compiles.append(1)
+        return gm.forward
+
+    # A module defined here, not torch.nn's own: dynamo skips torch.nn forwards, so a Linear never compiles at all.
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x * 2 + 1
+
+    dit = _Dit()
+    dit.compile(backend = _backend_fn)
+    dit(torch.ones(1, 2))
+    before = len(compiles)
+    assert before > 0
+    pipe = types.SimpleNamespace(transformer = dit)
+    with video_batch.eager_render(pipe):
+        out = dit(torch.ones(4, 3, 2))
+    assert len(compiles) == before
+    assert torch.equal(out, torch.full((4, 3, 2), 3.0))
+    # The same new shape outside eager_render compiles: the check above can fail.
+    dit(torch.ones(4, 3, 2))
+    assert len(compiles) > before
+
+
+def _stance():
+    import torch._dynamo.eval_frame as eval_frame
+    return eval_frame._stance.stance
+
+
+def _compiled_pipe(torch):
+    class _Dit(torch.nn.Module):
+        def forward(self, x):
+            return x + 1
+
+    dit = _Dit()
+    dit.compile(backend = "eager")
+    return types.SimpleNamespace(transformer = dit)
+
+
+def test_eager_render_and_an_image_render_exiting_out_of_order_restore_the_stance(monkeypatch):
+    """set_stance is process wide: a video batch and an image render on their own locks may exit in any order, and
+    the stance found before both is the one left after both (it stayed force_eager for good)."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race, diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        video = video_batch.eager_render(pipe)
+        image = diffusion_batch_race.dynamo_stance(True)
+        video.__enter__()
+        assert _stance() == "force_eager"
+        image.__enter__()
+        video.__exit__(None, None, None)
+        assert _stance() == "force_eager"  # the image render still holds it
+        image.__exit__(None, None, None)
+        assert _stance() == "default"
+        # An idle race (fail_on_recompile) overlapping a video batch, exits out of order.
+        video = video_batch.eager_render(pipe)
+        race = diffusion_batch_race.dynamo_stance(False, no_compile = True)
+        video.__enter__()
+        race.__enter__()
+        assert _stance() == "force_eager"
+        video.__exit__(None, None, None)
+        assert _stance() == "fail_on_recompile"
+        race.__exit__(None, None, None)
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_eager_render_restores_the_stance_when_the_render_raises(monkeypatch):
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: False, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        with pytest.raises(RuntimeError):
+            with video_batch.eager_render(pipe):
+                assert _stance() == "force_eager"
+                raise RuntimeError("render failed")
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_eager_render_keeps_the_stance_off_under_a_background_compile(monkeypatch):
+    """As the image backend's _batched_dynamo_off: a process-wide force_eager would run a background compile's
+    thread (image or video) eager, so it never compiles."""
+    torch = pytest.importorskip("torch")
+    if not video_batch.eager_batch_available():
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setattr(diffusion_bg_compile, "any_compiling", lambda: True, raising = False)
+    pipe = _compiled_pipe(torch)
+    torch.compiler.set_stance("default")
+    try:
+        with video_batch.eager_render(pipe):
+            assert _stance() == "default"
+        assert _stance() == "default"
+    finally:
+        torch.compiler.set_stance("default")
+
+
+def test_any_compiling_sees_every_armed_background_compile():
+    pytest.importorskip("torch")
+    from core.inference import diffusion_bg_compile
+
+    bg = diffusion_bg_compile.BackgroundCompile(types.SimpleNamespace())
+    assert not diffusion_bg_compile.any_compiling()
+    bg.state = "compiling"
+    bg._thread = types.SimpleNamespace(is_alive = lambda: True)
+    assert diffusion_bg_compile.any_compiling()
+    bg.state = "done"
+    assert not diffusion_bg_compile.any_compiling()
+
+
 @pytest.mark.parametrize("two_stage", ["0", "1"])
 @pytest.mark.parametrize("backend", ["mps", "cpu"])
 def test_auto_keeps_a_low_vram_request_that_planned_resident_serial(

@@ -1128,6 +1128,8 @@ def test_jobs_differing_only_in_member_fields_batch_in_queue_order(batching, tmp
         {"lora_dropout": 0.05},
         {"use_dora": True},
         {"use_loftq": True},
+        {"lora_base_precision": "fp8_lora"},
+        {"qat_scheme": "int4"},
         {"enable_wandb": True},
         {"enable_tensorboard": True},
         {"lr_scheduler_type": "reduce_lr_on_plateau"},

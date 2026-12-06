@@ -3999,6 +3999,15 @@ def _h3_dense_denoiser_fits(sizes: Optional[tuple[int, int]], free_bytes: Option
     return int(free_bytes) >= int(denoiser_bytes) + int(others_bytes)
 
 
+# "0" keeps the resident released bf16 H3 denoiser eager: bit-identical to the CPU-offload rotation.
+H3_DENSE_COMPILE_ENV = "UNSLOTH_H3_DENSE_COMPILE"
+
+
+def _h3_dense_compile_held() -> bool:
+    value = (os.environ.get(H3_DENSE_COMPILE_ENV) or "1").strip().lower()
+    return value in ("0", "off", "false", "no")
+
+
 def _h3_dense_pin_plan(
     rotating_sizes: Optional[tuple[int, int]],
     streamed_sizes: Optional[tuple[int, int]],
@@ -4012,11 +4021,46 @@ def _h3_dense_pin_plan(
     return None
 
 
+def _h3_dense_drop_compile(denoiser: Any, state: Any = None) -> int:
+    """Eager blocks and a rotation load's record for a denoiser leaving residency (in the rotation the graph fights
+    the onload hooks). Returns the blocks restored."""
+    guard = getattr(denoiser, "_unsloth_compile_guard", None)
+    restores = (
+        list(getattr(guard, "restores", None) or ())
+        if guard is not None and not guard.error
+        else []
+    )
+    for restore in restores:
+        try:
+            restore()
+        except Exception:  # noqa: BLE001 -- per-block best-effort, as on a compile failure
+            pass
+    if state is None:
+        return len(restores)
+    # Frozen load state, rewritten as settle_compile_fallback does.
+    speed = SPEED_EAGER if state.speed_mode in (SPEED_DEFAULT, SPEED_MAX) else state.speed_mode
+    object.__setattr__(state, "denoiser_pinned", False)
+    object.__setattr__(state, "speed_mode", speed)
+    optims = tuple(getattr(state, "speed_optims", None) or ())
+    object.__setattr__(state, "speed_optims", tuple(o for o in optims if o != "compiled"))
+    resolved = getattr(state, "resolved", None)
+    entry = resolved.get("speed_mode") if isinstance(resolved, dict) else None
+    if isinstance(entry, dict):
+        reason = "lossless optimisations only; the denoiser is in the CPU-offload rotation"
+        object.__setattr__(
+            state,
+            "resolved",
+            {**resolved, "speed_mode": {**entry, "value": speed, "reason": reason}},
+        )
+    return len(restores)
+
+
 def _h3_dense_demote(
     pipe: Any,
     denoiser: Any,
     *,
     logger: Any = None,
+    state: Any = None,
 ) -> bool:
     """Move a streamed-conditioner-pinned denoiser back into the CPU-offload rotation; False = unchanged."""
     try:
@@ -4050,10 +4094,12 @@ def _h3_dense_demote(
         manager.model_hooks = hooks + [hook]
         hook.offload()
         clear_gpu_cache()
+        eager_blocks = _h3_dense_drop_compile(denoiser, state)
         if logger is not None:
             logger.info(
                 "video.h3_denoiser_placement: this request needs the rotation's VRAM floor, so the bf16 denoiser "
-                "rejoins the CPU-offload rotation until the next load"
+                "rejoins the CPU-offload rotation until the next load%s",
+                f" ({eager_blocks} compiled blocks run eager)" if eager_blocks else "",
             )
         return True
     except Exception as exc:  # noqa: BLE001 -- the request guard refuses as before
@@ -15327,9 +15373,9 @@ class VideoBackend:
                             )
                         denoiser_bytes, others_bytes = sizes
                         if pin_plan is not None:
+                            # Resident: no onload hooks for the compile to fight.
+                            dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held()
                             if te_streamed:
-                                # Compile is not bit-identical here (G4: LPIPS 0.115 over 20 steps): stay eager.
-                                dense_compile_held = bool(denoiser_pinned)
                                 logger.info(
                                     "video.h3_denoiser_placement: %.1f GB free holds the denoiser beside the "
                                     "streamed conditioner (%.1f GB), not beside a rotating one, so it stays "
@@ -15354,9 +15400,10 @@ class VideoBackend:
         # Speed layer applied here after offload (compile needs denoiser_pinned); not in load_pipeline.
         if effective_speed in (SPEED_DEFAULT, SPEED_MAX) and dense_compile_held:
             logger.info(
-                "video.speed_mode: the released bf16 denoiser is resident beside the streamed "
-                "conditioner; the regional compile is held off so the output matches the rotation "
-                "it replaces; keeping the lossless optimisations"
+                "video.speed_mode: %s=0: the released bf16 denoiser is resident but the regional "
+                "compile is held off so the output matches the CPU-offload rotation; keeping the "
+                "lossless optimisations",
+                H3_DENSE_COMPILE_ENV,
             )
             effective_speed = SPEED_EAGER
         elif effective_speed in (SPEED_DEFAULT, SPEED_MAX) and not (
@@ -15816,11 +15863,13 @@ class VideoBackend:
                         "regional compile over the streamed pre-quantized denoiser"
                         if denoiser_streamed
                         else "regional compile over the resident pre-quantized denoiser"
+                        if transformer_quant_engaged is not None
+                        else "regional compile over the resident bf16 denoiser"
                     )
                     if "compiled" in speed_optims
                     else (
-                        "lossless optimisations only; the bf16 denoiser is resident beside the "
-                        "streamed conditioner (compile held off: output unchanged)"
+                        "lossless optimisations only; the bf16 denoiser is resident (compile held off "
+                        "by UNSLOTH_H3_DENSE_COMPILE=0: output matches the rotation)"
                         if dense_compile_held
                         else "lossless optimisations only; the denoiser is in the CPU-offload rotation"
                     ),
@@ -17599,6 +17648,7 @@ class VideoBackend:
                                 state.pipe,
                                 getattr(state.pipe, h3_denoiser_component(state.h3_task), None),
                                 logger = logger,
+                                state = state,
                             ):
                                 required_vram_gb = rotation_gb
                         if available_vram_gb + 0.25 < required_vram_gb:

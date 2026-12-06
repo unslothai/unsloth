@@ -60,6 +60,9 @@ AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size).
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
+# Auto batches a compiled, streamed load of these eager (``eager_render``): the weight stream dominates, so an eager
+# batch beats one compiled clip at a time (measured on LTX-2.5; Wan measured the opposite, below).
+EAGER_STREAMED_FAMILIES = frozenset({LTX25_FAMILY})
 # Auto splits waiting clips into sizes it admits (3 = 2 + 1, 7 = 4 + 2 + 1) instead of one job rendering them serially.
 SPLIT_FAMILIES = frozenset({"wan2.2-ti2v-5b", LTX25_FAMILY})
 SPLIT_ENV = "UNSLOTH_VIDEO_BATCH_SPLIT"
@@ -139,7 +142,7 @@ def load_decline_reason(state: Any) -> Optional[str]:
     # A compiled or graph-captured load batches eager (eager_render): never a compile or a capture on a
     # user's request. Measured on Wan 2.2 5B (A100-40, 960x544x33, 12 steps): one compiled clip replays
     # faster than a batch runs eager (7.7 vs 16.3 s per clip on the card, 12.2 vs 17.0 streamed), so
-    # Auto keeps such loads serial; force batches them eager.
+    # Auto keeps such loads serial, except a streamed load of EAGER_STREAMED_FAMILIES; force batches them eager.
     eager = eager_batch_available()
     if getattr(pipe, "_unsloth_cuda_graphs", None) and (chosen == "auto" or not eager):
         return "CUDA graphs replay one clip faster than a batch runs eager"
@@ -147,9 +150,10 @@ def load_decline_reason(state: Any) -> Optional[str]:
         from .diffusion_cfg_batch import compiled_denoiser, per_call_scaled
     except Exception:  # noqa: BLE001 -- no torch here: nothing to batch
         return "torch is unavailable"
+    auto_eager = eager and fam.name in EAGER_STREAMED_FAMILIES and streamed_load(state)
     for module in _denoisers(pipe):
         why = compiled_denoiser(module)
-        if why is not None and (chosen == "auto" or not eager):
+        if why is not None and (not eager or (chosen == "auto" and not auto_eager)):
             return f"{why}: one compiled clip is faster than a batch run eager"
         try:
             scaled = per_call_scaled(module)
@@ -288,9 +292,12 @@ def eager_render(pipe: Any):
             diffusion_cuda_graph.set_bypass(handles, True)
         compiled = any(_compiled(module) for module in _denoisers(pipe))
         stance = contextlib.nullcontext()
+        # set_stance is process wide: never under a background compile (image or video), as diffusion's
+        # _batched_dynamo_off; one shared owner (process_stance) so out-of-order exits cannot leave it set.
         if compiled:
-            import torch
-            stance = torch.compiler.set_stance("force_eager")
+            from . import diffusion_batch_race, diffusion_bg_compile
+            if not diffusion_bg_compile.any_compiling():
+                stance = diffusion_batch_race.process_stance("force_eager")
         try:
             with stance:
                 yield

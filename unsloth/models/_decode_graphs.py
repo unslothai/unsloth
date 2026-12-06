@@ -627,6 +627,12 @@ def generate_with_fallback(
             stacklevel = 3,
         )
     release_for_training(model, force = True)
+    try:
+        # Int8 GGUF LoRA codes kept through a training-time generate() go too; for_training prepares them again.
+        from .gguf_packed import drop_gguf_int8_codes
+        drop_gguf_int8_codes(model, force = True)
+    except ImportError:
+        pass
     _empty_cache()
     EAGER_REDOS += 1
     with eager_scope():

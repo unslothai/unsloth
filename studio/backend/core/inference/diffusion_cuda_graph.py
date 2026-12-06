@@ -508,9 +508,14 @@ _CAPTURES_WAITING = [0]
 def device_read_outside_capture(device: Any = None):
     """Hold captures off for a background thread's whole device read (sync, side-stream copy, stream sync): a copy
     beside a recording invalidated it on sm120 Windows. Raises ``CaptureRefused`` before any CUDA call when a
-    recording outlasts ``RETIRED_FLUSH_WAIT_S``, so the caller drops the read."""
+    recording outlasts ``RETIRED_FLUSH_WAIT_S``, so the caller drops the read; inside ``held_work`` waiting would deadlock."""
     torch = _torch()
-    if _OUTSIDE_LOCAL.recording or _OUTSIDE_LOCAL.lock_held or _OUTSIDE_LOCAL.device_held:
+    if (
+        _OUTSIDE_LOCAL.recording
+        or _OUTSIDE_LOCAL.lock_held
+        or _OUTSIDE_LOCAL.device_held
+        or _OUTSIDE_LOCAL.depth
+    ):
         _sync_device(torch, device)
         yield
         return
@@ -1099,6 +1104,32 @@ def note_capture(device_index: Optional[int]) -> None:
     """Count a recorded graph (whole-step or per-block) on ``device_index``; see ``capture_generation``."""
     with _CAPTURES_LOCK:
         _CAPTURES[device_index] = _CAPTURES.get(device_index, 0) + 1
+
+
+# input shapes the denoiser ran on since ``seen_keys_begin`` (the INT8 render check compares renders that ran alike)
+_SEEN_KEYS: list = [None]
+
+
+def seen_keys_begin() -> bool:
+    """False inside an outer render's recording (a nested pass): only the outermost ends it."""
+    if _SEEN_KEYS[0] is not None:
+        return False
+    _SEEN_KEYS[0] = set()
+    return True
+
+
+def note_seen_key(key: Any) -> None:
+    """Read ``_SEEN_KEYS`` once: a render ending on another thread clears it between the check and the add."""
+    seen = _SEEN_KEYS[0]
+    if seen is not None:
+        seen.add(key)
+
+
+def seen_keys_end(began: bool = True) -> Optional[int]:
+    seen = _SEEN_KEYS[0]
+    if began:
+        _SEEN_KEYS[0] = None
+    return hash(frozenset(seen)) if seen else None
 
 
 def capture_generation(device_index: Optional[int]) -> int:
@@ -2549,6 +2580,7 @@ class GraphedForward:
         declined = False
         try:
             key = graph_key((args, kwargs))
+            note_seen_key(key)
             if self.protect_keyed is None:
                 self.protect_keyed = _protect_keyed(self.module)
                 if self.protect_keyed:

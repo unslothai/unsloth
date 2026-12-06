@@ -25,7 +25,7 @@ from core.inference import engram_tables as et  # noqa: E402
 from core.inference import llama_cpp as lc  # noqa: E402
 from core.inference.engram_tables import EngramTable, cached_table_path  # noqa: E402
 from hub.utils.gguf_plan import build_gguf_variant_plans  # noqa: E402
-from test_engram_tables import IQ4_NL, PLE, Q8_0, _gguf  # noqa: E402
+from test_engram_tables import F16, IQ4_NL, PLE, Q8_0, _gguf  # noqa: E402
 
 REPO = "unsloth/Qwen4-35B-A3B-GGUF"
 REAL = {"IQ4_NL": 11_520_258_240, "Q8_0": 21_760_487_616}
@@ -97,6 +97,51 @@ class TestTableFromAnotherQuant:
         )
         assert path == str(snap / _shard("UD-Q8_K_XL", 2))
         assert lc._engram_table_unfetchable_reason(REPO, table) is None
+
+    def test_a_same_size_shard_of_another_type_is_not_it(self, tmp_path, monkeypatch):
+        snap = tmp_path / "snap"
+        _sparse(snap / _shard("UD-F16", 2), _gguf([(PLE, [160, 1024], F16)]), 40_960_917_696)
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        bf16 = EngramTable("BF16", _table("BF16"), 40_960_917_696)
+        assert cached_table_path(REPO, bf16) is None
+        f16 = EngramTable("F16", _table("F16"), 40_960_917_696)
+        assert cached_table_path(REPO, f16) == str(snap / _shard("UD-F16", 2))
+
+    def test_offline_the_shard_still_counts_as_the_table(self, tmp_path, monkeypatch):
+        import huggingface_hub
+
+        snap = self._snapshot(tmp_path)
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        q4 = [_shard("UD-Q4_K_XL", 1), _shard("UD-Q4_K_XL", 2)]
+        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a, **k: (q4[0], q4[1:]))
+
+        class _Offline:
+            def __init__(self, token = None):
+                pass
+
+            def model_info(self, *a, **k):
+                raise OSError("no route to host")
+
+        monkeypatch.setattr(huggingface_hub, "HfApi", _Offline)
+        swap = lc._resolve_engram_swap(REPO, "UD-Q4_K_XL", None, "Q8_0")
+        assert swap.table.precision == "Q8_0" and swap.table.size_bytes == REAL["Q8_0"]
+        assert swap.bundled_shard == q4[1]
+        assert cached_table_path(REPO, swap.table) == str(snap / _shard("UD-Q8_K_XL", 2))
+        assert lc._resolve_engram_swap(REPO, "UD-Q4_K_XL", None, "IQ4_NL") is None
+        with pytest.raises(ValueError, match = "has no cached Q5_1 Engram table"):
+            lc._resolve_engram_swap(REPO, "UD-Q4_K_XL", None, "Q5_1")
+
+    def test_a_split_set_short_its_table_shard_resolves_offline(self, tmp_path, monkeypatch):
+        snap = self._snapshot(tmp_path)
+        (snap / _shard("UD-Q4_K_XL", 2)).unlink()
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        monkeypatch.setattr(lc, "_cached_gguf_snapshots", lambda repo_id: iter([snap]))
+        assert lc._cached_engram_split_resolution(REPO, "UD-Q4_K_XL") == (
+            _shard("UD-Q4_K_XL", 1),
+            [_shard("UD-Q4_K_XL", 2)],
+        )
+        (snap / _shard("UD-Q8_K_XL", 2)).unlink()
+        assert lc._cached_engram_split_resolution(REPO, "UD-Q4_K_XL") == (None, [])
 
 
 SIZES = {"Q8_0": 5000, "IQ4_NL": 3000}
@@ -211,7 +256,6 @@ class TestLoadProgress:
         assert result["progress"] == 1.0
 
     def test_switching_back_to_the_built_in_table_reads_complete(self, cache):
-        # Fetched with the Q8_0 table swapped in; the built-in shard has since come back.
         q4_swapped = [_shard("UD-Q4_K_XL", 1), _table("Q8_0")]
         cache.put(*q4_swapped, _shard("UD-Q4_K_XL", 2))
         cache.manifest(*q4_swapped)

@@ -373,7 +373,7 @@ def compute_snapshot_progress(
     expected_files_resolver: Optional[SnapshotExpectedFilesResolver] = None,
     manifest_accepts: Optional[Callable[[download_manifest.Manifest], bool]] = None,
 ) -> dict:
-    """Synchronous, for ``asyncio.to_thread``. A manifest ``manifest_accepts`` refuses is ignored."""
+    """Synchronous: call it via ``asyncio.to_thread``."""
     empty = _empty_progress(expected_bytes)
     if not _is_valid_repo_id(repo_id):
         return empty

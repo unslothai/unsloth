@@ -665,6 +665,28 @@ class TrainingStartRequest(BaseModel):
             "free VRAM covers the int8 copy of the weights), 'on' whenever the GPU can run it, 'off' never"
         ),
     )
+    lora_base_precision: Literal["default", "fp8", "fp8_block", "fp8_lora", "nvfp4", "mxfp4"] = (
+        Field(
+            "default",
+            description = (
+                "LoRA base weights, quantized while a 16-bit checkpoint loads. 'default' keeps load_in_4bit "
+                "(QLoRA or 16-bit LoRA). 'fp8' / 'fp8_block': load_in_fp8 = True / 'block' (Unsloth's FP8 "
+                "upload of the model where one exists, else quantized on the fly on compute capability 9.0+). 'fp8_lora': float8_training = 'fp8_lora', a 16-bit base whose frozen GEMMs "
+                "run in fp8 (compute capability 8.9+). 'nvfp4' / 'mxfp4': load_in_4bit = 'nvfp4' / 'mxfp4' "
+                "(W4A16). Any choice but 'default' replaces the 4-bit load (load_in_4bit must be false or left out)"
+            ),
+        )
+    )
+    qat_scheme: Optional[
+        Literal["int4", "int8", "int8-int4", "fp8-int4", "fp8-fp8", "nvfp4", "mxfp8", "cactus"]
+    ] = Field(
+        None,
+        description = (
+            "Quantization-aware training: fake quantize the weights in this scheme while training so the "
+            "model keeps its accuracy once quantized to it. LoRA passes it to get_peft_model, Full "
+            "Finetuning to from_pretrained. Needs a 16-bit base (load_in_4bit false or left out). null = off"
+        ),
+    )
     offload_optimizer_state: bool = Field(
         False,
         description = (
@@ -816,6 +838,42 @@ class TrainingStartRequest(BaseModel):
                 "offload_layers needs gradient checkpointing: set gradient_checkpointing to "
                 "'unsloth' or 'true', or offload_layers to 0."
             )
+        return self
+
+    @model_validator(mode = "after")
+    def _validate_low_precision(self) -> "TrainingStartRequest":
+        precision = getattr(self, "lora_base_precision", "default") or "default"
+        qat = getattr(self, "qat_scheme", None)
+        if precision == "default" and qat is None:
+            return self
+        chosen = (
+            f"lora_base_precision '{precision}'"
+            if precision != "default"
+            else f"qat_scheme '{qat}'"
+        )
+        if precision != "default" and qat is not None:
+            raise ValueError(
+                "lora_base_precision and qat_scheme cannot be combined: QAT fake quantizes a 16-bit base, "
+                "which an fp8 / fp4 base no longer is. Pick one."
+            )
+        if precision != "default" and getattr(self, "training_type", None) == "Full Finetuning":
+            raise ValueError(
+                f"{chosen} is a frozen low-bit base for LoRA; Full Finetuning cannot train it. "
+                "Use LoRA/QLoRA or Continued Pretraining, or lora_base_precision 'default'."
+            )
+        for flag, label in (
+            ("is_embedding", "embedding models"),
+            ("is_decision", "decision models"),
+            ("is_dataset_audio", "audio training"),
+        ):
+            if getattr(self, flag, False):
+                raise ValueError(f"{chosen} is not available for {label}.")
+        if "load_in_4bit" in self.model_fields_set and self.load_in_4bit:
+            raise ValueError(
+                f"{chosen} loads the 16-bit checkpoint itself, so it cannot be combined with "
+                "load_in_4bit = true (bitsandbytes QLoRA). Set load_in_4bit to false or leave it out."
+            )
+        self.load_in_4bit = False
         return self
 
     @model_validator(mode = "after")
