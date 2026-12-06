@@ -14,6 +14,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda
 import torch
 
 pytest.importorskip("triton")
@@ -114,7 +115,7 @@ def test_kill_switch(monkeypatch):
     assert fq.to_nvfp4_fused(torch.randn(4, 24)) is None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA")
 def test_fused_quant_matches_torchao_on_cuda(monkeypatch):
     nt = pytest.importorskip("torchao.prototype.mx_formats.nvfp4_tensor")
     from unsloth.kernels import nvfp4_fused_quant as fq
@@ -144,7 +145,7 @@ def test_fused_quant_matches_torchao_on_cuda(monkeypatch):
     assert fq.to_nvfp4_fused(torch.randn(4, 32, device = "cuda")) is None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA")
 def test_fused_quant_nan_blocks_and_compile():
     nt = pytest.importorskip("torchao.prototype.mx_formats.nvfp4_tensor")
     from torchao.prototype.qat import NVFP4FakeQuantizeConfig

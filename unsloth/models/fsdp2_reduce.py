@@ -148,7 +148,10 @@ def _get_sr_kernel():
         @triton.jit(do_not_specialize = ["scale_ptr", "seed", "offset"])
         def _kernel(
             src, dst, scale_ptr, n, seed, offset,
-            BLOCK: tl.constexpr, MANT: tl.constexpr, MIN_EXP: tl.constexpr, HAS_SCALE: tl.constexpr,
+            BLOCK: tl.constexpr,  # elements per program
+            MANT: tl.constexpr,  # mantissa bits kept by the target dtype
+            MIN_EXP: tl.constexpr,  # target dtype's smallest ulp exponent (subnormal floor)
+            HAS_SCALE: tl.constexpr,  # multiply by *scale_ptr before rounding
         ):  # fmt: skip
             offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
             mask = offs < n

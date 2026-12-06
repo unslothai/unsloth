@@ -142,6 +142,23 @@ def test_default_slots_still_shrink_before_the_context(tmp_path):
     assert placement._launched(result, "-c") == "8192"
 
 
+@pytest.mark.parametrize(
+    "cands, goal, slots",
+    [
+        ([(2, 47872), (1, 53760)], 131072, 1),
+        ([(3, 40000), (2, 53760), (1, 53760)], 131072, 2),
+        ([(2, 140000), (1, 150000)], 131072, 2),
+        ([(2, 47872), (1, 53760)], 0, 2),
+    ],
+)
+def test_the_drafter_slot_cut_keeps_context_first(cands, goal, slots):
+    assert lc._mtp_slot_pick(cands, goal) == slots
+
+
+def test_the_context_first_slot_pick_has_a_switch():
+    assert lc._MTP_SLOTS_CTX_FIRST_ENV == "UNSLOTH_MTP_SLOTS_CTX_FIRST"
+
+
 def test_the_reasoning_slot_steps():
     assert lc._reasoning_floor_slot_steps(4) == [2, 1]
     assert lc._reasoning_floor_slot_steps(8) == [4, 2, 1]
@@ -484,3 +501,91 @@ def test_a_bigger_card_never_loses_a_drafter_a_smaller_one_keeps(tmp_path, kind)
         kept[gib] = _drafter_kept(backend, result, kind)
     assert kept[16], kept
     assert kept == {16: True, 24: True, 32: True}
+
+
+@pytest.mark.parametrize("gate", ["head_dims", "flash_off"])
+def test_the_drafter_slot_reach_prices_no_type_the_kv_step_cannot_pick(tmp_path, gate):
+    gb = GIB
+    backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
+        2.0 * gb * int(_np or n_parallel or 1) * n_ctx / 8192
+    )
+    if gate == "head_dims":
+        backend._kv_step_head_dims_ok = lambda: False
+    types = []
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        cache_type_kv = None,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        **k,
+    ):
+        types.append(cache_type_kv)
+        ctx = requested
+        while (
+            mtp_engaged
+            and mtp_overhead_fn is not None
+            and ctx > 256
+            and base + gb + mtp_overhead_fn(ctx) > budget_mib * 1024**2
+        ):
+            ctx = ctx * 7 // 8 // 256 * 256
+        return ctx
+
+    backend._fit_context_to_vram = fit
+    kw = {"extra_args": ["--flash-attn", "off"]} if gate == "flash_off" else {}
+    placement._launch_default_slots(backend, gguf, **kw)
+    assert types, "fit never priced"
+    assert not {"q8_0", "q4_0"} & set(types), types
+
+
+def test_the_drafter_slot_reach_prices_compute_scratch_at_its_kv_type(tmp_path):
+    gb = GIB
+    backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
+        2.0 * gb * int(_np or n_parallel or 1) * n_ctx / 8192
+    )
+    backend._kv_step_head_dims_ok = lambda: True
+    cc_types = []
+    real_cc = backend._compute_buffer_ctx_bytes
+
+    def cc(ctx, ub, kv, *a, **k):
+        cc_types.append(kv)
+        return real_cc(ctx, ub, kv, *a, **k)
+
+    backend._compute_buffer_ctx_bytes = cc
+    pairs = []
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        cache_type_kv = None,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        compute_ctx_bytes_fn = None,
+        **k,
+    ):
+        if compute_ctx_bytes_fn is not None:
+            cc_types.clear()
+            compute_ctx_bytes_fn(requested)
+            pairs.append((cache_type_kv, tuple(cc_types)))
+        ctx = requested
+        while (
+            mtp_engaged
+            and mtp_overhead_fn is not None
+            and ctx > 256
+            and base + gb + mtp_overhead_fn(ctx) > budget_mib * 1024**2
+        ):
+            ctx = ctx * 7 // 8 // 256 * 256
+        return ctx
+
+    backend._fit_context_to_vram = fit
+    placement._launch_default_slots(backend, gguf)
+    stepped = [p for p in pairs if p[0] in ("q8_0", "q4_0")]
+    assert stepped, sorted({str(p) for p in pairs})
+    assert all(set(cc) == {kv} for kv, cc in stepped), stepped
