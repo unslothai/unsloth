@@ -231,6 +231,11 @@ def _table_shard_in(snapshots: Sequence[Path], table: EngramTable) -> Optional[s
     )
 
 
+def _any_table_shard(snapshots: Sequence[Path]) -> bool:
+    from hub.utils.gguf_lookup_tables import ple_only_local
+    return any(ple_only_local(path) for path, _size in _cached_shards(snapshots))
+
+
 def _ple_table_type(path: str) -> Optional[str]:
     """The ggml type name (``Q8_0``) of a one-tensor GGUF holding only the PLE table."""
     from core.inference.lookup_tables import PLE_TABLE_TENSOR
@@ -296,7 +301,8 @@ def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
 
 
 def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
-    """Whether a Hub-cache split set with one shard absent loads with a cached standalone table:
+    """Whether a Hub-cache split set with one shard absent loads with a cached table (standalone,
+    or another quant's table shard):
     ``present`` (shard 1 first) is ``total - 1`` shards one tensor short of split.tensors.count,
     the gap llama.cpp fills from --ple. A shard cut off mid-download leaves more than one."""
     if total < 2 or len(present) != total - 1:
@@ -305,7 +311,8 @@ def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
     if root is None:
         return False
     repo_id = root.parent.parent.name[len("models--") :].replace("--", "/")
-    if not any(map(cached_engram_tables, [root, *repo_snapshots(repo_id)])):
+    snapshots = [root, *(s for s in repo_snapshots(repo_id) if s != root)]
+    if not any(map(cached_engram_tables, snapshots)) and not _any_table_shard(snapshots):
         return False
     expected = _gguf_counts(present[0], split_total = True)
     counts = [_gguf_counts(path, split_total = False) for path in present]

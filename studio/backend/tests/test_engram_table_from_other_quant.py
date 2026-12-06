@@ -122,6 +122,20 @@ class TestTableFromAnotherQuant:
         with pytest.raises(ValueError, match = "has no cached Q5_1 Engram table"):
             lc._resolve_engram_swap(REPO, "UD-Q4_K_XL", None, "Q5_1")
 
+    def test_a_split_set_short_its_table_shard_resolves_offline(self, tmp_path, monkeypatch):
+        # UD-Q4_K_XL first loaded with UD-Q8_K_XL's Q8_0 shard: its own table shard never came.
+        snap = self._snapshot(tmp_path)
+        (snap / _shard("UD-Q4_K_XL", 2)).unlink()
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        monkeypatch.setattr(lc, "_cached_gguf_snapshots", lambda repo_id: iter([snap]))
+        assert lc._cached_engram_split_resolution(REPO, "UD-Q4_K_XL") == (
+            _shard("UD-Q4_K_XL", 1),
+            [_shard("UD-Q4_K_XL", 2)],
+        )
+        # Without any table on disk the short set is still a partial download.
+        (snap / _shard("UD-Q8_K_XL", 2)).unlink()
+        assert lc._cached_engram_split_resolution(REPO, "UD-Q4_K_XL") == (None, [])
+
 
 SIZES = {"Q8_0": 5000, "IQ4_NL": 3000}
 FILES = {
