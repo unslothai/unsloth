@@ -826,10 +826,12 @@ def render_end(
             _STATE["busy"] = busy
         if _JOBS and not _STATE["active"]:
             _STATE["ended"] += 1
-            # the render check still timing either side (its CUTLASS side too: a paced wait there skewed it into
-            # sending A100 winners back, 2.190 vs 2.174 s)
+            # the render check timing its CUTLASS side (a paced wait there skewed it into sending A100 winners back,
+            # 2.190 vs 2.174 s). Its Triton side may pace: those winners stay staged with the eager race's, and the
+            # check judges them all together once the race is done, as main's did (waiting for the verdict first
+            # left Qwen-Image-2.1 batch 4 on Triton at 8192+ rows for 9 renders, 0.5% slower over 41 requests)
             check_on = _check_timing()
-            eager_left, busy_now, gave_up = _eager_left(), _busy(), _STATE["gave_up"]
+            eager_left, busy_now, gave_up = _eager_jobs(), _busy(), _STATE["gave_up"]
             for job in _JOBS.values():
                 if not job.drain and 0 < job.promote_after <= _STATE["ended"]:
                     job.drain = True  # a never-idle client still converges
@@ -1147,7 +1149,7 @@ def _finish(job: _Job) -> None:
                         pass  # released with the staged winners
                     else:
                         _STATE["refresh"] = True
-            if job.pace_after and job.won and not cancelled:
+            if job.pace_after and job.won and not cancelled and not _CHECK["on"]:
                 # graphs recorded at the render that switches kernels run slower than ones recorded a render later
                 # (A100-40: 0.550 vs 0.535 s, FLUX.2 klein 4B; Qwen-Image-2.1 batch 4 16.03 vs 15.98 s): record again
                 # after that render, as the render check's keep verdict does for the eager race's winners

@@ -646,3 +646,26 @@ def test_idle_spell_16384_row_wins_re_record_once(monkeypatch):
     assert _huge_done(3)
     got = [_render() for _ in range(4)]
     assert [r for _, r in got] in ([True, True, False, False],), got
+
+
+def test_pacing_runs_during_the_render_check_s_triton_side_and_releases_with_the_eager_winners(
+    monkeypatch,
+):
+    """Waiting for the render check's verdict before pacing left Qwen-Image-2.1 batch 4 on Triton at 8192+ rows for
+    9 renders (A100-40: 0.5% slower over 41 requests). Its Triton side may pace: the 16384-row winners stay staged
+    with the eager race's, the graphs re-record once on all of them, and the check then judges them together."""
+    raced, starts = _batch_session(monkeypatch, huge_s = 0.3, check = True)
+    k = defer.huge_pace_after()
+    got, done_at = [], None
+    for i in range(k + 3 + 4):
+        got.append(_render())
+        if done_at is None and _huge_done(3):
+            done_at = i
+    waits = [w for w, _ in got]
+    paced = next(i for i, w in enumerate(waits) if w > 0.1)
+    assert paced == k, waits
+    assert done_at is not None and done_at <= paced + 3, (done_at, waits)
+    flips = [i for i, (_, r) in enumerate(got) if r]
+    assert len(flips) == 1 and flips[0] >= done_at, (flips, done_at)
+    assert defer._CHECK["on"] and defer._CHECK["phase"] == "c"
+    assert not defer._STATE["again"]  # the check's keep verdict records them once more, not this
