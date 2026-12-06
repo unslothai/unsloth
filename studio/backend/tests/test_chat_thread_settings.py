@@ -33,13 +33,19 @@ SETTINGS = {
     "deepResearchEnabled": False,
     "permissionMode": "auto",
     "fullAccess": True,
+    "sandboxLevel": "low",
+    "skillsOn": True,
+    "skillOverrides": {"alpha-skill": False, "skill-creator": True},
     "ragEnabled": True,
     "ragSource": {"type": "kb", "kbId": "notes"},
     "ragMode": "dense",
     "ragTopK": 12,
     "ragAutoInject": "on",
     "ragAutoInjectMinScore": 0.42,
+    "reasoningEnabled": True,
     "reasoningEffort": "high",
+    "preserveThinking": True,
+    "fastMode": True,
     "temperature": 0.7,
     "temperatureEdited": True,
     "topPEdited": False,
@@ -75,6 +81,24 @@ def test_thread_settings_round_trip():
     [
         ("permissionMode", "full"),
         ("fullAccess", "full"),
+        ("sandboxLevel", "off"),
+        ("sandboxLevel", "medium"),
+        ("sandboxLevel", True),
+        ("preserveThinking", "yes"),
+        ("fastMode", "yes"),
+        ("skillsOn", "yes"),
+        ("skillsOn", 1),
+        ("skillOverrides", "alpha"),
+        ("skillOverrides", ["alpha"]),
+        ("skillOverrides", {"": True}),
+        ("skillOverrides", {"BadName": True}),
+        ("skillOverrides", {"bad--name": True}),
+        ("skillOverrides", {"-leading": True}),
+        ("skillOverrides", {"trailing-": True}),
+        ("skillOverrides", {"con": True}),
+        ("skillOverrides", {"a" * 65: True}),
+        ("skillOverrides", {"valid-skill": "yes"}),
+        ("skillOverrides", {"valid-skill": 1}),
         ("ragTopK", 51),
         ("ragAutoInjectMinScore", 1.5),
         ("ragMode", "vector"),
@@ -85,6 +109,38 @@ def test_thread_settings_round_trip():
 def test_thread_settings_rejects_out_of_contract(field, value):
     with pytest.raises(ValidationError):
         ChatThreadSettings.model_validate({field: value})
+
+
+@pytest.mark.parametrize("level", ["high", "low"])
+def test_thread_settings_accepts_sandbox_level(level):
+    settings = ChatThreadSettings.model_validate({"sandboxLevel": level})
+    assert settings.sandboxLevel == level
+    assert readable_thread_settings({"sandboxLevel": level}) == {"sandboxLevel": level}
+
+
+def test_thread_settings_drops_invalid_sandbox_level_on_read():
+    assert readable_thread_settings({"sandboxLevel": "off", "toolsEnabled": True}) == {
+        "toolsEnabled": True,
+    }
+
+
+def test_thread_settings_accepts_and_sanitizes_preserve_thinking_and_fast_mode():
+    settings = ChatThreadSettings.model_validate({"preserveThinking": True, "fastMode": False})
+    assert settings.preserveThinking is True
+    assert settings.fastMode is False
+    assert readable_thread_settings(
+        {"preserveThinking": "maybe", "fastMode": True, "toolsEnabled": True}
+    ) == {"fastMode": True, "toolsEnabled": True}
+
+
+def test_legacy_thread_without_preserve_thinking_or_fast_mode_reads_cleanly(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread(settings = {"reasoningEffort": "medium"}))
+    got = thread_from_row(studio_db.get_chat_thread("thread-1")).settings
+    assert got is not None
+    assert got.model_dump(exclude_unset = True) == {"reasoningEffort": "medium"}
+    assert got.preserveThinking is None
+    assert got.fastMode is None
 
 
 def test_thread_settings_survive_a_record_rewrite(tmp_path, monkeypatch):
@@ -786,3 +842,80 @@ def test_preserving_title_recency_does_not_suppress_other_edits(tmp_path, monkey
     saved = studio_db.get_chat_thread("thread-1")
     assert saved["archived"] is True
     assert saved["modifiedAt"] is not None
+
+
+def test_skill_overrides_strict_bounds_lenient_read_and_fork_inheritance(tmp_path, monkeypatch):
+    from core.inference.skills import MAX_SKILL_OVERRIDES
+    from routes.chat_history import patch_thread
+
+    too_many = {f"skill-{i}": bool(i % 2) for i in range(MAX_SKILL_OVERRIDES + 1)}
+    with pytest.raises(ValidationError):
+        ChatThreadSettings.model_validate({"skillOverrides": too_many})
+
+    # Null skillsOn ("unset") and empty skillOverrides ("cleared") survive model_dump(exclude_unset=True).
+    cleared = ChatThreadSettings.model_validate({"skillsOn": None, "skillOverrides": {}})
+    assert cleared.model_dump(exclude_unset = True) == {
+        "skillsOn": None,
+        "skillOverrides": {},
+    }
+
+    # Lenient read strips only bad entries while preserving valid ones and capping cleanly.
+    repaired = readable_thread_settings(
+        {
+            "toolsEnabled": True,
+            "skillsOn": False,
+            "skillOverrides": {
+                "good-skill": True,
+                "con": False,
+                "BadUpper": True,
+                "double--dash": True,
+                "non-bool": 1,
+            },
+        }
+    )
+    assert repaired == {
+        "toolsEnabled": True,
+        "skillsOn": False,
+        "skillOverrides": {"good-skill": True},
+    }
+
+    oversized_repaired = readable_thread_settings({"skillOverrides": too_many})
+    assert oversized_repaired is not None
+    assert len(oversized_repaired["skillOverrides"]) == MAX_SKILL_OVERRIDES
+
+    # Forking a thread inherits both skillsOn and skillOverrides onto the forked child.
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread(thread_id = "parent"))
+    studio_db.upsert_chat_message(
+        {
+            "id": "msg-1",
+            "threadId": "parent",
+            "parentId": None,
+            "role": "user",
+            "content": [{"type": "text", "text": "hi"}],
+            "createdAt": 1_700_000_000_001,
+        }
+    )
+    patch_thread(
+        "parent",
+        ChatThreadPatch(
+            settings = ChatThreadSettings(
+                skillsOn = True,
+                skillOverrides = {"custom-skill": False, "skill-creator": True},
+            )
+        ),
+        current_subject = "owner",
+    )
+    forked = studio_db.fork_chat_thread(
+        source_thread_id = "parent",
+        branch_message_id = "msg-1",
+        new_thread_id = "child",
+        created_at = 1_700_000_000_002,
+        id_factory = lambda: "msg-2",
+    )
+    assert forked is not None
+    child_row = studio_db.get_chat_thread("child")
+    assert child_row["settings"] == {
+        "skillsOn": True,
+        "skillOverrides": {"custom-skill": False, "skill-creator": True},
+    }

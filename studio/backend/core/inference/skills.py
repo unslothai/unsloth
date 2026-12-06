@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import copy
 import errno
 import hashlib
@@ -44,6 +46,7 @@ MAX_SKILL_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_SKILL_ARCHIVE_FILES = 200
 SKILL_FILES_HINT = " Files in this skill: "
 MAX_SKILL_FRONTMATTER_PAIRS = 10_000
+MAX_SKILL_OVERRIDES = 2_000
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +143,74 @@ def _normalize_skill_name(name: str) -> str:
     if normalized.casefold() in _WINDOWS_RESERVED_STEMS:
         raise SkillError("Skill name cannot use a Windows reserved device name.")
     return normalized
+
+
+def is_valid_skill_name(name: object) -> bool:
+    """Return True only for canonical normalized Agent Skill names."""
+    if not isinstance(name, str) or not name or name != name.strip():
+        return False
+    try:
+        return _normalize_skill_name(name) == name
+    except SkillError:
+        return False
+
+
+def validate_skill_overrides(
+    value: Optional[dict[str, bool]],
+    *,
+    field_name: str = "skill_overrides",
+) -> Optional[dict[str, bool]]:
+    """Validate bounded `{skill_name: bool}` override maps for strict Pydantic schemas."""
+    if value is None:
+        return None
+    if len(value) > MAX_SKILL_OVERRIDES:
+        raise ValueError(f"{field_name} cannot exceed {MAX_SKILL_OVERRIDES} entries")
+    for name in value:
+        if not is_valid_skill_name(name):
+            raise ValueError(f"Invalid skill name in {field_name}: {name!r}")
+    return value
+
+
+_REQUEST_SKILL_POLICY: ContextVar[
+    Optional[tuple[Optional[bool], Optional[dict[str, bool]]]]
+] = ContextVar("request_skill_policy", default = None)
+
+
+def request_skill_policy() -> Optional[tuple[Optional[bool], Optional[dict[str, bool]]]]:
+    """Return the active per-request `(skills_enabled, skill_overrides)` policy, if set."""
+    return _REQUEST_SKILL_POLICY.get()
+
+
+@contextmanager
+def request_skills_scope(
+    skills_enabled: Optional[bool],
+    skill_overrides: Optional[dict[str, bool]] = None,
+):
+    """Bind per-request skill overrides cleanly without mutating disk overrides."""
+    if skills_enabled is None and skill_overrides is None:
+        yield
+        return
+    normalized_overrides = dict(skill_overrides) if skill_overrides is not None else None
+    token = _REQUEST_SKILL_POLICY.set((skills_enabled, normalized_overrides))
+    try:
+        yield
+    finally:
+        _REQUEST_SKILL_POLICY.reset(token)
+
+
+def _effective_skill_enabled(
+    name: str,
+    global_enabled: bool,
+    policy: Optional[tuple[Optional[bool], Optional[dict[str, bool]]]],
+) -> bool:
+    if policy is None:
+        return global_enabled
+    skills_enabled, overrides = policy
+    if skills_enabled is False:
+        return False
+    if overrides is not None and name in overrides:
+        return overrides[name]
+    return global_enabled
 
 
 def _is_linked_path(path: Path) -> bool:
@@ -640,10 +711,13 @@ def _candidate_dirs(root: Path) -> list[Path]:
     return visible
 
 
-def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional[os.stat_result]]]:
+def _discover(
+    home: Optional[Path], *, apply_policy: bool = True
+) -> list[tuple[dict, Optional[Path], Optional[os.stat_result]]]:
     """Every record with, for a valid skill, the directory it was read from and that
     directory's identity at discovery time, so a later read can refuse a swapped tree."""
     overrides = _load_overrides()
+    policy = _REQUEST_SKILL_POLICY.get() if apply_policy else None
     found: list[tuple[dict, Optional[Path], Optional[os.stat_result]]] = []
     selected: dict[str, dict] = {}
     # A linked Agents root makes every skill under it read-only, like a linked entry.
@@ -710,7 +784,11 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
             record = {
                 **base,
                 **metadata,
-                "enabled": overrides.get(name, _default_enabled(source)),
+                "enabled": _effective_skill_enabled(
+                    name,
+                    overrides.get(name, _default_enabled(source)),
+                    policy,
+                ),
                 "valid": True,
             }
             selected[name] = record
@@ -732,10 +810,10 @@ def enabled_skills(*, home: Optional[Path] = None) -> list[dict]:
 
 
 def _selected_skill(
-    name: str, *, home: Optional[Path] = None
+    name: str, *, home: Optional[Path] = None, apply_policy: bool = True
 ) -> tuple[dict, Path, Optional[os.stat_result]]:
     normalized = _normalize_skill_name(name)
-    for record, skill_dir, identity in _discover(home):
+    for record, skill_dir, identity in _discover(home, apply_policy = apply_policy):
         if record["valid"] and not record["shadowed"] and record["name"] == normalized:
             return record, skill_dir, identity
     raise SkillNotFoundError(f"Skill '{normalized}' was not found.")
@@ -750,7 +828,7 @@ def set_skill_enabled(
     if not isinstance(enabled, bool):
         raise SkillError("Skill enabled state must be a boolean.")
     with _LOCK:
-        record, _, _ = _selected_skill(name, home = home)
+        record, _, _ = _selected_skill(name, home = home, apply_policy = False)
         overrides = _load_overrides()
         if enabled == _default_enabled(record["source"]):
             overrides.pop(record["name"], None)
@@ -768,7 +846,7 @@ def set_all_skills_enabled(enabled: Optional[bool], *, home: Optional[Path] = No
         overrides = {} if enabled is None else _load_overrides()
         if enabled is not None:
             # preserve overrides for skills absent from disk, matching single-skill toggles
-            for record, _, _ in _discover(home):
+            for record, _, _ in _discover(home, apply_policy = False):
                 if not record["valid"] or record["shadowed"]:
                     continue
                 if enabled == _default_enabled(record["source"]):
@@ -776,7 +854,7 @@ def set_all_skills_enabled(enabled: Optional[bool], *, home: Optional[Path] = No
                 else:
                     overrides[record["name"]] = enabled
         _save_overrides(overrides)
-        return [record for record, _, _ in _discover(home)]
+        return [record for record, _, _ in _discover(home, apply_policy = False)]
 
 
 def _validate_draft(description: str, instructions: str) -> str:
@@ -882,10 +960,10 @@ def _install_new_skill(
 
 
 def _editable_skill(
-    name: str, *, home: Optional[Path]
+    name: str, *, home: Optional[Path] = None
 ) -> tuple[dict, Path, Optional[os.stat_result]]:
     """A plain, unlinked directory in the Agents root; anything else is read-only."""
-    record, skill_dir, identity = _selected_skill(name, home = home)
+    record, skill_dir, identity = _selected_skill(name, home = home, apply_policy = False)
     if record["source"] != "agents":
         raise SkillError(
             f"Skill '{record['name']}' is not in the Agents folder, so it cannot be changed here."
@@ -933,7 +1011,7 @@ def _replace_skill_manifest(skill_dir: Path, manifest: bytes, identity) -> None:
 
 def read_skill_manifest(name: str, *, home: Optional[Path] = None) -> dict:
     with _LOCK:
-        record, skill_dir, identity = _selected_skill(name, home = home)
+        record, skill_dir, identity = _selected_skill(name, home = home, apply_policy = False)
         raw = _read_limited(
             skill_dir / "SKILL.md", MAX_SKILL_MD_BYTES, contained_in = skill_dir, identity = identity
         )

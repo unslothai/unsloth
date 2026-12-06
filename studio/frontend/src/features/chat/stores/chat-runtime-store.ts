@@ -32,7 +32,10 @@ import {
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in React.
 import { isNpuModelId } from "@/features/npu/api";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { persistReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  persistReasoningEnabled,
+  pinnedReasoningEnabled,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import {
@@ -88,6 +91,7 @@ import {
 } from "../utils/project-attachment-target";
 import {
   type ExternalReasoningCapabilities,
+  clampReasoningEffortToLevels,
   externalReasoningTakesEffort,
   getExternalMaxOutputTokens,
   kimiSearchExcludesThinking,
@@ -136,6 +140,7 @@ import { DEFAULT_AUTO_COMPACT_ENABLED } from "../utils/auto-compaction";
 import { DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED } from "../utils/keep-running-when-tab-closed";
 import { preserveThinkingDefaultFromLoad } from "../lib/resolve-preserve-thinking-default";
 import {
+  MAX_SKILL_OVERRIDES,
   THREAD_SAMPLING_EDIT_MARKERS,
   THREAD_SCOPED_PARAM_KEYS,
   THREAD_SCOPED_SETTING_KEYS,
@@ -145,9 +150,16 @@ import {
   isThreadOwnedSettingKey,
   isThreadSamplingEditMarker,
   isThreadScopedParamKey,
+  isValidSkillOverrideName,
   normalizeSavedThreadScopedSettings,
   sanitizeThreadScopedSettings,
 } from "../utils/thread-scoped-settings";
+import {
+  getGlobalSkillsOn,
+  getSkillsCatalogBridge,
+  registerThreadSkillsHandler,
+  useSkillsSwitchStore,
+} from "./skills-switch-store";
 import {
   chatEditedSamplingKeys,
   setChatEditedSamplingKeys,
@@ -929,23 +941,55 @@ function persistGlobalSetting(key: string, raw: string): void {
   if (!mirroredSettingsHydrated || changed) {
     mirrorSettingToBackend(key, raw);
   }
+  const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
+  if (mirrored?.field === "reasoningEnabled" && globalThreadScopedDefaults !== null) {
+    const decoded = mirrored.decode(raw);
+    if (typeof decoded === "boolean") {
+      globalThreadScopedDefaults = {
+        ...globalThreadScopedDefaults,
+        reasoningEnabled: decoded,
+      };
+    }
+  }
   writeStorageValue(key, raw);
   if (changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
     writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, nonce: Math.random() }));
   }
 }
 
+let draftThreadIdSource: (() => string | null | undefined) | null = null;
+
+/** Registers runtime's live unsent new-thread id so draft selections never write to a placeholder row. */
+export function registerDraftThreadIdSource(
+  source: (() => string | null | undefined) | null,
+): () => void {
+  draftThreadIdSource = source;
+  return () => {
+    if (draftThreadIdSource === source) draftThreadIdSource = null;
+  };
+}
+
+function isDraftThreadId(threadId: string | null | undefined): boolean {
+  if (threadId === null || threadId === undefined) return true;
+  return draftThreadIdSource?.() === threadId;
+}
+
 function persistSetting(key: string, raw: string): void {
   if (MODEL_PILL_STORAGE_KEYS.has(key) && !savingSideEffect) rememberModelPill(key, raw === "true");
   const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
   const writeGlobal = () => persistGlobalSetting(key, raw);
+  const capturedValue = mirrored
+    ? isClampedPillKey(mirrored.field)
+      ? raw === "true"
+      : mirrored.field === "sandboxLevel" ||
+          mirrored.field === "permissionMode" ||
+          mirrored.field === "reasoningEnabled"
+        ? mirrored.decode(raw)
+        : undefined
+    : undefined;
   if (
     mirrored &&
-    captureThreadScopedEdit(
-      mirrored.field,
-      writeGlobal,
-      isClampedPillKey(mirrored.field) ? raw === "true" : undefined,
-    )
+    captureThreadScopedEdit(mirrored.field, writeGlobal, capturedValue)
   ) {
     return;
   }
@@ -957,6 +1001,8 @@ const THREAD_SETTINGS_DEBOUNCE_MS = 400;
 let threadScopedSettingsThreadId: string | null = null;
 // A later thread snapshot also contains inherited values. Keep the source seen on entry.
 let inheritsSystemPrompt = false;
+let activeThreadHasSkillsOn = false;
+let activeThreadHasSkillOverrides = false;
 let activeThreadScopedSettings: ThreadScopedSettings | null = null;
 // Captured on entering a thread: edits with a chat open must not move the defaults.
 let globalThreadScopedDefaults: ThreadScopedSettings | null = null;
@@ -964,11 +1010,42 @@ let threadSettingsWriteTimer: ReturnType<typeof setTimeout> | null = null;
 let threadSettingsWriteThreadId: string | null = null;
 let threadSettingsWriteSnapshot: ThreadScopedSettings | null = null;
 
+function snapshotBaseSkillOverrides(): Record<string, boolean> | undefined {
+  const bridge = getSkillsCatalogBridge();
+  if (!bridge || !bridge.isInitialized()) return undefined;
+  const out: Record<string, boolean> = {};
+  let count = 0;
+  for (const skill of bridge.getBaseSkills()) {
+    if (!skill.valid || skill.shadowed) continue;
+    if (!isValidSkillOverrideName(skill.name)) continue;
+    out[skill.name] = skill.enabled;
+    count += 1;
+    if (count >= MAX_SKILL_OVERRIDES) break;
+  }
+  return out;
+}
+
 /** Where a thread-scoped key's value is: sampling under `params`, the rest fields. */
 function readThreadScopedValue(
   state: ChatRuntimeStore,
   key: ThreadScopedSettingKey,
 ): unknown {
+  if (key === "skillsOn") {
+    if (threadScopedSettingsThreadId === null) {
+      return useSkillsSwitchStore.getState().on;
+    }
+    return activeThreadHasSkillsOn || explicitlyEditedThreadFields.has("skillsOn")
+      ? state.skillsOn
+      : undefined;
+  }
+  if (key === "skillOverrides") {
+    if (threadScopedSettingsThreadId === null) {
+      return snapshotBaseSkillOverrides();
+    }
+    return activeThreadHasSkillOverrides || explicitlyEditedThreadFields.has("skillOverrides")
+      ? { ...state.skillOverrides }
+      : undefined;
+  }
   if (isClampedPillKey(key)) {
     if (!state.modelLoading && !isPillClampedOff(state, key)) return state[key];
     return (
@@ -1190,8 +1267,14 @@ function keepsStoredValueUnderConstraint(
   );
 }
 
-/** A per-model effort pin is shown in the store but belongs to the model, not the chat. */
+/** A per-model effort pin is shown in the store only when the open thread has no effort of its own. */
 function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
+  if (
+    threadScopedSettingsThreadId !== null &&
+    activeThreadScopedSettings?.reasoningEffort !== undefined
+  ) {
+    return false;
+  }
   return (
     externalReasoningTakesEffort(state) &&
     pinnedReasoningEffort(
@@ -1199,6 +1282,24 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
       state.reasoningEffortLevels,
     ) !== null
   );
+}
+
+function clampThreadReasoningEffort(
+  state: Pick<
+    ChatRuntimeStore,
+    "supportsReasoning" | "reasoningStyle" | "reasoningEffortLevels"
+  >,
+  effort: ReasoningEffort,
+): ReasoningEffort {
+  if (
+    state.supportsReasoning &&
+    (state.reasoningStyle === "reasoning_effort" ||
+      state.reasoningStyle === "enable_thinking_effort") &&
+    state.reasoningEffortLevels.length > 0
+  ) {
+    return clampReasoningEffortToLevels(effort, state.reasoningEffortLevels);
+  }
+  return effort;
 }
 
 function reasoningEffortOnRecord(): ReasoningEffort | undefined {
@@ -1551,7 +1652,9 @@ function noteThreadScopedDefaults(shared: PersistedInferenceParams): void {
 function isSameThreadScopedValue(next: unknown, current: unknown): boolean {
   if (Object.is(next, current)) return true;
   if (isPlainObject(next) && isPlainObject(current)) {
-    return next.type === current.type && next.kbId === current.kbId;
+    const nextKeys = Object.keys(next);
+    if (nextKeys.length !== Object.keys(current).length) return false;
+    return nextKeys.every((key) => Object.is(next[key], current[key]));
   }
   return false;
 }
@@ -1575,6 +1678,12 @@ function restoreChatOwnedValues(
   if (threadId === threadScopedSettingsThreadId && pinHoldsLiveEffort()) {
     const onRecord = reasoningEffortOnRecord();
     if (onRecord !== undefined) settings.reasoningEffort = onRecord;
+  } else if (
+    threadId === threadScopedSettingsThreadId &&
+    !explicitlyEditedThreadFields.has("reasoningEffort") &&
+    activeThreadScopedSettings?.reasoningEffort !== undefined
+  ) {
+    settings.reasoningEffort = activeThreadScopedSettings.reasoningEffort;
   }
   // A provider constraint moves pills without persisting: the chat keeps its stored value.
   if (keepsStoredValueUnderConstraint("reasoningEnabled", threadId, settings)) {
@@ -1598,15 +1707,37 @@ function withSavedChatFullAccess(threadId: string, settings: ThreadScopedSetting
 }
 
 /** `explicit`: the user left Full access here, so record and write it even if the cached flag matches. */
-function saveChatFullAccess(threadId: string, on: boolean, explicit = false): void {
-  if (!explicit && savedChatFullAccess.get(threadId) === on) return;
+function saveChatFullAccess(
+  threadId: string,
+  on: boolean,
+  explicit = false,
+  underlyingPermissionMode?: Exclude<PermissionMode, "full">,
+): void {
+  const preservePermissionMode =
+    on &&
+    underlyingPermissionMode !== undefined &&
+    (threadId === threadScopedSettingsThreadId
+      ? activeThreadScopedSettings?.permissionMode === undefined
+      : true);
+  if (!explicit && !preservePermissionMode && savedChatFullAccess.get(threadId) === on) return;
   chatFullAccessDecidedSinceOpen.add(threadId);
   savedChatFullAccess.set(threadId, on);
   if (threadId === threadScopedSettingsThreadId) {
     explicitlyEditedThreadFields.add("fullAccess");
+    if (underlyingPermissionMode !== undefined && activeThreadScopedSettings?.permissionMode === undefined) {
+      activeThreadScopedSettings = {
+        ...activeThreadScopedSettings,
+        permissionMode: underlyingPermissionMode,
+      };
+      explicitlyEditedThreadFields.add("permissionMode");
+    }
     scheduleThreadScopedSettingsWrite(threadId);
   } else {
-    void mergeThreadScopedSettingsIntoRow(threadId, { fullAccess: on }, false).catch(() => undefined);
+    const patch: ThreadScopedSettings =
+      on && underlyingPermissionMode !== undefined
+        ? { permissionMode: underlyingPermissionMode, fullAccess: on }
+        : { fullAccess: on };
+    void mergeThreadScopedSettingsIntoRow(threadId, patch, false).catch(() => undefined);
   }
 }
 
@@ -1618,8 +1749,13 @@ function saveGrantedChats(grants: ChatFullAccessGrants): void {
 }
 
 function revokeChatFullAccessAndForget(state: ChatRuntimeStore): ChatFullAccessGrants {
-  if (state.activeThreadId) saveChatFullAccess(state.activeThreadId, false, true);
-  return revokeChatFullAccess(state.chatFullAccessGrants, state.activeThreadId, state.chatFullAccessPendingRunId);
+  const isDraft = isDraftThreadId(state.activeThreadId);
+  if (!isDraft && state.activeThreadId) saveChatFullAccess(state.activeThreadId, false, true);
+  return revokeChatFullAccess(
+    state.chatFullAccessGrants,
+    isDraft ? null : state.activeThreadId,
+    state.chatFullAccessPendingRunId,
+  );
 }
 
 /** Every grant for the chat, restored or made here: one left behind would write the flag back. */
@@ -2084,6 +2220,10 @@ let heldThreadScopedEdits: {
   writeGlobal: (() => void) | null;
   value?: unknown;
 }[] = [];
+let heldSkillOverridesOp: {
+  replace: boolean;
+  entries: Record<string, boolean>;
+} | null = null;
 
 export function beginThreadScopedPairing(threadId: string): void {
   if (pendingPairingThreadId === threadId) return;
@@ -2171,6 +2311,7 @@ export function releaseHeldThreadScopedEdits(): void {
   const held = heldThreadScopedEdits;
   const threadId = pendingPairingThreadId;
   heldThreadScopedEdits = [];
+  heldSkillOverridesOp = null;
   pendingPairingThreadId = null;
   pairingWindowDefaultsThreadId = null;
   closeThreadScopedPairingGate(threadId);
@@ -2187,6 +2328,7 @@ export function commitHeldThreadScopedEditsToTheirThread(
   const threadId = pendingPairingThreadId;
   const held = heldThreadScopedEdits;
   heldThreadScopedEdits = [];
+  heldSkillOverridesOp = null;
   pendingPairingThreadId = null;
   // pairingWindowDefaultsThreadId stays set: a retry would resample the edit as a default.
   closeThreadScopedPairingGate(null);
@@ -2218,6 +2360,14 @@ function restoreDefaultsOverCommittedEdits(
       ? hydratedDefaultsByHeldField.get(edit.field)
       : before?.[edit.field];
     hydratedDefaultsByHeldField.delete(edit.field);
+    if (edit.field === "skillsOn") {
+      fields.skillsOn = value === undefined ? getGlobalSkillsOn() : value;
+      continue;
+    }
+    if (edit.field === "skillOverrides") {
+      fields.skillOverrides = {};
+      continue;
+    }
     if (value === undefined) continue;
     if (isThreadScopedParamKey(edit.field)) {
       params[edit.field] = value;
@@ -2238,6 +2388,12 @@ function restoreDefaultsOverCommittedEdits(
       ? ({ ...fields, params: { ...state.params, ...params } } as Partial<ChatRuntimeStore>)
       : (fields as Partial<ChatRuntimeStore>);
   });
+  if ("skillsOn" in fields) {
+    useSkillsSwitchStore.getState().syncLiveOn((fields.skillsOn as boolean | null) ?? null);
+  }
+  if ("skillOverrides" in fields) {
+    getSkillsCatalogBridge()?.setThreadSkillOverrides(null);
+  }
 }
 
 function heldThreadScopedChanges(
@@ -2249,7 +2405,15 @@ function heldThreadScopedChanges(
   for (const edit of held) {
     edited[edit.field] =
       edit.value !== undefined &&
-      (edit.field === "reasoningEffort" || isThreadSamplingEditMarker(edit.field) ||
+      (edit.field === "reasoningEffort" ||
+        edit.field === "sandboxLevel" ||
+        edit.field === "permissionMode" ||
+        edit.field === "reasoningEnabled" ||
+        edit.field === "preserveThinking" ||
+        edit.field === "fastMode" ||
+        edit.field === "skillsOn" ||
+        edit.field === "skillOverrides" ||
+        isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
         ? edit.value
@@ -2332,7 +2496,7 @@ function captureThreadScopedEdit(
 ): boolean {
   if (!isThreadOwnedSettingKey(field)) return false;
   const threadId = useChatRuntimeStore.getState().activeThreadId;
-  if (threadId === null) return false;
+  if (threadId === null || isDraftThreadId(threadId)) return false;
   // Both ids: until the snapshot arrives the store still holds the old values.
   if (threadId === threadScopedSettingsThreadId) {
     if (isThreadSamplingEditMarker(field) && typeof value === "boolean") {
@@ -2343,6 +2507,46 @@ function captureThreadScopedEdit(
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
         reasoningEffort: value as ReasoningEffort,
+      };
+    }
+    if (field === "sandboxLevel" && (value === "high" || value === "low")) {
+      activeThreadScopedSettings = {
+        ...activeThreadScopedSettings,
+        sandboxLevel: value,
+      };
+    }
+    if (
+      field === "permissionMode" &&
+      (value === "ask" || value === "auto" || value === "off")
+    ) {
+      activeThreadScopedSettings = {
+        ...activeThreadScopedSettings,
+        permissionMode: value,
+      };
+    }
+    if (field === "skillsOn" && (typeof value === "boolean" || value === null)) {
+      activeThreadHasSkillsOn = true;
+      activeThreadScopedSettings = {
+        ...activeThreadScopedSettings,
+        skillsOn: value,
+      };
+    }
+    if (field === "skillOverrides" && isPlainObject(value)) {
+      activeThreadHasSkillOverrides = true;
+      activeThreadScopedSettings = {
+        ...activeThreadScopedSettings,
+        skillOverrides: { ...(value as Record<string, boolean>) },
+      };
+    }
+    if (
+      (field === "reasoningEnabled" ||
+        field === "preserveThinking" ||
+        field === "fastMode") &&
+      typeof value === "boolean"
+    ) {
+      activeThreadScopedSettings = {
+        ...activeThreadScopedSettings,
+        [field]: value,
       };
     }
     if (isClampedPillKey(field) && typeof value === "boolean") {
@@ -2478,16 +2682,19 @@ export function loadSandboxLevel(): SandboxLevel {
   return normalizeSandboxLevel(readStorageValue(CHAT_SANDBOX_LEVEL_KEY));
 }
 
-function loadPermissionMode(): PermissionMode {
+function loadPermissionMode(): Exclude<PermissionMode, "full"> {
   return normalizeStoredPermissionMode(
     readStorageValue(CHAT_PERMISSION_MODE_KEY),
     loadOptionalBool(CHAT_CONFIRM_TOOL_CALLS_KEY),
   );
 }
 
-function savePermissionMode(mode: PermissionMode): void {
-  rememberFullAccess(mode === "full");
+function savePermissionMode(
+  mode: PermissionMode,
+  allowGlobalFullAccessReset = false,
+): void {
   if (mode === "full") return;
+  if (allowGlobalFullAccessReset) rememberFullAccess(false);
   persistSetting(CHAT_PERMISSION_MODE_KEY, mode);
 }
 
@@ -2555,7 +2762,12 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
       params[key] = undefined;
     }
   }
-  return { ...state, ...owned, params: params as unknown as T["params"] };
+  return {
+    ...state,
+    ...owned,
+    skillOverrides: { ...(state.skillOverrides ?? {}) },
+    params: params as unknown as T["params"],
+  };
 }
 
 /** `run`, which carries the model `live` just loaded, with what that load sets: pill clamps, its effort pin, Think, unowned sampling. */
@@ -3060,11 +3272,15 @@ type ChatRuntimeStore = {
   /** A newer explicit permission choice wins over a delayed approval response. */
   chatPermissionChoiceVersion: number;
   chatFullAccessPreviousMode: Exclude<PermissionMode, "full"> | null;
+  /** Full access chosen on an unsent new-chat draft; promoted on first send and cleared on switch. */
+  chatFullAccessDraft: boolean;
   /** In-memory grants only: never saved in defaults, thread snapshots or browser storage. */
   chatFullAccessGrants: ChatFullAccessGrants;
   chatFullAccessPendingRunId: string | null;
   chatFullAccessThreadByRunId: Record<string, string>;
   sandboxLevel: SandboxLevel;
+  skillsOn: boolean | null;
+  skillOverrides: Record<string, boolean>;
   /** Whether the bypass warning dialog is open. Lifted out of the composer menu so confirming
    *  it does not leave the menu frozen. */
   bypassConfirmOpen: boolean;
@@ -3346,6 +3562,7 @@ type ChatRuntimeStore = {
   clearUnadoptedChatFullAccessRun: (runId: string) => void;
   clearChatFullAccessGrants: () => void;
   setSandboxLevel: (level: SandboxLevel) => void;
+  setDefaultSandboxLevel: (level: SandboxLevel) => void;
   setBypassConfirmOpen: (open: boolean) => void;
   allowToolAlways: (sessionId: string, toolName: string) => void;
   setToolConfirmation: (
@@ -4456,6 +4673,15 @@ function setScalarSettingVersion<K extends ScalarSettingKey>(
         reasoningEffort: value as ReasoningEffort,
       };
     }
+    if (key === "preserveThinking") {
+      notePreserveThinkingPreference(value as boolean);
+      if (globalThreadScopedDefaults !== null) {
+        globalThreadScopedDefaults = {
+          ...globalThreadScopedDefaults,
+          preserveThinking: value as boolean,
+        };
+      }
+    }
     scalarSettingMutationVersions[key] += 1;
     saveSettingsPatch({ [key]: value });
   };
@@ -5066,10 +5292,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   permissionMode: INITIAL_PERMISSION_MODE,
   chatPermissionChoiceVersion: 0,
   chatFullAccessPreviousMode: null,
+  chatFullAccessDraft: false,
   chatFullAccessGrants: {},
   chatFullAccessPendingRunId: null,
   chatFullAccessThreadByRunId: {},
   sandboxLevel: loadSandboxLevel(),
+  skillsOn: useSkillsSwitchStore.getState().globalOn,
+  skillOverrides: {},
   bypassConfirmOpen: false,
   alwaysAllowToolsBySession: new Map<string, Set<string>>(),
   toolConfirmations: {},
@@ -5658,45 +5887,68 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         runOwnerByThreadId: nextOwner,
       };
     }),
-  adoptDefaultThreadRun: (threadId) =>
+  adoptDefaultThreadRun: (threadId) => {
+    let adoptedDraft = false;
+    let draftUnderlying: Exclude<PermissionMode, "full"> | undefined;
     set((state) => {
       const key = "__default";
       if (!threadId || threadId === key) return state;
-      // Two first turns can share "__default"; moving wholesale could hand over a sibling's handle.
-      if ((state.runOwnerByThreadId[key]?.length ?? 0) > 1) return state;
       const moved: Partial<ChatRuntimeStore> = {};
-      const move = <T,>(
-        map: Record<string, T>,
-        name: keyof ChatRuntimeStore,
-      ) => {
-        const entry = map[key];
-        if (entry === undefined || map[threadId] !== undefined) return;
-        const next = { ...map };
-        delete next[key];
-        next[threadId] = entry;
-        (moved as Record<string, unknown>)[name as string] = next;
-      };
-      move(state.runningByThreadId, "runningByThreadId");
-      move(state.localRunByThreadId, "localRunByThreadId");
-      move(state.runOwnerByThreadId, "runOwnerByThreadId");
-      move(state.cancelByThreadId, "cancelByThreadId");
-      move(state.serverCancelByThreadId, "serverCancelByThreadId");
-      move(state.toolStatusByThreadId, "toolStatusByThreadId");
-      move(
-        state.activeDiffusionCanvasByThreadId,
-        "activeDiffusionCanvasByThreadId",
-      );
-      move(state.liveGenerationByThreadId, "liveGenerationByThreadId");
-      // Its parked calls too, or the row never trades its spinner for the approval mark.
-      if (moved.runningByThreadId) {
-        const confirmations = adoptFirstTurnConfirmations(
-          state.toolConfirmations,
-          threadId,
+      // Two first turns can share "__default"; moving wholesale could hand over a sibling's handle.
+      if ((state.runOwnerByThreadId[key]?.length ?? 0) <= 1) {
+        const move = <T,>(
+          map: Record<string, T>,
+          name: keyof ChatRuntimeStore,
+        ) => {
+          const entry = map[key];
+          if (entry === undefined || map[threadId] !== undefined) return;
+          const next = { ...map };
+          delete next[key];
+          next[threadId] = entry;
+          (moved as Record<string, unknown>)[name as string] = next;
+        };
+        move(state.runningByThreadId, "runningByThreadId");
+        move(state.localRunByThreadId, "localRunByThreadId");
+        move(state.runOwnerByThreadId, "runOwnerByThreadId");
+        move(state.cancelByThreadId, "cancelByThreadId");
+        move(state.serverCancelByThreadId, "serverCancelByThreadId");
+        move(state.toolStatusByThreadId, "toolStatusByThreadId");
+        move(
+          state.activeDiffusionCanvasByThreadId,
+          "activeDiffusionCanvasByThreadId",
         );
-        if (confirmations) moved.toolConfirmations = confirmations;
+        move(state.liveGenerationByThreadId, "liveGenerationByThreadId");
+        // Its parked calls too, or the row never trades its spinner for the approval mark.
+        if (moved.runningByThreadId) {
+          const confirmations = adoptFirstTurnConfirmations(
+            state.toolConfirmations,
+            threadId,
+          );
+          if (confirmations) moved.toolConfirmations = confirmations;
+        }
+      }
+      if (state.chatFullAccessDraft) {
+        adoptedDraft = true;
+        draftUnderlying =
+          state.chatFullAccessPreviousMode ?? loadPermissionMode();
+        const runId = `menu:${threadId}`;
+        moved.chatFullAccessDraft = false;
+        moved.chatFullAccessGrants = {
+          ...state.chatFullAccessGrants,
+          [runId]: {
+            runId,
+            threadId,
+            sessionId: runId,
+            choiceVersion: state.chatPermissionChoiceVersion,
+          },
+        };
       }
       return Object.keys(moved).length > 0 ? moved : state;
-    }),
+    });
+    if (adoptedDraft && getFullAccessAllowed()) {
+      saveChatFullAccess(threadId, true, false, draftUnderlying);
+    }
+  },
   runKeyForOwner: (fallbackKey, owner) => {
     for (const [key, entries] of Object.entries(get().runOwnerByThreadId)) {
       if (entries.some((e) => e.owner === owner)) return key;
@@ -5881,12 +6133,28 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   // Re-apply the incoming thread's usage: background runs never wrote the visible value.
   setActiveThreadId: (activeThreadId) =>
     set((state) => {
-      if (activeThreadId) chatFullAccessDecidedSinceOpen.delete(activeThreadId);
+      if (activeThreadId && !isDraftThreadId(activeThreadId)) {
+        chatFullAccessDecidedSinceOpen.delete(activeThreadId);
+      }
       const own = activeThreadId
         ? (state.contextUsageByThreadId[activeThreadId] ?? null)
         : null;
+      const keepDraftOnSameNewChat =
+        state.chatFullAccessDraft &&
+        state.activeThreadId === null &&
+        activeThreadId !== null &&
+        isDraftThreadId(activeThreadId);
+      const nextDraft = keepDraftOnSameNewChat ? true : false;
+      const targetForGrants = isDraftThreadId(activeThreadId) ? null : activeThreadId;
       return {
-        ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
+        ...(keepDraftOnSameNewChat
+          ? {}
+          : chatFullAccessPermissionPatch(
+              state,
+              state.chatFullAccessGrants,
+              targetForGrants,
+            )),
+        chatFullAccessDraft: nextDraft,
         activeThreadId,
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,
@@ -5896,6 +6164,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   applyThreadScopedSettings: (threadId, settings, options) => {
     const savedFullAccess = (settings as { fullAccess?: unknown } | null | undefined)?.fullAccess;
+    let appliedSkillsOn = getGlobalSkillsOn();
+    let appliedSkillOverrides: Record<string, boolean> | null = null;
     set((state) => {
       settings = normalizeSavedThreadScopedSettings(settings);
       if (threadId !== null) retireFailedThreadFields(threadId);
@@ -5904,6 +6174,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const heldFields = new Set<string>();
       const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
+      let heldReasoningEnabled: boolean | undefined;
+      let heldPreserveThinking: boolean | undefined;
+      let heldFastMode: boolean | undefined;
+      let heldSandboxLevel: SandboxLevel | undefined;
+      let heldPermissionMode: Exclude<PermissionMode, "full"> | undefined;
+      let heldSkillsOn: boolean | null | undefined;
+      let heldSkillOverrides: Record<string, boolean> | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
       if (threadId !== null && threadId === pendingPairingThreadId) {
         for (const edit of heldThreadScopedEdits) {
@@ -5914,6 +6191,30 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           if (edit.field === "reasoningEffort" && edit.value !== undefined) {
             heldEffort = edit.value as ReasoningEffort;
           }
+          if (edit.field === "reasoningEnabled" && typeof edit.value === "boolean") {
+            heldReasoningEnabled = edit.value;
+          }
+          if (edit.field === "preserveThinking" && typeof edit.value === "boolean") {
+            heldPreserveThinking = edit.value;
+          }
+          if (edit.field === "fastMode" && typeof edit.value === "boolean") {
+            heldFastMode = edit.value;
+          }
+          if (edit.field === "sandboxLevel" && (edit.value === "high" || edit.value === "low")) {
+            heldSandboxLevel = edit.value;
+          }
+          if (
+            edit.field === "permissionMode" &&
+            (edit.value === "ask" || edit.value === "auto" || edit.value === "off")
+          ) {
+            heldPermissionMode = edit.value;
+          }
+          if (edit.field === "skillsOn" && (typeof edit.value === "boolean" || edit.value === null)) {
+            heldSkillsOn = edit.value;
+          }
+          if (edit.field === "skillOverrides" && isPlainObject(edit.value)) {
+            heldSkillOverrides = { ...(edit.value as Record<string, boolean>) };
+          }
           if (
             isClampedPillKey(edit.field) &&
             typeof edit.value === "boolean"
@@ -5921,7 +6222,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             heldPills[edit.field] = edit.value;
           }
         }
+        if (heldSkillOverridesOp !== null) {
+          heldSkillOverrides = heldSkillOverridesOp.replace
+            ? { ...heldSkillOverridesOp.entries }
+            : {
+                ...(settings?.skillOverrides ?? {}),
+                ...heldSkillOverridesOp.entries,
+              };
+        }
         heldThreadScopedEdits = [];
+        heldSkillOverridesOp = null;
         pendingPairingThreadId = null;
         pairingWindowDefaultsThreadId = null;
         closeThreadScopedPairingGate(threadId);
@@ -5935,6 +6245,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // The updater's return merges last, so set the flag here rather than trusting earlier calls.
       const pending = pendingPairingThreadId !== null;
       if (threadScopedSettingsThreadId === null && threadId === null) {
+        activeThreadHasSkillsOn = false;
+        activeThreadHasSkillOverrides = false;
+        appliedSkillsOn = useSkillsSwitchStore.getState().globalOn;
+        appliedSkillOverrides = null;
         return state.threadScopedSettingsPending === pending
           ? state
           : { ...state, threadScopedSettingsPending: pending };
@@ -5975,6 +6289,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
       inheritsSystemPrompt = threadId !== null && stored?.systemPrompt === undefined &&
         !heldFields.has("systemPrompt");
+      if (threadId === null) {
+        activeThreadHasSkillsOn = false;
+        activeThreadHasSkillOverrides = false;
+      } else {
+        activeThreadHasSkillsOn =
+          stored?.skillsOn !== undefined || heldFields.has("skillsOn") || stored === null;
+        activeThreadHasSkillOverrides =
+          stored?.skillOverrides !== undefined ||
+          heldFields.has("skillOverrides") ||
+          (stored === null && globalThreadScopedDefaults?.skillOverrides !== undefined);
+      }
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};
@@ -6015,8 +6340,58 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           } else if (key === "reasoningEffort" && heldEffort !== undefined) {
             applied[key] = heldEffort;
             activeThreadScopedSettings = { ...activeThreadScopedSettings, reasoningEffort: heldEffort };
-            if (pinOwnsLiveReasoningEffort(state)) effortDisplacedByPin = heldEffort;
-            else nextState.reasoningEffort = heldEffort;
+            effortDisplacedByPin = null;
+            const nextEffort = clampThreadReasoningEffort(state, heldEffort);
+            if (state.reasoningEffort !== nextEffort) {
+              nextState.reasoningEffort = nextEffort;
+            }
+          } else if (key === "reasoningEnabled" && heldReasoningEnabled !== undefined) {
+            applied[key] = heldReasoningEnabled;
+            activeThreadScopedSettings = { ...activeThreadScopedSettings, reasoningEnabled: heldReasoningEnabled };
+            if (state.reasoningEnabled !== heldReasoningEnabled) {
+              nextState.reasoningEnabled = heldReasoningEnabled;
+            }
+          } else if (key === "preserveThinking" && heldPreserveThinking !== undefined) {
+            applied[key] = heldPreserveThinking;
+            activeThreadScopedSettings = { ...activeThreadScopedSettings, preserveThinking: heldPreserveThinking };
+            if (state.preserveThinking !== heldPreserveThinking) {
+              nextState.preserveThinking = heldPreserveThinking;
+            }
+          } else if (key === "fastMode" && heldFastMode !== undefined) {
+            applied[key] = heldFastMode;
+            activeThreadScopedSettings = { ...activeThreadScopedSettings, fastMode: heldFastMode };
+            if (state.params.fastMode !== heldFastMode) {
+              paramsPatch.fastMode = heldFastMode;
+            }
+          } else if (key === "sandboxLevel" && heldSandboxLevel !== undefined) {
+            applied[key] = heldSandboxLevel;
+            activeThreadScopedSettings = { ...activeThreadScopedSettings, sandboxLevel: heldSandboxLevel };
+            nextState.sandboxLevel = heldSandboxLevel;
+          } else if (key === "permissionMode" && heldPermissionMode !== undefined) {
+            applied[key] = heldPermissionMode;
+            activeThreadScopedSettings = { ...activeThreadScopedSettings, permissionMode: heldPermissionMode };
+            if (state.permissionMode === "full") {
+              if (state.chatFullAccessPreviousMode !== null) {
+                nextState.chatFullAccessPreviousMode = heldPermissionMode;
+              }
+            } else {
+              nextState.permissionMode = heldPermissionMode;
+            }
+          } else if (key === "skillsOn" && heldSkillsOn !== undefined) {
+            applied[key] = heldSkillsOn;
+            activeThreadScopedSettings = { ...activeThreadScopedSettings, skillsOn: heldSkillsOn };
+            appliedSkillsOn = heldSkillsOn;
+            if (state.skillsOn !== heldSkillsOn) {
+              target.skillsOn = heldSkillsOn;
+            }
+          } else if (key === "skillOverrides" && heldSkillOverrides !== undefined) {
+            const copy = { ...heldSkillOverrides };
+            applied[key] = copy;
+            activeThreadScopedSettings = { ...activeThreadScopedSettings, skillOverrides: copy };
+            appliedSkillOverrides = copy;
+            if (!isSameThreadScopedValue(copy, state.skillOverrides)) {
+              target.skillOverrides = copy;
+            }
           } else {
             applied[key] = readThreadScopedValue(state, key);
           }
@@ -6028,16 +6403,57 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             stored?.permissionMode ??
             globalThreadScopedDefaults?.permissionMode ??
             loadPermissionMode();
-          if (underneath !== "full") {
-            applied[key] = underneath;
-            if (state.chatFullAccessPreviousMode !== null) nextState.chatFullAccessPreviousMode = underneath;
+          applied[key] = underneath;
+          if (state.chatFullAccessPreviousMode !== null) nextState.chatFullAccessPreviousMode = underneath;
+          continue;
+        }
+        if (key === "skillsOn") {
+          const nextSkillsOn =
+            threadId === null
+              ? (globalThreadScopedDefaults?.skillsOn ?? getGlobalSkillsOn() ?? null)
+              : stored?.skillsOn !== undefined
+                ? stored.skillsOn
+                : (globalThreadScopedDefaults?.skillsOn ?? getGlobalSkillsOn() ?? null);
+          if (stored === null || stored?.skillsOn !== undefined) {
+            applied.skillsOn = nextSkillsOn;
+          }
+          appliedSkillsOn = nextSkillsOn;
+          if (state.skillsOn !== nextSkillsOn) {
+            target.skillsOn = nextSkillsOn;
+          }
+          continue;
+        }
+        if (key === "skillOverrides") {
+          const nextOverrides =
+            threadId !== null && stored?.skillOverrides !== undefined
+              ? { ...stored.skillOverrides }
+              : threadId !== null &&
+                  stored === null &&
+                  globalThreadScopedDefaults?.skillOverrides !== undefined
+                ? { ...globalThreadScopedDefaults.skillOverrides }
+                : {};
+          if (
+            threadId !== null &&
+            (stored?.skillOverrides !== undefined ||
+              (stored === null && globalThreadScopedDefaults?.skillOverrides !== undefined))
+          ) {
+            applied.skillOverrides = nextOverrides;
+            appliedSkillOverrides = nextOverrides;
+          } else {
+            appliedSkillOverrides = null;
+          }
+          if (!isSameThreadScopedValue(nextOverrides, state.skillOverrides)) {
+            target.skillOverrides = nextOverrides;
           }
           continue;
         }
         // A key the snapshot omits falls back to the defaults, not to the outgoing chat's value.
         const value =
           modelDefaults &&
-          (isRecommendedSamplingKey(key) || key === "minPMode" || key === "repetitionPenalty") &&
+          (isRecommendedSamplingKey(key) ||
+            key === "minPMode" ||
+            key === "repetitionPenalty" ||
+            key === "fastMode") &&
           modelMemory?.[key] !== undefined
             ? modelDefaults[key]
             : firstSetThreadScopedValue(
@@ -6054,20 +6470,50 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           }
           continue;
         }
-        // The pin outranks the chat for as long as its model is selected, so the incoming level
-        // stays the chat's on record, recorded just above, but must not land in the store over
-        // the pin. Same shape as the "full" case: recorded, not applied.
+        // Without a thread-owned reasoningEffort, an active per-model pin sets the live effort
+        // while keeping the fallback default recorded underneath. When a saved thread DOES specify
+        // reasoningEffort, pinOwnsLiveReasoningEffort is false so the thread wins over the pin.
         if (key === "reasoningEffort" && pinOwnsLiveReasoningEffort(state)) {
           effortDisplacedByPin = value as ReasoningEffort;
+          const pinned = pinnedReasoningEffort(
+            state.params.checkpoint,
+            state.reasoningEffortLevels,
+          ) as ReasoningEffort | null;
+          if (pinned && state.reasoningEffort !== pinned) {
+            target[key] = pinned;
+          }
           continue;
         }
-        if (isSameThreadScopedValue(value, readThreadScopedValue(state, key))) {
+        if (key === "reasoningEffort" && stored?.reasoningEffort !== undefined) {
+          effortDisplacedByPin = null;
+        }
+        if (
+          key === "reasoningEnabled" &&
+          stored?.reasoningEnabled === undefined &&
+          state.supportsReasoning &&
+          !state.reasoningAlwaysOn &&
+          state.supportsReasoningOff
+        ) {
+          const pinnedThinking = pinnedReasoningEnabled(state.params.checkpoint);
+          if (pinnedThinking !== null) {
+            applied[key] = globalThreadScopedDefaults?.[key] ?? pinnedThinking;
+            if (state.reasoningEnabled !== pinnedThinking) {
+              target[key] = pinnedThinking;
+            }
+            continue;
+          }
+        }
+        const effectiveValue =
+          key === "reasoningEffort"
+            ? clampThreadReasoningEffort(state, value as ReasoningEffort)
+            : value;
+        if (isSameThreadScopedValue(effectiveValue, readThreadScopedValue(state, key))) {
           continue;
         }
         if (isThreadScopedParamKey(key)) {
           paramsPatch[key] = value;
         } else {
-          target[key] = value;
+          target[key] = effectiveValue;
         }
       }
       if (hasKeys(paramsPatch)) {
@@ -6106,6 +6552,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
     });
+    useSkillsSwitchStore.getState().syncLiveOn(appliedSkillsOn);
+    getSkillsCatalogBridge()?.setThreadSkillOverrides(appliedSkillOverrides);
     if (threadId !== null) restoreSavedChatFullAccess(threadId, savedFullAccess, options?.fromRemote);
     else applyRememberedModelPills(get());
   },
@@ -6462,7 +6910,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         preserveThinking,
         state.preserveThinking,
       );
-      notePreserveThinkingPreference(preserveThinking);
       return {
         preserveThinking,
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
@@ -6527,9 +6974,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         deepResearchEnabled,
       );
       const permissionMode =
-        threadScopedOverride("permissionMode") ?? loadPermissionMode();
+        state.chatFullAccessPreviousMode ??
+        threadScopedOverride("permissionMode") ??
+        loadPermissionMode();
       if (deepResearchEnabled) {
-        rememberFullAccess(false);
+        if (isDraftThreadId(state.activeThreadId)) rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
@@ -6548,6 +6997,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             bypassPermissions: false,
             permissionMode,
             chatFullAccessPreviousMode: null,
+            chatFullAccessDraft: false,
             chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
             chatFullAccessPendingRunId: null,
             chatFullAccessGrants: revokeChatFullAccessAndForget(state),
@@ -6636,7 +7086,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         };
       }
       const permissionMode: PermissionMode = confirmToolCalls ? "ask" : "off";
-      savePermissionMode(permissionMode);
+      savePermissionMode(permissionMode, isDraftThreadId(state.activeThreadId));
       return {
         confirmToolCalls,
         permissionMode,
@@ -6646,18 +7096,73 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setSandboxLevel: (sandboxLevel) =>
     set((state) => {
-      saveString(CHAT_SANDBOX_LEVEL_KEY, sandboxLevel);
-      return { sandboxLevel, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 };
+      const normalized = normalizeSandboxLevel(sandboxLevel);
+      saveString(CHAT_SANDBOX_LEVEL_KEY, normalized);
+      return {
+        sandboxLevel: normalized,
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      };
     }),
-  setPermissionMode: (permissionMode) =>
+  setDefaultSandboxLevel: (sandboxLevel) => {
+    const normalized = normalizeSandboxLevel(sandboxLevel);
+    persistGlobalSetting(CHAT_SANDBOX_LEVEL_KEY, normalized);
+    if (globalThreadScopedDefaults !== null) {
+      globalThreadScopedDefaults = { ...globalThreadScopedDefaults, sandboxLevel: normalized };
+    }
+    if (pairingWindowDefaults !== null) {
+      pairingWindowDefaults = { ...pairingWindowDefaults, sandboxLevel: normalized };
+    }
+    if (isHeldThreadScopedField("sandboxLevel")) {
+      hydratedDefaultsByHeldField.set("sandboxLevel", normalized);
+    }
+    get().setSandboxLevel(normalized);
+  },
+  setPermissionMode: (permissionMode) => {
+    let grantedThread: {
+      threadId: string;
+      underlying: Exclude<PermissionMode, "full">;
+    } | null = null;
     set((state) => {
-      savePermissionMode(permissionMode);
+      const isDraft = isDraftThreadId(state.activeThreadId);
       if (permissionMode === "full") {
-        // Full access sends confirm_tool_calls=false; keep the store flag in sync.
-        saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+        if (!getFullAccessAllowed()) return state;
+        const underlying: Exclude<PermissionMode, "full"> =
+          state.permissionMode === "full"
+            ? (state.chatFullAccessPreviousMode ??
+               activeThreadScopedSettings?.permissionMode ??
+               globalThreadScopedDefaults?.permissionMode ??
+               loadPermissionMode())
+            : state.permissionMode;
+        if (!isDraft && state.activeThreadId) {
+          const threadId = state.activeThreadId;
+          const runId = `menu:${threadId}`;
+          const grants: ChatFullAccessGrants = {
+            ...state.chatFullAccessGrants,
+            [runId]: {
+              runId,
+              threadId,
+              sessionId: runId,
+              choiceVersion: state.chatPermissionChoiceVersion + 1,
+            },
+          };
+          grantedThread = { threadId, underlying };
+          return {
+            ...withChatFullAccess(
+              { ...state, permissionMode: underlying, chatFullAccessPreviousMode: null },
+              grants,
+              threadId,
+            ),
+            chatFullAccessGrants: grants,
+            chatFullAccessDraft: false,
+            codeToolsDeclinedUnderFullAccess: codeDeclinedOnEnteringFullAccess(state),
+            chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
+            queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+          };
+        }
         return {
-          permissionMode,
-          chatFullAccessPreviousMode: null,
+          permissionMode: "full",
+          chatFullAccessPreviousMode: underlying,
+          chatFullAccessDraft: true,
           bypassPermissions: true,
           confirmToolCalls: false,
           deepResearchEnabled: false,
@@ -6666,12 +7171,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
         };
       }
+      savePermissionMode(permissionMode, isDraft);
       const confirmToolCalls =
         permissionMode === "ask" || permissionMode === "auto";
       saveBool(CHAT_CONFIRM_TOOL_CALLS_KEY, confirmToolCalls);
       return {
         permissionMode,
         chatFullAccessPreviousMode: null,
+        chatFullAccessDraft: false,
         chatFullAccessPendingRunId: null,
         chatFullAccessGrants: revokeChatFullAccessAndForget(state),
         bypassPermissions: false,
@@ -6680,11 +7187,31 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       };
-    }),
+    });
+    if (grantedThread && getFullAccessAllowed()) {
+      const { threadId, underlying } = grantedThread as {
+        threadId: string;
+        underlying: Exclude<PermissionMode, "full">;
+      };
+      saveChatFullAccess(threadId, true, false, underlying);
+    }
+  },
   setDefaultPermissionMode: (permissionMode) => {
     // Saved first: Settings reads the default back when the store notifies.
     if (permissionMode === "full") {
-      get().setPermissionMode(permissionMode);
+      rememberFullAccess(true);
+      saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+      set((state) => ({
+        permissionMode: "full",
+        chatFullAccessPreviousMode: null,
+        chatFullAccessDraft: false,
+        bypassPermissions: true,
+        confirmToolCalls: false,
+        deepResearchEnabled: false,
+        codeToolsDeclinedUnderFullAccess: codeDeclinedOnEnteringFullAccess(state),
+        chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      }));
       return;
     }
     rememberFullAccess(false);
@@ -6714,6 +7241,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           bypassPermissions,
           permissionMode: "full" as PermissionMode,
           chatFullAccessPreviousMode: null,
+          chatFullAccessDraft: false,
           confirmToolCalls: false,
           deepResearchEnabled: false,
           codeToolsDeclinedUnderFullAccess: codeDeclinedOnEnteringFullAccess(state),
@@ -6727,6 +7255,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         bypassPermissions,
         permissionMode,
         chatFullAccessPreviousMode: null,
+        chatFullAccessDraft: false,
         chatFullAccessPendingRunId: null,
         chatFullAccessGrants: revokeChatFullAccessAndForget(state),
         confirmToolCalls: permissionMode === "ask" || permissionMode === "auto",
@@ -6792,11 +7321,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   clearChatFullAccessGrants: () =>
     set((state) => {
-      const permissions = withChatFullAccess(state, {}, state.activeThreadId);
+      const permissions = withChatFullAccess(
+        state,
+        {},
+        isDraftThreadId(state.activeThreadId) ? null : state.activeThreadId,
+      );
       return {
         chatFullAccessGrants: {},
         chatFullAccessPendingRunId: null,
         chatFullAccessThreadByRunId: {},
+        chatFullAccessDraft: false,
         permissionMode: permissions.permissionMode,
         bypassPermissions: permissions.bypassPermissions,
         confirmToolCalls: permissions.confirmToolCalls,
@@ -7430,10 +7964,139 @@ const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
   reconcileMcpToolCallCap,
 );
 const unsubscribeModelPills = useChatRuntimeStore.subscribe(reconcileModelPills);
+
+function isSavedSkillThreadTarget(state: ChatRuntimeStore): boolean {
+  const threadId = state.activeThreadId;
+  return (
+    threadId !== null &&
+    !isDraftThreadId(threadId) &&
+    (threadId === threadScopedSettingsThreadId ||
+      threadId === pendingPairingThreadId)
+  );
+}
+
+const unregisterThreadSkillsHandler = registerThreadSkillsHandler({
+  setOn: (on) => {
+    const state = useChatRuntimeStore.getState();
+    if (!isSavedSkillThreadTarget(state)) return false;
+    useChatRuntimeStore.setState((current) => ({
+      skillsOn: on,
+      queuedSettingsEpoch: current.queuedSettingsEpoch + 1,
+    }));
+    captureThreadScopedEdit("skillsOn", null, on);
+    useSkillsSwitchStore.getState().syncLiveOn(on);
+    getSkillsCatalogBridge()?.invalidateContextUsage();
+    return true;
+  },
+  onGlobalChange: (globalOn) => {
+    useChatRuntimeStore.setState((current) => ({
+      skillsOn: globalOn,
+      queuedSettingsEpoch: current.queuedSettingsEpoch + 1,
+    }));
+  },
+  setSkillEnabled: async (name, enabled) => {
+    const bridge = getSkillsCatalogBridge();
+    if (!bridge || !isSavedSkillThreadTarget(useChatRuntimeStore.getState())) {
+      return null;
+    }
+    if (!bridge.isInitialized()) {
+      await bridge.listSkills().catch(() => []);
+    }
+    if (!isSavedSkillThreadTarget(useChatRuntimeStore.getState())) {
+      return null;
+    }
+    const target = bridge
+      .getBaseSkills()
+      .find((skill) => skill.valid && !skill.shadowed && skill.name === name);
+    if (!target) {
+      throw new Error(`Skill '${name}' was not found.`);
+    }
+    const currentState = useChatRuntimeStore.getState();
+    const nextOverrides: Record<string, boolean> = {
+      ...(currentState.skillOverrides ?? {}),
+      [name]: enabled,
+    };
+    const activeId = currentState.activeThreadId;
+    if (activeId !== null && activeId === pendingPairingThreadId) {
+      heldSkillOverridesOp = heldSkillOverridesOp
+        ? {
+            replace: heldSkillOverridesOp.replace,
+            entries: { ...heldSkillOverridesOp.entries, [name]: enabled },
+          }
+        : { replace: false, entries: { [name]: enabled } };
+    }
+    useChatRuntimeStore.setState((current) => ({
+      skillOverrides: nextOverrides,
+      queuedSettingsEpoch: current.queuedSettingsEpoch + 1,
+    }));
+    captureThreadScopedEdit("skillOverrides", null, nextOverrides);
+    bridge.setThreadSkillOverrides(nextOverrides);
+    bridge.invalidateContextUsage();
+    if (enabled) {
+      useSkillsSwitchStore.getState().setOn(true);
+    }
+    return { ...target, enabled };
+  },
+  setAllSkillsEnabled: async (enabled) => {
+    const bridge = getSkillsCatalogBridge();
+    if (!bridge || !isSavedSkillThreadTarget(useChatRuntimeStore.getState())) {
+      return null;
+    }
+    if (!bridge.isInitialized()) {
+      await bridge.listSkills().catch(() => []);
+    }
+    if (!isSavedSkillThreadTarget(useChatRuntimeStore.getState())) {
+      return null;
+    }
+    const base = bridge.getBaseSkills();
+    const currentState = useChatRuntimeStore.getState();
+    const nextOverrides: Record<string, boolean> = {};
+    if (enabled !== null) {
+      for (const skill of base) {
+        if (!skill.valid || skill.shadowed) continue;
+        if (!isValidSkillOverrideName(skill.name)) continue;
+        nextOverrides[skill.name] = enabled;
+      }
+      for (const name of Object.keys(currentState.skillOverrides ?? {})) {
+        if (isValidSkillOverrideName(name)) {
+          nextOverrides[name] = enabled;
+        }
+      }
+    }
+    const activeId = currentState.activeThreadId;
+    if (activeId !== null && activeId === pendingPairingThreadId) {
+      heldSkillOverridesOp = { replace: true, entries: { ...nextOverrides } };
+    }
+    useChatRuntimeStore.setState((current) => ({
+      skillOverrides: nextOverrides,
+      queuedSettingsEpoch: current.queuedSettingsEpoch + 1,
+    }));
+    captureThreadScopedEdit("skillOverrides", null, nextOverrides);
+    bridge.setThreadSkillOverrides(nextOverrides);
+    bridge.invalidateContextUsage();
+    if (enabled !== false) {
+      useSkillsSwitchStore.getState().setOn(enabled);
+    }
+    return base.map((skill) =>
+      skill.valid && !skill.shadowed && Object.prototype.hasOwnProperty.call(nextOverrides, skill.name)
+        ? { ...skill, enabled: nextOverrides[skill.name] }
+        : skill,
+    );
+  },
+  onBaseSkillsUpdated: () => {
+    if (threadScopedSettingsThreadId === null) {
+      useChatRuntimeStore.setState((current) => ({
+        queuedSettingsEpoch: current.queuedSettingsEpoch + 1,
+      }));
+    }
+  },
+});
+
 if (import.meta.hot) {
   import.meta.hot.dispose(unsubscribeHfTokenMirror);
   import.meta.hot.dispose(unsubscribeMcpToolCallCap);
   import.meta.hot.dispose(unsubscribeModelPills);
+  import.meta.hot.dispose(unregisterThreadSkillsHandler);
   import.meta.hot.dispose(() => {
     window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
     window.removeEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);

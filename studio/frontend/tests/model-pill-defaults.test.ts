@@ -219,8 +219,9 @@ test("Full access and incognito turning Research off do not rewrite the model's 
   state.setModel(MODEL_A);
   state.open("chat-a");
   state().setPermissionMode("full");
-  state.open(null);
   assert.equal(state().deepResearchEnabled, false, "not on under Full access");
+  state.open(null);
+  assert.equal(state().deepResearchEnabled, true, "new chat restores remembered default");
   state().setPermissionMode("auto");
   state().setIncognito(true);
   state().setIncognito(false);

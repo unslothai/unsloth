@@ -397,7 +397,11 @@ function PermissionsSection() {
           />
         </SettingsRow>
       ))}
-      <FullAccessConfirmDialog open={choice.confirmOpen} onOpenChange={choice.setConfirmOpen} />
+      <FullAccessConfirmDialog
+        open={choice.confirmOpen}
+        onOpenChange={choice.setConfirmOpen}
+        onConfirm={choice.confirmFullAccess}
+      />
     </SettingsSection>
   );
 }
@@ -406,7 +410,7 @@ function SandboxLevelSection() {
   const t = useT();
   const activePermission = useActivePermissionMode();
   const sandboxLevel = useChatRuntimeStore((s) => s.sandboxLevel);
-  const setSandboxLevel = useChatRuntimeStore((s) => s.setSandboxLevel);
+  const setSandboxLevel = useChatRuntimeStore((s) => s.setDefaultSandboxLevel);
   const capability = useSandboxCapability(sandboxLevel === "high");
   const { checked, disabled } = sandboxSwitchState(
     sandboxLevel,

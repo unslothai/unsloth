@@ -27,6 +27,8 @@ const QUEUED_SETTING_KEYS = [
   "permissionMode",
   "chatFullAccessPreviousMode",
   "sandboxLevel",
+  "skillsOn",
+  "skillOverrides",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "researchWebsitePolicy",
@@ -90,7 +92,12 @@ export function snapshotQueuedChatRunSettings(
     params: { ...state.params },
   } as QueuedChatRunSettings;
   for (const key of QUEUED_SETTING_KEYS) {
-    Object.assign(snapshot, { [key]: state[key] });
+    Object.assign(snapshot, {
+      [key]:
+        key === "skillOverrides" && state.skillOverrides
+          ? { ...state.skillOverrides }
+          : state[key],
+    });
   }
   if (options?.chatOwnedSamplingKeys) {
     snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];

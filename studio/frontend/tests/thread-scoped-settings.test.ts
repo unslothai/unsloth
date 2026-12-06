@@ -7,17 +7,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  MAX_SKILL_OVERRIDES,
+  THREAD_SCOPED_PARAM_KEYS,
   THREAD_SCOPED_SETTING_KEYS,
   hasThreadScopedSettings,
   isThreadOwnedSettingKey,
+  isThreadScopedParamKey,
   isThreadScopedSettingKey,
   sanitizeThreadScopedSettings,
+  withRunThreadScopedSettings,
 } from "../src/features/chat/utils/thread-scoped-settings.ts";
 
 test("a full snapshot survives the round trip", () => {
   const settings = sanitizeThreadScopedSettings({
     reasoningEnabled: true,
     reasoningEffort: "high",
+    preserveThinking: true,
+    fastMode: true,
     toolsEnabled: true,
     codeToolsEnabled: false,
     imageToolsEnabled: false,
@@ -25,6 +31,7 @@ test("a full snapshot survives the round trip", () => {
     deepResearchEnabled: false,
     mcpEnabledForChat: false,
     permissionMode: "auto",
+    sandboxLevel: "low",
     ragEnabled: true,
     ragSource: { type: "kb", kbId: "notes" },
     ragMode: "dense",
@@ -36,6 +43,8 @@ test("a full snapshot survives the round trip", () => {
   assert.deepEqual(settings, {
     reasoningEnabled: true,
     reasoningEffort: "high",
+    preserveThinking: true,
+    fastMode: true,
     toolsEnabled: true,
     codeToolsEnabled: false,
     imageToolsEnabled: false,
@@ -43,6 +52,7 @@ test("a full snapshot survives the round trip", () => {
     deepResearchEnabled: false,
     mcpEnabledForChat: false,
     permissionMode: "auto",
+    sandboxLevel: "low",
     ragEnabled: true,
     ragSource: { type: "kb", kbId: "notes" },
     ragMode: "dense",
@@ -64,6 +74,7 @@ test("out-of-contract values are dropped", () => {
   assert.deepEqual(
     sanitizeThreadScopedSettings({
       toolsEnabled: "yes",
+      sandboxLevel: "off",
       ragMode: "vector",
       ragTopK: 51,
       ragAutoInjectMinScore: 1.5,
@@ -206,4 +217,106 @@ test("the context and the model are not per-chat", () => {
     sanitizeThreadScopedSettings({ maxTokens: 4096, checkpoint: "some/model" }),
     {},
   );
+  assert.deepEqual(
+    sanitizeThreadScopedSettings({ sandboxLevel: "medium", permissionMode: "full" }),
+    {},
+  );
+  assert.deepEqual(sanitizeThreadScopedSettings({ sandboxLevel: "high" }), {
+    sandboxLevel: "high",
+  });
+});
+
+test("preserveThinking and fastMode are per-chat and validated strictly", () => {
+  assert.equal(isThreadScopedSettingKey("preserveThinking"), true);
+  assert.equal(isThreadScopedSettingKey("fastMode"), true);
+  assert.equal(isThreadScopedParamKey("fastMode"), true);
+  assert.equal(isThreadScopedParamKey("preserveThinking"), false);
+  assert.ok(THREAD_SCOPED_PARAM_KEYS.includes("fastMode"));
+  assert.deepEqual(
+    sanitizeThreadScopedSettings({
+      preserveThinking: "yes",
+      fastMode: 1,
+    }),
+    {},
+  );
+  assert.deepEqual(
+    sanitizeThreadScopedSettings({
+      preserveThinking: false,
+      fastMode: true,
+    }),
+    { preserveThinking: false, fastMode: true },
+  );
+  const merged = withRunThreadScopedSettings(
+    {
+      preserveThinking: false,
+      params: { fastMode: false, checkpoint: "live-model" },
+    },
+    {
+      preserveThinking: true,
+      params: { fastMode: true, checkpoint: "stale-model" },
+    },
+  );
+  assert.equal(merged.preserveThinking, true);
+  assert.equal(merged.params.fastMode, true);
+  assert.equal(merged.params.checkpoint, "live-model");
+});
+
+test("skillsOn and skillOverrides follow backend validation bounds and clone cleanly", () => {
+  assert.equal(isThreadScopedSettingKey("skillsOn"), true);
+  assert.equal(isThreadScopedSettingKey("skillOverrides"), true);
+  assert.equal(isThreadOwnedSettingKey("skillsOn"), true);
+  assert.equal(isThreadOwnedSettingKey("skillOverrides"), true);
+
+  assert.deepEqual(
+    sanitizeThreadScopedSettings({
+      skillsOn: "yes",
+      skillOverrides: "not-an-object",
+    }),
+    {},
+  );
+  assert.deepEqual(
+    sanitizeThreadScopedSettings({
+      skillsOn: null,
+      skillOverrides: {
+        "valid-skill": true,
+        con: false,
+        BadCase: true,
+        "double--dash": true,
+        "-leading": true,
+        "trailing-": true,
+        ["a".repeat(65)]: true,
+        "non-bool": 1,
+      },
+    }),
+    {
+      skillsOn: null,
+      skillOverrides: { "valid-skill": true },
+    },
+  );
+  assert.equal(hasThreadScopedSettings({ skillsOn: null }), true);
+  assert.equal(hasThreadScopedSettings({ skillOverrides: {} }), true);
+
+  const oversized: Record<string, boolean> = {};
+  for (let i = 0; i < MAX_SKILL_OVERRIDES + 5; i += 1) {
+    oversized[`skill-${i}`] = i % 2 === 0;
+  }
+  const capped = sanitizeThreadScopedSettings({ skillOverrides: oversized });
+  assert.equal(Object.keys(capped.skillOverrides ?? {}).length, MAX_SKILL_OVERRIDES);
+
+  const ownedOverrides = { alpha: false };
+  const merged = withRunThreadScopedSettings(
+    {
+      skillsOn: true,
+      skillOverrides: { beta: true },
+      params: { checkpoint: "live" },
+    },
+    {
+      skillsOn: false,
+      skillOverrides: ownedOverrides,
+      params: { checkpoint: "stale" },
+    },
+  );
+  assert.equal(merged.skillsOn, false);
+  assert.deepEqual(merged.skillOverrides, { alpha: false });
+  assert.notEqual(merged.skillOverrides, ownedOverrides);
 });

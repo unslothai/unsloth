@@ -147,6 +147,7 @@ import {
   beginThreadScopedPairing,
   codeToolsOn,
   commitHeldThreadScopedEditsToTheirThread,
+  registerDraftThreadIdSource,
   releaseHeldThreadScopedEdits,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
@@ -3651,11 +3652,15 @@ function ThreadNewChatSwitch({
 function NewThreadIdRegistrar(): null {
   const aui = useAui();
   // Register before passive effects read storage.
-  useLayoutEffect(
-    () =>
-      registerNewThreadIdSource(() => aui.threads().getState().newThreadId),
-    [aui],
-  );
+  useLayoutEffect(() => {
+    const readNewThreadId = () => aui.threads().getState().newThreadId;
+    const unregisterHistory = registerNewThreadIdSource(readNewThreadId);
+    const unregisterDraft = registerDraftThreadIdSource(readNewThreadId);
+    return () => {
+      unregisterHistory();
+      unregisterDraft();
+    };
+  }, [aui]);
   return null;
 }
 
