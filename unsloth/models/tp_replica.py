@@ -407,6 +407,8 @@ def gather_replica(
                     del full
                     continue
                 new = nn.Parameter(full.detach().to(device), requires_grad = param.requires_grad)
+                for owner, name in owners:
+                    tpn._tag_fp8_gathered(owner, name, new)
             else:
                 new = _full_params4bit(param, module, group, device, keep)
                 if not keep:
