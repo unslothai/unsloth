@@ -748,7 +748,7 @@ def _step_of(optimizer, p):
     except Exception:
         if not _traced():
             raise
-        # traced: no step value, so draw from a fixed seed (as torch's non-capturable optimizers bake theirs in)
+        # traced: no step value, so a fixed seed (as torch's non-capturable optimizers bake theirs in)
         return 0
 
 
@@ -795,7 +795,7 @@ class _Float32Step:
     def __enter__(self):
         p = self.p
         stepped = p.detach().float()
-        # traced: make_fx bakes a Parameter made here in as a constant (replays step stale values); JIT refuses it
+        # traced: make_fx bakes a Parameter in as a constant (replays step stale values); JIT refuses it
         copy = stepped if _traced() else torch.nn.Parameter(stepped)
         copy.grad = p.grad.float()
         state = self.optimizer.state
@@ -1181,7 +1181,7 @@ def _cpu_group(optimizer, group):
     if not _cpu_sr_enabled() or not hasattr(torch, "_fused_adamw_"):
         return False
     if _traced():
-        return False  # reads the counter on the host and may call native code: torch's route traces
+        return False  # host counter read and native calls: torch's route traces
     if group.get("differentiable") or group.get("capturable"):
         return False
     # GradScaler's found_inf: torch's float32 route keeps the overflow skip.

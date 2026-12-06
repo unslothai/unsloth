@@ -135,7 +135,7 @@ def _modes_active():
         except Exception:
             return True
     try:
-        # vmap / grad / functionalize: weights are wrapped tensors with no real data_ptr, so no raw-pointer launch
+        # vmap / grad / functionalize: wrapped tensors have no real data_ptr, so no raw-pointer launch
         level = getattr(getattr(torch._C, "_functorch", None), "maybe_current_level", None)
         if level is not None and level() is not None:
             return True
