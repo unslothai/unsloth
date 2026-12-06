@@ -196,7 +196,8 @@ def _priced_at(tmp_path, model_id, n):
     return charged
 
 
-def test_qwen4_launch_and_pricing_share_the_default_depth(tmp_path):
+def test_qwen4_launch_and_pricing_share_the_default_depth(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     depth, charged = _launched_and_priced(tmp_path / "default", Q4)
     assert depth == QWEN4_N
     assert charged == _priced_at(tmp_path, Q4, QWEN4_N)
