@@ -10,7 +10,7 @@ import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
 type ApiObject = Record<string, unknown>;
-type StudioVersions = {
+export type StudioVersions = {
   packageVersion: string | null;
   studioVersion: string | null;
 };
@@ -47,7 +47,8 @@ async function requestStudioVersions(
   return parseStudioVersions(data);
 }
 
-async function fetchStudioVersions(): Promise<StudioVersions> {
+// eslint-disable-next-line react-refresh/only-export-components
+export async function fetchStudioVersions(): Promise<StudioVersions> {
   try {
     const token = getAuthToken();
     const versions = await requestStudioVersions(token);
