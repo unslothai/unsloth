@@ -2559,6 +2559,24 @@ def test_route_fills_in_the_default_conditioning_cache_when_unset(client, dit_tr
         assert outputs_root().resolve() not in chosen.resolve().parents
 
 
+def test_route_accepts_a_stored_default_conditioning_cache_on_resume(
+    client, dit_train_host, monkeypatch
+):
+    # Resume replays the stored config, which holds the resolved default path.
+    r = client.post("/api/train/diffusion/start", json = {**_BODY, "model_family": "z-image"})
+    assert r.status_code == 200, r.text
+    stored = client._fake.started_with
+    r = client.post("/api/train/diffusion/start", json = stored)
+    assert r.status_code == 200, r.text
+    assert client._fake.started_with["cond_cache_dir"] == stored["cond_cache_dir"]
+
+    # Also when the default cache has been switched off since.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_TRAIN_COND_CACHE", "0")
+    r = client.post("/api/train/diffusion/start", json = stored)
+    assert r.status_code == 200, r.text
+    assert client._fake.started_with["cond_cache_dir"] == "off"
+
+
 def test_route_passes_an_off_conditioning_cache_through(client, dit_train_host, monkeypatch):
     # An explicit off value, and the env switch for the default, reach the trainer as "off" (never a directory).
     for value in ("off", "OFF", "none", "0"):
