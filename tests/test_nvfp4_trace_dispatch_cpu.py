@@ -289,3 +289,100 @@ def test_eager_guard_cost_is_small(N):
             check(X, packed, scale, global_scale)
         best = min(best, (time.perf_counter() - start) / 2000)
     assert best < 5e-6, f"{best * 1e6:.2f} us per call"
+
+
+def test_dequant_never_names_the_fake_device_to_the_driver(N, monkeypatch):
+    # torch.tensor(..., device = "cuda:7") and Python indexing (t[...]) set a device guard on the real driver: a
+    # 1 to 7 GPU host fails a fake cuda:7 trace there. The torch route uses neither on device tensors.
+    real_tensor, real_getitem = torch.tensor, torch.Tensor.__getitem__
+
+    def tensor(
+        *args,
+        device = None,
+        **kwargs,
+    ):
+        assert device is None or torch.device(device).type == "cpu", f"torch.tensor on {device}"
+        return real_tensor(*args, device = device, **kwargs)
+
+    def getitem(self, index):
+        assert self.device.type == "cpu", f"Python indexing on a {self.device} tensor"
+        return real_getitem(self, index)
+
+    mode = _fake_mode()
+    X, packed, scale, global_scale = _fake_cuda(
+        mode, torch.randn(2, 512, dtype = torch.bfloat16), *_weights()
+    )
+    monkeypatch.setattr(torch, "tensor", tensor)
+    monkeypatch.setattr(torch.Tensor, "__getitem__", getitem)
+    with mode:
+        W = N.nvfp4_dequantize(packed, scale, global_scale, torch.bfloat16)
+        Y = N.nvfp4_linear(X, packed, scale, global_scale)
+    assert W.shape == (128, 512) and Y.shape == (2, 128) and N.launches == []
+
+
+@pytest.mark.parametrize("transform", ["vmap", "grad"])
+def test_functorch_over_bias_alone_takes_torch_ops(N, transform):
+    packed, scale, global_scale = _weights()
+    X = torch.randn(3, 512)
+    bias = torch.randn(128)
+    W = N._nvfp4_dequantize_torch(packed, scale, global_scale, torch.float32)
+    if transform == "vmap":
+        out = torch.func.vmap(lambda b: N.nvfp4_linear(X, packed, scale, global_scale, b))(
+            torch.stack([bias, -bias])
+        )
+        torch.testing.assert_close(out[1], X @ W.t() - bias)
+    else:
+        g = torch.func.grad(lambda b: N.nvfp4_linear(X, packed, scale, global_scale, b).sum())(bias)
+        torch.testing.assert_close(g, torch.full_like(bias, 3.0))
+
+
+def test_backward_under_a_mode_after_an_eager_forward_takes_torch_ops(N, monkeypatch):
+    # The forward ran eagerly; its backward then runs under make_fx(real) or a TorchDispatchMode: no raw dX launch,
+    # whose uninitialized output a tracer would record in place of the matmul.
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    launched = []
+    monkeypatch.setattr(N, "_fused_ok", lambda *a, dx = False, **k: dx)  # the raw dX route only
+    monkeypatch.setattr(
+        N, "_nvfp4_matmul_dx_fused", lambda *a: launched.append(a) or torch.empty(0)
+    )
+    packed, scale, global_scale = _weights()
+    W = N._nvfp4_dequantize_torch(packed, scale, global_scale, torch.float32)
+    X = torch.randn(2, 512, requires_grad = True)
+    Y = N.NVFP4Linear_matmul.apply(X, packed, scale, global_scale, None)
+
+    seen = []
+
+    class Record(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            seen.append(str(func))
+            return func(*args, **(kwargs or {}))
+
+    with Record():
+        (dX,) = torch.autograd.grad(Y, X, torch.ones_like(Y), retain_graph = True)
+    assert launched == [] and any("mm" in f for f in seen)
+    torch.testing.assert_close(dX, torch.ones(2, 128) @ W)
+    gm = make_fx(lambda g: torch.autograd.grad(Y, X, g, retain_graph = True)[0], tracing_mode = "real")(
+        torch.ones_like(Y)
+    )
+    torch.testing.assert_close(gm(2 * torch.ones_like(Y)), 2 * torch.ones(2, 128) @ W)
+    assert launched == []
+
+
+@pytest.mark.parametrize("capability", CAPABILITIES)
+def test_direct_autograd_function_under_fake_mode_never_launches(N, monkeypatch, capability):
+    # A fake tensor's data_ptr() is 0 under a bare FakeTensorMode: a launch would read address 0, not raise.
+    _gpu(N, monkeypatch, capability)
+    mode = _fake_mode()
+    X, packed, scale, global_scale = _fake_cuda(
+        mode, torch.randn(2, 512, dtype = torch.bfloat16), *_weights()
+    )
+    with mode:
+        Y = N.NVFP4Linear_matmul.apply(X, packed, scale, global_scale, None)
+    assert Y.shape == (2, 128) and N.launches == [] and not N._GEMV_BROKEN
