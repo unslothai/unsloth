@@ -6456,8 +6456,7 @@ class FastBaseModel:
         if _explicit_flex:
             setattr(model, _EXPLICIT_FLEX_ATTR, True)
         if _gguf_packed_offload:
-            # Before the swap plans its disk tier: it reads packed blocks in place from the GGUF this record names
-            # (gguf_packed_config_scope stamps it again once the load returns).
+            # The swap's disk tier reads packed blocks in place from the GGUF this record names.
             _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
