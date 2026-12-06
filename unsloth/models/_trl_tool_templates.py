@@ -333,8 +333,7 @@ def with_trl_known_chat_template(processing_class):
         parser = _parser_for(original, tokenizer, known)
         if parser is None:
             continue
-        # TRL keeps revisions of one family (qwen3 and qwen3_v2) that render alike: any of them is fine as long
-        # as the worker then gets the same parser and a training template rendering the same conversations.
+        # Revisions of one family (qwen3, qwen3_v2) render alike: dedupe by parser + worker training template.
         found.setdefault(
             (repr(parser), _training_signature(training_of, tokenizer, known)), (known, name)
         )
@@ -353,7 +352,6 @@ def with_trl_known_chat_template(processing_class):
 
 
 def _training_signature(training_of, tokenizer, known):
-    """How the training template the worker derives from `known` renders the probe conversations."""
     if training_of is None:
         return None
     try:

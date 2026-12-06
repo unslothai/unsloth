@@ -301,10 +301,9 @@ def test_rollout_processor_gets_its_tokenizers_parser(patched):
 
 
 def test_rollout_copy_passes_the_workers_training_template_check(patched):
-    # unsloth/Qwen3-* render like both qwen3 and qwen3_v2 (TRL >= 1.19 keeps both). The worker runs TRL without
-    # Unsloth, so it must get one TRL-known template, or its get_training_chat_template refuses the edited copy.
+    # unsloth/Qwen3-* render like both qwen3 and qwen3_v2; the worker (no Unsloth) refuses the edited template.
     if not hasattr(trl_utils, "qwen3_v2_chat_template"):
-        pytest.skip("this TRL has one Qwen3 template")
+        pytest.skip("this TRL ships a single Qwen3 template, so there is no duplicate family to resolve")
     module, originals = patched
     edited = "{#- Chat template fixes by Unsloth #}\n" + trl_utils.qwen3_v2_chat_template
     tokenizer = _tokenizer(edited)
