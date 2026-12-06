@@ -23,6 +23,7 @@ SIZES = (4,)
 # Caps keep the graphs under LTX2_RECOMPILE_LIMIT (64) with the solo shapes: 2 graphs per call shape per size.
 _MAX_CALLS = 4
 _MAX_SHAPES = 2
+_MAX_RETRIES = 3
 # The stance a ready batch runs under: its graphs replay, a guard miss runs eager (never compiles).
 READY_STANCE = "eager_on_recompile"
 ATTR = "_unsloth_video_batch_compile"
@@ -182,6 +183,7 @@ class BatchShapes:
         self.closed = False
         self.holds = 0
         self.hold_wait_s: list = []
+        self.retries: dict = {}
 
     def ready_sizes(self, key: Any) -> frozenset:
         with self._lock:
@@ -293,6 +295,19 @@ class BatchShapes:
             )
         return True
 
+    def retry(self, key: Any, size: int, why: str) -> None:
+        """Compile ``key`` again on its next idle job (the recorded calls are kept), up to ``_MAX_RETRIES``."""
+        with self._lock:
+            tries = self.retries.get(key, 0) + 1
+            self.retries[key] = tries
+            if self.closed:
+                return
+            if tries > _MAX_RETRIES:
+                self.failed[key] = f"batch {size}: {why}"
+                self.calls.pop(key, None)
+            elif key not in self.queue:
+                self.queue.append(key)
+
     def note(self, key: Any, size: int, seconds: Optional[float], error: Optional[str]) -> None:
         with self._lock:
             if error is None:
@@ -328,6 +343,7 @@ class BatchShapes:
                 "compiling": bool(job is not None and job.compiling()),
                 "holds": self.holds,
                 "hold_wait_s": list(self.hold_wait_s[-16:]),
+                "retries": {repr(k): v for k, v in self.retries.items()},
                 "job": None if job is None else job.describe(),
             }
 
@@ -353,6 +369,19 @@ def _work_in_flight() -> int:
         return 0
 
 
+def _stance_mark() -> tuple:
+    """(process_stance entries so far, whether one is held now)."""
+    try:
+        from .diffusion_batch_race import stance_mark
+        return stance_mark()
+    except Exception:  # noqa: BLE001
+        return (0, False)
+
+
+def _busy() -> bool:
+    return _work_in_flight() > 0 or bool(_stance_mark()[1])
+
+
 def _make_idle_compile() -> Any:
     from .diffusion_bg_compile import BackgroundCompile
     class IdleCompile(BackgroundCompile):
@@ -373,10 +402,10 @@ def _make_idle_compile() -> Any:
             self.samples = list(calls)
 
         def _boundary(self) -> None:
-            # Idle means no request at all (an image or chat request counts too), rechecked after every grace park.
+            # Idle means no request and no held compile stance, rechecked after every grace park.
             while True:
                 super()._boundary()
-                if _work_in_flight() <= 0:
+                if not _busy():
                     return
                 self._park_for_work()
 
@@ -386,12 +415,32 @@ def _make_idle_compile() -> Any:
                 self._parked = True
                 self._cv.notify_all()
                 try:
-                    while not self._closed.is_set() and _work_in_flight() > 0:
+                    while not self._closed.is_set() and _busy():
                         self._cv.wait(_WORK_POLL_S)
                 finally:
                     self._parked = False
 
+        def yields(self) -> bool:
+            # Every compiled LTX-2.5 block calls yield_point first: a render stops it between blocks without a freeze.
+            from .diffusion_bg_compile import yield_enabled
+            return yield_enabled()
+
         def _run(self) -> None:
+            try:
+                self._run_sizes()
+            finally:
+                if self.state == "compiling":
+                    self.state = "failed"
+                if not self._closed.is_set():
+                    # The next recorded shape (or this one's retry) waits for the idle grace on its own job.
+                    try:
+                        self.owner.schedule(self.size_logger)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        def _run_sizes(self) -> None:
+            from .diffusion_bg_compile import _Closed
+
             try:
                 from .video_ltx2 import ensure_recompile_limit
 
@@ -404,6 +453,11 @@ def _make_idle_compile() -> Any:
                 if self._closed.is_set():
                     return
                 try:
+                    # Idle first: the batch inputs are 4x the recorded ones on the card.
+                    self._boundary()
+                except _Closed:
+                    return
+                try:
                     self.samples = [_batched(call, size) for call in self.calls]
                 except Exception as exc:  # noqa: BLE001
                     self.owner.note(
@@ -412,8 +466,16 @@ def _make_idle_compile() -> Any:
                     self._finish("failed", str(exc))
                     return
                 self.state = "compiling"
+                before = _stance_mark()
                 run()
                 if self._closed.is_set():
+                    return
+                after = _stance_mark()
+                if self.state == "done" and (before[1] or after[1] or before[0] != after[0]):
+                    # A process-wide stance (a render's eager batch) overlapped the compile: its calls may have run
+                    # eager, so nothing proves this size's graphs exist.
+                    self.state = "retry"
+                    self.owner.retry(self.key, size, "a compile stance overlapped the idle compile")
                     return
                 if self.state != "done":
                     self.owner.note(self.key, size, None, f"batch {size}: {self.error}")

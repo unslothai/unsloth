@@ -33,7 +33,7 @@ def _counting_backend(log: list):
     return backend
 
 
-def _dit(log: list):
+def _dit(log: list, yields: bool = False):
     torch = _torch()
 
     class Block(torch.nn.Module):
@@ -53,6 +53,10 @@ def _dit(log: list):
         def forward(self, hidden_states, timestep):
             self.calls.append(int(hidden_states.shape[0]))
             for block in self.blocks:
+                if yields:
+                    # As _CompileGuard.wrap before every compiled LTX-2.5 block.
+                    from core.inference.diffusion_bg_compile import yield_point
+                    yield_point()
                 hidden_states = block(hidden_states, timestep)
             return hidden_states
 
@@ -450,3 +454,205 @@ def test_work_arriving_during_the_idle_grace_still_holds_the_compile(resident, m
     busy[0] = 0
     _wait(shapes)
     assert video_batch_compile.ready_sizes(state, KEY) == frozenset(video_batch_compile.SIZES)
+
+
+def _wait_ready(
+    state,
+    key = KEY,
+    timeout = 60.0,
+):
+    deadline = time.monotonic() + timeout
+    while video_batch_compile.ready_sizes(state, key) != frozenset(video_batch_compile.SIZES):
+        assert time.monotonic() < deadline, video_batch_compile.describe(state)
+        time.sleep(0.02)
+
+
+def _assert_batch_replays(state, dit):
+    replays = REPLAYS[0]
+    with video_batch.eager_render(state.pipe, compiled_ready = True):
+        _batch(dit, 4)
+    assert REPLAYS[0] - replays == 4
+
+
+def test_the_idle_compile_waits_while_a_compile_stance_is_held(resident):
+    from core.inference import diffusion_batch_race
+
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    state = _state(dit)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    with diffusion_batch_race.process_stance("force_eager"):
+        video_batch_compile.release(state, None)
+        time.sleep(0.8)
+        assert video_batch_compile.ready_sizes(state, KEY) == frozenset()
+    _wait_ready(state)
+    _assert_batch_replays(state, dit)
+    video_batch_compile.close(state)
+
+
+def test_a_stance_taken_mid_compile_retries_the_size_instead_of_marking_it_ready(
+    resident, monkeypatch
+):
+    from core.inference import diffusion_batch_race
+
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    state = _state(dit)
+    inner = dit.forward
+    taken: list = []
+
+    def stance_once(hidden_states, timestep):
+        if hidden_states.shape[0] == 4 and not taken:
+            taken.append(1)
+            with diffusion_batch_race.process_stance("fail_on_recompile"):
+                pass
+        return inner(hidden_states, timestep)
+
+    monkeypatch.setattr(dit, "forward", stance_once)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    video_batch_compile.release(state, None)
+    _wait_ready(state)
+    assert taken and video_batch_compile.shapes(state).describe()["retries"] == {repr(KEY): 1}
+    _assert_batch_replays(state, dit)
+    video_batch_compile.close(state)
+
+
+def test_a_pending_load_time_background_compile_is_not_a_candidate(resident):
+    dit = _dit([])
+    assert not video_batch.resident_compiled(
+        _state(dit, bg_compile = types.SimpleNamespace(state = "compiling"))
+    )
+    assert video_batch.resident_compiled(
+        _state(dit, bg_compile = types.SimpleNamespace(state = "done"))
+    )
+
+
+KEY2 = video_batch.request_key(
+    width = 1280,
+    height = 704,
+    num_frames = 49,
+    fps = None,
+    steps = 8,
+    guidance = 1.0,
+    guidance_2 = None,
+    flow_shift = None,
+    audio_flow_shift = None,
+    first_frame = False,
+)
+
+
+def test_a_shape_recorded_during_another_idle_compile_compiles_after_it(resident, monkeypatch):
+    monkeypatch.setenv(video_batch_compile.IDLE_ENV, "0.4")
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    _solo(dit, frames = 5)
+    state = _state(dit)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    video_batch_compile.release(state, None)
+    held = video_batch_compile.hold(state)
+    with video_batch_compile.recording(state, KEY2):
+        _solo(dit, frames = 5)
+    video_batch_compile.release(state, held)
+    _wait_ready(state, KEY)
+    _wait_ready(state, KEY2)
+    assert video_batch_compile.shapes(state).describe()["queued"] == 0
+    video_batch_compile.close(state)
+
+
+def test_batch_inputs_are_built_only_once_idle(resident, monkeypatch):
+    busy = [1]
+    monkeypatch.setattr(video_batch_compile, "_work_in_flight", lambda: busy[0])
+    built: list = []
+    real = video_batch_compile._batched
+    monkeypatch.setattr(
+        video_batch_compile, "_batched", lambda call, rows: built.append(rows) or real(call, rows)
+    )
+    dit = _dit([])
+    _solo(dit)
+    state = _state(dit)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    video_batch_compile.release(state, None)
+    time.sleep(0.6)
+    assert built == []
+    busy[0] = 0
+    _wait_ready(state)
+    assert built
+    video_batch_compile.close(state)
+
+
+def test_the_queue_admits_only_compiled_sizes_on_a_resident_compiled_load(resident, monkeypatch):
+    state = _state(_dit([]))
+    for waiting, rows in ((2, 1), (3, 1), (4, 4), (5, 4), (7, 4), (8, 4)):
+        assert video_batch.admitted_rows("ltx-2.5", waiting, state) == rows, waiting
+    # Without a resident compiled load: the family's admitted sizes, as before.
+    assert video_batch.admitted_rows("ltx-2.5", 2) == 2
+    assert (
+        video_batch.admitted_rows(
+            "ltx-2.5", 3, _state(_dit([]), memory_mode = "low_vram", offload_policy = "streaming")
+        )
+        == 2
+    )
+
+
+def test_a_render_stops_the_idle_compile_between_blocks_without_freeze(resident, monkeypatch):
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setenv(diffusion_bg_compile.FREEZE_ENV, "0")
+    dit = _dit([], yields = True)
+    _solo(dit)
+    state = _state(dit)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    video_batch_compile.release(state, None)
+    _wait_ready(state)
+    job = video_batch_compile.shapes(state).job
+    assert job is not None and job.yields() and job.yield_points > 0
+    video_batch_compile.close(state)
+
+
+def test_a_render_stance_over_an_unparked_idle_compile_never_marks_the_size_ready(
+    resident, monkeypatch
+):
+    # _pause_now can return with the compile unparked (freeze quiet break, or a thaw for dynamo's lock).
+    torch = _torch()
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    state = _state(dit)
+    entered, proceed = threading.Event(), threading.Event()
+    inner = dit.forward
+
+    def gated(hidden_states, timestep):
+        if hidden_states.shape[0] == 4 and not proceed.is_set():
+            entered.set()
+            proceed.wait(5.0)
+        return inner(hidden_states, timestep)
+
+    monkeypatch.setattr(dit, "forward", gated)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    video_batch_compile.release(state, None)
+    assert entered.wait(10.0)
+    job = video_batch_compile.shapes(state).job
+    with job._cv:
+        job._pause_depth = 1
+    with video_batch.eager_render(state.pipe, compiled_ready = False):
+        proceed.set()
+        deadline = time.monotonic() + 5.0
+        while job.compiling() and not job._parked and time.monotonic() < deadline:
+            time.sleep(0.01)
+    with job._cv:
+        job._pause_depth = 0
+        job._cv.notify_all()
+    assert torch.compiler.is_compiling() is False
+    _wait_ready(state)
+    _assert_batch_replays(state, dit)
+    assert video_batch_compile.shapes(state).describe()["retries"] == {repr(KEY): 1}
+    video_batch_compile.close(state)

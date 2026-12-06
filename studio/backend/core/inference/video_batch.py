@@ -197,6 +197,10 @@ def resident_compiled(state: Any) -> bool:
         return False
     if getattr(state, "transformer_cache", None) or getattr(state, "vram_split_cards", None):
         return False
+    bg = getattr(state, "bg_compile", None)
+    if bg is not None and getattr(bg, "state", None) != "done":
+        # The opt-in load-time background compile owns the denoiser until it is done.
+        return False
     if not resident_card(state) or not eager_batch_available():
         return False
     try:
@@ -262,12 +266,26 @@ def auto_size_decline(
     return video_batch_compile.size_decline(state, key, rows)
 
 
-def admitted_rows(family: Any, waiting: int) -> int:
-    """Of ``waiting`` clips, how many share a denoise: the largest admitted size up to it, else 1; all if unsplit."""
+def admitted_rows(
+    family: Any,
+    waiting: int,
+    state: Any = None,
+) -> int:
+    """Of ``waiting`` clips, how many share a denoise: the largest admitted size up to it, else 1; all if unsplit.
+    ``state`` (the loaded model): a resident compiled load admits only the sizes it compiles in idle time."""
     waiting = int(waiting)
     if waiting <= 1 or mode() != "auto":
         return waiting
     sizes = AUTO_SIZES.get(family)
+    if (
+        sizes is not None
+        and state is not None
+        and getattr(getattr(state, "family", None), "name", None) == family
+        and resident_compiled(state)
+    ):
+        from .video_batch_compile import SIZES
+        sizes = sizes & frozenset(SIZES)
+        return max((size for size in sizes if size <= waiting), default = 1)
     if sizes is None or waiting in sizes or family not in SPLIT_FAMILIES:
         return waiting
     if (os.environ.get(SPLIT_ENV) or "").strip().lower() in _OFF:
