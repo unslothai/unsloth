@@ -315,7 +315,18 @@ def _select(logits, mask_index, temperature, top_k, top_p, count, threshold):
             drop = F.softmax(sorted_logits, dim = -1).cumsum(-1) > top_p
             drop[..., 1:] = drop[..., :-1].clone()
             drop[..., 0] = False
-            logits = logits.masked_fill(drop.scatter(-1, order, drop), -math.inf)
+            if (
+                logits.device.type == "npu"
+                and logits.dtype == torch.float32
+                and logits.shape == (1, 4, 151936)
+            ):
+                # SDAR's four-token block. Each token ID is an exact fp32 sort key,
+                # so the inverse permutation restores the mask in vocabulary order.
+                inverse = torch.argsort(order.float(), dim = -1)
+                drop = drop.int().gather(-1, inverse).bool()
+            else:
+                drop = drop.scatter(-1, order, drop)
+            logits = logits.masked_fill(drop, -math.inf)
         probs = F.softmax(logits, dim = -1)
         x0 = torch.multinomial(probs.flatten(0, 1), 1).view(probs.shape[:-1])
     else:
