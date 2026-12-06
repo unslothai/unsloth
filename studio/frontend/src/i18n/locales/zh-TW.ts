@@ -4770,6 +4770,8 @@ export const zhTW = {
       loraBasePrecisionTooltip: "在載入 16 位元模型時量化凍結的基底權重，取代 4 位元 QLoRA。FP8 LoRA 保留 16 位元基底，並以 FP8 執行矩陣乘法（NVIDIA L4 / RTX 40 或更新）。FP8 與 FP8 block 以 FP8 儲存權重（H100 或更新）。NVFP4 與 MXFP4 以 4 位元儲存。僅限 LoRA；會關閉 QAT。",
       qatScheme: "QAT",
       qatSchemeTooltip: "量化感知訓練：訓練時模擬此量化格式，使模型以該格式匯出後仍保持準確。在 16 位元基底上訓練，因此比 QLoRA 使用更多 VRAM。",
+      fullFinetuningPrecision: "完整微調精度",
+      fullFinetuningPrecisionTooltip: "僅適用於完整微調。INT8 會以 INT8 而非 16 位元執行線性層大部分的矩陣乘法；權重、最佳化器與儲存的模型仍為 16 位元，記憶體用量不變。在 RTX 3090 與 RTX 5090 上實測每步約快 1.3 倍，評估損失差距約在 0.2% 以內；其他 GPU 尚未測量。在沒有 FP8 的 GPU（如 RTX 30 系列）上最有用。僅限 NVIDIA；會關閉 QAT。",
       precisionDefault: "預設",
       offloadOptimizerState: "卸載最佳化器狀態",
       offloadOptimizerStateTooltip: "將最佳化器狀態保留在系統記憶體中，並在每一步傳送到 GPU。釋放最佳化器佔用的大部分顯示記憶體，對完整微調幫助最大。會使用更多系統記憶體，並讓每一步稍微變慢。",

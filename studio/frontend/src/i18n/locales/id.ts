@@ -5013,6 +5013,8 @@ export const id = {
       loraBasePrecisionTooltip: "Mengkuantisasi bobot basis yang dibekukan saat model 16-bit dimuat, sebagai ganti QLoRA 4-bit. FP8 LoRA mempertahankan basis 16-bit dan menjalankan perkalian matriksnya dalam FP8 (NVIDIA L4 / RTX 40 atau lebih baru). FP8 dan FP8 block menyimpan bobot dalam FP8 (H100 atau lebih baru). NVFP4 dan MXFP4 menyimpannya dalam 4 bit. Hanya LoRA; mematikan QAT.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Pelatihan sadar kuantisasi: menyimulasikan format terkuantisasi ini selama pelatihan agar model tetap akurat setelah diekspor dalam format itu. Berlatih pada basis 16-bit, jadi memakai VRAM lebih banyak daripada QLoRA.",
+      fullFinetuningPrecision: "Presisi fine-tuning penuh",
+      fullFinetuningPrecisionTooltip: "Hanya fine-tuning penuh. INT8 menjalankan sebagian besar perkalian matriks lapisan linear dalam INT8, bukan 16-bit; bobot, optimizer, dan model yang disimpan tetap 16-bit dan penggunaan memori tidak berubah. Terukur sekitar 1,3x lebih cepat per langkah di RTX 3090 dan RTX 5090, dengan loss evaluasi dalam kisaran sekitar 0,2%; GPU lain belum diukur. Paling berguna di GPU tanpa FP8, seperti RTX 30. Hanya NVIDIA; mematikan QAT.",
       precisionDefault: "Bawaan",
       offloadOptimizerState: "Pindahkan status optimizer",
       offloadOptimizerStateTooltip: "Simpan status optimizer di RAM sistem dan alirkan ke GPU di setiap langkah. Membebaskan sebagian besar VRAM optimizer, paling membantu untuk fine-tuning penuh. Memakai lebih banyak RAM sistem dan membuat setiap langkah sedikit lebih lambat.",

@@ -5062,6 +5062,8 @@ export const pl = {
       loraBasePrecisionTooltip: "Kwantyzuje zamrożone wagi bazowe podczas ładowania modelu 16-bitowego, zamiast 4-bitowego QLoRA. FP8 LoRA zachowuje bazę 16-bitową i wykonuje mnożenia macierzy w FP8 (NVIDIA L4 / RTX 40 lub nowsze). FP8 i FP8 block przechowują wagi w FP8 (H100 lub nowsze). NVFP4 i MXFP4 przechowują je w 4 bitach. Tylko LoRA; wyłącza QAT.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Trening z uwzględnieniem kwantyzacji: symuluje ten format kwantyzacji podczas treningu, aby model pozostał dokładny po eksporcie w nim. Trenuje na bazie 16-bitowej, więc zużywa więcej VRAM niż QLoRA.",
+      fullFinetuningPrecision: "Precyzja pełnego dostrajania",
+      fullFinetuningPrecisionTooltip: "Tylko pełne dostrajanie. INT8 wykonuje większość mnożeń macierzy warstw liniowych w INT8 zamiast w 16 bitach; wagi, optymalizator i zapisany model pozostają 16-bitowe, a zużycie pamięci się nie zmienia. Zmierzono około 1,3x szybszy krok na RTX 3090 i RTX 5090, ze stratą ewaluacyjną w granicach około 0,2%; inne GPU nie zostały jeszcze zmierzone. Najbardziej przydatne na GPU bez FP8, takich jak RTX 30. Tylko NVIDIA; wyłącza QAT.",
       precisionDefault: "Domyślne",
       offloadOptimizerState: "Odciąż stan optymalizatora",
       offloadOptimizerStateTooltip: "Przechowuje stan optymalizatora w pamięci RAM systemu i przesyła go na GPU w każdym kroku. Zwalnia większość VRAM optymalizatora, co pomaga głównie przy pełnym dostrajaniu. Zużywa więcej RAM systemu i nieco spowalnia każdy krok.",

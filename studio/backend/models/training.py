@@ -677,6 +677,15 @@ class TrainingStartRequest(BaseModel):
             ),
         )
     )
+    full_finetuning_precision: Literal["default", "int8"] = Field(
+        "default",
+        description = (
+            "Full Finetuning only. 'int8': float8_training = 'int8', the forward and input-gradient GEMMs of "
+            "every eligible Linear run on Unsloth's rotated int8 kernels (weights re-quantized every step, "
+            "weight gradient and optimizer stay 16-bit). NVIDIA compute capability 8.0+ (bfloat16); measured "
+            "about 1.3x faster per step than bf16 on RTX 3090 and RTX 5090. 'default' trains in 16-bit"
+        ),
+    )
     qat_scheme: Optional[
         Literal["int4", "int8", "int8-int4", "fp8-int4", "fp8-fp8", "nvfp4", "mxfp8", "cactus"]
     ] = Field(
@@ -844,12 +853,26 @@ class TrainingStartRequest(BaseModel):
     def _validate_low_precision(self) -> "TrainingStartRequest":
         precision = getattr(self, "lora_base_precision", "default") or "default"
         qat = getattr(self, "qat_scheme", None)
-        if precision == "default" and qat is None:
+        full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
+        if full_precision != "default":
+            if getattr(self, "training_type", None) != "Full Finetuning":
+                raise ValueError(
+                    f"full_finetuning_precision '{full_precision}' is for Full Finetuning only; LoRA picks "
+                    "its base precision with lora_base_precision."
+                )
+            if qat is not None:
+                raise ValueError(
+                    f"full_finetuning_precision '{full_precision}' and qat_scheme cannot be combined: both "
+                    "replace the Linear layers. Pick one."
+                )
+        if precision == "default" and qat is None and full_precision == "default":
             return self
         chosen = (
             f"lora_base_precision '{precision}'"
             if precision != "default"
             else f"qat_scheme '{qat}'"
+            if qat is not None
+            else f"full_finetuning_precision '{full_precision}'"
         )
         if precision != "default" and qat is not None:
             raise ValueError(
