@@ -957,7 +957,9 @@ def test_idle_race_holds_off_a_capture_on_its_card(monkeypatch, wino):
 
 def test_video_unload_joins_the_idle_race():
     """Unload waits (bounded) for the race thread, which holds the VAE's convs until it sees the cancel."""
-    src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text()
+    src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text(
+        encoding = "utf-8"
+    )
     assert "wino.cancel_idle(timeout = 5.0)" in src
 
 
