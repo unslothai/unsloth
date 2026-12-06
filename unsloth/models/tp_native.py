@@ -1566,25 +1566,20 @@ _FP8_DTYPES = {
     for n in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
     if hasattr(torch, n)
 }
-# Gathered as bytes (gloo has no float8 collectives): float8 codes and UE8M0 scales.
 _FP8_BYTE_DTYPES = _FP8_DTYPES | (
     {torch.float8_e8m0fnu} if hasattr(torch, "float8_e8m0fnu") else set()
 )
 _FP8_SCALE_NAMES = ("weight_scale_inv", "weight_scale")
-# What the sharded float8 path computes with: the fused LoRA kernels, fast_linear_forward and the merged
-# export all read float8_e4m3fn codes with float scales only.
 _FP8_TP_WEIGHT_DTYPES = (torch.float8_e4m3fn,)
 _FP8_TP_SCALE_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 
 
 def _fp8_block_tag(block):
-    """The block_size to tag weights / scales with: None for 128 x 128, which every kernel assumes untagged."""
     return None if block is None or tuple(block) == (128, 128) else list(block)
 
 
 def _tag_fp8_gathered(module, name, tensor):
-    """A gathered whole float8 weight / scale of a sharded projection keeps the block size its one-GPU
-    module carries, so dequantize (merged export, fast_linear_forward) does not assume 128 x 128."""
+    """Gathered whole float8 tensors keep their module's block size, so dequantize does not assume 128 x 128."""
     scheme = module.__dict__.get("_unsloth_tp_fp8")
     if scheme is None or name not in ("weight", scheme[0]):
         return
@@ -5031,8 +5026,7 @@ def tp_full_state_dict(model, adapters_only = False):
             embeddings.add(id(weight))
     out = {}
     layouts = _param_layouts(model)
-    # By name too: a state_dict hook can hand back a new tensor for a parameter (the compressed-tensors fp8
-    # scale reshape), which the id lookup misses, and its fused parts would be gathered in rank order.
+    # By name too: a state_dict hook can return a new tensor (compressed-tensors scale reshape); id lookup misses it.
     params = dict(model.named_parameters(remove_duplicate = False))
     with torch.no_grad():
         for key, value in state.items():

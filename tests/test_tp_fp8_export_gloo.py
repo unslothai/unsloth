@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel float8 projections through Unsloth's real FP8Linear, merged export and decode paths on a gloo
-CPU world of 2 ranks: a gathered replica keeps every float8 attribute (block size), so _merge_lora and
-fast_linear_forward read the same weights as one process for 64 x 64 and 128 x 128 blocks; unsupported
-float8 dtypes, UE8M0 scales and trainable float8 bases are refused before the model changes; fused
-per-channel scales come back in their original order from tp_full_state_dict."""
-
 import multiprocessing
 import os
 
@@ -28,7 +22,6 @@ _PROJS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_
 
 
 def _unsloth():
-    """The checkout's unsloth, CPU fallbacks for its float8 kernels (pre-sm89 dequantize route)."""
     sys.path.insert(0, REPO)
     # Spawned CPU ranks run Unsloth's CPU route (conftest disables it for the pytest process).
     os.environ.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
@@ -64,7 +57,6 @@ def _fp8_llama(
     scale_dtype = torch.float32,
     trainable = False,
 ):
-    """Every decoder Linear -> Unsloth's FP8Linear with spatially varying block scales."""
     from unsloth.kernels.fp8 import FP8Linear
 
     model = _llama()
@@ -90,7 +82,7 @@ def _fp8_llama(
 def _peft(model):
     from peft import LoraConfig, get_peft_model
 
-    torch.manual_seed(7)  # the same LoRA factors in every copy
+    torch.manual_seed(7)
     model = get_peft_model(model, LoraConfig(r = 4, lora_alpha = 8, target_modules = _PROJS))
     with torch.no_grad():
         for n, p in model.named_parameters():
@@ -111,7 +103,6 @@ def _projections(model):
 
 
 def _case_export(rank, world, block):
-    """Merged export and decode after gather_replica, vs the same model run on one process."""
     tpn = _unsloth()
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth.kernels.utils import fast_linear_forward
@@ -173,13 +164,11 @@ def _case_refusals(rank, world):
         "ue8m0": {"scale_dtype": torch.float8_e8m0fnu},
     }.items():
         out[label] = _refused(tpn, _peft(_fp8_llama((64, 64), **kwargs)), mesh)
-    # A raw (not LoRA-frozen) float8 model: its base weights require grad.
     out["trainable"] = _refused(tpn, _fp8_llama((64, 64), trainable = True), mesh)
     return out
 
 
 def _case_channel_scales(rank, world):
-    """Per-channel scales of fused projections, reshaped by a state_dict hook (compressed-tensors routing)."""
     tpn = _unsloth()
     from peft import LoraConfig, get_peft_model
     from torch.distributed.device_mesh import init_device_mesh
@@ -336,7 +325,6 @@ def test_fp8_scheme_edge_cases():
         m.block_size = block
         return m
 
-    # Per-tensor weight_scale_inv (block_size None), 0-D, (1,) or (1, 1), on a <= 128 x 128 projection.
     for scale in (torch.tensor(0.5), torch.ones(1), torch.ones(1, 1)):
         m = base(64, 128, scale, None)
         assert tpn._fp8_scheme("p", m, m.weight)[1] == "tensor"
@@ -346,7 +334,6 @@ def test_fp8_scheme_edge_cases():
     m = base(64, 128, torch.ones(1, 1) * 2, [128, 128])
     proj = type("P", (), {"style": tpn.COLWISE, "parts": (64,)})()
     tpn._check_fp8("p", proj, m.weight, m, 1)
-    # Gathered whole tensors get the module's block size, 128 x 128 stays untagged.
     m.__dict__["_unsloth_tp_fp8"] = ("weight_scale_inv", "block", (64, 64))
     t = torch.empty(1)
     tpn._tag_fp8_gathered(m, "weight_scale_inv", t)
