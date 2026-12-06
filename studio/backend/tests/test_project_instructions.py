@@ -34,7 +34,13 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "_workdirs", {})
     monkeypatch.setattr(tools, "_legacy_sandbox_migrated", True)
     studio_db.upsert_chat_project(
-        {"id": "p1", "name": "Billing API", "instructions": "Typed rules.", "createdAt": 1, "updatedAt": 1}
+        {
+            "id": "p1",
+            "name": "Billing API",
+            "instructions": "Typed rules.",
+            "createdAt": 1,
+            "updatedAt": 1,
+        }
     )
     try:
         yield studio_db.get_chat_project("p1")
@@ -52,7 +58,6 @@ def _folder(project) -> Path:
 
 def _set_file(value):
     from routes import chat_history
-
     patch = chat_history.ChatProjectPatch(instructionsFile = value)
     return chat_history.patch_project("p1", patch, current_subject = "owner")
 
@@ -70,7 +75,10 @@ def test_paths_are_saved_relative_to_the_project_folder(value, saved):
     assert pi.normalize_instructions_file(value) == saved
 
 
-@pytest.mark.parametrize("value", ["../secrets.md", "docs/../../x.md", "/etc/passwd", "C:/x.md", "c:x.md", "..", "a\x00b"])
+@pytest.mark.parametrize(
+    "value",
+    ["../secrets.md", "docs/../../x.md", "/etc/passwd", "C:/x.md", "c:x.md", "..", "a\x00b"],
+)
 def test_paths_that_leave_the_project_folder_are_refused(value):
     with pytest.raises(ValueError):
         pi.normalize_instructions_file(value)
@@ -78,7 +86,10 @@ def test_paths_that_leave_the_project_folder_are_refused(value):
 
 def test_typed_instructions_get_the_projects_variables(env):
     studio_db.update_chat_project(
-        "p1", {"instructions": "Project {{$project_name}} lives in {{ project_dir }}; today is {{$date}}."}
+        "p1",
+        {
+            "instructions": "Project {{$project_name}} lives in {{ project_dir }}; today is {{$date}}."
+        },
     )
     project = studio_db.get_chat_project("p1")
     folder = pi.project_folder(project)
@@ -107,10 +118,16 @@ def test_a_missing_or_empty_file_falls_back_to_the_typed_text_and_says_why(env):
     folder = _folder(env)
     _set_file("instructions.md")
     project = studio_db.get_chat_project("p1")
-    assert pi.read_instructions_file(project) == (None, "instructions.md was not found in the project folder.")
+    assert pi.read_instructions_file(project) == (
+        None,
+        "instructions.md was not found in the project folder.",
+    )
     assert pi.project_instructions_text(project) == "Typed rules."
     (folder / "instructions.md").write_text("  \n", encoding = "utf-8")
-    assert pi.read_instructions_file(project) == (None, "instructions.md could not be read or is empty.")
+    assert pi.read_instructions_file(project) == (
+        None,
+        "instructions.md could not be read or is empty.",
+    )
     assert pi.project_instructions_text(project) == "Typed rules."
     # A folder at that name is not a file either.
     (folder / "instructions.md").unlink()
@@ -144,7 +161,9 @@ def test_the_file_is_capped(env):
     assert text == "a" * pi.MAX_INSTRUCTIONS_FILE_BYTES + pi.TRUNCATED_NOTE
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason = "symlinks need admin or developer mode on Windows")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason = "symlinks need admin or developer mode on Windows"
+)
 def test_links_out_of_the_project_folder_are_not_followed(env, tmp_path):
     folder = _folder(env)
     outside = tmp_path / "outside"
@@ -168,7 +187,9 @@ def test_a_managed_account_gets_no_host_folder(env, monkeypatch):
     from core import agents_md
 
     monkeypatch.setattr(agents_md, "is_owner_context", lambda: False)
-    studio_db.update_chat_project("p1", {"instructions": "In {{$project_dir}} for {{$project_name}}"})
+    studio_db.update_chat_project(
+        "p1", {"instructions": "In {{$project_dir}} for {{$project_name}}"}
+    )
     _set_file("instructions.md")
     project = studio_db.get_chat_project("p1")
     # The placeholder stays rather than naming a host path; the name is fine.
@@ -206,7 +227,9 @@ def test_routes_over_http(env):
         assert client.get("/api/chat/agents-md").json()["projectInstructions"] is None
         assert client.get("/api/chat/projects/nope/instructions").status_code == 404
         listed = client.get("/api/chat/projects").json()
-        assert [p["instructionsFile"] for p in listed["projects"] if p["id"] == "p1"] == ["instructions.md"]
+        assert [p["instructionsFile"] for p in listed["projects"] if p["id"] == "p1"] == [
+            "instructions.md"
+        ]
 
 
 def test_scheduled_tasks_get_the_file_and_the_variables(env):
