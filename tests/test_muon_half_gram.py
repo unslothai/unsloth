@@ -621,3 +621,20 @@ def test_agreed_stacks_keep_the_kernel_after_a_rank_local_failure_elsewhere(monk
     with torch.no_grad(), state:
         assert M._use_half_gram(Y, torch.bfloat16)
         assert M._half_gram_ns([Y], CO, 5) is Y
+
+
+def test_nccl_collective_runs_on_the_replicas_own_gpu(monkeypatch):
+    """DDP on cuda:rank without set_device: the agreement must not send from cuda:0 on every rank."""
+    import torch.distributed as dist
+    from types import SimpleNamespace
+
+    M = _load()
+    monkeypatch.setattr(dist, "get_backend", lambda pg = None: "nccl")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    cpu, gpu1 = (
+        SimpleNamespace(device = torch.device("cpu")),
+        SimpleNamespace(device = torch.device("cuda", 1)),
+    )
+    assert M._collective_device(None, [cpu, gpu1]) == torch.device("cuda", 1)
+    assert M._collective_device(None, []) == torch.device("cuda", 0)

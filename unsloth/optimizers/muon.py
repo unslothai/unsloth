@@ -1092,7 +1092,8 @@ class UnslothMuon(torch.optim.Optimizer):
         import torch.distributed as dist
 
         pg = self._ns_process_group()
-        device = _collective_device(pg) if pg is not None else None
+        params = [p for group in self.param_groups for p in group["params"]]
+        device = _collective_device(pg, params) if pg is not None else None
         if device is None:
             state.wanted.clear()
             return
@@ -1331,7 +1332,7 @@ class UnslothMuon(torch.optim.Optimizer):
         pg = self._ns_process_group()
         if pg is None or dist.get_world_size(pg) < 2:
             return None
-        device = _collective_device(pg)
+        device = _collective_device(pg, params)
         if device is None:
             return None
         # Hooks may exist on some ranks only: mark ineligible in the exchange, don't return early.
@@ -1833,11 +1834,15 @@ def _global_step_hooks():
     )
 
 
-def _collective_device(pg):
+def _collective_device(pg, params = ()):
     import torch.distributed as dist
 
     backend = str(dist.get_backend(pg)).lower()
     if "nccl" in backend and torch.cuda.is_available():
+        # The replica's own GPU: DDP on cuda:rank without set_device leaves every rank's current device at cuda:0.
+        for p in params:
+            if p.device.type == "cuda":
+                return p.device
         return torch.device("cuda", torch.cuda.current_device())
     if "gloo" in backend:
         return torch.device("cpu")
