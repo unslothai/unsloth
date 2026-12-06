@@ -88,14 +88,36 @@ def _tile_enabled():
 _TILEABLE_STEP_MODULES = ("torch.optim.adam", "torch.optim.adamw")
 
 
+def _unhooked(step):
+    while getattr(step, "hooked", False) and getattr(step, "__wrapped__", None) is not None:
+        step = step.__wrapped__
+    return step
+
+
+def _step_owners(optimizer):
+    """Step owners in the MRO; skips a subclass that only wraps an inherited step (torch hooks the instance's class)."""
+    mro = type(optimizer).__mro__
+    for i, cls in enumerate(mro):
+        step = vars(cls).get("step")
+        if step is None:
+            continue
+        inner = _unhooked(step)
+        if inner is not step and any(
+            _unhooked(vars(base).get("step")) is inner
+            for base in mro[i + 1 :]
+            if "step" in vars(base)
+        ):
+            continue
+        yield cls
+
+
 def _tileable_optimizer(optimizer):
-    for cls in type(optimizer).__mro__:
-        if "step" in vars(cls):
-            if cls.__module__.startswith("bitsandbytes.optim"):
-                return _bnb_tileable(optimizer)
-            return cls.__module__ in _TILEABLE_STEP_MODULES or vars(cls).get(
-                "_unsloth_tileable_step", False
-            )
+    for cls in _step_owners(optimizer):
+        if cls.__module__.startswith("bitsandbytes.optim"):
+            return _bnb_tileable(optimizer)
+        return cls.__module__ in _TILEABLE_STEP_MODULES or vars(cls).get(
+            "_unsloth_tileable_step", False
+        )
     return False
 
 
@@ -1387,6 +1409,10 @@ class _StateOffloader:
                     continue
             elif bnb:
                 full = [(key, torch.float32) for key in keys]
+            elif callable(getattr(optimizer, "_unsloth_tile_state", None)):
+                full = optimizer._unsloth_tile_state(p, groups.get(p, {}))
+                if not full:
+                    continue
             else:
                 group = groups.get(p, {})
                 keys = ["exp_avg", "exp_avg_sq"] + (
@@ -1470,8 +1496,9 @@ class _StateOffloader:
             for i, (a, b) in enumerate(ranges):
                 v = flat_p[a:b]
                 v.grad = flat_g[a:b]
-                # AdamWBF16 seeds the range's stochastic rounding from this offset.
+                # AdamWBF16 seeds the range's rounding from this offset; AdamW4bit takes its weight's seed from the origin.
                 v._unsloth_flat_offset = a
+                v._unsloth_flat_origin = p
                 sub = {}
                 for key, value in entries.items():
                     if key in hosts:
