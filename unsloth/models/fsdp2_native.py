@@ -1455,7 +1455,8 @@ def _replicate_float32_kept(model, mesh, replicated):
         if names:
             module.__dict__["_unsloth_fsdp2_float32_views"] = tuple(names)
             module.register_forward_pre_hook(_float32_views_pre_hook)
-            module.register_forward_hook(_float32_views_post_hook)
+            # always_call: a checkpoint early stop ends the recompute by raising inside the forward.
+            module.register_forward_hook(_float32_views_post_hook, always_call = True)
     return len(done)
 
 
