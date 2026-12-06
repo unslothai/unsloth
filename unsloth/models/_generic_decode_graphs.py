@@ -819,7 +819,6 @@ class _State:
         self.active = False
         self.unreplayed = 0
         self.call_stop = None
-        # Sliding layers this call writes as a ring (_enable_ring); put back in order by end().
         self.ring_layers = []
         self.ring_mask_ok = True
 
@@ -864,8 +863,8 @@ def _state(model):
 
 
 def begin(model, caller_mask = None):
-    """Start of a generate() call: the first graph step re-checks the fingerprint. `caller_mask` is the
-    attention_mask passed to generate(): only None or a 2D padding mask allows ring windows."""
+    """Start of a generate() call: the first graph step re-checks the fingerprint. Ring windows need
+    `caller_mask` (generate()'s attention_mask) None or 2D."""
     state = _state(model)
     state.recheck = True
     state.forwards = 0
@@ -897,7 +896,6 @@ def end(model, keep = False):
         return
     state.active = False
     try:
-        # A returned, caller-owned or kept cache leaves the call in position order.
         _unrotate_layers(state)
     finally:
         _ring_scope(False)
@@ -1430,8 +1428,7 @@ def _window_fills(cache, q_len):
 
 
 def _window_state(cache):
-    """Per sliding layer: whether its window is full (it rolls, or "ring": written in place, _ring_update)
-    or still filling (writes at the counter)."""
+    """Per sliding layer: "ring" (_ring_update), True if full (rolls), False while filling."""
     return tuple(
         "ring"
         if _ring_on(layer, _host_counter(layer))
@@ -1532,14 +1529,10 @@ def _graphable_rolls():
             cls.update = original
 
 
-# A full static sliding window as a ring: each one-token step writes its row over the oldest slot at a device
-# index and advances it (O(1) rows), where transformers rolls the whole window by one and copies it back (two
-# full-window copies per K and V per layer per token). Attention over a full window is order-free here: keys
-# carry their rotary position from before caching, and the mask admits every slot once the window lies past
-# the prompt (prompt padding is the only masked position a decode step can reach), so a ring starts at
-# _RING_FROM = prompt length + window; it is not used for chunked attention (positional mask inside the window).
-# Results equal the rolled cache up to summation order. Any other step (multi-token, filling) and the end of the
-# call put the window back in position order first, so transformers and callers only ever see an ordered cache.
+# A full static sliding window as a ring: a one-token step writes over the oldest slot at a device index (O(1)
+# rows) instead of transformers' full-window roll + copy back. Order-free: keys are cached after RoPE and, from
+# _RING_FROM = prompt length + window on, the mask admits every slot (prompt padding is the only masked position).
+# Not for chunked attention. Other steps and end() restore position order, so readers see an ordered cache.
 _RING_FROM = "_unsloth_ring_from"
 _RING = "_unsloth_ring"
 _RING_LOCK = threading.Lock()
@@ -1557,7 +1550,7 @@ def _ring_on(layer, count):
 
 
 def _unrotate(layer):
-    """Back to position order (slot 0 oldest) and the ring index to 0; device ops only."""
+    """Back to position order (slot 0 oldest), ring index 0; device ops only."""
     ring = layer.__dict__.get(_RING)
     if not isinstance(ring, torch.Tensor):
         return
@@ -1606,7 +1599,6 @@ def _ring_update(original, counter):
                 self.values.index_copy_(2, ring, value_states)
                 ring.add_(1).remainder_(self.max_cache_len)
                 return self.keys, self.values
-            # transformers' multi-token full-window step reads the window in position order.
             _unrotate(self)
         return graphable(self, key_states, value_states, *args, **kwargs)
 
@@ -1616,7 +1608,7 @@ def _ring_update(original, counter):
 
 
 def _ring_scope(enter):
-    """Rolling sliding classes take _ring_update while any generate() call is in its graph scope."""
+    """Rolling sliding classes take _ring_update while any generate() is in its graph scope."""
     with _RING_LOCK:
         if enter:
             _RING_USERS[0] += 1
@@ -1650,8 +1642,7 @@ def _ring_model_ok(model):
 
 
 def _enable_ring(state, model, cache):
-    """First decode step of a call: its rolling sliding layers become rings past prompt + window.
-    Step masks (4D or per layer type dicts) are transformers' own, built from the caller's 2D mask."""
+    """First decode step of a call: rolling sliding layers become rings past prompt + window."""
     if not _RING_PATCHED or not state.ring_mask_ok or not _ring_model_ok(model):
         return
     patched = {cls for cls, _ in _RING_PATCHED}
@@ -1718,7 +1709,6 @@ def _snapshot(cache, rows = True):
                 rolls = type(layer) in rolling
                 ring = layer.__dict__.get(_RING)
                 if isinstance(ring, torch.Tensor) and _ring_on(layer, count):
-                    # A ring step writes one row at the ring index and advances it.
                     saved = ring.clone()
                     for t in (layer.keys, layer.values):
                         device.append((t, (saved, t.index_select(-2, saved)), "ring"))

@@ -289,3 +289,19 @@ def test_step_4d_masks_from_transformers_keep_the_ring(host, monkeypatch):
     assert torch.equal(eager.sequences, graphed.sequences)
     assert masks == [True] and any("ring" in st for st in states)
     assert not GG.stats(model)["refusals"]
+
+
+def test_failed_scope_entry_releases_the_ring_patch(gemma3, monkeypatch):
+    cls, _ = GG._rolling_update_classes()[0]
+    original = cls.__dict__["update"]
+    monkeypatch.setenv("UNSLOTH_DECODE_SLIDING_RING", "1")
+
+    def boom(self):
+        raise RuntimeError("enter failed")
+
+    monkeypatch.setattr(vision._EagerDecodeSteps, "__enter__", boom)
+    with pytest.raises(RuntimeError, match = "enter failed"):
+        with vision._GraphDecodeSteps(gemma3):
+            pass
+    assert GG._RING_USERS[0] == 0 and not GG._RING_PATCHED
+    assert cls.__dict__["update"] is original

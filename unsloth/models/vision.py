@@ -1758,9 +1758,13 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
 
     def __enter__(self):
         _generic_decode_graphs.begin(self.model, self.caller_mask)
-        if self.rows is not None:
-            self.rows.install()
-        self.caches.__enter__()
+        try:
+            if self.rows is not None:
+                self.rows.install()
+            self.caches.__enter__()
+        except BaseException:
+            _generic_decode_graphs.end(self.model)
+            raise
         # Masks are built in prepare_inputs_for_generation, outside the forward: the call-wide scope covers them.
         self._zoo_scope = _zoo_graph_generate() if _zoo_graph_generate is not None else None
         if self._zoo_scope is not None:
@@ -1773,6 +1777,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
             self.caches.__exit__(None, None, None)
             if self.rows is not None:
                 self.rows.finish()
+            # Undoes begin(): its ring scope patches the sliding cache classes until a matching end().
+            _generic_decode_graphs.end(self.model)
             raise
 
     def __exit__(self, *exc):
@@ -2817,6 +2823,7 @@ def unsloth_nested_fast_generate(self, *args, **kwargs):
             with _decode_graphs.plan_scope("eager"):
                 return self._old_generate(*args, **kwargs)
         scope = _GraphDecodeSteps(self)
+        scope.caller_mask = kwargs.get("attention_mask")
         with scope, _decode_graphs.plan_scope("graph"):
             out = self._old_generate(*args, **static)
             scope.keep = _generic_decode_graphs.keepable(self, static, out)
