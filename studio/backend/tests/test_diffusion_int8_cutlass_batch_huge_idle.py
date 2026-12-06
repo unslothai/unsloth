@@ -87,8 +87,11 @@ def _env(
     table,
     stored = None,
     huge_s = 0.0,
+    point_s = 0.0,
+    starts = None,
 ):
-    """Fake card and race; a 16384-row race takes ``huge_s`` and gives way at its stop as a real one does."""
+    """Fake card and race; a 16384-row race takes ``huge_s`` (other points ``point_s``) and gives way at its stop as
+    a real one does; ``starts`` collects every race point started, including ones that gave way."""
     monkeypatch.setattr(g8, "cutlass_wanted", lambda cap: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
@@ -130,11 +133,12 @@ def _env(
     raced = []
 
     def fake_race(index, w, ws, bias, xs_dt, today, m, *a_, **k_):
-        if m == cut._RACE_M_HUGE:
-            t0 = time.perf_counter()
-            while time.perf_counter() - t0 < huge_s:
-                time.sleep(0.01)
-                cut._race_check()
+        if starts is not None:
+            starts.append(m)
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < (huge_s if m == cut._RACE_M_HUGE else point_s):
+            time.sleep(0.01)
+            cut._race_check()
         raced.append((int(w.shape[0]), m))
         return {"tile": _WINNERS[m], "us": {"8": 1.0, "today": 2.0}, "m": m}
 
@@ -365,3 +369,32 @@ def test_a_16384_row_race_with_no_room_leaves_the_point_unseen(monkeypatch):
     _idle_spell(monkeypatch)
     assert (64, 16384) not in raced and _key() in g8._CUT_HUGE_UNSEEN[0]
     assert g8._CUT_PLAN[0][_key()][16384] is None
+
+
+def test_one_wait_per_load_when_units_give_way_to_back_to_back_batch_requests(monkeypatch):
+    """Vast RTX 4090, Qwen-Image-2.1-Turbo INT8, one request of 4 images on #21598: units gave way to renders and
+    started over, and two renders waited ~3.6-3.9 s (the first wait, then a paced wait for the unit holding the
+    sustained 16384-row point). Now one render waits, once per load; the 16384-row point never starts in the eager
+    race, so no render waits for it and no cut attempt restarts it there."""
+    monkeypatch.delenv(defer.FIRST_WAIT_ENV, raising = False)
+    table: dict = {}
+    starts: list = []
+    raced = _env(monkeypatch, table, huge_s = 1.5, point_s = 0.2, starts = starts)
+    recs = [_rec(64 * (i + 1)) for i in range(4)]
+    _image_load(0, recs)
+    got = []
+    for _ in range(12):
+        t = time.perf_counter()
+        defer.render_begin()
+        got.append(time.perf_counter() - t)
+        for i in range(4):
+            for m in (4176, 16400):
+                a, w, xs, ws, bias = _call(m, n = 64 * (i + 1))
+                g8._defer_note_rows(0, a, w, xs, ws, bias)
+        time.sleep(0.15)  # a short render: the eager units give way to the next one
+        defer.render_end()
+        time.sleep(0.02)  # a back-to-back client
+    waited = [round(w, 2) for w in got if w > 0.1]
+    assert len(waited) <= 1, got
+    assert cut._RACE_M_HUGE not in starts
+    assert {m for _n, m in raced} == {512, 4224}

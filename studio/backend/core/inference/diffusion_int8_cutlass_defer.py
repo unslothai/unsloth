@@ -549,6 +549,7 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
     gave_up = False
     entered = time.perf_counter()
     first_waited = False
+    paced_waited = False
     with _COND:
         job = _first_wait_job() if not _STATE["active"] else None
         paced = _paced_job() if job is None and not _STATE["active"] else None
@@ -565,7 +566,7 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
                 and time.perf_counter() < budget
                 and not (cancel is not None and cancel.is_set())
             ):
-                first_waited = True
+                paced_waited = True
                 _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
         if job is not None:
             # still idle to the race: its units run on and do not give way until it ends or the budget does
@@ -636,7 +637,7 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             _STATE["gave_up"] = True
             _STATUS["gave_up"] += 1
             gave_up = True
-        waited = waited or first_waited
+        waited = waited or first_waited or paced_waited
         waited_ms = (time.perf_counter() - entered) * 1000.0
         if waited:
             _STATUS["waits"] += 1
@@ -671,6 +672,8 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             if draining
             else "the race's one wait after the first image"
             if first_waited
+            else "one unit of a race that kept giving way (paced)"
+            if paced_waited
             else ("an idle-spell unit in flight" if flying == "idle" else "its quota unit"),
         )
     if gave_up and loggers:
