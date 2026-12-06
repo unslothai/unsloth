@@ -2114,7 +2114,6 @@ class _CompileDecodeOnRepeat:
     def __init__(self, model):
         self.model = model
         self.compile = False
-        # The eager redo after an OOM never compiles (compiling needs more memory and ~30-45 s).
         self.eager = False
         self.scopes = contextlib.ExitStack()
         self.prepare_static_cache = model._prepare_static_cache
@@ -2655,12 +2654,11 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             ):
                 return self._old_generate(*args, **kwargs)
         except torch.cuda.OutOfMemoryError:
-            # Eager: redone only to free int8 GGUF LoRA codes a training-time generate() or rollout kept.
             if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
                 raise
         finally:
             _clear_generation_caches(self)
-        # Outside the handler: its traceback holds the failed call's frames, which would stay allocated.
+        # Outside the handler: its traceback would keep the failed call's frames allocated.
         _generic_decode_graphs.redo_eagerly(self, graphed = False)
         try:
             with (

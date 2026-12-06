@@ -1028,7 +1028,7 @@ def test_generate_oom_retry_frees_kept_codes(monkeypatch, fake):
     monkeypatch.setattr(dg, "graphable", lambda model: True)
     monkeypatch.setattr(dg, "release_for_training", lambda model, force = False: None)
     monkeypatch.setattr(dg, "_empty_cache", lambda: None)
-    # The one-time OOM warning: restored after this test, so a later file still sees it.
+    # Set to its own value so monkeypatch restores the one-time OOM warning after this test.
     monkeypatch.setattr(dg, "_OOM_WARNED", dg._OOM_WARNED)
     with gp.keep_gguf_int8_codes():
         assert dg.generate_with_fallback(model, generate, True, (), {}) == "ok"
@@ -1328,8 +1328,6 @@ def _fastmodel(m, attn):
     "attn", ["flash_attention_2", {"": "sdpa", "text_config": "flash_attention_2"}]
 )
 def test_fastmodel_flash_attention_oom_frees_kept_codes(monkeypatch, fake, attn):
-    # FlashAttention (the default for Qwen3-VL / Qwen3.5 / Mistral 3 when flash_attn is installed) skips the static
-    # cache path, but an out-of-memory call still frees the codes a rollout kept and is redone once.
     import contextlib
     from unsloth.models import _generic_decode_graphs as gg
     from unsloth.models import vision
@@ -1359,7 +1357,6 @@ def test_fastmodel_flash_attention_oom_frees_kept_codes(monkeypatch, fake, attn)
     with gp.keep_gguf_int8_codes():
         assert vision.unsloth_base_fast_generate(model, input_ids = torch.tensor([[1, 2]])) == "ok"
     assert model.calls == [True, False] and retries == [False, True]
-    # Nothing to free: the OOM is raised as before.
     model.calls.clear()
     with pytest.raises(torch.cuda.OutOfMemoryError):
         vision.unsloth_base_fast_generate(model, input_ids = torch.tensor([[1, 2]]))
@@ -1367,7 +1364,6 @@ def test_fastmodel_flash_attention_oom_frees_kept_codes(monkeypatch, fake, attn)
 
 
 def test_compiled_decode_redo_after_an_oom_stays_eager(monkeypatch, fake):
-    # UNSLOTH_COMPILE_DECODE=1: the redo repeats the failed call's shape, which must not switch compiling on.
     import contextlib
     from unsloth.models import _decode_graphs as dg
     from unsloth.models import vision
@@ -1417,8 +1413,6 @@ def test_compiled_decode_redo_after_an_oom_stays_eager(monkeypatch, fake):
     "attr", ["pretrained_model", "_orig_mod", "_fsdp_wrapped_module", "language_model"]
 )
 def test_oom_retry_frees_codes_marked_on_an_outer_wrapper(monkeypatch, fake, attr):
-    # prepare_gguf_int8 marked a wrapper (value head, torch.compile, FSDP1) or a whole VLM; generate() runs on the
-    # inner model. Its OOM retry must free the codes it found, not return on a missing mark.
     from unsloth.models import _decode_graphs as dg
 
     m = _packed_linear()
@@ -1441,7 +1435,6 @@ def test_oom_retry_frees_codes_marked_on_an_outer_wrapper(monkeypatch, fake, att
     "attr", ["value_model", "pretrained_model", "_orig_mod", "_fsdp_wrapped_module"]
 )
 def test_inference_switch_drops_codes_prepared_through_a_wrapper(monkeypatch, fake, attr):
-    # PPO's value model, a value head wrapper, torch.compile and FSDP1 keep the model under these names.
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
     m = _packed_linear(prepared = False)
     inner = nn.ModuleList([_Lora(m)])
@@ -1453,7 +1446,6 @@ def test_inference_switch_drops_codes_prepared_through_a_wrapper(monkeypatch, fa
 
 
 def test_fsdp2_sharding_clears_the_host_ram_offload(monkeypatch, fake):
-    # Blocks offloaded before shard_model: the shard is on the GPU, so a rollout must not copy it again.
     from unsloth.models import fsdp2_native
 
     m = _really_offloaded(monkeypatch, _packed_linear())

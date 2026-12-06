@@ -1280,7 +1280,6 @@ def _packed_version(packed):
 _GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
 
 
-# Child names a wrapper keeps its model under: DDP, FSDP1, torch.compile, PPO (policy, value model), a value head.
 _GGUF_INT8_WRAPPED = (
     "module",
     "_fsdp_wrapped_module",
@@ -1292,8 +1291,7 @@ _GGUF_INT8_WRAPPED = (
 
 
 def _gguf_int8_roots(model):
-    """The model, what a wrapper holds (DDP / FSDP1 / torch.compile, PPO policy and value model, a value head
-    wrapper), and a PEFT base: prepare and drop see any."""
+    """The model, what a wrapper holds, and a PEFT base: prepare and drop see any."""
     roots = []
     pending = [model]
     while pending:
@@ -1349,7 +1347,7 @@ def drop_gguf_int8_codes(model, force = False):
     if model is None:
         return
     marked = any([root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)])
-    # force (an OOM retry) frees codes held under an outer wrapper's mark too (a submodel's own generate()).
+    # force (an OOM retry) also frees codes under an outer wrapper's mark (a submodel's generate()).
     if not marked and not (force and holds_gguf_int8_codes(model)):
         return
     modules = [

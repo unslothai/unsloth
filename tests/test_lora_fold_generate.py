@@ -781,7 +781,6 @@ def _with_blocks(path, name):
 def test_every_generate_path_is_wrapped(path, name):
     calls, withs = _with_blocks(path, name)
     assert calls
-    # The FlashAttention bypass: its first attempt folds, its OOM redo (kept int8 GGUF codes freed) does not.
     wants = (
         "_lora_fold_generate(self, args, kwargs, retry=retry)",
         "_lora_fold_generate(self, args, kwargs)",
