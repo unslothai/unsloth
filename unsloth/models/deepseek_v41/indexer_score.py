@@ -78,7 +78,8 @@ def _build_kernel():
     import triton
     import triton.language as tl
 
-    @triton.jit
+    # seqlen / n_comp stay specialized (% 16: 1.35x faster at 8K on L4); the rest: no speed, more compiled variants.
+    @triton.jit(do_not_specialize = ["ratio", "row_offset", "stride_wb", "stride_ob"])
     def _indexer_score_kernel(
         Q,
         K,
