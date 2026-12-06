@@ -533,6 +533,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN sandbox_working_folder INTEGER NOT NULL DEFAULT 0"
         )
+    # Relative to the project folder; set, it stands in for the typed instructions when it reads.
+    if "instructions_file" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN instructions_file TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_projects_archived_updated_at ON chat_projects(archived, updated_at)"
     )
@@ -2352,6 +2355,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "id": data["id"],
         "name": data["name"],
         "instructions": data.get("instructions") or "",
+        "instructionsFile": data.get("instructions_file") or None,
         "mcpServerIds": _json_loads(data.get("mcp_server_ids"), None),
         "rootPath": root_path or None,
         "sandboxPath": os.path.join(root_path, "sandbox") if root_path else None,
@@ -3575,11 +3579,14 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, instructions_file, mcp_server_ids, root_path, archived,
+                 created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
+                -- A record without the field (an older export) keeps the saved file.
+                instructions_file = COALESCE(excluded.instructions_file, chat_projects.instructions_file),
                 root_path = COALESCE(chat_projects.root_path, excluded.root_path),
                 archived = excluded.archived,
                 created_at = excluded.created_at,
@@ -3589,6 +3596,7 @@ def upsert_chat_project(
                 project["id"],
                 project["name"],
                 project.get("instructions") or "",
+                project.get("instructionsFile") or None,
                 json.dumps(project.get("mcpServerIds")),
                 root_path,
                 1 if project.get("archived") else 0,
@@ -3614,6 +3622,7 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     allowed = {
         "name": ("name", patch.get("name")),
         "instructions": ("instructions", patch.get("instructions")),
+        "instructionsFile": ("instructions_file", patch.get("instructionsFile") or None),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
         "archived": ("archived", 1 if patch.get("archived") else 0),
         "sandboxWorkingFolder": (
