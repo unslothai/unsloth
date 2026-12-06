@@ -17,7 +17,6 @@ UNSLOTH_BF16_SR_FUSED_BNB=0 keeps bitsandbytes on the float32-copy route; UNSLOT
 import contextlib
 import functools
 import os
-import sys
 import types
 import weakref
 
@@ -46,23 +45,33 @@ def bf16_stochastic_rounding_enabled():
     return value not in ("0", "false", "no", "off")
 
 
-def _windows_rocm():
-    return sys.platform == "win32" and bool(getattr(torch.version, "hip", None))
-
-
 def _fused_enabled():
-    """UNSLOTH_BF16_SR_FUSED=0 keeps the float32-copy path (torch.randint draws) everywhere; =1 forces the one-pass kernels.
-    Windows ROCm defaults to the copy path: on gfx1151 the one-pass kernels left non-finite weights after the first
-    full finetuning step (even at lr = 0), so the next loss was NaN."""
-    if triton is None:
-        return False
-    value = os.environ.get("UNSLOTH_BF16_SR_FUSED", "").strip().lower()
-    if value in ("0", "false", "no", "off"):
-        return False
-    return value in ("1", "true", "yes", "on") or not _windows_rocm()
+    """UNSLOTH_BF16_SR_FUSED=0 keeps the float32-copy path (torch.randint draws) on CUDA too."""
+    value = os.environ.get("UNSLOTH_BF16_SR_FUSED", "1").strip().lower()
+    return triton is not None and value not in ("0", "false", "no", "off")
 
 
 if triton is not None:
+
+    @triton.jit
+    def _sqrt_rn(x):
+        # ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal, e.g. exp_avg_sq after a 1e-20 gradient;
+        # scaling by 2**64 first is exact, so the result matches a correct sqrt bit for bit.
+        tiny = x < 1.1754943508222875e-38
+        return tl.where(
+            tiny,
+            tl.sqrt_rn(tl.where(tiny, x, 0.0) * 18446744073709551616.0) * 2.3283064365386963e-10,
+            tl.sqrt_rn(x),
+        )
+
+    @triton.jit
+    def _sqrt(x):
+        tiny = x < 1.1754943508222875e-38
+        return tl.where(
+            tiny,
+            tl.sqrt(tl.where(tiny, x, 0.0) * 18446744073709551616.0) * 2.3283064365386963e-10,
+            tl.sqrt(x),
+        )
 
     @triton.jit
     def _round_bf16(x, random):
@@ -139,7 +148,7 @@ if triton is not None:
         m = tl.where(W1 < 0.5, m + W1 * (g - m), g - (g - m) * (1.0 - W1))
         v = v * B2
         v = v + W2 * g * g
-        denom = tl.div_rn(tl.sqrt_rn(v), BC2_SQRT) + EPS
+        denom = tl.div_rn(_sqrt_rn(v), BC2_SQRT) + EPS
         p = p + NEG_STEP * tl.div_rn(m, denom)
         r0, r1, r2, _ = tl.randint4x(SEED, i + OFFSET)
         tl.store(P + i, _round_bf16(p, r0), valid)
@@ -186,7 +195,7 @@ if triton is not None:
             m = tl.where(W1 < 0.5, m + W1 * (g - m), g - (g - m) * (1.0 - W1))
             v = v * B2
             v = v + W2 * g * g
-            denom = tl.div_rn(tl.sqrt_rn(v), BC2_SQRT) + EPS
+            denom = tl.div_rn(_sqrt_rn(v), BC2_SQRT) + EPS
             p = p + NEG_STEP * tl.div_rn(m, denom)
             r0, r1, r2, _ = tl.randint4x(SEED, i)
             tl.store(P + i, _round_bf16(p, r0), valid)
@@ -268,7 +277,7 @@ if triton is not None:
             if DECAY_FIRST:
                 base = p * DECAY
         # explicit fma: the decay product stays a separate rounding, as in bitsandbytes' 8-bit kernel
-        stepped = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), base)
+        stepped = tl.fma(STEP_SIZE, s1 / (_sqrt(s2) + EPS_C2), base)
         if HAS_DECAY:
             if not DECAY_FIRST:
                 stepped = stepped * DECAY
@@ -313,7 +322,7 @@ if triton is not None:
         if HAS_DECAY:
             if DECAY_FIRST:
                 p = p * DECAY
-        p = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), p)
+        p = tl.fma(STEP_SIZE, s1 / (_sqrt(s2) + EPS_C2), p)
         if HAS_DECAY:
             if not DECAY_FIRST:
                 p = p * DECAY
@@ -340,17 +349,22 @@ def _triton_ok(device):
     if key not in _TRITON_OK:
         try:
             with torch.cuda.device(device):
-                p, g, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(4))
+                p, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(3))
+                # A 1e-20 gradient leaves exp_avg_sq subnormal: the weight must stay finite.
+                g = torch.tensor([1e-20, 0.0], dtype = torch.bfloat16, device = device)
                 seed = 1 << 40  # the int64 specialisation real seeds use
                 _adamw_kernel[(1,)](
-                    p, g, m, v, 2, seed, 0, 1.0, 0.1, 0.999, 0.001, -1e-3, 1.0, 1e-8,
+                    p, g, m, v, 2, seed, 0, 1.0, 0.1, 0.999, 0.001, -1e-3, 0.0316227766, 1e-8,
                     BLOCK = _BLOCK, enable_fp_fusion = False,
                 )  # fmt: skip
+                q = torch.empty_like(p)
                 _round_kernel[(1,)](
-                    p, torch.ones(2, device = device), 2, seed, BLOCK = _BLOCK, enable_fp_fusion = False
+                    q, torch.ones(2, device = device), 2, seed, BLOCK = _BLOCK, enable_fp_fusion = False
                 )
                 torch.cuda.synchronize(device)
-            _TRITON_OK[key] = bool(p.float().eq(1).all().item())
+            _TRITON_OK[key] = bool(
+                torch.isfinite(p.float()).all().item() and q.float().eq(1).all().item()
+            )
         except torch.cuda.OutOfMemoryError:
             return False  # transient: the float32-copy route serves this step, the next one checks again
         except Exception as exc:
