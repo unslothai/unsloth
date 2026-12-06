@@ -197,7 +197,7 @@ m, v = torch.zeros(grads.numel()), torch.zeros(grads.numel())
 # lr = 0 (a warmup step): the weight must come back unchanged.
 n = grads.numel()
 adamw_4bit._adamw32_sr_kernel[(1,)](
-    p, grads, m, v, n, 0.9, 0.999, 0.1, 0.001, 1e-8, 1.0, 0.0, 1.0 / 0.001**0.5, 1 << 40,
+    p, grads, m, v, n, 0.9, 0.999, 0.1, 0.001, 1e-8, 1.0, 0.0, 1.0 / 0.001**0.5, 1 << 40, 0,
     IS_BF16 = True, E = adamw_4bit._E32,
 )
 assert torch.isfinite(p.float()).all(), p.float().tolist()
