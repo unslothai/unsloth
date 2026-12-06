@@ -160,6 +160,8 @@ def test_fused_quant_nan_blocks_and_compile():
         assert torch.equal(ref.nan_to_num(), got.nan_to_num())
     # Traced by Dynamo (expert stacks in a compiled forward), the fused launch steps aside for torchao's path.
     cfg = NVFP4FakeQuantizeConfig(use_per_tensor_scale = True)
-    w = torch.randn(2, 128, 64, device = "cuda", dtype = torch.bfloat16)
+    w = torch.randn(
+        2, 128, 64, device = "cuda"
+    )  # float32: sm75 cannot compile torchao's bf16 path either
     torch._dynamo.reset()
     torch.compile(lambda t: qes.fake_quantize_expert_stack(t, cfg), fullgraph = True)(w)
