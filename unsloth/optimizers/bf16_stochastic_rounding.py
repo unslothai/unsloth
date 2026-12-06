@@ -540,6 +540,8 @@ def _bnb_fused_step(
     owner = p if owner is None else owner
     if not _bnb_fused_enabled() or p.device.type != "cuda" or not p.is_contiguous():
         return False
+    if torch.compiler.is_compiling() or _tracing():
+        return False  # raw addresses mean nothing to fake tensors or make_fx: bitsandbytes' own step runs
     if getattr(optimizer, "optimizer_name", None) != "adam":
         return False
     g = p.grad
@@ -1617,10 +1619,23 @@ _PROBE = _Probe()
 
 
 def _tracing():
-    """A TorchFunctionMode / TorchDispatchMode (fake tensors, make_fx) or a JIT trace is active."""
+    """A TorchDispatchMode (fake tensors, make_fx), a TorchFunctionMode or a JIT trace is active: raw Triton
+    launches would bypass it. `with torch.device(...)` / set_default_device (a DeviceContext) does not count."""
     try:
-        if torch._C._is_torch_function_mode_enabled() or torch._C._len_torch_dispatch_stack() > 0:
+        if torch._C._len_torch_dispatch_stack() > 0:
             return True
+        keys = getattr(torch._C, "_TorchDispatchModeKey", None)
+        if keys is not None and any(
+            torch._C._get_dispatch_mode(k) is not None for k in keys.__members__.values()
+        ):
+            return True
+        if torch._C._is_torch_function_mode_enabled():
+            from torch.utils._device import DeviceContext
+            if any(
+                not isinstance(m, DeviceContext)
+                for m in torch.overrides._get_current_function_mode_stack()
+            ):
+                return True
     except Exception:
         pass
     try:
