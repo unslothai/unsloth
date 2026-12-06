@@ -192,6 +192,8 @@ the serial decode step, as oMLX's host runs its one-row windows; mlx-vlm's ordin
 transitions in the open transaction. `core/inference/mlx_qwen4_moe.py` also splits a fused verify block wider than
 mlx-vlm's `DECODE_BLOCK_SIZE` evenly (9 rows as 5 + 4) instead of leaving mlx-vlm's one-row tail.
 
+`language.py`'s two `model.safetensors.index.json` reads name `encoding="utf-8"` (Studio's text I/O check).
+
 `language.py`'s `_ngram_tables_per_head` also recognizes a per-head (mlx-lm layout) pack that was loaded and saved
 again, whose tables are then `language_model.model.layers.N.ple.ple_embedding.ngram_embedding.shards.H`: one shard
 per n-gram head and no shard past the last head, where the padded 128-way split has them all.

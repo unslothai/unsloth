@@ -191,7 +191,7 @@ def _checkpoint_weight_prefix(model_path, prefixes) -> str | None:
     index_path = p / "model.safetensors.index.json"
     if index_path.exists():
         try:
-            weight_map = json.loads(index_path.read_text()).get("weight_map") or {}
+            weight_map = json.loads(index_path.read_text(encoding="utf-8")).get("weight_map") or {}
             return next((x for x in prefixes if any(k.startswith(x) for k in weight_map)), None)
         except Exception:  # noqa: BLE001
             pass

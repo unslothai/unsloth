@@ -4091,7 +4091,7 @@ def even_shard_sizes(num_embeddings: int, num_shards: int) -> tuple[int, ...]:
 def _ple_weight_map(model_path: Path) -> dict[str, str]:
     index_path = model_path / "model.safetensors.index.json"
     if index_path.is_file():
-        return json.loads(index_path.read_text()).get("weight_map", {})
+        return json.loads(index_path.read_text(encoding="utf-8")).get("weight_map", {})
     weight_map = {}
     for path in sorted(model_path.glob("*.safetensors")):
         with path.open("rb") as handle:
@@ -4428,7 +4428,7 @@ def _droppable_ple_shards(layer_idx: int) -> list | None:
         r"\.(?:shards?[._])?(\d+)\.(weight|scales|biases)$"
     )
     files, shards = {}, {}
-    for key, filename in json.loads(index.read_text())["weight_map"].items():
+    for key, filename in json.loads(index.read_text(encoding="utf-8"))["weight_map"].items():
         if match := key_re.search(key):
             if filename not in files:
                 files[filename] = mx.load(str(index.parent / filename))

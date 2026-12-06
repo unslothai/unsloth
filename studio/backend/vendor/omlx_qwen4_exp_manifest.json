@@ -10,14 +10,14 @@
     "omlx_qwen4_exp/_omlx/qwen38_fp8.py": "c8f5d2042da81e9e8414c4d3d8aee2f3e0e6dbc6a94ab882b7876365837a1d9d",
     "omlx_qwen4_exp/_omlx/row_exact_gemv.py": "625f772fea3fffef5d1a95c27479a3e03dc9f50fdba1eb121df301a547ed342d",
     "omlx_qwen4_exp/_omlx/row_exact_qmv.py": "f807fc765e40cf5bca140ee7f717a6e0774a2d5b435e1eb34e8d11eeadf2fa70",
-    "omlx_qwen4_exp/_omlx/shims.py": "7e36b8c26e6058d11aebbc6ec43efa9db8219cec906faf9830ed0d6f6c163c44",
+    "omlx_qwen4_exp/_omlx/shims.py": "414677b817b7030dcddfa72aa84d5c60633cf13668481c9171081013b515c872",
     "omlx_qwen4_exp/attn_fused.py": "6ff5d5c5246c945df74a6f7fc04e8c309652848af9632e3b4148149faea3c893",
     "omlx_qwen4_exp/cache.py": "d94e2c0a26b144252f350b9d5a0305d2a000d8b80e0ca60d18ee84bab0ce7ac5",
     "omlx_qwen4_exp/config.py": "e388b50803d06ec368a328fd77113d7a6e5c4f2bb71f8554d161521c075df412",
     "omlx_qwen4_exp/hc_fused.py": "5a3b086ce57cfa1ef6b9f1f3619711fa2d365de4da892ac0dcd5b9a0f4d54bf9",
     "omlx_qwen4_exp/hc_prefill_nax.py": "5fc67bb0db887375991c8a6188523ff7e50eeae825c16393a59c6868af35a5a9",
     "omlx_qwen4_exp/hc_projection.py": "2e1e3349af89c1fbbe04a23746c5733418a9d9024106d911eba8f8390349920e",
-    "omlx_qwen4_exp/language.py": "6b843d2b42460c8e51d26acf0663007984976d564050b950426f18859e59ba82",
+    "omlx_qwen4_exp/language.py": "d9f516b94b947b2c7397f98e76da2b8dbbd6842b9764a0e491b19f0795b852bb",
     "omlx_qwen4_exp/qsa_fast.py": "99d533d932f1950d55e2de5bf647fc2bb768acf32a531793ac65b473d1c2afb5",
     "omlx_qwen4_exp/qsa_nax.py": "e0978c3795213ddba9d14d47488a5642bc2dd2e028be69fe0427c5265de5f902",
     "omlx_qwen4_exp/qwen4_exp.py": "777aa4e8933b28acfa73de8d6e27de7cdaa69bbebb72072e3a71d29cd0234905",
@@ -51,7 +51,7 @@
       "upstream_sha256": "a58ab55c1c47bd67cc1456d12e620231982e39265148ffb69e9f860b226693af"
     },
     "omlx_qwen4_exp/language.py": {
-      "reason": "omlx.* imports rewritten onto the vendored _omlx package; LanguageModel.__call__ opens its Lightning MTP verify transaction only with oMLX's MTP runtime on, and arms the row-exact verify for a batch-one block whose cache is under speculation, and runs a batch-one one-row call under speculation as the serial decode step, and _ngram_tables_per_head also reads a per-head pack saved again (its tables as ngram_embedding.shards.N)",
+      "reason": "omlx.* imports rewritten onto the vendored _omlx package; LanguageModel.__call__ opens its Lightning MTP verify transaction only with oMLX's MTP runtime on, and arms the row-exact verify for a batch-one block whose cache is under speculation, and runs a batch-one one-row call under speculation as the serial decode step, and _ngram_tables_per_head also reads a per-head pack saved again (its tables as ngram_embedding.shards.N); its two safetensors index reads name utf-8",
       "upstream_path": "omlx/patches/mlx_vlm_qwen4_exp_compat/vendor/mlx_vlm/models/qwen4_exp/language.py",
       "upstream_sha256": "807444cee2c2e0fa217640b661d90abfe8aa6304a5f628a2ed51ecfbdb30fe7a"
     },
