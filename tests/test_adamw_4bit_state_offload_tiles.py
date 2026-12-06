@@ -98,6 +98,29 @@ def test_trainer_subclass_keeps_the_tileable_step():
     assert not offload._tileable_optimizer(Own([torch.nn.Parameter(torch.zeros(4))]))
 
 
+def test_wrapped_override_of_a_hooked_step_is_its_own_step():
+    # functools.wraps on an already hooked parent step copies .hooked and __wrapped__: still the subclass's own
+    # step, not torch's hook, so it is neither tileable nor peeled to the parent's body.
+    import functools
+
+    offload = _offload()
+    A = _load(
+        ("unsloth", "optimizers", "adamw_4bit.py"), "unsloth.optimizers._tiles4_adamw_4bit_wraps"
+    )
+    A.AdamW4bit([torch.nn.Parameter(torch.zeros(4))])
+    assert getattr(A.AdamW4bit.step, "hooked", False)
+
+    class Wrapped(A.AdamW4bit):
+        @functools.wraps(A.AdamW4bit.step)
+        def step(self, closure = None):
+            return super().step(closure)
+
+    opt = Wrapped([torch.nn.Parameter(torch.zeros(4))])
+    assert getattr(Wrapped.step, "hooked", False)
+    assert not offload._tileable_optimizer(opt)
+    assert offload._unhooked_step(opt) is Wrapped.step
+
+
 def test_adamw4bit_declares_float32_ranges():
     offload, A = _offload(), _a4()
     params = _params("cpu", _CPU_SHAPES)
