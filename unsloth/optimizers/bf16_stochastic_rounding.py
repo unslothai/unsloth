@@ -341,6 +341,8 @@ def _triton_ok(device):
     """Compile and run both kernels once per device; any failure keeps the float32-copy route there."""
     key = str(device)
     if key not in _TRITON_OK:
+        if _traced():
+            return False  # fake tensors / make_fx: no real launch to judge, and no verdict to cache
         try:
             with torch.cuda.device(device):
                 p, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(3))
@@ -387,7 +389,8 @@ _BNB_OK = {}
 
 
 def _f32(x):
-    return torch.tensor(x, dtype = torch.float32)
+    # on the host: a default-device context (with torch.device(...)) must not move these scalars
+    return torch.tensor(x, dtype = torch.float32, device = "cpu")
 
 
 _DECAY_FIRST = []
@@ -499,6 +502,8 @@ def _bnb_triton_ok(device):
     """Compile and run the fused 8-bit kernel once per device; a failure keeps the float32-copy route there."""
     key = str(device)
     if key not in _BNB_OK:
+        if _traced():
+            return False
         try:
             p = torch.zeros(300, dtype = torch.bfloat16, device = device)
             g = torch.full((300,), 1e-3, dtype = torch.bfloat16, device = device)
@@ -540,7 +545,7 @@ def _bnb_fused_step(
     owner = p if owner is None else owner
     if not _bnb_fused_enabled() or p.device.type != "cuda" or not p.is_contiguous():
         return False
-    if torch.compiler.is_compiling() or _tracing():
+    if _traced():
         return False  # raw addresses mean nothing to fake tensors or make_fx: bitsandbytes' own step runs
     if getattr(optimizer, "optimizer_name", None) != "adam":
         return False
@@ -769,8 +774,14 @@ class _Float32Step:
         # owner: the DTensor whose local shard p is (bitsandbytes steps shards): it seeds the draws.
         self.optimizer, self.p, self.seed = optimizer, p, seed
         self.owner = p if owner is None else owner
+        # A raw-pointer rounding launch bypasses dispatch modes (make_fx would record no write to p): under
+        # tracing the float32 route rounds with torch ops instead.
         self.triton_round = (
-            triton_round and p.device.type == "cuda" and _fused_enabled() and _triton_ok(p.device)
+            triton_round
+            and p.device.type == "cuda"
+            and _fused_enabled()
+            and not _traced()
+            and _triton_ok(p.device)
         )
 
     def __enter__(self):
@@ -915,7 +926,7 @@ def _wrap_bitsandbytes(optimizer, tracked, seed):
         # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route, and
         # so does a device whose kernel probe failed (_triton_ok steps a subnormal exp_avg_sq), as update_step would.
         # The probe runs CUDA kernels: never while tracing, and only CUDA weights take the kernel route.
-        if not _bnb_fused_enabled() or torch.compiler.is_compiling() or _tracing():
+        if not _bnb_fused_enabled() or _traced():
             return False
         devices = {
             p.device
@@ -1076,7 +1087,7 @@ def _float(x):
 
 def _fused_group(optimizer, group):
     """Groups the one-pass kernel reproduces: AdamW (or Adam without L2 decay), float hyperparameters."""
-    if not _fused_enabled():
+    if not _fused_enabled() or _traced():
         return False
     if group.get("amsgrad") or group.get("maximize") or group.get("differentiable"):
         return False
@@ -1287,7 +1298,7 @@ def _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed):
         counter = (
             step
             if step.dtype == torch.float32
-            else torch.zeros((), dtype = torch.float32).fill_(step)
+            else torch.zeros((), dtype = torch.float32, device = "cpu").fill_(step)
         )
         adamw_lowmem_step_(
             w, g, _local(state["exp_avg"]), _local(state["exp_avg_sq"]), counter, _cpu_noise_index(optimizer, p),
@@ -1338,7 +1349,7 @@ def _cpu_adamw_step(
             state["step"] = (
                 torch.zeros((), dtype = _scalar_dtype(), device = "cpu")
                 if on_device
-                else torch.tensor(0.0, dtype = _scalar_dtype())
+                else torch.tensor(0.0, dtype = _scalar_dtype(), device = "cpu")
             )
             for key in ("exp_avg", "exp_avg_sq") + (("max_exp_avg_sq",) if amsgrad else ()):
                 state[key] = torch.zeros_like(
@@ -1621,16 +1632,35 @@ _PROBE = _Probe()
 
 
 def _tracing():
-    """A TorchDispatchMode (fake tensors, make_fx), a TorchFunctionMode or a JIT trace is active: raw Triton
-    launches would bypass it. `with torch.device(...)` / set_default_device (a DeviceContext) does not count."""
+    """A TorchDispatchMode (fake tensors, make_fx, pre-dispatch modes), a functorch transform, a TorchFunctionMode
+    or a JIT trace is active: raw Triton launches would bypass it. `with torch.device(...)` / set_default_device
+    (a DeviceContext) does not count. Each check stands alone, so one failing API does not skip the rest."""
     try:
         if torch._C._len_torch_dispatch_stack() > 0:
             return True
+    except Exception:
+        pass
+    try:
+        pre_dispatch = getattr(torch._ops, "_len_torch_dispatch_stack_pre_dispatch", None)
+        if pre_dispatch is not None and pre_dispatch() > 0:
+            return True
+    except Exception:
+        pass
+    try:
         keys = getattr(torch._C, "_TorchDispatchModeKey", None)
         if keys is not None and any(
             torch._C._get_dispatch_mode(k) is not None for k in keys.__members__.values()
         ):
             return True
+    except Exception:
+        pass
+    try:
+        level = getattr(getattr(torch._C, "_functorch", None), "maybe_current_level", None)
+        if level is not None and level() is not None:
+            return True  # vmap / grad / functionalize: weights are wrapped tensors
+    except Exception:
+        pass
+    try:
         if torch._C._is_torch_function_mode_enabled():
             from torch.utils._device import DeviceContext
             if any(
@@ -1646,6 +1676,11 @@ def _tracing():
         return False
 
 
+def _traced():
+    """torch.compile or any tracing / dispatch mode (see _tracing): no raw-pointer Triton probe or launch."""
+    return torch.compiler.is_compiling() or _tracing()
+
+
 def _multi_adamw_step(optimizer, group, params, states, ts, seed, group_scalars):
     """Step params (fused-eligible, state created, step counted) in one _adamw_multi_kernel launch per
     (device, gradient dtype). Returns the ids it stepped; the rest take one launch per weight."""
@@ -1656,7 +1691,7 @@ def _multi_adamw_step(optimizer, group, params, states, ts, seed, group_scalars)
             return set()  # host-side tables would replay stale: keep the per-weight launches
     except Exception:
         pass
-    if _tracing():
+    if _traced():
         return set()  # raw addresses mean nothing to fake tensors, make_fx or a JIT trace
     lr = _float(group["lr"])
     beta1, beta2 = (_float(b) for b in group["betas"])
@@ -1716,7 +1751,7 @@ def _fused_adamw_step(optimizer, group, params, seed):
             state["step"] = (
                 torch.zeros((), dtype = _scalar_dtype(), device = p.device)
                 if on_device
-                else torch.tensor(0.0, dtype = _scalar_dtype())
+                else torch.tensor(0.0, dtype = _scalar_dtype(), device = "cpu")
             )
             state["exp_avg"] = torch.zeros_like(p, memory_format = torch.preserve_format)
             state["exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
@@ -1881,7 +1916,7 @@ class _MuonRounding:
         state = optimizer.state[p]
         step = state.get("step")
         if not torch.is_tensor(step):
-            step = state["step"] = torch.tensor(float(step or 0), dtype = torch.float32)
+            step = state["step"] = torch.tensor(float(step or 0), dtype = torch.float32, device = "cpu")
         step.add_(1)
         return int(step.item())
 

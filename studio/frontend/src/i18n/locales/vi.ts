@@ -5117,6 +5117,8 @@ export const vi = {
       loraBasePrecisionTooltip: "Lượng tử hóa trọng số nền được đóng băng khi tải mô hình 16 bit, thay cho QLoRA 4 bit. FP8 LoRA giữ nền 16 bit và chạy phép nhân ma trận bằng FP8 (NVIDIA L4 / RTX 40 trở lên). FP8 và FP8 block lưu trọng số ở FP8 (H100 trở lên). NVFP4 và MXFP4 lưu ở 4 bit. Chỉ cho LoRA; tắt QAT.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Huấn luyện nhận biết lượng tử hóa: mô phỏng định dạng lượng tử này khi huấn luyện để mô hình vẫn chính xác sau khi xuất ở định dạng đó. Huấn luyện trên nền 16 bit nên dùng nhiều VRAM hơn QLoRA.",
+      fullFinetuningPrecision: "Độ chính xác tinh chỉnh toàn bộ",
+      fullFinetuningPrecisionTooltip: "Chỉ dành cho tinh chỉnh toàn bộ. INT8 chạy phần lớn phép nhân ma trận của các lớp tuyến tính ở INT8 thay vì 16-bit; trọng số, bộ tối ưu và mô hình đã lưu vẫn là 16-bit, mức dùng bộ nhớ không đổi. Đo được nhanh hơn khoảng 1,3x mỗi bước trên RTX 3090 và RTX 5090, loss đánh giá chênh trong khoảng 0,2%; các GPU khác chưa được đo. Hữu ích nhất trên GPU không có FP8, như RTX 30. Chỉ NVIDIA; tắt QAT.",
       precisionDefault: "Mặc định",
       offloadOptimizerState: "Chuyển trạng thái optimizer ra RAM",
       offloadOptimizerStateTooltip: "Giữ trạng thái optimizer trong RAM hệ thống và truyền sang GPU ở mỗi bước. Giải phóng phần lớn VRAM của optimizer, hữu ích nhất khi tinh chỉnh toàn bộ. Dùng thêm RAM hệ thống và làm mỗi bước chậm hơn một chút.",

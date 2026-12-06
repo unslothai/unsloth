@@ -5121,6 +5121,8 @@ export const tr = {
       loraBasePrecisionTooltip: "16 bit model yüklenirken dondurulmuş taban ağırlıklarını 4 bit QLoRA yerine nicemler. FP8 LoRA 16 bit tabanı korur ve matris çarpımlarını FP8 ile yapar (NVIDIA L4 / RTX 40 veya daha yeni). FP8 ve FP8 block ağırlıkları FP8 olarak saklar (H100 veya daha yeni). NVFP4 ve MXFP4 onları 4 bitte saklar. Yalnızca LoRA; QAT'yi kapatır.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Nicemleme farkındalıklı eğitim: modelin bu biçimde dışa aktarıldığında doğru kalması için eğitim sırasında bu nicemlenmiş biçimi taklit eder. 16 bit taban üzerinde eğitir, bu yüzden QLoRA'dan fazla VRAM kullanır.",
+      fullFinetuningPrecision: "Tam ince ayar hassasiyeti",
+      fullFinetuningPrecisionTooltip: "Yalnızca tam ince ayar. INT8, doğrusal katmanların matris çarpımlarının çoğunu 16 bit yerine INT8 ile çalıştırır; ağırlıklar, optimize edici ve kaydedilen model 16 bit kalır, bellek kullanımı değişmez. RTX 3090 ve RTX 5090'da adım başına yaklaşık 1,3x daha hızlı ölçüldü, değerlendirme kaybı yaklaşık %0,2 içinde; diğer GPU'lar henüz ölçülmedi. En çok RTX 30 gibi FP8 olmayan GPU'larda işe yarar. Yalnızca NVIDIA; QAT'yi kapatır.",
       precisionDefault: "Varsayılan",
       offloadOptimizerState: "Optimizer durumunu boşalt",
       offloadOptimizerStateTooltip: "Optimizer durumunu sistem RAM'inde tutar ve her adımda GPU'ya aktarır. Optimizer'ın VRAM'inin çoğunu boşaltır; en çok tam ince ayarda işe yarar. Daha fazla sistem RAM'i kullanır ve her adımı biraz yavaşlatır.",

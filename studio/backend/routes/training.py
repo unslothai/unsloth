@@ -1479,7 +1479,8 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
 
 def _validate_low_precision_platform(request: TrainingStartRequest, training_kwargs: dict) -> None:
     precision = request.lora_base_precision or "default"
-    if precision == "default" and request.qat_scheme is None:
+    full_precision = request.full_finetuning_precision or "default"
+    if precision == "default" and request.qat_scheme is None and full_precision == "default":
         return
     from utils.hardware import hardware
 
@@ -1487,10 +1488,16 @@ def _validate_low_precision_platform(request: TrainingStartRequest, training_kwa
         f"lora_base_precision '{precision}'"
         if precision != "default"
         else f"qat_scheme '{request.qat_scheme}'"
+        if request.qat_scheme is not None
+        else f"full_finetuning_precision '{full_precision}'"
     )
     reason = None
     if hardware.DEVICE in (hardware.DeviceType.MLX, hardware.DeviceType.CPU):
         reason = "needs an NVIDIA (or Intel XPU) GPU; MLX and CPU training have no such option"
+    elif full_precision != "default" and (
+        hardware.DEVICE != hardware.DeviceType.CUDA or hardware.IS_ROCM
+    ):
+        reason = "runs on NVIDIA GPUs only (the int8 kernels are CUDA Triton)"
     elif training_kwargs.get("gguf_file"):
         reason = "cannot train a GGUF file, whose packed blocks are already the frozen base"
     elif (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
@@ -1741,6 +1748,7 @@ def _prepare_resume_resource_provenance(
         setattr(request, field, list(value) if isinstance(value, list) else value)
     request.lora_base_precision = stored.get("lora_base_precision") or "default"
     request.qat_scheme = stored.get("qat_scheme") or None
+    request.full_finetuning_precision = stored.get("full_finetuning_precision") or "default"
 
     stored_dataset = _normalized_optional_string(stored.get("hf_dataset"))
     requested_dataset = _normalized_optional_string(request.hf_dataset)
@@ -2524,6 +2532,7 @@ async def _admit_training_request(
         "gguf_int8_base": request.gguf_int8_base,
         "lora_base_precision": request.lora_base_precision,
         "qat_scheme": request.qat_scheme,
+        "full_finetuning_precision": request.full_finetuning_precision,
         "offload_optimizer_state": request.offload_optimizer_state,
         "async_checkpoint": request.async_checkpoint,
         "use_rslora": request.use_rslora,

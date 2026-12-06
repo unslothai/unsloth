@@ -5137,6 +5137,8 @@ export const cs = {
       loraBasePrecisionTooltip: "Kvantizuje zmrazené základní váhy při načítání 16bitového modelu, místo 4bitové QLoRA. FP8 LoRA ponechá 16bitový základ a násobení matic počítá v FP8 (NVIDIA L4 / RTX 40 nebo novější). FP8 a FP8 block ukládají váhy v FP8 (H100 nebo novější). NVFP4 a MXFP4 je ukládají ve 4 bitech. Jen LoRA; vypne QAT.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Trénink s ohledem na kvantizaci: simuluje tento kvantizovaný formát během tréninku, aby model zůstal přesný i po exportu do něj. Trénuje na 16bitovém základu, takže potřebuje více VRAM než QLoRA.",
+      fullFinetuningPrecision: "Přesnost plného doladění",
+      fullFinetuningPrecisionTooltip: "Pouze plné doladění. INT8 provádí většinu maticových násobení lineárních vrstev v INT8 místo 16 bitů; váhy, optimalizátor i uložený model zůstávají 16bitové a spotřeba paměti se nemění. Naměřeno asi 1,3x rychlejší krok na RTX 3090 a RTX 5090, se ztrátou při vyhodnocení do zhruba 0,2 %; ostatní GPU zatím nebyla měřena. Nejužitečnější na GPU bez FP8, například RTX 30. Pouze NVIDIA; vypíná QAT.",
       precisionDefault: "Výchozí",
       offloadOptimizerState: "Odložit stav optimalizátoru",
       offloadOptimizerStateTooltip: "Uchovává stav optimalizátoru v systémové RAM a v každém kroku jej streamuje na GPU. Uvolní většinu VRAM optimalizátoru, což pomáhá hlavně při plném doladění. Spotřebuje více systémové RAM a každý krok mírně zpomalí.",
