@@ -13733,11 +13733,29 @@ def _layer_devices(layers):
 def _attach_block_swap(model, offload_layers, prefetch_depth):
     layers = find_decoder_layers(model)
     # The swapper takes over the weights it swaps: GGUF blocks held in host RAM next to int8 codes come back first.
+    # Known indices (a re-plan): only those layers, codes freed before their blocks return; the rest stay in host RAM.
+    restored = []
     try:
-        from .gguf_packed import restore_offloaded_gguf_packed
-        restored = restore_offloaded_gguf_packed(model)
+        from .gguf_packed import (
+            _GGUF_OFFLOADED_LAYERS,
+            _drop_gguf_int8,
+            restore_offloaded_gguf_packed,
+        )
+        if not _GGUF_OFFLOADED_LAYERS:
+            pass
+        elif isinstance(offload_layers, (list, tuple)):
+            for i in offload_layers:
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        else:
+            restored = restore_offloaded_gguf_packed(model)
     except ImportError:
-        restored = []
+        pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
     if swapper is not None:

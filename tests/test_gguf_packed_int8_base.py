@@ -1045,3 +1045,37 @@ def test_dtensor_like_weights_are_refused(monkeypatch):
     assert gp._gguf_int8_refusal(m) is None
     m._parameters["weight_packed"] = torch.Tensor._make_subclass(_Shard, m.weight_packed.detach())
     assert gp._gguf_int8_refusal(m) == "weight is a _Shard"
+
+
+def test_replan_restores_only_the_swapped_layers_after_freeing_their_codes(monkeypatch, fake):
+    from unsloth.models import _utils
+    import unsloth.models._qat_lora_merged_experts as qat
+
+    kept, swapped = _packed_linear(), _packed_linear()
+    for m in (kept, swapped):
+        _really_offloaded(monkeypatch, m)
+    layers = nn.ModuleList([nn.ModuleList([_Lora(kept)]), nn.ModuleList([_Lora(swapped)])])
+    model = nn.Module()
+    model.layers = layers
+    seen = []
+    restore = gp._restore_gguf_packed
+
+    def spy(module, keep_host = False):
+        seen.append((module is swapped, "_unsloth_gguf_int8_codes" in module.__dict__))
+        return restore(module, keep_host = keep_host)
+
+    def new_swap(layers_, n, depth, placement):
+        seen.append(("kept offloaded", "_unsloth_gguf_packed_home" in kept.__dict__))
+        return types.SimpleNamespace(indices = list(n))
+
+    monkeypatch.setattr(gp, "_restore_gguf_packed", spy)
+    monkeypatch.setattr(_utils, "find_decoder_layers", lambda model: layers)
+    monkeypatch.setattr(_utils, "_new_block_swap", new_swap)
+    monkeypatch.setattr(qat, "place_masters_for_offload", lambda model: None)
+    _utils._attach_block_swap(model, [1], 1)
+    assert seen[:2] == [(True, False), ("kept offloaded", True)]
+    assert (
+        "_unsloth_gguf_packed_home" in kept.__dict__ and "_unsloth_gguf_int8_codes" in kept.__dict__
+    )
+    assert "_unsloth_gguf_packed_home" not in swapped.__dict__
+    assert swapped.__dict__["_unsloth_gguf_int8_ok"] is False
