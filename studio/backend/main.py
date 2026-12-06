@@ -9,6 +9,7 @@ from pathlib import Path as _Path
 import asyncio
 from dataclasses import asdict
 
+from contextvars import ContextVar
 from typing import Any, Optional
 
 os.environ["PYTHONWARNINGS"] = "ignore"
@@ -2194,6 +2195,11 @@ from utils.host_policy import (
     cors_origin_regex_for_mode,
     cors_origins_for_mode,
 )  # noqa: E402
+from utils import cors_settings as _cors_settings  # noqa: E402
+from starlette.datastructures import Headers as _CorsHeaders  # noqa: E402
+
+
+_cors_request_host: ContextVar[Optional[str]] = ContextVar("cors_request_host", default = None)
 
 
 class RemoteAccessCORSMiddleware(CORSMiddleware):
@@ -2201,9 +2207,31 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
 
     def __init__(self, cors_app, *, remote_access_state, **kwargs):
         self.remote_access_state = remote_access_state
+        self._policy_load_lock = asyncio.Lock()
         super().__init__(cors_app, **kwargs)
 
-    def is_allowed_origin(self, origin: str) -> bool:
+    async def __call__(self, scope, receive, send):
+        token = None
+        if scope["type"] == "http":
+            headers = _CorsHeaders(scope = scope)
+            origin = headers.get("origin")
+            if (
+                origin
+                and _cors_settings.needs_policy_read()
+                and not self._allowed_at_launch_or_tunnel(origin)
+                and _cors_settings.normalize_origin(origin) is not None
+            ):
+                async with self._policy_load_lock:
+                    if _cors_settings.needs_policy_read():
+                        await asyncio.to_thread(_cors_settings.saved_settings)
+            token = _cors_request_host.set(headers.get("host"))
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if token is not None:
+                _cors_request_host.reset(token)
+
+    def _allowed_at_launch_or_tunnel(self, origin: str) -> bool:
         # The tunnel admits ONE origin; api-only stays locked to the Tauri app.
         published = getattr(self.remote_access_state, "cloudflare_url", None)
         if published:
@@ -2211,6 +2239,14 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
             if tunnel_origin is not None and tunnel_origin == _origin_of(origin):
                 return True
         return super().is_allowed_origin(origin)
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        if self._allowed_at_launch_or_tunnel(origin):
+            return True
+        if _cors_settings.origin_allowed(origin):
+            return True
+        _cors_settings.note_blocked(origin, request_host = _cors_request_host.get())
+        return False
 
 
 _cors_origins = cors_origins_for_mode(
@@ -2221,6 +2257,8 @@ _cors_origin_regex = cors_origin_regex_for_mode(
     api_only = os.environ.get("UNSLOTH_API_ONLY") == "1",
     secure = os.environ.get("UNSLOTH_SECURE") == "1",
 )
+
+app.state.cors_restricted = "*" not in _cors_origins
 
 app.add_middleware(
     RemoteAccessCORSMiddleware,
