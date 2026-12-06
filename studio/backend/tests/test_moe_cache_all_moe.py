@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Every spilled MoE (expert_count > 1) gets the Qwen4 / gemma-4 expert cache paths, gated on its resident share."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import test_llama_cpp_placement as placement  # noqa: E402, I001
+from test_llama_cpp_placement import (  # noqa: F401, E402 -- fixtures by name
+    _discrete_linux_host,
+    _moe_cache_host,
+    _pinned_host_ram,
+)
+from test_spilled_moe_auto_context import _flag, _spilled_arch  # noqa: E402
+
+import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+
+GIB = 1024**3
+
+
+@pytest.mark.parametrize(
+    "share, admitted",
+    [
+        (0.05, True),
+        (0.27, True),
+        (0.53, True),
+        (0.79, True),
+        (0.8, False),
+        (0.9, False),
+        (1.0, False),
+        (None, False),
+    ],
+)
+def test_the_all_moe_gate_admits_every_share_below_0_80(share, admitted):
+    admits = lc._moe_cache_share_admits
+    assert admits(share, drafter = False, all_moe = True) is admitted
+    assert admits(share, drafter = True, all_moe = True) is admitted
+    assert admits(share, drafter = False, switch = "off", all_moe = True) is False
+    # Without it the band holds (gemma4, ROCm, the kill switch).
+    assert admits(0.05, drafter = False) is False
+    assert admits(0.79, drafter = False) is False
+
+
+@pytest.mark.parametrize(
+    "arch, n_experts, ident, expected",
+    [
+        ("qwen35moe", 256, "unsloth/Qwen3.6-35B-A3B-GGUF", True),
+        ("gpt-oss", 32, "unsloth/gpt-oss-20b-GGUF", True),
+        ("inkling2", 64, "unsloth/Inkling-2-Mini-GGUF", True),
+        # Flash-Next shares Qwen4's arch but not its name: the all-MoE gate, not any spill.
+        ("qwen4exp", 512, "unsloth/Qwen3.8-Flash-Next-GGUF", True),
+        ("qwen4exp", 256, "unsloth/Qwen4-GGUF", False),
+        ("gemma4", 128, "unsloth/gemma-4-26B-A4B-it-GGUF", False),
+        ("qwen35", None, "unsloth/Qwen3.8-27B-GGUF", False),
+        ("llama", 1, "x/one-expert", False),
+        ("qwen3moe", 128, "x/no-used-count", None),
+    ],
+)
+def test_moe_is_read_from_the_expert_count_not_the_name(
+    tmp_path, monkeypatch, arch, n_experts, ident, expected
+):
+    monkeypatch.delenv(lc._MOE_CACHE_ALL_ENV, raising = False)
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: False))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset({"cuda"}))
+    )
+    backend = LlamaCppBackend()
+    backend._architecture = arch
+    backend._n_experts = n_experts
+    backend._model_identifier = ident
+    backend._expert_used_count = 8 if expected is not None else None
+    expected = bool(expected)
+    assert backend._moe_cache_all_moe(None) is expected
+    assert backend._moe_pins_for_cache(None) is (
+        expected or arch in ("gemma4",) or ident.endswith("Qwen4-GGUF")
+    )
+
+
+@pytest.mark.parametrize("gate", ["kill_switch", "rocm_torch", "hip_lib"])
+def test_the_all_moe_paths_stay_off_where_main_kept_them_off(tmp_path, monkeypatch, gate):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: gate == "rocm_torch")
+    )
+    backends = frozenset({"hip"} if gate == "hip_lib" else {"cuda"})
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: backends)
+    )
+    if gate == "kill_switch":
+        monkeypatch.setenv(lc._MOE_CACHE_ALL_ENV, "off")
+    backend = LlamaCppBackend()
+    backend._architecture = "qwen35moe"
+    backend._n_experts = 256
+    backend._expert_used_count = 8
+    backend._model_identifier = "unsloth/Qwen3.6-35B-A3B-GGUF"
+    assert backend._moe_cache_all_moe(None) is False
+    assert backend._moe_pins_for_cache(None) is False
+
+
+@pytest.mark.parametrize("gate", ["kill_switch", "rocm"])
+def test_an_unmeasured_build_or_the_kill_switch_keeps_a_spilled_moe_mapped(
+    tmp_path, _moe_cache_host, monkeypatch, gate
+):
+    # The plain pin is refused only by the default prompt cache: on main a non-Qwen4 / gemma4 MoE kept
+    # the mapped split there, and that is what the kill switch and a ROCm build still launch.
+    limit = 2 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: growth_bytes <= limit,
+    )
+    if gate == "kill_switch":
+        monkeypatch.setenv(lc._MOE_CACHE_ALL_ENV, "off")
+    else:
+        monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    backend, cmd = _spilled_arch(tmp_path, "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+def test_a_refused_pin_gives_any_moe_the_mapped_cache(tmp_path, _moe_cache_host, monkeypatch):
+    # Pinning refused at any growth, RAM holds the mapped load: the cache rides the mapped load.
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+    _backend, cmd = _spilled_arch(
+        tmp_path, "qwen35moe", "unsloth/Qwen3.6-35B-A3B-GGUF", expert_used = 8
+    )
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "n_experts, n_used, expert_gib, floor",
+    [
+        # gpt-oss-20b: 4 of 32 per token, two tokens' worth = 0.25 (the smallest measured win was 0.27).
+        (32, 4, 11, 0.25),
+        # Qwen3.6-35B-A3B: 8 of 256, but llama.cpp's 2 GiB minimum cache sets the floor.
+        (256, 8, 20, 0.1),
+        # Flash-Next: 10 of 512 over 60 GiB of experts.
+        (512, 10, 60, 2 * 10 / 512),
+        # Used count unknown: nothing is admitted (and _moe_cache_all_moe keeps the band).
+        (128, None, 16, 1.0),
+    ],
+)
+def test_the_small_cache_floor(monkeypatch, n_experts, n_used, expert_gib, floor):
+    backend = LlamaCppBackend()
+    backend._n_experts = n_experts
+    backend._expert_used_count = n_used
+    backend._gguf_tensor_scan = lambda _path: ("qwen35moe", {}, int(expert_gib * GIB))
+    got = backend._moe_cache_all_min_share(None)
+    assert got == pytest.approx(floor, rel = 1e-6)
+    admits = lc._moe_cache_share_admits
+    assert admits(min(0.79, got + 0.01), drafter = False, all_moe = True, min_share = got) is (got < 0.79)
+    assert admits(got - 0.01, drafter = False, all_moe = True, min_share = got) is False
+
+
+def test_a_cache_below_the_floor_keeps_the_split(tmp_path, _moe_cache_host, monkeypatch):
+    # gpt-oss-style routing (4 of 32): the fit leaves well under two tokens' experts on the GPU.
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+    monkeypatch.setattr(LlamaCppBackend, "_moe_cache_all_min_share", lambda self, _p: 0.99)
+    _backend, cmd = _spilled_arch(tmp_path, "gpt-oss", "unsloth/gpt-oss-20b-GGUF", expert_used = 4)
+    assert not placement._has_moe_cache(cmd), cmd

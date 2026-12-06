@@ -8495,6 +8495,20 @@ def _moe_resident_expert_share(
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
 # Beyond Qwen4, archs whose spilled loads get the expert cache when a plain pin is refused (measured, see _moe_pins_for_cache).
 _MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
+# Every other MoE (expert_count > 1) gets the same pin-for-cache, host-share and mapped-cache paths
+# with its own share gate (_moe_cache_share_admits all_moe); "off" restores the band and pin rules.
+_MOE_CACHE_ALL_ENV = "UNSLOTH_MOE_CACHE_ALL"
+# Cache vs --fit split, 48 timed cases (Inkling, gemma-4, gpt-oss, Qwen3.6 at 8-24 GB): below 0.80 the
+# cache won or tied every chat and decode case (shares 0.18-0.33 by 1.6-3.4x); llama.cpp's own auto
+# keeps the split above about 0.80.
+_MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
+# Small-cache guard: the cache must hold this many tokens' routed experts (resident share >= N x used /
+# expert_count); the smallest measured win held 2.2 (gpt-oss-20b r 0.27: 1.7-2.3x). A cache that holds
+# about one token's experts reloads most of them every token.
+_MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
+# llama.cpp's auto skips a cache below its own minimum (529 MiB for Inkling-2-Mini, about 1.9 GiB in
+# an earlier sweep); pinning for a cache that small buys nothing.
+_MOE_CACHE_ALL_MIN_MIB = 2048
 # Draft depth for the same models when their experts spill: one drafted token gains, two lose.
 _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -8510,15 +8524,22 @@ def _moe_cache_share_admits(
     drafter: bool,
     switch: str = "auto",
     any_spill: bool = False,
+    all_moe: bool = False,
+    min_share: float = 0.0,
 ) -> bool:
     """Whether ``--moe-cache-mib auto`` beats the --fit split at this resident share; ``any_spill``
-    admits every spilled share (see _is_qwen4_family)."""
+    admits every spilled share (see _is_qwen4_family), ``all_moe`` every share in [min_share, 0.80)."""
     if switch != "auto":
         return switch == "on"
     if drafter and not _MOE_CACHE_WITH_DRAFTER:
         return False
     if any_spill:
         return resident_share is not None and resident_share < 1.0
+    if all_moe:
+        return (
+            resident_share is not None
+            and min_share <= resident_share < _MOE_CACHE_ALL_MAX_RESIDENT_SHARE
+        )
     return (
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
@@ -20655,7 +20676,7 @@ class LlamaCppBackend:
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
-        for the cache, else memory-mapped with it): Qwen4 and gemma4, the measured families."""
+        for the cache, else memory-mapped with it): Qwen4, gemma4 and, see _moe_cache_all_moe, any other MoE."""
         if self._moe_cache_on_any_spill(model_path):
             return True
         arch = getattr(self, "_architecture", None)
@@ -20664,7 +20685,40 @@ class LlamaCppBackend:
                 arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
             except Exception:
                 arch = None
-        return arch in _MOE_PIN_FOR_CACHE_ARCHS
+        return arch in _MOE_PIN_FOR_CACHE_ARCHS or self._moe_cache_all_moe(model_path)
+
+    def _moe_cache_all_moe(self, model_path: Optional[str]) -> bool:
+        """A MoE outside Qwen4 / gemma4 (expert_count > 1, expert_used_count known) on a CUDA build: it
+        takes their cache paths with the all_moe share gate. ROCm keeps the band (measured on CUDA only)."""
+        if (
+            _moe_switch(_MOE_CACHE_ALL_ENV) == "off"
+            or (getattr(self, "_n_experts", None) or 0) <= 1
+        ):
+            return False
+        if not getattr(self, "_expert_used_count", None):
+            return False
+        if self._moe_cache_on_any_spill(model_path):
+            return False
+        if getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS:
+            return False
+        return not (
+            LlamaCppBackend._host_torch_is_rocm()
+            or "hip" in LlamaCppBackend._installed_ggml_backends()
+        )
+
+    def _moe_cache_all_min_share(self, model_path: Optional[str]) -> float:
+        """Smallest resident share the all_moe gate admits: a few tokens' routed experts and llama.cpp's
+        smallest cache (see _MOE_CACHE_ALL_MIN_TOKEN_SETS); 1.0 (nothing) when the experts are unpriced."""
+        n_experts = getattr(self, "_n_experts", None) or 0
+        n_used = getattr(self, "_expert_used_count", None) or 0
+        try:
+            expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+        except Exception:
+            expert_bytes = 0
+        if n_experts <= 1 or n_used <= 0 or not expert_bytes or expert_bytes <= 0:
+            return 1.0
+        token_sets = _MOE_CACHE_ALL_MIN_TOKEN_SETS * min(n_used, n_experts) / n_experts
+        return min(1.0, max(token_sets, _MOE_CACHE_ALL_MIN_MIB * 1024 * 1024 / expert_bytes))
 
     def _spilled_mtp_scratch_mib(
         self,
@@ -32453,6 +32507,8 @@ class LlamaCppBackend:
                                 drafter = _mtp_will_engage,
                                 switch = _cache_switch_now,
                                 any_spill = self._moe_cache_on_any_spill(model_path),
+                                all_moe = self._moe_cache_all_moe(model_path),
+                                min_share = self._moe_cache_all_min_share(model_path),
                             )
                         )
                         _raise_rides_cache = _cache_serves_raise and not (
@@ -33574,6 +33630,8 @@ class LlamaCppBackend:
                             drafter = _mtp_will_engage,
                             switch = _moe_cache_switch,
                             any_spill = self._moe_cache_on_any_spill(model_path),
+                            all_moe = self._moe_cache_all_moe(model_path),
+                            min_share = self._moe_cache_all_min_share(model_path),
                         ):
                             _moe_cache_candidate = False
                             if _moe_cache_switch == "off":
