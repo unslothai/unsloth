@@ -113,7 +113,7 @@ class TestTableFromAnotherQuant:
         snap = self._snapshot(tmp_path)
         monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
         q4 = [_shard("UD-Q4_K_XL", 1), _shard("UD-Q4_K_XL", 2)]
-        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a: (q4[0], q4[1:]))
+        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a, **k: (q4[0], q4[1:]))
 
         class _Offline:
             def __init__(self, token = None):
