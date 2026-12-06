@@ -334,10 +334,18 @@ class ChatMessage(BaseModel):
     createdAt: SqliteInt
 
 
+def _instructions_file(value: Optional[str]) -> Optional[str]:
+    from core.project_instructions import normalize_instructions_file
+
+    return normalize_instructions_file(value)
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
     instructions: str = ""
+    # Relative to the project folder; when it reads, the model gets it instead of `instructions`.
+    instructionsFile: Optional[str] = None
     # None inherits account defaults. An empty selection disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
     rootPath: Optional[str] = None
@@ -352,6 +360,8 @@ class ChatProject(BaseModel):
     createdAt: SqliteInt
     updatedAt: SqliteInt
     lastActivityAt: Optional[int] = None
+
+    _check_instructions_file = field_validator("instructionsFile")(_instructions_file)
 
 
 class ChatProjectWorkingFolder(BaseModel):
@@ -416,6 +426,15 @@ class ProjectChanges(BaseModel):
 
 class ChatAgentsMd(BaseModel):
     text: str = ""
+    # The project's instructions as the model gets them (file or typed, variables filled); None without a project.
+    projectInstructions: Optional[str] = None
+
+
+class ChatProjectInstructions(BaseModel):
+    text: str = ""
+    source: Literal["text", "file"] = "text"
+    # Why the instructions file was not used, so Edit project can say so.
+    fileError: Optional[str] = None
 
 
 class ChatProjectDeleted(ChatProject):
@@ -427,11 +446,15 @@ class ChatProjectDeleted(ChatProject):
 class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
+    # Empty or null goes back to the typed instructions.
+    instructionsFile: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
     sandboxWorkingFolder: Optional[bool] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
+
+    _check_instructions_file = field_validator("instructionsFile")(_instructions_file)
 
 
 # Advertised on the thread lists so the title repair skips fetching /openapi.json (older backends still need it).
@@ -1577,8 +1600,29 @@ def get_agents_md(
     project_id: Optional[str] = Query(None), current_subject: str = Depends(get_current_subject)
 ):
     from core.agents_md import agents_md_text
+    from core.project_instructions import project_instructions_text
+
     project = get_chat_project(project_id) if project_id else None
-    return ChatAgentsMd(text = agents_md_text(project))
+    return ChatAgentsMd(
+        text = agents_md_text(project),
+        projectInstructions = project_instructions_text(project) if project else None,
+    )
+
+
+@router.get("/projects/{project_id}/instructions", response_model = ChatProjectInstructions)
+def get_project_instructions(project_id: str, current_subject: str = Depends(get_current_subject)):
+    """What chats in the project are sent as its instructions, and why a set file is not used."""
+    from core.project_instructions import project_instructions_text, read_instructions_file
+
+    project = get_chat_project(project_id)
+    if project is None:
+        raise HTTPException(status_code = 404, detail = f"Project {project_id} not found")
+    file_text, file_error = read_instructions_file(project)
+    return ChatProjectInstructions(
+        text = project_instructions_text(project),
+        source = "file" if file_text is not None else "text",
+        fileError = file_error,
+    )
 
 
 @router.patch("/projects/{project_id}", response_model = ChatProject)
