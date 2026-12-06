@@ -10769,6 +10769,15 @@ class LlamaCppBackend:
         return list(stored) if stored is not None else None
 
     @property
+    def asked_n_ctx(self) -> int:
+        """n_ctx of the load as asked; an MTP-crash reload pinned to the served context keeps the ask."""
+        pinned = getattr(self, "_crash_pinned_ask_n_ctx", None)
+        if pinned is not None:
+            return pinned
+        intent = self._last_load_intent
+        return int(intent.n_ctx) if intent is not None else 0
+
+    @property
     def requested_n_ctx(self) -> int:
         """n_ctx requested by the last load (not the effective cap); 0 means Auto."""
         return self._requested_n_ctx
@@ -40360,10 +40369,13 @@ class LlamaCppBackend:
                 # Commit the known-good snapshot and MTP liveness; the verified-cache hint is
                 # dropped since a respawn replays the snapshot later and must re-resolve the file.
                 self._last_load_intent = replace(intent, verified_gguf = None)
+                self._crash_pinned_ask_n_ctx = None
                 if not getattr(_AUTO_RECOVERY_LOAD, "active", False):
                     self._metal_oom_strikes = None
                     self._metal_oom_terminal_key = None
                     self._gpu_oom_strikes = None
+                    self._stop_respawns = (None, 0)
+                    self._crash_pin = None
                 self._mtp_runtime_fallback_active = _mtp_active_for_launched_server
                 self._start_mtp_crash_watchdog()
 
@@ -43064,6 +43076,9 @@ class LlamaCppBackend:
         # Still serving: a transient error, so leave the caller its normal retry.
         if proc.poll() is None and self._server_socket_is_open():
             return False
+        # Stopped from outside, not crashed: the caller's respawn replays the plan with MTP.
+        if not sidecar_oom and proc.poll() is not None and self._respawn_as_stopped(proc):
+            return False
         with self._mtp_runtime_fallback_lock:
             if self._mtp_runtime_fallback_in_progress:
                 return False
@@ -43077,6 +43092,12 @@ class LlamaCppBackend:
                     time.sleep(0.1)
                 if proc.poll() is None:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
+                    return
+                if not sidecar_oom and self._respawn_as_stopped(proc):
+                    # Release first: _respawn_if_dead defers to a reload in progress.
+                    with self._mtp_runtime_fallback_lock:
+                        self._mtp_runtime_fallback_in_progress = False
+                    self._respawn_if_dead()
                     return
                 if not sidecar_oom:
                     logger.warning(
@@ -43105,6 +43126,16 @@ class LlamaCppBackend:
                             return
                         unload_epoch = self._unload_epoch
                         dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
+                        # What served, so the reload drops only speculation: a re-plan without the
+                        # drafter would give Auto back the slots and context it traded for it.
+                        served_ctx = getattr(self, "_kv_cache_context_total", None)
+                        served_slots = self.effective_parallel_slots
+                        asked = (
+                            self._requested_n_ctx,
+                            self._requested_n_parallel,
+                            self._slots_cut_for_drafter,
+                            self._slots_cut_for_host_ram,
+                        )
                     # llama.cpp appends spec types, so strip them from extras.
                     _ea = list(snapshot.extra_args or ())
                     fallback_extra_args = snapshot.extra_args
@@ -43123,10 +43154,32 @@ class LlamaCppBackend:
                         snapshot,
                         speculative_type = "off",
                         extra_args = fallback_extra_args,
+                        n_parallel = served_slots,
+                        n_parallel_from_default = False,
                     )
-                    with _automatic_recovery_load():
-                        started = bool(self.load_model(fallback))
+                    if served_ctx:
+                        # Studio-chosen stays Studio-chosen, so an allocation OOM still halves it.
+                        fallback = replace(
+                            fallback,
+                            n_ctx = int(served_ctx),
+                            max_seq_length_auto_derived = bool(
+                                snapshot.max_seq_length_auto_derived or int(snapshot.n_ctx) <= 0
+                            ),
+                        )
+                    # Strikes are keyed by intent; move them first so the fit sees the earned headroom.
+                    oom_keys = (self._metal_oom_key(snapshot), self._metal_oom_key(fallback))
+                    with self._lock:
+                        moved = self._rekey_oom_strikes(*oom_keys)
+                    try:
+                        with _automatic_recovery_load():
+                            started = bool(self.load_model(fallback))
+                    except Exception:
+                        with self._lock:
+                            self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
+                        raise
                     if not started:
+                        with self._lock:
+                            self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
                         logger.info("MTP-crash reload stopped before the replacement was ready.")
                         return
                     undo_reload = False
@@ -43134,25 +43187,35 @@ class LlamaCppBackend:
                         if self._cancel_event.is_set() or self._unload_epoch != unload_epoch:
                             undo_reload = True
                         else:
+                            restored = {
+                                # Restore the mode and reason load_model off cleared (for /status);
+                                # None if extras set --spec-type, as the duplicate-load match expects.
+                                "_requested_spec_mode": None
+                                if _extra_args_set_spec_type(_ea)
+                                else _canonicalize_spec_mode(requested_mode),
+                                "_spec_fallback_reason": "runtime_error",
+                                # Requested against requested: the pinned ask must not read as a new load.
+                                "_requested_n_ctx": asked[0],
+                                "_requested_n_parallel": asked[1],
+                                "_slots_cut_for_drafter": asked[2],
+                                "_slots_cut_for_host_ram": asked[3],
+                                "_crash_pinned_ask_n_ctx": int(snapshot.n_ctx),
+                            }
                             # Keep original extras: a stripped list triggers an MTP reload.
                             if fallback_extra_args is not snapshot.extra_args:
-                                self._requested_extra_args = (
+                                restored["_requested_extra_args"] = (
                                     self._strip_device_extra_args(_ea)
                                     if self._gpu_ids_own_placement(snapshot.gpu_ids)
                                     else list(_ea)
                                 )
-                            # Restore the mode and reason load_model off cleared (for /status); None
-                            # if extras set --spec-type, as the duplicate-load match expects.
-                            self._requested_spec_mode = (
-                                None
-                                if _extra_args_set_spec_type(_ea)
-                                else _canonicalize_spec_mode(requested_mode)
-                            )
-                            self._spec_fallback_reason = "runtime_error"
                             # Keep Auto identity so requests match, not a sidecar relaunch.
                             if dropped_draft:
-                                self._mtp_draft_path = None
-                                self._mtp_draft_suppressed_path = dropped_draft
+                                restored["_mtp_draft_path"] = None
+                                restored["_mtp_draft_suppressed_path"] = dropped_draft
+                            self._apply_crash_pin(restored)
+                            # A later plain respawn replays the pinned intent and reapplies these; only a
+                            # user load (not under automatic recovery) clears them.
+                            self._crash_pin = restored
                     if undo_reload:
                         logger.info(
                             "MTP-crash reload undone: the model was unloaded during reload."
@@ -44290,6 +44353,11 @@ class LlamaCppBackend:
                     logger.info("Respawn undone: the model was unloaded during the reload.")
                     self.unload_model()
                     return False
+                if started:
+                    pin = getattr(self, "_crash_pin", None)
+                    if pin:
+                        with self._lock:
+                            self._apply_crash_pin(pin)
                 return started
 
     def _stop_stats_logger(self) -> None:
@@ -44448,6 +44516,84 @@ class LlamaCppBackend:
             # Its last lines can still be in the pipe when the exit status lands.
             drain.join(timeout = 2)
         return proc is not None and getattr(self, "_gpu_oom_process", None) is proc
+
+    # Exit codes a stop from outside leaves: TerminateProcess / Stop-Process (1, -1), SIGTERM, SIGINT, a clean exit.
+    _EXTERNAL_STOP_EXIT_CODES = frozenset((0, 1, -1, 0xFFFFFFFF, -2, -15))
+    _CRASH_LOG_MARKERS = (
+        "ggml_assert",
+        "ggml_abort",
+        "terminate called",
+        "segmentation fault",
+        "out of memory",
+        "device lost",
+        "devicelost",
+        "exception",
+    )
+
+    def _exit_shows_a_crash(self, proc) -> bool:
+        """Whether the dead child crashed, not stopped from outside: a stop exit code and no error in its log tail."""
+        rc = proc.poll()
+        if rc not in self._EXTERNAL_STOP_EXIT_CODES:
+            return True  # SIGKILL (an OOM kill), a fault, abort() or an unknown code
+        drain = getattr(self, "_stdout_thread", None)
+        if drain is not None and drain is not threading.current_thread():
+            drain.join(timeout = 2)
+        for line in list(self._stdout_lines)[-30:]:
+            low = line.lower()
+            level = _LOG_LEVEL_TOKEN_RE.match(line)
+            if (level and level.group(1) == "E") or any(m in low for m in self._CRASH_LOG_MARKERS):
+                return True
+        return False
+
+    # Unreadable crashes (exit 1, quiet log) would respawn with MTP forever: cap per user load.
+    _MAX_STOP_RESPAWNS = 2
+
+    def _respawn_as_stopped(self, proc) -> bool:
+        """Whether the dead child reads as stopped from outside and may respawn with MTP."""
+        if self._exit_shows_a_crash(proc):
+            return False
+        with self._mtp_runtime_fallback_lock:
+            counted, n = getattr(self, "_stop_respawns", (None, 0))
+            if counted is not proc:
+                n += 1
+                self._stop_respawns = (proc, n)
+        if n > self._MAX_STOP_RESPAWNS:
+            logger.warning(
+                "llama-server exited (code %s) %d times since this load with no crash in its log; "
+                "treating it as an MTP failure.",
+                proc.poll(),
+                n,
+            )
+            return False
+        logger.warning(
+            "llama-server exited (code %s) with no crash in its log, so it was stopped, not an MTP "
+            "failure; respawning with the same settings.",
+            proc.poll(),
+        )
+        return True
+
+    def _apply_crash_pin(self, restored: dict) -> None:
+        """Restores the pre-crash requested state; the slot identity follows, or saves read as a file swap."""
+        for name, value in restored.items():
+            setattr(self, name, value)
+        identity = getattr(self, "_slot_loaded_identity", None)
+        if identity is not None:
+            self._slot_loaded_identity = (identity[0], self._slot_launch_fingerprint())
+
+    def _rekey_oom_strikes(
+        self,
+        old_key,
+        new_key,
+        only = ("_metal_oom_strikes", "_gpu_oom_strikes"),
+    ):
+        """Moves OOM strikes charged to ``old_key`` onto ``new_key``; returns the attributes moved."""
+        moved = []
+        for attr in only:
+            prior = getattr(self, attr, None)
+            if prior is not None and prior[0] == old_key:
+                setattr(self, attr, (new_key, prior[1]))
+                moved.append(attr)
+        return tuple(moved)
 
     def _note_gpu_oom_strike(self, intent) -> None:
         key = self._metal_oom_key(intent)
