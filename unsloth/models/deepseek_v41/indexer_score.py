@@ -98,11 +98,11 @@ def _build_kernel():
         stride_ws,
         stride_ob,
         stride_os,
-        HEAD_DIM: tl.constexpr,
-        BLOCK_D: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        IEEE: tl.constexpr,
+        HEAD_DIM: tl.constexpr,  # indexer head dim, fixed per model
+        BLOCK_D: tl.constexpr,  # HEAD_DIM padded to a power of two (min 16) for tl.dot
+        BLOCK_M: tl.constexpr,  # query rows per program
+        BLOCK_N: tl.constexpr,  # key rows per program
+        IEEE: tl.constexpr,  # float32 inputs: full-precision dot instead of TF32
     ):
         pid_m = tl.program_id(0)
         pid_n = tl.program_id(1)
