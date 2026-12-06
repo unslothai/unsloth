@@ -13652,12 +13652,16 @@ class LlamaCppBackend:
         ):
             return None
         from utils import gpu_memory_events
+        from utils.hardware import gpu_query
 
         now = time.monotonic()
         generation = gpu_memory_events.generation()
         cached = LlamaCppBackend._WINDOWS_APU_CARVE_OUT_FREE
+        # Another process can fill the carve-out without bumping the generation.
         if (
-            cached is not None
+            gpu_query.enabled()
+            and not gpu_query.fresh_reads_active()
+            and cached is not None
             and cached[1] == generation
             and now - cached[0] < _WINDOWS_APU_CARVE_OUT_TTL_S
         ):

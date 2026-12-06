@@ -343,6 +343,7 @@ class TestTheWindowsCarveOutReader:
             "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
             "UNSLOTH_ENABLE_UNIFIED_MEMORY",
             "UNSLOTH_DISABLE_UNIFIED_MEMORY",
+            "UNSLOTH_GPU_QUERY_CACHE",
         ):
             monkeypatch.delenv(k, raising = False)
 
@@ -456,6 +457,25 @@ class TestTheWindowsCarveOutReader:
         gpu_memory_events.invalidate_gpu_memory("test")
         assert _REAL_CARVE_OUT_READER() == first
         assert calls == {"carve_out": 2, "used": 2}
+
+    def test_a_fresh_read_skips_the_cached_reading(self, monkeypatch):
+        from utils.hardware import gpu_query
+
+        _first, calls = self._read(monkeypatch, 32 * self._GIB, 1.0 * self._GIB)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_windows_apu_gpu_used_bytes", staticmethod(lambda: 20.0 * self._GIB)
+        )
+        with gpu_query.fresh_reads():
+            assert _REAL_CARVE_OUT_READER() == 12 * 1024
+        assert _REAL_CARVE_OUT_READER() == 12 * 1024
+
+    def test_a_disabled_query_cache_skips_the_cached_reading(self, monkeypatch):
+        self._read(monkeypatch, 32 * self._GIB, 1.0 * self._GIB)
+        monkeypatch.setenv("UNSLOTH_GPU_QUERY_CACHE", "0")
+        monkeypatch.setattr(
+            LlamaCppBackend, "_windows_apu_gpu_used_bytes", staticmethod(lambda: 20.0 * self._GIB)
+        )
+        assert _REAL_CARVE_OUT_READER() == 12 * 1024
 
     def test_the_reading_expires(self, monkeypatch):
         import core.inference.llama_cpp as lc
