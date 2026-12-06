@@ -4901,6 +4901,8 @@ export const id = {
       drafterDraftSteps: "Token draf",
       maxSteps: "Langkah Maks",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "Pengaturan yang direkomendasikan untuk {model} diterapkan. Diganti: {fields}.",
       useMaxSteps: "Gunakan Langkah Maks",
       useEpochs: "Gunakan Epoch",
       stepGuidancePass: "Sekitar {steps} langkah adalah satu putaran atas {rows} baris Anda dengan batch efektif {batch}.",

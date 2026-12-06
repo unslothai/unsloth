@@ -4952,6 +4952,8 @@ export const pl = {
       drafterDraftSteps: "Tokeny szkicu",
       maxSteps: "Maks. liczba kroków",
       epochs: "Epoki",
+      modelDefaultsReplacedEdits:
+        "Zastosowano zalecane ustawienia dla {model}. Zastąpiono: {fields}.",
       useMaxSteps: "Użyj maks. liczby kroków",
       useEpochs: "Użyj epok",
       stepGuidancePass: "Około {steps} kroków to jedno przejście przez Twoje {rows} wierszy przy efektywnym batchu {batch}.",

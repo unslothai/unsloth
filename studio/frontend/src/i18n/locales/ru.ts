@@ -4616,6 +4616,8 @@ export const ru = {
       drafterDraftSteps: "Черновые токены",
       maxSteps: "Макс. шагов",
       epochs: "Эпохи",
+      modelDefaultsReplacedEdits:
+        "Применены рекомендуемые настройки для {model}. Заменено: {fields}.",
       useMaxSteps: "Использовать макс. шаги",
       useEpochs: "Использовать эпохи",
       stepGuidancePass: "Около {steps} шагов это один проход по вашим {rows} строкам при эффективном батче {batch}.",

@@ -4667,6 +4667,8 @@ export const zhTW = {
       drafterDraftSteps: "草稿 token 數",
       maxSteps: "最大步數",
       epochs: "週期數",
+      modelDefaultsReplacedEdits:
+        "已套用 {model} 的建議設定。已取代：{fields}。",
       useMaxSteps: "使用最大步數",
       useEpochs: "使用週期數",
       stepGuidancePass: "在有效批次 {batch} 下，約 {steps} 步可完整走過一次你的 {rows} 列資料。",

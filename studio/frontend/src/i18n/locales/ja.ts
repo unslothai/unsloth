@@ -4554,6 +4554,8 @@ export const ja = {
       drafterDraftSteps: "ドラフトトークン数",
       maxSteps: "最大ステップ数",
       epochs: "エポック数",
+      modelDefaultsReplacedEdits:
+        "{model} の推奨設定を適用しました。置き換えた項目: {fields}。",
       useMaxSteps: "最大ステップ数を使用",
       useEpochs: "エポック数を使用",
       stepGuidancePass: "約 {steps} ステップで、実効バッチ {batch} のとき {rows} 行を 1 周します。",

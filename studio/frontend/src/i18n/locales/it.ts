@@ -4646,6 +4646,8 @@ export const it = {
       drafterDraftSteps: "Token di bozza",
       maxSteps: "Step massimi",
       epochs: "Epoche",
+      modelDefaultsReplacedEdits:
+        "Impostazioni consigliate applicate per {model}. Sostituito: {fields}.",
       useMaxSteps: "Usa gli step massimi",
       useEpochs: "Usa le epoche",
       stepGuidancePass: "Circa {steps} passi sono un passaggio sulle tue {rows} righe con un batch effettivo di {batch}.",

@@ -4886,6 +4886,8 @@ export const fa = {
       drafterDraftSteps: "توکن‌های پیش‌نویس",
       maxSteps: "حداکثر گام‌ها",
       epochs: "دوره‌ها",
+      modelDefaultsReplacedEdits:
+        "تنظیمات پیشنهادی برای {model} اعمال شد. جایگزین شد: {fields}.",
       useMaxSteps: "استفاده از حداکثر گام‌ها",
       useEpochs: "استفاده از دوره‌ها",
       stepGuidancePass: "حدود {steps} گام یعنی یک دور روی {rows} ردیف شما با دستهٔ مؤثر {batch}.",

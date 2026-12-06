@@ -4783,6 +4783,8 @@ export const sv = {
       drafterDraftSteps: "Utkasttokens",
       maxSteps: "Maxsteg",
       epochs: "Epoker",
+      modelDefaultsReplacedEdits:
+        "Rekommenderade inställningar för {model} har tillämpats. Ersatte: {fields}.",
       useMaxSteps: "Använd maxsteg",
       useEpochs: "Använd epoker",
       stepGuidancePass: "Ungefär {steps} steg är ett varv över dina {rows} rader med en effektiv batch på {batch}.",

@@ -4921,6 +4921,8 @@ export const cs = {
       drafterDraftSteps: "Návrhové tokeny",
       maxSteps: "Maximum kroků",
       epochs: "Epochy",
+      modelDefaultsReplacedEdits:
+        "Použito doporučené nastavení pro {model}. Nahrazeno: {fields}.",
       useMaxSteps: "Použít Maximum kroků",
       useEpochs: "Použít epochy",
       stepGuidancePass: "Přibližně {steps} kroků je jeden průchod vašimi {rows} řádky při efektivní dávce {batch}.",

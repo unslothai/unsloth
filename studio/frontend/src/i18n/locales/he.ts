@@ -4664,6 +4664,8 @@ export const he = {
       drafterDraftSteps: "טוקני טיוטה",
       maxSteps: "מקסימום צעדים (Max Steps)",
       epochs: "תקופות (Epochs)",
+      modelDefaultsReplacedEdits:
+        "ההגדרות המומלצות עבור {model} הוחלו. הוחלפו: {fields}.",
       useMaxSteps: "השתמש ב-Max Steps",
       useEpochs: "השתמש ב-Epochs",
       stepGuidancePass: "כ-{steps} צעדים הם מעבר אחד על {rows} השורות שלך באצווה אפקטיבית של {batch}.",

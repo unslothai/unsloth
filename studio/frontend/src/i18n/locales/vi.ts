@@ -4901,6 +4901,8 @@ export const vi = {
       drafterDraftSteps: "Token nháp",
       maxSteps: "Số bước tối đa",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "Đã áp dụng cài đặt được đề xuất cho {model}. Đã thay thế: {fields}.",
       useMaxSteps: "Dùng số bước tối đa",
       useEpochs: "Dùng epoch",
       stepGuidancePass: "Khoảng {steps} bước là một lượt qua {rows} dòng của bạn với batch hiệu dụng {batch}.",

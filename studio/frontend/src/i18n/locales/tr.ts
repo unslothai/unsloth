@@ -4901,6 +4901,8 @@ export const tr = {
       drafterDraftSteps: "Taslak tokenları",
       maxSteps: "Maksimum Adım",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "{model} için önerilen ayarlar uygulandı. Değiştirilen: {fields}.",
       useMaxSteps: "Maksimum Adım kullan",
       useEpochs: "Epoch kullan",
       stepGuidancePass: "Yaklaşık {steps} adım, {batch} etkin batch ile {rows} satırınız üzerinden bir geçiştir.",

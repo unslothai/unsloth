@@ -4614,6 +4614,8 @@ export const ptBR = {
       drafterDraftSteps: "Tokens de rascunho",
       maxSteps: "Passos Máximos (Max Steps)",
       epochs: "Épocas (Epochs)",
+      modelDefaultsReplacedEdits:
+        "Configurações recomendadas aplicadas para {model}. Substituído: {fields}.",
       useMaxSteps: "Usar Passos Máximos",
       useEpochs: "Usar Épocas",
       stepGuidancePass: "Cerca de {steps} passos é uma passada pelas suas {rows} linhas com um lote efetivo de {batch}.",

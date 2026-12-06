@@ -4507,6 +4507,8 @@ export const zhCN = {
       drafterDraftSteps: "草稿 token 数",
       maxSteps: "最大步数",
       epochs: "轮数",
+      modelDefaultsReplacedEdits:
+        "已应用 {model} 的推荐设置。已替换：{fields}。",
       useMaxSteps: "使用最大步数",
       useEpochs: "使用轮数",
       stepGuidancePass: "在有效批次 {batch} 下，约 {steps} 步可完整遍历一次你的 {rows} 行数据。",

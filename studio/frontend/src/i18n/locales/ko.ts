@@ -4578,6 +4578,8 @@ export const ko = {
       drafterDraftSteps: "드래프트 토큰",
       maxSteps: "최대 스텝",
       epochs: "에포크",
+      modelDefaultsReplacedEdits:
+        "{model}의 권장 설정을 적용했습니다. 대체된 항목: {fields}.",
       useMaxSteps: "최대 스텝 사용",
       useEpochs: "에포크 사용",
       stepGuidancePass: "약 {steps} 스텝이 유효 배치 {batch}에서 {rows}개 행을 한 번 도는 양입니다.",

@@ -4701,6 +4701,8 @@ export const th = {
       drafterDraftSteps: "โทเค็นร่าง",
       maxSteps: "สเต็ปสูงสุด",
       epochs: "อีพ็อก",
+      modelDefaultsReplacedEdits:
+        "ใช้การตั้งค่าที่แนะนำสำหรับ {model} แล้ว แทนที่: {fields}",
       useMaxSteps: "ใช้สเต็ปสูงสุด",
       useEpochs: "ใช้อีพ็อก",
       stepGuidancePass: "ประมาณ {steps} สเต็ปคือการวนหนึ่งรอบผ่าน {rows} แถวของคุณ ที่ effective batch {batch}",
