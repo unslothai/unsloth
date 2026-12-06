@@ -104,9 +104,8 @@ def _pause_on_sync():
 
 
 def _prefix_cache_syncs():
-    # Opt-in: keep the prefix cache for this many syncs of the shared adapter slot (1 = a fresh cache on every sync).
-    # Multi-turn and shared-prefix rollouts then skip re-prefilling history after a sync, but cached blocks may hold KV
-    # from up to N-1 older adapters. The sampled logprobs come from that mix, and the trainer reweights against them.
+    # Opt-in: share the prefix cache across this many slot syncs (1 = fresh per sync). Cached KV may then come from
+    # other adapter versions in the same epoch; the sampled logprobs carry that mix and the trainer reweights by them.
     value = os.environ.get("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", "1").strip()
     try:
         syncs = int(value)
@@ -388,8 +387,7 @@ class _Engine:
         lora = self._lora_for(model)
         prompt = {"prompt_token_ids": prompt_ids}
         if lora is not None and lora.lora_int_id == self.slot_id:
-            # Prefix cache keys on adapter name; salt by version so old-weight KV is not reused, or only within
-            # UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS consecutive versions when that is above 1.
+            # Prefix cache keys on adapter name; salt by version epoch so other-weight KV is not reused.
             epoch = self.slot_version // self.prefix_cache_syncs
             prompt["cache_salt"] = f"unsloth-lora-{self.slot_id}-v{epoch}"
         try:
