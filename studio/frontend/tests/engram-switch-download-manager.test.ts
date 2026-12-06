@@ -56,10 +56,25 @@ test("the chat stages a non-ready table and loads once that download completes",
   );
   const stage = page.slice(page.indexOf("const stageOrLoad = useCallback"));
   const decision = stage.slice(0, stage.indexOf("if (store.modelLoading)"));
-  assert.match(decision, /wantsDownloadManagerStaging\(selection\)\s*\|\|/);
-  assert.match(decision, /engramSwitchNeedsDownload\(selection\)/);
+  assert.match(decision, /let wantManagerStaging = wantsDownloadManagerStaging\(selection\)/);
+  assert.match(decision, /wantManagerStaging = await engramSwitchNeedsDownload\(selection\)/);
   // The completed download reloads without probing again, so a stale listing cannot loop it.
   assert.match(page, /stageOrLoad\(\{ \.\.\.pending\.selection, isDownloaded: true, engramStaged: true \}\)/);
   // The staged job names the table, so the manager fetches it instead of the quant's own.
   assert.match(page, /engramPrecision: stagedEngramPrecision\(pending\.selection\)/);
+});
+
+test("an adopt-only open never probes, and a pick superseded during the probe stops", () => {
+  const page = readFileSync(
+    new URL("../src/features/chat/chat-page.tsx", import.meta.url),
+    "utf8",
+  );
+  const stage = page.slice(page.indexOf("const stageOrLoad = useCallback"));
+  const decision = stage.slice(0, stage.indexOf("if (store.modelLoading)"));
+  const guard = decision.slice(0, decision.indexOf("await engramSwitchNeedsDownload"));
+  assert.match(guard, /!engramStaged && !selection\.adoptOnly/);
+  const after = decision.slice(decision.indexOf("await engramSwitchNeedsDownload"));
+  assert.match(after, /stagePickRef\.current !== stagePick/);
+  assert.match(after, /readModelLoadEpochs\(\)\.intent !== intentBefore/);
+  assert.match(after, /return;/);
 });

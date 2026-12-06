@@ -3261,6 +3261,7 @@ export function ChatPage({
     restoreConfigForExternalReplacement,
 
     isModelSelectionIntentCurrent,
+    readModelLoadEpochs,
     selectModel,
     loadNpuModel,
     ejectModel,
@@ -3944,13 +3945,24 @@ export function ChatPage({
   const chatContextKey = `${view.mode}|${activeThreadId ?? ""}|${search.new ?? ""}|${search.project ?? ""}`;
   const [pendingHubAutoLoad, setPendingHubAutoLoad] =
     useState<PendingHubAutoLoad | null>(null);
+  const stagePickRef = useRef(0);
   const stageOrLoad = useCallback(
     async (pick: SelectedModelInput & { engramStaged?: boolean }) => {
       const { engramStaged, ...selection } = pick;
+      const stagePick = ++stagePickRef.current;
+      let wantManagerStaging = wantsDownloadManagerStaging(selection);
       // A table the load would fetch itself downloads like a fresh pick; once staged, it loads.
-      const wantManagerStaging =
-        wantsDownloadManagerStaging(selection) ||
-        (!engramStaged && (await engramSwitchNeedsDownload(selection)));
+      // Adopt-only opens download nothing.
+      if (!wantManagerStaging && !engramStaged && !selection.adoptOnly) {
+        const intentBefore = readModelLoadEpochs().intent;
+        wantManagerStaging = await engramSwitchNeedsDownload(selection);
+        if (
+          stagePickRef.current !== stagePick ||
+          readModelLoadEpochs().intent !== intentBefore
+        ) {
+          return;
+        }
+      }
       const store = useChatRuntimeStore.getState();
 
       if (wantManagerStaging) {
@@ -4030,7 +4042,7 @@ export function ChatPage({
         previousConfig,
       });
     },
-    [selectModel, loadingModel, rememberedConfigFor, chatContextKey],
+    [selectModel, loadingModel, rememberedConfigFor, chatContextKey, readModelLoadEpochs],
   );
   useRepoDownload({
     kind: DOWNLOAD_KIND.MODEL,
