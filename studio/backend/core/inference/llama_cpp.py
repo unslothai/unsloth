@@ -32952,18 +32952,35 @@ class LlamaCppBackend:
                             and _moe_switch(_MOE_UB_CACHE_ROOM_ENV) != "off"
                             and self._moe_cache_on_any_spill(model_path)
                         )
+
+                        def _room_keeps(after: Optional[float], ub: int) -> bool:
+                            # Under the cache-room rule: the raise keeps its share of the cache's
+                            # room, and never takes the resident share under the spilled MTP floor
+                            # (MTP is worth more decode than any raise's prompt speed).
+                            if after is None:
+                                return False
+                            kept = (
+                                _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
+                                if ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES, default = 0)
+                                else _MOE_SPILL_CACHE_MIN_KEPT
+                            )
+                            return after >= kept * _share_before and not (
+                                _mtp_will_engage
+                                and _spill_mtp_below_floor(after)
+                                and not _spill_mtp_below_floor(_share_before)
+                            )
+
                         # The full raise rides the cache only while the cache keeps most of its room:
                         # its hit rate, and decode with it, fall with the room it loses.
                         _cache_serves_raise = bool(
                             _cache_holds_experts
                             and _full_fits
-                            and _share_after
-                            >= (
-                                _MOE_SPILL_CACHE_MIN_KEPT
+                            and (
+                                _room_keeps(_share_after, _spill_n_ubatch)
                                 if _cache_room_rule
-                                else _MOE_SPILL_CACHE_MIN_KEPT_LEGACY
+                                else _share_after
+                                >= _MOE_SPILL_CACHE_MIN_KEPT_LEGACY * _share_before
                             )
-                            * _share_before
                         )
                         _raise_rides_cache = _cache_serves_raise and not (
                             _moe_spill_raise_keeps_experts(
@@ -33007,14 +33024,7 @@ class LlamaCppBackend:
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
                                 if (
-                                    _partial_after is not None
-                                    and _partial_after
-                                    >= (
-                                        _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
-                                        if _ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES)
-                                        else _MOE_SPILL_CACHE_MIN_KEPT
-                                    )
-                                    * _share_before
+                                    _room_keeps(_partial_after, _ub)
                                     if _cache_room_rule
                                     else _moe_spill_raise_keeps_experts(
                                         _share_before, _partial_after, switch = _moe_ub_switch
@@ -33023,8 +33033,13 @@ class LlamaCppBackend:
                                     return _ub, _partial_after
                             return None
 
-                        _raise_ok = _full_fits and _moe_spill_raise_keeps_experts(
-                            _share_before, _share_after, switch = _moe_ub_switch
+                        _raise_ok = (
+                            _cache_serves_raise
+                            if _cache_room_rule
+                            else _full_fits
+                            and _moe_spill_raise_keeps_experts(
+                                _share_before, _share_after, switch = _moe_ub_switch
+                            )
                         )
                         if _moe_ub_switch == "auto" and not _raise_ok:
                             _partial = _partial_raise()
