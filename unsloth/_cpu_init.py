@@ -13,6 +13,14 @@ import types
 import torch
 
 from ._version import __version__
+from ._optimizer_groups import (
+    _EMBEDDING_SPLIT_MARKER,
+    _MODULE_IDENTITY_SPLIT,
+    _embedding_module_weight_ids,
+    _group_layout,
+    _install_legacy_resume,
+    _install_legacy_scheduler_resume,
+)
 from unsloth_zoo.cpu import (
     FastCPUModel,
     cpu_capabilities,
@@ -560,7 +568,6 @@ class UnslothTrainer(_SFTTrainer):
         embedding_lr = getattr(self.args, "embedding_learning_rate", None)
         if embedding_lr is None or self.optimizer is not None:
             return super().create_optimizer(*args, **kwargs)
-        # Same split as the GPU UnslothTrainer: trained embed_tokens / lm_head copies get their own lr.
         model = self.model
         decay = set(self.get_decay_parameter_names(model))
         custom = getattr(self, "optimizer_cls_and_kwargs", None)
@@ -574,41 +581,64 @@ class UnslothTrainer(_SFTTrainer):
             raise NotImplementedError(
                 f"Unsloth: embedding_learning_rate cannot be combined with optim = {self.args.optim!r} on CPU."
             )
-        embedding_ids = set()
+        getter_ids = set()
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             module = getattr(model, getter, lambda: None)()
             if getattr(module, "weight", None) is not None:
-                embedding_ids.add(id(module.weight))
-        # Older transformers models can return None from get_output_embeddings yet still own an lm_head.
+                getter_ids.add(id(module.weight))
         for owner in (model, getattr(getattr(model, "base_model", None), "model", None)):
             weight = getattr(getattr(owner, "lm_head", None), "weight", None)
             if weight is not None:
-                embedding_ids.add(id(weight))
-        groups = {}
+                getter_ids.add(id(weight))
+        embedding_ids = getter_ids | _embedding_module_weight_ids(model)
+        groups, previous_groups = {}, {}
+        layout_changed = False
         for name, param in model.named_parameters():
             if not param.requires_grad:
                 continue
-            is_embedding = (
-                name.endswith("modules_to_save.default.weight") or id(param) in embedding_ids
+            is_embedding = id(param) in embedding_ids
+            was_embedding = (
+                name.endswith("modules_to_save.default.weight") or id(param) in getter_ids
             )
-            key = (is_embedding, name in decay)
-            groups.setdefault(key, []).append(param)
-        self.optimizer = optimizer_cls(
-            [
+            decays = name in decay
+            groups.setdefault((is_embedding, decays), []).append(param)
+            previous_groups.setdefault((was_embedding, decays), []).append(param)
+            layout_changed |= is_embedding != was_embedding
+
+        def layout(groups):
+            # Match the GPU optimizer's parameter order.
+            return [
                 {
                     "params": params,
                     "lr": embedding_lr if is_embedding else self.args.learning_rate,
                     "weight_decay": self.args.weight_decay if decays else 0.0,
                 }
-                # Same order as the GPU trainer's groups, so its checkpoints resume here.
                 for (is_embedding, decays), params in sorted(
                     groups.items(), key = lambda kv: (kv[0][0], not kv[0][1])
                 )
-            ],
-            **optimizer_kwargs,
-        )
-        # Via super() so the CPU bf16 stochastic-rounding patch is applied to this optimizer.
+            ]
+
+        grouped = layout(groups)
+        if layout_changed:
+            for group in grouped:
+                group[_EMBEDDING_SPLIT_MARKER] = _MODULE_IDENTITY_SPLIT
+        self.optimizer = optimizer_cls(grouped, **optimizer_kwargs)
+        if layout_changed:
+            previous_layout = _group_layout(layout(previous_groups))
+            _install_legacy_resume(
+                self.optimizer,
+                previous_layouts = {None: previous_layout, True: previous_layout},
+            )
+        # Apply the CPU stochastic-rounding wrapper to this optimizer.
         return super().create_optimizer(*args, **kwargs)
+
+    def create_scheduler(
+        self,
+        num_training_steps,
+        optimizer = None,
+    ):
+        scheduler = super().create_scheduler(num_training_steps, optimizer)
+        return _install_legacy_scheduler_resume(scheduler, optimizer or self.optimizer)
 
 
 class UnslothVisionDataCollator:
