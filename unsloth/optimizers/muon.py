@@ -41,6 +41,28 @@ _GRAM_MIN_ASPECT = 1.5
 _GRAM_MIN_ROWS = 256
 
 
+def _cpu_fp32_matmul_full():
+    """False when float32 CPU matmuls may run at reduced internal precision (set_float32_matmul_precision "high" /
+    "medium", or a bf16 / tf32 oneDNN fp32_precision): the tensors stay float32, but the Gram recurrence amplifies
+    that roundoff into updates thousands of times too large. The direct form tolerates it."""
+    mkldnn = getattr(torch.backends, "mkldnn", None)
+    chain = (
+        getattr(getattr(mkldnn, "matmul", None), "fp32_precision", None),
+        getattr(mkldnn, "fp32_precision", None),
+        getattr(torch.backends, "fp32_precision", None),
+    )
+    if chain[0] is not None:
+        # Per-backend settings ("none" inherits from the level above; the legacy setter writes them too).
+        for precision in chain:
+            if precision is not None and precision != "none":
+                return precision == "ieee"
+        return True
+    try:
+        return torch.get_float32_matmul_precision() == "highest"
+    except RuntimeError:  # legacy and per-backend settings mixed: assume reduced
+        return False
+
+
 def _use_gram_ns(Y, dtype):
     # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
     if (
@@ -52,6 +74,8 @@ def _use_gram_ns(Y, dtype):
         return False
     if _compiling():
         return False  # avoid shape guards; the direct form is the same iteration
+    if not _cpu_fp32_matmul_full():
+        return False
     m, n = Y.shape[-2:]
     if min(m, n) < _GRAM_MIN_ROWS or min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
         return False
@@ -120,6 +144,13 @@ _HALF_GRAM_OOM_SEEN = []
 # The kernel module agreed stacks run on: a later rank-local failure elsewhere (distributed_ns, another shape) marks
 # _HALF_GRAM_BROKEN on that rank only, so agreed stacks must not read it.
 _HALF_GRAM_AGREED_KERNEL = []
+# (count, rows, columns, device) stacks that ran out of memory: cuBLAS from then on, else tight memory retries the cold
+# autotune every call.
+_HALF_GRAM_OOM_SHAPES = set()
+
+
+def _half_gram_shape(Y):
+    return (Y.size(0) if Y.dim() == 3 else 1, Y.size(-2), Y.size(-1), str(Y.device))
 
 
 def _half_gram_kernel():
@@ -247,8 +278,7 @@ class _half_gram_replicas:
         _HALF_GRAM_PAUSED.replicas = self.outer
 
 
-def _half_gram_key(Y):
-    return (Y.size(0) if Y.dim() == 3 else 1, Y.size(-2), Y.size(-1), str(Y.device))
+_half_gram_key = _half_gram_shape
 
 
 def _agreed_half_gram(Y):
@@ -401,14 +431,16 @@ def _use_half_gram(Y, dtype):
         rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
             return False
+    if _HALF_GRAM_OOM_SHAPES and _half_gram_shape(Y) in _HALF_GRAM_OOM_SHAPES:
+        return False
     return _half_gram_kernel() is not None
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
     """None (box[0] handed back) if its first iteration fails: a compile / launch failure turns the kernel off for
     this process; out of memory (a cold autotune allocates a 256 MiB flush cuBLAS never needs) falls back for
-    this call only. Out of memory after the input is consumed propagates.
-    Replicas: a rank-local fallback would split them, so OOM retries once, then propagates."""
+    this stack shape from then on, other shapes keep the kernel. Out of memory after the input is consumed
+    propagates. Replicas: a rank-local fallback would split them, so OOM retries once, then propagates."""
     if _replica_ranks():
         kernel = _HALF_GRAM_AGREED_KERNEL[0] if _HALF_GRAM_AGREED_KERNEL else _half_gram_kernel()
         out = None
@@ -424,15 +456,17 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
             out = kernel.newton_schulz_sym(box, ns_coefficients, ns_steps)
         _HALF_GRAM_CALLS["triton"] += 1
         return out
+    shape = _half_gram_shape(box[0])
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError as exc:
         if not box:
             raise
+        _HALF_GRAM_OOM_SHAPES.add(shape)
         if not _HALF_GRAM_OOM_SEEN:
             _HALF_GRAM_OOM_SEEN.append(repr(exc))
             print(
-                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this step."
+                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
             )
         return None
     except Exception as exc:
