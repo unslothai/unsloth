@@ -489,10 +489,10 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
     speculative_type: "mtp",
     spec_draft_n_max: 1,
   });
-  // A spec sweep varies speculation itself: only the context is held.
-  assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992 });
+  // A spec sweep varies speculation itself: the context is held, and the KV llama.cpp ran by default.
+  assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992, cache_type_kv: "f16" });
   // Context and offload rows carry their own context.
-  assert.deepEqual(pinFromServed("context", {}, served), { speculative_type: "mtp", spec_draft_n_max: 1 });
+  assert.deepEqual(pinFromServed("context", {}, served), { cache_type_kv: "f16", speculative_type: "mtp", spec_draft_n_max: 1 });
   // A context chat set itself already holds; Auto that turned drafting off pins to off.
   assert.deepEqual(
     pinFromServed("parallel", { max_seq_length: 8192 }, {
@@ -501,7 +501,7 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
       speculative_type_served: "none",
       spec_fallback_reason: "mtp_partial_offload",
     }),
-    { speculative_type: "off", spec_draft_n_max: null },
+    { cache_type_kv: "f16", speculative_type: "off", spec_draft_n_max: null },
   );
   // Auto falling back to ngram-mod (drafter_no_vram, mla_mtp_disabled) keeps ngram, not off.
   assert.deepEqual(
@@ -537,6 +537,10 @@ test("KV and parallel sweeps hold the other axis where the first row ran", () =>
   // Auto-tune varies them itself; a value chat set already holds.
   assert.deepEqual(pinFromServed("tune", {}, served), { max_seq_length: 207616 });
   assert.deepEqual(pinFromServed("spec", { n_parallel: 4, cache_type_kv: "q8_0" }, served), { max_seq_length: 207616 });
+  // No KV flag passed: status reports null for llama.cpp's f16, which is held by name.
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616 }), { max_seq_length: 207616, cache_type_kv: "f16" });
+  // A KV the user's extra args set is theirs; nothing is pinned over it.
+  assert.deepEqual(pinFromServed("parallel", { llama_extra_args: ["-ctk", "q8_0", "-ctv", "q8_0"] }, { context_length: 207616 }), { max_seq_length: 207616 });
   // A held f16 the server swapped for q8_0 (4 slots × 207K won't fit) skips the row, visibly.
   const four = withPin({ label: "4 parallel slots", load: { n_parallel: 4 } }, { cache_type_kv: "f16" });
   assert.equal(servedMismatch(four, { cache_type_kv: "q8_0", parallel_slots: 4 }), "The server ran KV q8_0 instead of f16");

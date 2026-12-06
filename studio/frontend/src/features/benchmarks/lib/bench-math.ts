@@ -697,9 +697,12 @@ export function pinFromServed(
   const slots = served.parallel_slots;
   if (sweep !== "parallel" && sweep !== "tune" && base.n_parallel == null && typeof slots === "number" && slots > 0)
     pin.n_parallel = slots;
+  // Status leaves the KV null when Studio passed no flag (llama.cpp's f16), and Auto can then move a
+  // hungrier row to q8_0 without saying so; name f16 so that row runs it or is skipped.
   const kv = served.cache_type_kv;
-  if (sweep !== "kv" && sweep !== "tune" && !base.cache_type_kv && typeof kv === "string" && kv)
-    pin.cache_type_kv = kv;
+  const extrasSetKv = stripFlags(base.llama_extra_args ?? [], KV_CACHE_FLAGS).length !== (base.llama_extra_args ?? []).length;
+  if (sweep !== "kv" && sweep !== "tune" && !base.cache_type_kv && !extrasSetKv)
+    pin.cache_type_kv = typeof kv === "string" && kv ? kv : "f16";
   // Auto resolves per load; pin what it ran. "default" (--spec-default) has no row to name it.
   // Auto's fallbacks on a build without ngram-mod emit no --spec-type, so nothing is served: off.
   const ran =
