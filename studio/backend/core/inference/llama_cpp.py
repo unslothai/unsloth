@@ -40051,6 +40051,8 @@ class LlamaCppBackend:
                     self._settle_gpu_commit_notices(
                         _gpu_commit_prelaunch, getattr(self._process, "pid", None), binary
                     )
+                if not _load_cancelled():
+                    self._warm_moe_cache(_last_spawn_cmd or cmd)
                 if not self._publish_healthy():
                     # Teardown began after the 200; publishing would report a model that is gone.
                     _cleanup_cancelled_load("App shut down as the load was completing")
@@ -42411,6 +42413,56 @@ class LlamaCppBackend:
             if a in ("-fit", "--fit") or a.startswith(("-fit=", "--fit=")):
                 return False
         return True
+
+    # About 200 tokens, so it takes the expert cache's large-batch path (over 32 tokens).
+    _MOE_CACHE_WARMUP_PROMPT = (
+        "The history of the printing press shows how a single technical change can reshape a "
+        "society. Before movable type, books were copied by hand, which made them rare, costly "
+        "and often inconsistent. Once presses spread across European cities in the late fifteenth "
+        "century, printers produced bibles, grammars, calendars, legal codes and pamphlets in "
+        "large numbers. Literacy rose, scholars compared identical editions, and new ideas moved "
+        "faster than any authority could control. Merchants used printed tables for prices and "
+        "distances, while governments learned to publish laws and taxes in standard forms. The "
+        "same pattern appears with later inventions such as the telegraph, the radio and the "
+        "internet: a cheaper way to copy and send information changes who can learn, who can "
+        "argue in public, and how quickly a mistake or a discovery travels. Summarize this "
+        "paragraph in one sentence."
+    )
+
+    def _warm_moe_cache(
+        self,
+        cmd: Sequence[str],
+        timeout: float = 60.0,
+    ) -> None:
+        """Pay the expert cache's one-time first large-batch cost before the load is published.
+        UNSLOTH_MOE_CACHE_WARMUP=0: off."""
+        if os.environ.get("UNSLOTH_MOE_CACHE_WARMUP", "1").strip() == "0":
+            return
+        if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+            return
+        t0 = time.monotonic()
+        try:
+            resp = httpx.post(
+                f"{self.base_url}/completion",
+                json = {
+                    "prompt": self._MOE_CACHE_WARMUP_PROMPT,
+                    "n_predict": 1,
+                    "temperature": 0.0,
+                    "cache_prompt": False,
+                    "stream": False,
+                },
+                timeout = timeout,
+                headers = self._auth_headers,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            logger.info(
+                "MoE cache warm-up request: HTTP %s in %.2f s",
+                resp.status_code,
+                time.monotonic() - t0,
+            )
+        except Exception as e:
+            logger.debug(f"MoE cache warm-up request failed: {e}")
 
     def _probe_mtp_decode(self, timeout: float = 60.0) -> bool:
         """/health can pass while MTP crashes on decode; probe a completion. False on error."""
