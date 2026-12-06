@@ -51,10 +51,9 @@ def _windows_rocm():
 
 
 def _fused_enabled():
-    """UNSLOTH_BF16_SR_FUSED=0 keeps the float32-copy path (torch.randint draws) on CUDA too.
-    Windows ROCm takes that path by default: on gfx1151 (triton-windows 3.6, ROCm 7.14) the one-pass kernels left a
-    few non-finite elements in the embedding and last MLP weights after the first real full finetuning step (even at
-    lr = 0), and the next step's loss was NaN; the float32-copy path trains there. UNSLOTH_BF16_SR_FUSED=1 forces them."""
+    """UNSLOTH_BF16_SR_FUSED=0 keeps the float32-copy path (torch.randint draws) everywhere; =1 forces the one-pass kernels.
+    Windows ROCm defaults to the copy path: on gfx1151 the one-pass kernels left non-finite weights after the first
+    full finetuning step (even at lr = 0), so the next loss was NaN."""
     if triton is None:
         return False
     value = os.environ.get("UNSLOTH_BF16_SR_FUSED", "").strip().lower()

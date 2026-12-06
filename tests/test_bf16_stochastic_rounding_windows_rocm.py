@@ -27,7 +27,7 @@ def sr():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if module.triton is None:
-        pytest.skip("triton did not import")
+        pytest.skip("triton.language did not import, so the module has no one-pass route to select")
     return module
 
 
@@ -51,6 +51,5 @@ def test_fused_route_by_platform(sr, monkeypatch, platform, hip, env, fused):
     else:
         monkeypatch.setenv("UNSLOTH_BF16_SR_FUSED", env)
     assert sr._fused_enabled() is fused
-    # The bitsandbytes one-pass route follows the same switch.
     monkeypatch.delenv("UNSLOTH_BF16_SR_FUSED_BNB", raising = False)
     assert sr._bnb_fused_enabled() is fused
