@@ -34562,6 +34562,76 @@ class LlamaCppBackend:
                         if self._moe_cache_on_any_spill(model_path):
                             _spill_mtp_share = _moe_resident_share_now()
                         _raise_rides_cache = False
+
+                    def _all_moe_raise_admits() -> bool:
+                        # Reprice host RAM at the full raise: its larger compute buffer leaves more experts on the CPU.
+                        nonlocal \
+                            _fit_load_mode_kwargs, \
+                            _moe_host_expert_bytes, \
+                            _pin_for_cache_kwargs
+                        _flat = _fit_devices * _full_raise[4] if _tp_planned else _full_raise[3]
+                        _raised = {
+                            **_fit_load_mode_kwargs,
+                            "compute_buffer_flat": _flat,
+                            "mtp_bytes": _mtp_bytes(effective_ctx, ubatch = _full_raise[2]),
+                        }
+                        _host_exp = (
+                            _moe_host_expert_bytes
+                            if _moe_host_short is None
+                            else _moe_cache_host_expert_bytes(
+                                _moe_expert_bytes,
+                                _moe_host_short
+                                + max(0, _flat - _fit_load_mode_kwargs["compute_buffer_flat"]),
+                            )
+                        )
+                        _table = _moe_table_bytes if _moe_cache_lazy_table else 0
+                        _pinned = {
+                            **_raised,
+                            "model_size": max(1, _raised["model_size"] - _host_exp),
+                            "host_only_bytes": max(0, _raised["host_only_bytes"] - _table)
+                            + _host_exp,
+                        }
+                        _pin_kwargs = None
+                        if _moe_cache_on_mmap:
+                            _ok = (
+                                self._fit_derived_load_mode(
+                                    **{
+                                        **_raised,
+                                        "host_only_bytes": _raised["host_only_bytes"]
+                                        + _cache_growth_floor,
+                                        "announce": False,
+                                    }
+                                )
+                                == self._FIT_LOAD_MODE
+                            )
+                        elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
+                            _pin_kwargs = {
+                                **_pinned,
+                                "lazy_read_bytes": _raised.get("lazy_read_bytes", 0) + _table,
+                            }
+                            _ok = self._pinned_load_mode_keeps(
+                                _pin_kwargs, _cache_growth_floor, announce = False
+                            )
+                        else:
+                            _ok = (
+                                _moe_prompt_cache_bytes is not None
+                                and self._fit_derived_load_mode(
+                                    **{
+                                        **_pinned,
+                                        "host_only_bytes": _pinned["host_only_bytes"]
+                                        + _moe_prompt_cache_bytes,
+                                        "announce": False,
+                                    }
+                                )
+                                == self._FIT_LOAD_MODE
+                            )
+                        if _ok:
+                            _fit_load_mode_kwargs = _raised
+                            _moe_host_expert_bytes = _host_exp
+                            if _pin_kwargs is not None:
+                                _pin_for_cache_kwargs = _pin_kwargs
+                        return bool(_ok)
+
                     if (
                         _all_moe_raise_ok
                         and _moe_cache_candidate
@@ -34570,6 +34640,7 @@ class LlamaCppBackend:
                         # Only a raise the band rules already started (a partial one) is completed.
                         and n_ubatch is not None
                         and n_ubatch != _full_raise[1]
+                        and _all_moe_raise_admits()
                     ):
                         _raised_from = n_ubatch
                         (

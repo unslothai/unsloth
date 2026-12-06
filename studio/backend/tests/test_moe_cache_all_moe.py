@@ -193,3 +193,28 @@ def test_a_load_the_band_already_caches_keeps_mains_plan(tmp_path, _moe_cache_ho
         tmp_path / "off", "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8
     )
     assert [_flag(on, k) for k in keys] == [_flag(off, k) for k in keys]
+
+
+@pytest.mark.parametrize("ram_holds_full_raise", [True, False])
+def test_the_completed_raise_is_priced_on_the_host(
+    tmp_path, _moe_cache_host, monkeypatch, ram_holds_full_raise
+):
+    # 1536 -> 2048 grows the compute buffer, so the fit leaves more experts on the CPU: host RAM
+    # must still hold them pinned, else the started 1536 raise stays.
+    monkeypatch.setattr(lc, "_MOE_CACHE_MIN_RESIDENT_SHARE", 2.0)
+    placement._ubatch_sized_compute_buffer(monkeypatch, 2.0)
+    fit = LlamaCppBackend._fit_derived_load_mode
+    priced = []
+
+    def fit_at(self, **kw):
+        priced.append(kw.get("compute_buffer_flat", 0))
+        if not ram_holds_full_raise and kw.get("compute_buffer_flat", 0) > GIB:
+            return None
+        return fit(self, **kw)
+
+    monkeypatch.setattr(LlamaCppBackend, "_fit_derived_load_mode", fit_at)
+    _b, cmd = _spilled_arch(tmp_path, "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8)
+    assert placement._has_moe_cache(cmd), cmd
+    assert max(priced) > GIB
+    expected = "2048" if ram_holds_full_raise else str(lc._MOE_SPILL_PARTIAL_N_UBATCHES[0])
+    assert placement._ubatch_values(cmd) == [expected], cmd
