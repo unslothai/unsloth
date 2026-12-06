@@ -1329,7 +1329,6 @@ export function ExportPage() {
                                     const countLabel = `${m.checkpoints.length} checkpoint${m.checkpoints.length !== 1 ? "s" : ""}`;
                                     return (
                                       <SelectItem key={m.name} value={m.name}>
-                                        {/* The trigger mirrors this row: the name gives way first, the full text is in the title. */}
                                         <span
                                           className="flex min-w-0 items-center gap-2"
                                           title={[displayName, countLabel, timeStr]

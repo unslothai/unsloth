@@ -1725,7 +1725,6 @@ export function useChatModelRuntime() {
             }
             // Adopting completes the replacement without a load run; consume the inherited rollback.
             pendingReplacementRollback = null;
-            // The pick succeeded: an earlier refusal (e.g. a LoRA GGUF picked without its base) no longer applies.
             useChatRuntimeStore.setState({
               modelsError: null,
               lastModelLoadError: null,

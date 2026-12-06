@@ -1420,13 +1420,11 @@ def _int8_kernels_utils():
 _GGUF_INT8_VRAM_MARGIN = 1 << 30
 
 
-# Root attribute holding the last int8 preparation report: an inference switch frees the codes and the next
-# for_training prepares them again, which would print the same lines once per switch.
+# Last int8 preparation report; re-preparing after an inference switch must not print it again.
 _GGUF_INT8_REPORTED = "_unsloth_gguf_int8_reported"
 
 
 def _report_gguf_int8(model, lines):
-    """Print the preparation summary, unless this model already printed the same one."""
     roots = _gguf_int8_roots(model)
     report = tuple(lines)
     if any(root.__dict__.get(_GGUF_INT8_REPORTED) == report for root in roots):
