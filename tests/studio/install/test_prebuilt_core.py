@@ -1151,3 +1151,57 @@ def test_a_walk_back_is_recorded_with_the_host_version_that_decided_it():
         "walked_back_on_macos": None,
     }
     assert core.walk_back_patch({}, None) == {}
+
+
+class TestAutoDetectBackendMemoryOrdering:
+    """A mixed NVIDIA+AMD host picks the card that can actually hold the model."""
+
+    @staticmethod
+    def _host(**kw):
+        base = dict(
+            is_apple_silicon = False,
+            has_usable_nvidia = False,
+            has_rocm = False,
+            nvidia_vram_mib = None,
+            rocm_vram_mib = None,
+        )
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    def test_larger_radeon_wins_over_smaller_geforce(self):
+        host = self._host(
+            has_usable_nvidia = True, has_rocm = True, nvidia_vram_mib = 16380, rocm_vram_mib = 32624
+        )
+        assert core.auto_detect_backend(None, host) == "rocm"
+
+    def test_larger_geforce_wins_over_smaller_radeon(self):
+        host = self._host(
+            has_usable_nvidia = True, has_rocm = True, nvidia_vram_mib = 24564, rocm_vram_mib = 16384
+        )
+        assert core.auto_detect_backend(None, host) == "cuda"
+
+    def test_equal_memory_keeps_cuda(self):
+        host = self._host(
+            has_usable_nvidia = True, has_rocm = True, nvidia_vram_mib = 16384, rocm_vram_mib = 16384
+        )
+        assert core.auto_detect_backend(None, host) == "cuda"
+
+    def test_unknown_memory_keeps_the_old_cuda_order(self):
+        """No probe data must not change behaviour for anyone."""
+        host = self._host(has_usable_nvidia = True, has_rocm = True)
+        assert core.auto_detect_backend(None, host) == "cuda"
+
+    def test_half_known_memory_keeps_the_old_cuda_order(self):
+        host = self._host(has_usable_nvidia = True, has_rocm = True, rocm_vram_mib = 32624)
+        assert core.auto_detect_backend(None, host) == "cuda"
+
+    def test_rocm_only_host_still_picks_rocm(self):
+        host = self._host(has_rocm = True, rocm_vram_mib = 32624)
+        assert core.auto_detect_backend(None, host) == "rocm"
+
+    def test_apple_silicon_stays_metal(self):
+        host = self._host(is_apple_silicon = True, has_rocm = True, rocm_vram_mib = 1)
+        assert core.auto_detect_backend(None, host) == "metal"
+
+    def test_no_gpu_is_cpu(self):
+        assert core.auto_detect_backend(None, self._host()) == "cpu"

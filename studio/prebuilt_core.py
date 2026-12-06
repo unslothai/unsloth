@@ -1962,14 +1962,27 @@ def artifact_coverage(artifact: dict[str, Any]) -> dict[str, Any]:
 
 # ── Backend resolution ──
 def auto_detect_backend(ops: ModuleOps, host: Any) -> str:
-    """Host-preferred: metal (Apple Silicon), cuda (usable NVIDIA), rocm (AMD gfx), else cpu."""
+    """Host-preferred: metal (Apple Silicon), else the discrete GPU with the most memory, else cpu.
+
+    A fixed CUDA-before-ROCm order picks the smaller card on workstations that carry both a
+    GeForce/RTX and a Radeon. Memory decides whether a model fits at all, so when both vendors
+    are usable it is compared (APU shared memory is excluded by the probe, never counted), and
+    CUDA keeps the tie: its stack is the more mature one. With either figure unknown the old
+    order stands, so no host that cannot be compared changes behaviour.
+    """
     if host.is_apple_silicon:
         return "metal"
+    candidates: list[tuple[str, int | None]] = []
     if host.has_usable_nvidia:
-        return "cuda"
+        candidates.append(("cuda", getattr(host, "nvidia_vram_mib", None)))
     if host.has_rocm:
-        return "rocm"
-    return "cpu"
+        candidates.append(("rocm", getattr(host, "rocm_vram_mib", None)))
+    if not candidates:
+        return "cpu"
+    comparable = [(backend, mib) for backend, mib in candidates if mib]
+    if len(comparable) < 2:
+        return "cuda" if candidates[0][0] == "cuda" else candidates[0][0]
+    return max(comparable, key = lambda item: (item[1], item[0] == "cuda"))[0]
 
 
 def resolve_backend(ops: ModuleOps, host: Any, requested: str | None, *, cpu_fallback: bool) -> str:
