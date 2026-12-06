@@ -1828,6 +1828,36 @@ def test_load_wan_ti2v_5b_pipeline(fake_runtime):
     assert backend._state.pipe.vae.decoder.hooks == []
 
 
+def test_wan_clip_records_the_load_time_shift_it_ran_with(fake_runtime, monkeypatch):
+    """No request override: flow_shift stays None, applied_flow_shift is the family shift set at load."""
+
+    class _UniPC:  # the shipped Wan2.2 scheduler config fields the shift logic reads
+        def __init__(self, **config):
+            self.config = dict(config)
+
+        @classmethod
+        def from_config(cls, config, **overrides):
+            return cls(**{**config, **overrides})
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_COMFY_SIGMAS", raising = False)
+    shipped = _UniPC(use_flow_sigmas = True, flow_shift = 5.0, use_karras_sigmas = False)
+
+    def _build(cls, repo, **kwargs):
+        pipe = _FakeWanPipeSingle()
+        pipe.scheduler = shipped
+        return pipe
+
+    monkeypatch.setattr(_FakeWanPipelineSingle, "from_pretrained", classmethod(_build))
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    assert backend._state.pipe.scheduler.config["flow_shift"] == 8.0
+
+    result = backend.generate(prompt = "a sloth", width = 64, height = 64, num_frames = 5, steps = 2)
+
+    assert result["flow_shift"] is None
+    assert result["applied_flow_shift"] == 8.0
+
+
 def test_first_clip_seeds_floats_before_the_denoise_and_keeps_them_before_the_decode(
     fake_runtime, monkeypatch
 ):

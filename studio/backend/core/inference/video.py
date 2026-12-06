@@ -69,7 +69,11 @@ from .diffusion_attention import (
     normalize_attention_backend,
     select_attention_backend,
 )
-from .diffusion_flow_shift import apply_comfy_flow_shift, apply_scheduler_overrides
+from .diffusion_flow_shift import (
+    apply_comfy_flow_shift,
+    apply_scheduler_overrides,
+    scheduler_flow_shift,
+)
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
@@ -16619,6 +16623,7 @@ class VideoBackend:
                     "has_audio": result["has_audio"],
                     "conditioning": result["conditioning"],
                     "flow_shift": result.get("flow_shift"),
+                    "applied_flow_shift": result.get("applied_flow_shift"),
                     "audio_flow_shift": result.get("audio_flow_shift"),
                     "model": result["repo_id"],
                     # Engaged values, so recipes keep precision after unload; old sidecars read absent keys as null.
@@ -16811,6 +16816,7 @@ class VideoBackend:
                     "has_audio": bool(merged.get("has_audio", False)),
                     "conditioning": merged["conditioning"],
                     "flow_shift": merged.get("flow_shift"),
+                    "applied_flow_shift": merged.get("applied_flow_shift"),
                     "audio_flow_shift": merged.get("audio_flow_shift"),
                     "model": merged["repo_id"],
                     "model_kind": merged.get("model_kind"),
@@ -18150,6 +18156,13 @@ class VideoBackend:
                     # Reference grid, sampler, noise layout and vision input; Euler stays for PDD.
                     request_shape["h3_recipe"] = install_h3_reference_recipe(pipe, pdd = h3_pdd)
 
+                # Shift the scheduler runs with (load-time family default included); None when explicit sigmas or
+                # LTX-2.5's own stage sampler decide the grid, or the scheduler has no static shift.
+                applied_flow_shift = (
+                    None
+                    if "sigmas" in kwargs or fam.name == "ltx-2.5"
+                    else scheduler_flow_shift(getattr(pipe, "scheduler", None))
+                )
                 # What the clip records; LTX-2.5's two-stage render reports its stage-2 steps in the progress below.
                 recorded_steps = steps
                 ltx25_render_call = None
@@ -18688,6 +18701,7 @@ class VideoBackend:
                     # Records the effective negative prompt, not the caller's; distilled families normalise it away.
                     "negative_prompt": negative_prompt,
                     "flow_shift": shift,
+                    "applied_flow_shift": applied_flow_shift,
                     "audio_flow_shift": audio_shift,
                     # From the engaged state, never the request.
                     "model_kind": state.kind,
@@ -19513,6 +19527,8 @@ class VideoBackend:
                     # sd-cli vid_gen has no negative-prompt input.
                     "negative_prompt": None,
                     "flow_shift": flow_shift,
+                    # The shift handed to sd.cpp; None leaves its own default, which Studio does not read back.
+                    "applied_flow_shift": flow_shift,
                     # What sd.cpp ran: the requested shift on builds that take it, else the pinned default.
                     "audio_flow_shift": (
                         audio_flow_shift
