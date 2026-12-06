@@ -4503,6 +4503,18 @@ _AUTO_OFFLOAD_CTX = 8192
 # Share of the GPU budget Auto may give a spilling MoE's context: --fit offloads its routed experts first.
 _SPILLED_MOE_CTX_SHARE = 0.25
 
+
+def _spill_aware_ceiling_enabled() -> bool:
+    """Whether an explicit context on a MoE prices the spilled --fit plan (experts on host) for its UI
+    ceiling and overcommit notice, as Auto does; UNSLOTH_SPILL_AWARE_CEILING=off restores resident-only."""
+    return os.environ.get("UNSLOTH_SPILL_AWARE_CEILING", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
 
@@ -28916,6 +28928,8 @@ class LlamaCppBackend:
                 _unmeasured_ctx_notice: Optional[str] = None
                 _cuda_ctx_notice: Optional[str] = None
                 _ctx_cap_fits = False
+                # Spilled --fit plan ceiling of an explicit MoE context; 0 = not priced.
+                _spill_ceiling_ctx = 0
                 _vram_fit_ctx: Optional[int] = None
                 _flat_mtp_engages = False
                 total_by_idx: dict[int, int] = {}
@@ -30897,9 +30911,10 @@ class LlamaCppBackend:
                                 capped = _cap_fit(n_gpus, subset)
                                 return None if capped is None else (capped,)
 
-                            for n_gpus, subset in _tiered_subsets(
+                            _cap_subsets = _tiered_subsets(
                                 ranked_for_cap, _cap_floor, score_of = _cap_score
-                            ):
+                            )
+                            for n_gpus, subset in _cap_subsets:
                                 capped = _cap_fit(n_gpus, subset)
                                 if capped is not None:
                                     best_cap = max(best_cap, capped)
@@ -30912,6 +30927,66 @@ class LlamaCppBackend:
                                 # No context fits: anchor the UI safe zone at the Auto offload fallback so Auto
                                 # never exceeds its own published ceiling.
                                 max_available_ctx = min(_AUTO_OFFLOAD_CTX, native_ctx_for_cap)
+                            if (
+                                explicit_ctx
+                                and (self._n_experts or 0) > 1
+                                and _spill_aware_ceiling_enabled()
+                            ):
+                                # --fit offloads routed experts to host first, so what a hand-set context
+                                # can reach is the spilled plan's ceiling, priced as Auto prices it.
+                                _spill_mtp_fn = mtp_overhead_fn
+                                _spill_scratch = (
+                                    self._spilled_mtp_scratch_mib(
+                                        model_path, _spec_canon, mtp_draft_path, extra_args
+                                    )
+                                    if mtp_overhead_fn is not None and _spec_canon == "auto"
+                                    else 0
+                                )
+                                if _spill_scratch:
+                                    _spill_mtp_fn = functools.partial(
+                                        mtp_overhead_fn,
+                                        _n = (
+                                            _SPILLED_MOE_MTP_DRAFT_N_MAX
+                                            if spec_draft_n_max is None and _extra_n_max is None
+                                            else _mtp_eff_n_max
+                                        ),
+                                        _scratch = _spill_scratch * 1024 * 1024,
+                                    )
+                                _spill_ceiling_ctx = self._spilled_moe_context(
+                                    model_path,
+                                    max_available_ctx,
+                                    native_ctx_for_cap,
+                                    _cap_subsets,
+                                    subset_bytes = lambda n, s: (
+                                        _subset_model_size(n) - _discrete_host_only(s)
+                                    ),
+                                    budget_mib = lambda s: _pool_budget_mib(s, _cap_fraction),
+                                    kv_bytes = _kv_bytes,
+                                    mtp_bytes = lambda c, _f = _spill_mtp_fn: (
+                                        _f(c) if _f is not None else 0
+                                    ),
+                                    cc_bytes = _cc_bytes,
+                                    unloaded_expert_bytes = (
+                                        self._unloaded_nextn_bytes(model_path, experts_only = True)
+                                        if _nextn_unloaded
+                                        else 0
+                                    ),
+                                    launch_holds = lambda c, _g = tuple(ranked_for_cap): (
+                                        self._every_gpu_holds_reserve(
+                                            (_gpu_usable(g, _cap_fraction) for g in _g),
+                                            (_pipeline_overhead_bytes if len(_g) > 1 else 0)
+                                            + _cc_bytes(c, len(_g)) // len(_g),
+                                        )
+                                    ),
+                                )
+                                logger.info(
+                                    "Spilled MoE context ceiling: %d tokens (resident %d).",
+                                    _spill_ceiling_ctx,
+                                    best_cap,
+                                )
+                                if best_cap <= 0 and _spill_ceiling_ctx > max_available_ctx:
+                                    # Nothing stays resident: the offload floor is no VRAM capacity.
+                                    max_available_ctx = _spill_ceiling_ctx
 
                         if explicit_ctx:
                             # Honor the requested context; if it does not fit, ship --fit on and let -ngl flex.
@@ -30956,6 +31031,7 @@ class LlamaCppBackend:
                                 )
                                 # At the native ceiling the true max above it was never searched.
                                 and max_available_ctx < native_ctx_for_cap
+                                and effective_ctx > _spill_ceiling_ctx
                             ):
                                 _q8_fits = False
                                 if planned_flash_attn and (
@@ -31003,9 +31079,10 @@ class LlamaCppBackend:
                                             shared_gpu_ids = _shared_gpu_ids,
                                         )
                                         _q8_fits = not _q8_use_fit
+                                # A MoE warns only past what the spilled plan holds, and names that.
                                 _cuda_ctx_notice = self._cuda_context_overcommit_notice(
                                     effective_ctx,
-                                    max_available_ctx,
+                                    max(max_available_ctx, _spill_ceiling_ctx),
                                     cache_type_kv,
                                     quantised_ctx_fits = _q8_fits,
                                 )
