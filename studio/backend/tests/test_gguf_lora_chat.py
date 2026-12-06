@@ -417,3 +417,38 @@ def test_a_managed_account_needs_access_to_the_base(monkeypatch):
     checked.clear()
     ri._require_resolved_base_access(SimpleNamespace(identifier = "x", gguf_file = "/m.gguf"))
     assert checked == []
+
+
+def test_the_lora_scan_names_each_adapter_gguf_for_the_chat_picker(tmp_path, base, monkeypatch):
+    outputs = tmp_path / "outputs"
+    exports = tmp_path / "exports"
+    run = outputs / "run1"
+    lora = _write(run / "run1-lora-f16.gguf", "adapter")
+    (run / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": str(base)}))
+    (run / GGUF_LORA_MANIFEST).write_text(
+        json.dumps({"base_gguf": str(base), "lora_gguf": lora.name})
+    )
+    orphan = _write(exports / "orphan" / "orphan-lora-q8_0.gguf", "adapter")
+    merged = _write(exports / "merged" / "merged-Q4_K_M.gguf", "model")
+    monkeypatch.setattr(model_config, "resolve_output_dir", lambda p: Path(p))
+    monkeypatch.setattr(model_config, "resolve_export_dir", lambda p: Path(p))
+    monkeypatch.setattr(model_config, "within_account", lambda _p: True)
+    monkeypatch.setattr(models_routes, "_audio_type_of_checkpoint", lambda *a, **k: None)
+
+    rows = {
+        row.adapter_path: row
+        for row in models_routes._scan_loras_sync(str(outputs), str(exports), None)
+    }
+    assert rows[str(run)].gguf_adapter == str(lora.absolute())
+    assert rows[str(orphan)].gguf_adapter == str(orphan.absolute())
+    assert rows[str(orphan)].gguf_base is None
+    assert rows[str(merged)].gguf_adapter is None
+    assert "gguf_adapter" in models_routes.LoRAInfo.model_fields
+
+
+def test_the_adapter_only_refusal_points_at_the_chat_picker():
+    from utils.models.gguf_lora import missing_base_refusal
+
+    message = missing_base_refusal(None)
+    assert message.startswith(GENERIC_REFUSAL)
+    assert "LoRA Adapter" in message

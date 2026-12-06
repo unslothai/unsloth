@@ -1013,16 +1013,16 @@ class MultiTensorPlan:
         tensors = list(params) + [st[k] for st in states for k in keys]
         self.aligned = all(t.data_ptr() % 16 == 0 for t in tensors)
         with torch.cuda.device(device):
-            self.ptrs = torch.tensor(rows, dtype = torch.int64).to(device)
-            numels = torch.tensor([p.numel() for p in params], dtype = torch.int64)
+            self.ptrs = torch.tensor(rows, dtype = torch.int64, device = "cpu").to(device)
+            numels = torch.tensor([p.numel() for p in params], dtype = torch.int64, device = "cpu")
             nblocks = -(numels // -block)
             self.blocks = int(nblocks.sum())
             starts = torch.cumsum(nblocks, 0) - nblocks
             self.numels = numels.to(device)
-            self.groups = torch.tensor(groups, dtype = torch.int32).to(device)
-            self.steps = torch.tensor([int(st["step"]) for st in states], dtype = torch.int32).to(
-                device
-            )
+            self.groups = torch.tensor(groups, dtype = torch.int32, device = "cpu").to(device)
+            self.steps = torch.tensor(
+                [int(st["step"]) for st in states], dtype = torch.int32, device = "cpu"
+            ).to(device)
             self.seeds = torch.full((self.T,), -1, dtype = torch.int64, device = device)
             self.stochastic = False
             ids = torch.arange(self.T, dtype = torch.int64, device = device)
@@ -1039,7 +1039,9 @@ class MultiTensorPlan:
         ptrs = [g.data_ptr() for g in grads]
         if ptrs != self.grad_ptrs:
             # pageable host -> device copy, stream ordered; no device sync
-            self.ptrs[1].copy_(torch.tensor(ptrs, dtype = torch.int64), non_blocking = True)
+            self.ptrs[1].copy_(
+                torch.tensor(ptrs, dtype = torch.int64, device = "cpu"), non_blocking = True
+            )
             self.grad_ptrs = ptrs
             self.aligned_grads = all(p % 16 == 0 for p in ptrs)
 
@@ -1047,7 +1049,9 @@ class MultiTensorPlan:
         """Per weight stochastic rounding seeds for the next launch (-1: round to nearest), or None for none."""
         self.stochastic = seeds is not None and self.dtype is torch.bfloat16
         if self.stochastic:
-            self.seeds.copy_(torch.tensor(seeds, dtype = torch.int64), non_blocking = True)
+            self.seeds.copy_(
+                torch.tensor(seeds, dtype = torch.int64, device = "cpu"), non_blocking = True
+            )
 
     def launch(
         self,

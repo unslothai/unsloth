@@ -137,6 +137,10 @@ import {
   reconcileGgufPinsAfterDelete,
 } from "@/features/model-picker/components/model-selector/reconcile-gguf-pins";
 import { repinExportedGgufAfterDelete } from "@/features/model-picker/components/model-selector/repin-exported-gguf";
+import {
+  attachedLoraAdapters,
+  loraAdapterLabel,
+} from "@/features/model-picker/model-config/lora-adapter-args";
 import { isCapableCheckpointQuant } from "@/features/model-picker/components/model-selector/recommended-fit";
 import {
   NPU_CATALOG_TAG,
@@ -4003,8 +4007,26 @@ export function ComposerModelPicker({
     (!pane || pane.loaded) && loadedModels.length > 1
       ? `${loadedModels.length} models loaded`
       : null;
+  const loadedLlamaExtraArgs = useChatRuntimeStore((s) => s.loadedLlamaExtraArgs);
+  const loraNames =
+    !pane && chosenLoaded && !pending
+      ? attachedLoraAdapters(loadedLlamaExtraArgs).map((a) => loraAdapterLabel(a.path))
+      : [];
+  const attachedLoraDetail =
+    loraNames.length > 0 ? `LoRA: ${loraNames.join(", ")}` : null;
+  const loraChip =
+    loraNames.length > 0 ? (
+      <span
+        className="composer-model-chip-detail shrink-0 rounded-full bg-primary/10 px-1.5 text-ui-11 font-medium text-primary"
+        data-composer-lora-indicator=""
+        aria-label={attachedLoraDetail ?? undefined}
+      >
+        {loraNames.length > 1 ? `+${loraNames.length} LoRA` : "+ LoRA"}
+      </span>
+    ) : null;
   const chipDetail =
-    [formatDetail, loadedDetail].filter(Boolean).join(" · ") || undefined;
+    [formatDetail, loadedDetail, attachedLoraDetail].filter(Boolean).join(" · ") ||
+    undefined;
   const [chipTipOpen, setChipTipOpen] = useState(false);
   // Small icon-only chips use their index.css tooltip, which carries the detail.
   const chipIconOnly = () => {
@@ -5562,6 +5584,7 @@ export function ComposerModelPicker({
                     className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
                   />
                 )}
+                {loraChip}
                 {reasoningChip ? (
                   <span className="unsloth-thinking-label composer-model-chip-detail shrink-0">
                     {reasoningChip}
@@ -5643,6 +5666,7 @@ export function ComposerModelPicker({
                 className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
               />
             )}
+            {loraChip}
             {reasoningChip ? (
               <span className="unsloth-thinking-label composer-model-chip-detail shrink-0">
                 {reasoningChip}

@@ -365,7 +365,7 @@ def _decorators(tree, class_name):
 
 @pytest.mark.parametrize("class_name", ["FastLanguageModel", "FastModel"])
 def test_from_pretrained_runs_inside_scope(class_name):
-    with open(_LOADER_PATH) as f:
+    with open(_LOADER_PATH, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     decorators = _decorators(tree, class_name)
     # Outermost after staticmethod, so every other load wrapper runs on the frozen heap.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -13,8 +14,9 @@ import types
 from dataclasses import dataclass
 from functools import wraps
 from itertools import accumulate
+from pathlib import Path
 
-__all__ = ["patch_qwen4_moe", "QWEN4_MOE_MODEL_TYPES"]
+__all__ = ["patch_qwen4_moe", "QWEN4_MOE_MODEL_TYPES", "FUSED_ENV", "fused_qwen4_enabled"]
 
 QWEN4_MOE_MODEL_TYPES = ("qwen4_moe", "qwen4_moe_text")
 _ATTENTION_LAYER_TYPES = ("full_attention", "indexed_attention")
@@ -427,6 +429,8 @@ def _patch_vlm_sanitize(model_cls) -> None:
             getattr(self.config, "model_type", None) in QWEN4_MOE_MODEL_TYPES
             and getattr(self, "language_model", None) is not None
         ):
+            # The MTP head (mtp.*) is the drafter's, read from the checkpoint by its own loader; mlx-vlm drops it too.
+            weights = {k: v for k, v in weights.items() if not k.startswith("mtp.")}
             lm_layout = _is_mlx_lm_layout(weights)
             if lm_layout:
                 weights = _from_mlx_lm_layout(self, weights)
@@ -446,9 +450,330 @@ def _patch_vlm_sanitize(model_cls) -> None:
     model_cls.sanitize = sanitize
 
 
+# oMLX's fused Qwen4 runtime (Metal hyper-connection / attention kernels, compiled decode, packed n-gram table,
+# NAX prefill where the GPU has NAX), vendored under studio/backend/vendor/omlx_qwen4_exp and served as mlx_vlm.models.qwen4_exp.
+FUSED_ENV = "UNSLOTH_MLX_QWEN4_FUSED"
+_VLM_PACKAGE = "mlx_vlm.models.qwen4_exp"
+_FUSED_DIR = Path(__file__).resolve().parents[2] / "vendor" / "omlx_qwen4_exp"
+_VLM_PACKAGES: dict = {}
+
+
+def fused_qwen4_enabled() -> bool:
+    """On by default; UNSLOTH_MLX_QWEN4_FUSED=0 keeps mlx-vlm's own qwen4_exp."""
+    return os.environ.get(FUSED_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _is_fused(module) -> bool:
+    return getattr(module, "_unsloth_omlx_fused", False)
+
+
+def _take_vlm_package() -> dict:
+    return {
+        name: sys.modules.pop(name)
+        for name in [
+            n for n in sys.modules if n == _VLM_PACKAGE or n.startswith(_VLM_PACKAGE + ".")
+        ]
+    }
+
+
+def _put_vlm_package(modules: dict) -> None:
+    import mlx_vlm.models
+    sys.modules.update(modules)
+    mlx_vlm.models.qwen4_exp = modules[_VLM_PACKAGE]
+
+
+def _import_fused_package():
+    spec = importlib.util.spec_from_file_location(
+        _VLM_PACKAGE,
+        _FUSED_DIR / "__init__.py",
+        submodule_search_locations = [str(_FUSED_DIR)],
+    )
+    module = importlib.util.module_from_spec(spec)
+    module._unsloth_omlx_fused = True
+    sys.modules[_VLM_PACKAGE] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _select_vlm_qwen4_exp(fused: bool) -> bool:
+    """Serves the vendored (fused) or mlx-vlm's own qwen4_exp under mlx_vlm.models.qwen4_exp, keeping the other
+    loaded for a later switch. Returns whether the requested one is served; on any failure mlx-vlm's stays."""
+    import mlx_vlm.models
+
+    current = sys.modules.get(_VLM_PACKAGE)
+    if current is not None and _is_fused(current) == fused:
+        return True
+    if current is not None:
+        _VLM_PACKAGES[_is_fused(current)] = _take_vlm_package()
+    if fused in _VLM_PACKAGES:
+        _put_vlm_package(_VLM_PACKAGES.pop(fused))
+        return True
+    try:
+        module = _import_fused_package() if fused else importlib.import_module(_VLM_PACKAGE)
+        mlx_vlm.models.qwen4_exp = module
+        # Its import put Qwen3VLProcessor on AutoProcessor; Studio's tokenizer-compat processor goes back on top.
+        _VLM_PROCESSOR_PATCHED.clear()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _take_vlm_package()
+        if fused and False in _VLM_PACKAGES:
+            _put_vlm_package(_VLM_PACKAGES.pop(False))
+        elif fused:
+            sys.modules.pop(_VLM_PACKAGE, None)
+            try:
+                importlib.import_module(_VLM_PACKAGE)
+            except Exception:  # noqa: BLE001
+                pass
+        _log_fused_failure(exc)
+        return False
+
+
+def _log_fused_failure(exc) -> None:
+    try:
+        import structlog
+        structlog.get_logger(__name__).warning(
+            "Unsloth: fused Qwen4 MLX runtime unavailable, using mlx-vlm's qwen4_exp",
+            error = repr(exc),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _log_mtp_failure(exc) -> None:
+    try:
+        import structlog
+        structlog.get_logger(__name__).warning(
+            "Unsloth: Qwen4 MTP drafter not registered; Qwen4 MLX loads will not speculate",
+            error = repr(exc),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _wrap_get_model_and_args(fn):
+    if getattr(fn, "_unsloth_qwen4_fused", False):
+        return fn
+
+    @wraps(fn)
+    def get_model_and_args(config, *args, **kwargs):
+        result = fn(config, *args, **kwargs)
+        arch = result[0] if isinstance(result, tuple) and result else None
+        model_path = kwargs.get("model_path", args[0] if args else None)
+        if _is_fused(arch) and model_path is not None:
+            # Binds the checkpoint before the model is built: an mlx-lm-layout pack keeps one n-gram table per head.
+            # Resident PLE only; oMLX's SSD-backed PLE offload is not used by Studio.
+            language = importlib.import_module(_VLM_PACKAGE + ".language")
+            language.configure_ple_runtime(model_path, mode = "resident")
+            language.configure_mtp_runtime(model_path, enabled = False)
+            if language._ROW_EXACT_VERIFY:
+                # Before any generation scope resolves its QuantizedLinear contract, so none sees the call change.
+                importlib.import_module(_VLM_PACKAGE + "._omlx.shims").install_row_exact_linear()
+        return result
+
+    get_model_and_args._unsloth_qwen4_fused = True
+    return get_model_and_args
+
+
+def _verify_spans(length: int, block: int) -> list:
+    """``(start, rows)`` of a verify block split into as few chunks of at most ``block`` rows as mlx-vlm's split, but
+    balanced: 9 rows as 5 + 4, 17 as 6 + 6 + 5, where mlx-vlm's 8-row stride leaves a one-row tail."""
+    chunks = -(-length // block)
+    base, extra = divmod(length, chunks)
+    spans, start = [], 0
+    for index in range(chunks):
+        rows = base + (index < extra)
+        spans.append((start, rows))
+        start += rows
+    return spans
+
+
+def _wrap_verify_forward(fn):
+    """Splits a fused-model verify block wider than ``DECODE_BLOCK_SIZE`` evenly, every chunk two rows or more:
+    mlx-vlm's 8-row stride leaves a one-row tail that skips the row-exact verify and flipped greedy picks on Metal."""
+    if getattr(fn, "_unsloth_qwen4_fused", False):
+        return fn
+    common = sys.modules[fn.__module__]
+
+    @wraps(fn)
+    def verify_forward(model, inputs, cache, **kwargs):
+        block = getattr(common, "DECODE_BLOCK_SIZE", None)
+        length = inputs.shape[1] if getattr(inputs, "ndim", 0) == 2 else 0
+        if (
+            block is None
+            or length <= block
+            or type(model).__module__ != _VLM_PACKAGE + ".language"
+            or not _is_fused(sys.modules.get(_VLM_PACKAGE))
+        ):
+            return fn(model, inputs, cache, **kwargs)
+        transaction = common.start_speculative_cache(cache, length)
+        try:
+            outputs = [
+                model(inputs[:, start : start + rows], cache = cache, **kwargs)
+                for start, rows in _verify_spans(length, block)
+            ]
+            hidden = outputs[0].hidden_states
+            return (
+                common.LanguageModelOutput(
+                    logits = None
+                    if outputs[0].logits is None
+                    else common.mx.concatenate([out.logits for out in outputs], axis = 1),
+                    hidden_states = None
+                    if hidden is None
+                    else [
+                        common.mx.concatenate(parts, axis = 1)
+                        for parts in zip(*(out.hidden_states for out in outputs))
+                    ],
+                    shared_kv_states = outputs[-1].shared_kv_states,
+                ),
+                transaction,
+            )
+        except BaseException:
+            transaction.abort()
+            raise
+
+    verify_forward._unsloth_qwen4_fused = True
+    return verify_forward
+
+
+def _patch_vlm_verify_forward() -> None:
+    try:
+        common = importlib.import_module("mlx_vlm.speculative.common")
+    except Exception:  # noqa: BLE001
+        return
+    if all(
+        hasattr(common, name)
+        for name in ("verify_forward", "start_speculative_cache", "LanguageModelOutput", "mx")
+    ):
+        common.verify_forward = _wrap_verify_forward(common.verify_forward)
+
+
+# mlx-vlm's drafter for Qwen4's native MTP head (mtp.* tensors), which unsloth-zoo's native_mtp_drafter builds.
+_MTP_DRAFTER = "mlx_vlm.speculative.drafters.qwen4_exp_mtp"
+
+
+def _patch_vlm_mtp_registration() -> None:
+    """Lets mlx-vlm's qwen4_exp MTP drafter serve qwen4_moe checkpoints (upstream: Neywa-Labs/mlx-vlm#2911)."""
+    from mlx_vlm.speculative.drafters import mtp_split
+
+    splitters = getattr(mtp_split, "MTP_SPLITTERS", None)
+    if isinstance(splitters, dict) and "qwen4_exp" in splitters:
+        for model_type in QWEN4_MOE_MODEL_TYPES:
+            splitters.setdefault(model_type, splitters["qwen4_exp"])
+    draft_cls = importlib.import_module(_MTP_DRAFTER + ".qwen4_exp_mtp").Qwen4ExpMTPDraftModel
+    original = draft_cls.validate_target_compatibility
+    if getattr(original, "_unsloth_qwen4_moe", False):
+        return
+
+    @wraps(original)
+    def validate_target_compatibility(self, target_model):
+        args = getattr(getattr(target_model, "language_model", target_model), "args", None)
+        if str(getattr(args, "model_type", "")).startswith(QWEN4_MOE_MODEL_TYPES):
+            if getattr(args, "hc_count", None) != self.args.hc_count:
+                raise ValueError("Qwen4-Exp target and MTP hc_count do not match.")
+            return
+        return original(self, target_model)
+
+    validate_target_compatibility._unsloth_qwen4_moe = True
+    draft_cls.validate_target_compatibility = validate_target_compatibility
+    _patch_vlm_mtp_quantization()
+
+
+_MTP_PREFIXES = ("language_model.mtp.", "model.mtp.", "mtp.")
+
+
+def _remap_mtp_quantization(quantization):
+    """Drafter-relative copies of a pack's mtp.* per-module quantization entries; the drafter builds its modules
+    without the prefix, so on mlx-vlm without the upstream remap a head quantized apart from the pack's default would
+    be built at the default bits and fail to load (upstream: Neywa-Labs/mlx-vlm cc939cce)."""
+    if not isinstance(quantization, dict):
+        return quantization
+    remapped = {}
+    for key, value in quantization.items():
+        for prefix in _MTP_PREFIXES:
+            if key.startswith(prefix):
+                remapped[key[len(prefix) :]] = value
+                break
+    return {**quantization, **remapped}
+
+
+def _patch_vlm_mtp_quantization() -> None:
+    split = importlib.import_module(_MTP_DRAFTER + ".split")
+    if hasattr(split, "_remap_mtp_quantization"):
+        return
+    splitter = split.Qwen4ExpMTPSplitter
+    original = splitter.quantization_from_source
+    if getattr(original, "_unsloth_qwen4_moe", False):
+        return
+
+    @wraps(original)
+    def quantization_from_source(self, tensors, source_config):
+        return _remap_mtp_quantization(original(self, tensors, source_config))
+
+    quantization_from_source._unsloth_qwen4_moe = True
+    splitter.quantization_from_source = quantization_from_source
+
+
+def _mtp_drafter_modules() -> list:
+    return [n for n in sys.modules if n == _MTP_DRAFTER or n.startswith(_MTP_DRAFTER + ".")]
+
+
+def _mtp_drafter_on_stock() -> bool:
+    drafter = sys.modules.get(_MTP_DRAFTER + ".qwen4_exp_mtp")
+    split = sys.modules.get(_MTP_DRAFTER + ".split")
+    served = sys.modules.get(_VLM_PACKAGE + ".language")
+    stock = (
+        served
+        if not _is_fused(sys.modules.get(_VLM_PACKAGE))
+        else _VLM_PACKAGES.get(False, {}).get(_VLM_PACKAGE + ".language")
+    )
+    return (
+        drafter is not None
+        and split is not None
+        and stock is not None
+        and getattr(drafter, "QSAKVCache", None) is stock.QSAKVCache
+    )
+
+
+def _patch_vlm_mtp() -> None:
+    """Builds the MTP drafter on mlx-vlm's own qwen4_exp modules, under either runtime: the drafter subclasses its
+    decoder layer, cache and norms by name at import, and its splitter imports qwen4_exp.fp8, which the vendored
+    package does not ship. The fused target still serves the hidden states and logits it drafts from."""
+    if _mtp_drafter_on_stock():
+        _patch_vlm_mtp_registration()
+        return
+    fused = _is_fused(sys.modules.get(_VLM_PACKAGE))
+    if fused and not _select_vlm_qwen4_exp(False):
+        return
+    try:
+        _patch_vlm_text_config(importlib.import_module(_VLM_PACKAGE + ".config"))
+        for name in _mtp_drafter_modules():
+            # Bound to the vendored package by an earlier import.
+            sys.modules.pop(name)
+        importlib.import_module(_MTP_DRAFTER + ".split")
+        _patch_vlm_mtp_registration()
+    finally:
+        if fused:
+            _select_vlm_qwen4_exp(True)
+
+
 def _patch_mlx_vlm() -> bool:
     try:
         import mlx_vlm.utils as vlm_utils
+    except Exception:  # noqa: BLE001
+        return False
+    if fused_qwen4_enabled():
+        try:
+            # Before the vendored package is served, so a first patch need not switch back to mlx-vlm's for it.
+            _patch_vlm_mtp()
+        except Exception as exc:  # noqa: BLE001
+            _log_mtp_failure(exc)
+    fused = fused_qwen4_enabled() and _select_vlm_qwen4_exp(True)
+    if not fused:
+        _select_vlm_qwen4_exp(False)
+    elif hasattr(vlm_utils, "get_model_and_args"):
+        vlm_utils.get_model_and_args = _wrap_get_model_and_args(vlm_utils.get_model_and_args)
+        _patch_vlm_verify_forward()
+    try:
         cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
     except Exception:  # noqa: BLE001
         return False
@@ -470,7 +795,13 @@ def _patch_mlx_vlm() -> bool:
         return False
     remap.setdefault("qwen4_moe", "qwen4_exp")
     _patch_vlm_text_config(cfg_mod)
-    _patch_vlm_sanitize(importlib.import_module("mlx_vlm.models.qwen4_exp").Model)
+    if not fused:
+        try:
+            _patch_vlm_mtp()
+        except Exception as exc:  # noqa: BLE001
+            _log_mtp_failure(exc)
+        # The vendored model reads mlx-lm's layout itself (its _from_mlx_lm_layout).
+        _patch_vlm_sanitize(importlib.import_module("mlx_vlm.models.qwen4_exp").Model)
     VisionConfig = getattr(cfg_mod, "VisionConfig", None)
     if VisionConfig is not None and not getattr(VisionConfig, "_unsloth_qwen4_moe", False):
         original = VisionConfig.__post_init__

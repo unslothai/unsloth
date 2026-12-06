@@ -118,7 +118,12 @@ def _kl(ref, out):
 
 @pytest.fixture(scope = "module", autouse = True)
 def _patched():
+    # These pin the compat layer over mlx-vlm's own qwen4_exp; test_mlx_qwen4_fused.py covers the vendored one.
+    env = pytest.MonkeyPatch()
+    env.setenv(Q.FUSED_ENV, "0")
     Q.patch_qwen4_moe()
+    yield
+    env.undo()
 
 
 @needs_lm
@@ -402,12 +407,12 @@ def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
     assert processor.image_processor.patch_size == 16
 
 
-def _hf_tiny(tmp_path: Path):
+def _hf_tiny(tmp_path: Path, **over):
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Qwen4MoeForConditionalGeneration"):
         pytest.skip("this transformers has no qwen4_moe")
-    text = _text_config()
+    text = _text_config(**over)
     for k in ("model_type", "max_position_embeddings"):
         text.pop(k)
     cfg = transformers.Qwen4MoeConfig(
@@ -499,7 +504,9 @@ def test_quantized_pack_round_trip(tmp_path):
 def test_mlx_vlm_logits_match_transformers(tmp_path):
     from mlx_vlm.utils import load_model
 
-    hf, torch = _hf_tiny(tmp_path)
+    # mlx-vlm's Metal gated-delta kernel keeps Dk / 32 state floats per thread: a 16-wide key head
+    # declares a zero-length array, which Metal refuses to compile (real Qwen4 heads are 128 wide).
+    hf, torch = _hf_tiny(tmp_path, linear_key_head_dim = 32, linear_value_head_dim = 32)
     ids = np.random.default_rng(4).integers(2, 512, (1, 40))
     with torch.no_grad():
         ref = hf(input_ids = torch.from_numpy(ids)).logits.double().numpy()

@@ -32,7 +32,7 @@ _SCRIPT = textwrap.dedent(
 
     model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
     restored = native._restore_offloaded_replicated(model, list(model.parameters()), torch.device("cpu"))
-    print("RESTORED", restored)
+    print("RESTORED", len(restored))
     print("GGUF_IMPORTED", "unsloth.models.gguf_packed" in sys.modules)
     print("KERNELS_IMPORTED", "unsloth.kernels" in sys.modules)
     """
