@@ -144,7 +144,10 @@ def _build_kernel():
 
 
 def _fused_supported(q, index_k, weights):
-    if q.device.type != "cuda" or getattr(torch.version, "hip", None):
+    from ...rocm_build import is_rocm_torch
+
+    # AMD SDK / Radeon wheels can leave torch.version.hip unset; is_rocm_torch also reads the +rocm tag.
+    if q.device.type != "cuda" or is_rocm_torch(torch):
         return False
     if q.dim() != 4 or index_k.dim() != 3 or weights.dim() != 3:
         return False

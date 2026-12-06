@@ -278,3 +278,35 @@ json.dump(out, open(sys.argv[1], "w"))
         same = sum(len(set(x.tolist()) & set(y.tolist())) for x, y in zip(a[0], b[0]))
         total = sum(len(set(y.tolist())) for y in b[0])
         assert same / total > 0.999, (layer, same, total)
+
+
+class _CudaLike:
+    """A float32 stand-in on a "cuda" device that passes every shape / dtype check, so only the ROCm gate decides."""
+
+    device = torch.device("cuda")
+    dtype = torch.float32
+
+    def __init__(self, ndim):
+        self.shape = (1,) * (ndim - 1) + (64,)
+
+    def dim(self):
+        return len(self.shape)
+
+
+def _supported():
+    return IS._fused_supported(_CudaLike(4), _CudaLike(3), _CudaLike(3))
+
+
+def test_fused_route_accepts_cuda_wheels(monkeypatch):
+    # Positive control: the stand-ins reach the end of the checks on a CUDA build.
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+cu128")
+    assert _supported() is True
+
+
+@pytest.mark.parametrize("hip, version", [("7.13.0", "2.11.0"), (None, "2.11.0+rocm7.13.0")])
+def test_fused_route_refuses_rocm_wheels(monkeypatch, hip, version):
+    # AMD SDK / Radeon wheels can ship with torch.version.hip unset and only a +rocm tag in __version__.
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch, "__version__", version)
+    assert _supported() is False
