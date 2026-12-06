@@ -142,6 +142,11 @@ def state_bytes_fn(
     layout = bnb_layout(name) if name not in _TORCHAO else None
     if layout is not None:
         states, eight, paged = layout
+        # Base bitsandbytes classes (optimizer_cls_and_kwargs) take the precision and paging as kwargs;
+        # AdamW8bit and friends only accept optim_bits = 32 "for compatibility" and stay 8-bit.
+        if not eight and "32bit" not in name and options.get("optim_bits") == 8:
+            eight = True
+        paged = paged or bool(options.get("is_paged", False))
         min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
         embeddings = _bnb_embedding_ids(model) if eight else set()
 

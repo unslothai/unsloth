@@ -148,3 +148,84 @@ def test_fsdp2_shard_keeps_the_full_weights_precision(mods):
         S.state_bytes_fn("adamw_8bit", world = 2)(torch.nn.Parameter(torch.zeros(2048, 1)))
         == 2 * 8 * 1024
     )
+
+
+class _PlanArgs:
+    def __init__(self, optim):
+        self.gradient_accumulation_steps = 1
+        self.world_size = 1
+        self.n_gpu = 1
+        self.fp16 = True
+        self.optim = optim
+        self.optim_args = None
+        self.max_grad_norm = 1.0
+        self.per_device_train_batch_size = 1
+        self.max_length = 512
+
+
+class _PlanTrainer:
+    def __init__(
+        self,
+        optim = "adamw_8bit",
+        custom = None,
+    ):
+        self.args = _PlanArgs(optim)
+        self.optimizer_cls_and_kwargs = custom
+
+
+def _plan_model():
+    # float16 weights under 100000 elements: no stochastic rounding, nothing paged to the host.
+    return torch.nn.Sequential(
+        *[torch.nn.Linear(256, 256, bias = False, dtype = torch.float16) for _ in range(4)]
+    )
+
+
+def _plan(af, monkeypatch, **kw):
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP", "0")
+    return af.plan_auto_fit(_PlanTrainer(**kw), _plan_model(), usable_bytes = 0)
+
+
+@pytest.mark.parametrize(
+    "name, twin",
+    [("lion_32bit", "rmsprop_bnb_32bit"), ("ademamix", "paged_ademamix_32bit")],
+)
+def test_bitsandbytes_steps_weight_by_weight_without_a_foreach_temporary(
+    mods, monkeypatch, name, twin
+):
+    """bitsandbytes updates one weight at a time: lion_32bit / ademamix hold no moment-sized foreach temporary,
+    so they plan exactly like a same-state twin whose label already said bitsandbytes."""
+    af, _, _ = mods
+    plan, ref = _plan(af, monkeypatch, optim = name), _plan(af, monkeypatch, optim = twin)
+    assert plan["states"] == ref["states"] > 0
+    assert plan["standard"] == ref["standard"], (plan["standard"], ref["standard"])
+    assert plan["in_backward"] == ref["in_backward"]
+
+
+def _bnb_cls(name):
+    return type(name, (), {"__module__": "bitsandbytes.optim.optimizer"})
+
+
+@pytest.mark.parametrize(
+    "cls_name, kwargs, same_as",
+    [
+        ("AdEMAMix", {"optim_bits": 8}, "ademamix_8bit"),
+        ("Lion", {"optim_bits": 8, "is_paged": True}, "paged_lion_8bit"),
+        ("AdamW", {"optim_bits": 8}, "adamw_8bit"),
+        ("AdamW", {"optim_bits": 32}, "adamw_bnb_32bit"),
+        ("AdamW8bit", {"is_paged": True}, "paged_adamw_8bit"),
+        ("RMSprop", {"optim_bits": 8}, "rmsprop_bnb_8bit"),
+    ],
+)
+def test_custom_bitsandbytes_kwargs_set_precision_and_paging(
+    mods, monkeypatch, cls_name, kwargs, same_as
+):
+    """optimizer_cls_and_kwargs with a base bitsandbytes class (how the Trainer builds them): optim_bits and is_paged
+    decide the layout, as they do for the optimizer."""
+    af, _, S = mods
+    custom = _plan(af, monkeypatch, custom = (_bnb_cls(cls_name), kwargs))
+    named = _plan(af, monkeypatch, optim = same_as)
+    assert custom["states"] == named["states"], (custom["states"], named["states"])
+    assert custom["standard"] == named["standard"]
+    w = torch.nn.Parameter(torch.zeros(1024, 1024))
+    big = S.state_bytes_fn(cls_name.lower() + " bnb", options = kwargs, paged_on_host = True)(w)
+    assert big == S.state_bytes_fn(same_as, paged_on_host = True)(w)

@@ -1081,6 +1081,15 @@ def _bitsandbytes_embedding_ids(model):
     return ids
 
 
+def _optimizer_label(optim_name, optimizer_cls):
+    """optim name + class name, lowercased; a class from bitsandbytes gets a "bnb" marker (priced as its state)."""
+    cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
+    label = ((optim_name or "") + " " + cls_name).lower()
+    if str(getattr(optimizer_cls, "__module__", "") or "").startswith("bitsandbytes"):
+        label += " bnb"
+    return label
+
+
 def _state_bytes(
     optim_name,
     optimizer_cls,
@@ -1091,9 +1100,7 @@ def _state_bytes(
     options = None,
 ):
     """GPU bytes the optimizer state takes for `params` (paged state can live in host RAM: counted as 0)."""
-    name = (optim_name or "").lower()
-    cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
-    label = (name + " " + cls_name).lower()
+    label = _optimizer_label(optim_name, optimizer_cls)
     if "lomo" in label or "sgd" in label or "adafactor" in label:
         return 0
     state_size = _state_size()
@@ -1250,12 +1257,15 @@ def plan_auto_fit(
     states = (
         _state_bytes(optim_name, optimizer_cls, params, model, priced_args, world, options) // world
     )
-    label = (optim_name + " " + getattr(optimizer_cls, "__name__", "")).lower()
+    label = _optimizer_label(optim_name, optimizer_cls)
     # Measured on Llama-3.2-3B and Qwen3-0.6B / Qwen3-4B full finetuning (adamw_8bit, Unsloth checkpointing):
     # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
     # bfloat16 one-pass kernel) also holds a moment-sized temporary over the whole tensor list.
+    # bitsandbytes steps weight by weight, so any layout it prices (ademamix, lion_32bit) has no foreach temporary.
+    bnb = _state_size().bnb_layout(label) is not None
     per_weight = (
-        "8bit" in label
+        bnb
+        or "8bit" in label
         or "bnb" in label
         or "paged" in label
         or "fused" in label
