@@ -252,7 +252,9 @@ export function ChartsContent({
     [gradOutlierMode, visibleGradDisplayValues],
   );
   const lrDomain = useMemo(
-    () => buildYDomain(applyOutlierCap(visibleLrDisplayValues, lrOutlierMode)),
+    // A learning rate is never negative: no axis ticks below 0.
+    () =>
+      buildYDomain(applyOutlierCap(visibleLrDisplayValues, lrOutlierMode), 0),
     [lrOutlierMode, visibleLrDisplayValues],
   );
 
