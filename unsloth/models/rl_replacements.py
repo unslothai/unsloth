@@ -4236,7 +4236,6 @@ def _unsloth_sync_server_tool_loop(source):
             return source
         m = syncs[0]
         try:
-            # One full expression on the line only: a wrapped `sync_processes = (` is left alone.
             compile(m.group("expr"), "<sync_processes>", "eval")
         except SyntaxError:
             return source

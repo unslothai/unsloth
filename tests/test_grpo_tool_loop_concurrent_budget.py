@@ -463,8 +463,6 @@ def test_budget_scope_skips_tensor_parallel(helper):
 
 
 def test_budget_scope_skips_unsloth_tensor_parallel_engine(helper):
-    # UNSLOTH_TP_SIZE builds the engine with tensor_parallel_size while TRL's arg stays 1: a capped rank would
-    # hand the engine a per-row list while a peer with no tool rows hands it one SamplingParams.
     engine = _Engine()
     engine._unsloth_tensor_parallel = 2
     trainer = types.SimpleNamespace(
