@@ -64,11 +64,49 @@ def rel(a, b):
     return float((a - b).norm() / b.norm().clamp_min(1e-12))
 
 
+def fullgraph():
+    # Plain Linear weights trace: PEFT's dequantize_module_weight would graph-break.
+    model = build()
+    x = torch.randn(2, 4, 96, dtype = torch.bfloat16)
+    try:
+        torch._dynamo.reset()
+        torch.compile(model, fullgraph = True, backend = "eager")(x).float().sum().backward()
+        return "ok"
+    except Exception as exc:
+        return f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
+
+
+def stale_after_public_invalidate():
+    # unsloth.kernels.dora (a second copy of the file) must invalidate the CPU copy's cache too.
+    import importlib.util
+    import os
+
+    model = build().eval()
+    lora = model.base_model.model.proj
+    x = torch.randn(2, 4, 96, dtype = torch.bfloat16)
+    with torch.no_grad():
+        model(x)
+        lora.lora_B["default"].weight.data.mul_(3.0)  # skips the version counter
+        path = os.path.join(os.path.dirname(unsloth.__file__), "kernels", "dora.py")
+        spec = importlib.util.spec_from_file_location("_probe_second_dora", path)
+        other = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(other)
+        other.invalidate_dora_norm_cache()
+        got = model(x)
+        dora_mod._NORM_CACHE = False
+        want = model(x)
+        dora_mod._NORM_CACHE = True
+    return not torch.equal(got, want)
+
+
 dora_mod = sys.modules.get("unsloth._cpu_dora")
 before = dict(getattr(dora_mod, "STATS", {}) or {})
 out_f, grads_f = run(patched)
 after = dict(getattr(dora_mod, "STATS", {}) or {})
 out_p, grads_p = run(original)
+extra = {}
+if dora_mod is not None:
+    extra = {"fullgraph": fullgraph(), "stale": stale_after_public_invalidate()}
 print("PROBE " + json.dumps({
     "device_type": getattr(unsloth, "DEVICE_TYPE", None),
     "patched": bool(getattr(patched, "_unsloth_factored_norm", False)),
@@ -76,6 +114,7 @@ print("PROBE " + json.dumps({
     "out_rel": rel(out_f, out_p),
     "grad_rel": [rel(a, b) for a, b in zip(grads_f, grads_p)],
     "modules": sorted(m for m in sys.modules if m.startswith("unsloth")),
+    **extra,
 }))
 """
 
@@ -138,9 +177,13 @@ def test_cpu_backend_dora_takes_the_factored_norm():
         if m.split(".")[:2] in (["unsloth", "models"], ["unsloth", "kernels"], ["unsloth", "utils"])
     ]
     assert gpu == [], gpu
+    assert probe["fullgraph"] == "ok", probe["fullgraph"]
+    assert probe["stale"] is False
 
 
 def test_cpu_backend_dora_factored_norm_switch_off():
     probe = _cpu_probe({"UNSLOTH_DORA_FACTORED_NORM": "0"})
     assert not probe["patched"]
     assert probe["factored_calls"] == 0
+    # Opted out: dora.py is not loaded, so no optimizer hook or custom op is registered.
+    assert "unsloth._cpu_dora" not in probe["modules"], probe["modules"]

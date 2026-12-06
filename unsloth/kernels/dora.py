@@ -351,10 +351,16 @@ _NORM_ENTRIES = {}
 _NORM_EPOCH = 0
 
 
-def invalidate_dora_norm_cache():
-    """Invalidate all cached DoRA weight norms after a write that skips the version counter (.data, other streams)."""
+def _bump_norm_epoch():
     global _NORM_EPOCH
     _NORM_EPOCH += 1
+
+
+def invalidate_dora_norm_cache():
+    """Invalidate all cached DoRA weight norms after a write that skips the version counter (.data, other streams)."""
+    # Every loaded copy of this file (the CPU backend loads its own) keeps its own cache.
+    for bump in list(_NORM_EPOCH_BUMPS):
+        bump()
 
 
 # A scale-only reload leaves weight._version unchanged, so the scales must be part of the cache key.
@@ -519,6 +525,8 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
 
 # The custom op runs _cached_norm of the most recently loaded copy of this file (tests reload it).
 _OPS = torch.ops.unsloth.__dict__ if hasattr(torch, "ops") else {}
+_NORM_EPOCH_BUMPS = _OPS.setdefault("_dora_norm_epoch_bumps", weakref.WeakSet())
+_NORM_EPOCH_BUMPS.add(_bump_norm_epoch)
 _OPS["_dora_norm_impl"] = _cached_norm
 _HAS_NORM_OP = bool(_OPS.get("_dora_norm_ready", False))
 # A CUDA graph replay would skip the Python check and keep returning the norm of the captured step, so the op is
