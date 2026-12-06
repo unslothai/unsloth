@@ -14,6 +14,7 @@ import {
   SESSION_THREADS,
   SESSION_TURNS,
   chatFeaturesText,
+  runSeries,
   sessionTurns,
   baseLine,
   canonicalSpec,
@@ -727,4 +728,31 @@ test("a chat session's settings read as one line", () => {
     chatFeaturesText({ tools: [], mcp: false, rag: false, reasoning: null, systemPrompt: false, permissionMode: null }),
     "tools off · no system prompt",
   );
+});
+
+test("the run-by-run chart has one point per rep, however many turns or streams it held", () => {
+  const variants: Variant[] = [{ label: "Auto", load: {} }, { label: "2 parallel slots", load: { n_parallel: 2 } }];
+  const series = runSeries(
+    [
+      // A session rep: two turns, 100 tokens at 100 tok/s and 300 at 50.
+      result("Auto", 1, 100, { genTokens: 100, turn: 0 }),
+      result("Auto", 1, 50, { genTokens: 300, turn: 1 }),
+      result("Auto", 2, 80, { genTokens: 100, turn: 0 }),
+    ],
+    variants,
+  );
+  assert.deepEqual(
+    series[0].points.map((p) => [p.seq, Number(p.value.toFixed(3))]),
+    [
+      [2, Number((400 / (1 + 6)).toFixed(3))],
+      [3, 80],
+    ],
+  );
+  const concurrent = runSeries(
+    [0, 1].map((k) =>
+      result("2 parallel slots", 0, 90, { genTokens: 256, streams: 2, stream: k, wallMs: 2000 + k * 500 }),
+    ),
+    variants,
+  );
+  assert.deepEqual(concurrent.map((s) => s.points.map((p) => [p.seq, p.value])), [[[1, 512 / 2.5]]]);
 });

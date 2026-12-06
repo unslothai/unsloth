@@ -1195,21 +1195,50 @@ export interface RunSeries {
   points: RunPoint[];
 }
 
+/** One rep's rate, counted as the row is: every stream's tokens over the slowest stream's wall
+ *  (its turns summed) when the run is concurrent, else tokens over decode time. */
+export function repRate(list: RunResult[], concurrent: boolean): number | null {
+  if (concurrent) {
+    let tokens = 0;
+    const walls = new Map<number, number>();
+    for (const r of list) {
+      tokens += r.genTokens ?? 0;
+      walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
+    }
+    const wall = Math.max(0, ...walls.values());
+    return wall > 0 ? (tokens / wall) * 1000 : null;
+  }
+  let tokens = 0;
+  let seconds = 0;
+  for (const r of list) {
+    const rate = r.tps ?? r.clientTps;
+    if (!finite(rate) || rate <= 0) continue;
+    const n = r.genTokens && r.genTokens > 0 ? r.genTokens : 1;
+    tokens += n;
+    seconds += n / rate;
+  }
+  return seconds > 0 ? tokens / seconds : null;
+}
+
 /** Every run of every variant in order, for the run-by-run chart. */
 export function runSeries(
   results: RunResult[],
   variants: Variant[],
 ): RunSeries[] {
   const out: RunSeries[] = [];
+  const concurrent = results.some((r) => !r.warmup && (r.streams ?? 1) > 1);
   for (const v of variants) {
-    const list = results
-      .filter((r) => r.variant === v.label)
-      .sort((a, b) => a.rep - b.rep);
+    // A rep can hold several records (a session's turns, a parallel row's streams): one point per rep.
+    const reps = new Map<number, RunResult[]>();
+    for (const r of results) {
+      if (r.variant !== v.label) continue;
+      reps.set(r.rep, [...(reps.get(r.rep) ?? []), r]);
+    }
     const points: RunPoint[] = [];
-    for (const r of list) {
-      const value = r.tps ?? r.clientTps;
-      if (value === null || !Number.isFinite(value)) continue;
-      points.push({ seq: r.rep + 1, warmup: r.warmup, value });
+    for (const [rep, list] of [...reps.entries()].sort(([a], [b]) => a - b)) {
+      const value = repRate(list, concurrent);
+      if (value === null) continue;
+      points.push({ seq: rep + 1, warmup: list[0].warmup, value });
     }
     if (points.length)
       out.push({ label: v.label, family: familyOf(v.load), points });

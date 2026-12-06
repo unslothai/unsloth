@@ -349,20 +349,19 @@ export function RunResults({
         })
     : [];
   const perRow = run.config.warmup + run.config.repetitions;
+  // Counted in reps: a session's turns and a parallel row's streams share one.
+  const repsRun = (label?: string) =>
+    new Set(
+      run.results
+        .filter((r) => label === undefined || r.variant === label)
+        .map((r) => `${r.variant}\u0000${r.rep}`),
+    ).size;
   // A row that stopped early still owes the reps it never ran.
   const settled = run.outcomes
     .filter((o) => o.state === "skipped" || o.state === "error")
-    .reduce(
-      (n, o) =>
-        n +
-        Math.max(0, perRow - run.results.filter((r) => r.variant === o.label).length),
-      0,
-    );
+    .reduce((n, o) => n + Math.max(0, perRow - repsRun(o.label)), 0);
   const fraction = run.config.variants.length
-    ? Math.min(
-        1,
-        (run.results.length + settled) / (run.config.variants.length * perRow),
-      )
+    ? Math.min(1, (repsRun() + settled) / (run.config.variants.length * perRow))
     : 0;
   const current = run.outcomes.find(
     (o) => o.state === "loading" || o.state === "running",
@@ -455,7 +454,7 @@ export function RunResults({
             </div>
             <div className="flex justify-between text-xs text-muted-foreground">
               <span>
-                {run.results.length} of {run.config.variants.length * perRow}{" "}
+                {repsRun()} of {run.config.variants.length * perRow}{" "}
                 generations
               </span>
               <span>{Math.round(fraction * 100)}%</span>
