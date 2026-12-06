@@ -752,6 +752,7 @@ def _dora_scales(
     projs,
     X,
     norm_dtype = None,
+    mlp = False,
 ):
     """Per projection (magnitude, detached norm) for an active DoRA adapter or None for plain LoRA; returns None
     when only PEFT's forward can run the block (dropout, lora_B or base bias, fan_in_fan_out, a float32 base under
@@ -766,7 +767,11 @@ def _dora_scales(
     if layer_class is None:
         return None
     scales = []
-    for proj in projs:
+    for i, proj in enumerate(projs):
+        if mlp and i == 2 and any(s is not None for s in scales):
+            # PEFT's down projection sees act(gate) * up, so its norm takes that dtype (float32 after float32
+            # DoRA gate / up outputs), not the block input's.
+            norm_dtype = torch.promote_types(*(X.dtype if s is None else s[2] for s in scales))
         if not _has_active_dora_adapter(proj):
             # Plain LoRA beside DoRA in the block: only the plain kind (no dropout, bias or variant).
             if not _is_plain_lora(proj):
@@ -1354,7 +1359,12 @@ class LoRA_MLP(torch.autograd.Function):
 from .swiglu import swiglu_fg_kernel, swiglu_DWf_DW_dfg_kernel
 
 
-def _dora_route(module, projs, X):
+def _dora_route(
+    module,
+    projs,
+    X,
+    mlp = False,
+):
     """Per projection DoRA scales when the block has an active DoRA adapter the fused kernels can run, else None."""
     if not FUSED_DORA or not any(_has_active_dora_adapter(proj) for proj in projs):
         return None
@@ -1374,7 +1384,7 @@ def _dora_route(module, projs, X):
         if dtype not in (torch.float16, torch.bfloat16):
             return None
         X = X.to(dtype)
-    scales = _dora_scales(module, projs, X, norm_dtype)
+    scales = _dora_scales(module, projs, X, norm_dtype, mlp)
     return None if scales is None else (scales, X)
 
 
@@ -1442,7 +1452,7 @@ def apply_lora_mlp_swiglu(
     _unsloth_skip_down = False,
 ):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
-    route = _dora_route(self, projs, X)
+    route = _dora_route(self, projs, X, mlp = True)
     if route is not None:
         out = _lora_mlp_dora(
             self,
@@ -1522,7 +1532,7 @@ def apply_lora_mlp_geglu_exact(
     _unsloth_skip_down = False,
 ):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
-    route = _dora_route(self, projs, X)
+    route = _dora_route(self, projs, X, mlp = True)
     if route is not None:
         out = _lora_mlp_dora(
             self,
@@ -1601,7 +1611,7 @@ def apply_lora_mlp_geglu_approx(
     _unsloth_skip_down = False,
 ):
     projs = (self.gate_proj, self.up_proj, self.down_proj)
-    route = _dora_route(self, projs, X)
+    route = _dora_route(self, projs, X, mlp = True)
     if route is not None:
         out = _lora_mlp_dora(
             self,

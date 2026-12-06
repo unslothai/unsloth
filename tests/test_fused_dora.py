@@ -184,6 +184,7 @@ def _float64_scales(real):
         projs,
         X,
         norm_dtype = None,
+        mlp = False,
     ):
         out = []
         for proj in projs:
@@ -328,6 +329,32 @@ def test_float32_input_keeps_peft_norm_dtype(monkeypatch):
     with torch.autocast("cpu", torch.bfloat16):
         fast_lora.apply_lora_qkv(block, torch.randn(2, 8, H, dtype = torch.float32))
     assert seen == [torch.float32] * 3
+
+
+@pytest.mark.parametrize("promoted", [True, False])
+def test_down_norm_dtype_follows_gate_up_outputs(monkeypatch, promoted):
+    # PEFT's down projection computes its norm in the dtype of act(gate) * up: float32 after float32 DoRA outputs.
+    seen = {}
+    real = fast_lora._dora_norm
+
+    def spy(
+        proj,
+        adapter,
+        A,
+        B,
+        X,
+        dtype = None,
+    ):
+        seen[id(proj)] = dtype
+        return real(proj, adapter, A, B, X, dtype)
+
+    monkeypatch.setattr(fast_lora, "_dora_norm", spy)
+    out = torch.float32 if promoted else torch.bfloat16
+    monkeypatch.setattr(fast_lora, "_dora_out_dtype", lambda proj, X, m: out)
+    model, block = _dora_block(torch.bfloat16)
+    fast_lora.apply_lora_mlp_swiglu(block, torch.randn(2, 8, H, dtype = torch.bfloat16))
+    assert seen[id(block.gate_proj)] == seen[id(block.up_proj)] == torch.bfloat16
+    assert seen[id(block.down_proj)] == out
 
 
 @pytest.mark.parametrize("path", list(PATHS))
