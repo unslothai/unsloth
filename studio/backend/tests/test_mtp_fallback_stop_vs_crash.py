@@ -10,6 +10,7 @@ import threading
 import time
 
 import pytest
+from dataclasses import replace
 
 from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 
@@ -253,6 +254,8 @@ def test_a_later_respawn_of_the_pinned_server_keeps_the_original_ask(monkeypatch
         return True
 
     monkeypatch.setattr(b, "load_model", commit)
+    # A compatible GPU request rewrites the committed intent's pin; the ask must still come back.
+    b._last_load_intent = pinned = replace(pinned, gpu_ids = (0,))
     b._process = _Proc(-9)
     b._mtp_runtime_fallback_active = False
     assert b._respawn_if_dead() is True

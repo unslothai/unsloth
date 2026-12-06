@@ -40976,11 +40976,9 @@ class LlamaCppBackend:
                                 restored["_mtp_draft_suppressed_path"] = dropped_draft
                             for name, value in restored.items():
                                 setattr(self, name, value)
-                            # A later plain respawn replays the pinned intent: it reapplies these.
-                            self._crash_pin = (
-                                self._metal_oom_key(self._last_load_intent),
-                                restored,
-                            )
+                            # A later plain respawn replays the pinned intent and reapplies these; only a
+                            # user load (not under automatic recovery) clears them.
+                            self._crash_pin = restored
                     if undo_reload:
                         logger.info(
                             "MTP-crash reload undone: the model was unloaded during reload."
@@ -42120,9 +42118,9 @@ class LlamaCppBackend:
                     return False
                 if started:
                     pin = getattr(self, "_crash_pin", None)
-                    if pin is not None and pin[0] == self._metal_oom_key(intent):
+                    if pin:
                         with self._lock:
-                            for name, value in pin[1].items():
+                            for name, value in pin.items():
                                 setattr(self, name, value)
                 return started
 
