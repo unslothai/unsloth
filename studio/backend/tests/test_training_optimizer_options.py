@@ -114,8 +114,6 @@ def test_xpu_swaps_the_bitsandbytes_lion_and_ademamix_optimizers(name, monkeypat
 
 def test_vram_estimate_charges_ademamix_its_third_state():
     from utils.hardware.vram_estimation import compute_optimizer_bytes
-
-    # Priced per optimizer state (#21874): AdamW keeps two, Lion one, AdEMAMix three.
     per_state = compute_optimizer_bytes(1000, "adamw_8bit") / 2
     for name, states in (
         ("lion_8bit", 1),
