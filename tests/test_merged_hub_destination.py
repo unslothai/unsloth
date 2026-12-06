@@ -167,6 +167,7 @@ def saving(monkeypatch, tmp_path):
             float32 = "float32",
             cuda = SimpleNamespace(is_bf16_supported = lambda: False),
         ),
+        is_bfloat16_supported = lambda: False,
         get_token = lambda: "cached-fixture",
         _defer_to_main_process = lambda is_main_process, model = None: not is_main_process,
         _determine_username = lambda repo, old, token: (repo, repo.split("/")[0]),
@@ -682,7 +683,7 @@ def test_default_full_finetune_push_uploads_16bit_safetensors(monkeypatch):
     )
     assert len(commits) == 1
     assert {"config.json", "model.safetensors", "README.md"} <= set(commits[0])
-    target = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    target = torch.bfloat16 if save.is_bfloat16_supported() else torch.float16
     assert {tensor.dtype for tensor in commits[0]["model.safetensors"].values()} == {target}
     assert next(model.parameters()).dtype == torch.float32
 
