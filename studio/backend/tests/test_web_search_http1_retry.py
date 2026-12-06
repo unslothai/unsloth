@@ -236,13 +236,12 @@ def test_primp_reset_replays_once_with_constructor_settings(fake_ddgs):
 
 
 @pytest.mark.parametrize(
-    "reason", ["no records found for Query", "error response: Query Refused"],
+    "reason",
+    ["no records found for Query", "error response: Query Refused"],
     ids = ["nxdomain", "refused"],
 )
 def test_definitive_dns_answers_keep_the_original_error(fake_ddgs, reason):
-    error = FakeDDGSException(
-        f"DNSError: DNSError('error resolving DNS > DNS error: {reason}')"
-    )
+    error = FakeDDGSException(f"DNSError: DNSError('error resolving DNS > DNS error: {reason}')")
     fake_ddgs.state["error"] = error
     with pytest.raises(FakeDDGSException) as caught:
         fake_ddgs.HttpClient().request("GET", "https://x/")

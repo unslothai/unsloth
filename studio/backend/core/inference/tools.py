@@ -18737,7 +18737,10 @@ def _render_page(page, max_chars: int | None = None) -> str:
 def _is_ddgs_servfail(exc: BaseException) -> bool:
     # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
     message = str(exc)
-    return message.startswith("DNSError:") and " > DNS error: error response: Server Failure" in message
+    return (
+        message.startswith("DNSError:")
+        and " > DNS error: error response: Server Failure" in message
+    )
 
 
 def _search_failure_message(exc: BaseException, timeout: int) -> str:
