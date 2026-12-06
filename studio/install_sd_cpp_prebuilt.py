@@ -347,6 +347,24 @@ def resolve_release_asset(
     return sel[0] if sel else None
 
 
+# The first upstream release carrying each sd_cpp_arch_marker that is newer than the upstream base of DEFAULT_TAG.
+# The mirror builds such a model from its own tree; hosts it does not build (ROCm) fall back to that upstream
+# base, which cannot load it. MiniMax-H3-Image: leejet/stable-diffusion.cpp#2324, first released in master-1088.
+UPSTREAM_MARKER_FIRST_BUILD: dict[str, int] = {"MiniMax-H3-Image": 1088}
+
+_UPSTREAM_BUILD_RE = re.compile(r"^master-(\d+)-")
+
+
+def upstream_fallback_lacks_marker(marker: Optional[str], tag: Optional[str] = None) -> bool:
+    """Whether the upstream release a fork-only ``tag`` (default DEFAULT_TAG) descends from predates ``marker``.
+    Unknown markers and tags answer False, so only a listed, provably missing marker changes a route."""
+    first = UPSTREAM_MARKER_FIRST_BUILD.get(marker or "")
+    if first is None:
+        return False
+    match = _UPSTREAM_BUILD_RE.match(upstream_tag_for(tag or DEFAULT_TAG) or "")
+    return bool(match) and int(match.group(1)) < first
+
+
 def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
     """Whether the pinned release ships this host's bundle (offline); None (unknown) if repo or tag is overridden."""
     tag = _pinned_tag()
