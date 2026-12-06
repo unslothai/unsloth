@@ -352,12 +352,7 @@ def maybe_disable_tma(config: triton.Config):
             config.kwargs[k] = False
 
 
-# ROCm archs whose MoE autotune benches a shortlist of the grid above, as (BLOCK_SIZE_M, BLOCK_SIZE_N,
-# BLOCK_SIZE_K, num_warps, num_stages) per kernel. A cold tune compiles and benches every config that
-# survives pruning (16 per kernel on gfx1151); the shortlist keeps the tiles that won there. gfx1151 full
-# sweep, bf16, 8 MoE GEMM shapes (Qwen3-30B-A3B, Qwen3-Next, GLM-4.7-Flash, gpt-oss-20b, both GEMMs each):
-# these tiles were the fastest on every shape, and one dW tile won all 8. UNSLOTH_MOE_AUTOTUNE_FULL=1
-# benches the full grid; a shortlist that prunes to nothing falls back to it.
+# gfx1151 full-sweep winners (bf16 MoE GEMMs), benched instead of the full grid; one dW tile won every shape.
 _ROCM_AUTOTUNE_SHORTLISTS = {
     "gfx1151": {
         "fwd": (
@@ -375,22 +370,15 @@ _ROCM_AUTOTUNE_SHORTLISTS = {
     },
 }
 
-# Pretuned (fwd, dX, dW) tiles per ROCm arch for common MoE GEMMs, keyed like the autotune cache's shape:
-# (num_experts, hidden_dim, intermediate_dim) as passed to get_or_autotune_moe_kernels, bf16 operands. Each is
-# what the full gfx1151 sweep picked for that shape, so a first run skips the tune; a disk cache entry still
-# wins, and UNSLOTH_MOE_AUTOTUNE_FULL=1 or force_autotune tunes instead.
+# (fwd, dX, dW) tiles per ROCm arch, keyed by the (num_experts, hidden_dim, intermediate_dim) the caller passes.
 _ROCM_PRETUNED_CONFIGS = {
     "gfx1151": {
-        # Qwen3-30B-A3B: gate_up, down
         (128, 2048, 768): ((128, 64, 64, 8, 3), (128, 64, 64, 8, 3), (64, 64, 128, 4, 3)),
         (128, 768, 1024): ((64, 128, 64, 8, 4), (64, 128, 64, 8, 3), (64, 64, 128, 4, 3)),
-        # Qwen3-Next: gate_up, down
         (512, 2048, 512): ((64, 128, 64, 8, 3), (64, 64, 128, 8, 3), (64, 64, 128, 4, 3)),
         (512, 512, 1024): ((64, 128, 64, 8, 4), (64, 64, 128, 8, 3), (64, 64, 128, 4, 3)),
-        # GLM-4.7-Flash: gate_up, down
         (64, 2048, 1536): ((128, 64, 64, 8, 4), (128, 64, 64, 8, 3), (64, 64, 128, 4, 3)),
         (64, 1536, 1024): ((64, 128, 64, 8, 4), (64, 128, 64, 8, 3), (64, 64, 128, 4, 3)),
-        # gpt-oss-20b (bf16 experts): gate_up, down
         (32, 2880, 2880): ((64, 128, 64, 8, 3), (64, 128, 64, 8, 3), (64, 64, 128, 4, 3)),
         (32, 2880, 1440): ((64, 128, 64, 8, 3), (128, 64, 64, 8, 3), (64, 64, 128, 4, 3)),
     },
@@ -417,7 +405,6 @@ def _full_autotune_requested() -> bool:
 
 
 def _current_device_arch(index = None):
-    """gcnArchName of device `index` (default: current) without feature flags ("gfx1151"); None off ROCm."""
     try:
         if not _is_rocm_torch() or not torch.cuda.is_available():
             return None
@@ -446,7 +433,6 @@ def _config_tuple(config: triton.Config):
 
 
 def autotune_shortlist(kind: str, arch = None):
-    """The shortlist the autotuner benches for `kind` ("fwd", "dX", "dW") on `arch`, else None."""
     if _full_autotune_requested():
         return None
     if arch is None:
@@ -462,7 +448,6 @@ def pretuned_configs(
     weight_dtype = None,
     index = None,
 ):
-    """(fwd, dX, dW) tile tuples pretuned for this MoE GEMM on device `index`'s arch, else None."""
     if _full_autotune_requested() or dtype != torch.bfloat16:
         return None
     if weight_dtype is not None and weight_dtype != dtype:

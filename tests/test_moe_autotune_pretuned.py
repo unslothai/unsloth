@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gfx1151 ships pretuned MoE tiles for common GEMM shapes: a first run with no disk cache entry
-uses them instead of tuning; a disk entry still wins; UNSLOTH_MOE_AUTOTUNE_FULL=1 and force_autotune
-tune; other archs, dtypes and shapes are unchanged. ROCm is simulated, so this runs on CPU."""
-
 import importlib
 import os
 import sys
@@ -17,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
-pytest.importorskip("pandas")  # grouped_gemm kernels/tuning.py imports it
+pytest.importorskip("pandas")
 
 MOE_DIR = ROOT / "unsloth" / "kernels" / "moe"
 GFX1151 = ("AMD Radeon 8060S", 11, 5, 20, "amdgpu-test")
@@ -96,7 +92,6 @@ def test_pretuned_entries_are_grid_and_shortlist_configs(ac):
             assert len(shape) == 3 and len(tiles) == 3
             for kind, tile in zip(("fwd", "dX", "dW"), tiles):
                 assert tile in {at._config_tuple(c) for c in grids[kind]}, (arch, shape, kind)
-                # A shortlist tune for the same shape can reach the pretuned tile.
                 assert tile in at._ROCM_AUTOTUNE_SHORTLISTS[arch][kind], (arch, shape, kind)
 
 

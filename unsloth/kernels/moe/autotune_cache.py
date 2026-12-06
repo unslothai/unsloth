@@ -333,8 +333,6 @@ def _pretuned_moe_configs(
     weight_dtype,
     device = None,
 ):
-    """Shipped tiles for a common MoE GEMM on this arch (no disk entry yet): the first run skips the tune.
-    Not written to the disk cache, so UNSLOTH_MOE_AUTOTUNE_FULL=1 or force_autotune still tunes."""
     try:
         from .grouped_gemm.kernels.autotuning import pretuned_configs
         from .grouped_gemm.kernels.tuning import (

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gfx1151 MoE autotune benches a shortlist of the config grid; other devices, and
-UNSLOTH_MOE_AUTOTUNE_FULL=1, keep the full grid. ROCm is simulated, so this runs on CPU."""
-
 import importlib
 import sys
 import types
@@ -15,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 torch = pytest.importorskip("torch")
 triton = pytest.importorskip("triton")
-pytest.importorskip("pandas")  # grouped_gemm kernels/tuning.py imports it
+pytest.importorskip("pandas")
 
 KINDS = ("fwd", "dX", "dW")
 
@@ -34,7 +31,6 @@ def at(monkeypatch):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe.grouped_gemm."):
             monkeypatch.delitem(sys.modules, name)
-    # The prune criteria read the TMA flag and the device's shared memory; neither needs a GPU here.
     interface = types.ModuleType("unsloth.kernels.moe.grouped_gemm.interface")
     interface.supports_tma = lambda: False
     monkeypatch.setitem(sys.modules, interface.__name__, interface)
@@ -123,7 +119,6 @@ def _tuples(configs):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_shortlist_entries_are_grid_configs(at, kind):
-    # An entry outside the grid would silently never be benched.
     for arch, table in at._ROCM_AUTOTUNE_SHORTLISTS.items():
         grid = set(_tuples(_grid(at, kind)))
         missing = [t for t in table[kind] if t not in grid]
@@ -144,7 +139,6 @@ def test_gfx1151_benches_only_the_shortlist(at, monkeypatch, kind, arch):
     wanted = set(at._ROCM_AUTOTUNE_SHORTLISTS["gfx1151"][kind])
     assert short and set(_tuples(short)) <= wanted
     assert len(short) < len(full)
-    # The shortlist is a subset of what full pruning keeps: nothing the grid's own pruning rejects comes back.
     assert set(_tuples(short)) <= set(_tuples(full))
 
 
@@ -176,7 +170,6 @@ def test_no_cuda_keeps_grid(at, monkeypatch):
 @pytest.mark.parametrize("kind", KINDS)
 def test_empty_shortlist_falls_back_to_grid(at, monkeypatch, kind):
     _device(monkeypatch, "gfx1151")
-    # A caller-supplied grid with none of the shortlisted tiles: the full pruning decides.
     grid = [
         c
         for c in _grid(at, kind)
@@ -189,7 +182,7 @@ def test_empty_shortlist_falls_back_to_grid(at, monkeypatch, kind):
 @pytest.mark.parametrize("kind", KINDS)
 def test_shortlist_pruned_to_nothing_falls_back(at, monkeypatch, kind):
     _device(monkeypatch, "gfx1151")
-    # A shortlist whose only tile overflows shared memory prunes to nothing: the full grid is benched.
+    # Overflows shared memory, so the shortlist prunes to nothing and the full grid is benched.
     big = (128, 256, 256, 8, 5)
     monkeypatch.setitem(at._ROCM_AUTOTUNE_SHORTLISTS, "gfx1151", {kind: (big,)})
     grid = _grid(at, kind)
@@ -228,17 +221,14 @@ def _m_sizes(at, kind, num_tokens, top_k, num_experts):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_row_tile_pruning_counts_top_k(at, kind):
-    # 1024 tokens, top-8 over 128 experts: 64 rows per expert, so a 128-row tile is not padding-bound.
+    # 1024 tokens, 128 experts: top-8 gives 64 rows/expert (keeps the 128 tile), top-1 gives 8 (prunes it).
     assert _m_sizes(at, kind, 1024, 8, 128) == {64, 128}
-    # 1024 tokens, top-1 over 128 experts: 8 rows per expert; a 128-row tile is mostly padding.
     assert _m_sizes(at, kind, 1024, 1, 128) == {64}
-    # Very few rows never prune the smallest tile.
     assert _m_sizes(at, kind, 16, 1, 128) == {64}
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_row_tile_pruning_without_top_k(at, kind):
-    # Callers that pass no TOPK count one row per token.
     kw = _kwargs(kind, num_tokens = 1024, num_experts = 128)
     fn = {
         "fwd": at._prune_kernel_configs_fwd,
