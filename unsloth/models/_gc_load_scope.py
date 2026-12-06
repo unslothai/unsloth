@@ -25,6 +25,12 @@ _OFF = ("0", "false", "no", "off")
 _lock = threading.Lock()
 _depth = 0
 _frozen_count = None  # freeze count right after our gc.freeze(); None if we did not freeze
+# Python 3.12 parks its ~375 static immortal objects in the permanent generation on every collection.
+_PERMANENT_FLOOR = 2048 if sys.version_info[:2] == (3, 12) else 0
+
+
+def _heap_frozen():
+    return gc.get_freeze_count() > _PERMANENT_FLOOR
 
 
 def _enabled():
@@ -65,7 +71,7 @@ def _enter():
             return
         _frozen_count = None
         try:
-            if not _enabled() or gc.get_freeze_count() > 0:
+            if not _enabled() or _heap_frozen():
                 return
             if _accelerator_memory_in_use():
                 gc.collect()
@@ -93,7 +99,7 @@ def gc_thawed():
     """gc.get_objects / gc.get_referrers skip frozen objects: thaw for a heap walk, refreeze after."""
     global _frozen_count
     before = gc.get_freeze_count()
-    if before == 0:
+    if not _heap_frozen():
         yield
         return
     gc.unfreeze()

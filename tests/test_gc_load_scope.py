@@ -27,9 +27,9 @@ def _load_scope():
 def scope(monkeypatch):
     monkeypatch.delenv("UNSLOTH_GC_FREEZE_LOAD", raising = False)
     monkeypatch.delenv("UNSLOTH_GC_FREEZE", raising = False)
-    was_frozen = gc.get_freeze_count() != 0
-    gc.unfreeze()
     module = _load_scope()
+    was_frozen = module._heap_frozen()
+    gc.unfreeze()
     yield module
     gc.unfreeze()
     if was_frozen:
@@ -47,8 +47,8 @@ def test_frozen_during_load_unfrozen_after(scope):
         return x + 1
 
     assert load(1) == 2
-    assert seen["count"] > 0
-    assert gc.get_freeze_count() == 0
+    assert seen["count"] > scope._PERMANENT_FLOOR
+    assert not scope._heap_frozen()
     assert gc.get_threshold() == threshold and gc.isenabled() == enabled
 
 
@@ -56,12 +56,12 @@ def test_frozen_during_load_unfrozen_after(scope):
 def test_unfrozen_after_exception(scope, exc_type):
     @scope.gc_freeze_during_load
     def load():
-        assert gc.get_freeze_count() > 0
+        assert scope._heap_frozen()
         raise exc_type("boom")
 
     with pytest.raises(exc_type):
         load()
-    assert gc.get_freeze_count() == 0
+    assert not scope._heap_frozen()
     assert scope._depth == 0
     assert scope._frozen_count is None
 
@@ -93,7 +93,15 @@ def test_nested_loads_freeze_once(scope, monkeypatch):
     assert load() == 0
     assert calls == {"freeze": 1, "unfreeze": 1}
     assert after_inner[0] > 0 and after_inner[1] > 0
-    assert gc.get_freeze_count() == 0
+    assert not scope._heap_frozen()
+
+
+def test_collected_heap_still_freezes(scope):
+    # Python 3.12 moves its static immortal objects into the permanent generation on every collection.
+    gc.collect()
+    with scope.unsloth_gc_load_scope():
+        assert scope._frozen_count is not None and scope._heap_frozen()
+    assert not scope._heap_frozen()
 
 
 def test_caller_frozen_heap_left_alone(scope):
@@ -120,7 +128,7 @@ def test_objects_dying_while_frozen_still_unfreeze(scope):
     keep = [[object()] for _ in range(1000)]
     with scope.unsloth_gc_load_scope():
         del keep[:]  # frozen objects freed by refcount lower the count
-    assert gc.get_freeze_count() == 0
+    assert not scope._heap_frozen()
 
 
 @pytest.mark.parametrize("name", ["UNSLOTH_GC_FREEZE_LOAD", "UNSLOTH_GC_FREEZE"])
@@ -128,8 +136,8 @@ def test_objects_dying_while_frozen_still_unfreeze(scope):
 def test_kill_switch(scope, monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with scope.unsloth_gc_load_scope():
-        assert gc.get_freeze_count() == 0
-    assert gc.get_freeze_count() == 0
+        assert not scope._heap_frozen()
+    assert not scope._heap_frozen()
 
 
 def test_garbage_made_during_load_is_collected(scope):
@@ -154,11 +162,11 @@ def test_threads_share_one_freeze(scope):
     for t in threads:
         t.start()
     inside.wait()
-    assert gc.get_freeze_count() > 0 and scope._depth == 2
+    assert scope._heap_frozen() and scope._depth == 2
     release.set()
     for t in threads:
         t.join()
-    assert gc.get_freeze_count() == 0 and scope._depth == 0
+    assert not scope._heap_frozen() and scope._depth == 0
 
 
 def test_thaw_inside_load_still_unfreezes(scope):
@@ -166,9 +174,9 @@ def test_thaw_inside_load_still_unfreezes(scope):
     with scope.unsloth_gc_load_scope():
         keep.extend([object()] for _ in range(1000))
         with scope.gc_thawed():
-            assert gc.get_freeze_count() == 0
-        assert gc.get_freeze_count() > 0
-    assert gc.get_freeze_count() == 0
+            assert not scope._heap_frozen()
+        assert scope._heap_frozen()
+    assert not scope._heap_frozen()
 
 
 def test_thaw_keeps_a_freeze_made_during_load(scope):
@@ -178,7 +186,7 @@ def test_thaw_keeps_a_freeze_made_during_load(scope):
         gc.freeze()
         with scope.gc_thawed():
             pass
-    assert gc.get_freeze_count() > 0
+    assert scope._heap_frozen()
 
 
 class _Layer:
@@ -213,11 +221,11 @@ def test_zoo_heap_walk_sees_layers_loaded_before(scope, monkeypatch):
     assert not hasattr(walker.__wrapped__, "_unsloth_gc_thawed")
     layer = _Layer()
     with scope.unsloth_gc_load_scope():
-        assert gc.get_freeze_count() > 0
+        assert scope._heap_frozen()
         compiler._install_lora_forward_variant()
-        assert gc.get_freeze_count() > 0
+        assert scope._heap_frozen()
     assert any(obj is layer for obj in found)
-    assert gc.get_freeze_count() == 0
+    assert not scope._heap_frozen()
 
 
 def test_real_zoo_walker_restamps_frozen_layers(scope, monkeypatch):
