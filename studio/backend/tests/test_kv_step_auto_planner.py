@@ -162,6 +162,15 @@ def test_an_explicit_context_steps_instead_of_offloading(tmp_path, monkeypatch):
     assert _kv(off) == (None, None) and _ctx(off) == TARGET and _flag(off, "--fit") == "on", off
 
 
+def test_a_stepped_explicit_context_tells_the_user(tmp_path):
+    stepped, _ = _plan(tmp_path / "explicit", 20, n_ctx = TARGET)
+    auto, _ = _plan(tmp_path / "auto", 20)
+
+    assert "KV cache was set to q8_0" in (stepped.last_load_warning or "")
+    assert "UNSLOTH_KV_STEP=off" in stepped.last_load_warning
+    assert "KV cache was set" not in (auto.last_load_warning or "")
+
+
 def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path):
     two = [(0, 48_000, 49_152), (1, 48_000, 49_152)]
     _, cmd = _plan(tmp_path, 20, n_ctx = TARGET, backend_kwargs = dict(memory = two))

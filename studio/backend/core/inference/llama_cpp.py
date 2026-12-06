@@ -35219,6 +35219,18 @@ class LlamaCppBackend:
                     self._cache_type_kv = None if _kv_step_chosen is not None else cache_type_kv
                     self._effective_cache_type_kv = cache_type_kv
                     self._cache_type_kv_auto_stepped = _kv_step_chosen is not None
+                    if _kv_step_chosen is not None and explicit_ctx:
+                        # A hand-set context trades decode speed for the quantized cache: tell the user.
+                        _kv_step_note = (
+                            f"The {requested_ctx:,}-token context does not fit with an f16 KV "
+                            f"cache, so the KV cache was set to {cache_type_kv}; long-context "
+                            "generation is slower. Pick a KV cache type, a smaller context, or "
+                            f"set {_KV_STEP_ENV}=off to keep f16."
+                        )
+                        if self._last_load_warning is None:
+                            self._record_load_warning(_kv_step_note)
+                        elif _kv_step_note not in self._last_load_warning:
+                            self._last_load_warning += " " + _kv_step_note
                     logger.info(f"KV cache type: {cache_type_kv}")
                 else:
                     # Env-only type stays inherited so asymmetric K/V env reaches the child.
