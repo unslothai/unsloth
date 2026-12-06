@@ -98,6 +98,10 @@ if triton is not None:
         if HAS_PTS:
             pts = tl.load(pts_ptr + g // groups_per_scale, mask = gmask, other = 1.0)
             block_scale = tl.math.div_rn(block_scale, pts)
+        # tl.max / tl.maximum drop NaN; torchao's block scale is NaN (0x7F), so the block dequantizes to NaN.
+        nan = (block_scale != block_scale) | (
+            tl.max(((x0 != x0) | (x1 != x1)).to(tl.int32), axis = 1) > 0
+        )
         block_scale = tl.minimum(tl.maximum(block_scale, 0.015625), 448.0)
         bits = _e4m3_round(block_scale)
         scale = bits.to(tl.float32, bitcast = True)
@@ -110,6 +114,7 @@ if triton is not None:
         packed = (c0 | (c1 << 4)).to(tl.uint8)
         tl.store(q_ptr + g[:, None] * 8 + j[None, :], packed, mask = mask)
         code = (((bits >> 23) - 120) << 3) | ((bits >> 20) & 7)  # E4M3 exponent bias 7 = 127 - 120
+        code = tl.where(nan, 127, code)
         tl.store(s_ptr + g, code.to(tl.uint8), mask = gmask)
 
     @triton.jit
@@ -168,7 +173,8 @@ def nvfp4_fused_quant_enabled() -> bool:
 
 
 def _usable(data_hp, per_tensor_scale) -> bool:
-    if not nvfp4_fused_quant_enabled() or not data_hp.is_cuda:
+    # Under torch.compile Dynamo cannot trace the launch (graph breaks, fullgraph fails): keep torchao's path.
+    if not nvfp4_fused_quant_enabled() or not data_hp.is_cuda or torch.compiler.is_compiling():
         return False
     if data_hp.dtype not in (torch.bfloat16, torch.float32) or not data_hp.is_contiguous():
         return False
@@ -249,6 +255,8 @@ def to_nvfp4_fused(
             scales = scales.view(*hp_data_dims_to_swizzled_scale_dims_nvfp4(M, K))
         else:
             scales = scales.view(*data_hp.shape[:-1], K // 16)
+    except torch.cuda.OutOfMemoryError:
+        raise
     except Exception:
         return None
     # Positional: torchao 0.15 names the swizzle flag `_is_swizzled_scales`, later releases `is_swizzled_scales`.
