@@ -214,7 +214,6 @@ def test_kill_switch_keeps_peft(monkeypatch, path):
 
 @pytest.mark.parametrize("path", list(PATHS))
 def test_factored_norm_off_keeps_peft(monkeypatch, path):
-    # UNSLOTH_DORA_FACTORED_NORM=0 asks for PEFT's dense norm: the fused route (factored norm) must not run.
     monkeypatch.setattr(fast_lora, "DORA_FACTORED_NORM", False, raising = False)
     model, block = _dora_block(torch.bfloat16)
     X0 = torch.randn(2, 8, H, dtype = torch.bfloat16)
