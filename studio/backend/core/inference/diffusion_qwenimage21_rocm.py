@@ -74,7 +74,6 @@ def _current_dispatch() -> Any:
 
 
 def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: Any) -> bool:
-    """Whether the INT8 route takes this whole call (chunks would not); INT8_FULL_QUERY_ENV can turn that off."""
     backend = kwargs.get("backend")
     if (
         backend is None
@@ -98,7 +97,7 @@ def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: 
 
 
 def _kernel_runs(query: Any, key: Any, value: Any) -> bool:
-    """Whether the kernel itself serves the call: a failed or unverified one falls back to SDPA on the whole query."""
+    """A failed or unverified kernel falls back to SDPA on the whole query, so the call must stay chunked."""
     from . import diffusion_int8_attention as I8
 
     reason, index, impl, _ = I8._call_route(query, key, value)

@@ -241,7 +241,6 @@ def test_int8_route_takes_the_whole_query_not_short_chunks(monkeypatch, int8_rou
     assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
     int8_route.cards[0] = int8_route.min_tokens = 1024
     D._DECISIONS.clear()
-    # a kernel that failed (or never verified) falls back to SDPA on the whole query, so the chunks stay
     monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: False)
     assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
     monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: True)

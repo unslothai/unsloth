@@ -61,7 +61,7 @@ def _bounded_attention(
     if whole and int8_takes_whole(
         dispatch, query, key, value, attn_mask = None, dropout_p = 0.0, **kwargs
     ):
-        # the INT8 kernel never builds the scores, and 512-row parts would all fall below its token floor
+        # the INT8 kernel builds no scores, and 512-row parts would fall below its token floor
         rows = max(1, query.shape[1])
     elif mps_prefill_attention(query, key, value, mask, seq_dim = 1):
         # Decided per call: the prefill kernel never builds the scores, so neither budget nor element cap applies.
@@ -125,7 +125,6 @@ def _processor_class():
         return _qwenimage21_prepare_qkv(*args)
 
     class BoundedMathQwenImage21AttnProcessor(QwenImage21AttnProcessor):
-        # dispatch is read through _current_dispatch, which the INT8 route's code scan cannot see
         _calls_dispatch_attention_fn = True
         # None: fixed QUERY_CHUNK_SIZE rows (math-only ROCm). Bytes: split only past that score size (MPS).
         _unsloth_score_budget = None
