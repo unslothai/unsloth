@@ -4764,7 +4764,7 @@ export const zhTW = {
       offloadOff: "關閉",
       offloadAuto: "自動",
       ggufInt8Base: "GGUF int8 基底",
-      ggufInt8BaseTooltip: "在 GGUF 檔案上做 LoRA：凍結的基底權重以 int8 執行，訓練更快。每個權重額外佔用約 1 位元組 VRAM。自動模式會在實測更快且副本放得進可用 VRAM 時開啟。",
+      ggufInt8BaseTooltip: "在 GGUF 檔案上做 LoRA：凍結的基底權重以 int8 執行，訓練更快。單 GPU 訓練時 GGUF 權重會移到系統記憶體，VRAM 中改為每個權重約 1 位元組；多 GPU 或可用記憶體不足時，每個權重額外佔用約 1 位元組 VRAM。自動模式會在實測更快且副本放得進可用 VRAM 時開啟。",
       ggufInt8On: "開啟",
       loraBasePrecision: "LoRA 基底精度",
       loraBasePrecisionTooltip: "在載入 16 位元模型時量化凍結的基底權重，取代 4 位元 QLoRA。FP8 LoRA 保留 16 位元基底，並以 FP8 執行矩陣乘法（NVIDIA L4 / RTX 40 或更新）。FP8 與 FP8 block 以 FP8 儲存權重（H100 或更新）。NVFP4 與 MXFP4 以 4 位元儲存。僅限 LoRA；會關閉 QAT。",
