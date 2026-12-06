@@ -174,3 +174,43 @@ def test_request_vae_gb_gate(monkeypatch):
         ("denoiser_streamed", True),
     ):
         assert vid._h3_request_vae_gb(types.SimpleNamespace(**{**base, k: v})) is None
+
+
+def test_tier_admitted_only_by_the_built_vaes(monkeypatch):
+    import torch
+
+    from core.inference import video as vid
+
+    _payload(monkeypatch)
+    fam = _family()
+    kw = dict(denoiser = _Module(66.3), te_scheme = None, dtype = torch.bfloat16)
+    # A100-80: the table figure refuses this tier, the built VAEs admit it.
+    assert vid._h3_built_vae_admitted(fam, free_bytes = int(84.6e9), **kw) is True
+    # 96 GB (G4): the table figure already fits, so the tier is not new here.
+    assert vid._h3_built_vae_admitted(fam, free_bytes = int(101.4e9), **kw) is False
+    assert vid._h3_built_vae_admitted(fam, free_bytes = None, **kw) is False
+
+
+def test_compile_default_off_where_only_the_built_vaes_admit_the_tier(monkeypatch):
+    from core.inference import video as vid
+
+    monkeypatch.delenv(vid.H3_DENSE_COMPILE_ENV, raising = False)
+    assert vid._h3_dense_compile_held(default_held = True) is True
+    assert vid._h3_dense_compile_held(default_held = False) is False
+    assert vid._h3_dense_compile_held() is False
+    monkeypatch.setenv(vid.H3_DENSE_COMPILE_ENV, "1")
+    assert vid._h3_dense_compile_held(default_held = True) is False
+    monkeypatch.setenv(vid.H3_DENSE_COMPILE_ENV, "0")
+    assert vid._h3_dense_compile_held(default_held = False) is True
+
+
+def test_dense_branch_holds_the_compile_by_default_on_the_newly_admitted_tier():
+    from core.inference import video as vid
+
+    src = inspect.getsource(vid.VideoBackend)
+    start = src.index("pin_plan = _h3_dense_pin_plan(")
+    end = src.index("video.h3_denoiser_placement: %.1f GB free is under", start)
+    block = src[start:end]
+    assert 'built_vae_admitted = pin_plan == "pin_stream_te" and _h3_built_vae_admitted(' in block
+    assert "dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held(\n" in block
+    assert "default_held = built_vae_admitted" in block

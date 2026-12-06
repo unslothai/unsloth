@@ -4058,9 +4058,31 @@ def _h3_dense_denoiser_fits(sizes: Optional[tuple[int, int]], free_bytes: Option
 H3_DENSE_COMPILE_ENV = "UNSLOTH_H3_DENSE_COMPILE"
 
 
-def _h3_dense_compile_held() -> bool:
-    value = (os.environ.get(H3_DENSE_COMPILE_ENV) or "1").strip().lower()
+def _h3_dense_compile_held(default_held: bool = False) -> bool:
+    """True = keep the resident bf16 denoiser eager. "0" forces eager, "1" forces the compile; unset takes
+    ``default_held``."""
+    value = (os.environ.get(H3_DENSE_COMPILE_ENV) or "").strip().lower()
+    if not value:
+        return bool(default_held)
     return value in ("0", "off", "false", "no")
+
+
+def _h3_built_vae_admitted(
+    fam: Any, *, denoiser: Any, te_scheme: Optional[str], dtype: Any, free_bytes: Optional[int]
+) -> bool:
+    """True when the streamed-conditioner tier fits only by the built-VAE sizing (80 GB cards): sized at the
+    table's VAE figure it would not. Compiled vs eager accuracy there is unmeasured, so its compile is opt-in."""
+    if free_bytes is None:
+        return False
+    table_sizes = _h3_dense_denoiser_resident_bytes(
+        fam,
+        denoiser = denoiser,
+        te_scheme = te_scheme,
+        dtype = dtype,
+        rotating = True,
+        te_streamed = True,
+    )
+    return table_sizes is not None and not _h3_dense_denoiser_fits(table_sizes, free_bytes)
 
 
 def _h3_dense_pin_plan(
@@ -15077,6 +15099,7 @@ class VideoBackend:
         offload_policy = "none"
         denoiser_pinned = False
         dense_compile_held = False
+        built_vae_admitted = False
         denoiser_streamed: Optional[str] = None
         denoiser_single_host_copy = False
         te_streamed: Optional[str] = None
@@ -15413,6 +15436,13 @@ class VideoBackend:
                             else None
                         )
                         pin_plan = _h3_dense_pin_plan(sizes, streamed_sizes, free_bytes)
+                        built_vae_admitted = pin_plan == "pin_stream_te" and _h3_built_vae_admitted(
+                            fam,
+                            denoiser = denoiser,
+                            te_scheme = text_encoder_quant_engaged,
+                            dtype = dtype,
+                            free_bytes = free_bytes,
+                        )
                         from .diffusion_prequant import pin_prequantized_module
 
                         if pin_plan == "pin_stream_te":
@@ -15450,7 +15480,10 @@ class VideoBackend:
                         denoiser_bytes, others_bytes = sizes
                         if pin_plan is not None:
                             # Resident: no onload hooks for the compile to fight.
-                            dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held()
+                            # Where only the built-VAE sizing admits this tier, the compile is opt-in (accuracy unmeasured).
+                            dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held(
+                                default_held = built_vae_admitted
+                            )
                             if te_streamed:
                                 logger.info(
                                     "video.h3_denoiser_placement: %.1f GB free holds the denoiser beside the "
@@ -15476,9 +15509,12 @@ class VideoBackend:
         # Speed layer applied here after offload (compile needs denoiser_pinned); not in load_pipeline.
         if effective_speed in (SPEED_DEFAULT, SPEED_MAX) and dense_compile_held:
             logger.info(
-                "video.speed_mode: %s=0: the released bf16 denoiser is resident but the regional "
-                "compile is held off so the output matches the CPU-offload rotation; keeping the "
-                "lossless optimisations",
+                "video.speed_mode: the released bf16 denoiser is resident but the regional compile is "
+                "held off (%s), so the output matches the CPU-offload rotation; %s=1 compiles it; keeping "
+                "the lossless optimisations",
+                "the default where it fits only by the built-VAE sizing"
+                if built_vae_admitted and not os.environ.get(H3_DENSE_COMPILE_ENV)
+                else f"{H3_DENSE_COMPILE_ENV}=0",
                 H3_DENSE_COMPILE_ENV,
             )
             effective_speed = SPEED_EAGER
@@ -15944,8 +15980,8 @@ class VideoBackend:
                     )
                     if "compiled" in speed_optims
                     else (
-                        "lossless optimisations only; the bf16 denoiser is resident (compile held off "
-                        "by UNSLOTH_H3_DENSE_COMPILE=0: output matches the rotation)"
+                        "lossless optimisations only; the bf16 denoiser is resident (compile held off: "
+                        "output matches the rotation; UNSLOTH_H3_DENSE_COMPILE=1 compiles it)"
                         if dense_compile_held
                         else "lossless optimisations only; the denoiser is in the CPU-offload rotation"
                     ),
