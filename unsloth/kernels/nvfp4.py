@@ -188,14 +188,22 @@ def nvfp4_dequantize(
     dtype = torch.bfloat16,
 ):
     """Dense (out, in) weight of a packed (out, in / 2) NVFP4 tensor; a transposed view gives the transposed weight."""
+    return _nvfp4_dequantize(packed, scale, global_scale, dtype, raw = True)
+
+
+def _nvfp4_dequantize(packed, scale, global_scale, dtype, raw):
     if _is_transposed_view(packed):
-        return nvfp4_dequantize(packed.t(), scale, global_scale, dtype).t()
+        return _nvfp4_dequantize(packed.t(), scale, global_scale, dtype, raw).t()
     if packed.shape[1] * 2 > scale.shape[1] * NVFP4_GROUP_SIZE:
         raise ValueError(
             f"Unsloth: NVFP4 weight {tuple(packed.shape)} needs {packed.shape[1] * 2 // NVFP4_GROUP_SIZE} "
             f"group scales per row, got {tuple(scale.shape)}."
         )
-    if packed.device.type in ("cuda", "xpu"):
+    if (
+        raw
+        and packed.device.type in ("cuda", "xpu")
+        and (torch.compiler.is_compiling() or not _raw_launch_declined(packed, scale, global_scale))
+    ):
         return _nvfp4_dequantize_triton(
             packed.contiguous(), scale.contiguous(), global_scale.reshape(-1)[:1], dtype
         )
@@ -772,16 +780,40 @@ def _gemv_env():
     return _GEMV_ENV
 
 
-_DECLINED = None  # (rows, weight) guards from .utils, which imports this module
+_DECLINED = None  # guards from .utils, which imports this module
+_PLAIN_TYPES = (torch.Tensor, torch.nn.Parameter)
+_is_tracing = getattr(torch._C, "_is_tracing", None) or torch.jit.is_tracing
 
 
-def _gemv_declined(X, packed, scale, global_scale):
+def _raw_launch_declined(*tensors):
+    """Declines raw Triton launches for calls with no real pointers: fake, traced, mode-dispatched or wrapped ones."""
     global _DECLINED
     if _DECLINED is None:
-        from .utils import _shim_rows_declined, _shim_weight_declined
-        _DECLINED = (_shim_rows_declined, _shim_weight_declined)
-    rows, weight = _DECLINED
-    return rows(X) or weight(packed) or weight(scale) or weight(global_scale)
+        from .utils import (
+            _dispatch_stack,
+            _forward_ad_active,
+            _function_modes_active,
+            _functorch_active,
+            _shim_weight_declined,
+        )
+        _DECLINED = (
+            _dispatch_stack or (lambda: 0),
+            _forward_ad_active,
+            _function_modes_active,
+            _functorch_active,
+            _shim_weight_declined,
+        )
+    dispatch_stack, forward_ad, function_modes, functorch_active, weight_declined = _DECLINED
+    if dispatch_stack() or forward_ad() or function_modes() or _is_tracing():
+        return True
+    plain = True
+    for t in tensors:
+        if type(t) not in _PLAIN_TYPES:
+            plain = False
+            break
+    if plain and not functorch_active():
+        return False
+    return any(weight_declined(t) for t in tensors)
 
 
 def _gemv_ok(X, packed, scale, global_scale):
@@ -806,9 +838,6 @@ def _gemv_ok(X, packed, scale, global_scale):
         if _GEMV_OLD_TRITON:
             cap = min(cap, _GEMV_OLD_TRITON_MAX_ROWS)
     if not (0 < rows <= cap):
-        return False
-    # Fake / traced / functorch tensors have no real pointer: a launch failure would be remembered as a broken tile.
-    if _gemv_declined(X, packed, scale, global_scale):
         return False
     if _GEMV_BROKEN and _gemv_key(X, rows, packed, scale, global_scale) in _GEMV_BROKEN:
         return False
@@ -907,7 +936,8 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
             raise
         # A driver error (Triton's launcher raises "Triton Error [CUDA]: ...", out of memory or a sticky fault)
         # is not a reason to materialize the dense weight: raise it, as a typed out-of-memory error is.
-        if _gemv_error_is_fatal(error):
+        # A fake or traced operand is no fault of this tile: raise it, never mark the tile broken.
+        if _gemv_error_is_fatal(error) or _raw_launch_declined(X, packed, scale, global_scale):
             raise
         # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
         _GEMV_BROKEN.add(_gemv_key(X2, *key))
@@ -1083,6 +1113,9 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     except torch.cuda.OutOfMemoryError:
         raise
     except Exception as error:
+        # A fake or traced operand is not a route fault: raise, do not disable the route.
+        if _raw_launch_declined(X, packed, sf, alpha):
+            raise
         # Refusals raise before any launch, so falling back is safe; any other error disables the route.
         _FLASHINFER = False
         print(f"Unsloth: FlashInfer NVFP4 forward failed ({error!r}); using the Triton kernel.")
@@ -1186,9 +1219,22 @@ def nvfp4_linear(
     global_scale,
     bias = None,
 ):
-    # The kernels read storage: a negative view (neg bit, unit stride; _neg_view, conj().imag) is materialized
-    # first. is_neg() costs ~0.15 us, resolve_neg() on every call ~0.4 us.
-    # Dynamo cannot trace is_neg() (and Inductor reads graph inputs by storage anyway): eager only.
-    if not torch.compiler.is_compiling() and X.is_neg():
-        X = X.resolve_neg()
+    if not torch.compiler.is_compiling():
+        if _raw_launch_declined(X, packed, scale, global_scale):
+            return _nvfp4_linear_dispatched(X, packed, scale, global_scale, bias)
+        # Kernels read storage, so resolve negative views; is_neg() first, as resolve_neg() costs ~0.4 us per call.
+        if X.is_neg():
+            X = X.resolve_neg()
     return NVFP4Linear_matmul.apply(X, packed, scale, global_scale, bias)
+
+
+def _nvfp4_linear_dispatched(X, packed, scale, global_scale, bias):
+    X_mm = _autocast_operand(X)
+    packed, scale, global_scale = packed.detach(), scale.detach(), global_scale.detach()
+    W = _nvfp4_dequantize(packed, scale, global_scale, X_mm.dtype, raw = False)
+    output = torch.matmul(X_mm, W.t())
+    if bias is not None:
+        output = output + bias
+        if output.dtype != X_mm.dtype:
+            output = output.to(X_mm.dtype)
+    return output

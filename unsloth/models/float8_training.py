@@ -1402,6 +1402,9 @@ def restore_fp8_lora_for_inference(model):
     try:
         from .gguf_packed import drop_gguf_int8_codes
         drop_gguf_int8_codes(model)
+    except torch.cuda.OutOfMemoryError:
+        # GGUF blocks left in host RAM: decode must not start half switched (the next call retries).
+        raise
     except Exception:
         pass
     for module, name, method in owner.__dict__.pop("_unsloth_fp8_lora_kernel_forwards", ()):

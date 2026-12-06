@@ -4030,11 +4030,46 @@ def _h3_dense_pin_plan(
     return None
 
 
+def _h3_dense_drop_compile(denoiser: Any, state: Any = None) -> int:
+    """Eager blocks and a rotation load's record for a denoiser leaving residency (in the rotation the graph fights
+    the onload hooks). Returns the blocks restored."""
+    guard = getattr(denoiser, "_unsloth_compile_guard", None)
+    restores = (
+        list(getattr(guard, "restores", None) or ())
+        if guard is not None and not guard.error
+        else []
+    )
+    for restore in restores:
+        try:
+            restore()
+        except Exception:  # noqa: BLE001 -- per-block best-effort, as on a compile failure
+            pass
+    if state is None:
+        return len(restores)
+    # Frozen load state, rewritten as settle_compile_fallback does.
+    speed = SPEED_EAGER if state.speed_mode in (SPEED_DEFAULT, SPEED_MAX) else state.speed_mode
+    object.__setattr__(state, "denoiser_pinned", False)
+    object.__setattr__(state, "speed_mode", speed)
+    optims = tuple(getattr(state, "speed_optims", None) or ())
+    object.__setattr__(state, "speed_optims", tuple(o for o in optims if o != "compiled"))
+    resolved = getattr(state, "resolved", None)
+    entry = resolved.get("speed_mode") if isinstance(resolved, dict) else None
+    if isinstance(entry, dict):
+        reason = "lossless optimisations only; the denoiser is in the CPU-offload rotation"
+        object.__setattr__(
+            state,
+            "resolved",
+            {**resolved, "speed_mode": {**entry, "value": speed, "reason": reason}},
+        )
+    return len(restores)
+
+
 def _h3_dense_demote(
     pipe: Any,
     denoiser: Any,
     *,
     logger: Any = None,
+    state: Any = None,
 ) -> bool:
     """Move a streamed-conditioner-pinned denoiser back into the CPU-offload rotation; False = unchanged."""
     try:
@@ -4068,10 +4103,12 @@ def _h3_dense_demote(
         manager.model_hooks = hooks + [hook]
         hook.offload()
         clear_gpu_cache()
+        eager_blocks = _h3_dense_drop_compile(denoiser, state)
         if logger is not None:
             logger.info(
                 "video.h3_denoiser_placement: this request needs the rotation's VRAM floor, so the bf16 denoiser "
-                "rejoins the CPU-offload rotation until the next load"
+                "rejoins the CPU-offload rotation until the next load%s",
+                f" ({eager_blocks} compiled blocks run eager)" if eager_blocks else "",
             )
         return True
     except Exception as exc:  # noqa: BLE001 -- the request guard refuses as before
@@ -14312,6 +14349,12 @@ class VideoBackend:
                 except Exception:  # noqa: BLE001
                     pass
                 try:
+                    # Stored per-card verdicts bind now; races and the Triton warm-up wait for an idle spell.
+                    from . import diffusion_vae_winograd
+                    diffusion_vae_winograd.bind_at_load(pipe, logger)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
                     # Under the teardown lock, after the token check, so an unload's cancel_all() sees the child.
                     from . import diffusion_vae_prebuild
                     diffusion_vae_prebuild.maybe_kick_video(pipe, logger)
@@ -17620,6 +17663,7 @@ class VideoBackend:
                                 state.pipe,
                                 getattr(state.pipe, h3_denoiser_component(state.h3_task), None),
                                 logger = logger,
+                                state = state,
                             ):
                                 required_vram_gb = rotation_gb
                         if available_vram_gb + 0.25 < required_vram_gb:
@@ -19695,6 +19739,12 @@ class VideoBackend:
             if fold_race is not None:
                 try:
                     fold_race.cancel_idle()
+                except Exception:  # noqa: BLE001
+                    pass
+            wino = sys.modules.get(f"{__package__}.diffusion_vae_winograd")
+            if wino is not None:
+                try:
+                    wino.cancel_idle()
                 except Exception:  # noqa: BLE001
                     pass
             restore_backend_flags(state.backend_flags)

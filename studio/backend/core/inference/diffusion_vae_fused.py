@@ -919,6 +919,19 @@ def conv3d_t1(
     return out
 
 
+_WINO_ATTR = "_unsloth_wino_cuda"
+
+
+def _winograd_conv(conv: Any, p: Any, bias: Any) -> Any:
+    """``diffusion_vae_winograd.maybe_conv`` (None: run cuDNN); counted ``winograd`` when it ran."""
+    from . import diffusion_vae_winograd as wino
+
+    out = wino.maybe_conv(conv, p, bias)
+    if out is not None:
+        _count("winograd")
+    return out
+
+
 def causal_conv(
     conv: Any,
     x: Any,
@@ -977,14 +990,28 @@ def causal_conv(
         # not conv2d: the strided last-tap slice measured 2.3x slower on Qwen-Image
         y = rms_norm_act(x, norm, act, in_bias = in_bias)  # also the cache: stays unpadded
         return F.conv3d(y, conv.weight[:, :, -1:], bias, conv.stride, spatial, conv.dilation), y
+    # Wan residual-block convs: the spatial Winograd conv where this card's race chose it (diffusion_vae_winograd)
+    wino = (
+        not _thread_compiling()
+        and norm is not None
+        and act
+        and not prepad
+        and getattr(conv, _WINO_ATTR, None) is not None
+        and conv_pad == (0, 1, 1)
+    )
     if lever_on(CAUSAL_TAIL_ENV):
         p, new_cache = rms_norm_act(
             x, norm, act, front = front, cache = cache, in_bias = in_bias, zero_pad = zero_pad, tail = 2
         )
         _count("causal_tail")
-        return F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation), new_cache
+        out = _winograd_conv(conv, p, bias) if wino else None
+        if out is None:
+            out = F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
+        return out, new_cache
     p = rms_norm_act(x, norm, act, front = front, cache = cache, in_bias = in_bias, zero_pad = zero_pad)
-    out = F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
+    out = _winograd_conv(conv, p, bias) if wino else None
+    if out is None:
+        out = F.conv3d(p, conv.weight, bias, conv.stride, conv_pad, conv.dilation)
     new_cache = p[:, :, -2:]
     if prepad:
         new_cache = new_cache[:, :, :, ph : p.shape[3] - ph, pw : p.shape[4] - pw]

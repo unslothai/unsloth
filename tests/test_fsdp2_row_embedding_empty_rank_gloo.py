@@ -17,7 +17,6 @@ if multiprocessing.parent_process() is not None or getattr(
 
 import datetime  # noqa: E402
 import importlib.util  # noqa: E402
-import socket  # noqa: E402
 import sys  # noqa: E402
 
 import pytest  # noqa: E402
@@ -37,12 +36,6 @@ CASES = {
     "padding_only_rank1_empty": (16, 0, [0, 0], []),
     "empty_shard_vocab1": (1, None, [0, 0], [0]),
 }
-
-
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _load_row():
@@ -126,9 +119,11 @@ def _worker(rank, port, out, case):
 def test_row_sharded_embedding_zero_count_rank(case):
     import torch.multiprocessing as mp
 
+    from tests._rendezvous_port import free_port
+
     ctx = mp.get_context("spawn")
     out = ctx.Queue()
-    port = _free_port()
+    port = free_port()
     procs = [ctx.Process(target = _worker, args = (r, port, out, case)) for r in range(WORLD)]
     for p in procs:
         p.start()
