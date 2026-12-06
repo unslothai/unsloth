@@ -1431,6 +1431,9 @@ class UnslothMuon(torch.optim.Optimizer):
                 params[i], grads[i], bufs[i] = (
                     t.to_local() for t in (params[i], grads[i], bufs[i])
                 )
+                if params[i].numel() == 0:
+                    # More ranks than experts: nothing here (torch.stack of no matrices raises).
+                    drop.add(i)
         if owned:
             self._owner_ns(group, owned, lr)
         keep = [i for i in range(len(params)) if i not in drop]

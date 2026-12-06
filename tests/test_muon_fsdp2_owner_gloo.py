@@ -122,6 +122,8 @@ def _worker(rank, world, port, out, case):
             for i in keep
         ]
         kwargs = dict(lr = LR, weight_decay = WD, momentum = MOMENTUM, nesterov = case["nesterov"])
+        if "batched" in case:
+            kwargs["batched"] = case["batched"]
         reference = M.UnslothMuon(_groups(whole), **kwargs)
         sharded = M.UnslothMuon(_groups(shards), **kwargs)
         comms = []
@@ -177,6 +179,9 @@ CASES = {
     "fsdp2_w2_tiny_rounds": (2, dict(nesterov = True, round_mb = 0.001)),
     "fsdp2_w3": (3, dict(nesterov = True)),
     "hsdp_2x2": (4, dict(nesterov = True, hsdp = True)),
+    # 4 ranks: the 3-expert stack leaves rank 3 with an empty local stack.
+    "fsdp2_w4": (4, dict(nesterov = True)),
+    "fsdp2_w4_unbatched": (4, dict(nesterov = True, batched = False)),
 }
 
 
