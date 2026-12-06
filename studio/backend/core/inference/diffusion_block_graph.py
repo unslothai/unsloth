@@ -598,6 +598,7 @@ class BlockGraph:
             capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         torch = _torch()
@@ -655,6 +656,9 @@ class BlockGraph:
             self.stats["capture_refusals"] = self.stats.get("capture_refusals", 0) + 1
             return None
         except Exception as exc:  # noqa: BLE001 - a block that cannot record runs its compute for the load's life
+            if "already recording" not in str(exc):
+                # As GraphedForward: an error the failed recording left pending must not fail the eager compute.
+                settle_after_failed_capture()
             self._poison(exc)
             return None
         entry.slots = (slot, out_slot)
@@ -1077,6 +1081,7 @@ class SegmentGraph:
             note_capture,
             refuse_if_exhausted,
             retire_failed_capture,
+            settle_after_failed_capture,
         )
 
         torch = _torch()
@@ -1119,6 +1124,8 @@ class SegmentGraph:
             self.stats["segment_refusals"] = self.stats.get("segment_refusals", 0) + 1
             return None
         except Exception as exc:  # noqa: BLE001 - this layout stays per block for the load's life
+            if "already recording" not in str(exc):
+                settle_after_failed_capture()  # before its blocks run eager, as GraphedForward
             self.capture_error = {"type": type(exc).__name__, "msg": str(exc)[:4000]}
             self.refused.add(full)
             self.stats["segment_fallbacks"] += 1

@@ -1306,3 +1306,37 @@ def test_reusable_cache_of_a_non_cuda_device_is_zero(monkeypatch):
     assert dm.cuda_reusable_cache_bytes(0) == 4 << 30
     assert dm.cuda_reusable_cache_bytes() == 4 << 30
     assert seen == [1, 0, None]
+
+
+def test_a_failed_block_or_segment_capture_settles_the_card_before_running_eager(monkeypatch):
+    """As GraphedForward: a recording that failed may leave a CUDA error pending, which the eager compute that follows
+    would raise. Every failed block or segment recording settles the card first (not an "already recording"
+    collision, which left nothing behind)."""
+    _cuda()
+    _reset_retired(monkeypatch)
+    net = _net(blocks = 2).cuda()
+    ref = copy.deepcopy(net)
+    handle, _ = bg.install_block_graphs(net, device = "cuda", slots = False)
+    monkeypatch.setattr(cg, "_FAILED_GRAPHS", [])
+    events = []
+
+    def begin(self, *args, **kwargs):
+        events.append("fail")
+        raise RuntimeError("operation failed due to a previous error during capture")
+
+    def settle(device = None):
+        events.append("settle")
+        return None
+
+    monkeypatch.setattr(torch.cuda.CUDAGraph, "capture_begin", begin)
+    monkeypatch.setattr(cg, "settle_after_failed_capture", settle)
+    x = torch.randn(7, 16, device = "cuda")
+    with torch.inference_mode():
+        for _ in range(4):
+            assert torch.equal(net(x), ref(x))
+    assert "fail" in events
+    # each failure is settled before anything else is recorded or run
+    for i, e in enumerate(events):
+        if e == "fail":
+            assert events[i + 1 : i + 2] == ["settle"], events
+    handle.free()

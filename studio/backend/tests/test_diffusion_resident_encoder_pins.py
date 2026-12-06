@@ -545,3 +545,138 @@ def test_a_lend_that_stops_the_idle_re_pin_keeps_its_progress_for_the_next_guard
     assert held.released_mib == 5000
     carried, extra = dm.take_deferred_restore(pipe, 15000)
     assert carried is held and extra == 10000
+
+
+def _fake_copy_streams(monkeypatch, held):
+    import contextlib
+
+    import core.inference.diffusion_cuda_graph as cg
+
+    syncs = []
+
+    class _Stream:
+        def synchronize(self):
+            syncs.append(held["on"])
+
+        def wait_stream(self, other):
+            pass
+
+    @contextlib.contextmanager
+    def hold():
+        held["on"] = True
+        try:
+            yield True
+        finally:
+            held["on"] = False
+
+    monkeypatch.setattr(torch.cuda, "Stream", lambda device = None: _Stream())
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device = None: None)
+    monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
+    monkeypatch.setattr(cg, "hold_off_capture", hold)
+    monkeypatch.setattr(dm, "_BG_HOST_COPY_PIECE_MIB", 1)
+    return syncs
+
+
+def test_every_piece_finishes_before_its_capture_hold_ends(monkeypatch):
+    """No copy may be in flight (and no stream sync run) once a capture can enter: a side-stream copy beside a
+    recording invalidated it on sm120 Windows. A request arriving mid-group must not sync outside the hold either."""
+    import threading
+
+    held = {"on": False}
+    syncs = _fake_copy_streams(monkeypatch, held)
+
+    class _Pipe:
+        components = {}
+
+    job = dm._BackgroundHostCopy(_Pipe(), [], threading.Lock(), lambda: False, None)
+    live = torch.arange(3 << 18, dtype = torch.float32)  # three pieces
+    slab = torch.empty(live.nbytes, dtype = torch.uint8)
+    hosts = job._copy_into({1: live}, {1: 0}, slab)
+    assert torch.equal(hosts[1], live)
+    assert syncs == [True, True, True]
+    syncs.clear()
+    calls = {"n": 0}
+
+    def quiet(self):
+        calls["n"] += 1
+        return calls["n"] < 2  # a request arrives after the first piece
+
+    monkeypatch.setattr(dm._BackgroundHostCopy, "_quiet", quiet)
+    assert job._copy_into({1: live}, {1: 0}, slab) is dm._COPY_RETRY
+    assert syncs == [True]
+
+
+def test_an_uninstalled_slab_is_dropped_with_captures_held_off(monkeypatch):
+    """The registered slab's finalizer runs a device sync and cudaHostUnregister: on a request that arrives mid-group
+    it must not run while the request's capture records (a device sync from another thread invalidates it)."""
+    import threading
+
+    import core.inference.diffusion_cuda_graph as cg
+
+    groups = [_Res(1)]
+    pipe, _ = _copy_pipe(monkeypatch, groups)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
+    finalized = []
+
+    class _Slab:
+        def __del__(self):
+            finalized.append((cg._CAPTURE_DEPTH, cg._OUTSIDE_LOCAL.lock_held))
+
+    monkeypatch.setattr(dm, "registered_pinned_empty", lambda nbytes, fill = None: _Slab())
+
+    def end_capture():
+        with cg._CAPTURE_IDLE:
+            cg._CAPTURE_DEPTH -= 1
+            cg._CAPTURE_IDLE.notify_all()
+
+    def copy_into(self, lives, offsets, slab):
+        with cg._CAPTURE_IDLE:
+            cg._CAPTURE_DEPTH += 1  # the request's render starts recording
+        threading.Timer(0.3, end_capture).start()
+        self.paused += 1
+        return dm._COPY_RETRY
+
+    monkeypatch.setattr(dm._BackgroundHostCopy, "_copy_into", copy_into)
+    job = _job(pipe, threading.Lock())
+    try:
+        assert job._copy_group(groups[0])
+    finally:
+        deadline = __import__("time").monotonic() + 2
+        while cg._CAPTURE_DEPTH and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.01)
+    assert finalized == [(0, 1)]  # after the recording, under the capture hold
+    assert getattr(groups[0], dm._HOST_DROPPED_ATTR)  # the group restarts in the next quiet spell
+
+
+def test_a_request_during_slab_registration_frees_the_group_s_device_memory(monkeypatch):
+    """Registering a slab takes a while (page faults, cudaHostRegister); the job must hold no device tensor meanwhile,
+    so a request's release frees the group's memory at once, and the group is then skipped, not copied."""
+    import gc
+    import threading
+    import weakref
+
+    live = torch.zeros(4)
+    live_ref = weakref.ref(live)
+    param = types.SimpleNamespace(data = live)
+    group = _Res(1)
+    group.param = param
+    setattr(group, dm._HOST_DROPPED_ATTR, [param])
+    pipe, copied = _copy_pipe(monkeypatch, [group])
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10_000)
+    monkeypatch.setattr(
+        type(live), "device", property(lambda self: types.SimpleNamespace(type = "cuda"))
+    )
+    seen = {}
+
+    def register(nbytes, fill = None):
+        param.data = None  # a request's release moves the weights off the card meanwhile
+        group._unsloth_resident = False
+        gc.collect()
+        seen["alive"] = live_ref() is not None
+        return object()
+
+    monkeypatch.setattr(dm, "registered_pinned_empty", register)
+    job = _job(pipe, threading.Lock())
+    del live
+    assert job._copy_group(group) and copied == []
+    assert seen == {"alive": False}
