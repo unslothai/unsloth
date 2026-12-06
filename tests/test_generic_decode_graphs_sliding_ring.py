@@ -151,11 +151,16 @@ def test_graphed_decode_uses_the_ring_and_matches_eager(
     ids, mask = _ids(gemma3, bsz, length, pad)
     _fresh(gemma3)
     eager = _generate(gemma3, ids, mask, False, new)
-    states = []
+    states, owned = [], []
     window_state = GG._window_state
-    monkeypatch.setattr(
-        GG, "_window_state", lambda cache: states.append(window_state(cache)) or states[-1]
-    )
+
+    def recorder(cache):
+        states.append(window_state(cache))
+        # Fused writers that bypass layer.update (zoo gpt-oss) step aside for an instance `update`.
+        owned.extend("update" in l.__dict__ for l in _sliding(cache) if GG._RING_FROM in l.__dict__)
+        return states[-1]
+
+    monkeypatch.setattr(GG, "_window_state", recorder)
     rolls = []
     real_roll = torch.Tensor.roll
     monkeypatch.setattr(
@@ -177,6 +182,8 @@ def test_graphed_decode_uses_the_ring_and_matches_eager(
         torch.testing.assert_close(b.keys, a.keys, rtol = 1e-4, atol = 1e-5)
         torch.testing.assert_close(b.values, a.values, rtol = 1e-4, atol = 1e-5)
         assert int(b.__dict__[GG._RING]) == 0 and GG._RING_FROM not in b.__dict__
+        assert "update" not in b.__dict__
+    assert owned and all(owned)
     for cls, _ in GG._rolling_update_classes():
         assert not getattr(cls.__dict__["update"], "_unsloth_ring", False)
 

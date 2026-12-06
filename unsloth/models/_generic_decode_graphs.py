@@ -20,6 +20,7 @@ disables; _VALIDATE_ALL=1 checks every replay (debug); batches over UNSLOTH_DECO
 UNSLOTH_DECODE_SLIDING_RING=0 keeps transformers' rolling full sliding window (see _ring_update)."""
 
 import collections
+import types
 import collections.abc
 import contextlib
 import warnings
@@ -1576,6 +1577,7 @@ def _unrotate_layers(state):
     with torch.inference_mode():
         for layer in layers:
             layer.__dict__.pop(_RING_FROM, None)
+            layer.__dict__.pop("update", None)
             _unrotate(layer)
 
 
@@ -1585,6 +1587,10 @@ def _ring_starts(cache):
         if type(count) is int and not _ring_on(layer, count) and _ring_on(layer, count + 1):
             return True
     return False
+
+
+def _class_update(self, *args, **kwargs):
+    return type(self).update(self, *args, **kwargs)
 
 
 def _ring_update(original, counter):
@@ -1661,6 +1667,9 @@ def _enable_ring(state, model, cache):
             with G._no_inference_tensors():
                 ring = layer.__dict__[_RING] = torch.zeros(1, dtype = torch.long, device = keys.device)
         layer.__dict__[_RING_FROM] = count + layer.max_cache_len
+        # An instance `update` makes fused one-token cache writers that bypass it (zoo gpt-oss
+        # static_cache_update) step aside, so every write goes through _ring_update.
+        layer.__dict__["update"] = types.MethodType(_class_update, layer)
         state.ring_layers.append(layer)
 
 
