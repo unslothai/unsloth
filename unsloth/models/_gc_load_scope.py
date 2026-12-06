@@ -7,12 +7,19 @@ Outermost call only, skipped if the heap is already frozen. On exit unfreeze, un
 froze more meanwhile (the vLLM engine freezes after start-up; that freeze already covers ours).
 UNSLOTH_GC_FREEZE_LOAD=0 or UNSLOTH_GC_FREEZE=0 turns it off."""
 
+import contextlib
 import functools
 import gc
 import os
+import sys
 import threading
 
-__all__ = ["unsloth_gc_load_scope", "gc_freeze_during_load"]
+__all__ = [
+    "unsloth_gc_load_scope",
+    "gc_freeze_during_load",
+    "gc_thawed",
+    "patch_heap_walkers",
+]
 
 _OFF = ("0", "false", "no", "off")
 _lock = threading.Lock()
@@ -27,6 +34,29 @@ def _enabled():
     return True
 
 
+def _accelerator_memory_in_use():
+    # A deleted model's cyclic garbage would stay frozen with its device memory for the whole load.
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return False
+    try:
+        for name in ("cuda", "xpu"):
+            backend = getattr(torch, name, None)
+            if (
+                backend is not None
+                and backend.is_available()
+                and backend.is_initialized()
+                and backend.memory_allocated() > 0
+            ):
+                return True
+        mps = getattr(torch, "mps", None)
+        if mps is not None and torch.backends.mps.is_available():
+            return mps.current_allocated_memory() > 0
+    except Exception:
+        return True
+    return False
+
+
 def _enter():
     global _depth, _frozen_count
     with _lock:
@@ -34,10 +64,16 @@ def _enter():
         if _depth != 1:
             return
         _frozen_count = None
-        if not _enabled() or gc.get_freeze_count() > 0:
-            return
-        gc.freeze()
-        _frozen_count = gc.get_freeze_count()
+        try:
+            if not _enabled() or gc.get_freeze_count() > 0:
+                return
+            if _accelerator_memory_in_use():
+                gc.collect()
+            gc.freeze()
+            _frozen_count = gc.get_freeze_count()
+        except BaseException:
+            _depth -= 1
+            raise
 
 
 def _exit():
@@ -50,6 +86,49 @@ def _exit():
         # Frozen objects can die during the load, so only a larger count means another freeze.
         if frozen_count is not None and gc.get_freeze_count() <= frozen_count:
             gc.unfreeze()
+
+
+@contextlib.contextmanager
+def gc_thawed():
+    """gc.get_objects / gc.get_referrers skip frozen objects: thaw for a heap walk, refreeze after."""
+    global _frozen_count
+    before = gc.get_freeze_count()
+    if before == 0:
+        yield
+        return
+    gc.unfreeze()
+    try:
+        yield
+    finally:
+        gc.freeze()
+        with _lock:
+            # Still ours to undo on exit only if nothing else froze more before the thaw.
+            if _frozen_count is not None and before <= _frozen_count:
+                _frozen_count = gc.get_freeze_count()
+
+
+def _thawing(function):
+    if getattr(function, "_unsloth_gc_thawed", False):
+        return function
+
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        with gc_thawed():
+            return function(*args, **kwargs)
+
+    wrapper._unsloth_gc_thawed = True
+    return wrapper
+
+
+def patch_heap_walkers():
+    """unsloth_zoo restamps live LoRA layers via gc.get_objects() while compiling inside a load."""
+    try:
+        from unsloth_zoo import compiler
+    except Exception:
+        return
+    walker = getattr(compiler, "_install_lora_forward_variant", None)
+    if callable(walker):
+        compiler._install_lora_forward_variant = _thawing(walker)
 
 
 class unsloth_gc_load_scope:

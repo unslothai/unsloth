@@ -161,6 +161,148 @@ def test_threads_share_one_freeze(scope):
     assert gc.get_freeze_count() == 0 and scope._depth == 0
 
 
+def test_thaw_inside_load_still_unfreezes(scope):
+    keep = []
+    with scope.unsloth_gc_load_scope():
+        keep.extend([object()] for _ in range(1000))
+        with scope.gc_thawed():
+            assert gc.get_freeze_count() == 0
+        assert gc.get_freeze_count() > 0
+    assert gc.get_freeze_count() == 0
+
+
+def test_thaw_keeps_a_freeze_made_during_load(scope):
+    keep = []
+    with scope.unsloth_gc_load_scope():
+        keep.extend([object()] for _ in range(1000))
+        gc.freeze()
+        with scope.gc_thawed():
+            pass
+    assert gc.get_freeze_count() > 0
+
+
+class _Layer:
+    pass
+
+
+def _fake_walker(found):
+    def _install_lora_forward_variant():
+        found.extend(obj for obj in gc.get_objects() if type(obj) is _Layer)
+
+    return _install_lora_forward_variant
+
+
+def test_zoo_heap_walk_sees_layers_loaded_before(scope, monkeypatch):
+    # A second load under another UNSLOTH_FORCE_FLOAT32 restamps the first model's live LoRA layers.
+    import sys
+    import types
+
+    found = []
+    compiler = types.ModuleType("unsloth_zoo.compiler")
+    compiler._install_lora_forward_variant = _fake_walker(found)
+    package = types.ModuleType("unsloth_zoo")
+    package.compiler = compiler
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", package)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.compiler", compiler)
+    scope.patch_heap_walkers()
+    scope.patch_heap_walkers()
+    walker = compiler._install_lora_forward_variant
+    assert (
+        walker._unsloth_gc_thawed and walker.__wrapped__.__name__ == "_install_lora_forward_variant"
+    )
+    assert not hasattr(walker.__wrapped__, "_unsloth_gc_thawed")
+    layer = _Layer()
+    with scope.unsloth_gc_load_scope():
+        assert gc.get_freeze_count() > 0
+        compiler._install_lora_forward_variant()
+        assert gc.get_freeze_count() > 0
+    assert any(obj is layer for obj in found)
+    assert gc.get_freeze_count() == 0
+
+
+def test_real_zoo_walker_restamps_frozen_layers(scope, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_IS_PRESENT", "1")
+    compiler = pytest.importorskip("unsloth_zoo.compiler")
+    if not hasattr(compiler, "_install_lora_forward_variant"):
+        pytest.skip("unsloth_zoo without LoRA forward variants")
+    import torch
+
+    monkeypatch.setattr(
+        compiler, "_install_lora_forward_variant", compiler._install_lora_forward_variant
+    )
+    scope.patch_heap_walkers()
+
+    class LoraLinear(torch.nn.Module):
+        def forward(self, x):
+            return x
+
+    def make_forward(flag):
+        def forward(self, x, *args, **kwargs):
+            return flag
+
+        forward._unsloth_force_float32 = flag
+        return forward
+
+    previous = make_forward("1")
+    LoraLinear.forward = previous
+    layer = LoraLinear()  # the first model's layer, alive before the second load
+    with scope.unsloth_gc_load_scope():
+        compiler._install_lora_forward_variant(LoraLinear, previous, make_forward("0"))
+    assert layer.__dict__.get("_unsloth_force_float32") == "1"
+    assert layer(None) == "1"
+
+
+def test_deleted_model_freed_before_freeze(scope, monkeypatch):
+    import weakref
+
+    class Model:
+        def __init__(self):
+            self.me = self
+
+    model = Model()
+    alive = weakref.ref(model)
+    gc.collect()
+    del model
+    monkeypatch.setattr(scope, "_accelerator_memory_in_use", lambda: True)
+    with scope.unsloth_gc_load_scope():
+        assert alive() is None
+
+
+def test_no_collect_before_freeze_without_device_memory(scope, monkeypatch):
+    calls = []
+    monkeypatch.setattr(scope, "_accelerator_memory_in_use", lambda: False)
+    monkeypatch.setattr(scope.gc, "collect", lambda *a: calls.append(a) or 0)
+    with scope.unsloth_gc_load_scope():
+        pass
+    assert calls == []
+
+
+@pytest.mark.parametrize("allocated, expected", [(0, False), (1, True), (RuntimeError, True)])
+def test_accelerator_memory_probe(scope, monkeypatch, allocated, expected):
+    import sys
+    import types
+
+    def memory_allocated():
+        if allocated is RuntimeError:
+            raise RuntimeError("probe failed")
+        return allocated
+
+    cuda = types.SimpleNamespace(
+        is_available = lambda: True,
+        is_initialized = lambda: True,
+        memory_allocated = memory_allocated,
+    )
+    fake = types.SimpleNamespace(cuda = cuda, backends = types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert scope._accelerator_memory_in_use() is expected
+
+
+def test_accelerator_memory_probe_without_torch(scope, monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert scope._accelerator_memory_in_use() is False
+
+
 def _decorators(tree, class_name):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == class_name:
