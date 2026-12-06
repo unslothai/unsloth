@@ -211,6 +211,9 @@ BENIGN_TIMING = {
     # A 120 s poll deadline for the video generate job to go idle: descheduling only delays the poll.
     ("test_video_batch.py", "_wait_idle"),
     ("test_video_batch_ltx25.py", "_wait_idle"),
+    # 60 s poll deadlines for the idle-time compile to finish: descheduling only delays the poll.
+    ("test_video_batch_resident_compile.py", "_wait"),
+    ("test_video_batch_resident_compile.py", "_wait_ready"),
 }
 
 
