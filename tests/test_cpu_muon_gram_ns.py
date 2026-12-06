@@ -338,7 +338,7 @@ def test_cpu_bf16_opt_in_restores_matmul_precision_on_error(stacked, monkeypatch
         assert flags.fp32_precision == "bf16"
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(torch, "baddbmm" if stacked else "addmm", boom)
+    monkeypatch.setattr(torch, "baddbmm", boom)
     X = torch.randn(2, 64, 96) if stacked else torch.randn(64, 96)
     with pytest.raises(RuntimeError, match = "boom"), muon._auto_ns_dtype(True):
         muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
@@ -412,10 +412,9 @@ def test_cpu_bf16_opt_in_without_precision_api_is_float32(monkeypatch):
     assert torch.equal(out, _muon_step(X))
 
 
-@pytest.mark.parametrize("shape", [(3, 9, 17), (3, 16, 40), (3, 40, 16), (3, 24, 48)])
+@pytest.mark.parametrize("shape", [(3, 9, 17), (3, 16, 40), (3, 40, 16), (3, 24, 48), (3, 64, 192)])
 def test_cpu_bf16_opt_in_stack_matches_per_matrix(shape, monkeypatch):
-    # State offload splits stacks into single matrices; oneDNN keeps tiny 2-D float32 matmuls out of bf16 but not
-    # batched ones, so the opt-in must give the same bits either way.
+    # State offload splits stacks into single matrices; the opt-in must give the same bits either way.
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
     X = torch.randn(*shape)
     with muon._auto_ns_dtype(True):

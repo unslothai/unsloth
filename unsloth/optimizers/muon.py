@@ -90,8 +90,8 @@ def _auto_ns_dtype(enabled):
         _AUTO_NS_DTYPE.depth = depth
 
 
-# oneDNN keeps 2-D float32 matmuls with m * n * k <= 4096 in float32 but not batched ones; below 17 rows a chunked
-# (2-D) and a stacked (3-D) step would differ, so small matrices stay float32 (no speed to gain there anyway).
+# oneDNN keeps float32 matmuls with m * n * k <= 4096 in float32, batch-1 bmm included but not larger batches: below
+# 17 rows a chunked and a stacked step would differ, so small matrices stay float32 (no speed to gain there anyway).
 _MIXED_MIN_ROWS = 17
 
 
@@ -597,10 +597,23 @@ def _zeropower_2d(
         _no_cpu_autocast(ortho_grad),
         _cpu_bf16_matmuls(mixed),
     ):
-        for _ in range(ns_steps):
-            gram_matrix = ortho_grad @ ortho_grad.T
-            gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
-            ortho_grad = torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a)
+        if mixed:
+            # 2-D float32 matmuls reach bf16 only above a cutoff that moves across torch versions (addmm never on 2.9);
+            # batched kernels match the stacked path, so chunked and stacked steps stay bit identical.
+            Y = ortho_grad[None]
+            del ortho_grad
+            for _ in range(ns_steps):
+                A = torch.bmm(Y, Y.mT)
+                B = torch.baddbmm(A, A, A, beta = b, alpha = c)
+                del A
+                Y = torch.baddbmm(Y, B, Y, beta = a)
+                del B
+            ortho_grad = Y[0]
+        else:
+            for _ in range(ns_steps):
+                gram_matrix = ortho_grad @ ortho_grad.T
+                gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta = b, alpha = c)
+                ortho_grad = torch.addmm(ortho_grad, gram_update, ortho_grad, beta = a)
     if tall:
         ortho_grad = ortho_grad.T
     return ortho_grad
