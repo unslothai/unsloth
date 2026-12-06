@@ -3213,7 +3213,7 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
 
 
 def _queued_frames_fps(fam: Any, frames: Any, fps: Any) -> tuple:
-    """(frames, fps) the engine keys the clip on (``video_batch.resolved_frames_fps``); fps None without a family."""
+    """``video_batch.resolved_frames_fps``; fps None without a family."""
     from core.inference import video_batch
 
     if fam is None:

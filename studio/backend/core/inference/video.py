@@ -20325,7 +20325,6 @@ def _note_clip_started(fam, width, height, num_frames, steps) -> None:
         from core.inference import video_batch, video_queue
 
         name = getattr(fam, "name", None)
-        # Snapped as the queue's clip keys are, so the ETA clock reads one key per rendered shape.
         frames = video_batch.resolved_frames_fps(fam, num_frames, None)[0]
         video_queue.clip_started(
             (name, width, height, frames),

@@ -294,9 +294,7 @@ def admitted_rows(
 
 
 def resolved_frames_fps(family: Any, num_frames: Any, fps: Any) -> tuple:
-    """(frames, fps) a clip renders at, as ``generate`` resolves them: a blank count takes the family default and
-    snaps to its frame lattice, a blank fps the family default, and MiniMax-H3 always runs its own fps. The queue
-    and the engine key a batch on these, so clips that render alike group alike. Unreadable values pass through."""
+    """(frames, fps) as ``generate`` resolves them (defaults, frame lattice, H3's fixed fps), so batch keys match."""
     if family is None:
         return num_frames, fps
     try:
@@ -315,8 +313,7 @@ def resolved_frames_fps(family: Any, num_frames: Any, fps: Any) -> tuple:
 def auto_shape_decline(
     family: Any, *, width: Any, height: Any, num_frames: Any, steps: Any
 ) -> Optional[str]:
-    """Why Auto renders this shape serially (not in ``AUTO_SHAPES``), else None. ``steps=None`` = family default,
-    ``num_frames=None`` the family default frame count."""
+    """Why Auto renders this shape serially (not in ``AUTO_SHAPES``), else None. None steps / frames = family default."""
     if mode() != "auto":
         return None
     name = getattr(family, "name", None)
