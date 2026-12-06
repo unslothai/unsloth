@@ -4749,7 +4749,7 @@ export const es = {
       offloadOff: "Desactivado",
       offloadAuto: "Auto",
       ggufInt8Base: "Base int8 de GGUF",
-      ggufInt8BaseTooltip: "LoRA sobre un archivo GGUF: los pesos base congelados se ejecutan en int8 para entrenar más rápido. Usa alrededor de 1 byte de VRAM adicional por peso. Auto lo activa donde se midió más rápido y la copia cabe en la VRAM libre.",
+      ggufInt8BaseTooltip: "LoRA sobre un archivo GGUF: los pesos base congelados se ejecutan en int8 para entrenar más rápido. En una sola GPU los pesos GGUF pasan a la RAM del sistema mientras entrena, así que la GPU guarda alrededor de 1 byte por peso en su lugar; con varias GPU, o con poca RAM libre, usa alrededor de 1 byte de VRAM adicional por peso. Auto lo activa donde se midió más rápido y la copia cabe en la VRAM libre.",
       ggufInt8On: "Activado",
       loraBasePrecision: "Precisión de la base LoRA",
       loraBasePrecisionTooltip: "Cuantiza los pesos base congelados mientras se carga el modelo de 16 bits, en lugar de QLoRA de 4 bits. FP8 LoRA mantiene una base de 16 bits y ejecuta sus multiplicaciones de matrices en FP8 (NVIDIA L4 / RTX 40 o posterior). FP8 y FP8 block guardan los pesos en FP8 (H100 o posterior). NVFP4 y MXFP4 los guardan en 4 bits. Solo LoRA; desactiva QAT.",

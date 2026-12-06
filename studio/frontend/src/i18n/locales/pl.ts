@@ -5056,7 +5056,7 @@ export const pl = {
       offloadOff: "Wyłączone",
       offloadAuto: "Automatycznie",
       ggufInt8Base: "Baza int8 GGUF",
-      ggufInt8BaseTooltip: "LoRA na pliku GGUF: zamrożone wagi bazowe działają w int8, co przyspiesza trening. Zajmuje około 1 bajta dodatkowego VRAM na wagę. Auto włącza to tam, gdzie zmierzono przyspieszenie, a kopia mieści się w wolnym VRAM.",
+      ggufInt8BaseTooltip: "LoRA na pliku GGUF: zamrożone wagi bazowe działają w int8, co przyspiesza trening. Na jednym GPU wagi GGUF trafiają podczas treningu do RAM systemu, więc GPU trzyma w ich miejsce około 1 bajta na wagę; przy kilku GPU lub zbyt małej ilości wolnego RAM zajmuje około 1 bajta dodatkowego VRAM na wagę. Auto włącza to tam, gdzie zmierzono przyspieszenie, a kopia mieści się w wolnym VRAM.",
       ggufInt8On: "Wł.",
       loraBasePrecision: "Precyzja bazy LoRA",
       loraBasePrecisionTooltip: "Kwantyzuje zamrożone wagi bazowe podczas ładowania modelu 16-bitowego, zamiast 4-bitowego QLoRA. FP8 LoRA zachowuje bazę 16-bitową i wykonuje mnożenia macierzy w FP8 (NVIDIA L4 / RTX 40 lub nowsze). FP8 i FP8 block przechowują wagi w FP8 (H100 lub nowsze). NVFP4 i MXFP4 przechowują je w 4 bitach. Tylko LoRA; wyłącza QAT.",

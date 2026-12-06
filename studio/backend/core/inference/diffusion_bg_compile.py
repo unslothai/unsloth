@@ -1230,6 +1230,8 @@ def any_compiling() -> bool:
     """A background compile thread (any backend) is compiling now: set_stance is process wide."""
     for bg in list(_INSTANCES):
         try:
+            if getattr(bg, "stopped_while_held", False) and bg._pause_depth:
+                continue
             if bg.compiling():
                 return True
         except Exception:  # noqa: BLE001 - unknown: today's call

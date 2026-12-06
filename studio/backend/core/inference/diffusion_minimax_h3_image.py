@@ -6765,7 +6765,10 @@ def load_minimax_h3_image_pipeline(
                     "quantized_linears": 0,
                     "bytes_read": 0,
                 }
-        if transformer is None:
+        from .diffusion_precision import torchao_quantize_importable
+
+        # No torchao means the hosted file is unreadable: skip its 33 GB fetch and refuse.
+        if transformer is None and torchao_quantize_importable():
             transformer = load_hosted_prequant_transformer(
                 scheme,
                 base = repo_id,
