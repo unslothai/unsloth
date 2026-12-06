@@ -6614,10 +6614,13 @@ def _async_grpo_gguf_merged_sync(
         # TRL's walk skips the persistent buffers vLLM loads as weights.
         if sharded:
             return
-        if _unsloth_vllm_checkpoint_reverter(model) is None and (
-            # Merging into packed 4 / 8-bit weights needs TRL's own path.
-            _unsloth_vllm_quantized(model)
-            or next(_unsloth_vllm_persistent_buffers(model), None) is None
+        # Merging into packed 4 / 8-bit weights needs TRL's own path, renamed or split experts included:
+        # PEFT's bitsandbytes merge swaps in a new live weight and the stream would carry packed bytes.
+        if _unsloth_vllm_quantized(model):
+            return
+        if (
+            _unsloth_vllm_checkpoint_reverter(model) is None
+            and next(_unsloth_vllm_persistent_buffers(model), None) is None
         ):
             return
     elif sharded:

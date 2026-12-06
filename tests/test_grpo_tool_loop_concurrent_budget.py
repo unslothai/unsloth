@@ -47,7 +47,7 @@ def _load():
         if (isinstance(n, ast.FunctionDef) and n.name in NAMES)
         or (isinstance(n, ast.Assign) and any(getattr(t, "id", None) in NAMES for t in n.targets))
     ]
-    ns = {"ast": ast, "re": re, "os": os}
+    ns = {"re": re, "os": os}
     exec(compile(ast.Module(body = body, type_ignores = []), str(SOURCE_PATH), "exec"), ns)
     return ns
 

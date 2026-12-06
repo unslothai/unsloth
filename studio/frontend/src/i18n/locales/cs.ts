@@ -5024,7 +5024,7 @@ export const cs = {
       offloadOff: "Vypnuto",
       offloadAuto: "Automaticky",
       ggufInt8Base: "Základ GGUF v int8",
-      ggufInt8BaseTooltip: "LoRA nad souborem GGUF: zmrazené základní váhy běží v int8 pro rychlejší trénink. Zabírá zhruba 1 bajt VRAM navíc na váhu. Auto ho zapne tam, kde bylo naměřeno zrychlení a kopie se vejde do volné VRAM.",
+      ggufInt8BaseTooltip: "LoRA nad souborem GGUF: zmrazené základní váhy běží v int8 pro rychlejší trénink. Na jedné GPU se váhy GGUF během tréninku přesunou do systémové RAM, takže GPU místo nich drží zhruba 1 bajt na váhu; s více GPU nebo při nedostatku volné RAM přidá zhruba 1 bajt VRAM na váhu. Auto ho zapne tam, kde bylo naměřeno zrychlení a kopie se vejde do volné VRAM.",
       ggufInt8On: "Zapnuto",
       loraBasePrecision: "Přesnost základu LoRA",
       loraBasePrecisionTooltip: "Kvantizuje zmrazené základní váhy při načítání 16bitového modelu, místo 4bitové QLoRA. FP8 LoRA ponechá 16bitový základ a násobení matic počítá v FP8 (NVIDIA L4 / RTX 40 nebo novější). FP8 a FP8 block ukládají váhy v FP8 (H100 nebo novější). NVFP4 a MXFP4 je ukládají ve 4 bitech. Jen LoRA; vypne QAT.",

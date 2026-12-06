@@ -35,7 +35,7 @@ def _load():
         if (isinstance(n, ast.FunctionDef) and n.name in NAMES)
         or (isinstance(n, ast.Assign) and any(getattr(t, "id", None) in NAMES for t in n.targets))
     ]
-    ns = {"ast": ast, "re": re}
+    ns = {"re": re}
     exec(compile(ast.Module(body = body, type_ignores = []), str(SOURCE_PATH), "exec"), ns)
     return ns
 
@@ -132,7 +132,7 @@ def test_transform_engages_on_installed_trl(module, cls):
     if "Unsupported mode detected" in source:
         assert out == source
     elif "sync_processes" in source:
-        assert ") or _unsloth_tool_engine_spans_ranks\n" in out
+        assert "sync_processes = sync_processes or _unsloth_tool_engine_spans_ranks\n" in out
     else:
         assert "not any(gather_object([bool(idxs_with_tool)]))" in out
 
@@ -151,10 +151,10 @@ def _trl_has_server_tool_loop():
     except Exception:
         return False
     ns = _load()
-    return (
-        ns["_unsloth_sync_server_tool_loop"](loop) != loop
-        and ns["_unsloth_rank_count_process_slice"](gen) != gen
-    )
+    # Markers, not `!= source`: after `import unsloth` both may already be rewritten.
+    return "_unsloth_tool_engine_spans_ranks" in ns["_unsloth_sync_server_tool_loop"](
+        loop
+    ) and "_unsloth_rank_counts" in ns["_unsloth_rank_count_process_slice"](gen)
 
 
 @pytest.mark.skipif(
@@ -247,7 +247,8 @@ def _trl_has_tool_loop():
         loop = inspect.getsource(grpo_trainer.GRPOTrainer._tool_call_loop)
     except Exception:
         return False
-    return _load()["_unsloth_sync_server_tool_loop"](loop) != loop
+    # After `import unsloth` the trainer class may already hold the rewritten loop: ask for the marker.
+    return "_unsloth_tool_engine_spans_ranks" in _load()["_unsloth_sync_server_tool_loop"](loop)
 
 
 @pytest.mark.skipif(not _trl_has_tool_loop(), reason = "needs a TRL (1.2+) with the GRPO tool loop")
@@ -257,6 +258,7 @@ def _trl_has_tool_loop():
         ("uneven", 2, "_unsloth_expert_parallel"),
         ("both", 2, "_unsloth_expert_parallel"),
         ("both", 2, "_unsloth_tensor_parallel"),
+        ("uneven", 2, "_unsloth_tensor_parallel"),
         ("uneven", 1, "_unsloth_expert_parallel"),
     ],
 )
@@ -291,15 +293,43 @@ def test_two_rank_colocated_engine_tool_loop(scenario, ep, attr):
     assert f"[head {scenario} ep={ep}] VERDICT PASS" in out, out[-4000:]
 
 
-def test_trl_sync_processes_spanning_lines_is_left_alone():
-    source = LOOP.replace(
-        "    while idxs_with_tool and",
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # Wrapped across lines (TRL's line length) and with a trailing comment.
         "    sync_processes = self.use_vllm and (\n"
         "        self.vllm_mode == 'server' or self.args.vllm_tensor_parallel_size > 1\n"
-        "    )\n"
-        "    while (idxs_with_tool or sync_processes) and",
+        "    )\n",
+        "    sync_processes = self.use_vllm and (self.vllm_mode == 'server')  # one engine per rank\n",
+        "    sync_processes = (\n"
+        "        self.use_vllm  # comment\n"
+        "        and self.vllm_mode == 'server'\n"
+        "    )  # trailing\n",
+    ],
+)
+def test_trl_sync_processes_any_layout_still_syncs_spanning_engines(statement):
+    source = LOOP.replace(
+        "    while idxs_with_tool and",
+        statement + "    while (idxs_with_tool or sync_processes) and",
     )
     compile(source, "loop", "exec")
-    out = _load()["_unsloth_sync_server_tool_loop"](source)
+    transform = _load()["_unsloth_sync_server_tool_loop"]
+    out = transform(source)
     compile(out, "loop", "exec")
-    assert out == source
+    assert out != source and transform(out) == out
+    assert statement in out
+
+    def sync(mode, size):
+        llm = type("LLM", (), {"_unsloth_tensor_parallel": size})()
+        args = type("Args", (), {"vllm_tensor_parallel_size": 1})()
+        trainer = type("Tr", (), {"use_vllm": True, "vllm_mode": mode, "args": args})()
+        trainer.vllm_generation = type("VG", (), {"llm": llm})()
+        local = {"self": trainer}
+        exec(
+            textwrap.dedent(out.split("    while (idxs_with_tool")[0].split("\n", 1)[1]), {}, local
+        )
+        return bool(local["sync_processes"])
+
+    assert sync("server", None)
+    assert sync("colocate", 2)
+    assert not sync("colocate", 1)

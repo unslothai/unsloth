@@ -18,7 +18,7 @@ import trl
 from trl.trainer import grpo_trainer as gt
 from trl.generation import vllm_generation as vg
 
-ns = {"ast": ast, "re": re, "os": os}
+ns = {"re": re, "os": os}
 tree = ast.parse(open(RR, encoding = "utf-8").read())
 want = {
     "_TOOL_LOOP_WHILE",
