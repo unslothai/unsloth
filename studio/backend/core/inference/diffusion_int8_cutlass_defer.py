@@ -389,8 +389,17 @@ def eager(index: Any, owner: Any = None) -> bool:
 
 def _eager_left() -> bool:
     """Caller holds ``_COND``: an eager job is still queued, finalizer included (its winners stay staged until the
-    finalizer applied the stored step vetoes), or the render check (``verify``) still times renders on Triton."""
-    return any(job.eager for job in _JOBS.values()) or _check_holds()
+    finalizer applied the stored step vetoes), the render check (``verify``) still times renders on Triton, or the
+    image load's paced 16384-row race is left (``_paced_left``)."""
+    return any(job.eager for job in _JOBS.values()) or _check_holds() or _paced_left()
+
+
+def _paced_left() -> bool:
+    """Caller holds ``_COND``: the 16384-row race main's eager race took (``huge_pace_after``) is still queued. Its
+    winners and the eager race's re-record the graphs once, together, and the render check judges them together, as
+    on main: released apart they cost one more re-record each (A100-40, FLUX.2 klein 4B batch 4 with 8 s pauses: 3
+    re-records against main's 1, 3.9% slower over 10 requests). Bounded: it paces after ``huge_pace_after`` renders."""
+    return not _STATE["gave_up"] and any(job.pace_after for job in _JOBS.values())
 
 
 def render_check_enabled() -> bool:

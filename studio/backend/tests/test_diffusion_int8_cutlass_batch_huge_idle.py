@@ -669,3 +669,20 @@ def test_pacing_runs_during_the_render_check_s_triton_side_and_releases_with_the
     assert len(flips) == 1 and flips[0] >= done_at, (flips, done_at)
     assert defer._CHECK["on"] and defer._CHECK["phase"] == "c"
     assert not defer._STATE["again"]  # the check's keep verdict records them once more, not this
+
+
+def test_a_pausing_client_re_records_once_for_the_eager_and_16384_row_winners(monkeypatch):
+    """Main's eager race took the 16384-row point: its winners and the rest re-recorded the graphs once. Released
+    apart (eager winners, then the 16384-row ones, then once more) cost 3 re-records against main's 1 (A100-40, FLUX.2
+    klein 4B batch 4 with 8 s pauses: 3.9% slower over 10 requests)."""
+    raced, starts = _batch_session(monkeypatch, huge_s = 0.05, check = True)
+    monkeypatch.setenv(defer.HUGE_PACE_AFTER_ENV, "100")  # pauses come late: no pacing meanwhile
+    assert defer._STATE[
+        "staged"
+    ]  # the eager race's winners wait for the render check's Triton side
+    got = [_render() for _ in range(defer._CHECK_HOLD_MAX + 2)]  # past the check's own hold
+    _idle_spell(monkeypatch)
+    assert _huge_done(3)
+    got += [_render() for _ in range(6)]
+    assert [r for _, r in got].count(True) == 1, got
+    assert not defer._STATE["again"]
