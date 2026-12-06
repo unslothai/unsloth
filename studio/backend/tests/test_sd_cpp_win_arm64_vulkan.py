@@ -114,11 +114,13 @@ def test_pinned_release_ships_reads_the_shipped_asset_list(monkeypatch):
     assert inst.pinned_release_ships(system = "Windows", machine = "ARM64", accelerator = "cpu") is True
 
 
-def test_the_current_pin_has_no_arm64_vulkan_bundle():
-    # Until the pin moves to a release that carries win-vulkan-arm64, arm64 keeps the CPU build.
+def test_the_current_pin_ships_the_arm64_vulkan_bundle():
     names = list(inst.PINNED_RELEASE_ASSETS[inst.DEFAULT_TAG])
-    has = any("win-vulkan-arm64" in n for n in names)
-    assert inst.pinned_release_ships(system = "Windows", machine = "ARM64", accelerator = "vulkan") is has
+    assert f"sd-{inst.DEFAULT_TAG}-bin-win-vulkan-arm64.zip" in names
+    assert (
+        inst.pinned_release_ships(system = "Windows", machine = "ARM64", accelerator = "vulkan") is True
+    )
+    assert inst.pinned_release_ships(system = "Windows", machine = "ARM64", accelerator = "cpu") is True
 
 
 @pytest.mark.parametrize(
