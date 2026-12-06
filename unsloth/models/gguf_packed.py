@@ -1073,19 +1073,21 @@ _KEEP_GGUF_INT8_CODES = contextvars.ContextVar("unsloth_keep_gguf_int8_codes", d
 
 @contextlib.contextmanager
 def keep_gguf_int8_codes(keep = True):
-    token = _KEEP_GGUF_INT8_CODES.set(bool(keep))
+    # Nested scopes only add: generate() inside an RL rollout (model in eval mode there) keeps the rollout's codes.
+    token = _KEEP_GGUF_INT8_CODES.set(bool(keep) or _KEEP_GGUF_INT8_CODES.get())
     try:
         yield
     finally:
         _KEEP_GGUF_INT8_CODES.reset(token)
 
 
-def drop_gguf_int8_codes(model):
+def drop_gguf_int8_codes(model, force = False):
     """Free the int8 codes and eligibility (decode runs packed; for_training prepares again). Walks the model only
-    after prepare_gguf_int8 marked it: every inference switch calls this."""
+    after prepare_gguf_int8 marked it: every inference switch calls this. force: also inside keep_gguf_int8_codes
+    (a generate() that ran out of memory frees them before its retry)."""
     if (
         model is None
-        or _KEEP_GGUF_INT8_CODES.get()
+        or (_KEEP_GGUF_INT8_CODES.get() and not force)
         or not any(
             [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
         )
@@ -1113,6 +1115,9 @@ def _gguf_int8_refusal(module):
     except Exception as exc:
         return f"int8 kernels unavailable: {exc}"
     packed = module._parameters.get("weight_packed")
+    if isinstance(packed, torch.Tensor) and type(packed) not in (torch.Tensor, nn.Parameter):
+        # An FSDP2 DTensor shard (or another wrapper subclass): the int8 kernels take plain tensors.
+        return f"weight is a {type(packed).__name__}"
     if packed is None or packed.dim() != 2 or not packed.is_cuda:
         return "weight not on a CUDA device"
     if module.input_permutation is not None:
