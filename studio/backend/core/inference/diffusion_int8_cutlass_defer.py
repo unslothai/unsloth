@@ -283,8 +283,8 @@ _STATE: dict = {
     "quota_wait": False,
     "trickle": False,  # the running unit is a quota unit, not an idle-spell one
     "staged": False,
-    "again": False,
-    "huge_won": False,  # an idle-spell 16384-row win waits for its job's last shape to re-record  # the next re-record is followed by one more (``_finish`` of a paced 16384-row race)
+    "again": False,  # the next re-record is followed by one more (``_finish`` of a paced 16384-row race)
+    "huge_won": False,  # an idle-spell 16384-row win waits for its job's last shape to re-record
 }
 _STATUS: dict = {
     "state": "none",
@@ -730,9 +730,8 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             refresh, _STATE["refresh"] = _STATE["refresh"], False
             if refresh and _STATE.get("again"):
                 _STATE["again"] = False
-                _AFTER_RENDER.append(
-                    (None, request_refresh)
-                )  # this render re-records; the next one again
+                # this render re-records; the next one again
+                _AFTER_RENDER.append((None, request_refresh))
             if _CHECK["on"]:
                 if refresh and _CHECK["phase"] == "t" and not _eager_left():
                     _CHECK["phase"] = (
