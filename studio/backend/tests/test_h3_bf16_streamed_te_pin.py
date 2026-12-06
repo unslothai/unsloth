@@ -172,7 +172,6 @@ def test_streamed_conditioner_tier_compiles_unless_opted_out():
         "dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held()", start
     )
     assert held < rotation_log
-    # The only hold left in the dense branch is the opt-out: no unconditional eager pin for the streamed tier.
     assert "dense_compile_held = bool(denoiser_pinned)\n" not in src[start:rotation_log]
     gate = src.index("if effective_speed in (SPEED_DEFAULT, SPEED_MAX) and dense_compile_held:")
     assert src.index("effective_speed = SPEED_EAGER", gate) < src.index(

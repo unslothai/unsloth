@@ -3999,13 +3999,11 @@ def _h3_dense_denoiser_fits(sizes: Optional[tuple[int, int]], free_bytes: Option
     return int(free_bytes) >= int(denoiser_bytes) + int(others_bytes)
 
 
-# Opt-out for the regional compile over a resident released bf16 MiniMax-H3 denoiser (default on, as the
-# pre-quantized denoisers): "0" keeps it eager, so its output matches the CPU-offload rotation bit for bit.
+# "0" keeps the resident released bf16 H3 denoiser eager: bit-identical to the CPU-offload rotation.
 H3_DENSE_COMPILE_ENV = "UNSLOTH_H3_DENSE_COMPILE"
 
 
 def _h3_dense_compile_held() -> bool:
-    """True when the user opted the resident released bf16 denoiser out of the regional compile."""
     value = (os.environ.get(H3_DENSE_COMPILE_ENV) or "1").strip().lower()
     return value in ("0", "off", "false", "no")
 
@@ -15338,8 +15336,7 @@ class VideoBackend:
                             )
                         denoiser_bytes, others_bytes = sizes
                         if pin_plan is not None:
-                            # Resident means the compile does not fight the rotation's hooks; it compiles like
-                            # the pre-quantized denoisers and the "pin" tier unless the user opted out.
+                            # Resident: no onload hooks for the compile to fight.
                             dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held()
                             if te_streamed:
                                 logger.info(
