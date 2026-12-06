@@ -381,6 +381,7 @@ function loraFormat(lora: LoraModelOption): FormatTone {
   if (
     lora.isDirectGguf ||
     lora.isGguf ||
+    lora.ggufBase ||
     lora.exportType === "gguf" ||
     LOOKS_GGUF.test(lora.id)
   ) {
@@ -408,6 +409,7 @@ function loraDetail(lora: LoraModelOption): string {
 function loraNeedsQuant(lora: LoraModelOption): boolean {
   return (
     !lora.isDirectGguf &&
+    !lora.ggufBase &&
     (lora.isGguf === true ||
       lora.exportType === "gguf" ||
       LOOKS_GGUF.test(`${lora.id} ${lora.name}`))
@@ -417,7 +419,10 @@ function loraNeedsQuant(lora: LoraModelOption): boolean {
 function loraMeta(lora: LoraModelOption): ModelSelectorChangeMeta {
   const isLocal = lora.source === "local";
   const isLora =
-    !isLocal && lora.exportType !== "merged" && lora.exportType !== "gguf";
+    !isLocal &&
+    !lora.ggufBase &&
+    lora.exportType !== "merged" &&
+    lora.exportType !== "gguf";
   return {
     source: isLocal
       ? "local"
@@ -426,7 +431,7 @@ function loraMeta(lora: LoraModelOption): ModelSelectorChangeMeta {
         : "lora",
     isLora,
     isDownloaded: true,
-    isGguf: lora.isDirectGguf === true,
+    isGguf: lora.isDirectGguf === true || Boolean(lora.ggufBase),
     ...(lora.audioType
       ? {
           pipelineTag: audioPipelineTagFor(lora.audioType, true, isLora),
@@ -1014,8 +1019,8 @@ const NPU_QUANT = "Q4NX";
 
 function QuantPill({ quant }: { quant: string }) {
   return (
-    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center truncate rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
-      {quant}
+    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center overflow-hidden rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
+      <span className="cap-centered min-w-0 truncate">{quant}</span>
     </span>
   );
 }
@@ -2227,7 +2232,9 @@ export function ComposerModelPicker({
     for (const lora of loraModels ?? []) {
       // Trained native-audio checkpoints load only as merged exports; on-disk full ones always load.
       if (
-        (lora.audioType && !listsAudio) ||
+        (lora.audioType &&
+          !listsAudio &&
+          !(source?.listsAudioChat && lora.audioType === "audio_vlm")) ||
         (lora.source !== "local" &&
           !nativeAudioCheckpointIsLoadable(lora.audioType, lora.exportType))
       ) {
@@ -3402,6 +3409,11 @@ export function ComposerModelPicker({
         setPending(row);
       }
       source.onPick(model.model_path, meta);
+      resetView();
+      return;
+    }
+    if (source.downloadsDisabled) {
+      source.onPick(model.model_path, { ...meta, isDownloaded: false });
       resetView();
       return;
     }
@@ -6073,7 +6085,7 @@ export function ComposerModelPicker({
               role="listbox"
               tabIndex={-1}
               aria-label={viewedTab?.label}
-              className="composer-model-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pt-[calc(9px*var(--ui-space-scale,1))] pb-[calc(14px*var(--ui-space-scale,1))]"
+              className="composer-model-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overflow-x-hidden pt-[calc(9px*var(--ui-space-scale,1))] pb-[calc(14px*var(--ui-space-scale,1))]"
             >
               {renderList()}
               {viewed === RECOMMENDED_TAB && hubSearch.hasMore ? (

@@ -434,7 +434,8 @@ def test_tree_row_gradients_match_each_sample_alone(setup, tree_cpu):
     (expected,) = [torch.autograd.grad(_per_sample_logps(model, samples).sum(), params)]
     (got,) = [torch.autograd.grad(_tree_logps(model, packed, tree).sum(), params)]
     for a, b in zip(got, expected):
-        torch.testing.assert_close(a, b, atol = 1e-5, rtol = 1e-4)
+        # ROCm torch's CPU BLAS reorders fp32 sums; one element lands 1.8e-5 off.
+        torch.testing.assert_close(a, b, atol = 5e-5, rtol = 1e-4)
 
 
 def test_changing_a_sibling_branch_does_not_move_the_others(setup, tree_cpu):

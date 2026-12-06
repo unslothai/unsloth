@@ -17,7 +17,8 @@ Levers, each with its own switch (``0`` turns it off):
   ``N`` forces N);
 - tile graphs: ``UNSLOTH_DIFFUSION_VAE_TILE_GRAPHS`` (one CUDA graph per tile batch shape, replicas on their own
   streams and pools, one replica on ROCm; raced in place on the real tiles against eager, eager kept unless a graph
-  arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas);
+  arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas;
+  Windows ROCm takes none unless forced);
 - half decoder: ``UNSLOTH_DIFFUSION_VAE_HALF`` (fp16 block GEMMs and attention for ViT decoders whose norms,
   scales and residual stream are pinned fp32; every decode is probed for non-finite or flat output, which re-decodes
   in fp32 and keeps fp32 for the load).
@@ -28,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import sys
 import threading
 import types
 import weakref
@@ -292,6 +294,10 @@ def _is_rocm() -> bool:
     return is_rocm_torch(torch)
 
 
+def _windows_rocm() -> bool:
+    return sys.platform == "win32" and _is_rocm()
+
+
 class _Replica:
     __slots__ = ("graph", "stream", "static_in", "static_out", "done", "consumed", "bytes", "pool")
 
@@ -369,6 +375,7 @@ class TileGraphs:
             CAPTURE_MODE,
             CaptureRefused,
             _capturing,
+            capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
         )
@@ -392,6 +399,7 @@ class TileGraphs:
                 # A private pool per replica: replicas replay concurrently, so they must not share memory.
                 pool = torch.cuda.graph_pool_handle()
                 with torch.cuda.stream(stream), _capturing():
+                    own_stream = stream if capture_stream_idle(stream) else None
                     try:
                         graph.capture_begin(pool = pool, capture_error_mode = CAPTURE_MODE)
                         try:
@@ -399,7 +407,7 @@ class TileGraphs:
                         finally:
                             graph.capture_end()
                     except BaseException as exc:
-                        retire_failed_capture(graph, pool, exc)
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
                         graph = None
                         raise
                 main.wait_stream(stream)
@@ -563,11 +571,6 @@ def _stats(vae: Any) -> dict:
     return vae.__dict__.setdefault("_unsloth_canvas_stats", {})
 
 
-def _global_graphs_off() -> bool:
-    from .diffusion_cuda_graph import cuda_graph_disabled
-    return cuda_graph_disabled()
-
-
 def _graph_arms(vae: Any, device: Any) -> tuple:
     from .diffusion_cuda_graph import cuda_graph_disabled
 
@@ -578,6 +581,8 @@ def _graph_arms(vae: Any, device: Any) -> tuple:
         return ()
     if forced is not None:
         return (1,) if _is_rocm() else (forced,)
+    if _windows_rocm():
+        return ()  # HIP graphs on Windows PAL wait on rocm-systems#12952 and #15521
     return GRAPH_REPLICAS_ROCM if _is_rocm() else GRAPH_REPLICAS
 
 
@@ -859,7 +864,7 @@ def install(
             levers.append(LEVER_CANVAS)
         if speed and cuda and tile_batch_setting() != 1:
             levers.append(LEVER_TILE_BATCH)
-        if vae._unsloth_canvas_graphs and tile_graphs_setting() != 0 and not _global_graphs_off():
+        if dev is not None and _graph_arms(vae, dev):
             levers.append(LEVER_TILE_GRAPHS)
         want_half = half and speed and cuda and half_enabled() and half_decoder_ok(vae)
         if want_half and not vae.__dict__.get("_unsloth_canvas_half"):

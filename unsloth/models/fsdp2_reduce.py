@@ -256,14 +256,16 @@ def _eligible(mode, dtype, world):
 
 
 def _static_grad_dtype(group):
-    mp = getattr(group, "mp_policy", None)
-    if getattr(mp, "reduce_dtype", None) is not torch.float32:
-        return None
+    # torch 2.15 keeps the MixedPrecisionPolicy on each FSDPParam only (no FSDPParamGroup.mp_policy).
+    group_mp = getattr(group, "mp_policy", None)
     dtypes = set()
     for p in getattr(group, "fsdp_params", None) or []:
         sharded = getattr(p, "sharded_param", None)
         if not getattr(sharded, "requires_grad", False):
             continue
+        mp = getattr(p, "mp_policy", None) or group_mp
+        if getattr(mp, "reduce_dtype", None) is not torch.float32:
+            return None
         dtypes.add(getattr(mp, "param_dtype", None) or sharded.dtype)
     if len(dtypes) != 1:
         return None

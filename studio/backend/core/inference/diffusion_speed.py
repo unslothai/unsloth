@@ -1505,6 +1505,15 @@ def _compile_repeated_blocks(
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "native int8 rotation + act quant", exc)
+        # arm the opaque CUTLASS op before the compile traces the Linears
+        try:
+            from .diffusion_int8_cutlass import install_traced as install_cutlass_traced
+            moved = offload_active if denoiser_offloaded is None else bool(denoiser_offloaded)
+            transformer._unsloth_cutlass_traced = install_cutlass_traced(
+                transformer, logger, device = onload_device if moved else None
+            )
+        except Exception as exc:  # noqa: BLE001
+            _warn(logger, "sm75 traced CUTLASS int8 GEMM", exc)
         # Patches run after the int8 GEMM swap; ConvRot sharing reads the swap's leftovers.
         _install_compile_patches(
             "pre_compile",
@@ -1670,12 +1679,38 @@ def _install_inductor_backports(logger: Any) -> bool:
         return False
 
 
+# Only DiTs whose prompt-length sources in diffusion_dynamic_text cover every length change.
+_AUTO_DYNAMIC_DENSE: frozenset[str] = frozenset({"QwenImage21Transformer2DModel"})
+AUTO_DYNAMIC_DENSE_ENV = "UNSLOTH_DIFFUSION_BF16_AUTO_DYNAMIC"
+
+
+def _auto_dynamic_dense(transformer: Any) -> bool:
+    if (os.environ.get(AUTO_DYNAMIC_DENSE_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return False
+    if type(transformer).__name__ not in _AUTO_DYNAMIC_DENSE:
+        return False
+    try:
+        from . import diffusion_dynamic_text
+        return diffusion_dynamic_text.supported() and bool(
+            diffusion_dynamic_text.sources_for(transformer)
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def compile_dynamic(transformer: Any, dynamic: Optional[bool]) -> Optional[bool]:
     """dynamic=True breaks torchao's per-row quant fusion on torch 2.12/2.13 unpatched; None is faster."""
     # Static kernels for video DiTs: dynamic shapes made LTX-2.3's QK-norm + RoPE ~3x slower.
     if transformer is not None and getattr(transformer, "_unsloth_compile_static", False):
         return False
     if dynamic and transformer is not None and _carries_torchao_weights(transformer):
+        return None
+    if dynamic and transformer is not None and _auto_dynamic_dense(transformer):
         return None
     return dynamic
 
@@ -1790,6 +1825,7 @@ class _CompileGuard:
             return eager(*args, **kwargs)
 
         guarded._unsloth_compile_guard = guard
+        guarded._unsloth_compiled = compiled
         return guarded
 
 

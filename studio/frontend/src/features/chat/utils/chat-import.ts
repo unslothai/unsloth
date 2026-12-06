@@ -9,6 +9,7 @@ import {
   notifyChatHistoryUpdated,
   saveChatProject,
 } from "../api/chat-api";
+import { restoreAttachmentOriginals } from "../attachment-originals";
 import type { MessageRecord, ParsedConversation, ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
@@ -878,6 +879,7 @@ export async function importConversationsFromSource(
         messageRecords.push(record);
         continue;
       }
+      if (isStudioChatBackup(record)) await restoreAttachmentOriginals(record);
       const conversations = isStudioChatBackup(record)
         ? studioBackupToConversations(
             record,

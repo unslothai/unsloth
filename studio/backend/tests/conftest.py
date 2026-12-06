@@ -24,6 +24,7 @@ import itertools
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -170,6 +171,33 @@ def _plain_structlog_tracebacks():
     finally:
         for renderer, formatter in previous:
             setattr(renderer, attr, formatter)
+
+
+@functools.lru_cache(maxsize = 1)
+def _unsloth_zoo_installed() -> bool:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        version("unsloth_zoo")
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+@pytest.fixture(autouse = True)
+def _muon_stand_in_without_unsloth():
+    """trainer.py builds every TrainingArguments through unsloth.optimizers.muon. Without unsloth_zoo
+    (the Studio backend shards) importing it raises in unsloth/_gpu_init.py, the worker logs that
+    instead of building a config, and trainer tests see none. Real modules already loaded win."""
+    if "unsloth.optimizers.muon" in sys.modules or _unsloth_zoo_installed():
+        yield
+        return
+    try:
+        from ._muon_stand_in import use_muon_stand_in
+    except ImportError:
+        from _muon_stand_in import use_muon_stand_in
+    with pytest.MonkeyPatch.context() as mp:
+        use_muon_stand_in(mp)
+        yield
 
 
 @pytest.fixture(autouse = True)
@@ -1468,19 +1496,22 @@ def api_key(studio_server):
 
 
 @pytest.fixture(scope = "session")
-def linkable_temp_base(tmp_path_factory):
+def linkable_temp_base():
     """Scratch under the home dir: macOS temp paths under /private/var are denied as system dirs."""
-    basetemp = tmp_path_factory.getbasetemp()
     root = Path.home() / ".unsloth-test-tmp"
-    base = root / basetemp.name
-    base.mkdir(parents = True, exist_ok = True)
-    for stale in root.iterdir():
-        if stale.name != basetemp.name and not (basetemp.parent / stale.name).exists():
-            shutil.rmtree(stale, ignore_errors = True)
+    root.mkdir(parents = True, exist_ok = True)
+    # Concurrent pytest sessions (and interrupted runs) must never share cleanup ownership.
+    base = Path(tempfile.mkdtemp(prefix = "session-", dir = root))
     try:
         yield base
     finally:
         shutil.rmtree(base, ignore_errors = True)
+
+
+@pytest.fixture
+def linkable_tmp_path(linkable_temp_base):
+    """An isolated directory accepted by the real local-folder validators on every OS."""
+    return Path(tempfile.mkdtemp(prefix = "workspace-", dir = linkable_temp_base))
 
 
 @pytest.fixture

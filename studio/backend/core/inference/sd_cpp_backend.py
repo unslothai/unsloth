@@ -271,29 +271,7 @@ def _grid_fetch_repo(base: str, hf_token: Optional[str]) -> str:
     return prefer_cached_legacy_source(prefer_ungated_mirror(base, hf_token, files = files), files)
 
 
-def _cgroup_cpu_limit(
-    root: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup"
-) -> Optional[int]:
-    """Tightest cgroup v2 cpu.max over this cgroup and its parents, in whole CPUs; None if unreadable."""
-    try:
-        with open(proc_cgroup, encoding = "utf-8") as f:
-            rel = next(line.split("::", 1)[1].strip() for line in f if line.startswith("0::"))
-    except (OSError, StopIteration):
-        rel = "/"
-    limit: Optional[int] = None
-    path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
-    while True:
-        try:
-            with open(os.path.join(path, "cpu.max"), encoding = "utf-8") as f:
-                quota, period = f.read().split()[:2]
-            if quota != "max":
-                cpus = max(1, -(-int(quota) // int(period)))
-                limit = cpus if limit is None else min(limit, cpus)
-        except (OSError, ValueError):
-            pass
-        if len(path) <= len(root.rstrip("/")) or path == os.path.dirname(path):
-            return limit
-        path = os.path.dirname(path)
+from core.inference.cpu_quota import _cgroup_cpu_limit  # noqa: E402,F401  (tests patch it here)
 
 
 @functools.lru_cache(maxsize = 1)
@@ -518,6 +496,10 @@ def _explicit_threads() -> Optional[int]:
         cpu = os.cpu_count()
         threads = _default_threads(smt = False)
         sd_default = _sd_cpp_default_threads(cpu)
+        # sd.cpp never reads cpu.max: pass a quota-set count even when it equals sd_default (8 cores, no SMT, quota 4).
+        limit = _cgroup_cpu_limit() if sys.platform.startswith("linux") else None
+        if limit is not None and threads == limit:
+            return threads
         if threads == sd_default:
             return None
         # Fewer threads than sd.cpp's all-CPU default at 4 CPUs or fewer, only because of SMT: the extra siblings
@@ -3370,7 +3352,7 @@ def _cpu_vae_tile_size(
         logger.debug("sd_cpp.vae_tile: host RAM unreadable: %s", exc)
         spare = None
     size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family)
+        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
     )
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
@@ -3427,11 +3409,11 @@ def _offload_vae_flags(
             vae = file_mib(getattr(files, "vae", None))
         except Exception:  # noqa: BLE001
             vae = None
-        # whole decodes were measured on CUDA ggml; AMD Vulkan spills one to host RAM and runs it 2-3x slower
+        # Vulkan whole decode only on sd.cpp#113 builds: without it, gfx1151 runs it 2-3x slower than 1024 px tiles.
         gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(
             limit,
             vae,
-            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family) if klass == "cuda" else (),
+            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, klass, binary),
         )
     te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
@@ -5998,8 +5980,35 @@ class SdCppDiffusionBackend:
         server_binary = find_sd_server_binary()
         if not server_binary:
             return None
+        # First Mac rung: move only the text encoder to the CPU (latched); a repeat abort goes to the CPU backend.
+        te_rung = (
+            not after_device_loss
+            and "--clip-on-cpu" not in state.offload_flags
+            and sd_cpp_args_mod.latch_metal_te_on_cpu()
+        )
         if not self._begin_replacement(state):
             return None
+        if te_rung:
+            logger.warning(
+                "sd-server aborted on an op Metal cannot run; restarting it with the text encoder on the CPU "
+                "(the denoiser and VAE stay on Metal). Details: %s",
+                error_text[:300],
+            )
+            state.server.stop()
+            server = SdCppServer(server_binary)
+            with self._lock:
+                self._pending_server = server
+            return self._start_replacement(
+                state,
+                server,
+                cancel,
+                vae_format = state.vae_format,
+                offload = list(state.offload_flags),
+                native_speed = state.native_speed,
+                threads = state.threads,
+                env = state.spawn_env(),
+                extra_args = state.vram_budget_args(),
+            )
         if after_device_loss:
             logger.warning(
                 "sd-server lost its Vulkan device again after a restart; this model now renders on the CPU "
@@ -6139,7 +6148,8 @@ class SdCppDiffusionBackend:
                             "different accelerator while this model was loaded. Load the model "
                             "again."
                         )
-                    engine.generate(
+                    oneshot = functools.partial(
+                        engine.generate,
                         state.files,
                         params,
                         output_path = out_path,
@@ -6156,6 +6166,22 @@ class SdCppDiffusionBackend:
                             else {}
                         ),
                     )
+                    try:
+                        oneshot()
+                    except RuntimeError as exc:
+                        if not (
+                            is_ggml_unsupported_op_abort(str(exc))
+                            and "--clip-on-cpu" not in state.offload_flags
+                            and not cancel.is_set()
+                            and sd_cpp_args_mod.latch_metal_te_on_cpu()
+                        ):
+                            raise
+                        logger.warning(
+                            "sd-cli aborted on an op Metal cannot run; retrying with the text encoder on the CPU. "
+                            "Details: %s",
+                            str(exc)[:300],
+                        )
+                        oneshot()
                 outputs = sd_cli_output_paths(out_path, (layers + 1) if layers else 1)
                 for path in _keep_layers(outputs, layers or 0):
                     with Image.open(path) as im:

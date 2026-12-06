@@ -58,12 +58,15 @@ _MOE_CONFIG_KEYS = ("num_experts", "num_local_experts", "n_routed_experts", "moe
 # Mixture-of-experts CausalLMs whose router auxiliary loss PipelineParallel carries between stages: every stage
 # adds its layers' load-balancing statistics to the ones it received and the last stage forms the loss
 # (tests/test_pp_moe_aux_gloo.py proves each against one process). Every other MoE family stays refused.
-# Qwen4ExpForCausalLM: same router output (logits first) and load_balancing_loss_func as Qwen3-MoE.
-# ConditionalGeneration wrappers read num_experts / top-k / coef from text_config.
-_PP_MOE_AUX_WRAPPERS = ("Qwen3_5MoeForConditionalGeneration", "Qwen4ExpForConditionalGeneration")
+_PP_MOE_AUX_WRAPPERS = (
+    "Qwen3_5MoeForConditionalGeneration",
+    "Qwen4ExpForConditionalGeneration",
+    "Qwen4MoeForConditionalGeneration",
+)
 _PP_MOE_AUX_FAMILIES = (
     "Qwen3MoeForCausalLM",
     "Qwen4ExpForCausalLM",
+    "Qwen4MoeForCausalLM",
     # Parity per family in test_pp_moe_aux_gloo.py; OLMoE / Qwen2-MoE / GraniteMoE record router logits from 5.x on.
     "MixtralForCausalLM",
     "OlmoeForCausalLM",
@@ -107,6 +110,12 @@ _ATTENTION_LAYER_TYPES = {"full_attention", "sliding_attention", "chunked_attent
 _PP_HYBRID_FAMILIES = {
     "Qwen4ExpForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
     "Qwen4ExpForConditionalGeneration": {
+        "linear_attention",
+        "qwen_sparse_attention",
+        "indexed_attention",
+    },
+    "Qwen4MoeForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
+    "Qwen4MoeForConditionalGeneration": {
         "linear_attention",
         "qwen_sparse_attention",
         "indexed_attention",
@@ -444,19 +453,16 @@ def _has_params(module):
 
 
 def _stage_width(model, hidden):
-    """Width of the hidden states between decoder layers: hidden_size, or hidden_size * streams for models that
-    carry several residual streams flattened on the last dim (Qwen4Exp hyper-connections: hc_count). A model
-    class may set `_unsloth_pp_stage_width(config) -> int` instead."""
+    """Width of the hidden states between decoder layers (_residual_width); a model class may set
+    `_unsloth_pp_stage_width(config) -> int` instead."""
     text = _text_config(model)
     for obj in (_unwrap(model), _decoder_of(_unwrap(model))):
         fn = getattr(type(obj), "_unsloth_pp_stage_width", None) if obj is not None else None
         if callable(fn):
             return int(fn(text))
-    if str(getattr(text, "model_type", "")).startswith("qwen4_exp"):
-        streams = getattr(text, "hc_count", None)
-        if isinstance(streams, int) and streams > 1:
-            return hidden * streams
-    return hidden
+    from ._residual_width import residual_stream_width
+
+    return residual_stream_width(text, hidden)
 
 
 def _carry_layout(model, n):
@@ -517,6 +523,21 @@ def _model_adapter(decoder):
     return inkling2_pipeline_adapter(decoder)
 
 
+def _defining_module_attr(cls, name):
+    """`name` from `cls`'s module, via its functions' globals if sys.modules lost or replaced it (fail closed)."""
+    import sys
+
+    value = getattr(sys.modules.get(cls.__module__), name, None)
+    if value is not None:
+        return value
+    for attr in vars(cls).values():
+        fn = getattr(attr, "__func__", attr)
+        scope = getattr(fn, "__globals__", None)
+        if isinstance(scope, dict) and scope.get("__name__") == cls.__module__:
+            return scope.get(name)
+    return None
+
+
 def _cut_points(parts):
     """Layer indices where a stage may start: where the model's `pipeline_handoff_keys(config, cut)` is empty (no
     per-forward state of an earlier layer is read after the cut), else its `pipeline_safe_cut_points(config)`,
@@ -531,13 +552,13 @@ def _cut_points(parts):
         return [cut for cut in range(1, n) if not any(s < cut <= j for s, j in reads)]
     config = getattr(parts.inner, "config", None)
     for obj in (parts.inner, parts.decoder):
-        keys = getattr(sys.modules.get(type(obj).__module__), "pipeline_handoff_keys", None)
+        keys = _defining_module_attr(type(obj), "pipeline_handoff_keys")
         if callable(keys):
             return [cut for cut in range(1, n) if not keys(config, cut)]
     for obj in (parts.inner, parts.decoder):
         fn = getattr(type(obj), "pipeline_safe_cut_points", None)
         if fn is None:
-            fn = getattr(sys.modules.get(type(obj).__module__), "pipeline_safe_cut_points", None)
+            fn = _defining_module_attr(type(obj), "pipeline_safe_cut_points")
         if callable(fn):
             points = sorted({int(i) for i in fn(getattr(parts.inner, "config", None))})
             return [p for p in points if 0 < p < len(parts.layers)]
@@ -1208,6 +1229,12 @@ def _refuse_uncarried_router_aux(ctx, kwargs):
         requested = getattr(ctx, "output_router_logits", None)
     if not _router_aux_off(inner, text, requested):
         what = f"output_router_logits is on with router_aux_loss_coef = {_router_aux_coef_of(inner, text)}"
+        if getattr(ctx, "uncarried_composed", False):
+            raise ValueError(
+                f"Unsloth: pipeline parallelism split {type(inner).__name__} (mixture-of-experts) for pp x dp / pp x "
+                f"tp with its router auxiliary loss off, but {what}: the loss is carried between stages on a "
+                "pp-only mesh only. Turn it off (router_aux_loss_coef = 0.0 in SFTConfig) or run pp alone."
+            )
         schedule = getattr(ctx, "uncarried_schedule", None)
         if schedule is not None:
             raise ValueError(
@@ -1225,11 +1252,10 @@ def _refuse_unsupported(
     model,
     parts,
     at_load = False,
-    allow_moe = True,
     text_only = None,
 ):
     """Refusals before anything is cut (at_load: structural only, text-only decided at the split). Returns the
-    _MoEAux whose router aux loss PipelineParallel carries (allow_moe), else None."""
+    _MoEAux whose router aux loss PipelineParallel carries, else None."""
     text = _text_config(model)
     inner = parts.inner
     media = _media_keys(inner)
@@ -1258,13 +1284,10 @@ def _refuse_unsupported(
         # Aux loss off: nothing to carry; the stage forward refuses if it is turned on later.
         marker = None
     if marker is not None:
-        moe = _moe_aux_plan(parts) if allow_moe else None
+        moe = _moe_aux_plan(parts)
         if moe is None:
             how = (
-                "pipeline_sharded_loading does not load mixture-of-experts models yet (load the whole model, "
-                "then apply_pipeline_parallel)"
-                if allow_moe is False and type(inner).__name__ in _PP_MOE_AUX_FAMILIES
-                else "the router auxiliary loss is carried between stages only for "
+                "the router auxiliary loss is carried between stages only for "
                 f"{', '.join(_PP_MOE_AUX_FAMILIES)} when the decoder records router logits (transformers 5.x for "
                 f"OLMoE, Qwen2-MoE and GraniteMoE); {type(inner).__name__} is not proven"
             )
@@ -1451,6 +1474,17 @@ def _weight_elements(p, owner = None):
         and owner._parameters.get("weight_packed") is p
     ):
         shape = owner.shape
+    if (
+        shape is None
+        and p.dtype == torch.uint8
+        and isinstance(getattr(owner, "ggml_type", None), int)
+        and owner._parameters.get("weight") is p
+    ):
+        # transformers' GgufLinear / GgufEmbedding store packed uint8: count the logical elements instead.
+        if isinstance(getattr(owner, "in_features", None), int):
+            shape = (owner.out_features, owner.in_features)
+        elif isinstance(getattr(owner, "num_embeddings", None), int):
+            shape = (owner.num_embeddings, owner.embedding_dim)
     if shape is not None:
         return int(math.prod(shape))
     return p.numel()
@@ -1552,8 +1586,13 @@ def derive_pp_split(
             )
         return bounds
     costs = [_layer_cost(layer) for layer in parts.layers]
-    head = parts.lm_head.weight if hasattr(parts.lm_head, "weight") else None
-    last_extra = float(config.lm_head_cost) * (_weight_elements(head) if head is not None else 0)
+    if getattr(parts.lm_head, "_unsloth_packed_lm_head", False):
+        head = parts.lm_head._parameters["weight_packed"]  # logical size, without decoding the head
+    else:
+        head = parts.lm_head.weight if hasattr(parts.lm_head, "weight") else None
+    last_extra = float(config.lm_head_cost) * (
+        _weight_elements(head, parts.lm_head) if head is not None else 0
+    )
     return split_layers(costs, num_stages, last_extra = last_extra, cut_points = _cut_points(parts))
 
 
@@ -1858,6 +1897,9 @@ class _StageContext:
         self.uncarried_schedule = (
             None  # an aux-off split on a schedule that does not carry the aux loss
         )
+        self.uncarried_composed = (
+            False  # an aux-off split for pp x dp / pp x tp (carried on a pp-only mesh only)
+        )
         self.ple = None
         self.ple_input = None
         self.ple_output = None
@@ -1998,8 +2040,10 @@ def _fused_stage_loss(
     head = getattr(inner, "lm_head", None)
     if head is None or not _is_causal_lm_loss(inner.loss_function):
         return None
-    weight = _fusable_head_weight(head, h)
-    if weight is None:
+    # A packed head is scored through lm_head_module, never decoded whole.
+    packed = getattr(head, "_unsloth_packed_lm_head", False)
+    weight = None if packed else _fusable_head_weight(head, h)
+    if weight is None and not packed:
         return None
     try:
         from unsloth_zoo.fused_losses.cross_entropy_loss import unsloth_fused_ce_loss
@@ -2021,6 +2065,7 @@ def _fused_stage_loss(
         target_gb = None,
         torch_compile = True,
         shift_labels = True,
+        **({"lm_head_module": head} if packed else {}),
     )
 
 
@@ -3628,9 +3673,11 @@ def apply_pipeline_parallel(
     parts = _find_parts(model)
     moe = _refuse_unsupported(model, parts, text_only = config.text_only)
     aux_off_route = False
+    # pp x dp / pp x tp: the aux loss is carried on a pp-only mesh only (the stage context refuses composing).
+    composed = dist.is_initialized() and pp != dist.get_world_size()
     if (
         moe is not None
-        and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1)
+        and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1 or composed)
         and _router_aux_off(parts.inner, _text_config(model))
     ):
         # Aux off: nothing to carry here; the stage forward refuses if it is turned on after the split.
@@ -3744,6 +3791,7 @@ def apply_pipeline_parallel(
             parts.inner if aux_off_route else _uncarried_moe_owner(model, parts)
         )
         pp_stage.ctx.uncarried_schedule = schedule if aux_off_route else None
+        pp_stage.ctx.uncarried_composed = bool(aux_off_route and composed)
     if moe is not None:
         # This stage's routers report their logits into the context while its forward runs.
         pp_stage.ctx.moe = moe

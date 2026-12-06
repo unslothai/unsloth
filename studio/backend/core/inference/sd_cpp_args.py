@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional
@@ -342,6 +343,8 @@ METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
         "master-982-0518b34-u9213d05",
         "master-982-0518b34-u626b0cc",
         "master-982-0518b34-uf22ff38",
+        "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
     }
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
@@ -371,6 +374,8 @@ VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
         "master-982-0518b34-u9213d05",
         "master-982-0518b34-u626b0cc",
         "master-982-0518b34-uf22ff38",
+        "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
     }
 )
 
@@ -590,8 +595,32 @@ def forces_cpu_backend(device: Optional[str]) -> bool:
     return device == "mps" and metal_is_paravirtual()
 
 
-# Kill switch for the Metal text-encoder placement below (1/true keeps the encoder on Metal).
 _METAL_TE_ON_GPU_ENV = "UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU"
+_FALSE_TOKENS = ("0", "false", "no", "off")
+_metal_te_cpu_latched = False
+
+
+def metal_te_on_gpu() -> bool:
+    """True when a physical Apple Silicon Mac runs the text encoder on Metal (mmapped weights stay file-backed).
+    M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu. ``=0`` on the env var or
+    an encoder abort (``latch_metal_te_on_cpu``) puts it on the CPU."""
+    if sys.platform != "darwin" or metal_is_paravirtual():
+        return False
+    raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
+    if raw in _FALSE_TOKENS:
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    return not _metal_te_cpu_latched
+
+
+def latch_metal_te_on_cpu() -> bool:
+    """Keep the text encoder on the CPU for the rest of the process; True when that changes the placement."""
+    global _metal_te_cpu_latched
+    if not metal_te_on_gpu() or os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip():
+        return False
+    _metal_te_cpu_latched = True
+    return True
 
 
 @functools.lru_cache(maxsize = 1)
@@ -615,18 +644,12 @@ def metal_text_encoder_flags() -> list[str]:
     """Placement flags for sd.cpp on Apple Metal, else nothing.
 
     A paravirtual GPU gets ``--backend cpu``: the bundled ggml segfaults there on CPU-fallback buffers. Otherwise the
-    text encoder stays on the CPU (``--clip-on-cpu``) since ggml-metal can abort an LLM encoder;
-    ``UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU=1`` keeps it on Metal."""
-    import os
-    import sys
-
+    text encoder runs on Metal or the CPU, as ``metal_te_on_gpu`` decides."""
     if sys.platform != "darwin":
         return []
     if metal_is_paravirtual():
         return list(CPU_BACKEND_FLAGS)
-    if os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
-        return []
-    return ["--clip-on-cpu"]
+    return [] if metal_te_on_gpu() else ["--clip-on-cpu"]
 
 
 def metal_placement_flags(offload: Sequence[str]) -> list[str]:
@@ -1039,7 +1062,12 @@ def without_device_backend_flags(flags: Sequence[str]) -> list[str]:
         f == "--backend" and i + 1 < len(items) and "&" in str(items[i + 1])
         for i, f in enumerate(items)
     )
-    paired = ("--backend", "--auto-fit", "--max-vram") if split else ("--backend",)
+    # ``--params-backend`` also names a device, so it is stripped with the pin
+    paired = (
+        ("--backend", "--params-backend", "--auto-fit", "--max-vram")
+        if split
+        else ("--backend", "--params-backend")
+    )
     out: list[str] = []
     skip = False
     for flag in items:
@@ -1088,15 +1116,52 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
     "chroma": _FLUX1_VAE_WHOLE_MIB,
     "qwen-image-2.1": _QWEN21_VAE_WHOLE_MIB,
 }
+# Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
+# Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
+VAE_ATTN_CHUNKED_TAGS = frozenset({"master-982-0518b34-ue027360"})
+_FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+_FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
+    **WHOLE_VAE_DECODE_MIB,
+    "flux.2-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.2-dev": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "z-image": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "chroma": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+}
+_VULKAN_FLUX2_VAE_WHOLE_MIB = {
+    "linux": ((2048, 18440), (1536, 8181)),
+    "win32": ((2048, 18440), (1536, 11061)),
+}
+VULKAN_WHOLE_VAE_FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
 # Margin on the measured buffer: the card retries a failed allocation with halved tiles, the CPU has no retry.
 GPU_WHOLE_VAE_MARGIN = 1.15
 CPU_WHOLE_VAE_MARGIN = 1.3
 
 
-def whole_vae_tiles(family: Optional[str]) -> tuple[tuple[int, int], ...]:
-    """(tile edge px, measured whole-decode MiB) pairs tried above the per-tile ladder for ``family``, largest first;
-    () when its whole decode is unmeasured (MiniMax-H3 keeps its own tiler)."""
-    return WHOLE_VAE_DECODE_MIB.get((family or "").strip().lower(), ())
+def vae_attn_chunked(binary: Optional[str]) -> bool:
+    """Allowlisted Unsloth prebuilts only; unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail closed."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VAE_ATTN_CHUNKED_TAGS
+
+
+def whole_vae_tiles(
+    family: Optional[str],
+    backend: Optional[str] = None,
+    binary: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> tuple[tuple[int, int], ...]:
+    """(tile edge px, measured MiB) pairs above the per-tile ladder for ``family``, largest first; () if unmeasured."""
+    import sys
+
+    name = (family or "").strip().lower()
+    chunked = vae_attn_chunked(binary)
+    if (backend or "").strip().lower() == "vulkan":
+        if not chunked or name not in VULKAN_WHOLE_VAE_FAMILIES:
+            return ()
+        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ())
+    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ())
 
 
 def cpu_vae_tile_size(

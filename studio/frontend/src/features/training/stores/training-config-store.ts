@@ -704,6 +704,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               maxPositionEmbeddings:
                 modelDetails.max_position_embeddings ?? null,
+              trainingGguf: modelDetails.training_gguf_file
+                ? {
+                    model: modelName,
+                    file: modelDetails.training_gguf_file,
+                    quant: modelDetails.training_gguf_quant ?? null,
+                  }
+                : null,
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);
@@ -1175,6 +1182,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         }
         if (selectionChanged) Object.assign(patch, resolveTrainingToggleDefaults({ ...currentState, ...patch }));
         setUserEdit(patch);
+        if (
+          selectionChanged &&
+          patch.modelFormat === "gguf" &&
+          get().trainingMethod !== "lora"
+        ) {
+          get().setTrainingMethod("lora");
+        }
 
         if (!selectedModel) {
           _modelConfigController?.abort();
@@ -1705,6 +1719,22 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setChatTemplate: (chatTemplate) => setUserEdit({ chatTemplate }),
         setGradientCheckpointing: (gradientCheckpointing) =>
           setUserEdit({ gradientCheckpointing }),
+        setGgufInt8Base: (ggufInt8Base) => setUserEdit({ ggufInt8Base }),
+        setLoraBasePrecision: (loraBasePrecision) =>
+          setUserEdit(
+            loraBasePrecision === "default"
+              ? { loraBasePrecision }
+              : { loraBasePrecision, qatScheme: "none" },
+          ),
+        setQatScheme: (qatScheme) =>
+          setUserEdit(
+            qatScheme === "none"
+              ? { qatScheme }
+              : { qatScheme, loraBasePrecision: "default" },
+          ),
+        setOffloadOptimizerState: (offloadOptimizerState) =>
+          setUserEdit({ offloadOptimizerState }),
+        setAsyncCheckpoint: (asyncCheckpoint) => setUserEdit({ asyncCheckpoint }),
         setOffloadLayers: (offloadLayers) => setUserEdit({ offloadLayers }),
         setOffloadVramGb: (offloadVramGb) => setUserEdit({ offloadVramGb }),
         setOffloadVramGbForDevice: (gpuIndex, value) =>
@@ -1780,13 +1810,19 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit(initialTrainingConfigState);
         },
         resetToModelDefaults: () => {
-          const { selectedModel } = get();
+          const state = get();
+          const { selectedModel } = state;
           if (!selectedModel) return;
+          const evalSteps =
+            state.datasetEvalSplit || state.uploadedEvalFile ? 0.1 : 0;
           setUserEdit({
             modelDefaultsAppliedFor: null,
             advancedSettingsBaseline: null,
             trainingToggleChoices: {},
             visionImageSize: DEFAULT_HYPERPARAMS.visionImageSize,
+            earlyStoppingPatience: DEFAULT_HYPERPARAMS.earlyStoppingPatience,
+            evalSteps,
+            ...streamingCompatiblePatch({ ...state, evalSteps }),
           });
           loadAndApplyModelDefaults(selectedModel, {
             keepModelSubfolder: true,

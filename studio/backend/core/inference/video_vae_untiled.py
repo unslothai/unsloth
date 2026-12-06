@@ -216,12 +216,30 @@ def wide_tile_plan(
     return tile_h * ratio, stride_h * ratio, tile_w * ratio, stride_w * ratio
 
 
+# A decoder whose weights are stored narrower than they run (layerwise-cast hooks: LTX-2.5 low-RAM stores bf16 and
+# runs float32) is priced at the compute dtype. "0": the stored weight size, as before.
+COMPUTE_ITEMSIZE_ENV = "UNSLOTH_VIDEO_VAE_COMPUTE_ITEMSIZE"
+
+
 def _decoder_itemsize(vae: Any) -> int:
-    """Decoder weight element size; 4 if unreadable."""
+    """Decoder activation element size: the first float weight's, or a cast hook's compute dtype when wider; 4 if unreadable."""
     try:
+        size = None
         for param in vae.decoder.parameters():
             if param.is_floating_point():
-                return int(param.element_size())
+                size = int(param.element_size())
+                break
+        if size is None:
+            return 4
+        if os.environ.get(COMPUTE_ITEMSIZE_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+            return size
+        from .diffusion_vae_fused import cast_hook_dtypes  # noqa: PLC0415
+
+        for module in vae.decoder.modules():
+            dtypes = cast_hook_dtypes(module)
+            if dtypes is not None:
+                return max(size, int(dtypes[1].itemsize))
+        return size
     except Exception:  # noqa: BLE001
         pass
     return 4

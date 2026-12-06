@@ -410,13 +410,23 @@ function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
   );
 }
 
-function SlideTable({ rows, caption, widthPt }: { rows: string[][]; caption?: string; widthPt: number }) {
+function SlideTable({
+  rows,
+  headerRows = [0],
+  caption,
+  widthPt,
+}: {
+  rows: string[][];
+  headerRows?: number[];
+  caption?: string;
+  widthPt: number;
+}) {
   return (
     <table className="size-full table-fixed border-collapse" style={{ fontSize: `${(14 / widthPt) * 100}cqw` }}>
       {caption && <caption className="pb-[0.4em] text-left font-semibold">{caption}</caption>}
       <tbody>
         {rows.map((row, r) => (
-          <tr key={r} className={cn(r === 0 && "font-semibold")}>
+          <tr key={r} className={cn(headerRows.includes(r) && "font-semibold")}>
             {row.map((cell, c) => (
               <td key={c} className="border border-neutral-300 px-[0.4em] py-[0.2em] align-top whitespace-pre-wrap">
                 {cell}
@@ -474,7 +484,7 @@ const SlideFace = memo(function SlideFace({ slide, index, deck }: { slide: Slide
               {box.image ? (
                 <SlideImage image={box.image} crop={box.crop} />
               ) : box.table ? (
-                <SlideTable rows={box.table} caption={box.caption} widthPt={deck.widthPt} />
+                <SlideTable rows={box.table} headerRows={box.headerRows} caption={box.caption} widthPt={deck.widthPt} />
               ) : (
                 <SlideText box={box} widthPt={deck.widthPt} />
               )}

@@ -4,7 +4,7 @@
 """offload_layers = "auto" re-planned at Trainer init for the real batch size; helpers extracted
 from _utils.py with ast, so no GPU or model is needed."""
 
-import ast, os, types
+import ast, os, types, weakref
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -35,6 +35,11 @@ def _load(
     mod = ast.parse(SRC)
     nodes = {n.name: n for n in mod.body if isinstance(n, ast.FunctionDef) and n.name in NAMES}
     assert set(nodes) == set(NAMES), f"missing from _utils.py: {set(NAMES) - set(nodes)}"
+    nodes.update(
+        (n.name, n)
+        for n in mod.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_offload_restore_bytes"
+    )
     state = types.SimpleNamespace(
         free = free,
         free_by = {},
@@ -46,6 +51,7 @@ def _load(
         layer_devices = {"cuda:0"},
         resident = False,
         idle_slot_bytes = 0,
+        slabs = [],
     )
 
     def estimate(
@@ -94,7 +100,10 @@ def _load(
         @property
         def free(self):
             buf = types.SimpleNamespace(numel = lambda: state.idle_slot_bytes, element_size = lambda: 1)
-            return {"sig": [({"cuda:0": buf}, None)]} if state.idle_slot_bytes else {}
+            out = {"sig": [({"cuda:0": buf}, None)]} if state.idle_slot_bytes else {}
+            if state.slabs:
+                out[("shared", "key")] = list(state.slabs)
+            return out
 
         def host_bytes(self):
             return len(self.indices) * GIB
@@ -105,6 +114,9 @@ def _load(
             self.indices = []
 
     ns = {
+        # _utils.py's identity, so the exec'd functions' relative imports resolve.
+        "__name__": "unsloth.models._utils",
+        "__package__": "unsloth.models",
         "is_moe_model": lambda m: False,
         "is_integrated_unified_memory_gpu": lambda: False,
         "BlockSwap": FakeSwap,
@@ -121,8 +133,8 @@ def _load(
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
-    for name in NAMES:
-        exec(ast.get_source_segment(SRC, nodes[name]), ns)
+    for node in nodes.values():
+        exec(ast.get_source_segment(SRC, node), ns)
     ns["_layer_devices"] = lambda layers: set(state.layer_devices)
     exec("_REPLAN_FAILED_PRINTED = False", ns)
     exec('_PAIRED_FORWARD_TRAINERS = ("DPOTrainer", "ORPOTrainer", "CPOTrainer")', ns)
@@ -133,15 +145,29 @@ class _Layers(list):
     pass
 
 
+class _Layer:
+    """A decoder layer: like nn.Module, `modules()` yields itself and its submodules (one GGUF base here)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.base = types.SimpleNamespace()
+
+    def modules(self):
+        return [self, self.base]
+
+
 class _Model:
     config = None
     max_seq_length = 2048
 
     def __init__(self, n = 8):
-        self.layers = _Layers(types.SimpleNamespace(name = f"L{i}") for i in range(n))
+        self.layers = _Layers(_Layer(f"L{i}") for i in range(n))
 
     def parameters(self):
         return []
+
+    def modules(self):
+        return [self]
 
 
 def _trainer(
@@ -352,6 +378,52 @@ def test_resident_blocks_and_idle_slots_need_no_restore():
     assert state.removed == [first] and swapper is not first
 
 
+class _Buffer:
+    def __init__(
+        self,
+        nbytes,
+        element_size = 1,
+    ):
+        self.numel = lambda: nbytes // element_size
+        self.element_size = lambda: element_size
+
+
+def test_shared_slabs_in_the_idle_pool_count_toward_the_restore(capsys, monkeypatch):
+    ns, state = _load(free = 0)
+    model = _Model()
+    first = ns["install_block_swap"](model, "auto")
+    assert len(first.indices) == 2
+    state.idle_slot_bytes = GIB
+    state.slabs = [
+        {"cuda:0": _Buffer(GIB // 2, 2)},
+        {"cuda:0": _Buffer(GIB // 2), "cuda:1": _Buffer(GIB)},
+    ]
+    refs = [weakref.ref(buf) for slab in state.slabs for buf in slab.values()]
+    remove = type(first).remove
+
+    def remove_and_check_buffers(self):
+        state.slabs.clear()
+        assert all(ref() is None for ref in refs)
+        remove(self)
+
+    monkeypatch.setattr(type(first), "remove", remove_and_check_buffers)
+    state.free = GIB // 2
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
+    assert state.removed == [first] and swapper is not first
+    assert "could not re-plan" not in capsys.readouterr().out
+
+
+def test_shared_slabs_alone_are_not_enough_to_restore(capsys):
+    ns, state = _load(free = 0)
+    model = _Model()
+    first = ns["install_block_swap"](model, "auto")
+    state.slabs = [{"cuda:0": _Buffer(GIB // 2)}]
+    state.free = GIB // 2
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
+    assert swapper is first and not state.removed
+    assert "lower per_device_train_batch_size" in capsys.readouterr().out
+
+
 def test_a_rebuild_keeps_the_old_plans_layers_swapped():
     ns, state = _load(free = 0, pick = [3, 7])
     model = _Model()
@@ -381,3 +453,36 @@ def test_preference_trainers_plan_for_both_rows_of_a_pair():
     assert state.estimates[-1][1] == 6
     ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 3))
     assert state.estimates[-1][1] == 3
+
+
+def test_an_installed_swap_moves_merged_qat_masters_to_follow_it(monkeypatch):
+    import unsloth.models._qat_lora_merged_experts as merged
+
+    seen = []
+    monkeypatch.setattr(merged, "place_masters_for_offload", lambda model: seen.append(model) or 0)
+    ns, state = _load(free = 1)
+    model = _Model()
+    ns["install_block_swap"](model, 2)
+    assert state.swaps and seen == [model]
+    seen.clear()
+    ns["install_block_swap"](_Model(), 0)
+    assert seen == []
+
+
+def test_swapped_layers_drop_their_gguf_int8_codes():
+    # Swapped weights leave the GPU between uses, so their int8 codes must go; layers that stay keep theirs.
+    ns, state = _load(free = 10 * GIB)
+    model = _Model()
+    for layer in model.layers:
+        layer.base.__dict__.update(_unsloth_gguf_int8_ok = True, _unsloth_gguf_int8_codes = object())
+    ns["install_block_swap"](model, 2)
+    swapped = set(model._unsloth_block_swap.indices)
+    assert swapped and len(swapped) < len(model.layers)
+    for i, layer in enumerate(model.layers):
+        base = layer.base.__dict__
+        if i in swapped:
+            assert (
+                base["_unsloth_gguf_int8_ok"] is False and "_unsloth_gguf_int8_codes" not in base
+            ), i
+        else:
+            assert base["_unsloth_gguf_int8_ok"] is True and "_unsloth_gguf_int8_codes" in base, i

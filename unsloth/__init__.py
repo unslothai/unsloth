@@ -2375,11 +2375,32 @@ else:
         del _sys_mod
         from ._cpu_init import *  # __all__ carries __version__
 
+    # UNSLOTH_OOM_SNAPSHOT=1 / <dir>: dump CUDA allocator history on out of memory.
+    if not _IS_CPU_BACKEND and __import__("os").environ.get("UNSLOTH_OOM_SNAPSHOT"):
+        try:
+            from .oom_snapshot import (
+                enable_oom_snapshot as _enable_oom_snapshot,
+                oom_snapshot_dir as _oom_dir,
+            )
+            if _oom_dir() is not None:
+                _enable_oom_snapshot()
+            del _enable_oom_snapshot, _oom_dir
+        except Exception:
+            pass
+
     # Both backends: the CPU path never runs _gpu_init.
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_converted_weights as _patch_resume_converted,
+        )
+        _patch_resume_converted()
+        del _patch_resume_converted
     except Exception:
         pass
     try:

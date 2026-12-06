@@ -30,6 +30,21 @@ from typing import Optional
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+_ROCM = is_rocm_torch(torch)
+
 __all__ = [
     "FP8_LORA_STATS",
     "Fp8LoRABaseState",
@@ -87,7 +102,7 @@ def scaling_for_class(gpu_class) -> str:
 def _scaling_for(device):
     gpu_class = None
     try:
-        if device.type == "cuda" and torch.version.hip is None:
+        if device.type == "cuda" and not is_rocm_torch(torch):
             gpu_class = "sm120" if torch.cuda.get_device_capability(device)[0] >= 12 else "other"
     except Exception:
         pass
@@ -622,7 +637,7 @@ if triton is not None:
 
 
 def _fp8_accum_epilogue(raw, x_inv, w_inv, delta):
-    if triton is None or not raw.is_cuda or torch.version.hip is not None:
+    if triton is None or not raw.is_cuda or _ROCM:
         return (raw * x_inv * w_inv + delta.float()).to(delta.dtype)
     out = torch.empty(raw.shape, device = raw.device, dtype = delta.dtype)
     with torch.cuda.device(raw.device) if _MULTI_GPU else contextlib.nullcontext():
@@ -955,9 +970,27 @@ class _Fp8FrozenLinear(torch.autograd.Function):
         return dx.view(*shape[:-1], dx.shape[-1]), None, None, None, None, None
 
 
+def _autocast_dtype_for(x):
+    """The dtype autocast casts `x` to here (fp32 / fp16 / bf16 inputs only, as aten does), else None."""
+    if x.dtype not in (torch.float32, torch.float16, torch.bfloat16):
+        return None
+    device = x.device.type
+    try:
+        if not torch.is_autocast_enabled(device):
+            return None
+        return torch.get_autocast_dtype(device)
+    except TypeError:  # torch < 2.4: no device argument
+        if device == "cpu":
+            return torch.get_autocast_cpu_dtype() if torch.is_autocast_cpu_enabled() else None
+        return torch.get_autocast_gpu_dtype() if torch.is_autocast_enabled() else None
+
+
 def _fp8_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    dtype = _autocast_dtype_for(x)  # what F.linear would compute in, at any row count
+    if dtype is not None and x.dtype != dtype:
+        x = x.to(dtype)
     if state is None or weight.requires_grad or not state._use_fp8(x.reshape(-1, x.shape[-1])):
         _count("fwd_16bit")
         if state is not None and state.offloaded:
