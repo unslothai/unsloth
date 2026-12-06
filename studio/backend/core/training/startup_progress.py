@@ -69,12 +69,11 @@ def _decoder_layer_count(model):
 
 
 def checkpoint_keep_note(model, modules = None):
-    """Keep-layers note for the status line, read from Core's per-layer marker rather than its printed text."""
     if model is None or not callable(getattr(model, "modules", None)):
         return None
     try:
         modules = model.modules() if modules is None else modules
-        # Pipeline stand-ins for other stages' layers carry the marker but keep nothing.
+        # Other stages' pipeline stand-ins carry the marker but keep nothing.
         kept = sum(
             1
             for m in modules
@@ -112,7 +111,6 @@ class CheckpointKeepStatus:
     def update(self, status, model, training_active):
         if status != ACTIVE and not training_active:
             return status
-        # logging_steps is 1: a cached module list is ~10x cheaper than walking model.modules() per log.
         if model is not self._model:
             self._model = model
             try:

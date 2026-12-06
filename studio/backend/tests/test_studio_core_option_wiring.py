@@ -68,7 +68,6 @@ def test_unknown_layer_count_omits_the_total():
 
 
 def test_core_still_sets_the_marker_and_bounds_auto_by_the_vram_budget():
-    # Drift guard: Core sets this marker and bounds "auto" by Studio's VRAM budget; LoRA needs no extra env wiring.
     source = CORE_UTILS.read_text(encoding = "utf-8")
     assert 'layer.__dict__["_unsloth_skip_checkpoint"] = True' in source
     pp = (REPO / "unsloth" / "models" / "pp_native.py").read_text(encoding = "utf-8")
@@ -87,7 +86,6 @@ def test_dora_and_muon_pass_through_to_the_worker():
 
 
 def test_default_lora_dropout_keeps_the_fused_lora_and_dora_kernels():
-    # Core's fused LoRA (and DoRA) kernels need lora_dropout == 0; Studio's shipped default must stay there.
     default = (BACKEND / "assets" / "configs" / "model_defaults" / "default.yaml").read_text()
     assert re.search(r"^\s*lora_dropout:\s*0\.0\s*$", default, re.M)
     assert re.search(r"^\s*use_dora:\s*false\s*$", default, re.M)
