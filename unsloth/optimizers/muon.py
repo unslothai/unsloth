@@ -257,7 +257,8 @@ def _half_gram_config(kernel, key):
     for k, config in getattr(syrk, "cache", {}).items():
         if tuple(k[: len(key)]) == key:
             for i, c in enumerate(syrk.configs):
-                if c is config:
+                # A disk-cached autotune (TRITON_CACHE_AUTOTUNING) restores an equal Config, not the same object.
+                if c is config or c == config:
                     return i
     return -1
 
@@ -387,12 +388,15 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
     this call only. Out of memory after the input is consumed propagates.
     Replicas: a rank-local fallback would split them, so OOM retries once, then propagates."""
     if _replica_ranks():
+        out = None
         try:
             out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
         except torch.cuda.OutOfMemoryError:
             if not box:
                 raise
             _half_gram_kernel()._drop_tuner_args()
+        if out is None:
+            # Retry outside the handler: its traceback would keep the failed Gram buffers alive.
             torch.cuda.empty_cache()
             out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
         _HALF_GRAM_CALLS["triton"] += 1

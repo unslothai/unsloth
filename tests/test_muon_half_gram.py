@@ -588,3 +588,17 @@ def test_graph_eligible_replica_groups_step_eagerly_on_cublas(monkeypatch, graph
     opt.step()
     assert depths and all(d == (1 if graphed is None else 0) for d in depths), depths
     assert getattr(M._HALF_GRAM_PAUSED, "depth", 0) == 0
+
+
+def test_tile_config_lookup_matches_a_disk_cached_config():
+    triton = pytest.importorskip("triton")
+    M = _load()
+    configs = [
+        triton.Config({"BM": 128, "BK": 64}, num_warps = 8, num_stages = 3),
+        triton.Config({"BM": 64, "BK": 32}, num_warps = 4, num_stages = 5),
+    ]
+    restored = triton.Config({"BM": 64, "BK": 32}, num_warps = 4, num_stages = 5)
+    syrk = type(
+        "T", (), {"configs": configs, "cache": {(16, 32, 1, False, "torch.bfloat16"): restored}}
+    )()
+    assert M._half_gram_config(type("K", (), {"_syrk": syrk})(), (16, 32, 1, False)) == 1
