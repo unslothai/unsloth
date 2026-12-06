@@ -1022,10 +1022,22 @@ def _grouped_disabled() -> bool:
     return os.environ.get("UNSLOTH_MULTI_LORA_MOE_GROUPED", "1") == "0"
 
 
+def _own_gate_flagged(base) -> bool:
+    return bool(
+        base.__dict__.get("_unsloth_own_apply_gate")
+        or getattr(type(base), "_unsloth_own_apply_gate", False)
+    )
+
+
 def _expert_gate(base, gate_up: torch.Tensor) -> torch.Tensor:
     # The class's own epilogue (DeepSeek V4 / Step 3.7 / Bailing clamp); the parity probe rarely hits a clamp.
     apply_gate = getattr(base, "_apply_gate", None)
     if callable(apply_gate):
+        if _own_gate_flagged(base):
+            # Zoo's single-job forward: fp32-reference experts (DeepSeek-V4.1, Inkling-2) gate in fp32.
+            apply_own_gate = getattr(_zoo_moe_utils(), "_apply_own_gate", None)
+            if apply_own_gate is not None:
+                return apply_own_gate(base, gate_up)
         return apply_gate(gate_up)
     gate, up = gate_up.chunk(2, dim = -1)
     return base.act_fn(gate) * up
@@ -1234,11 +1246,11 @@ class MultiLoraExperts(nn.Module):
             return f"LoRA on {self.parameter_names}"
         if "GptOss" in type(base).__name__ or getattr(base, "is_concatenated", True) is False:
             return "interleaved gate_up_proj"
-        if base.__dict__.get("_unsloth_own_apply_gate") or getattr(
-            type(base), "_unsloth_own_apply_gate", False
-        ):
+        # Own-gate experts (Zoo's flag) run their _apply_gate here, as Zoo's single-job forward does.
+        own_gate = callable(getattr(base, "_apply_gate", None))
+        if not own_gate and _own_gate_flagged(base):
             return "a custom gate"
-        if not callable(getattr(base, "act_fn", None)):
+        if not own_gate and not callable(getattr(base, "act_fn", None)):
             return "no act_fn"
         names = [n for n, _ in base.named_parameters()] + [n for n, _ in base.named_buffers()]
         if any("bias" in n for n in names):
@@ -1411,6 +1423,9 @@ class MultiLoraExperts(nn.Module):
                 weights = raw + (floored - raw).detach()
                 inter = moe_utils._MoEGateGradIdentity.apply(inter, weights)
                 weights = weights.detach()
+            if getattr(moe_utils, "_moe_fp32_reference", lambda module: False)(base):
+                # As Zoo's single-job forward: fp32-reference experts combine routes in fp32.
+                weights = weights.float()
             y = self._project(
                 moe_utils,
                 "down_proj",
