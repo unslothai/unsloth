@@ -54,13 +54,9 @@ RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
 HUGE_LATER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_LATER"
 HUGE_PACE_AFTER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_PACE_AFTER"
-# Back-to-back renders before the idle-only 16384-row race paces (ski rental: once the time lost on the Triton kernel
-# would have paid for the race's waits). FLUX.2 klein 4B INT8, one request of 4 images: on A100-40 the race takes
-# 18-20 s (2-4.6 s a shape) and its winners save 52-58 ms of a 2.10 s render, ~340 renders to pay back; on an L4 no
-# tile beats Triton at 16384 rows, so it never does. Pacing after 2 renders made 3 of a 4-request window wait 1.5-3.6 s.
+# ski rental: pace only once the renders missed would have paid for the race's waits (A100-40: ~340; L4: never)
 _HUGE_PACE_AFTER = 320
-# Back-to-back renders the staged winners (eager race, render check) wait for the 16384-row race; after that they
-# re-record on their own and the 16384-row point keeps to idle spells until it paces.
+# back-to-back renders the staged winners wait for the 16384-row race before re-recording on their own
 _HUGE_HOLD = 2
 RENDER_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RENDER_CHECK"
 # render check (``verify``): renders timed per side, renders the release may wait for its Triton side, margin to keep
@@ -159,7 +155,7 @@ def huge_later() -> bool:
 
 def huge_pace_after() -> int:
     """Back-to-back renders an idle-only 16384-row race waits before one shape per render, each run to the end
-    (0 = idle only). The default paces only once the renders it missed would have paid for its waits."""
+    (0 = idle only)."""
     raw = (os.environ.get(HUGE_PACE_AFTER_ENV) or "").strip()
     try:
         value = int(raw) if raw else _HUGE_PACE_AFTER
