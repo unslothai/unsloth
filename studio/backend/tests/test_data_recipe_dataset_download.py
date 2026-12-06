@@ -616,6 +616,15 @@ def test_to_jsonable_maps_non_finite_numbers_to_none():
     assert to_jsonable(1.5) == 1.5
 
 
+def test_to_jsonable_maps_non_finite_values_inside_numpy_arrays_to_none():
+    np = pytest.importorskip("numpy")
+    from core.data_recipe.jsonable import to_jsonable, to_preview_jsonable
+
+    assert to_jsonable(np.array([0.5, float("nan"), float("inf")])) == [0.5, None, None]
+    assert to_jsonable(np.array(float("nan"))) is None
+    assert to_preview_jsonable(np.array([float("nan")])) == [None]
+
+
 def test_job_dataset_route_returns_a_missing_number_as_null(monkeypatch):
     pd = pytest.importorskip("pandas")
     from fastapi import FastAPI
