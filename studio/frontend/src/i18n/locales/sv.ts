@@ -5756,6 +5756,7 @@ export const sv = {
       filter: "Filtrera",
       source: "Källa",
       fileType: "Filtyp",
+      unfiledOnly: "Endast objekt utan mapp",
       clearFilters: "Rensa filter",
       workflow: "Skapad med",
       uploaded: "Uppladdade",

@@ -5900,6 +5900,7 @@ export const id = {
       filter: "Filter",
       source: "Sumber",
       fileType: "Jenis file",
+      unfiledOnly: "Hanya item di luar folder",
       clearFilters: "Hapus filter",
       workflow: "Dibuat dengan",
       uploaded: "Diunggah",

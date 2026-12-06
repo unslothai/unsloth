@@ -5952,6 +5952,7 @@ export const nl = {
       filter: "Filter",
       source: "Bron",
       fileType: "Bestandstype",
+      unfiledOnly: "Alleen items zonder map",
       clearFilters: "Filters wissen",
       workflow: "Gemaakt met",
       uploaded: "Geüpload",
