@@ -8619,9 +8619,12 @@ _MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
 # expert_count); the smallest measured win held 2.2 (gpt-oss-20b r 0.27: 1.7-2.3x). A cache that holds
 # about one token's experts reloads most of them every token.
 _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
-# llama.cpp's auto skips a cache below its own minimum (529 MiB for Inkling-2-Mini, about 1.9 GiB in
-# an earlier sweep); pinning for a cache that small buys nothing.
-_MOE_CACHE_ALL_MIN_MIB = 2048
+# Smallest estimated cache (resident share x expert bytes) worth adding: Qwen3.6-35B-A3B on an RTX
+# 3070 (share 0.14, about 2.9 GB) decoded 1.2-1.9x but prefilled 0.89-0.93x. llama.cpp's own auto skips
+# a cache below its minimum (529 MiB for Inkling-2-Mini).
+_MOE_CACHE_ALL_MIN_MIB = 3072
+# Keep their band plans: gpt-oss-20b on an RTX 3070 with the cache decoded 0.88x (prefill 1.57x).
+_MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their experts spill: one drafted token gains, two lose.
 _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
@@ -20918,7 +20921,13 @@ class LlamaCppBackend:
             self, "_moe_cache_follow_main", False
         ):
             return False
-        if getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS:
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        if arch in _MOE_PIN_FOR_CACHE_ARCHS | _MOE_CACHE_ALL_EXCLUDED_ARCHS:
             return False
         return not (
             LlamaCppBackend._host_torch_is_rocm()
@@ -28244,6 +28253,8 @@ class LlamaCppBackend:
             _spill_mtp_share: Optional[float] = None
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
+            # The full spill raise the all-MoE cache would serve (applied only if that cache is added).
+            _all_moe_raise_ok = False
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             _fit_target_margins_by_idx: Optional[dict[int, float]] = None
             # --fit-target pair a paged iGPU launch appended, withdrawn if a retry leaves the iGPU.
@@ -32967,17 +32978,6 @@ class LlamaCppBackend:
                         # Experts the larger compute buffer evicts are served by the expert cache, at
                         # about the same decode hit rate, so its residency loss is not a decode loss.
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
-                        # Where the band could cache this load, or the raise keeps the experts anyway,
-                        # the all-MoE gate leaves the raise and its context to the band rules.
-                        _raise_all_moe = (
-                            self._moe_cache_all_moe(model_path)
-                            and not _moe_spill_raise_keeps_experts(
-                                _share_before, _share_after, switch = _moe_ub_switch
-                            )
-                            and not _moe_cache_share_admits(
-                                _share_before, drafter = _mtp_will_engage, switch = _cache_switch_now
-                            )
-                        )
                         _cache_serves_raise = bool(
                             _moe_ub_switch == "auto"
                             and _full_fits
@@ -33004,7 +33004,23 @@ class LlamaCppBackend:
                                 drafter = _mtp_will_engage,
                                 switch = _cache_switch_now,
                                 any_spill = self._moe_cache_on_any_spill(model_path),
-                                all_moe = _raise_all_moe,
+                            )
+                        )
+                        # The band rules keep this raise and its context; the all-MoE cache, if it is
+                        # added below, serves the full raise at that context.
+                        _all_moe_raise_ok = bool(
+                            not _cache_serves_raise
+                            and _moe_ub_switch == "auto"
+                            and _full_fits
+                            and _share_after is not None
+                            and _share_before is not None
+                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT * _share_before
+                            and self._moe_cache_all_moe(model_path)
+                            and _moe_cache_share_admits(
+                                _share_after,
+                                drafter = _mtp_will_engage,
+                                switch = _cache_switch_now,
+                                all_moe = True,
                                 min_share = self._moe_cache_all_min_share(model_path),
                             )
                         )
@@ -34259,13 +34275,13 @@ class LlamaCppBackend:
                         if (
                             _moe_cache_switch == "auto"
                             and self._moe_cache_all_moe(model_path)
-                            and _moe_cache_share_admits(_moe_share, drafter = _mtp_will_engage)
                             and not _moe_cache_dropped_by_mmap(
                                 _fit_load_mode, load_mode, _fit_extras, _fit_env
                             )
                         ):
                             # The band and a plain pin cache this load already: keep that plan.
-                            self._moe_cache_follow_main = True
+                            if _moe_cache_share_admits(_moe_share, drafter = _mtp_will_engage):
+                                self._moe_cache_follow_main = True
                         if not _moe_cache_share_admits(
                             _moe_share,
                             drafter = _mtp_will_engage,
@@ -34482,6 +34498,32 @@ class LlamaCppBackend:
                         if self._moe_cache_on_any_spill(model_path):
                             _spill_mtp_share = _moe_resident_share_now()
                         _raise_rides_cache = False
+                    if (
+                        _all_moe_raise_ok
+                        and _moe_cache_candidate
+                        and _moe_cache_ram_ok
+                        and self._moe_cache_all_moe(model_path)
+                        # Only a raise the band rules already started (a partial one) is completed.
+                        and n_ubatch is not None
+                        and n_ubatch != _full_raise[1]
+                    ):
+                        # The cache serves the experts the full raise evicts; the context stays.
+                        _raised_from = n_ubatch
+                        (
+                            n_batch,
+                            n_ubatch,
+                            _effective_ubatch,
+                            _compute_buffer_pipeline,
+                            _compute_buffer_tensor,
+                        ) = _full_raise
+                        self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                        _raise_rides_cache = True
+                        logger.info(
+                            "MoE cache: it serves the experts a larger micro-batch evicts; "
+                            "--ubatch-size %s -> %s.",
+                            _raised_from or "default",
+                            n_ubatch,
+                        )
                     # Sized last, so it takes only RAM the decisions above (priced at the default) left.
                     if (
                         cache_ram is None

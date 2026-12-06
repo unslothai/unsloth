@@ -720,9 +720,9 @@ def test_the_expert_cache_pins_only_the_experts_the_fit_leaves_on_the_cpu():
     [
         ("gemma4", "unsloth/gemma-4-26B-A4B-it-GGUF", True),
         ("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", True),
-        ("gpt-oss", "unsloth/gpt-oss-20b-GGUF", True),
+        ("gpt-oss", "unsloth/gpt-oss-20b-GGUF", False),
     ],
-    ids = ["gemma4_pins", "qwen3moe_pins", "gpt_oss_pins"],
+    ids = ["gemma4_pins", "qwen3moe_pins", "gpt_oss_keeps_its_plan"],
 )
 def test_moe_families_pin_for_the_expert_cache(
     tmp_path, _moe_cache_host, monkeypatch, arch, ident, pins
@@ -741,7 +741,12 @@ def test_moe_families_pin_for_the_expert_cache(
         assert placement._has_moe_cache(cmd), cmd
         assert _flag(cmd, "--load-mode") == "none", cmd
     else:
-        assert _flag(cmd, "--load-mode") != "none", cmd
+        # The plan the kill switch launches, i.e. main's.
+        monkeypatch.setenv(lc._MOE_CACHE_ALL_ENV, "off")
+        (tmp_path / "off").mkdir()
+        _b, off = _spilled_arch(tmp_path / "off", arch, ident, expert_used = 8)
+        keys = ("--load-mode", "--moe-cache-mib", "--cache-ram", "--ubatch-size", "-c")
+        assert [_flag(cmd, k) for k in keys] == [_flag(off, k) for k in keys]
     assert backend._moe_pins_for_cache(None) is pins
 
 

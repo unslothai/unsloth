@@ -55,7 +55,8 @@ def test_the_all_moe_gate_admits_every_share_below_0_80(share, admitted):
     "arch, n_experts, ident, expected",
     [
         ("qwen35moe", 256, "unsloth/Qwen3.6-35B-A3B-GGUF", True),
-        ("gpt-oss", 32, "unsloth/gpt-oss-20b-GGUF", True),
+        # gpt-oss keeps its band plans (measured slower with the cache on an 8 GB card).
+        ("gpt-oss", 32, "unsloth/gpt-oss-20b-GGUF", False),
         ("inkling2", 64, "unsloth/Inkling-2-Mini-GGUF", True),
         # Flash-Next shares Qwen4's arch but not its name: the all-MoE gate, not any spill.
         ("qwen4exp", 512, "unsloth/Qwen3.8-Flash-Next-GGUF", True),
@@ -140,12 +141,12 @@ def test_a_refused_pin_gives_any_moe_the_mapped_cache(tmp_path, _moe_cache_host,
 @pytest.mark.parametrize(
     "n_experts, n_used, expert_gib, floor",
     [
-        # gpt-oss-20b: 4 of 32 per token, two tokens' worth = 0.25 (the smallest measured win was 0.27).
-        (32, 4, 11, 0.25),
-        # Qwen3.6-35B-A3B: 8 of 256, but llama.cpp's 2 GiB minimum cache sets the floor.
-        (256, 8, 20, 0.1),
-        # Flash-Next: 10 of 512 over 60 GiB of experts.
-        (512, 10, 60, 2 * 10 / 512),
+        # gpt-oss-20b: 4 of 32 per token, two tokens' worth = 0.25; the 3 GiB minimum is 0.27 of 11 GiB.
+        (32, 4, 11, 3 / 11),
+        # Qwen3.6-35B-A3B: 8 of 256, but the 3 GiB minimum cache sets the floor.
+        (256, 8, 20, 0.15),
+        # Flash-Next: 10 of 512 over 60 GiB of experts: the 3 GiB minimum (0.05) is above 2 x 10 / 512.
+        (512, 10, 60, 3 / 60),
         # Used count unknown: nothing is admitted (and _moe_cache_all_moe keeps the band).
         (128, None, 16, 1.0),
     ],
