@@ -4,7 +4,11 @@
 import os
 import sys
 
-__all__ = ["apply_nccl_default_env", "init_default_process_group"]
+__all__ = [
+    "apply_nccl_default_env",
+    "apply_ulysses_graph_register_env",
+    "init_default_process_group",
+]
 
 # Communicators torch splits from the default one (the dims of a multi-dimensional DeviceMesh, as
 # in dp x tp, pp x dp or ep_rep x ep layouts) reuse its channels and buffers instead of allocating
@@ -36,6 +40,63 @@ def apply_nccl_default_env(environ = None):
     return changed
 
 
+# NCCL before 2.32.3 can reuse a partial P2P IPC import of a graph-registered buffer whose allocation
+# spans several cuMem segments (expandable_segments): collectives captured in a CUDA graph then read
+# or write out of bounds, giving wrong all-to-all results or an illegal memory access. Ulysses context
+# parallelism runs its all-to-all inside the compiled decoder blocks, which UNSLOTH_BLOCK_CUDAGRAPHS=1
+# captures. NCCL_GRAPH_REGISTER only acts on captured collectives, so turning it off costs nothing
+# outside graphs. Set only for Ulysses (cp > 1, backend auto / ulysses) on older NCCL; a user value wins.
+_GRAPH_REGISTER = "NCCL_GRAPH_REGISTER"
+_GRAPH_REGISTER_FIXED = (2, 32, 3)
+
+
+def _ulysses_requested(environ):
+    try:
+        cp = int(str(environ.get("UNSLOTH_CP_SIZE", "1") or "1").strip())
+    except ValueError:
+        return False
+    backend = str(environ.get("UNSLOTH_CP_BACKEND", "") or "auto").strip().lower()
+    return cp > 1 and backend in ("auto", "ulysses")
+
+
+def _nccl_version():
+    """NCCL (or RCCL) library version as a tuple, without starting CUDA; None when unavailable."""
+    try:
+        import torch
+        import torch.distributed as dist
+
+        if not (dist.is_available() and dist.is_nccl_available()):
+            return None
+        version = torch.cuda.nccl.version()
+    except Exception:
+        return None
+    if isinstance(version, int):  # very old torch: 2.18.3 -> 21803
+        version = (version // 10000, version // 100 % 100, version % 100)
+    try:
+        return tuple(int(x) for x in version[:3])
+    except Exception:
+        return None
+
+
+def apply_ulysses_graph_register_env(environ = None, nccl_version = None):
+    """NCCL_GRAPH_REGISTER=0 for Ulysses context parallelism on NCCL < 2.32.3 (see above). Returns True
+    when it was set. Nothing changes once the default process group exists, or when the user set it."""
+    environ = os.environ if environ is None else environ
+    if _GRAPH_REGISTER in environ or not _ulysses_requested(environ):
+        return False
+    dist = sys.modules.get("torch.distributed")
+    try:
+        if dist is not None and dist.is_available() and dist.is_initialized():
+            return False
+    except Exception:
+        return False
+    version = _nccl_version() if nccl_version is None else nccl_version
+    if version is None or tuple(version) >= _GRAPH_REGISTER_FIXED:
+        return False
+    environ[_GRAPH_REGISTER] = "0"
+    return True
+
+
 # torch 2.8 to 2.14 split a sub-group from the default communicator (the dims of a multi-dimensional DeviceMesh,
 # torch 2.14's per-direction pipeline P2P groups) only when the default group is bound to a device. Unbound, each
 # mesh dim gets a fresh communicator (NCCL_COMM_SPLIT_SHARE_RESOURCES above does nothing) and
@@ -65,6 +126,8 @@ def init_default_process_group(
     import torch
     import torch.distributed as dist
 
+    if backend is not None and "nccl" in str(backend):
+        apply_ulysses_graph_register_env()
     if backend == "nccl" and "device_id" not in kwargs and _bind_device_id(torch):
         if device is None:
             try:
