@@ -51,6 +51,16 @@ def test_nothing_kept_leaves_the_status_unchanged(model):
     assert active_status(model) == ACTIVE
 
 
+def test_pipeline_stand_ins_are_not_counted_as_kept():
+    model = _keep(_Model(), 0, 1, 2, 3)
+    for i in (2, 3):
+        model.layers[i]._unsloth_pipeline_stand_in = True
+    assert checkpoint_keep_note(model).startswith("Gradient checkpointing keeps 2 of 6")
+    for i in (0, 1):
+        model.layers[i].__dict__.pop("_unsloth_skip_checkpoint")
+    assert checkpoint_keep_note(model) is None
+
+
 def test_unknown_layer_count_omits_the_total():
     model = _keep(_Model(), 2)
     model.config = None
@@ -61,6 +71,8 @@ def test_core_still_sets_the_marker_and_bounds_auto_by_the_vram_budget():
     # Drift guard: Core sets this marker and bounds "auto" by Studio's VRAM budget; LoRA needs no extra env wiring.
     source = CORE_UTILS.read_text(encoding = "utf-8")
     assert 'layer.__dict__["_unsloth_skip_checkpoint"] = True' in source
+    pp = (REPO / "unsloth" / "models" / "pp_native.py").read_text(encoding = "utf-8")
+    assert "_unsloth_pipeline_stand_in = True" in pp
     usable = source[source.index("def usable_cuda_bytes") :][:1200]
     assert "get_per_process_memory_fraction" in usable
     assert "usable = usable_cuda_bytes(device)" in source

@@ -74,7 +74,13 @@ def checkpoint_keep_note(model, modules = None):
         return None
     try:
         modules = model.modules() if modules is None else modules
-        kept = sum(1 for m in modules if m.__dict__.get("_unsloth_skip_checkpoint"))
+        # Pipeline stand-ins for other stages' layers carry the marker but keep nothing.
+        kept = sum(
+            1
+            for m in modules
+            if m.__dict__.get("_unsloth_skip_checkpoint")
+            and not getattr(m, "_unsloth_pipeline_stand_in", False)
+        )
     except Exception:
         return None
     if not kept:
