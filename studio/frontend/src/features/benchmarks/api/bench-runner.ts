@@ -448,7 +448,8 @@ export async function runBenchmark(
       }
       const loadMs = performance.now() - loadStarted;
       const served = await getInferenceStatus(signal);
-      const mismatch = servedMismatch(variant, {
+      // Checked against the pinned row: a held KV or slot count the server couldn't keep skips it.
+      const mismatch = servedMismatch(withPin(variant, pin), {
         ...served,
         draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
       });

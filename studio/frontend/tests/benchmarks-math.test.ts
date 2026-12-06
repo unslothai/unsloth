@@ -526,6 +526,10 @@ test("KV and parallel sweeps hold the other axis where the first row ran", () =>
   // Auto-tune varies them itself; a value chat set already holds.
   assert.deepEqual(pinFromServed("tune", {}, served), { max_seq_length: 207616 });
   assert.deepEqual(pinFromServed("spec", { n_parallel: 4, cache_type_kv: "q8_0" }, served), { max_seq_length: 207616 });
+  // A held f16 the server swapped for q8_0 (4 slots × 207K won't fit) skips the row, visibly.
+  const four = withPin({ label: "4 parallel slots", load: { n_parallel: 4 } }, { cache_type_kv: "f16" });
+  assert.equal(servedMismatch(four, { cache_type_kv: "q8_0", parallel_slots: 4 }), "The server ran KV q8_0 instead of f16");
+  assert.equal(servedMismatch(four, { cache_type_kv: "f16", parallel_slots: 4 }), null);
   // A pinned KV loses to the row's own dtype.
   assert.equal(withPin({ label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } }, { cache_type_kv: "f16" }).load.cache_type_kv, "q4_0");
 });
