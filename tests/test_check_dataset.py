@@ -432,3 +432,79 @@ def test_array_media_fields_and_openai_media_parts():
     report = check_dataset(rows, _tokenizer(template), max_seq_length = 8)
     assert report["rows"] == 4
     assert report["media"] == 3
+
+
+class _RecordingTokenizer:
+    def __init__(self, inner):
+        self.inner = inner
+        self.chat_template = inner.chat_template
+        self.bos_token = inner.bos_token
+        self.eos_token = inner.eos_token
+        self.name_or_path = inner.name_or_path
+        self.add_special_tokens_calls = []
+
+    def __call__(
+        self,
+        texts,
+        add_special_tokens = True,
+    ):
+        self.add_special_tokens_calls.append(add_special_tokens)
+        return self.inner(texts, add_special_tokens = add_special_tokens)
+
+    def apply_chat_template(self, *args, **kwargs):
+        return self.inner.apply_chat_template(*args, **kwargs)
+
+
+def _bos_recording_tokenizer(chat_template):
+    tok = _tokenizer()
+    tok.bos_token = "<s>"
+    tok.chat_template = chat_template
+    return _RecordingTokenizer(tok)
+
+
+def _sharegpt_row():
+    return {"conversations": [{"from": "human", "value": "hi"}, {"from": "gpt", "value": "hello"}]}
+
+
+def test_dict_chat_template_detects_bos_and_converts_sharegpt():
+    template = "{{ bos_token }}" + TEMPLATE
+    tok = _bos_recording_tokenizer({"default": template, "tool_use": "{{ bos_token }}tools"})
+    report = check_dataset(
+        [_sharegpt_row(), {"text": "hi"}], tok, max_seq_length = 8, response_part = "### Response:"
+    )
+
+    assert report["malformed"] == 0
+    assert len(report["lengths"]) == 2
+    assert True not in tok.add_special_tokens_calls
+
+
+def test_list_chat_template_detects_bos_and_converts_sharegpt():
+    template = "{{ bos_token }}" + TEMPLATE
+    tok = _bos_recording_tokenizer([{"name": "default", "template": template}])
+    report = check_dataset(
+        [_sharegpt_row(), {"text": "hi"}], tok, max_seq_length = 8, response_part = "### Response:"
+    )
+
+    assert report["malformed"] == 0
+    assert len(report["lengths"]) == 2
+    assert True not in tok.add_special_tokens_calls
+
+
+class _InnerTemplateProcessor(_ImagesFirstProcessor):
+    def __init__(self, tokenizer):
+        super().__init__(tokenizer)
+        self.chat_template = None
+
+
+def test_processor_falls_back_to_inner_chat_template():
+    inner = _tokenizer("{{ bos_token }}" + TEMPLATE)
+    inner.bos_token = "<s>"
+    recording = _RecordingTokenizer(inner)
+    processor = _InnerTemplateProcessor(recording)
+    report = check_dataset(
+        [{"text": "hi"}], processor, max_seq_length = 8, response_part = "### Response:"
+    )
+
+    assert report["template"] != "none"
+    assert len(report["lengths"]) == 1
+    assert recording.add_special_tokens_calls == [False]
