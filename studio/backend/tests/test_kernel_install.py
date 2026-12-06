@@ -183,6 +183,27 @@ def test_no_published_wheel_installs_nothing(capsys):
     assert "using the torch fallback" in capsys.readouterr().out
 
 
+_ROCM = {**_env("2.11.0+rocm7.13.0", ""), "hip_version": "7.13"}
+
+
+def test_rocm_mamba_ssm_names_the_source_build_not_a_torch_fallback(capsys):
+    # Nemotron-H, Falcon-H1 and Granite-4.0-H have no torch fallback: hipcc build or the Triton-only wheel.
+    assert (
+        kernel_install.install_kernel("mamba_ssm", _ROCM, run = _Runner([]), exists = lambda url: False)
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "no prebuilt mamba_ssm for torch 2.11.0+rocm7.13.0" in out
+    assert "hipcc" in out and "Nemotron-H" in out
+    assert "; using the torch fallback" not in out
+
+
+def test_rocm_causal_conv1d_keeps_the_torch_fallback_line(capsys):
+    kernel_install.install_kernel("causal_conv1d", _ROCM, run = _Runner([]), exists = lambda url: False)
+    out = capsys.readouterr().out
+    assert "using the torch fallback" in out and "hipcc" not in out
+
+
 def test_pip_reinstalls_the_matched_wheel_without_deps(uv):
     uv(False)
     run = _Runner([False, True])
