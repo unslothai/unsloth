@@ -6475,20 +6475,6 @@ def _child_spec_env(
 _TARGET_ROLLBACK_SPEC_TYPES = frozenset(
     {"mtp", "draft-mtp", "draft-eagle3", "draft-dflash", "draft-dspark"}
 )
-# Archs that roll back by token replay (rs_replay): a draft adds no recurrent-state copies; others keep n_rs_seq snapshots.
-_RS_REPLAY_ARCHS = frozenset(
-    {
-        "qwen35",
-        "qwen35moe",
-        "qwen4exp",
-        "clover_moe",
-        "kimi-k3",
-        "kimi-k31",
-        "glm5-next",
-        "bailingmoe3",
-        "raon1",
-    }
-)
 
 
 # Mirrors llama.cpp is_recr_impl for SSM headers with no full_attention_interval.
