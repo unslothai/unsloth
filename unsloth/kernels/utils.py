@@ -2363,8 +2363,9 @@ def fast_linear_forward(
         and X.dtype is torch.float16
         and X.is_cuda
         and _bnb_gemm_4bit_device_ok(X.device)
-        # Only where bitsandbytes takes every 2 to 16 row fp16 batch (T4): elsewhere it may dequantize.
+        # Only where bitsandbytes takes every fp16 batch up to the rule's rows (T4, sm120 GeForce).
         and not _bnb_gemm_4bit_device_rule(X.device)[2]
+        and bsz <= _bnb_gemm_4bit_device_rule(X.device)[0]
         and (rows := _shim_rows_linear(X.reshape(bsz, in_dim), W, W_quant)) is not None
     ):
         out = rows if out is None else out.copy_(rows)
