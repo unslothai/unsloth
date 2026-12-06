@@ -24,10 +24,6 @@ sustained, can outlast any budget), so the race ends within about one render per
 waits longer than one shape (on an RTX 4090 the eager units of #21598 gave way at every one of 12 back-to-back renders
 and never finished). Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
 made renders 2-7 wait 2.0-3.9 s each on A100-40 (FLUX.2 klein 4B INT8: 0.66x the reference UI over 13 renders).
-An image load's 16384-row point (calls of 8192+ rows: a request of several images) is not part of that race: it runs
-in idle spells (``huge_later``, ``HUGE_LATER_ENV``) and gives way to every render there.
-A client that never pauses pays its GPU time either way: after ``HUGE_PACE_AFTER_ENV`` renders with no shape finished
-(and the eager race and render check done) it runs one shape per render, each to the end, as main's eager race did.
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
 timing check (``cut.time_us`` / ``cut.time_sustained_us`` / ``cut.time_round_us`` check about every 25-50 ms of GPU
@@ -58,10 +54,7 @@ RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
 HUGE_LATER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_LATER"
 HUGE_PACE_AFTER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_PACE_AFTER"
-# back-to-back renders with no 16384-row shape finished in an idle spell before that race runs one shape per render.
-# A client that never pauses pays the race's GPU time either way (A100-40, one request of 4 images: 3-6 shapes of
-# ~4 s); each render on Triton at 8192+ rows meanwhile cost 2.4% (FLUX.2 klein 4B) / 2.9% (Qwen-Image-2.1). At 6 the
-# whole 41-request run was 1.2% slower than main (FLUX.2 klein 4B): pace almost at once, unless an idle spell ran it.
+# 2, not 6: at 6 the 41-request run was 1.2% slower than main (FLUX.2 klein 4B).
 _HUGE_PACE_AFTER = 2
 RENDER_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RENDER_CHECK"
 # render check (``verify``): renders timed per side, renders the release may wait for its Triton side, margin to keep
@@ -147,12 +140,7 @@ def huge_idle() -> bool:
 
 
 def huge_later() -> bool:
-    """An image load's 16384-row race point waits for an idle spell (``diffusion_int8_gemm._huge_later``, an idle-only
-    unit that gives way to every render) even once a call of 8192+ rows needed it. Raced in the load's eager race, it
-    made a back-to-back client of 4-image requests (16-18k rows a call at 1024^2) wait 3-5 s at most renders on an L4:
-    timed sustained and paired, its point ran ~4 s a shape, longer than any gap between renders. Until it runs those
-    calls stay on the Triton kernel (same output). False with ``HUGE_LATER_ENV=0``, ``HUGE_IDLE_ENV=0`` or the eager
-    schedule off (``eager``'s switches): the load's race takes the point once a call needed it, as before."""
+    """Whether the 16384-row point waits for an idle spell even once a call needed it (such calls stay on Triton)."""
     raw = (os.environ.get(HUGE_LATER_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no") or not huge_idle():
         return False
@@ -164,8 +152,7 @@ def huge_later() -> bool:
 
 
 def huge_pace_after() -> int:
-    """Renders an idle-only 16384-row race waits for an idle spell before it runs one shape per render, each run to
-    the end, so a client that never pauses still gets its winners (``HUGE_PACE_AFTER_ENV``; 0 = idle spells only)."""
+    """Renders an idle-only 16384-row race waits before one shape per render, each run to the end (0 = idle only)."""
     raw = (os.environ.get(HUGE_PACE_AFTER_ENV) or "").strip()
     try:
         value = int(raw) if raw else _HUGE_PACE_AFTER
@@ -245,8 +232,6 @@ class _Job:
         self.paced = False
         # units that ran to the end
         self.finished = 0
-        # idle-only job: runs one unit per render (quota, never cut) once this many renders ended back to back with
-        # none of its units finished (0 = never; ``schedule``'s ``pace_after``)
         self.pace_after = 0
         self.idle_renders = 0
         self.owner = owner
@@ -283,8 +268,8 @@ _STATE: dict = {
     "quota_wait": False,
     "trickle": False,  # the running unit is a quota unit, not an idle-spell one
     "staged": False,
-    "again": False,  # the next re-record is followed by one more (``_finish`` of a paced 16384-row race)
-    "huge_won": False,  # an idle-spell 16384-row win waits for its job's last shape to re-record
+    "again": False,  # one more re-record after the next (set when a paced race won)
+    "huge_won": False,
 }
 _STATUS: dict = {
     "state": "none",
@@ -332,12 +317,10 @@ def schedule(
 ) -> None:
     """Queue ``units`` (one weight shape each) for card ``index`` under ``owner`` (default: this context's
     ``current_owner``); ``before()`` runs once ahead of them, ``after()`` once they are done (not after a cancel).
-    ``drain = False``: idle spells only, until ``promote_after`` (> 0) renders ran back to back with it pending, or
-    ``pace_after`` (> 0) renders ended with none of its units finished (``huge_pace_after``)."""
+    ``drain = False``: idle spells only, until ``promote_after`` (> 0) renders ran back to back with it pending."""
     if owner is None:
         owner = current_owner() or 0
-    # a paced idle job (the 16384-row race) never shares a job with other idle-only units (the step check's pairs
-    # must never run on the render quota)
+    # never share a job with other idle-only units: the step check's pairs would run on the render quota
     key = (
         (index, owner)
         if drain
@@ -388,17 +371,12 @@ def eager(index: Any, owner: Any = None) -> bool:
 
 
 def _eager_left() -> bool:
-    """Caller holds ``_COND``: an eager job is still queued, finalizer included (its winners stay staged until the
-    finalizer applied the stored step vetoes), the render check (``verify``) still times renders on Triton, or the
-    image load's paced 16384-row race is left (``_paced_left``)."""
+    """Caller holds ``_COND``: an eager job is queued, the render check's Triton side is pending, or a paced race is."""
     return any(job.eager for job in _JOBS.values()) or _check_holds() or _paced_left()
 
 
 def _paced_left() -> bool:
-    """Caller holds ``_COND``: the 16384-row race main's eager race took (``huge_pace_after``) is still queued. Its
-    winners and the eager race's re-record the graphs once, together, and the render check judges them together, as
-    on main: released apart they cost one more re-record each (A100-40, FLUX.2 klein 4B batch 4 with 8 s pauses: 3
-    re-records against main's 1, 3.9% slower over 10 requests). Bounded: it paces after ``huge_pace_after`` renders."""
+    """Caller holds ``_COND``: the paced 16384-row race is queued; its winners re-record with the eager race's."""
     return not _STATE["gave_up"] and any(job.pace_after for job in _JOBS.values())
 
 
@@ -421,7 +399,7 @@ _CHECK: dict = {
     "key": None,
     "t0": None,
     "skip": True,
-    "c_seen": 0,  # renders ended in phase "c" (a paced 16384-row race waits at most this bound for the verdict)
+    "c_seen": 0,
 }
 
 
@@ -468,7 +446,6 @@ def verify(fn: Callable[[bool, float, float], Any]) -> bool:
 
 
 def _check_timing() -> bool:
-    """Caller holds ``_COND``: the render check times its CUTLASS side now (bounded like its Triton side's hold)."""
     return bool(
         _CHECK["on"]
         and _CHECK["phase"] == "c"
@@ -730,7 +707,6 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             refresh, _STATE["refresh"] = _STATE["refresh"], False
             if refresh and _STATE.get("again"):
                 _STATE["again"] = False
-                # this render re-records; the next one again
                 _AFTER_RENDER.append((None, request_refresh))
             if _CHECK["on"]:
                 if refresh and _CHECK["phase"] == "t" and not _eager_left():
@@ -834,16 +810,12 @@ def render_end(
             _STATE["busy"] = busy
         if _JOBS and not _STATE["active"]:
             _STATE["ended"] += 1
-            # the render check timing its CUTLASS side (a paced wait there skewed it into sending A100 winners back,
-            # 2.190 vs 2.174 s). Its Triton side may pace: those winners stay staged with the eager race's, and the
-            # check judges them all together once the race is done, as main's did (waiting for the verdict first
-            # left Qwen-Image-2.1 batch 4 on Triton at 8192+ rows for 9 renders, 0.5% slower over 41 requests)
+            # never pace while the check times its CUTLASS side (a paced wait skewed it: 2.190 vs 2.174 s)
             check_on = _check_timing()
             eager_left, busy_now, gave_up = _eager_jobs(), _busy(), _STATE["gave_up"]
             for job in _JOBS.values():
                 if not job.drain and 0 < job.promote_after <= _STATE["ended"]:
                     job.drain = True  # a never-idle client still converges
-                # counted once the eager race and the render check are done, outside a background compile
                 if (
                     not job.drain
                     and job.pace_after > 0
@@ -854,7 +826,7 @@ def render_end(
                 ):
                     job.idle_renders += 1
                     if job.idle_renders >= job.pace_after:
-                        job.drain = True  # one unit per render from now on, each run to the end
+                        job.drain = True
                         paced_now.append(job)
             if _starved():
                 drained = _arm_drain()
@@ -915,14 +887,12 @@ def unit_stop() -> Optional[_UnitStop]:
 
 
 def rendering() -> bool:
-    """A render is between ``render_begin`` and ``render_end`` (its waits included)."""
     with _COND:
         return _STATE["active"] > 0
 
 
 def huge_unit_should_yield() -> bool:
-    """A 16384-row race unit's stop: a paced one (``huge_pace_after``) runs to the end whatever started it (a cut one
-    starts over: on the render quota or an opt-in drain it would never finish); else ``idle_unit_should_yield``."""
+    """Paced 16384-row units run to the end (cut, they start over and never finish); else ``idle_unit_should_yield``."""
     job = _STATE["job"]
     if job is not None and job.pace_after and job.drain and not job.cancelled:
         return False
@@ -1010,7 +980,6 @@ def _worker() -> None:
                     next(iter(_JOBS)),
                 )
                 if not (_STATE["drain"] or trickle) and not _JOBS[key].eager:
-                    # an idle spell: the paced 16384-row race first (a finished shape keeps it off the render quota)
                     key = next((k for k, j in _JOBS.items() if j.pace_after and not j.eager), key)
                 if (
                     not (_STATE["drain"] or trickle)
@@ -1074,7 +1043,7 @@ def _worker() -> None:
                 _STATE["job"] = None
                 _STATE["trickle"] = False
                 if job.pace_after and unit is not job.before and result is not False:
-                    job.idle_renders = 0  # an idle spell finished a shape: the client does pause
+                    job.idle_renders = 0
                 if job.eager and unit is not job.before:
                     if result is False and _STATUS["yields"] != yields:
                         job.gave_way += 1
@@ -1104,13 +1073,11 @@ def _worker() -> None:
                             _STATUS["won"] += won
                             if job.eager and _CHECK["on"]:
                                 _CHECK["won"] += won
-                            # winners still held back (the eager race's finalizer or the render check's Triton
-                            # side): this one waits with them, or the re-record would time Triton renders on CUTLASS
+                            # held-back winners: wait with them, or the re-record times Triton renders on CUTLASS
                             if trickle or job.eager or _STATE["staged"]:
                                 _STATE["staged"] = True
                             elif job.pace_after and job.units:
-                                # an idle-spell 16384-row win: the graphs re-record once, after the job's last shape
-                                # (one re-record per shape cost ~0.6 s each on A100-40)
+                                # re-record once after the last shape, not per shape (~0.6 s each on A100-40)
                                 _STATE["huge_won"] = True
                             else:
                                 _STATE["refresh"] = True
@@ -1164,9 +1131,7 @@ def _finish(job: _Job) -> None:
                     else:
                         _STATE["refresh"] = True
             if job.pace_after and job.won and not cancelled and not _CHECK["on"]:
-                # graphs recorded at the render that switches kernels run slower than ones recorded a render later
-                # (A100-40: 0.550 vs 0.535 s, FLUX.2 klein 4B; Qwen-Image-2.1 batch 4 16.03 vs 15.98 s): record again
-                # after that render, as the render check's keep verdict does for the eager race's winners
+                # graphs recorded at the switching render run slower (A100-40: 0.550 vs 0.535 s): record a render later
                 _STATE["again"] = True
             if not cancelled and not _JOBS:
                 _STATE["drain"] = False

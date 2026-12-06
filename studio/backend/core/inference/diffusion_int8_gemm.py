@@ -1575,10 +1575,9 @@ _CUT_UNSEEN = "unseen"
 _CUT_HUGE_M = 8192
 _CUT_HUGE_UNSEEN: dict = {}
 _CUT_HUGE_SEEN: dict = {}
-# index -> the load (owner) whose render check sent the race's winners back: its 16384-row races publish nothing
+# index -> owner whose render check sent the winners back: its 16384-row races publish nothing
 _CUT_HUGE_VETO: dict = {}
-# index -> shape keys whose idle-only 16384-row race paces a client that never pauses (``defer.huge_pace_after``):
-# the ones main's eager race took (``_huge_main_races``); a shape first needing the point later stays idle-only, as on main
+# index -> shape keys whose 16384-row race paces: those main's eager race takes (``_huge_main_races``)
 _CUT_HUGE_PACE: dict = {}
 
 
@@ -1587,8 +1586,7 @@ def _huge_main_races(
     key: tuple,
     rows: Any = None,
 ) -> bool:
-    """Whether the load's eager race would race ``key``'s 16384-row point with ``defer.huge_later`` off: a call already
-    needed it (this load's first image, or a row record of an earlier load)."""
+    """Whether main's eager race would race ``key``'s 16384-row point: a call already needed it (this load or a recorded one)."""
     from . import diffusion_int8_cutlass as cut
 
     if key in (_CUT_HUGE_SEEN.get(index) or ()):
@@ -1610,7 +1608,6 @@ def _huge_waits(index: int, key: tuple, hit: dict, rows: Any, points: tuple) -> 
 
     if cut._RACE_M_HUGE not in points:
         return False
-    # ``defer.huge_later``: idle spells only (``_huge_later``), even once a call needed it
     if not defer.huge_later():
         if key in (_CUT_HUGE_SEEN.get(index) or ()):
             return False
@@ -1686,8 +1683,7 @@ def _cut_misses(index: int, recs: list) -> tuple:
     ready, missed = [], []
     from . import diffusion_int8_cutlass_defer as defer
 
-    # a 16384-row point skipped for memory waits for its idle-spell race as an unseen one does (nothing for the eager
-    # race to do: ``_cutlass_plan`` leaves it to ``_huge_later``)
+    # with ``huge_later``, a skipped 16384-row point counts as ready, as an unseen one does
     huge_later = defer.huge_later()
     for module, rec in recs:
         kind, weight = rec[0], rec[3]
@@ -2512,7 +2508,6 @@ def _live_units(index: int) -> None:
     for drain, units, pace_after in (
         (True, rows, 0),
         (False, [w for w in huge if w not in paced], 0),
-        # a client that never pauses: one shape per render after a while (``defer.huge_pace_after``)
         (False, paced, defer.huge_pace_after()),
     ):
         if not units:
@@ -2598,7 +2593,6 @@ def _huge_later(index: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
 
 
 def _stored_rows(index: Any, key: tuple) -> Any:
-    """The row buckets an earlier load recorded for ``key`` (the race cache's row record), or None."""
     try:
         ckey = _CUT_CKEY.get(index)
         rows = _cut_cache_read().get(_rows_cache_key(ckey)) if ckey else None
@@ -2629,7 +2623,7 @@ def _huge_ask(index: Any, key: tuple) -> None:
     if defer.rendering():
         _hook_live_units(index, later)
     else:
-        # asked by the eager race between renders: queue it now, or the pause after the first request goes unused
+        # no render under way: queue now, or the pause after the request goes unused
         _live_units(index)
 
 
@@ -2646,8 +2640,7 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
     _CUT_LIVE.setdefault(index, set()).add((key, m))
     dev = torch.device("cuda", index)
     if not _huge_race_fits(dev, m, n, k):
-        # no room: today's path at that size; the stored marker makes the next load race it, and a video load in this
-        # process still finds the point unseen
+        # no room: back to unseen, so a later load races it
         _CUT_HUGE_UNSEEN.setdefault(index, {})[key] = entry
         return 0
     fam = _CUT_FAMILY.get(index) or cut.family(torch.cuda.get_device_capability(index))
@@ -2689,7 +2682,7 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
     if index in _CUT_HUGE_VETO and _CUT_HUGE_VETO[index] == (_CUT_LIVE_LATER.get(index) or {}).get(
         "owner"
     ):
-        return 0  # this load's render check sent the winners back while this shape raced
+        return 0
     if cut.mode() == "force":
         best = min((t for t in r["us"] if t.isdigit()), key = lambda t: r["us"][t], default = None)
         r["tile"] = int(best) if best is not None else None
@@ -2805,8 +2798,7 @@ def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> A
     if key in (_CUT_HUGE_UNSEEN.get(index) or {}) and _huge_main_races(
         index, key, _stored_rows(index, key)
     ):
-        # a call already needed the point, which now waits for an idle spell (``defer.huge_later``): later renders may
-        # replay CUDA graphs and never call ``_huge_later``, so ask now; main's eager race took it, so it paces
+        # later renders may replay CUDA graphs and never call ``_huge_later``: ask now; main's eager race would take it, so it paces
         _CUT_HUGE_PACE.setdefault(index, set()).add(key)
         _huge_ask(index, key)
     return 1 if key in plan else 0
@@ -2871,10 +2863,9 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
         # A100 (FLUX.2 klein 4B INT8), recorded again after the check 0.535 s, as main's (which switch later)
         defer.request_refresh()
         return
-    # renders ran slower on the race's winners: no 16384-row race of this load publishes more of them
+    # slower on the winners: no 16384-row race of this load publishes more (one in flight included)
     _CUT_HUGE_UNSEEN.pop(index, None)
     _CUT_HUGE_PACE.pop(index, None)
-    # one racing now included: ``_huge_unit_run`` checks this before it publishes
     _CUT_HUGE_VETO[index] = (_CUT_LIVE_LATER.get(index) or {}).get("owner")
     plan = _CUT_PLAN.get(index) or {}
     losers = [
