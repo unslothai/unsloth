@@ -144,6 +144,8 @@ def load_decline_reason(state: Any) -> Optional[str]:
     # faster than a batch runs eager (7.7 vs 16.3 s per clip on the card, 12.2 vs 17.0 streamed), so
     # Auto keeps such loads serial, except a streamed load of EAGER_STREAMED_FAMILIES; force batches them eager.
     eager = eager_batch_available()
+    # A resident compiled LTX-2.5 load batches at the shapes compiled in idle time (video_batch_compile).
+    resident = chosen == "auto" and resident_compiled(state)
     if getattr(pipe, "_unsloth_cuda_graphs", None) and (chosen == "auto" or not eager):
         return "CUDA graphs replay one clip faster than a batch runs eager"
     try:
@@ -153,7 +155,11 @@ def load_decline_reason(state: Any) -> Optional[str]:
     auto_eager = eager and fam.name in EAGER_STREAMED_FAMILIES and streamed_load(state)
     for module in _denoisers(pipe):
         why = compiled_denoiser(module)
-        if why is not None and (not eager or (chosen == "auto" and not auto_eager)):
+        if (
+            why is not None
+            and not resident
+            and (not eager or (chosen == "auto" and not auto_eager))
+        ):
             return f"{why}: one compiled clip is faster than a batch run eager"
         try:
             scaled = per_call_scaled(module)
@@ -166,12 +172,60 @@ def load_decline_reason(state: Any) -> Optional[str]:
     if noisy is not None:
         # The pipeline steps it without a generator: the batch would draw every row's noise from one stream.
         return f"the sampler draws fresh noise every step ({noisy})"
-    if chosen == "auto" and not streamed_load(state):
-        # Measured: a denoiser kept on the card is compute bound, so a batch is no faster than serial.
+    if chosen == "auto" and not streamed_load(state) and not resident:
+        # Measured: a denoiser kept on the card is compute bound, so an eager batch is no faster than serial.
         return "only a Low VRAM load is measured faster batched"
     if fam.name in WAN_FAMILIES:
         return auto_card_decline(state)
     return None
+
+
+def resident_compiled(state: Any) -> bool:
+    """Auto batches this load through its compiled DiT, at (shape, batch size) pairs compiled in idle time
+    (``video_batch_compile``): a two-stage LTX-2.5 distilled load kept on one CUDA card, compiled, not graph-captured.
+    Measured on A100-80 (768x512x49, 8 steps): a compiled batch 1.36x by 2 and 1.65x by 4 over compiled clips one at a
+    time, an eager batch about 1.0x; only size 4 passed the paired quality gate (video_batch_compile.SIZES). One
+    stage is 1.06x by 2 and 1.11x by 4, so it stays serial."""
+    from . import video_batch_compile
+
+    if mode() != "auto" or not video_batch_compile.enabled():
+        return False
+    fam = getattr(state, "family", None)
+    if getattr(fam, "name", None) != LTX25_FAMILY or getattr(fam, "modular_workflow", False):
+        return False
+    if getattr(state, "engine", "diffusers") != "diffusers":
+        return False
+    pipe = getattr(state, "pipe", None)
+    if getattr(pipe, "_unsloth_ltx25_dev", False) or getattr(pipe, "_unsloth_cuda_graphs", None):
+        return False
+    if streamed_load(state) or str(getattr(state, "offload_policy", "") or "none") != "none":
+        return False
+    if getattr(state, "transformer_cache", None) or getattr(state, "vram_split_cards", None):
+        return False
+    if not resident_card(state) or not eager_batch_available():
+        return False
+    try:
+        from .video_ltx25 import two_stage_enabled
+        from .diffusion_cfg_batch import compiled_denoiser
+    except Exception:  # noqa: BLE001 -- no torch: nothing compiled
+        return False
+    if not two_stage_enabled():
+        return False
+    denoisers = _denoisers(pipe)
+    return bool(denoisers) and all(compiled_denoiser(module) is not None for module in denoisers)
+
+
+def resident_card(state: Any) -> bool:
+    """A CUDA card (not ROCm): the only placement the resident compiled batch was measured on."""
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+
+        device = torch.device(getattr(state, "device", None) or "cpu")
+        return device.type == "cuda" and not is_rocm_torch(torch)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def auto_card_decline(state: Any) -> Optional[str]:
@@ -197,15 +251,21 @@ def auto_card_decline(state: Any) -> Optional[str]:
     )
 
 
-def auto_size_decline(state: Any, rows: int) -> Optional[str]:
-    """Why Auto renders a sealed batch of ``rows`` clips one at a time (a size its quality gate did not pass),
-    else None. ``force`` runs any size."""
+def auto_size_decline(
+    state: Any,
+    rows: int,
+    key: Any = None,
+) -> Optional[str]:
+    """Why Auto renders a sealed batch of ``rows`` clips one at a time (a size its quality gate did not pass, or on a
+    resident compiled load a size not compiled in idle time for ``key``), else None. ``force`` runs any size."""
     if rows <= 1 or mode() != "auto":
         return None
     sizes = AUTO_SIZES.get(getattr(getattr(state, "family", None), "name", None))
     if sizes is not None and int(rows) not in sizes:
         return f"Auto batches this family {sorted(sizes)} clips at a time, not {int(rows)}"
-    return None
+    from . import video_batch_compile
+
+    return video_batch_compile.size_decline(state, key, rows)
 
 
 def admitted_rows(family: Any, waiting: int) -> int:
@@ -278,9 +338,11 @@ def eager_batch_available() -> bool:
         return False
 
 
-def eager_render(pipe: Any):
+def eager_render(pipe: Any, compiled_ready: bool = False):
     """While active, compiled blocks run their eager code and captured CUDA graphs are bypassed (kept, not
-    replayed): the batch shape is new to both, and neither may compile or capture on a user's request."""
+    replayed): the batch shape is new to both, and neither may compile or capture on a user's request.
+    ``compiled_ready`` (the batch size was compiled in idle time, ``video_batch_compile``): compiled blocks replay
+    the graphs they have and run eager on a guard miss, never compiling."""
     import contextlib
 
     @contextlib.contextmanager
@@ -296,8 +358,13 @@ def eager_render(pipe: Any):
         # _batched_dynamo_off; one shared owner (process_stance) so out-of-order exits cannot leave it set.
         if compiled:
             from . import diffusion_batch_race, diffusion_bg_compile
+            from .video_batch_compile import READY_STANCE
+
+            # An idle batch compile held by this render is stopped for its length (video_batch_compile.hold).
             if not diffusion_bg_compile.any_compiling():
-                stance = diffusion_batch_race.process_stance("force_eager")
+                stance = diffusion_batch_race.process_stance(
+                    READY_STANCE if compiled_ready else "force_eager"
+                )
         try:
             with stance:
                 yield

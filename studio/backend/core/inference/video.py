@@ -2391,6 +2391,8 @@ class _VideoResolvedInputs:
     flow_shift: Optional[float]
     audio_flow_shift: Optional[float]
     continuation: Any = None
+    # The request's video_batch.request_key when it could batch: a resident compiled load records its DiT calls.
+    batch_shape: Optional[tuple] = None
 
 
 @dataclass
@@ -16270,9 +16272,11 @@ class VideoBackend:
                 continuation = continuation,
             )
             batch_key = None
-            if batch_open or join:
-                from . import video_batch
+            batch_shape = None
+            from . import video_batch
 
+            # A resident compiled LTX-2.5 load resolves the shape of a lone request too: its idle batch compile.
+            if batch_open or join or video_batch.resident_compiled(state):
                 key_steps, key_guidance = _resolved_steps_guidance(state, steps, guidance)
                 declined = video_batch.request_decline_reason(
                     first_frame = first_pil,
@@ -16299,7 +16303,7 @@ class VideoBackend:
                     if key_steps >= FBCACHE_MIN_STEPS:
                         declined = "Auto engages a step cache at this step count"
                 if declined is None:
-                    batch_key = video_batch.request_key(
+                    batch_shape = video_batch.request_key(
                         width = canvas_w,
                         height = canvas_h,
                         num_frames = run_num_frames,
@@ -16311,7 +16315,14 @@ class VideoBackend:
                         audio_flow_shift = audio_shift,
                         first_frame = first_pil is not None,
                     )
-                else:
+                    from . import video_batch_compile
+
+                    # A resident compiled load batches only at shapes compiled in idle time.
+                    declined = video_batch_compile.shape_decline(state, batch_shape)
+                    resolved_inputs = dataclasses.replace(resolved_inputs, batch_shape = batch_shape)
+                if declined is None and (batch_open or join):
+                    batch_key = batch_shape
+                elif declined is not None and (batch_open or join):
                     logger.info("video.batch: renders alone (%s)", declined)
                 if join and batch_key is None:
                     raise RuntimeError(VIDEO_GENERATION_BUSY_MSG)
@@ -16382,7 +16393,9 @@ class VideoBackend:
                     video_batch.Forming(
                         key = batch_key,
                         state = state,
-                        limit = video_batch.max_rows(),
+                        limit = video_batch_compile.batch_limit(
+                            state, batch_key, video_batch.max_rows()
+                        ),
                         leader_cancel = cancel,
                     )
                     if batch_key is not None
@@ -17424,6 +17437,10 @@ class VideoBackend:
             stream_session = None
             # Set once this clip's encode is deferred past the lock (see generate()).
             finish_encode = encode_args = None
+            from . import video_batch_compile
+
+            # A render stops a resident load's idle batch compile at once; it resumes once idle (finally below).
+            batch_compile_held = video_batch_compile.hold(state, logger)
             try:
                 # First: on a fresh thread, un-indexed device calls resolve to the default card.
                 self._state_device_target(state)
@@ -17548,7 +17565,7 @@ class VideoBackend:
                 batch_rows = 1 + len(riders)
                 if riders:
                     from .video_batch import BatchDoesNotFit, auto_size_decline
-                    unmeasured = auto_size_decline(state, batch_rows)
+                    unmeasured = auto_size_decline(state, batch_rows, getattr(_batch, "key", None))
                     if unmeasured is not None:
                         # Before any denoise: the clips render one at a time, none lost or rendered twice.
                         raise BatchDoesNotFit(unmeasured)
@@ -18352,8 +18369,16 @@ class VideoBackend:
 
                             # Outermost: each clip decodes alone, through every layer above.
                             stack.enter_context(per_row_decode(pipe, lambda: batch_rows))
-                            # The batch shape never compiles or captures on a user's request.
-                            stack.enter_context(eager_render(pipe))
+                            # The batch shape never compiles or captures on a user's request: a resident
+                            # compiled load replays the graphs its idle compile built for this size.
+                            stack.enter_context(
+                                eager_render(
+                                    pipe,
+                                    compiled_ready = video_batch_compile.batch_ready(
+                                        state, getattr(_batch, "key", None), batch_rows
+                                    ),
+                                )
+                            )
                             # Each clip's prompt is encoded alone, as in its own render.
                             stack.enter_context(per_row_encode(pipe))
                             if i2v_active:
@@ -18363,6 +18388,13 @@ class VideoBackend:
                                         pipe, [first_pil] + [rider.first_frame for rider in riders]
                                     )
                                 )
+                        elif getattr(_resolved_inputs, "batch_shape", None) is not None:
+                            # A resident compiled load records this clip's DiT calls for its idle batch compile.
+                            stack.enter_context(
+                                video_batch_compile.recording(
+                                    state, _resolved_inputs.batch_shape, logger
+                                )
+                            )
                         # The decoded clip becomes uint8 on the GPU, bit-identical to the np / pil export (video_frames).
                         stack.enter_context(uint8_video_frames(pipe))
                         if stream_session is not None:
@@ -18724,6 +18756,7 @@ class VideoBackend:
                 output = video_frames = encode_args = None
                 release_pinned_host_memory()
                 _release_held_cache_writes(getattr(state, "pipe", None), "the first render ended")
+                video_batch_compile.release(state, batch_compile_held, logger)
         if finish_encode is not None:
             result["_finish_encode"] = finish_encode
         return result
@@ -19706,6 +19739,10 @@ class VideoBackend:
                     state.bg_compile.close()
                 except Exception:  # noqa: BLE001 -- teardown is best effort
                     pass
+            # So does an idle batch compile of a resident LTX-2.5 load.
+            from . import video_batch_compile
+
+            video_batch_compile.close(state)
             # A prebuild child's CUDA context and VAE must not shadow the next load.
             import sys
 
