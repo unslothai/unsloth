@@ -302,8 +302,6 @@ function autoFieldProps(served: number | null | undefined) {
     : { placeholder: "auto" };
 }
 
-// Mirrors the backend's Auto default once GPU-only placement is impossible.
-const AUTO_OFFLOAD_CONTEXT_LENGTH = 8192;
 const KV_CACHE_DTYPE_DEFAULT = "f16";
 const MLX_SPECULATIVE_TYPE_LABELS: Record<
   (typeof MLX_SPECULATIVE_TYPES)[number],
@@ -596,7 +594,7 @@ function GgufContextLengthSetting({
   stacked = false,
 }: {
   value: number;
-  autoValue: number;
+  autoValue: number | null;
   min: number;
   max: number;
   nativeContextLength: number | null;
@@ -678,7 +676,7 @@ function GgufContextLengthSetting({
         thumbValueText={(v) =>
           !(isMaxPosition(v) && value === 0)
             ? `${(isMaxPosition(v) ? max : v).toLocaleString()} tokens`
-            : activeLoadedContext != null
+            : activeLoadedContext != null && autoValue != null
               ? `Auto, currently ${autoValue.toLocaleString()} tokens`
               : "Auto"
         }
@@ -689,12 +687,14 @@ function GgufContextLengthSetting({
       {stacked ? reset : null}
       <NumericValueInput
         ref={inputRef}
-        value={isAuto ? autoValue : shown}
+        value={isAuto ? (autoValue ?? 0) : shown}
         min={min}
         max={max}
         step={1}
         onChange={onChange}
         displayValue={isAuto ? "Auto" : undefined}
+        emptyOnFocus={isAuto && autoValue == null}
+        placeholder={isAuto ? "Auto" : undefined}
         ariaLabel="Context"
         className={NUMBER_INPUT_CLASS}
         fixedWidth={true}
@@ -4631,13 +4631,13 @@ export function ModelConfigPage({
           <>
             <GgufContextLengthSetting
               value={contextIsAuto ? 0 : contextValue}
-              autoValue={Math.min(
-                Math.max(
-                  activeLoadedContext ?? AUTO_OFFLOAD_CONTEXT_LENGTH,
-                  minContext,
-                ),
-                maxContext,
-              )}
+              // Only a loaded model's fitted context is known; before a load Auto has no number yet
+              // (the backend fits it at load time), so the editor stays "Auto" instead of a guess.
+              autoValue={
+                activeLoadedContext != null
+                  ? Math.min(Math.max(activeLoadedContext, minContext), maxContext)
+                  : null
+              }
               min={minContext}
               max={maxContext}
               nativeContextLength={nativeContextLength}

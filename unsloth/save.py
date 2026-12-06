@@ -9490,6 +9490,11 @@ def _snapshot_dispatch_state(root):
         root.named_buffers(remove_duplicate = False)
     )
     places = {name: tensor.device for name, tensor in named}
+    # Packed GGUF blocks held in host RAM next to their int8 codes belong on their GPU.
+    for name, mod in root.named_modules():
+        home = mod.__dict__.get("_unsloth_gguf_packed_home")
+        if home is not None:
+            places[f"{name}.weight_packed" if name else "weight_packed"] = home
     # Tied weights share one storage, but the CPU round trip repoints every tensor while tied_params_map is keyed on the old pointer, so replaying hooks alone yields independent copies: double VRAM and divergent updates. Skip meta tensors, since offloaded parameters all have pointer 0 and would collapse into one fake tied group.
     groups = {}
     for name, tensor in named:
@@ -9617,6 +9622,18 @@ def _restore_dispatch_state(root, snapshot) -> None:
         _drop_accelerator_tied_param_cache(snapshot)
 
 
+def _parameter_homes(model):
+    """Devices of the model's parameters; packed GGUF blocks in host RAM next to their int8 codes count as on their
+    GPU."""
+    modules = getattr(model, "modules", None)
+    homes = {
+        id(mod._parameters.get("weight_packed")): mod.__dict__["_unsloth_gguf_packed_home"]
+        for mod in (modules() if callable(modules) else ())
+        if "_unsloth_gguf_packed_home" in getattr(mod, "__dict__", {})
+    }
+    return [homes.get(id(p), p.device) for p in model.parameters()]
+
+
 def _offload_model_for_quantize_subprocess(model):
     """Best-effort: move the model's weights off the GPU before the quantized export loads its own copy from disk, so the GPUs need not hold both. Returns an opaque token for ``_restore_model_after_quantize_subprocess`` (None if nothing moved). A single-device CUDA/XPU model goes ``.to("cpu")`` and is restored with ``.to(device)``. An accelerate-dispatched model (a multi-GPU ``device_map`` shard) has its hooks removed and is moved to CPU, restored by replaying the dispatch: a plain ``.to("cpu")`` is invalid there, which is why the old single-device-only move left every GPU holding a full copy. A map spilling to CPU is still released, but disk/meta targets are left alone, since accelerate keeps those parameters off the model and moving would materialize the whole checkpoint. Quantized (bnb) models are attempted too rather than skipped, because Unsloth exports load 4-bit by DEFAULT and skipping them left a shard on every GPU. transformers refuses ``.to()`` for some bitsandbytes builds and that refusal raises before anything moves, so the failure path restores the model and returns None, the old behaviour."""
     try:
@@ -9654,9 +9671,10 @@ def _offload_model_for_quantize_subprocess(model):
             if snapshot is not None:
                 _drop_accelerator_tied_param_cache(snapshot)
             return ("dispatch", dict(device_map))
-        devices = {str(p.device) for p in model.parameters()}
+        homes = _parameter_homes(model)
+        devices = {str(d) for d in homes}
         if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu")):
-            device = next(model.parameters()).device
+            device = homes[0]
             try:
                 model.to("cpu")
             except Exception:

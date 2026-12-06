@@ -80,6 +80,24 @@ def _load_by_file(alias, *parts):
     return module
 
 
+def _patch_cpu_dora_factored_norm():
+    # GPU applies this patch via models/_utils.py, which CPU never imports. UNSLOTH_DORA_FACTORED_NORM=0 disables it.
+    import os
+    if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
+        return False
+    try:
+        dora = _load_by_file("_cpu_dora", "kernels", "dora.py")
+        # The traced NF4 dequant helpers import unsloth.utils (the GPU model stack). Plain Linear weights still
+        # trace, so a compiled DoRA forward does not graph-break in PEFT's dequantize_module_weight.
+        dora._nf4_helpers = lambda: None
+        return dora.patch_peft_dora_factored_norm()
+    except Exception:
+        return False
+
+
+_patch_cpu_dora_factored_norm()
+
+
 def _cpu_run_report():
     return _load_by_file("_cpu_run_report", "utils", "run_report.py")
 
@@ -392,6 +410,7 @@ def _install_cpu_muon():
         _MUON_PLACEHOLDER,
         UnslothMuon,
         is_muon,
+        is_muon_8bit,
         mark_muon,
     )
 
@@ -402,11 +421,12 @@ def _install_cpu_muon():
         @functools.wraps(original_init)
         def __init__(self, *args, **kwargs):
             muon = is_muon(kwargs.get("optim", None))
+            eight_bit = is_muon_8bit(kwargs.get("optim", None))
             if muon:
                 kwargs["optim"] = _MUON_PLACEHOLDER
             original_init(self, *args, **kwargs)
             if muon:
-                mark_muon(self)
+                mark_muon(self, eight_bit = eight_bit)
 
         config_cls.__init__ = __init__
         config_cls._unsloth_accepts_muon = True
@@ -498,6 +518,7 @@ class UnslothTrainingArguments(_SFTConfig):
         from unsloth.optimizers.muon import (
             _MUON_PLACEHOLDER,
             is_muon,
+            is_muon_8bit,
             is_muon_marked,
             mark_muon,
             unmark_muon,
@@ -520,6 +541,7 @@ class UnslothTrainingArguments(_SFTConfig):
         if adamw_4bit:
             kwargs["optim"] = "adamw_torch"
         muon = is_muon(kwargs.get("optim", None))
+        muon_8bit = is_muon_8bit(kwargs.get("optim", None))
         if muon:
             kwargs["optim"] = _MUON_PLACEHOLDER
         super().__init__(*args, **kwargs)
@@ -528,7 +550,7 @@ class UnslothTrainingArguments(_SFTConfig):
         else:
             unmark_adamw_4bit(self)
         if muon or is_muon_marked(self):
-            mark_muon(self)
+            mark_muon(self, eight_bit = muon_8bit)
         else:
             unmark_muon(self)
 

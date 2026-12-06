@@ -219,3 +219,31 @@ def test_llama_update_clears_graphs_off_dirs_only_when_replaced():
     assert "if runtime_replaced:\n" in src[i : i + 300]
     assert "llama._hip_graphs_off_dirs.clear()" in src[i : i + 300]
     assert "runtime_replaced = not kept_existing" in src
+
+
+def test_hip_crash_is_not_read_as_an_outside_stop(hip_build, monkeypatch):
+    b = _armed(_Crashed(hip_build), {})
+    monkeypatch.setattr(b, "_respawn_if_dead", lambda: pytest.fail("crash read as a stop"))
+    assert _recover(b, monkeypatch).speculative_type == "auto"
+    assert b._hip_graphs_off_dirs
+
+
+def test_outside_stop_respawns_without_turning_graphs_off(hip_build, monkeypatch):
+    b = _armed(_Crashed(hip_build, 1), {})
+    respawned = []
+    monkeypatch.setattr(b, "_respawn_if_dead", lambda: respawned.append(1) or True)
+    monkeypatch.setattr(b, "load_model", lambda intent: pytest.fail("stop must not reload"))
+    started = b._maybe_recover_from_mtp_crash(RuntimeError("peer closed"))
+    deadline = time.monotonic() + 5
+    while started and not respawned and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not b._hip_graphs_off_dirs
+    assert not b._mtp_runtime_fallback_in_progress
+
+
+def test_second_crash_pins_the_served_context(hip_build, monkeypatch):
+    b = _armed(_Crashed(hip_build), {"GGML_CUDA_DISABLE_GRAPHS": "1"})
+    b._kv_cache_context_total = 32768
+    intent = _recover(b, monkeypatch)
+    assert intent.speculative_type == "off"
+    assert intent.n_ctx == 32768
