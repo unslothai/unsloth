@@ -506,7 +506,7 @@ def _select_vlm_qwen4_exp(fused: bool) -> bool:
     try:
         module = _import_fused_package() if fused else importlib.import_module(_VLM_PACKAGE)
         mlx_vlm.models.qwen4_exp = module
-        # Its import put Qwen3VLProcessor on AutoProcessor for qwen4_moe; Studio's tokenizer-compat processor goes back on top.
+        # Its import put Qwen3VLProcessor on AutoProcessor; Studio's tokenizer-compat processor goes back on top.
         _VLM_PROCESSOR_PATCHED.clear()
         return True
     except Exception as exc:  # noqa: BLE001
@@ -583,11 +583,8 @@ def _verify_spans(length: int, block: int) -> list:
 
 
 def _wrap_verify_forward(fn):
-    """mlx-vlm's ``verify_forward`` (the call unsloth-zoo's engine verifies a draft with) splits a block wider than
-    ``DECODE_BLOCK_SIZE`` into 8-row chunks plus the remainder. On the fused Qwen4 runtime a chunk of two or more rows
-    runs oMLX's row-exact verify, but a one-row chunk under speculation takes the verify arithmetic, not the decode
-    step's, and every later row inherits the difference (a 9-row block flipped greedy picks on Metal). A wider block
-    of the fused model is split evenly instead, every chunk two rows or more; everything else is mlx-vlm's call."""
+    """Splits a fused-model verify block wider than ``DECODE_BLOCK_SIZE`` evenly, every chunk two rows or more:
+    mlx-vlm's 8-row stride leaves a one-row tail that skips the row-exact verify and flipped greedy picks on Metal."""
     if getattr(fn, "_unsloth_qwen4_fused", False):
         return fn
     common = sys.modules[fn.__module__]
