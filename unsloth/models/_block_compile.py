@@ -4372,6 +4372,27 @@ def _experts_may_move(layer):
     return False
 
 
+def _moe_skips_triton(interface, experts):
+    """Dense experts without expert LoRA on zoo's experts interface (attention-only LoRA, full finetuning) run
+    transformers' grouped_mm, never the Triton MoE kernels: warming them would autotune kernels the run never uses."""
+    if interface is None:
+        return False
+    try:
+        config = getattr(experts, "config", None)
+        return bool(
+            hasattr(getattr(type(experts), "forward", None), "__wrapped__")
+            and getattr(config, "_experts_implementation", None)
+            == interface.UNSLOTH_EXPERTS_IMPLEMENTATION
+            and interface._TRANSFORMERS_GROUPED_MM is not None
+            and interface._dense_experts_without_expert_lora(experts)
+            and (
+                interface._TRANSFORMERS_GROUPED_MM_HAS_FALLBACK or interface._grouped_mm_supported()
+            )
+        )
+    except Exception:
+        return False
+
+
 def _warm_moe_configs(layer, hidden_states):
     """Settle zoo's Triton MoE configs with one eager token before the first trace; set inside it, they recompile once per run."""
     layer.__dict__["_unsloth_block_moe_warm"] = True
@@ -4387,6 +4408,10 @@ def _warm_moe_configs(layer, hidden_states):
         interleaved = backend["_gate_up_is_interleaved"]
     except Exception:
         return
+    try:
+        from unsloth_zoo.temporary_patches import moe_experts_interface as interface
+    except Exception:
+        interface = None
     for block in layer.modules():
         experts = _experts_of(block.__dict__.get("_modules", {}).get("experts"))
         if experts is None or getattr(experts, "_unsloth_moe_configs", None) is not None:
@@ -4399,7 +4424,7 @@ def _warm_moe_configs(layer, hidden_states):
             continue
         try:
             # Only plain 16 / 32-bit stacks reach the Triton forward as is; quantized ones are dequantized first.
-            if interleaved(experts):
+            if interleaved(experts) or _moe_skips_triton(interface, experts):
                 continue
             weights = [getattr(experts, name, None) for name in ("gate_up_proj", "down_proj")]
             if not all(
@@ -4409,12 +4434,21 @@ def _warm_moe_configs(layer, hidden_states):
             ):
                 continue
             device = weights[0].device
+            dtype = hidden_states.dtype
+            if (
+                interface is not None
+                and interface._dense_standard_with_expert_lora(experts)
+                and weights[0].dtype != dtype
+                and torch.is_autocast_enabled(device.type)
+            ):
+                # The expert LoRA route casts activations to the stack dtype under autocast: settle that dtype's configs.
+                dtype = weights[0].dtype
             with torch.no_grad():
                 triton_forward(
                     experts,
-                    torch.zeros(1, int(hidden_dim), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(hidden_dim), device = device, dtype = dtype),
                     torch.zeros(1, int(top_k), device = device, dtype = torch.long),
-                    torch.zeros(1, int(top_k), device = device, dtype = hidden_states.dtype),
+                    torch.zeros(1, int(top_k), device = device, dtype = dtype),
                 )
         except torch.OutOfMemoryError:
             raise
@@ -4565,8 +4599,14 @@ def patch_block_compile(model):
     inner = {type(m) for layer in compiled_layers for m in layer.modules()}
     # Taken before the rebind replaces cls.forward: accelerate hooks hold the load-time forward.
     loaded = {cls: cls.forward for cls in classes}
+    inner_loaded = {cls: getattr(cls, "forward", None) for cls in inner if cls not in loaded}
     for cls in inner:
         _rebind_class(cls)
+    # accelerate's dispatch_model also hooks the submodules inside each block (attention, MLP, experts, norms):
+    # their _old_forward holds the load-time forward too.
+    for cls, before in inner_loaded.items():
+        if before is not None and getattr(cls, "forward", None) is not before:
+            _rebind_hooked_instances(model, cls, before)
     _flex_split_hook()
     _sdpa_alignment_without_guard()
     _gemma4_router_hook()
