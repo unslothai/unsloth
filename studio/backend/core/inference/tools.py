@@ -15108,6 +15108,60 @@ async def set_mcp_project_scope(session_id: str | None) -> None:
     set_mcp_server_scope(selected)
 
 
+# The request's project skill selection; None means every globally enabled skill.
+_SKILL_NAMES: ContextVar[frozenset[str] | None] = ContextVar("skill_names", default = None)
+
+
+def project_skill_names(session_id: str | None) -> frozenset[str] | None:
+    """The skills a project's chats may use, read live so a mid-chat change applies at once."""
+    if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
+        return None
+    from storage.studio_db import get_chat_project
+
+    project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
+    selected = project.get("skillNames") if project else None
+    return frozenset(selected) if selected is not None else None
+
+
+def skill_project_excludes(name: str, session_id: str | None) -> bool:
+    selected = project_skill_names(session_id)
+    if selected is None:
+        return False
+    from .skills import SkillError, _normalize_skill_name
+
+    try:
+        normalized = _normalize_skill_name(name)
+    except SkillError:
+        # read_skill reports the bad name itself.
+        return False
+    return normalized not in selected
+
+
+def _add_skill_to_project(name: str, session_id: str | None) -> None:
+    if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
+        return
+    from storage.studio_db import get_chat_project, update_chat_project
+
+    project_id = session_id[len(_PROJECT_SESSION_PREFIX) :]
+    project = get_chat_project(project_id)
+    selected = project.get("skillNames") if project else None
+    if selected is not None and name not in selected:
+        update_chat_project(project_id, {"skillNames": [*selected, name]})
+
+
+def skill_project_scope() -> frozenset[str] | None:
+    return _SKILL_NAMES.get()
+
+
+async def set_skill_project_scope(session_id: str | None) -> None:
+    selected = (
+        await asyncio.to_thread(project_skill_names, session_id)
+        if session_id and session_id.startswith(_PROJECT_SESSION_PREFIX)
+        else None
+    )
+    _SKILL_NAMES.set(selected)
+
+
 def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     from core.inference.studio_tools_mcp import keyless_caller
 
@@ -15417,6 +15471,8 @@ def execute_tool(
             )
         except SkillError as exc:
             return f"Error: {exc}"
+        # A project limited to chosen skills keeps the one its chat just made.
+        _add_skill_to_project(record["name"], session_id)
         # The next turn must see the new skill, not the 1 s catalog snapshot.
         from routes.inference import _invalidate_agent_skills_cache
 
@@ -15434,6 +15490,9 @@ def execute_tool(
             SkillError,
             read_skill_resource,
         )
+        skill_name = arguments.get("name") or ""
+        if isinstance(skill_name, str) and skill_project_excludes(skill_name, session_id):
+            return f"Error: Skill '{skill_name}' is not enabled for this project."
         try:
             page_chars = MAX_SKILL_PAGE_CHARS
             # A model that spells out every optional argument sends null, not nothing.
@@ -15441,7 +15500,7 @@ def execute_tool(
             offset = arguments.get("offset")
             while True:
                 result = read_skill_resource(
-                    arguments.get("name") or "",
+                    skill_name,
                     "SKILL.md" if resource is None else resource,
                     0 if offset is None else offset,
                     page_chars = page_chars,
