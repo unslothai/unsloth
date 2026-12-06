@@ -5037,7 +5037,11 @@ def tp_full_state_dict(model, adapters_only = False):
                 and id(value) not in embeddings
             ):
                 continue
-            param = params.get(key, value)
+            param = params.get(key)
+            if (
+                param is None or param.numel() != value.numel()
+            ):  # a collapsed per-tensor scale has no parts
+                param = value
             layout = layouts.get(id(value), layouts.get(id(param)))
             out[key] = _full(value, param, layout).detach()
     return out

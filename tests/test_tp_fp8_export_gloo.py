@@ -173,7 +173,11 @@ def _case_refusals(rank, world):
     return out
 
 
-def _case_channel_scales(rank, world):
+def _case_channel_scales(
+    rank,
+    world,
+    per_tensor = False,
+):
     tpn = _unsloth()
     from peft import LoraConfig, get_peft_model
     from torch.distributed.device_mesh import init_device_mesh
@@ -197,10 +201,11 @@ def _case_channel_scales(rank, world):
     for m in model.modules():
         if isinstance(m, nn.Linear) and m is not model.lm_head:
             m.weight = nn.Parameter(m.weight.detach().to(torch.float8_e4m3fn), requires_grad = False)
-            scale = torch.linspace(0.05, 0.95, m.out_features)
-            m.register_parameter(
-                "weight_scale", nn.Parameter(scale.view(-1, 1), requires_grad = False)
+            scale = (
+                torch.full((1,), 0.25) if per_tensor else torch.linspace(0.05, 0.95, m.out_features)
             )
+            rows = scale.expand(m.out_features).reshape(-1, 1).contiguous()
+            m.register_parameter("weight_scale", nn.Parameter(rows, requires_grad = False))
             m._unsloth_ct_scale_shape = tuple(scale.shape)
             m._register_state_dict_hook(_save_compressed_tensors_scale_shape)
             m._register_load_state_dict_pre_hook(
@@ -335,8 +340,9 @@ def test_tp2_fp8_unsupported_formats_are_refused_before_sharding():
         assert "cannot train the fp8 base" in (err or "") and unchanged, err
 
 
-def test_tp2_fp8_fused_channel_scales_gather_in_order():
-    for res in _spawn("channel_scales", 2):
+@pytest.mark.parametrize("per_tensor", [False, True], ids = ["per_channel", "per_tensor"])
+def test_tp2_fp8_fused_channel_scales_gather_in_order(per_tensor):
+    for res in _spawn("channel_scales", 2, per_tensor = per_tensor):
         assert res and all(v == 0.0 for v in res.values()), res
 
 
