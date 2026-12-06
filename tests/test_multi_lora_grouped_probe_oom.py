@@ -161,3 +161,31 @@ def test_grouped_out_of_memory_on_a_later_batch_falls_back(monkeypatch):
     assert ml.MULTI_LORA_MOE_STATS["grouped_fallbacks"] == before["grouped_fallbacks"] + 1
     assert ml.MULTI_LORA_MOE_STATS["per_adapter_calls"] == before["per_adapter_calls"] + 1
     torch.testing.assert_close(second, experts(*args))
+
+
+@pytest.mark.parametrize("reentrant", [False, True])
+def test_grouped_out_of_memory_under_checkpoint(monkeypatch, reentrant):
+    """A non-reentrant checkpoint counts the failed pass's saved tensors, so its recompute would not match: the OOM
+    is raised there. A reentrant one saves nothing in its first pass and falls back."""
+    from torch.utils.checkpoint import checkpoint
+
+    experts, (hidden, index, weights) = _stub_grouped(monkeypatch, lambda self, *a: None)
+    experts(hidden, index, weights)
+    assert experts.mode == "grouped"
+
+    def oom_after_saves(self, hidden, *a):
+        (hidden.sin() * hidden).exp()
+        raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
+
+    monkeypatch.setattr(ml.MultiLoraExperts, "_grouped", oom_after_saves)
+    h = hidden.clone().requires_grad_()
+    if not reentrant:
+        with pytest.raises(torch.OutOfMemoryError):
+            checkpoint(experts, h, index, weights, use_reentrant = False)
+        assert experts.mode == "grouped"
+        return
+    checkpoint(experts, h, index, weights, use_reentrant = True).square().sum().backward()
+    assert experts.mode in ("stash", "fold")
+    ref = hidden.clone().requires_grad_()
+    experts(ref, index, weights).square().sum().backward()
+    torch.testing.assert_close(h.grad, ref.grad)

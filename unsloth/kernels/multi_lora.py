@@ -994,6 +994,20 @@ def _in_backward() -> bool:
     return task is not None and task() != -1
 
 
+def _saving_for_checkpoint() -> bool:
+    """A non-reentrant checkpoint (or offload) hook is packing this forward's saved tensors: a retry would leave the
+    failed pass's saves in its count and the recompute would not match."""
+    if not torch.is_grad_enabled():
+        return False
+    top = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
+    if top is None:
+        return True
+    try:
+        return top(True) is not None
+    except TypeError:
+        return top() is not None
+
+
 def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
     """Zoo's grouped GEMM runs as a kernel here: its Triton grouped GEMM (CUDA, half) or torch's grouped GEMM.
     Elsewhere it loops over groups, which at E * (U + 1) groups is slower than one adapter at a time."""
@@ -1504,7 +1518,7 @@ class MultiLoraExperts(nn.Module):
             return self._grouped(hidden_states, *args, _token_adapters(batch))
         if grouped:
             MULTI_LORA_MOE_STATS["grouped_calls"] += 1
-            if _in_backward():
+            if _in_backward() or _saving_for_checkpoint():
                 # A checkpoint's recompute must take its first pass's path: no fallback here.
                 return self._grouped(hidden_states, *args, _token_adapters(batch))
             out_of_memory = False
