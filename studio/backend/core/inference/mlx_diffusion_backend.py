@@ -632,7 +632,7 @@ def adapter_has_lokr(path: str) -> bool:
 
 
 def _lycoris_names(stem: str) -> list[str]:
-    """LyCORIS names of a module stem; mflux's Flux mapping also reads the lycoris__ spelling."""
+    """Includes the lycoris__ spelling, which mflux's Flux mapping reads."""
     if stem.startswith("lora_unet_"):
         rest = stem[len("lora_unet_") :]
     else:
