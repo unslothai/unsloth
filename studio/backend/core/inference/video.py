@@ -19775,7 +19775,8 @@ class VideoBackend:
             wino = sys.modules.get(f"{__package__}.diffusion_vae_winograd")
             if wino is not None:
                 try:
-                    wino.cancel_idle()
+                    # Joined (bounded): its race holds this VAE's convs and timing tensors until it sees the cancel.
+                    wino.cancel_idle(timeout = 5.0)
                 except Exception:  # noqa: BLE001
                     pass
             restore_backend_flags(state.backend_flags)
