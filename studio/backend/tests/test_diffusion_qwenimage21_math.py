@@ -321,3 +321,8 @@ def test_int8_routed_decode_is_not_split_below_the_route_floor(monkeypatch, rout
     )
     D._DECISIONS.clear()
     assert calls == ([1100] if routed else [512, 512, 76])
+
+
+def test_bounded_processor_stays_routable():
+    from core.inference import diffusion_int8_attention_dispatch as D
+    assert D._calls_dispatch(bounded._processor_class()())

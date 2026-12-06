@@ -125,6 +125,8 @@ def _processor_class():
         return _qwenimage21_prepare_qkv(*args)
 
     class BoundedMathQwenImage21AttnProcessor(QwenImage21AttnProcessor):
+        # dispatch is read through _current_dispatch, which the INT8 route's code scan cannot see
+        _calls_dispatch_attention_fn = True
         # None: fixed QUERY_CHUNK_SIZE rows (math-only ROCm). Bytes: split only past that score size (MPS).
         _unsloth_score_budget = None
 
