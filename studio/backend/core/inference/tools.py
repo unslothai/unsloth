@@ -196,9 +196,13 @@ _DDGS_CONNECT_TIMEOUT_LOCK = threading.Lock()
 _DDGS_PENDING = threading.local()
 
 # Tier 2 runs unless tier 1 found more than Wikipedia; engines in neither tier are never contacted.
+# Yandex leads tier 1: ddgs 9.14.4 still registers it, and on networks where DuckDuckGo answers
+# 202-empty and Brave 429s it is the tier 1 engine that still returns results (#16664). Bing and
+# Google lead tier 2: newer ddgs marks them disabled and _resolve_engine_tiers drops them, so
+# upgrading ddgs restores them without touching this list.
 _SEARCH_ENGINE_TIERS = (
-    ("wikipedia", "brave", "duckduckgo", "mojeek", "startpage"),
-    ("grokipedia", "google", "yahoo"),
+    ("yandex", "wikipedia", "brave", "duckduckgo", "mojeek", "startpage"),
+    ("bing", "google", "grokipedia", "yahoo"),
 )
 
 # Module level so preexec_fn imports nothing in the forked child (deadlock risk).
@@ -223,6 +227,30 @@ if sys.platform != "win32":
 
 # Pinned equal to _SANDBOX_MEDIA_TYPES (a test checks it); no .svg (XSS), .html or .pdf.
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"})
+
+
+# Newer ddgs (deedy5/ddgs@f4ba66ca) marks its Bing engine disabled, so the tier list alone never
+# reaches it there. Re-enable it in the registry when its parser still yields results; if Bing
+# starts answering with a page that parser reads as empty, the disabled flag stays and the
+# remaining tiers and the Wikipedia fallback take over.
+_BING_REENABLE_TRIES = 3
+_bing_reenable_tries = _BING_REENABLE_TRIES
+
+
+def _enable_bing_engine(text_engines) -> None:
+    """Keeps a registered-but-disabled Bing in the tier rotation, verified against real results."""
+    global _bing_reenable_tries
+    bing = (text_engines or {}).get("bing")
+    if bing is None or not getattr(bing, "disabled", False) or _bing_reenable_tries <= 0:
+        return
+    _bing_reenable_tries -= 1
+    try:
+        from ddgs.ddgs import DDGS
+        if DDGS(timeout = 10).text("unsloth", engine = "bing", max_results = 1):
+            bing.disabled = False
+            _bing_reenable_tries = _BING_REENABLE_TRIES
+    except Exception:  # noqa: BLE001 - a hardening layer, never a reason to fail a search
+        logger.debug("Bing probe failed; engine stays disabled", exc_info = True)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -19298,6 +19326,7 @@ def _web_search(
             _install_yahoo_layout_parser(text_engines)
             _install_ddgs_http1_retry()
             _install_ddgs_connect_timeout()
+            _enable_bing_engine(text_engines)
             engine_tiers = _resolve_engine_tiers(text_engines)
             if not engine_tiers:
                 raise RuntimeError("no approved search engine is available.")
