@@ -289,7 +289,18 @@ _add(
             "sm75": Gate(
                 "unprobed", "T4: the cuBLAS int8 path of int8 LoRA, never timed for full finetuning"
             ),
-            "sm80": Gate("explicit", evidence = "SM80_EVIDENCE"),
+            "sm80": Gate(
+                "explicit",
+                evidence = (
+                    "RTX 3090 (sm_86, GeForce: half-rate FP32 accumulation, no fp8), Qwen3-1.7B full "
+                    "finetuning, bs 4 x 2048, adamw_8bit, block compile on, 200 steps, 3 runs per arm: 1.490 s "
+                    "vs 1.984 s bf16 step (1.33x; bf16 A/A 0.8% over 5 runs), peak memory 12.24 vs 12.17 GiB. "
+                    "Eval loss +0.17-0.31% with the int8 forward (bf16 seed band 0.05%); the trained weights "
+                    "evaluated with bf16 GEMMs +0.05-0.11%. Projection GEMMs alone at 8192 tokens: 1.44x / "
+                    "1.49x / 1.58x bf16 over Qwen3-1.7B / 4B / 8B layers. A100 and non-GeForce sm86 share "
+                    "this gate untimed"
+                ),
+            ),
             "sm89": Gate(
                 "unprobed",
                 "L4 / RTX 40: not timed for full finetuning (int8 LoRA: RTX 4090 1.60-1.65x bf16)",
@@ -301,8 +312,8 @@ _add(
                 evidence = "RTX 5090 (GeForce: FP32-accumulate bf16 / fp8 tensor paths run at half rate), Qwen3-1.7B "
                 "full finetuning, bs 4 x 2048, adamw_8bit, block compile on, 200 steps, 3 runs per arm: "
                 "0.537 s vs 0.692 s bf16 step (1.29x; bf16 A/A 0.25%, int8 0.02%), peak memory 12.28 vs "
-                "12.21 GiB. Eval loss +0.19-0.26% with the int8 forward (bf16 seed band 0.05%); the trained "
-                "weights evaluated with bf16 GEMMs +0.03-0.11%. float8_training = True on the same card: "
+                "12.21 GiB. Eval loss +0.17-0.25% with the int8 forward (bf16 seed band 0.06%); the trained "
+                "weights evaluated with bf16 GEMMs +0.01-0.10%. float8_training = True on the same card: "
                 "1.34x, eval loss +0.41%. Projection GEMMs alone at 8192 tokens (forward + input gradient "
                 "int8, weight gradient bf16): 1.43x / 1.50x / 1.56x bf16 over Qwen3-1.7B / 4B / 8B layers",
             ),
