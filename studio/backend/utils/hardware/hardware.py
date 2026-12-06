@@ -1495,6 +1495,114 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
     }
 
 
+_BACKEND_VENDOR: Dict[str, str] = {"cuda": "nvidia", "rocm": "amd", "xpu": "intel", "mlx": "apple"}
+_VENDOR_TORCH_BACKEND: Dict[str, str] = {"nvidia": "cuda", "amd": "rocm"}
+
+
+def qualified_gpu_id(backend: Optional[str], index: Any) -> Optional[str]:
+    """``cuda:0`` / ``rocm:0``: bare indices repeat across vendors."""
+    if not backend or not isinstance(index, int):
+        return None
+    return f"{backend}:{index}"
+
+
+def tag_gpu_vendor(devices: list[Dict[str, Any]], backend: Optional[str]) -> list[Dict[str, Any]]:
+    vendor = _BACKEND_VENDOR.get(backend or "")
+    if vendor is None:
+        return devices
+    tagged = []
+    for device in devices:
+        row = {**device, "vendor": device.get("vendor") or vendor}
+        qualified = qualified_gpu_id(backend, row.get("index"))
+        if qualified:
+            row["qualified_id"] = qualified
+        tagged.append(row)
+    return tagged
+
+
+def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
+    """An NVIDIA + AMD host's cards this torch cannot drive, probed without a second torch. Display-only: kept out of
+    ``devices``, which fit budgets and pins read."""
+    own = _BACKEND_VENDOR.get(torch_backend or "")
+    if own not in _VENDOR_TORCH_BACKEND:
+        return {}
+    try:
+        from utils.llama_cpp_path_settings import reachable_gpu_vendors
+
+        # Cheap sysfs / DLL check first, so a single-vendor host never starts the inventory probe.
+        vendors = reachable_gpu_vendors()
+    except Exception as exc:
+        logger.debug("GPU vendor check failed: %s", exc)
+        return {}
+    others = (set(vendors or ()) & set(_VENDOR_TORCH_BACKEND)) - {own}
+    if not others:
+        return {}
+    if "amd" in others and platform.system() == "Linux":
+        # DRM sysfs numbers AMD and Intel cards together and its gfx is host-wide, so read ROCm's own order instead.
+        candidates = _linux_rocm_cards() or []
+    else:
+        # block=False: /api/system holds _system_gpu_cache_lock for the whole call.
+        candidates = get_physical_gpu_inventory(block = False).get("devices") or []
+    rows = []
+    for device in candidates:
+        vendor = device.get("vendor")
+        if vendor not in others or not isinstance(device.get("index"), int):
+            continue
+        # An AMD card the installers leave on CPU torch, or an iGPU they pass over for a discrete card, is no second-torch candidate.
+        try:
+            gfx = device.get("gfx") or _rocm_supported_gfx_from_gpu_name(device.get("name") or "")
+            if vendor == "amd" and (
+                str(gfx or "").lower() in _ROCM_UNNAMED_APU_ARCHES
+                or not _amd_device_can_establish_a_mismatch(device)
+            ):
+                continue
+        except Exception as exc:
+            logger.debug("AMD arch check failed: %s", exc)
+            continue
+        backend = _VENDOR_TORCH_BACKEND[vendor]
+        rows.append(
+            {
+                "vendor": vendor,
+                "backend": backend,
+                "index": device["index"],
+                "index_kind": "physical",
+                "qualified_id": qualified_gpu_id(backend, device["index"]),
+                "name": device.get("name"),
+                "memory_total_gb": device.get("memory_total_gb"),
+                "source": device.get("source"),
+                "trainable": False,
+                "reason": "torch_backend_mismatch",
+            }
+        )
+    return {"other_vendor_devices": rows} if rows else {}
+
+
+def _linux_rocm_cards() -> Optional[list[Dict[str, Any]]]:
+    """The AMD GPUs ROCm enumerates, in HIP device order with each card's own gfx target: KFD topology joined to DRM
+    sysfs VRAM by PCI address. None when the two KFD readers disagree, since a shifted list would misname a card."""
+    pci_ids = _rocm_kfd_gpu_pci_ids()
+    try:
+        from . import amd
+        targets = amd.amd_kfd_gpu_gfx_targets()
+    except Exception as exc:
+        logger.debug("KFD gfx target read failed: %s", exc)
+        return None
+    if not pci_ids or targets is None or len(targets) != len(pci_ids):
+        return None
+    vram = _rocm_linux_sysfs_vram_by_pci_gb()
+    return [
+        {
+            "vendor": "amd",
+            "index": ordinal,
+            "name": None,
+            "memory_total_gb": (vram.get(bdf.lower()) or (None, None))[1],
+            "gfx": gfx or None,
+            "source": "kfd-sysfs",
+        }
+        for ordinal, (bdf, gfx) in enumerate(zip(pci_ids, targets))
+    ]
+
+
 def verdict_pending_mlx_repair(chat_only: bool, reason: Optional[str]) -> bool:
     """True when this settled verdict is one the MLX self-heal is about to overturn: detection answers before utils.mlx_repair gets its turn, so an Apple Silicon host with a broken MLX stack settles chat-only and flips only once the background reinstall lands. Published as final, that greys Train behind a tooltip the repair makes wrong a minute later. Callers report it as still-detecting instead. Takes the verdict as arguments, so a caller holding a snapshot does not re-read the globals mid-pass."""
     if not chat_only or reason != "mlx_unavailable":
