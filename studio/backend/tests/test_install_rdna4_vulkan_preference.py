@@ -192,6 +192,22 @@ def test_physical_nvidia_keeps_rocm():
     assert _routes_to_vulkan(_host(has_physical_nvidia = True)) is False
 
 
+def test_nvidia_hidden_by_rocm_torch_keeps_rocm(monkeypatch):
+    """ROCm torch on a mixed host clears has_physical_nvidia; the card's traces must still keep ROCm."""
+    monkeypatch.setattr(ilp, "_rocm_torch_preferred", lambda: True)
+    host = _host(
+        has_physical_nvidia = True,
+        has_usable_nvidia = True,
+        nvidia_smi = "/usr/bin/nvidia-smi",
+        compute_caps = ["89"],
+        physical_compute_caps = ["89"],
+    )
+    route = ilp.route_backend_request(
+        backend = None, published_repo = FORK, published_release_tag = "", host = host
+    )
+    assert route.host.has_rocm is True
+
+
 def test_no_amd_vulkan_driver_keeps_rocm(monkeypatch):
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", lambda: False)
     assert _routes_to_vulkan(_host()) is False
