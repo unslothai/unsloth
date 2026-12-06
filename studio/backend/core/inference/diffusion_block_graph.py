@@ -1125,7 +1125,7 @@ class SegmentGraph:
             return None
         except Exception as exc:  # noqa: BLE001 - this layout stays per block for the load's life
             if "already recording" not in str(exc):
-                settle_after_failed_capture()  # before its blocks run eager, as GraphedForward
+                settle_after_failed_capture()
             self.capture_error = {"type": type(exc).__name__, "msg": str(exc)[:4000]}
             self.refused.add(full)
             self.stats["segment_fallbacks"] += 1

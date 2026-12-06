@@ -562,7 +562,6 @@ def test_pipeline_release_drops_the_tile_graphs_while_the_vae_is_still_reference
 
 
 def test_a_failed_tile_graph_capture_settles_its_card_before_the_eager_decode(monkeypatch):
-    """As GraphedForward: a failed recording may leave a CUDA error pending that the eager decode would raise."""
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     import core.inference.diffusion_cuda_graph as cg

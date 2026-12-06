@@ -445,9 +445,6 @@ def test_an_unreadable_capture_state_still_ends_the_capture(monkeypatch):
 def test_settle_inside_held_replica_work_does_not_wait_on_a_capture_waiting_for_that_work(
     monkeypatch,
 ):
-    """A CFG-parallel replica whose capture failed settles inside its own held work. A capture on the primary card
-    waits for that hold to drain; the replica's probe must not wait for that capture in turn (a deadlock until both
-    timed out, OUTSIDE_WAIT_S = 120 s in production, and the primary capture refused)."""
     monkeypatch.setattr(CG, "OUTSIDE_WAIT_S", 2.0)
     monkeypatch.setattr(CG, "RETIRED_FLUSH_WAIT_S", 2.0)
     monkeypatch.setattr(CG, "_retired_pools_seen", lambda: None)

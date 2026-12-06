@@ -578,8 +578,6 @@ def _fake_copy_streams(monkeypatch, held):
 
 
 def test_every_piece_finishes_before_its_capture_hold_ends(monkeypatch):
-    """No copy may be in flight (and no stream sync run) once a capture can enter: a side-stream copy beside a
-    recording invalidated it on sm120 Windows. A request arriving mid-group must not sync outside the hold either."""
     import threading
 
     held = {"on": False}
@@ -599,7 +597,7 @@ def test_every_piece_finishes_before_its_capture_hold_ends(monkeypatch):
 
     def quiet(self):
         calls["n"] += 1
-        return calls["n"] < 2  # a request arrives after the first piece
+        return calls["n"] < 2
 
     monkeypatch.setattr(dm._BackgroundHostCopy, "_quiet", quiet)
     assert job._copy_into({1: live}, {1: 0}, slab) is dm._COPY_RETRY
@@ -607,8 +605,6 @@ def test_every_piece_finishes_before_its_capture_hold_ends(monkeypatch):
 
 
 def test_an_uninstalled_slab_is_dropped_with_captures_held_off(monkeypatch):
-    """The registered slab's finalizer runs a device sync and cudaHostUnregister: on a request that arrives mid-group
-    it must not run while the request's capture records (a device sync from another thread invalidates it)."""
     import threading
 
     import core.inference.diffusion_cuda_graph as cg
@@ -631,7 +627,7 @@ def test_an_uninstalled_slab_is_dropped_with_captures_held_off(monkeypatch):
 
     def copy_into(self, lives, offsets, slab):
         with cg._CAPTURE_IDLE:
-            cg._CAPTURE_DEPTH += 1  # the request's render starts recording
+            cg._CAPTURE_DEPTH += 1
         threading.Timer(0.3, end_capture).start()
         self.paused += 1
         return dm._COPY_RETRY
@@ -645,12 +641,10 @@ def test_an_uninstalled_slab_is_dropped_with_captures_held_off(monkeypatch):
         while cg._CAPTURE_DEPTH and __import__("time").monotonic() < deadline:
             __import__("time").sleep(0.01)
     assert finalized == [(0, 1)]  # after the recording, under the capture hold
-    assert getattr(groups[0], dm._HOST_DROPPED_ATTR)  # the group restarts in the next quiet spell
+    assert getattr(groups[0], dm._HOST_DROPPED_ATTR)
 
 
 def test_a_request_during_slab_registration_frees_the_group_s_device_memory(monkeypatch):
-    """Registering a slab takes a while (page faults, cudaHostRegister); the job must hold no device tensor meanwhile,
-    so a request's release frees the group's memory at once, and the group is then skipped, not copied."""
     import gc
     import threading
     import weakref
@@ -669,7 +663,7 @@ def test_a_request_during_slab_registration_frees_the_group_s_device_memory(monk
     seen = {}
 
     def register(nbytes, fill = None):
-        param.data = None  # a request's release moves the weights off the card meanwhile
+        param.data = None
         group._unsloth_resident = False
         gc.collect()
         seen["alive"] = live_ref() is not None

@@ -8690,8 +8690,7 @@ def _group_holds_pinned_copy(group: Any) -> bool:
 
 
 def _registered_on(device: Any, nbytes: int) -> Optional[Any]:
-    """``registered_pinned_empty`` registered with ``device`` current: its finalizer syncs that card, the one whose
-    copies read the slab (the job's thread may have another card current)."""
+    """Register the slab with ``device`` current: its finalizer syncs that card, not the thread's current one."""
     index = getattr(device, "index", None)
     if index is None:
         return registered_pinned_empty(nbytes)
@@ -8798,7 +8797,7 @@ class _BackgroundHostCopy:
         for member in members:
             for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
                 keys.setdefault(id(t), t)
-        # Sizes only: the device tensors are read after the slab is registered, so a request arriving meanwhile frees them.
+        # Sizes only: device tensors are read after registration, so a request arriving meanwhile can free them.
         sizes, devices = self._device_sizes(keys)
         if not sizes or any(dev.type != "cuda" for dev in devices):
             self._stopped("a group has no device weights to copy")
@@ -8826,7 +8825,6 @@ class _BackgroundHostCopy:
                 f"no registered pin for {total >> 20} MiB"
             )  # releases keep copying back from the card
             return False
-        # Only this list holds the slab: an uninstalled one is dropped with captures held off (its finalizer syncs).
         box = [slab]
         del slab
         hosts = None
@@ -8835,7 +8833,7 @@ class _BackgroundHostCopy:
             if not getattr(group, "_unsloth_resident", False) or any(
                 not getattr(m, _HOST_DROPPED_ATTR, None) for m in members
             ):
-                return True  # a release streamed it while the slab registered: next group
+                return True
             lives = {key: (t.data if hasattr(t, "data") else t) for key, t in keys.items()}
             if any(
                 getattr(getattr(live, "device", None), "type", None) != "cuda"
@@ -8848,11 +8846,10 @@ class _BackgroundHostCopy:
             hosts = self._copy_into(lives, offsets, box[0])
             if hosts is _COPY_RETRY:
                 return True
-            # synchronized: drop the device views before waiting on the lock, so a release meanwhile frees their memory
+            # drop the device views before waiting on the lock, so a release can free their memory
             nbytes = sum(sizes.values())
             del lives
             self.stage = "install"
-            # install atomically with respect to a render (which takes the lock before any release)
             while True:
                 if self.stop.is_set() or self.pipe() is None:
                     return False
@@ -8862,7 +8859,7 @@ class _BackgroundHostCopy:
                     return False
             try:
                 if not getattr(group, "_unsloth_resident", False):
-                    return True  # streamed meanwhile: its copy was rebuilt by the release; the slab is dropped
+                    return True
                 for member in members:
                     if not getattr(member, _HOST_DROPPED_ATTR, None):
                         continue
@@ -8885,7 +8882,6 @@ class _BackgroundHostCopy:
 
     @staticmethod
     def _device_sizes(keys: dict) -> tuple:
-        """Bytes per tensor key and the devices of the group's weights; no device tensor is kept."""
         sizes: dict = {}
         devices: list = []
         for key, t in keys.items():
@@ -8896,9 +8892,7 @@ class _BackgroundHostCopy:
         return sizes, devices
 
     def _drop_outside_capture(self, box: list) -> None:
-        """Drop the last ref to an uninstalled slab with captures held off: the registered buffer's finalizer runs a
-        device sync and ``cudaHostUnregister``, and a device sync on this thread invalidates another thread's
-        recording. While a capture records, wait for it to end."""
+        """Drop the slab's last ref under a capture hold: its finalizer's device sync breaks a recording."""
         import time
 
         from .diffusion_cuda_graph import hold_off_capture
@@ -8936,7 +8930,6 @@ class _BackgroundHostCopy:
                 start = 0
                 while start < nbytes:
                     if not self._quiet():
-                        # each piece finished under its hold: nothing in flight, no sync here beside a recording
                         self.paused += 1
                         # drop this group's device refs: a release during the request must free its memory
                         return _COPY_RETRY
@@ -8952,8 +8945,7 @@ class _BackgroundHostCopy:
                                     end = min(nbytes, start + piece)
                                     dst[start:end].copy_(flat[start:end], non_blocking = True)
                                     start = end
-                            # Finished before the hold ends: a copy in flight (or its stream sync) beside a
-                            # recording invalidated the capture on sm120 Windows, as the cast-cache read did.
+                            # Sync before the hold ends: a copy in flight beside a recording broke capture (sm120 Windows).
                             stream.synchronize()
                     if not clear:
                         self.stage = "capture held"

@@ -1309,9 +1309,6 @@ def test_reusable_cache_of_a_non_cuda_device_is_zero(monkeypatch):
 
 
 def test_a_failed_block_or_segment_capture_settles_the_card_before_running_eager(monkeypatch):
-    """As GraphedForward: a recording that failed may leave a CUDA error pending, which the eager compute that follows
-    would raise. Every failed block or segment recording settles the card first (not an "already recording"
-    collision, which left nothing behind)."""
     _cuda()
     _reset_retired(monkeypatch)
     net = _net(blocks = 2).cuda()
@@ -1335,7 +1332,6 @@ def test_a_failed_block_or_segment_capture_settles_the_card_before_running_eager
         for _ in range(4):
             assert torch.equal(net(x), ref(x))
     assert "fail" in events
-    # each failure is settled before anything else is recorded or run
     for i, e in enumerate(events):
         if e == "fail":
             assert events[i + 1 : i + 2] == ["settle"], events
