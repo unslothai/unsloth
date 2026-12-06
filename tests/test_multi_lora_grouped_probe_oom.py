@@ -142,3 +142,22 @@ def test_unfinished_forward_holds_the_reprobe(monkeypatch):
     experts(*args)
     assert len(calls) == 1
     out.sum().backward()
+
+
+def test_grouped_out_of_memory_on_a_later_batch_falls_back(monkeypatch):
+    """Grouped mode keeps more scratch than one adapter at a time: a later batch that runs out of memory there
+    runs per adapter, and the layer stays per adapter (a checkpoint replay takes the same path)."""
+    experts, args = _stub_grouped(monkeypatch, lambda self, *a: None)
+    first = experts(*args)
+    assert experts.mode == "grouped" and torch.equal(first, args[0] * 7.0)
+
+    def oom(self, hidden, *a):
+        raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
+
+    monkeypatch.setattr(ml.MultiLoraExperts, "_grouped", oom)
+    before = dict(ml.MULTI_LORA_MOE_STATS)
+    second = experts(*args)
+    assert experts.mode in ("stash", "fold") and not torch.equal(second, args[0] * 7.0)
+    assert ml.MULTI_LORA_MOE_STATS["grouped_fallbacks"] == before["grouped_fallbacks"] + 1
+    assert ml.MULTI_LORA_MOE_STATS["per_adapter_calls"] == before["per_adapter_calls"] + 1
+    torch.testing.assert_close(second, experts(*args))

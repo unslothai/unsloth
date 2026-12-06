@@ -1029,11 +1029,35 @@ def _own_gate_flagged(base) -> bool:
     )
 
 
+def _fp32_reference(base) -> bool:
+    return bool(
+        base.__dict__.get("_unsloth_moe_fp32_reference")
+        or getattr(type(base), "_unsloth_moe_fp32_reference", False)
+    )
+
+
+def _dequant_plan_kwargs(moe_utils, base) -> dict:
+    """experts_module for Zoo's _selective_dequant_plan when this Zoo takes it."""
+    plan = moe_utils._selective_dequant_plan
+    takes = _DEQUANT_PLAN_TAKES_MODULE.get(plan)
+    if takes is None:
+        try:
+            takes = "experts_module" in inspect.signature(plan).parameters
+        except (TypeError, ValueError):
+            takes = False
+        _DEQUANT_PLAN_TAKES_MODULE[plan] = takes
+    return {"experts_module": base} if takes else {}
+
+
+_DEQUANT_PLAN_TAKES_MODULE: dict = {}
+
+
 def _expert_gate(base, gate_up: torch.Tensor) -> torch.Tensor:
     # The class's own epilogue (DeepSeek V4 / Step 3.7 / Bailing clamp); the parity probe rarely hits a clamp.
     apply_gate = getattr(base, "_apply_gate", None)
     if callable(apply_gate):
-        if _own_gate_flagged(base):
+        # The fp32 gate goes with the fp32 route combine in _grouped: either flag takes Zoo's gate.
+        if _own_gate_flagged(base) or _fp32_reference(base):
             # Zoo's single-job forward: fp32-reference experts (DeepSeek-V4.1, Inkling-2) gate in fp32.
             apply_own_gate = getattr(_zoo_moe_utils(), "_apply_own_gate", None)
             if apply_own_gate is not None:
@@ -1246,11 +1270,13 @@ class MultiLoraExperts(nn.Module):
             return f"LoRA on {self.parameter_names}"
         if "GptOss" in type(base).__name__ or getattr(base, "is_concatenated", True) is False:
             return "interleaved gate_up_proj"
-        # Own-gate experts (Zoo's flag) run their _apply_gate here, as Zoo's single-job forward does.
-        own_gate = callable(getattr(base, "_apply_gate", None))
-        if not own_gate and _own_gate_flagged(base):
+        # Own-gate experts (Zoo's flag) run their _apply_gate here, as Zoo's single-job forward does. Unflagged
+        # experts need an act_fn: without Zoo's flags (DeepSeek-V4.1 loaded before Zoo patched it) the fp32 gate
+        # and combine their own forward runs would be lost.
+        flagged = _own_gate_flagged(base)
+        if flagged and not callable(getattr(base, "_apply_gate", None)):
             return "a custom gate"
-        if not own_gate and not callable(getattr(base, "act_fn", None)):
+        if not flagged and not callable(getattr(base, "act_fn", None)):
             return "no act_fn"
         names = [n for n, _ in base.named_parameters()] + [n for n, _ in base.named_buffers()]
         if any("bias" in n for n in names):
@@ -1258,6 +1284,9 @@ class MultiLoraExperts(nn.Module):
         params = [getattr(base, n, None) for n in ("gate_up_proj", "down_proj")]
         if not all(isinstance(p, torch.Tensor) for p in params):
             return "no fused gate_up_proj / down_proj"
+        if any(p.dtype.is_floating_point and p.dtype.itemsize == 1 for p in params):
+            # Raw float8 stacks (FP8Experts) carry their scales beside them; the grouped GEMMs cannot read them.
+            return "FP8 experts"
         if len(args) != 2 or hidden_states.dim() != 2:
             return "an experts forward not called as (hidden_states, top_k_index, top_k_weights)"
         top_k_index, top_k_weights = args
@@ -1387,8 +1416,12 @@ class MultiLoraExperts(nn.Module):
         base = self.base_layer
         plan = None
         if moe_utils._moe_recompute_enabled(base.gate_up_proj, dtype = dtype):
+            # experts_module: the experts' 4-bit dequant chunking (Inkling-2) and UNSLOTH_MOE_DEQUANT_MAX_MB.
             plan = moe_utils._selective_dequant_plan(
-                (base.gate_up_proj, base.down_proj), counts, T * k
+                (base.gate_up_proj, base.down_proj),
+                counts,
+                T * k,
+                **_dequant_plan_kwargs(moe_utils, base),
             )
         with torch.autocast(device_type = hidden_states.device.type, enabled = False):
             rows = torch.where(valid.reshape(-1)[order], order // k, T)
@@ -1466,11 +1499,31 @@ class MultiLoraExperts(nn.Module):
         elif grouped:
             # With one adapter's tokens there is nothing to fuse: its own pass is the same work in fewer groups.
             grouped = sum(u is not None for u, _ in _adapter_groups(batch)) >= 2
-        if grouped:
-            if not torch.compiler.is_compiling():
-                MULTI_LORA_MOE_STATS["grouped_calls"] += 1
+        if grouped and torch.compiler.is_compiling():
             # Every adapter's factors are in the graph, so absent adapters get exact zero grads.
             return self._grouped(hidden_states, *args, _token_adapters(batch))
+        if grouped:
+            MULTI_LORA_MOE_STATS["grouped_calls"] += 1
+            if _in_backward():
+                # A checkpoint's recompute must take its first pass's path: no fallback here.
+                return self._grouped(hidden_states, *args, _token_adapters(batch))
+            out_of_memory = False
+            try:
+                return self._grouped(hidden_states, *args, _token_adapters(batch))
+            except torch.OutOfMemoryError:
+                # Handled after the except so the failed pass's tensors are freed first.
+                out_of_memory = True
+            if out_of_memory:
+                # Grouped mode keeps more scratch than one adapter at a time: a long batch that does not fit
+                # runs per adapter, and so does every later batch (a checkpoint replays the same path).
+                self.mode = self.peft_mode
+                MULTI_LORA_MOE_STATS["grouped_fallbacks"] += 1
+                _warn_once(
+                    f"Unsloth: batched MoE LoRA on {type(self.base_layer).__name__} ran out of memory in grouped "
+                    "mode; it runs one adapter at a time from now on."
+                )
+                if hidden_states.is_cuda:
+                    torch.cuda.empty_cache()
         if not torch.compiler.is_compiling():
             MULTI_LORA_MOE_STATS["per_adapter_calls"] += 1
         groups = _adapter_groups(batch)
