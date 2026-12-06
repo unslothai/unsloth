@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isStandaloneGgufPath, withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import {
+  isStandaloneGgufPath,
+  modelIdsMatch,
+  publicModelId,
+  withoutNamedQuant,
+} from "@/features/hub/lib/model-identity";
 import { cachedRepoConfigId } from "@/features/model-picker/model-config/model-identity";
 // eslint-disable-next-line no-restricted-imports -- The barrel pulls in React components, which node tests cannot load.
 import {
@@ -115,19 +120,39 @@ export function slotsSettingsRequest(
     : null;
 }
 
+/** The monitor names a local load by its file stem, never its path (`_monitor_active_model`). */
+export function checkpointNamesMonitor(
+  checkpoint: string | null | undefined,
+  monitorId: string,
+): checkpoint is string {
+  return Boolean(checkpoint?.trim()) && modelIdsMatch(publicModelId(checkpoint ?? ""), monitorId);
+}
+
 /** Residency test; a file-picked GGUF or a stale quant fails it and opens on stored settings. */
 export function residentMatchesMonitor(
   resident: ResidentRunTarget | null,
-  monitor: { id: string; ggufVariant: string | null },
+  monitor: {
+    id: string;
+    ggufVariant: string | null;
+    /** The server's resident checkpoint: the path Chat holds for a local load. */
+    checkpoint?: string | null;
+  },
   nowMs: number = Date.now(),
 ): boolean {
   const request = runSettingsRequest(resident, "", nowMs);
-  return (
-    request !== null &&
+  if (request === null) {
+    return false;
+  }
+  const target = modelConfigTarget(request.id, request.meta);
+  const isResident = (selectedId: string): boolean =>
     modelConfigTargetIsResident({
-      target: modelConfigTarget(request.id, request.meta),
-      selectedId: monitor.id,
+      target,
+      selectedId,
       activeGgufVariant: monitor.ggufVariant,
-    })
+    });
+  return (
+    isResident(monitor.id) ||
+    (checkpointNamesMonitor(monitor.checkpoint, monitor.id) &&
+      isResident(monitor.checkpoint))
   );
 }
