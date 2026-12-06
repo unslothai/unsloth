@@ -289,3 +289,17 @@ def test_two_rank_colocated_engine_tool_loop(scenario, ep, attr):
     )
     out = proc.stdout + proc.stderr
     assert f"[head {scenario} ep={ep}] VERDICT PASS" in out, out[-4000:]
+
+
+def test_trl_sync_processes_spanning_lines_is_left_alone():
+    source = LOOP.replace(
+        "    while idxs_with_tool and",
+        "    sync_processes = self.use_vllm and (\n"
+        "        self.vllm_mode == 'server' or self.args.vllm_tensor_parallel_size > 1\n"
+        "    )\n"
+        "    while (idxs_with_tool or sync_processes) and",
+    )
+    compile(source, "loop", "exec")
+    out = _load()["_unsloth_sync_server_tool_loop"](source)
+    compile(out, "loop", "exec")
+    assert out == source
