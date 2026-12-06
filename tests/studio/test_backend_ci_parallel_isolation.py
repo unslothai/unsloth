@@ -148,6 +148,10 @@ BACKEND_ISOLATED = [
         ":101 requires len(chunks) > 2, which one 100ms stall falsifies",
     ),
     ("tests/test_scan_loras_off_event_loop.py", "counts heartbeats during a 0.3s sleep"),
+    (
+        "tests/test_diffusion_int8_cutlass_quick_race.py",
+        "asserts a render starts within 0.08s while the deferred CUTLASS race runs (#21598)",
+    ),
     ("tests/test_anthropic_messages.py", "counts SSE keepalives emitted during a 0.24s stall"),
     # Tight at :400: `assert elapsed < 0.2` around a 0.03s join.
     ("tests/test_profile_stats.py", ":400 asserts elapsed < 0.2 around a 0.03s join"),
