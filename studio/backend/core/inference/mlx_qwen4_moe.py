@@ -569,6 +569,82 @@ def _wrap_get_model_and_args(fn):
     return get_model_and_args
 
 
+def _verify_spans(length: int, block: int) -> list:
+    """``(start, rows)`` of a verify block split into as few chunks of at most ``block`` rows as mlx-vlm's split, but
+    balanced: 9 rows as 5 + 4, 17 as 6 + 6 + 5, where mlx-vlm's 8-row stride leaves a one-row tail."""
+    chunks = -(-length // block)
+    base, extra = divmod(length, chunks)
+    spans, start = [], 0
+    for index in range(chunks):
+        rows = base + (index < extra)
+        spans.append((start, rows))
+        start += rows
+    return spans
+
+
+def _wrap_verify_forward(fn):
+    """mlx-vlm's ``verify_forward`` (the call unsloth-zoo's engine verifies a draft with) splits a block wider than
+    ``DECODE_BLOCK_SIZE`` into 8-row chunks plus the remainder. On the fused Qwen4 runtime a chunk of two or more rows
+    runs oMLX's row-exact verify, but a one-row chunk under speculation takes the verify arithmetic, not the decode
+    step's, and every later row inherits the difference (a 9-row block flipped greedy picks on Metal). A wider block
+    of the fused model is split evenly instead, every chunk two rows or more; everything else is mlx-vlm's call."""
+    if getattr(fn, "_unsloth_qwen4_fused", False):
+        return fn
+    common = sys.modules[fn.__module__]
+
+    @wraps(fn)
+    def verify_forward(model, inputs, cache, **kwargs):
+        block = getattr(common, "DECODE_BLOCK_SIZE", None)
+        length = inputs.shape[1] if getattr(inputs, "ndim", 0) == 2 else 0
+        if (
+            block is None
+            or length <= block
+            or type(model).__module__ != _VLM_PACKAGE + ".language"
+            or not _is_fused(sys.modules.get(_VLM_PACKAGE))
+        ):
+            return fn(model, inputs, cache, **kwargs)
+        transaction = common.start_speculative_cache(cache, length)
+        try:
+            outputs = [
+                model(inputs[:, start : start + rows], cache = cache, **kwargs)
+                for start, rows in _verify_spans(length, block)
+            ]
+            hidden = outputs[0].hidden_states
+            return (
+                common.LanguageModelOutput(
+                    logits = None
+                    if outputs[0].logits is None
+                    else common.mx.concatenate([out.logits for out in outputs], axis = 1),
+                    hidden_states = None
+                    if hidden is None
+                    else [
+                        common.mx.concatenate(parts, axis = 1)
+                        for parts in zip(*(out.hidden_states for out in outputs))
+                    ],
+                    shared_kv_states = outputs[-1].shared_kv_states,
+                ),
+                transaction,
+            )
+        except BaseException:
+            transaction.abort()
+            raise
+
+    verify_forward._unsloth_qwen4_fused = True
+    return verify_forward
+
+
+def _patch_vlm_verify_forward() -> None:
+    try:
+        common = importlib.import_module("mlx_vlm.speculative.common")
+    except Exception:  # noqa: BLE001
+        return
+    if all(
+        hasattr(common, name)
+        for name in ("verify_forward", "start_speculative_cache", "LanguageModelOutput", "mx")
+    ):
+        common.verify_forward = _wrap_verify_forward(common.verify_forward)
+
+
 # mlx-vlm's drafter for Qwen4's native MTP head (mtp.* tensors), which unsloth-zoo's native_mtp_drafter builds.
 _MTP_DRAFTER = "mlx_vlm.speculative.drafters.qwen4_exp_mtp"
 
@@ -694,6 +770,7 @@ def _patch_mlx_vlm() -> bool:
         _select_vlm_qwen4_exp(False)
     elif hasattr(vlm_utils, "get_model_and_args"):
         vlm_utils.get_model_and_args = _wrap_get_model_and_args(vlm_utils.get_model_and_args)
+        _patch_vlm_verify_forward()
     try:
         cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
     except Exception:  # noqa: BLE001

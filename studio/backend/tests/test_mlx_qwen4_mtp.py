@@ -219,21 +219,35 @@ def test_greedy_speculative_output_equals_plain(monkeypatch, packs, fused, pack)
     assert 0 < draft.draft_n_accepted < draft.draft_n
 
 
-def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs):
+@pytest.mark.parametrize("width, spans", [(6, [6]), (9, [5, 4]), (17, [6, 6, 5])])
+def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs, width, spans):
     """A verify block on the fused runtime, run as unsloth-zoo's engine runs it (mlx-vlm's ``verify_forward``),
     arms oMLX's row-exact mode, so every row's logits equal its serial decode step's bit for bit. Multi-row
     arithmetic differs from one-row decode at the last bit, which flips a greedy pick wherever the target's top two
     logits are that close (Qwen4-35B: MTP on and off diverged on a 4096-token prompt); the rigged table hides it."""
+    import mlx_vlm.speculative.common as common
     from mlx_vlm.models.cache import make_prompt_cache
-    from mlx_vlm.speculative.common import verify_forward
     from mlx_vlm.utils import load_model
 
     _serve(monkeypatch, True)
+    verify_forward = common.verify_forward  # as unsloth-zoo's engine binds it, after Studio's patch
     model = load_model(packs / "vlm")
+    if mx.metal.is_available():
+        # As the released packs run: the row-exact kernels serve bfloat16 / float16 rows (CPU MLX gathers experts in
+        # float32 only, and there every row is its own one-row call).
+        model.set_dtype(mx.bfloat16)
     lm = model.language_model
     shims = sys.modules[_PACKAGE + "._omlx.shims"]
     prompt = mx.array(np.random.default_rng(1).integers(2, 512, (1, 30)))
-    block = mx.array(np.random.default_rng(2).integers(2, 512, (1, 6)))
+    block = mx.array(np.random.default_rng(2).integers(2, 512, (1, width)))
+    calls = []
+    native = type(lm).__call__
+
+    def recorded(self, inputs, *args, **kwargs):
+        calls.append(inputs.shape[1])
+        return native(self, inputs, *args, **kwargs)
+
+    monkeypatch.setattr(type(lm), "__call__", recorded)
 
     def prefilled():
         cache = make_prompt_cache(lm)
@@ -241,10 +255,15 @@ def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs):
         return cache
 
     cache = prefilled()
+    calls.clear()
     serial = mx.concatenate(
         [lm(block[:, i : i + 1], cache = cache).logits[:, -1:] for i in range(block.shape[1])], axis = 1
     )
-    out, transaction = verify_forward(lm, block, prefilled())
+    cache = prefilled()
+    calls.clear()
+    out, transaction = verify_forward(lm, block, cache)
+    # mlx-vlm's 8-row stride would leave a one-row tail; every chunk is two rows or more.
+    assert calls == spans, calls
     assert not shims.is_row_exact_armed()
     mx.eval(serial, out.logits)
     transaction.abort()

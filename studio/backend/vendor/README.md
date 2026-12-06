@@ -186,7 +186,9 @@ step's, which flips a greedy pick wherever the top two logits are that close. `s
 row-exact branch of oMLX's `qwen35_verify_qmm.apply_verify_qmm_patch` (its fast verify kernels are not vendored); it
 wraps `nn.QuantizedLinear.__call__` when the fused model is built, marked so unsloth-zoo's pinned scopes still see the
 stock call, and changes nothing outside an armed verify. `UNSLOTH_MLX_QWEN4_ROW_EXACT=0` keeps the multi-row
-arithmetic.
+arithmetic. A one-row call under speculation is not a decode step to the vendored model, so
+`core/inference/mlx_qwen4_moe.py` also splits a fused verify block wider than mlx-vlm's `DECODE_BLOCK_SIZE` evenly
+(9 rows as 5 + 4) instead of leaving mlx-vlm's one-row tail.
 
 `omlx_qwen4_exp/hc_projection.py` gains `stock_quantized_linear`, which `hc_fused._quantized_ok` and
 `compatible_projections` use in place of `type(projection) is nn.QuantizedLinear`. Studio holds unsloth-zoo's
