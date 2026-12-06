@@ -19,5 +19,5 @@ def require_fake_cuda_ops(mode):
             probe.reshape(-1)[:1] * 2.0
     except RuntimeError as error:
         if _CPU_ONLY in str(error):
-            pytest.skip("ops over fake CUDA tensors need a CUDA-built torch; this one is CPU-only")
+            pytest.skip(reason = "fake CUDA ops need a CUDA-built torch; this is CPU-only")
         raise
