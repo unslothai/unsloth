@@ -12335,8 +12335,7 @@ def _gc_keep_layers_env():
 
 
 def _gc_keep_max_bytes(device = None):
-    """UNSLOTH_GC_KEEP_MAX_GB caps the bytes "auto" spends on kept layer activations: a number is GB, "N%" a share
-    of the card's total memory. None when unset (no cap beyond free VRAM). Explicit counts are not capped."""
+    """Byte cap on "auto"'s kept activations: GB, or "N%" of the card's memory. Explicit counts are not capped."""
     value = os.environ.get("UNSLOTH_GC_KEEP_MAX_GB", "").strip().lower()
     if value == "":
         return None

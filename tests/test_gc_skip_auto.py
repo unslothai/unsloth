@@ -1471,7 +1471,6 @@ def test_keep_max_gb_caps_the_auto_budget(monkeypatch, cap, kept_long, kept_shor
         monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap)
     model, planner = _planned(monkeypatch, ns, 4 * gib + (1 << 20), [gib // 16] * 8, target_batch = 4)
     assert len(planner.kept) == kept_long, planner.kept
-    # Shorter batches re-size within the same cap.
     assert planner.sizing is not None and planner.count_for(1, 16) == kept_short
     _backward(model)
     model(torch.zeros(1, 16, 4))
@@ -1543,8 +1542,6 @@ def test_default_plan_prints_its_decision_once(monkeypatch, capsys, cap):
 
 @pytest.mark.parametrize("other_gib", [0, 3, 6])
 def test_auto_plan_leaves_room_for_other_processes_on_a_shared_card(monkeypatch, other_gib):
-    """Real usable_cuda_bytes over a faked mem_get_info: another process's memory is never planned into, and the
-    kept activations plus the measured step stay at least the margin below what the card has left."""
     ns, found = _load()
     gib = 1 << 30
     total = 12 * gib
@@ -1558,7 +1555,6 @@ def test_auto_plan_leaves_room_for_other_processes_on_a_shared_card(monkeypatch,
     )
     real_usable = ns["usable_cuda_bytes"]
     _fake_card(monkeypatch, total, [0], other = other_gib * gib)
-    # Own allocations count against free memory too.
     monkeypatch.setattr(
         torch.cuda,
         "mem_get_info",
