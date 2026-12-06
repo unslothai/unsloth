@@ -599,7 +599,6 @@ def test_scan_checkpoints_names_the_gguf_a_gguf_run_trained_on(tmp_path, monkeyp
 
 
 def _write_safetensors(path: Path, shapes: dict) -> int:
-    """A header-only valid safetensors file of float32 zeros; returns the parameter count."""
     header, offset, params = {}, 0, 0
     for name, shape in shapes.items():
         count = 1

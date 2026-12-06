@@ -263,9 +263,7 @@ _SAFETENSORS_HEADER_MAX = 64 * 1024 * 1024
 
 
 def adapter_weight_stats(adapter_dir: Path) -> Tuple[Optional[int], Optional[int]]:
-    """(parameter count, file bytes) of a run's adapter weights, read from the safetensors header only.
-
-    The Export page sizes an adapter export from these instead of a fixed guess. (None, None) if unreadable."""
+    """(parameter count, file bytes) of a run's adapter weights, from the safetensors header only; (None, None) if unreadable."""
     for name in _ADAPTER_WEIGHT_FILES:
         weights = adapter_dir / name
         try:
@@ -341,7 +339,6 @@ def scan_checkpoints(
 
     Returns:
         [(model_name, [(display_name, checkpoint_path, loss), ...], metadata), ...]
-        metadata keys (optional): base_model, peft_type, lora_rank, adapter_params, adapter_bytes.
         First entry is the main adapter (loss mirrors the highest-step checkpoint)
         only when the run has a final save. Numbered checkpoints are sorted
         by numeric step descending; non-numbered checkpoint-* dirs keep the

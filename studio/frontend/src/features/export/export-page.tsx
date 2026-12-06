@@ -808,7 +808,6 @@ export function ExportPage() {
                 params: selectedModelData?.adapter_params,
                 bytes: selectedModelData?.adapter_bytes,
                 rank: loraRank,
-                // estimateMethod "lora" under the GGUF method = the GGUF LoRA target.
                 ggufOuttype:
                   exportMethod === "gguf" || loraAsGguf
                     ? loraGgufOuttype

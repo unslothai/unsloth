@@ -10,8 +10,7 @@ import {
 } from "../src/features/export/constants.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-// Qwen3-0.6B rank 8 on all linear layers: 28 x 180,224 = 5,046,272 adapter parameters in a 20,236,458-byte
-// fp32 file; the Q8_0 GGUF LoRA Studio wrote on a Mac was 7,969,056 bytes, the old fixed label said "~100 MB".
+// Qwen3-0.6B, rank 8 on all linear layers; the Q8_0 GGUF LoRA measured 7,969,056 bytes.
 const PARAMS = 5_046_272;
 const FILE_BYTES = 20_236_458;
 
@@ -20,7 +19,6 @@ test("a GGUF LoRA is sized from the adapter's parameter count and output type", 
   assert.ok(q8 != null && Math.abs(q8 - 7_969_056) / 7_969_056 < 0.1, String(q8));
   assert.equal(estimateAdapterBytes({ params: PARAMS, rank: 8, ggufOuttype: "f16" }), PARAMS * 2);
   assert.equal(estimateAdapterBytes({ params: PARAMS, rank: 8, ggufOuttype: "f32" }), PARAMS * 4);
-  // Rank a multiple of 32: both LoRA matrices quantize to Q8_0.
   assert.equal(
     estimateAdapterBytes({ params: 3200, rank: 32, ggufOuttype: "q8_0" }),
     3400,

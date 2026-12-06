@@ -271,17 +271,14 @@ export function buildQuantSizeLabels(
 export const MOE_GGUF_ADAPTER_HINT =
   "This adapter trains MoE expert weights. If your llama.cpp cannot convert those yet, the export stops and says so; the full-model GGUF export works either way.";
 
-/** What the Export page knows about the run's adapter weights (from /api/models/checkpoints). */
 export interface AdapterSizeInfo {
   params?: number | null;
   bytes?: number | null;
   rank?: number | null;
-  /** Set when the adapter is written as a GGUF LoRA (q8_0 / f16 / bf16 / f32). */
   ggufOuttype?: string | null;
 }
 
-// Q8_0 packs 32 values in 34 bytes along a row. lora_A rows run along the hidden size, lora_B rows are
-// rank long: a rank that is not a multiple of 32 leaves lora_B at F16 (about half the adapter).
+// lora_A always quantizes to Q8_0; lora_B (rank-long rows) only when rank is a multiple of 32.
 function loraGgufBytesPerParam(outtype: string, rank: number | null | undefined): number | null {
   switch (outtype.toLowerCase()) {
     case "q8_0":
@@ -296,7 +293,6 @@ function loraGgufBytesPerParam(outtype: string, rank: number | null | undefined)
   }
 }
 
-/** Adapter export size: the GGUF LoRA from the parameter count, a safetensors copy from the file size. */
 export function estimateAdapterBytes(adapter: AdapterSizeInfo | null | undefined): number | null {
   if (!adapter) {
     return null;
@@ -338,7 +334,6 @@ export function getEstimatedSize(
     if (adapterBytes != null) {
       return `~${formatBytes(adapterBytes)}`;
     }
-    // Unknown adapter (older server, model source): bounded by LoRA rank, not the base model size.
     return "~100 MB";
   }
   return "";
