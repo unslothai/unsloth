@@ -1889,15 +1889,23 @@ def _unused_vote_enabled():
     )
 
 
-def _vote_used_params(group, params):
-    """Per param: did any data-parallel rank produce a gradient (MAX all-reduce over the reduce-scatter and,
-    under HSDP, replicate groups). All True when UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE=0 or no group exists."""
+def _vote_flags(group, params):
+    """Launch the per param "did any data-parallel rank produce a gradient" MAX all-reduce over the reduce-scatter
+    and, under HSDP, replicate groups. Returns the flags tensor (not read back), or None when
+    UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE=0 or no group exists (every param counts as used)."""
     if not params or not _unused_vote_enabled():
-        return [True] * len(params)
+        return None
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_initialized():
-        return [True] * len(params)
+        return None
+    mesh = getattr(group, "mesh_info", None)
+    shard = getattr(mesh, "reduce_scatter_process_group", None) or getattr(
+        mesh, "shard_process_group", None
+    )
+    pgs = [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
+    if not pgs:
+        return None
     flags = []
     for p in params:
         unsharded = getattr(p, "_unsharded_param", None)
@@ -1910,17 +1918,104 @@ def _vote_used_params(group, params):
         )
     device = getattr(group, "device", None) or torch.device("cpu")
     used = torch.tensor(flags, dtype = torch.int32, device = device)
-    mesh = getattr(group, "mesh_info", None)
-    shard = getattr(mesh, "reduce_scatter_process_group", None) or getattr(
-        mesh, "shard_process_group", None
-    )
-    pgs = [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
-    if not pgs:
-        return [True] * len(params)
     for pg in pgs:
         dist.all_reduce(used, op = dist.ReduceOp.MAX, group = pg)
     FSDP2_UNUSED_VOTES[0] += 1
+    return used
+
+
+def _vote_used_params(group, params):
+    """Per param: did any data-parallel rank produce a gradient. Reads the vote back at once (a host sync)."""
+    used = _vote_flags(group, params)
+    if used is None:
+        return [True] * len(params)
     return [bool(u) for u in used.tolist()]
+
+
+def _unused_vote_defer():
+    return os.environ.get("UNSLOTH_FSDP2_UNUSED_VOTE_DEFER", "1").strip().lower() not in (
+        "0",
+        "false",
+        "off",
+        "no",
+    )
+
+
+# Votes launched in post_backward, read back together once per backward by an autograd final callback, so the
+# backward does not stall on a device to host copy per MoE layer.
+_PENDING_UNUSED_VOTES = []
+_UNUSED_VOTE_CALLBACK = [None]  # graph task the read back is queued on
+
+
+def _resolve_unused_votes():
+    _UNUSED_VOTE_CALLBACK[0] = None
+    pending = _PENDING_UNUSED_VOTES[:]
+    del _PENDING_UNUSED_VOTES[:]
+    if not pending:
+        return
+    tensors = [used for used, _ in pending]
+    if len({t.device for t in tensors}) == 1:
+        flat = torch.cat(tensors).tolist()
+    else:
+        flat = [u for t in tensors for u in t.tolist()]
+    offset = 0
+    for used, filled in pending:
+        votes = flat[offset : offset + used.numel()]
+        offset += used.numel()
+        for index, p, had_grad in filled:
+            if votes[index]:
+                FSDP2_UNUSED_ZERO_FILLS[0] += 1
+                continue
+            # No rank routed it: drop the zero gradient the reduce-scatter wrote, as if it never took part.
+            # An earlier micro-batch's sharded gradient plus zero is that gradient, so it stays.
+            FSDP2_UNUSED_SKIPPED[0] += 1
+            if not had_grad:
+                p.sharded_param.grad = None
+
+
+def _defer_unused_vote(group, params):
+    """Zero fill every param this rank left without a gradient (every rank does the same, so the reduce-scatter
+    stays aligned without knowing the vote) and queue the read back of the vote for the end of backward."""
+    if not params:
+        return True
+    from torch.autograd import Variable
+
+    task = torch._C._current_graph_task_id()
+    if task == -1:
+        return False  # not inside backward: no final callback to defer to
+    if any(
+        getattr(getattr(p, "sharded_param", None), "_post_accumulate_grad_hooks", None)
+        for p in params
+    ):
+        return False  # a hook would see the provisional zero gradient
+    missing = []
+    for index, p in enumerate(params):
+        unsharded = getattr(p, "_unsharded_param", None)
+        if (
+            unsharded is None
+            or not unsharded.requires_grad
+            or unsharded.grad is not None
+            or getattr(p, "unsharded_accumulated_grad", None) is not None
+        ):
+            continue
+        missing.append((index, p, unsharded, p.sharded_param.grad is not None))
+    used = _vote_flags(group, params)
+    if used is None:
+        for _, _, unsharded, _ in missing:
+            unsharded.grad = torch.zeros_like(unsharded)
+            FSDP2_UNUSED_ZERO_FILLS[0] += 1
+        return True
+    if not missing:
+        return True  # every param has a local gradient, so nothing depends on the vote
+    if _UNUSED_VOTE_CALLBACK[0] != task:
+        Variable._execution_engine.queue_callback(_resolve_unused_votes)
+        _UNUSED_VOTE_CALLBACK[0] = task
+    for _, _, unsharded, _ in missing:
+        unsharded.grad = torch.zeros_like(unsharded)
+    _PENDING_UNUSED_VOTES.append(
+        (used, [(index, p, had_grad) for index, p, _, had_grad in missing])
+    )
+    return True
 
 
 def _patch_zero_unused_expert_grads():
@@ -1937,6 +2032,8 @@ def _patch_zero_unused_expert_grads():
         if getattr(self, "_unsloth_zero_unused", False) and getattr(self, "reduce_grads", False):
             params = list(getattr(self, "fsdp_params", ()))
             # A param no rank routed keeps grad None (AdamW skips it, as in one process); the vote keeps ranks agreed.
+            if _unused_vote_defer() and _defer_unused_vote(self, params):
+                return original(self, *args, **kwargs)
             used = _vote_used_params(self, params)
             for p, routed in zip(params, used):
                 unsharded = getattr(p, "_unsharded_param", None)
