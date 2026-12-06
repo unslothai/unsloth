@@ -111,7 +111,9 @@ def test_navigate_refuses_the_port_this_studio_listens_on(monkeypatch):
         ("http://[::1]:5173/", "http://[::1]:5173/"),
     ],
 )
-def test_navigate_leaves_grantable_addresses_to_the_panel_without_a_lookup(monkeypatch, url, opened):
+def test_navigate_leaves_grantable_addresses_to_the_panel_without_a_lookup(
+    monkeypatch, url, opened
+):
     monkeypatch.setattr(
         tools_mod, "_validate_and_resolve_host", lambda host, port: pytest.fail(host)
     )

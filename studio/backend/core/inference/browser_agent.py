@@ -737,7 +737,10 @@ def _workspace_file_request(path: str, session_id: Optional[str]) -> dict:
 
 
 def normalize_navigation_url(
-    raw: Any, website_policy: Optional[dict], *, redirect: bool = False
+    raw: Any,
+    website_policy: Optional[dict],
+    *,
+    redirect: bool = False,
 ) -> str:
     """The http(s) URL to open, or ValueError saying why it may not be opened."""
     from .tools import _validate_and_resolve_host
@@ -979,7 +982,9 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
             _is_private_lan_literal(host)
             and result.get("approved_lan_origin") == f"{parsed.scheme}://{parsed.netloc}"
         )
-        problem = _studio_port_problem(url) if _is_loopback(host) or approved_lan else _host_problem(host)
+        problem = (
+            _studio_port_problem(url) if _is_loopback(host) or approved_lan else _host_problem(host)
+        )
         if problem:
             return (
                 f"Error: the page went to {problem}, so its content is withheld. "
