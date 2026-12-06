@@ -397,3 +397,56 @@ def test_a_failed_idle_compile_schedule_never_fails_the_render(resident, monkeyp
     monkeypatch.setattr(found, "schedule", boom)
     video_batch_compile.release(state, None, None)
     video_batch_compile.close(state)
+
+
+def test_a_render_stops_an_idle_compile_waiting_on_other_work_without_freeze(resident, monkeypatch):
+    from core.inference import diffusion_bg_compile
+
+    monkeypatch.setenv(diffusion_bg_compile.FREEZE_ENV, "0")
+    busy = [1]
+    monkeypatch.setattr(video_batch_compile, "_work_in_flight", lambda: busy[0])
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    state = _state(dit)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    video_batch_compile.release(state, None)
+    shapes = video_batch_compile.shapes(state)
+    time.sleep(0.3)
+    held: list = []
+    holder = threading.Thread(
+        target = lambda: held.append(video_batch_compile.hold(state)), daemon = True
+    )
+    holder.start()
+    holder.join(5.0)
+    try:
+        assert not holder.is_alive() and held and held[0][1] is True
+    finally:
+        busy[0] = 0
+        holder.join(5.0)
+    video_batch_compile.release(state, held[0] if held else None)
+    _wait(shapes)
+    assert video_batch_compile.ready_sizes(state, KEY) == frozenset(video_batch_compile.SIZES)
+
+
+def test_work_arriving_during_the_idle_grace_still_holds_the_compile(resident, monkeypatch):
+    monkeypatch.setenv(video_batch_compile.IDLE_ENV, "0.4")
+    busy = [0]
+    monkeypatch.setattr(video_batch_compile, "_work_in_flight", lambda: busy[0])
+    log: list = []
+    dit = _dit(log)
+    _solo(dit)
+    state = _state(dit)
+    solo_graphs = len(log)
+    with video_batch_compile.recording(state, KEY):
+        _solo(dit)
+    video_batch_compile.release(state, None)
+    shapes = video_batch_compile.shapes(state)
+    time.sleep(0.1)
+    busy[0] = 1
+    time.sleep(1.0)
+    assert len(log) == solo_graphs and video_batch_compile.ready_sizes(state, KEY) == frozenset()
+    busy[0] = 0
+    _wait(shapes)
+    assert video_batch_compile.ready_sizes(state, KEY) == frozenset(video_batch_compile.SIZES)

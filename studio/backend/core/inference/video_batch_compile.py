@@ -373,10 +373,23 @@ def _make_idle_compile() -> Any:
             self.samples = list(calls)
 
         def _boundary(self) -> None:
-            # Idle means no request at all, not only no video render (an image or chat request counts too).
-            while not self._closed.is_set() and _work_in_flight() > 0:
-                self._closed.wait(_WORK_POLL_S)
-            super()._boundary()
+            # Idle means no request at all (an image or chat request counts too), rechecked after every grace park.
+            while True:
+                super()._boundary()
+                if _work_in_flight() <= 0:
+                    return
+                self._park_for_work()
+
+        def _park_for_work(self) -> None:
+            # Parked, so a render's pause() returns at once even without a freeze (Python 3.11, FREEZE_ENV=0).
+            with self._cv:
+                self._parked = True
+                self._cv.notify_all()
+                try:
+                    while not self._closed.is_set() and _work_in_flight() > 0:
+                        self._cv.wait(_WORK_POLL_S)
+                finally:
+                    self._parked = False
 
         def _run(self) -> None:
             try:
