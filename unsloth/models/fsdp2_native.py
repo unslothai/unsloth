@@ -1010,10 +1010,8 @@ def _drop_packed_state_caches(model, params):
 def _restore_offloaded_replicated(model, params, device):
     """Offloaded packed blocks kept replicated come back as the layer's own storage: moved by _place_replicated
     instead, a rollout would keep a second device copy as its "host" copy. They go straight to the shard device:
-    home (where the blocks were before the offload) can be another GPU (prepared on cuda:0, sharded onto
-    cuda:LOCAL_RANK) or a GPU when the mesh is the CPU, and copying through it would allocate the whole replicated
-    weight there from every rank. A host copy an earlier rollout kept is dropped (no offload follows in a
-    multi-rank world)."""
+    home can be cuda:0 while the shard device is cuda:LOCAL_RANK or the CPU, and every rank would allocate the
+    whole weight there."""
     try:
         from .gguf_packed import _GGUF_OFFLOADED_LAYERS, _restore_gguf_packed, _set_type_tag
     except ImportError:
@@ -1026,7 +1024,7 @@ def _restore_offloaded_replicated(model, params, device):
             continue
         home = module.__dict__.get("_unsloth_gguf_packed_home")
         if home is None or _same_device(home, device):
-            # Same device: the original restore (codes keyed on home stay valid). No home: drops a kept host copy.
+            # No home: drops a host copy an earlier rollout kept (no offload follows in a multi-rank world).
             restored += _restore_gguf_packed(module)
             continue
         with torch.inference_mode(False), torch.no_grad():

@@ -572,8 +572,7 @@ _OPS = torch.ops.unsloth.__dict__ if hasattr(torch, "ops") else {}
 _NORM_EPOCH_BUMPS = _OPS.setdefault("_dora_norm_epoch_bumps", weakref.WeakSet())
 _NORM_EPOCH_BUMPS.add(_bump_norm_epoch)
 if _NORM_CACHE or "_dora_norm_impl" not in _OPS:
-    # A copy loaded with the cache off (UNSLOTH_DORA_NORM_CACHE=0) has no optimizer step hook: graphs traced by a
-    # caching copy keep that copy's hooked cache instead of an unhooked one that misses fused / .data steps.
+    # A cache-off copy has no optimizer step hook: never rebind a caching copy's impl to it.
     _OPS["_dora_norm_impl"] = _cached_norm
 _HAS_NORM_OP = bool(_OPS.get("_dora_norm_ready", False))
 # A CUDA graph replay would skip the Python check and keep returning the norm of the captured step, so the op is
