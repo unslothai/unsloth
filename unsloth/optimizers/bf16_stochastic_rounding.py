@@ -1872,11 +1872,12 @@ class _MuonRounding:
         self.seed = seed
 
     def covers(self, p):
-        return id(p) in self.tracked and p.dtype == torch.bfloat16 and not _is_dtensor(p)
+        # DTensors (FSDP2 shards): Muon rounds the row-sharded ones per local shard, AdamW elementwise.
+        return id(p) in self.tracked and p.dtype == torch.bfloat16
 
     def track(self, params):
         for p in params:
-            if id(p) not in self.tracked and _tracked(p):
+            if id(p) not in self.tracked and _tracked(p, dtensor = True):
                 self.tracked[id(p)] = len(self.tracked)
 
     @staticmethod
@@ -2030,10 +2031,7 @@ def enable_bf16_stochastic_rounding(
     if kind is None:
         return 0
     params = [
-        p
-        for group in optimizer.param_groups
-        for p in group["params"]
-        if _tracked(p, dtensor = kind != "muon")
+        p for group in optimizer.param_groups for p in group["params"] if _tracked(p, dtensor = True)
     ]
     if not params:
         return 0
