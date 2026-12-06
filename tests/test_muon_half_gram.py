@@ -602,3 +602,20 @@ def test_tile_config_lookup_matches_a_disk_cached_config():
         "T", (), {"configs": configs, "cache": {(16, 32, 1, False, "torch.bfloat16"): restored}}
     )()
     assert M._half_gram_config(type("K", (), {"_syrk": syrk})(), (16, 32, 1, False)) == 1
+
+
+def test_agreed_stacks_keep_the_kernel_after_a_rank_local_failure_elsewhere(monkeypatch):
+    """A later failure outside the agreement (distributed_ns, another shape) breaks the kernel on one rank only;
+    the stacks every rank agreed on must keep it there too, or the replicas split."""
+    M = _load()
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    _two_ranks(monkeypatch)
+    Y = _wide(4096)
+    kernel = type("K", (), {"newton_schulz_sym": staticmethod(lambda box, *a: box.pop())})()
+    M._HALF_GRAM_AGREED_KERNEL.append(kernel)
+    M._HALF_GRAM_BROKEN.append("a rank-local failure elsewhere")
+    state = M._half_gram_replicas({M._half_gram_key(Y): True}, set())
+    with torch.no_grad(), state:
+        assert M._use_half_gram(Y, torch.bfloat16)
+        assert M._half_gram_ns([Y], CO, 5) is Y

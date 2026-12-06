@@ -119,6 +119,9 @@ _HALF_GRAM_PAUSED = threading.local()
 _HALF_GRAM_OOM_SEEN = []
 # Set on every rank when an agreement saw the kernel lost on any rank: no optimizer's replicas take it after.
 _HALF_GRAM_REPLICAS_OFF = []
+# The kernel module agreed stacks run on: a later rank-local failure elsewhere (distributed_ns, another shape) marks
+# _HALF_GRAM_BROKEN on that rank only, so agreed stacks must not read it.
+_HALF_GRAM_AGREED_KERNEL = []
 
 
 def _half_gram_kernel():
@@ -352,6 +355,8 @@ def _agree_half_gram(table, wanted, pg, device):
                     "Unsloth: Muon half-Gram could not pin the agreed tile config; set UNSLOTH_MUON_HALF_GRAM=0."
                 )
         table[key] = agreed
+        if agreed and not _HALF_GRAM_AGREED_KERNEL:
+            _HALF_GRAM_AGREED_KERNEL.append(kernel)
     return table
 
 
@@ -376,7 +381,7 @@ def _use_half_gram(Y, dtype):
     if _capturing(Y.device):
         return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
     if _replica_ranks():
-        return _agreed_half_gram(Y) and _half_gram_kernel() is not None
+        return bool(_agreed_half_gram(Y))
     if mode != "force":
         rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
@@ -390,17 +395,18 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
     this call only. Out of memory after the input is consumed propagates.
     Replicas: a rank-local fallback would split them, so OOM retries once, then propagates."""
     if _replica_ranks():
+        kernel = _HALF_GRAM_AGREED_KERNEL[0] if _HALF_GRAM_AGREED_KERNEL else _half_gram_kernel()
         out = None
         try:
-            out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
+            out = kernel.newton_schulz_sym(box, ns_coefficients, ns_steps)
         except torch.cuda.OutOfMemoryError:
             if not box:
                 raise
-            _half_gram_kernel()._drop_tuner_args()
+            kernel._drop_tuner_args()
         if out is None:
             # Retry outside the handler: its traceback would keep the failed Gram buffers alive.
             torch.cuda.empty_cache()
-            out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
+            out = kernel.newton_schulz_sym(box, ns_coefficients, ns_steps)
         _HALF_GRAM_CALLS["triton"] += 1
         return out
     try:
