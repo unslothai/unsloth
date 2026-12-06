@@ -6609,7 +6609,7 @@ def _async_grpo_gguf_merged_sync(
     )
     if not packed:
         # vLLM rejects transformers 5 runtime names (Mixtral's fused mlp.experts.*): send the checkpoint's.
-        # TRL's walk also skips the persistent buffers vLLM loads as weights (router bias, layer_scalar).
+        # TRL's walk skips the persistent buffers vLLM loads as weights.
         if sharded:
             return
         if (

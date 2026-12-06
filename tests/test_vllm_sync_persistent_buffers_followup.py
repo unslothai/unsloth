@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Persistent buffers in the merged vLLM sync: root-level buffers of a PEFT-wrapped model, buffers shared
-# by two modules, frozen buffers skipped after the first sync, and the async refit carrying them.
-
 import copy
 import os
 import types
@@ -112,7 +109,6 @@ def test_frozen_sync_skips_unchanged_buffers_and_resends_mutated_ones(monkeypatc
         model.base_model.model.model.layers[1].mlp.scale.add_(1.0)
     third = _sent(owner, model, target)
     assert [n for n in third if n.endswith("mlp.scale")] == ["model.layers.1.mlp.scale"]
-    # A new receiver starts from scratch.
     assert {"model.layers.0.mlp.scale", "model.layers.1.mlp.scale"} <= set(
         _sent(owner, model, object())
     )
