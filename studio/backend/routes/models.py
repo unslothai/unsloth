@@ -1509,6 +1509,9 @@ _MODEL_WEIGHT_EXTENSIONS = (".safetensors", ".bin", ".pt", ".pth", ".gguf")
 
 
 def _get_model_size_bytes(model_name: str, hf_token: HfTokenArg = None) -> Optional[int]:
+    # A local folder is no Hub repo id: asking the Hub only logged a misleading "Repo id must use ..." warning.
+    if is_local_path(model_name):
+        return None
     try:
         from huggingface_hub import HfApi
 
