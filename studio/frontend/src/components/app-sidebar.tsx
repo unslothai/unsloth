@@ -6058,7 +6058,7 @@ export function AppSidebar() {
                   >
                     <defs>
                       <filter id="sidebar-sloth-outline">
-                        <feMorphology in="SourceAlpha" operator="dilate" radius="0.6" result="grown" />
+                        <feMorphology in="SourceAlpha" operator="dilate" radius="0.85" result="grown" />
                         <feFlood floodColor="#fff" />
                         <feComposite in2="grown" operator="in" />
                         <feMerge>
