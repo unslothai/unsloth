@@ -71,6 +71,39 @@
 }
 
 @layer components {
+	/* The bar and the first marker start at the same inset. Wrapped labels keep their gutter. */
+	.context-row-label {
+		position: relative;
+		display: block;
+		padding-inline-start: calc(4 * var(--spacing));
+	}
+	summary.context-row-label {
+		list-style: none;
+	}
+	summary.context-row-label::-webkit-details-marker {
+		display: none;
+	}
+	.context-row-marker,
+	summary.context-row-label::before {
+		position: absolute;
+		inset-inline-start: 0;
+		inset-block-start: 0.5lh;
+		width: calc(2 * var(--spacing));
+		height: calc(2 * var(--spacing));
+		translate: 0 -50%;
+	}
+	summary.context-row-label::before {
+		content: "";
+		background-color: var(--muted-foreground);
+		clip-path: polygon(0 0, 100% 50%, 0 100%);
+	}
+	summary.context-row-label:dir(rtl)::before {
+		scale: -1 1;
+	}
+	details[open] > summary.context-row-label::before {
+		clip-path: polygon(0 0, 100% 0, 50% 100%);
+	}
+
 	.media-header-layout {
 		/* Header column, settings rail and resize handle share this boundary. */
 		--media-header-min-width: calc(14rem * var(--ui-space-scale, 1) + var(--studio-chat-header-right-inset, var(--studio-window-control-inset, 0px)));

@@ -6481,6 +6481,46 @@ def test_breakdown_does_not_price_tools_omitted_after_an_assistant_reply():
     assert parts == {"system": 4, "tools": 0, "messages": 20, "tool_names": ["t"]}
 
 
+def test_breakdown_attributes_only_selected_context_and_preserves_the_total():
+    memory = "selected memory"
+    skills = "selected skills"
+    messages = [
+        {"role": "system", "content": "policy\n\n" + memory},
+        {"role": "user", "content": memory},
+    ]
+    tools = [{"function": {"name": name}} for name in ("python", "docs")]
+
+    def count(
+        candidate,
+        active,
+        *,
+        include_system = True,
+        omit_text = None,
+    ):
+        instruction = skills if active else ""
+        if omit_text:
+            instruction, candidate = inference_route._omit_context_section(
+                instruction, candidate, omit_text
+            )
+        return len(instruction) + sum(len(m["content"]) for m in candidate) + 8 * len(active or [])
+
+    total, parts = inference_route._count_breakdown(
+        count,
+        messages,
+        tools,
+        memory,
+        [skills],
+        {"active_names": ["docs"], "servers": ["Docs"], "deferred_names": ["search"]},
+    )
+    assert total == parts["tools"] + parts["system"] + parts["messages"]
+    assert parts["memory_tokens"] == len(memory) + 2
+    assert parts["skill_tokens"] == len(skills)
+    assert parts["mcp_tokens"] == 8
+    assert parts["messages"] == len(memory)
+    assert parts["mcp_names"] == ["docs"]
+    assert parts["deferred_mcp_names"] == ["search"]
+
+
 def test_chat_count_tokens_breakdown_returns_the_full_prompt_it_priced(monkeypatch):
     # /context's prompt view: the full render, never one of the breakdown's prefixes.
     _count_tokens_backend(monkeypatch, count = 5)
@@ -6792,6 +6832,47 @@ def test_chat_count_tokens_prices_cached_mcp_schemas(tmp_path, monkeypatch):
     assert (
         "mcp__s1__lookup" in names
     ), "a cached MCP schema is in the completion's prompt, so it must be in the count"
+
+
+def test_chat_count_reports_memory_skills_and_only_rendered_mcp_tools(tmp_path, monkeypatch):
+    from core import chat_memory
+    from core.inference import tools as tools_mod
+
+    _count_tokens_backend(monkeypatch, supports_tools = True)
+    model = inference_route.get_llama_cpp_backend()
+    model.count_chat_tokens = lambda msgs, _sys, tools, **kw: (
+        sum(len(m["content"].split()) for m in msgs) + 40 * len(tools or []) + 3
+    )
+    monkeypatch.setattr(chat_memory, "context", lambda *_: {"text": "one stored fact"})
+    monkeypatch.setattr(inference_route, "_skill_tool_tip", lambda **_: "sample skill catalog")
+    monkeypatch.setattr(inference_route, "_select_request_tools", _select_only("read_skill"))
+    _enabled_mcp_server(
+        tmp_path,
+        monkeypatch,
+        cached = [
+            *MCP_TOOL_PAYLOAD,
+            {**MCP_TOOL_PAYLOAD[0], "name": "scan"},
+        ],
+    )
+    # A deterministic listing with one deferred schema, using the real server scope/cache.
+    monkeypatch.setattr(tools_mod, "_mcp_listing", lambda listed: listed[0][2][:1])
+    body = _counted_body(
+        _count_request(
+            [{"role": "user", "content": "one stored fact"}],
+            enable_tools = True,
+            mcp_enabled = True,
+            breakdown = True,
+        )
+    )
+    parts = body["breakdown"]
+    assert parts["memory_tokens"] == 3
+    assert parts["skill_tokens"] == 3
+    assert parts["mcp_tokens"] == 40
+    assert parts["mcp_names"] == ["mcp__s1__lookup"]
+    assert parts["deferred_mcp_names"] == ["mcp__s1__scan"]
+    assert parts["mcp_servers"] == ["S"]
+    assert parts["messages"] == 6
+    assert body["input_tokens"] == sum(parts[k] for k in ("messages", "tools", "system"))
 
 
 def test_chat_count_tokens_ignores_an_mcp_server_the_request_did_not_enable(tmp_path, monkeypatch):

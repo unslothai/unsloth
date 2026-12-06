@@ -5,8 +5,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type CSSProperties, type FC, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type FC, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type ContextUsageBarInput,
   deriveContextUsageBar,
@@ -131,11 +133,41 @@ function useClickPin(enabled: boolean) {
   };
 }
 
+type RenderPanel = (usage: ReactNode) => ReactNode;
+
+function UsageContent({ renderPanel, children }: { renderPanel?: RenderPanel; children: ReactNode }) {
+  const t = useT();
+  if (renderPanel) {
+    return (
+      <PopoverContent
+        side="bottom"
+        align="end"
+        sideOffset={8}
+        aria-label={t("context.title")}
+        className="dropdown-surface w-80 gap-3 border border-border/60 px-5"
+      >
+        {renderPanel(children)}
+      </PopoverContent>
+    );
+  }
+  return (
+    <TooltipContent
+      side="bottom"
+      sideOffset={8}
+      variant="none"
+      className="dropdown-surface rounded-lg bg-popover px-4 py-3 font-sans text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] [&_span>svg]:hidden!"
+    >
+      {children}
+    </TooltipContent>
+  );
+}
+
 export const ContextUsageBar: FC<
   ContextUsageBarInput & {
     className?: string;
     compactUnknownAsIcon?: boolean;
     pinOnClick?: boolean;
+    renderPanel?: RenderPanel;
     /** Replaces the hover surface's shape and colour (the API page's pill). */
     hoverClassName?: string;
     /** Side padding of the face, in --spacing units; the widths below count it. */
@@ -144,7 +176,7 @@ export const ContextUsageBar: FC<
     /** Text width, never compacting: the ch widths assume the mono face. */
     fitContent?: boolean;
   }
-> = ({ className, compactUnknownAsIcon = false, pinOnClick = false, hoverClassName, padX = 2.5, ringFirst = false, fitContent = false, ...input }) => {
+> = ({ className, compactUnknownAsIcon = false, pinOnClick = false, renderPanel, hoverClassName, padX = 2.5, ringFirst = false, fitContent = false, ...input }) => {
   const pin = useClickPin(pinOnClick);
   const state = deriveContextUsageBar(input);
   if (!state) return null;
@@ -168,8 +200,11 @@ export const ContextUsageBar: FC<
   const padStyle = { paddingInline: `calc(${padX} * var(--spacing))` };
   const hover = hoverClassName ?? "rounded-[10px] transition-colors group-hover:bg-chat-icon-bg-hover";
 
+  const detailValueClass = renderPanel ? "font-normal" : "font-mono tabular-nums";
+  const Surface = renderPanel ? Popover : Tooltip;
+  const Trigger = renderPanel ? PopoverTrigger : TooltipTrigger;
   return (
-    <Tooltip {...pin?.root}>
+    <Surface {...pin?.root}>
       {/* The header squeezes this wrapper; the button inside takes only the face it shows. */}
       <div
         style={
@@ -187,7 +222,7 @@ export const ContextUsageBar: FC<
           className,
         )}
       >
-        <TooltipTrigger asChild>
+        <Trigger asChild>
           <button
             type="button"
             {...pin?.trigger}
@@ -233,21 +268,19 @@ export const ContextUsageBar: FC<
               </span>
             </span>
           </button>
-        </TooltipTrigger>
+        </Trigger>
       </div>
-      <TooltipContent
-        side="bottom"
-        sideOffset={8}
-        variant="none"
-        className="dropdown-surface rounded-lg bg-popover px-4 py-3 font-sans text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] [&_span>svg]:hidden!"
-      >
-        <div className="grid min-w-48 gap-2 text-sm">
+      <UsageContent renderPanel={renderPanel}>
+        <div className={cn(
+          "grid min-w-48",
+          renderPanel ? "gap-1 text-ui-13 leading-5 tabular-nums" : "gap-2 text-sm",
+        )}>
           {percent !== null ? (
             <div className="flex items-center justify-between gap-4">
               <span className="text-muted-foreground">
                 {input.estimated ? "Estimated context usage" : "Context usage"}
               </span>
-              <span className={cn("font-mono tabular-nums font-medium", severity.text)}>
+              <span className={cn(detailValueClass, !renderPanel && ["font-medium", severity.text])}>
                 {input.estimated ? "~" : ""}
                 {percent.toFixed(1)}%
               </span>
@@ -256,7 +289,7 @@ export const ContextUsageBar: FC<
           {promptTokens !== undefined && (
             <div className="flex items-center justify-between gap-4">
               <span className="text-muted-foreground">Prompt tokens</span>
-              <span className="font-mono tabular-nums">
+              <span className={detailValueClass}>
                 {formatTokenCountFull(promptTokens)}
               </span>
             </div>
@@ -264,7 +297,7 @@ export const ContextUsageBar: FC<
           {completionTokens !== undefined && (
             <div className="flex items-center justify-between gap-4">
               <span className="text-muted-foreground">Completion</span>
-              <span className="font-mono tabular-nums">
+              <span className={detailValueClass}>
                 {formatTokenCountFull(completionTokens)}
               </span>
             </div>
@@ -272,7 +305,7 @@ export const ContextUsageBar: FC<
           {(input.compactionCount ?? 0) > 0 && (
             <div className="flex items-center justify-between gap-4">
               <span className="text-muted-foreground">Compactions</span>
-              <span className="font-mono tabular-nums">
+              <span className={detailValueClass}>
                 {input.compactionCount}
               </span>
             </div>
@@ -283,7 +316,7 @@ export const ContextUsageBar: FC<
               data-slot="compaction-trigger-row"
             >
               <span className="text-muted-foreground">Auto-compacts at</span>
-              <span className="font-mono tabular-nums">
+              <span className={detailValueClass}>
                 {formatTokenCountFull(input.compactAt)}
               </span>
             </div>
@@ -291,7 +324,7 @@ export const ContextUsageBar: FC<
           {cached !== undefined && cached > 0 && (
             <div className="flex items-center justify-between gap-4">
               <span className="text-muted-foreground">Cache hits</span>
-              <span className="font-mono tabular-nums">
+              <span className={detailValueClass}>
                 {formatTokenCountFull(cached)}
               </span>
             </div>
@@ -299,17 +332,22 @@ export const ContextUsageBar: FC<
           {cacheWrites !== undefined && cacheWrites > 0 && (
             <div className="flex items-center justify-between gap-4">
               <span className="text-muted-foreground">Cache writes</span>
-              <span className="font-mono tabular-nums">
+              <span className={detailValueClass}>
                 {formatTokenCountFull(cacheWrites)}
               </span>
             </div>
           )}
-          {percent !== null || state.hasUsageDetails ? (
-            <div className="my-0.5 border-t border-border/40" />
-          ) : null}
-          <div className="flex items-center justify-between gap-4">
+          <div
+            className={cn(
+              "flex items-center justify-between gap-4",
+              (percent !== null || state.hasUsageDetails) && [
+                "mt-0.5 border-t border-border/40",
+                renderPanel ? "pt-3" : "pt-2.5",
+              ],
+            )}
+          >
             <span className="text-muted-foreground">{state.totalRowName}</span>
-            <span className="font-mono tabular-nums">{state.totalRowValue}</span>
+            <span className={detailValueClass}>{state.totalRowValue}</span>
           </div>
           {input.estimated ? (
             <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
@@ -361,7 +399,7 @@ export const ContextUsageBar: FC<
             </div>
           ) : null}
         </div>
-      </TooltipContent>
-    </Tooltip>
+      </UsageContent>
+    </Surface>
   );
 };
