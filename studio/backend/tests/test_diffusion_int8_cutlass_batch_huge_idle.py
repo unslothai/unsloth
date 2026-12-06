@@ -395,7 +395,7 @@ def _batch_session(
     pace_after = 2,
 ):
     """Returns (raced, starts). The render check stays off unless ``check``: kindless renders hold it before pacing.
-    ``pace_after``: the pacing machinery at an explicit K (None = the default, test_diffusion_int8_huge_race_payback)."""
+    ``pace_after``: the pacing machinery at an explicit K (None = the default)."""
     if pace_after is None:
         monkeypatch.delenv(defer.HUGE_PACE_AFTER_ENV, raising = False)
     else:
@@ -667,8 +667,7 @@ def test_a_pausing_client_re_records_once_for_the_eager_and_16384_row_winners(mo
     """Main's eager race took the 16384-row point: its winners and the rest re-recorded the graphs once. Released
     apart (eager winners, then the 16384-row ones, then once more) cost 3 re-records against main's 1 (A100-40, FLUX.2
     klein 4B batch 4 with 8 s pauses: 3.9% slower over 10 requests)."""
-    raced, starts = _batch_session(monkeypatch, huge_s = 0.05, check = True)
-    monkeypatch.setenv(defer.HUGE_PACE_AFTER_ENV, "100")  # no pacing meanwhile
+    raced, starts = _batch_session(monkeypatch, huge_s = 0.05, check = True, pace_after = 100)
     assert defer._STATE[
         "staged"
     ]  # the eager race's winners wait for the render check's Triton side
@@ -742,3 +741,91 @@ def test_the_default_paces_far_later_than_two_renders(monkeypatch):
     assert defer.huge_pace_after() >= 100
     monkeypatch.setenv(defer.HUGE_PACE_AFTER_ENV, "0")
     assert defer.huge_pace_after() == 0  # idle spells only, as before
+
+
+def _checked_session(monkeypatch, huge_units, pace_after):
+    """An eager race (one win) that queues a paced 16384-row job of ``huge_units``, with the render check armed.
+    Returns (render, verdicts): ``render(variant)`` runs on CUTLASS (0.08 s) once a render re-recorded, else Triton
+    (0.04 s), and returns (refresh, phase after the render began)."""
+    monkeypatch.setenv(defer.HUGE_PACE_AFTER_ENV, str(pace_after))
+
+    def eager_unit():
+        defer.schedule(
+            0,
+            huge_units,
+            None,
+            before = lambda: True,
+            after = lambda: None,
+            owner = 1,
+            drain = False,
+            pace_after = defer.huge_pace_after(),
+        )
+        return 1
+
+    defer.schedule(0, [eager_unit], None, before = lambda: True, after = lambda: None, owner = 1)
+    assert defer.eager(0, 1)
+    verdicts: list = []
+    assert defer.verify(lambda keep, t_s, c_s: verdicts.append(keep))
+    on_cutlass = [False]
+
+    def render(variant = 0):
+        refresh = defer.render_begin(key = "k")
+        on_cutlass[0] = on_cutlass[0] or refresh
+        phase = defer._CHECK["phase"]
+        time.sleep(0.08 if on_cutlass[0] else 0.04)
+        defer.render_end(variant = variant)
+        return refresh, phase
+
+    render()  # the load's first render: the eager race runs after it
+    _wait_jobs(_no_eager_job)
+    return render, verdicts
+
+
+def test_an_idle_shape_after_the_hold_release_still_times_the_released_winners(monkeypatch):
+    """The hold released the staged winners, then an idle spell finished one 16384-row shape (paced race queued
+    again): the re-recording render still starts the check's CUTLASS side, so slower winners go back."""
+    done = []
+
+    def quick():
+        done.append(1)
+        return 0
+
+    def slow():
+        done.append(2)
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 5.0:
+            if defer.huge_unit_should_yield():
+                return False
+            time.sleep(0.005)
+        return 0
+
+    render, verdicts = _checked_session(monkeypatch, [quick, slow, slow], pace_after = 100)
+    render(), render()
+    assert defer._STATE["refresh"] and not defer._STATE["staged"]
+    monkeypatch.setenv(defer.IDLE_ENV, "0")
+    with defer._COND:
+        defer._COND.notify_all()
+    deadline = time.perf_counter() + 5.0
+    while 2 not in done and time.perf_counter() < deadline:
+        time.sleep(0.005)
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+    assert done[0] == 1 and any(j.pace_after for j in defer._JOBS.values())
+    refresh, phase = render()
+    assert refresh and phase == "c"
+    for _ in range(3):
+        render()
+    assert verdicts == [False]
+
+
+def test_pacing_that_starts_at_the_release_still_times_the_released_winners(monkeypatch):
+    """K = 3: the render that releases the staged winners also starts pacing (the paced race is left again)."""
+    render, verdicts = _checked_session(
+        monkeypatch, [lambda: 0, lambda: 0, lambda: 0], pace_after = 3
+    )
+    render(variant = 1)
+    render(), render()
+    refresh, phase = render()
+    assert refresh and phase == "c"
+    for _ in range(3):
+        render()
+    assert verdicts == [False]

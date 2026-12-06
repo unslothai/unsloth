@@ -271,6 +271,7 @@ _STATE: dict = {
     "quota_wait": False,
     "trickle": False,  # the running unit is a quota unit, not an idle-spell one
     "staged": False,
+    "released": False,  # the pending refresh releases staged winners: it starts the render check's CUTLASS side
     "again": False,  # one more re-record after the next (set when a paced race won)
     "huge_won": False,
 }
@@ -385,6 +386,12 @@ def _paced_left() -> bool:
         job.pace_after and (job.drain or job.idle_renders < min(_HUGE_HOLD, job.pace_after))
         for job in _JOBS.values()
     )
+
+
+def _release_staged() -> None:
+    """Caller holds ``_COND`` and nothing is left to hold the staged winners: the next render re-records on them. A
+    paced 16384-row race queued again by then (an idle-spell shape, pacing) no longer holds the check's switch."""
+    _STATE["staged"], _STATE["refresh"], _STATE["released"] = False, True, True
 
 
 def render_check_enabled() -> bool:
@@ -712,11 +719,12 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
         refresh = False
         if _STATE["active"] == 1:  # a nested pass never drops the outer render's graphs
             refresh, _STATE["refresh"] = _STATE["refresh"], False
+            released, _STATE["released"] = _STATE["released"], False
             if refresh and _STATE.get("again"):
                 _STATE["again"] = False
                 _AFTER_RENDER.append((None, request_refresh))
             if _CHECK["on"]:
-                if refresh and _CHECK["phase"] == "t" and not _eager_left():
+                if refresh and _CHECK["phase"] == "t" and (released or not _eager_left()):
                     _CHECK["phase"] = (
                         "c"  # this render re-records on the released winners: the next ones are timed
                     )
@@ -799,10 +807,7 @@ def render_end(
                 and not _quota_units()
                 and not _eager_left()
             ):
-                _STATE["staged"], _STATE["refresh"] = (
-                    False,
-                    True,
-                )  # the render check's Triton side is done
+                _release_staged()  # the render check's Triton side is done
         if _STATE["active"] <= 1 and _AFTER_RENDER:
             hooks, _AFTER_RENDER[:] = [fn for _o, fn in _AFTER_RENDER], []
     for fn in hooks:
@@ -846,7 +851,7 @@ def render_end(
                 and not _eager_left()
             ):
                 # the winners stop waiting for a 16384-row race no idle spell came for
-                _STATE["staged"], _STATE["refresh"] = False, True
+                _release_staged()
             if _starved():
                 drained = _arm_drain()
             elif _drain_jobs() and not _STATE["gave_up"] and not _busy():
@@ -1037,7 +1042,7 @@ def _worker() -> None:
                 _STATE["job"] = job
                 _STATE["trickle"] = trickle
                 if not trickle and _STATE["staged"] and not job.eager and not _eager_left():
-                    _STATE["staged"], _STATE["refresh"] = False, True
+                    _release_staged()
             if unit is None:
                 _finish(job)
                 continue
@@ -1101,7 +1106,7 @@ def _worker() -> None:
                             else:
                                 _STATE["refresh"] = True
                     if _STATE["staged"] and not _quota_units() and not _eager_left():
-                        _STATE["staged"], _STATE["refresh"] = False, True
+                        _release_staged()
                 _COND.notify_all()
     finally:
         with _COND:
@@ -1141,7 +1146,7 @@ def _finish(job: _Job) -> None:
                 # left on, a later refresh would time renders against these Triton samples and judge the plan
                 _check_clear()
             if _STATE["staged"] and not _quota_units() and not _eager_left():
-                _STATE["staged"], _STATE["refresh"] = False, True
+                _release_staged()
             if job.pace_after and _STATE["huge_won"]:
                 _STATE["huge_won"] = False
                 if not cancelled:
@@ -1195,6 +1200,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
         if owner is None:
             _STATE["refresh"] = False
             _STATE["staged"] = False
+            _STATE["released"] = False
             _STATE["quota"] = 0
             _STATE["quota_wait"] = False
             _STATE["rendered"] = False
@@ -1205,7 +1211,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             _STATE["again"] = False
             _STATE["huge_won"] = False
         elif _STATE["staged"] and not _quota_units() and not _eager_left():
-            _STATE["staged"], _STATE["refresh"] = False, True
+            _release_staged()
         if had and not _JOBS and _STATUS["state"] in ("pending", "running"):
             _STATUS["state"] = "cancelled"
         _COND.notify_all()
@@ -1229,6 +1235,7 @@ def _reset_for_tests() -> None:
             quota_wait = False,
             trickle = False,
             staged = False,
+            released = False,
             again = False,
             huge_won = False,
         )
