@@ -221,6 +221,11 @@ def test_chunked_attention_and_custom_masks_stay_rolling():
         GG.begin(holder, scope.caller_mask)
         assert GG._state(holder).ring_mask_ok is ok
         GG.end(holder)
+    # Returned attention weights would have their key axis in ring slot order.
+    holder = torch.nn.Module()
+    GG.begin(holder, None, True)
+    assert GG._state(holder).ring_mask_ok is False
+    GG.end(holder)
     state = types.SimpleNamespace(ring_layers = [], ring_mask_ok = False)
     cls = GG._rolling_update_classes()[0][0]
     GG._ring_scope(True)
@@ -305,3 +310,35 @@ def test_failed_scope_entry_releases_the_ring_patch(gemma3, monkeypatch):
             pass
     assert GG._RING_USERS[0] == 0 and not GG._RING_PATCHED
     assert cls.__dict__["update"] is original
+
+
+@pytest.mark.parametrize("via", ["kwarg", "generation_config"])
+def test_output_attentions_keeps_the_rolling_window(host, gemma3, monkeypatch, via):
+    ids, mask = _ids(gemma3, 1, 3)
+    _fresh(gemma3)
+    kwargs = dict(input_ids = ids, attention_mask = mask)
+    if via == "kwarg":
+        kwargs["output_attentions"] = True
+    else:
+        monkeypatch.setattr(gemma3.generation_config, "output_attentions", True, raising = False)
+    scope = vision._GraphDecodeSteps(gemma3, kwargs)
+    assert scope.attentions
+    seen = []
+    enable = GG._enable_ring
+
+    def recorder(state, model, cache):
+        enable(state, model, cache)
+        seen.append(len(state.ring_layers))
+
+    monkeypatch.setattr(GG, "_enable_ring", recorder)
+    with torch.inference_mode(), scope:
+        gemma3.generate(
+            **kwargs,
+            max_new_tokens = 3 * gemma3.config.sliding_window,
+            do_sample = False,
+            cache_implementation = "static",
+            pad_token_id = 0,
+            disable_compile = True,
+            return_dict_in_generate = True,
+        )
+    assert seen == [0], seen

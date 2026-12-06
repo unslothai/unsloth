@@ -1702,6 +1702,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
 
     rows = None
     caller_mask = None
+    attentions = False
 
     def __init__(
         self,
@@ -1724,6 +1725,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         self.keep = False
         self.caches = _generic_decode_graphs.reuse_kept_cache(model)
         self.caller_mask = (generate_kwargs or {}).get("attention_mask")
+        self.attentions = _wants_attentions(model, generate_kwargs or {})
 
     def _forward(self, *args, **kwargs):
         # zoo picks its graph-safe decode kernels (gpt-oss dense sink attention, routed MoE below sm80) for
@@ -1757,7 +1759,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self.forward(*args, **kwargs)
 
     def __enter__(self):
-        _generic_decode_graphs.begin(self.model, self.caller_mask)
+        _generic_decode_graphs.begin(self.model, self.caller_mask, self.attentions)
         try:
             if self.rows is not None:
                 self.rows.install()
@@ -2824,6 +2826,7 @@ def unsloth_nested_fast_generate(self, *args, **kwargs):
                 return self._old_generate(*args, **kwargs)
         scope = _GraphDecodeSteps(self)
         scope.caller_mask = kwargs.get("attention_mask")
+        scope.attentions = _wants_attentions(self, kwargs)
         with scope, _decode_graphs.plan_scope("graph"):
             out = self._old_generate(*args, **static)
             scope.keep = _generic_decode_graphs.keepable(self, static, out)

@@ -862,9 +862,14 @@ def _state(model):
     return state
 
 
-def begin(model, caller_mask = None):
+def begin(
+    model,
+    caller_mask = None,
+    attentions = False,
+):
     """Start of a generate() call: the first graph step re-checks the fingerprint. Ring windows need
-    `caller_mask` (generate()'s attention_mask) None or 2D."""
+    `caller_mask` (generate()'s attention_mask) None or 2D, and no returned attention weights (their key
+    axis would be in ring slot order)."""
     state = _state(model)
     state.recheck = True
     state.forwards = 0
@@ -876,8 +881,8 @@ def begin(model, caller_mask = None):
     state.unreplayed = 0
     state.call_stop = None
     _unrotate_layers(state)
-    state.ring_mask_ok = caller_mask is None or (
-        isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2
+    state.ring_mask_ok = not attentions and (
+        caller_mask is None or (isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2)
     )
     _ring_scope(True)
     if state.hook is not None:
