@@ -4675,6 +4675,24 @@ def _detect_safetensors_features(
         model_identifier = model_id,
         log_source = "safetensors",
     )
+    model_info = getattr(backend, "models", {}).get(model_id) or {}
+    override = model_info.get("chat_template_override_requested")
+    override_active = (
+        isinstance(override, str)
+        and bool(override.strip())
+        and not model_info.get("chat_template_override_reason")
+    )
+    if feature_template is None and not override_active:
+        native_info = model_info.get("chat_template_info") or {}
+        native_tools = native_info.get("native_tool_capabilities")
+        if isinstance(native_tools, dict) and native_tools.get("supports_tools") is True:
+            flags["supports_tools"] = True
+        native = native_info.get("native_reasoning_flags")
+        if reasoning_fallback and isinstance(native, dict):
+            # Reasoning metadata alone cannot advertise a parseable tool protocol.
+            flags.update(
+                {key: native[key] for key in flags if key != "supports_tools" and key in native}
+            )
     # The fallback widens to the tokenizer body, wrong when ONE body was asked about.
     if not flags.get("supports_reasoning") and reasoning_fallback:
         try:

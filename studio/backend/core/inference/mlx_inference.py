@@ -3747,12 +3747,16 @@ def _template_reasons(tokenizer, processor, *templates):
     try:
         from core.inference.chat_template_helpers import (
             detect_reasoning_channel_markers_from_template,
+            native_reasoning_flags,
         )
         from core.inference.llama_cpp import detect_reasoning_flags
 
         # Every body generation can render with counts, named ones too: tools can select another.
         bodies = []
-        owners = (*_template_render_targets(tokenizer, processor), tokenizer)
+        targets = _template_render_targets(tokenizer, processor)
+        if any(native_reasoning_flags(target) for target in targets):
+            return True
+        owners = (*targets, tokenizer)
         for template in (*(getattr(owner, "chat_template", None) for owner in owners), *templates):
             if isinstance(template, dict):
                 bodies.extend(template.values())
@@ -8198,9 +8202,14 @@ class MLXInferenceBackend:
         }
         from core.inference.chat_template_helpers import (
             chat_render_target as _chat_render_target,
+            native_reasoning_flags,
+            native_tool_capabilities,
         )
 
         _proc = entry.get("processor")
+        _render_target = _chat_render_target(_proc, tok)
+        info["native_reasoning_flags"] = native_reasoning_flags(_render_target)
+        info["native_tool_capabilities"] = native_tool_capabilities(_render_target)
         # A processor template alone does not mean the render selects it (#7066).
         _proc_tpl = (
             getattr(_proc, "chat_template", None) if _chat_render_target(_proc) is _proc else None
