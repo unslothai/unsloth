@@ -73,8 +73,7 @@ def _mixed_ns_flags():
 
 
 def _use_mixed_ns(Y, dtype):
-    # UNSLOTH_CPU_MUON_BF16_NS=1: float32 tensors, bf16-input / float32-accumulate matmuls in the direct form. Pure
-    # bf16 tensors lost the update norm on low-rank gradients (rank-1 norm error 0.84 vs 1.5e-4 here).
+    # Float32 tensors with bf16 matmul internals: pure bf16 tensors lose most of the update norm on low-rank gradients.
     return (
         Y.device.type == "cpu"
         and dtype == torch.float32
