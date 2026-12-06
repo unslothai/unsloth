@@ -12,7 +12,6 @@ import torch
 from real_accelerator import has_real_cuda
 
 from unsloth.kernels import fp8 as F8
-from real_accelerator import has_real_cuda
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

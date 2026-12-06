@@ -466,6 +466,16 @@ def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
     assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))[2]
 
 
+def _bnb_cuda_ops():
+    """bitsandbytes' CUDA backend ops, or skip. importorskip only catches ImportError: on a CPU-only torch the module
+    raises AttributeError (torch._C has no _cuda_getCurrentRawStream) at import."""
+    try:
+        import bitsandbytes.backends.cuda.ops as ops
+    except (ImportError, AttributeError) as exc:
+        pytest.skip(f"bitsandbytes CUDA backend not importable here: {exc!r}")
+    return ops
+
+
 @pytest.mark.parametrize(
     "N, K, rows, ok",
     [
@@ -475,12 +485,7 @@ def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
     ],
 )
 def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
-    try:
-        import bitsandbytes.backends.cuda.ops as ops
-    except (ImportError, AttributeError) as exc:
-        # importorskip only catches ImportError: on a CPU-only torch this module raises AttributeError
-        # (torch._C has no _cuda_getCurrentRawStream) at import.
-        pytest.skip(f"bitsandbytes CUDA backend not importable here: {exc!r}")
+    ops = _bnb_cuda_ops()
     if not hasattr(ops, "_gpu_dispatch_props"):
         pytest.skip("bitsandbytes without the sm86 heuristic")
     monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (82, 8, 6))
@@ -503,7 +508,7 @@ def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
 def test_sm86_small_shapes_use_their_own_heuristic_cache(monkeypatch):
     """The sm86 case neither reads the shared heuristic (a host GPU's cached answer, or the ROCm heuristic a HIP
     build binds there) nor leaves the fake RTX 3090's answers in the real CUDA cache."""
-    ops = pytest.importorskip("bitsandbytes.backends.cuda.ops")
+    ops = _bnb_cuda_ops()
     if not hasattr(ops, "_gpu_dispatch_props"):
         pytest.skip(reason = "bitsandbytes < 0.50 has no sm86 heuristic (_gpu_dispatch_props)")
     monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", lambda *a: False)

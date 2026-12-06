@@ -375,6 +375,7 @@ class TileGraphs:
             CAPTURE_MODE,
             CaptureRefused,
             _capturing,
+            capture_stream_idle,
             refuse_if_exhausted,
             retire_failed_capture,
         )
@@ -398,6 +399,7 @@ class TileGraphs:
                 # A private pool per replica: replicas replay concurrently, so they must not share memory.
                 pool = torch.cuda.graph_pool_handle()
                 with torch.cuda.stream(stream), _capturing():
+                    own_stream = stream if capture_stream_idle(stream) else None
                     try:
                         graph.capture_begin(pool = pool, capture_error_mode = CAPTURE_MODE)
                         try:
@@ -405,7 +407,7 @@ class TileGraphs:
                         finally:
                             graph.capture_end()
                     except BaseException as exc:
-                        retire_failed_capture(graph, pool, exc)
+                        retire_failed_capture(graph, pool, exc, stream = own_stream)
                         graph = None
                         raise
                 main.wait_stream(stream)

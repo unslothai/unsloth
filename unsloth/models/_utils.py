@@ -9770,10 +9770,7 @@ def validate_loftq_config(
         )
 
     if bias != "none":
-        logger.warning_once(
-            f"Unsloth: bias = `none` is supported for fast patching. You are using bias = {bias}.\n"
-            f"Unsloth will patch all other layers, except LoRA matrices, causing a performance hit."
-        )
+        logger.warning_once(f"Unsloth: bias = {bias} also trains the base layers' existing biases.")
 
     validate_init_lora_weights(init_lora_weights, model, r)
 
@@ -13691,6 +13688,20 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
         except Exception:
             swapper.remove()
             raise
+    if swapper is not None:
+        # Swapped weights leave the GPU between uses: drop their int8 codes (a trainer re-plan swaps prepared layers).
+        try:
+            from .gguf_packed import _drop_gguf_int8
+            for i in getattr(swapper, "indices", ()):
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        except ImportError:
+            pass
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
