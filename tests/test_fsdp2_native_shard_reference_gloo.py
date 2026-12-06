@@ -125,7 +125,7 @@ def _worker(rank, world, port, out, case):
                         logits = out.hidden_states[-1] @ self.ref_model.lm_head.weight.T
                     return (logits - out.logits).abs().max().item()
 
-                # DPO's fused route and the KTO / BCO / GKD chunked heads look the head up before the forward.
+                # The fused / chunked head lookups run before the reference forward.
                 def get_batch_loss_metrics(self, model, inputs):
                     _, dpo_head = _dpo()._output_head(self, self.ref_model)
                     dense = _dense_head(self.ref_model)
@@ -151,7 +151,6 @@ def _worker(rank, world, port, out, case):
             fused = held.get_batch_loss_metrics(policy, ids)
             fused = (fused, hasattr(trainer.ref_model.lm_head.weight, "to_local"))
             fused = fused + (held.prediction_step(policy, ids),)
-            # Outside a held scoring call nothing is gathered: the head stays sharded.
             outside = (
                 _dense_head(trainer.ref_model) is None,
                 hasattr(trainer.ref_model.lm_head.weight, "to_local"),
@@ -211,8 +210,6 @@ def test_reference_is_sharded_and_scores_the_same():
         assert not r["grads"]
         head_err, resharded = r["head_err"]
         assert head_err < 1e-5 and resharded, r["head_err"]
-        # Both head lookups find a dense head before the forward (else the trainers fall back to full
-        # logits), the logprobs match the replicated reference, and the root is resharded afterwards.
         (dense_missing, dpo_missing, logp_err), resharded, dense_alone_missing = r["fused"]
         assert not dense_missing and not dpo_missing and not dense_alone_missing, r["fused"]
         assert logp_err < 1e-5 and resharded, r["fused"]
