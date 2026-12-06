@@ -17,6 +17,7 @@ UNSLOTH_BF16_SR_FUSED_BNB=0 keeps bitsandbytes on the float32-copy route; UNSLOT
 import contextlib
 import functools
 import os
+import sys
 import types
 import weakref
 
@@ -45,10 +46,21 @@ def bf16_stochastic_rounding_enabled():
     return value not in ("0", "false", "no", "off")
 
 
+def _windows_rocm():
+    return sys.platform == "win32" and bool(getattr(torch.version, "hip", None))
+
+
 def _fused_enabled():
-    """UNSLOTH_BF16_SR_FUSED=0 keeps the float32-copy path (torch.randint draws) on CUDA too."""
-    value = os.environ.get("UNSLOTH_BF16_SR_FUSED", "1").strip().lower()
-    return triton is not None and value not in ("0", "false", "no", "off")
+    """UNSLOTH_BF16_SR_FUSED=0 keeps the float32-copy path (torch.randint draws) on CUDA too.
+    Windows ROCm takes that path by default: on gfx1151 (triton-windows 3.6, ROCm 7.14) the one-pass kernels left a
+    few non-finite elements in the embedding and last MLP weights after the first real full finetuning step (even at
+    lr = 0), and the next step's loss was NaN; the float32-copy path trains there. UNSLOTH_BF16_SR_FUSED=1 forces them."""
+    if triton is None:
+        return False
+    value = os.environ.get("UNSLOTH_BF16_SR_FUSED", "").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    return value in ("1", "true", "yes", "on") or not _windows_rocm()
 
 
 if triton is not None:
