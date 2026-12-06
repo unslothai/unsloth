@@ -19062,6 +19062,38 @@ class LlamaCppBackend:
             and LlamaCppBackend._sysmem_fallback_risk()
         )
 
+    def _win_moe_pin_cache_cap(
+        self, fit_kwargs: Mapping[str, Any], planned_mib: Optional[int], state_bytes: int
+    ) -> Optional[int]:
+        """The sized prompt cache, lowered until a pin the Windows MoE rule admitted still keeps it."""
+        total = self._host_memory_capacity_mib()
+        if (
+            planned_mib is None
+            or not total
+            or total <= _WIN_MOE_PIN_MIN_TOTAL_MIB
+            or not list(fit_kwargs.get("gpus") or ())
+            or not LlamaCppBackend._win_moe_pin_ignores_share(self)
+        ):
+            return planned_mib
+
+        def keeps(mib: int) -> bool:
+            return self._pinned_load_mode_keeps(
+                fit_kwargs,
+                self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes),
+                announce = False,
+            )
+
+        if keeps(planned_mib):
+            return planned_mib
+        lo, hi = 0, planned_mib - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if keeps(mid):
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo if lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
+
     def _pinned_load_mode_keeps(
         self,
         fit_kwargs: Mapping[str, Any],
@@ -33767,6 +33799,14 @@ class LlamaCppBackend:
                                 else:
                                     _hi = _mid - 1
                             _planned_cache_ram = _lo if _lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
+                        elif _fit_load_mode == self._FIT_LOAD_MODE:
+                            _planned_cache_ram = self._win_moe_pin_cache_cap(
+                                _cache_fit,
+                                _planned_cache_ram,
+                                _cache_fit["kv_cache_bytes"]
+                                + _cache_fit["mtp_bytes"]
+                                + _ckpt_host_bytes,
+                            )
                         if (
                             _planned_cache_ram is not None
                             and _planned_cache_ram < _LLAMA_CACHE_RAM_DEFAULT_MIB

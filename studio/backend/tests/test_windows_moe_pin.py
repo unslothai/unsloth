@@ -138,3 +138,53 @@ def test_a_pin_the_share_cap_refused_now_loads(monkeypatch):
     assert _guarded(b, monkeypatch, avail_mib = 40960, total_mib = 65536, need_mib = 30000)
     monkeypatch.setenv("UNSLOTH_WIN_MOE_PIN", "off")
     assert not _guarded(b, monkeypatch, avail_mib = 40960, total_mib = 65536, need_mib = 30000)
+
+
+def _cache_cap(backend, monkeypatch, *, avail_mib, total_mib, host_mib, planned_mib):
+    """Cache sizing on a pinned load: host_mib pinned plus the cache and the server baseline."""
+
+    def fit(**kw):
+        granted = kw.get("avail_mib")
+        granted = avail_mib if granted is None else granted
+        need = kw.get("host_only_bytes", 0) // (1024 * 1024)
+        return "none" if granted - lc._HOST_RAM_HEADROOM_MIB >= need else None
+
+    monkeypatch.setattr(backend, "_fit_derived_load_mode", fit, raising = False)
+    monkeypatch.setattr(backend, "_host_memory_capacity_mib", lambda: total_mib, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: avail_mib)
+    )
+    kwargs = {"gpus": [(0, 8000)], "host_only_bytes": host_mib * 1024 * 1024}
+    return backend._win_moe_pin_cache_cap(kwargs, planned_mib, 0)
+
+
+def test_a_grown_prompt_cache_keeps_the_free_floor(backend, monkeypatch):
+    # 32 GiB host, 30 GiB available, 14 GiB pinned: a 13 GiB cache would leave 2 GiB free; the cap
+    # keeps 6 GiB (30 - 6 - 14 - 1 server = 9 GiB of cache).
+    got = _cache_cap(
+        backend, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 14336, planned_mib = 13312
+    )
+    assert got == 30720 - 6144 - 14336 - lc._LLAMA_SERVER_HOST_MIB
+
+
+def test_a_cache_that_keeps_the_floor_is_left_alone(backend, monkeypatch):
+    got = _cache_cap(
+        backend, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 8192, planned_mib = 9000
+    )
+    assert got == 9000
+
+
+@pytest.mark.parametrize("total_mib", [16384, None])
+def test_cache_sizing_is_untouched_where_the_rule_does_not_apply(backend, monkeypatch, total_mib):
+    got = _cache_cap(
+        backend, monkeypatch, avail_mib = 14336, total_mib = total_mib, host_mib = 8192, planned_mib = 5000
+    )
+    assert got == 5000
+
+
+def test_cache_sizing_is_untouched_for_a_dense_model(backend, monkeypatch):
+    backend._n_experts = 0
+    got = _cache_cap(
+        backend, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 14336, planned_mib = 13312
+    )
+    assert got == 13312
