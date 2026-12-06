@@ -40974,8 +40974,7 @@ class LlamaCppBackend:
                             if dropped_draft:
                                 restored["_mtp_draft_path"] = None
                                 restored["_mtp_draft_suppressed_path"] = dropped_draft
-                            for name, value in restored.items():
-                                setattr(self, name, value)
+                            self._apply_crash_pin(restored)
                             # A later plain respawn replays the pinned intent and reapplies these; only a
                             # user load (not under automatic recovery) clears them.
                             self._crash_pin = restored
@@ -42120,8 +42119,7 @@ class LlamaCppBackend:
                     pin = getattr(self, "_crash_pin", None)
                     if pin:
                         with self._lock:
-                            for name, value in pin.items():
-                                setattr(self, name, value)
+                            self._apply_crash_pin(pin)
                 return started
 
     def _stop_stats_logger(self) -> None:
@@ -42335,6 +42333,14 @@ class LlamaCppBackend:
             proc.poll(),
         )
         return True
+
+    def _apply_crash_pin(self, restored: dict) -> None:
+        """Restores the pre-crash requested state; the slot identity follows, or saves read as a file swap."""
+        for name, value in restored.items():
+            setattr(self, name, value)
+        identity = getattr(self, "_slot_loaded_identity", None)
+        if identity is not None:
+            self._slot_loaded_identity = (identity[0], self._slot_launch_fingerprint())
 
     def _rekey_oom_strikes(
         self,

@@ -128,13 +128,14 @@ def test_a_stopped_server_is_left_to_the_respawn_with_mtp(monkeypatch):
 
 def test_a_server_stopped_while_the_request_was_failing_respawns_as_planned(monkeypatch):
     # Socket already closed, exit status lands a beat later: the async path decides.
-    b = _backend(_Proc(0xFFFFFFFF, alive_for = 0.3))
+    # Alive at the gate even on a loaded host, dead well inside _recover's 5 s wait.
+    b = _backend(_Proc(0xFFFFFFFF, alive_for = 2.0))
     monkeypatch.setattr(b, "_server_socket_is_open", lambda: False)
     loads, _ = _record_loads(monkeypatch, b)
     respawned = threading.Event()
     monkeypatch.setattr(b, "_respawn_if_dead", lambda: respawned.set() or True)
     assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
-    assert respawned.wait(timeout = 5)
+    assert respawned.wait(timeout = 10)
     _settle(b)
     assert loads == []
 
@@ -264,3 +265,23 @@ def test_a_later_respawn_of_the_pinned_server_keeps_the_original_ask(monkeypatch
     assert b._slots_cut_for_drafter is True
     assert b.asked_n_ctx == 1048576
     assert b._spec_fallback_reason == "runtime_error"
+
+
+def test_the_restored_ask_keeps_slot_saves_working(monkeypatch):
+    b = _backend(_Proc(-6))
+    loads, done = [], threading.Event()
+
+    def load_model(intent):
+        loads.append(intent)
+        b._last_load_intent = intent
+        b._requested_n_ctx = int(intent.n_ctx)
+        b._slot_loaded_identity = ("gguf", b._slot_launch_fingerprint())
+        done.set()
+        return True
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    assert b._requested_n_ctx == 1048576
+    assert b._slot_loaded_identity == ("gguf", b._slot_launch_fingerprint())
