@@ -1009,8 +1009,6 @@ def test_auto_still_drops_mla_mtp_past_the_floor_or_off_the_list(
 def test_a_dspark_sidecar_on_a_fast_mla_target_pays_context_down_to_the_floor(
     tmp_path, monkeypatch, floor, kept
 ):
-    """A DSpark sidecar Auto picked pays context like any drafter file: down to the fast-MTP
-    floor (here 4096 of 8192), and is dropped when that would go under it."""
     backend, gguf = _tight_embedded_mtp_backend(
         tmp_path, monkeypatch, architecture = "glm5-next", floor = floor
     )

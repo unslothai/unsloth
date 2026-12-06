@@ -153,7 +153,13 @@ def newton_schulz_sym(box, ns_coefficients, ns_steps):
     """Takes the stack out of box (caller keeps no copy). Y is unchanged until the end of the first iteration,
     where both specializations (Gram, Gram with epilogue) compile and tune; a failure there puts it back."""
     a, b, c = ns_coefficients
-    Y = box.pop().contiguous()
+    X = box.pop()
+    try:
+        Y = X.contiguous()  # a tall (transposed) input is copied here: out of memory hands X back
+    except BaseException:
+        box.append(X)
+        raise
+    del X
     if ns_steps <= 0:
         return Y
     try:

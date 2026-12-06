@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto pays a bounded context to keep any embedded MTP head, and a reasoning model on a spilled
-load drops default slots before its per-slot context goes under the floor."""
-
 from __future__ import annotations
 
 import sys
@@ -27,9 +24,6 @@ import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 GIB = 1024**3
-
-
-# Rule A: an embedded (non-MLA) head keeps itself for at most _EMBEDDED_MTP_CTX_LOSS_MAX context.
 
 
 def test_the_embedded_head_context_bound():
@@ -56,7 +50,6 @@ def _embedded_qwen35(
     floor: int = 4096,
     mla = False,
 ):
-    """A dense qwen35 target with an in-file NextN head: 8192 target-only, ``ctx_with`` with it."""
     backend, gguf = placement._tight_embedded_mtp_backend(
         tmp_path, monkeypatch, architecture = "qwen35", floor = floor
     )
@@ -67,7 +60,6 @@ def _embedded_qwen35(
         backend._kv_lora_rank = 512 if mla else None
 
     backend._read_gguf_metadata = read_qwen35
-    # The head misses at 8192 (8 GB) and fits at ``ctx_with`` (4 GB).
     backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, **k: (
         8 * GIB if n_ctx > ctx_with else 4 * GIB
     )
@@ -81,12 +73,13 @@ def _spec(cmd):
     return spilled._last_value(cmd, "--spec-type")
 
 
+# Kept only within the loss bound and above the fast-MTP floor.
 @pytest.mark.parametrize(
     "ctx_with, floor, kept",
     [
-        (7168, 4096, True),  # -12.5%: the head is kept
-        (6912, 4096, False),  # -15.6%: past the bound, dropped as before
-        (7168, 8192, False),  # within the bound, but under the fast-MTP floor
+        (7168, 4096, True),
+        (6912, 4096, False),
+        (7168, 8192, False),
     ],
 )
 def test_a_dense_embedded_head_pays_a_bounded_context(tmp_path, monkeypatch, ctx_with, floor, kept):
@@ -119,7 +112,6 @@ def test_an_explicit_context_still_drops_the_head(tmp_path, monkeypatch):
 
 
 def test_default_slots_still_shrink_before_the_context(tmp_path):
-    # The slot cut runs first for every embedded head, as it did for Qwen4.
     gb = GIB
     backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
     backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
@@ -152,9 +144,6 @@ def test_default_slots_still_shrink_before_the_context(tmp_path):
     assert placement._launched(result, "-c") == "8192"
 
 
-# Rule B: per-slot context floor for a reasoning model on a spilled load.
-
-
 def test_the_reasoning_slot_steps():
     assert lc._reasoning_floor_slot_steps(4) == [2, 1]
     assert lc._reasoning_floor_slot_steps(8) == [4, 2, 1]
@@ -177,6 +166,7 @@ def _spilled(
     n_ctx = 0,
     per_slot_gib = 1.0,
     host_gib = 64,
+    n_parallel = 4,
 ):
     """33 GB on a 24 GB card; KV is 25 KiB a token (unified) plus ``per_slot_gib`` per slot."""
     backend, gguf = placement._moe_backend(
@@ -205,7 +195,7 @@ def _spilled(
 
     backend._read_gguf_metadata = read_reasoning
     result = placement._launch(
-        backend, gguf, n_ctx = n_ctx, n_parallel = 4, n_parallel_from_default = from_default
+        backend, gguf, n_ctx = n_ctx, n_parallel = n_parallel, n_parallel_from_default = from_default
     )
     return backend, result
 
@@ -231,7 +221,6 @@ def test_a_reasoning_moe_drops_slots_before_the_raise_cuts_its_context(
     backend, result = _spilled(tmp_path / "reasoning")
     ctx = int(placement._launched(result, "-c"))
     assert placement._launched(result, "--parallel") == "2", result["cmd"]
-    # Fewer slots free their state, so the raise keeps more context, at least the floor per slot.
     assert ctx > plain_ctx and ctx // 2 >= lc._REASONING_SLOT_CTX_FLOOR
     assert placement._ubatch_values(result["cmd"]) == ["2048"]
     assert backend._slots_cut_for_host_ram is True
@@ -241,7 +230,6 @@ def test_a_reasoning_moe_drops_slots_before_the_raise_cuts_its_context(
 def test_a_smaller_or_no_raise_keeps_the_floor_before_slots_drop(
     tmp_path, _moe_cache_host, _raise_caps_the_context
 ):
-    # Four slots keep the floor without the capping raise: the slots stay, the raise gives way.
     (tmp_path / "plain").mkdir()
     (tmp_path / "reasoning").mkdir()
     _, plain = _spilled(tmp_path / "plain", reasoning = False, per_slot_gib = 0.5)
@@ -263,9 +251,7 @@ def test_a_user_set_slot_count_is_never_touched(tmp_path, _moe_cache_host, moe):
 @pytest.mark.parametrize(
     "reasoning, host_gib, ctx, slots",
     [
-        # Host RAM holds the spill: the reasoning model reaches the floor on one slot.
         (True, 64, lc._REASONING_SLOT_CTX_FLOOR, "1"),
-        # It cannot: the offload floor stays, on one slot, and a smaller quant is named.
         (True, 4, lc._AUTO_OFFLOAD_CTX, "1"),
         (False, 64, lc._AUTO_OFFLOAD_CTX, "4"),
     ],
@@ -284,6 +270,20 @@ def test_a_dense_spill_reaches_the_reasoning_floor_when_host_ram_holds_it(
     # One clear line names the limit and a smaller quant, only when the floor is out of reach.
     limited = "a smaller quant" in capsys.readouterr().out.lower()
     assert limited is (reasoning and host_gib < 8)
+
+
+def test_a_slot_cut_keeps_the_host_approved_floor(tmp_path, _moe_cache_host, monkeypatch):
+    # f16 pinned and a small MoE share: the 32K comes from the host check, not the MoE search.
+    monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
+    monkeypatch.setattr(lc, "_SPILLED_MOE_CTX_SHARE", 0.01)
+    (tmp_path / "default").mkdir()
+    (tmp_path / "one").mkdir()
+    _, cut = _spilled(tmp_path / "default", per_slot_gib = 0.0)
+    _, one = _spilled(tmp_path / "one", per_slot_gib = 0.0, n_parallel = 1, from_default = False)
+
+    assert placement._launched(one, "-c") == str(lc._REASONING_SLOT_CTX_FLOOR), one["cmd"]
+    assert placement._launched(cut, "--parallel") == "1", cut["cmd"]
+    assert placement._launched(cut, "-c") == placement._launched(one, "-c"), cut["cmd"]
 
 
 def test_an_explicit_context_keeps_the_default_slots(tmp_path, _moe_cache_host):
@@ -326,7 +326,6 @@ def test_a_user_set_count_gets_the_plan_the_default_cut_lands_on(
     _, cut = _spilled(tmp_path / "default", per_slot_gib = per_slot_gib)
     slots = int(placement._launched(cut, "--parallel"))
     assert slots < 4
-    # The same load with that count set by the user.
     backend, user = _spilled_at(tmp_path / "user", slots, per_slot_gib = per_slot_gib)
     assert _plan(user) == _plan(cut), (user["cmd"], cut["cmd"])
 
@@ -335,19 +334,16 @@ def test_a_user_set_count_gets_the_plan_the_default_cut_lands_on(
 def test_the_raise_never_caps_a_reasoning_context_under_the_floor(
     tmp_path, _moe_cache_host, _raise_caps_the_context, reasoning
 ):
-    # User-set four slots: the slots stay, so the raise gives way instead of the context.
     _, result = _spilled(tmp_path, reasoning = reasoning, from_default = False)
     slots, ctx, ubatch = _plan(result)
     assert slots == "4"
     if reasoning:
         assert int(ctx) // 4 >= lc._REASONING_SLOT_CTX_FLOOR or ubatch == [], result["cmd"]
     else:
-        # As before: the full raise with the context capped under it.
         assert ubatch == ["2048"] and int(ctx) // 4 < lc._REASONING_SLOT_CTX_FLOOR
 
 
 def _spilled_at(tmp_path, slots, **kwargs):
-    """``_spilled`` with ``slots`` set by the user."""
     orig = placement._launch
 
     def launch(backend, gguf, **load_kwargs):
@@ -361,8 +357,6 @@ def _spilled_at(tmp_path, slots, **kwargs):
         placement._launch = orig
 
 
-# Rule A for drafter files Auto engages: DSpark / DFlash sidecars and an MTP sidecar (gemma).
-
 _KV_PER_TOKEN = 60 * 1024
 
 
@@ -375,8 +369,7 @@ def _drafter_file_backend(
     drafter_per_token = 2 * 1024,
     kind = "dspark",
 ):
-    """A 10 GB target with a drafter file: KV 60 KiB a token, the drafter ``drafter_gib`` plus
-    ``drafter_per_token`` a token; the fit is the largest 256-step context the budget holds."""
+    """A 10 GB target with a drafter file; the fit is the largest 256-token step the budget holds."""
     backend, gguf = placement._backend(tmp_path, vulkan = False, memory = [(0, card_mib, card_mib)])
     name = "dspark-model-Q8_0.gguf" if kind == "dspark" else "mtp-gemma-4-26B-A4B-it.gguf"
     sidecar = tmp_path / name
@@ -448,8 +441,7 @@ def test_a_drafter_file_pays_a_bounded_context(tmp_path, kind):
     ctx = int(placement._launched(result, "-c"))
     assert _drafter_kept(backend, result, kind), result["cmd"]
     assert backend.spec_fallback_reason != "drafter_no_vram"
-    # The 24 GB card holds the target alone under its native context; the drafter costs at most
-    # the bound of that.
+    # The drafter costs at most the loss bound of the target-alone context.
     assert ctx_alone < 262144
     assert ctx_alone * (1 - lc._EMBEDDED_MTP_CTX_LOSS_MAX) <= ctx < ctx_alone
 
@@ -457,7 +449,7 @@ def test_a_drafter_file_pays_a_bounded_context(tmp_path, kind):
 def test_the_drafter_file_context_floor():
     pays = lc._drafter_file_pays_ctx
     floor = lc._FAST_MTP_MIN_CTX
-    assert pays(171008, 108288)  # Inkling + DSpark on a 24 GB card: -37%, still over 64K
+    assert pays(171008, 108288)
     assert pays(floor + 4096, floor)
     assert not pays(floor + 4096, floor - 256)
     assert pays(8192, 8192) and not pays(8192, 7168)
@@ -466,7 +458,6 @@ def test_the_drafter_file_context_floor():
 
 @pytest.mark.parametrize("kind", ["dspark", "mtp_sidecar"])
 def test_a_drafter_file_pays_any_share_down_to_the_floor(tmp_path, kind):
-    # The drafter's weights take far more than 15% of the context; it stays while 64K remains.
     (tmp_path / "alone").mkdir()
     (tmp_path / "drafter").mkdir()
     alone, gguf, _ = _drafter_file_backend(tmp_path / "alone", drafter_gib = 3.0, kind = kind)

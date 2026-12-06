@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Studio-sized GPU load steps the KV cache f16 -> q8_0 -> q4_0 before it shrinks the context."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -24,8 +22,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 MIB = 1024**2
 GIB = 1024**3
 TARGET = lc._KV_STEP_AUTO_TARGET_CTX
-# 64 layers x 8 KV heads x 128 dims, K and V: 256 KiB a token at f16, so 32 GiB at 131072 tokens,
-# 17 GiB at q8_0 and 9 GiB at q4_0.
+# _DENSE is 256 KiB a token at f16: 32 GiB at TARGET, 17 GiB at q8_0, 9 GiB at q4_0 (never stepped to).
 _DENSE = dict(n_layers = 64, n_kv = 8, head = 128)
 _CARD = [(0, 48_000, 49_152)]
 
@@ -54,9 +51,10 @@ def _dense_backend(
     native_ctx: int = TARGET,
     architecture: str = "llama",
     head: int = 128,
+    memory = None,
 ):
     tmp_path.mkdir(parents = True, exist_ok = True)
-    backend, gguf = placement._backend(tmp_path, vulkan = False, memory = _CARD)
+    backend, gguf = placement._backend(tmp_path, vulkan = False, memory = memory or _CARD)
     backend._get_gguf_size_bytes = lambda _path: int(weights_gib * GIB)
 
     def read(_path):
@@ -102,12 +100,8 @@ def _kv(cmd):
 
 
 def _strip_port(cmd):
-    """The argv without the per-run values: model path, port and API key file."""
     per_run = {"-m", "--port", "--api-key-file"}
     return [tok for i, tok in enumerate(cmd) if not (i and cmd[i - 1] in per_run)]
-
-
-# --- the stepping order -------------------------------------------------------------------------
 
 
 def test_f16_reaching_the_target_keeps_the_launch_unchanged(tmp_path, monkeypatch):
@@ -120,26 +114,35 @@ def test_f16_reaching_the_target_keeps_the_launch_unchanged(tmp_path, monkeypatc
     assert _strip_port(cmd) == _strip_port(off)
 
 
-@pytest.mark.parametrize(
-    "weights_gib,expected",
-    [(20, "q8_0"), (30, "q4_0")],
-    ids = ["f16_short_q8_fits", "q8_short_q4_fits"],
-)
-def test_a_short_context_steps_the_kv_type_and_keeps_the_target(tmp_path, weights_gib, expected):
-    _, cmd = _plan(tmp_path, weights_gib)
+def test_a_short_context_steps_the_kv_type_and_keeps_the_target(tmp_path):
+    _, cmd = _plan(tmp_path, 20)
 
-    assert _kv(cmd) == (expected, expected), cmd
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
     assert _ctx(cmd) >= TARGET, cmd
     assert _flag(cmd, "--fit") == "off", cmd
 
 
-def test_q4_still_short_keeps_q4_and_shrinks_the_context(tmp_path, monkeypatch):
-    _, cmd = _plan(tmp_path / "on", 40)
+def test_q8_still_short_keeps_q8_and_shrinks_the_context_never_q4(tmp_path, monkeypatch):
+    # q4_0 would reach the target here; Auto stops at q8_0 and shrinks instead.
+    _, cmd = _plan(tmp_path / "on", 30)
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
-    _, off = _plan(tmp_path / "off", 40)
+    _, off = _plan(tmp_path / "off", 30)
+
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+    assert _ctx(off) < _ctx(cmd) < TARGET, (cmd, off)
+
+
+def test_an_explicit_context_never_steps_to_q4(tmp_path):
+    _, cmd = _plan(tmp_path, 30, n_ctx = TARGET)
+
+    assert "q4_0" not in cmd, cmd
+
+
+def test_a_user_set_q4_is_kept(tmp_path):
+    backend, cmd = _plan(tmp_path, 30, cache_type_kv = "q4_0")
 
     assert _kv(cmd) == ("q4_0", "q4_0"), cmd
-    assert _ctx(off) < _ctx(cmd) < TARGET, (cmd, off)
+    assert backend.cache_type_kv_auto_stepped is False
 
 
 def test_the_kill_switch_keeps_f16_and_the_old_context_cut(tmp_path, monkeypatch):
@@ -165,19 +168,31 @@ def test_an_explicit_context_steps_instead_of_offloading(tmp_path, monkeypatch):
 
     assert _kv(cmd) == ("q8_0", "q8_0") and _ctx(cmd) == TARGET, cmd
     assert _flag(cmd, "--fit") == "off", cmd
-    # Without the step the requested context is kept and layers offload.
     assert _kv(off) == (None, None) and _ctx(off) == TARGET and _flag(off, "--fit") == "on", off
 
 
+def test_a_stepped_explicit_context_tells_the_user(tmp_path):
+    stepped, _ = _plan(tmp_path / "explicit", 20, n_ctx = TARGET)
+    auto, _ = _plan(tmp_path / "auto", 20)
+
+    assert "KV cache was set to q8_0" in (stepped.last_load_warning or "")
+    assert "UNSLOTH_KV_STEP=off" in stepped.last_load_warning
+    assert "KV cache was set" not in (auto.last_load_warning or "")
+
+
+def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path):
+    two = [(0, 48_000, 49_152), (1, 48_000, 49_152)]
+    _, cmd = _plan(tmp_path, 20, n_ctx = TARGET, backend_kwargs = dict(memory = two))
+
+    assert _kv(cmd) == (None, None), cmd
+    assert _ctx(cmd) == TARGET and _flag(cmd, "--fit") == "off", cmd
+
+
 def test_a_step_that_buys_no_context_is_not_taken(tmp_path):
-    # The weights alone overflow the card: every type lands on the same offload context.
     _, cmd = _plan(tmp_path, 60)
 
     assert _kv(cmd) == (None, None), cmd
     assert _ctx(cmd) == lc._AUTO_OFFLOAD_CTX, cmd
-
-
-# --- the user's KV type is never overridden ----------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -222,25 +237,8 @@ def test_a_head_width_q4_blocks_do_not_divide_keeps_f16(tmp_path):
     assert _kv(cmd) == (None, None), cmd
 
 
-# --- per-family q4_0 gate --------------------------------------------------------------------------
-
-
-def test_a_gated_family_stops_at_q8_then_shrinks(tmp_path, monkeypatch):
-    monkeypatch.setattr(lc, "_KV_STEP_Q4_BLOCKED_ARCHS", frozenset({"llama"}))
-    _, cmd = _plan(tmp_path / "gated", 30)
-    _, other = _plan(tmp_path / "other", 30, backend_kwargs = dict(architecture = "qwen3"))
-
-    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
-    assert _ctx(cmd) < TARGET, cmd
-    assert _kv(other) == ("q4_0", "q4_0") and _ctx(other) >= TARGET, other
-
-
-def test_the_gate_table_starts_empty():
-    assert lc._KV_STEP_Q4_BLOCKED_ARCHS == frozenset()
-    assert lc._kv_step_types_for("gemma4") == ("q8_0", "q4_0")
-
-
-# --- decision helpers ----------------------------------------------------------------------------
+def test_the_step_types_are_q8_only():
+    assert lc._KV_STEP_TYPES == ("q8_0",)
 
 
 def test_the_pick_takes_the_first_type_reaching_the_target():
@@ -291,9 +289,6 @@ def test_user_owned_kv_type_sources():
     assert owned(None, ["--cache-type-v=f16"], {})
     assert owned(None, None, {"LLAMA_ARG_CACHE_TYPE_V": "f16"})
     assert not owned(None, None, {"LLAMA_ARG_CACHE_TYPE_K": "  "})
-
-
-# --- KV bytes per type, per architecture path -----------------------------------------------------
 
 
 def _bare(**attrs) -> LlamaCppBackend:
@@ -421,8 +416,7 @@ def test_swa_quantizes_both_the_window_and_the_global_layers(kv_type, bpe):
 
 
 def test_the_draft_kv_stays_at_its_own_type():
-    # llama.cpp sizes every draft context from -ctkd/-ctvd (f16 by default), never from -ctk/-ctv;
-    # the main step emits no draft type, so the draft price must not move with it.
+    # The draft KV is sized from -ctkd/-ctvd, never -ctk/-ctv, so the main step must not move it.
     b = _bare(
         _n_layers = 41,
         _n_heads = 16,
@@ -450,9 +444,6 @@ def test_head_dims_gate():
     # Legacy: embed // heads.
     assert _bare(_n_layers = 1, _embedding_length = 4096, _n_heads = 32)._kv_step_head_dims_ok()
     assert not _bare(_n_layers = 1)._kv_step_head_dims_ok()
-
-
-# --- the stepped type is reported as Auto, never as a user choice -----------------------------------
 
 
 def _runtime(backend) -> dict:
@@ -489,6 +480,14 @@ def test_an_unstepped_load_reports_its_own_type(
     assert fields["cache_type_kv_auto_stepped"] is False
 
 
+def test_a_mixed_running_pair_reports_no_single_type(tmp_path):
+    backend, cmd = _plan(tmp_path, 2, extra_args = ("-ctk", "q8_0", "-ctv", "q4_0"))
+    assert _flag(cmd, "-ctk") == "q8_0" and _flag(cmd, "-ctv") == "q4_0", cmd
+
+    assert backend.effective_cache_type_kv is None
+    assert backend.cache_type_kv_auto_stepped is False
+
+
 def test_the_same_settings_again_reuse_the_stepped_server(tmp_path):
     backend, _cmd = _plan(tmp_path, 20)
     # What the UI sends back after this load: the reported (requested) type.
@@ -500,10 +499,10 @@ def test_the_same_settings_again_reuse_the_stepped_server(tmp_path):
 
 
 def test_a_reload_with_the_reported_settings_still_steps(tmp_path):
-    first, _cmd = _plan(tmp_path / "first", 30)
-    assert first.effective_cache_type_kv == "q4_0"
-    _second, cmd = _plan(tmp_path / "second", 30, cache_type_kv = first.cache_type_kv)
-    assert _kv(cmd) == ("q4_0", "q4_0"), cmd
+    first, _cmd = _plan(tmp_path / "first", 20)
+    assert first.effective_cache_type_kv == "q8_0"
+    _second, cmd = _plan(tmp_path / "second", 20, cache_type_kv = first.cache_type_kv)
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
 
 
 def test_the_kv_step_prefers_a_type_that_keeps_the_floor_on_the_gpu():
@@ -515,19 +514,16 @@ def test_the_kv_step_prefers_a_type_that_keeps_the_floor_on_the_gpu():
         plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get, **kw
     )
     assert pick(resident_floor = 32768)[0] == "q4_0"
-    # Without the reasoning floor the resident type must keep the pick's own context: here it does.
     assert pick()[0] == "q4_0"
     # A resident type under the floor never wins over the spilled plan.
     plans["q4_0"] = 24576
     assert pick(resident_floor = 32768)[0] is None
-    # No spill information: today's pick.
     assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"))[0] is None
 
 
 def test_the_kv_step_keeps_a_pick_that_does_not_spill():
     plans = {None: 65536, "q8_0": 131072, "q4_0": 131072}
     spills = {None: True, "q8_0": False, "q4_0": False}
-    # q8_0 reaches the target on the GPU: the plain pick already, unchanged.
     assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] == "q8_0"
     # A target reached by f16 on the GPU is never stepped.
     spills[None] = False
@@ -536,7 +532,6 @@ def test_the_kv_step_keeps_a_pick_that_does_not_spill():
 
 
 def test_a_non_reasoning_model_never_trades_context_for_residency():
-    # Without the floor, a resident type must keep the spilled pick's context.
     plans = {None: 131072, "q8_0": 98304, "q4_0": 120000}
     spills = {None: True, "q8_0": False, "q4_0": False}
     assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None

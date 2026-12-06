@@ -11,6 +11,13 @@ STEPS = muon.DEFAULT_NS_STEPS
 EPS = muon.DEFAULT_EPS
 
 
+@pytest.fixture(autouse = True)
+def _small_gram(monkeypatch, request):
+    # Equivalence tests use matrices below _GRAM_MIN_ROWS.
+    if not request.node.name.startswith("test_small_matrices_stay_direct"):
+        monkeypatch.setattr(muon, "_GRAM_MIN_ROWS", 1, raising = False)
+
+
 def _reference(G):
     a, b, c = COEFFS
     X = G.double()
@@ -100,13 +107,11 @@ def test_optimizer_step_uses_gram_on_cpu(monkeypatch):
         assert torch.allclose(x, y, rtol = 1e-4, atol = 1e-6)
 
 
-def test_cpu_ns_dtype_follows_amx(monkeypatch):
+def test_cpu_ns_dtype_is_float32_unless_opted_in(monkeypatch):
     cpu = torch.device("cpu")
     monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS", raising = False)
-    for fast, want in ((True, torch.bfloat16), (False, torch.float32)):
-        monkeypatch.setattr(muon, "_CPU_BF16_MATMUL", None)
-        monkeypatch.setattr(muon, "_detect_cpu_bf16_matmul", lambda fast = fast: fast)
-        assert muon._ns_dtype(cpu, None) == want
+    monkeypatch.setattr(torch.cpu, "_is_amx_tile_supported", lambda: True, raising = False)
+    assert muon._ns_dtype(cpu, None) == torch.float32
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "0")
     assert muon._ns_dtype(cpu, None) == torch.float32
     monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
@@ -115,18 +120,49 @@ def test_cpu_ns_dtype_follows_amx(monkeypatch):
     assert muon._ns_dtype(cpu, torch.float32) == torch.float32
 
 
-def test_cpu_bf16_detection(monkeypatch):
-    import platform
-    import sys
+def _rank_one_step(shape, amp_dtype, batched):
+    g = torch.Generator().manual_seed(32)
+    grad = torch.randn(shape[0], 1, generator = g) @ torch.randn(1, shape[1], generator = g)
+    param = torch.nn.Parameter(torch.ones_like(grad))
+    opt = muon.UnslothMuon(
+        [param], ns_dtype = torch.float32, lr = 0.01, batched = batched, weight_decay = 0.0
+    )
+    param.grad = grad.clone()
+    if amp_dtype is None:
+        opt.step()
+    else:
+        with torch.autocast("cpu", dtype = amp_dtype):
+            opt.step()
+    return (param.detach() - 1).norm().item()
 
-    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    for amx in (True, False):
-        monkeypatch.setattr(torch.cpu, "_is_amx_tile_supported", lambda amx = amx: amx, raising = False)
-        assert muon._detect_cpu_bf16_matmul() is amx
-    monkeypatch.setattr(platform, "machine", lambda: "arm64")
-    for plat in ("darwin", "win32"):
-        monkeypatch.setattr(sys, "platform", plat)
-        assert muon._detect_cpu_bf16_matmul() is False
+
+@pytest.mark.parametrize("amp_dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("batched", [False, True])
+def test_cpu_autocast_keeps_float32_newton_schulz(amp_dtype, batched, monkeypatch):
+    calls = _count_gram(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_CPU_MUON_GRAM_NS", "0")
+    direct = _rank_one_step((64, 96), None, batched)
+    monkeypatch.delenv("UNSLOTH_CPU_MUON_GRAM_NS")
+    amp = _rank_one_step((64, 96), amp_dtype, batched)
+    assert len(calls) == 1
+    assert 0.01 < direct < 0.05
+    assert abs(amp - direct) < 1e-3 * direct
+
+
+def test_small_matrices_stay_direct(monkeypatch):
+    calls = _count_gram(monkeypatch)
+    muon.zeropower_via_newtonschulz(torch.randn(48, 72), COEFFS, STEPS, EPS, torch.float32)
+    muon.zeropower_via_newtonschulz(torch.randn(255, 1024), COEFFS, STEPS, EPS, torch.float32)
+    assert calls == []
+    muon.zeropower_via_newtonschulz(torch.randn(256, 512), COEFFS, STEPS, EPS, torch.float32)
+    assert len(calls) == 1
+
+
+def test_compiled_callers_take_the_direct_form(monkeypatch):
+    calls = _count_gram(monkeypatch)
+    monkeypatch.setattr(muon, "_compiling", lambda: True)
+    muon.zeropower_via_newtonschulz(torch.randn(64, 192), COEFFS, STEPS, EPS, torch.float32)
+    assert calls == []
 
 
 @pytest.mark.parametrize("steps", [10, 15, 30])
@@ -139,3 +175,54 @@ def test_gram_stays_bounded_on_low_rank_with_many_steps(steps, monkeypatch):
     assert len(calls) == 1
     assert torch.isfinite(out).all()
     assert float(torch.linalg.svdvals(out.double()).max()) < 1.5
+
+
+def _set_precision(how):
+    if how == "legacy_medium":
+        torch.set_float32_matmul_precision("medium")
+    elif how == "legacy_high":
+        torch.set_float32_matmul_precision("high")
+    else:
+        torch.backends.mkldnn.matmul.fp32_precision = "bf16"
+
+
+@pytest.mark.parametrize("how", ["legacy_medium", "legacy_high", "mkldnn_bf16"])
+def test_reduced_fp32_matmul_precision_keeps_the_direct_form(how, monkeypatch):
+    """Reduced internal float32 matmul precision keeps tensors float32; the Gram recurrence would amplify it."""
+    mkldnn = torch.backends.mkldnn
+    if how == "mkldnn_bf16" and not hasattr(getattr(mkldnn, "matmul", None), "fp32_precision"):
+        pytest.skip(reason = "torch < 2.9 has no per-backend fp32_precision")
+    monkeypatch.setattr(muon, "_GRAM_MIN_ROWS", 256, raising = False)
+    saved = [
+        (o, n, getattr(o, n))
+        for o, n in (
+            (torch.backends, "fp32_precision"),
+            (mkldnn, "fp32_precision"),
+            (getattr(mkldnn, "matmul", None), "fp32_precision"),
+            (getattr(mkldnn, "conv", None), "fp32_precision"),
+            (getattr(mkldnn, "rnn", None), "fp32_precision"),
+            (torch.backends.cuda.matmul, "fp32_precision"),
+            (torch.backends.cudnn, "fp32_precision"),
+            (getattr(torch.backends.cudnn, "conv", None), "fp32_precision"),
+            (getattr(torch.backends.cudnn, "rnn", None), "fp32_precision"),
+        )
+        if o is not None and hasattr(o, n)
+    ]
+    legacy = None if saved else torch.get_float32_matmul_precision()
+    calls = _count_gram(monkeypatch)
+    try:
+        assert muon._cpu_fp32_matmul_full()
+        _set_precision(how)
+        assert not muon._cpu_fp32_matmul_full()
+        muon.zeropower_via_newtonschulz(torch.randn(256, 1024), COEFFS, STEPS, EPS, torch.float32)
+        assert calls == []
+        update = _rank_one_step((256, 1024), None, True)
+        assert 0.01 < update < 0.2, update
+    finally:
+        for o, n, v in saved:
+            setattr(o, n, v)
+        if legacy is not None:
+            torch.set_float32_matmul_precision(legacy)
+    assert muon._cpu_fp32_matmul_full()
+    muon.zeropower_via_newtonschulz(torch.randn(256, 1024), COEFFS, STEPS, EPS, torch.float32)
+    assert len(calls) == 1

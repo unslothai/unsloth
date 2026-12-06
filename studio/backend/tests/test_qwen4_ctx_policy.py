@@ -49,18 +49,9 @@ def test_f16_holding_the_old_target_is_kept():
     assert _pick({"f16": 155136, "q8_0": 210944, "q4_0": 274432}, f16_enough = 131072) is None
 
 
-def test_q4_0_needs_twice_the_q8_0_context():
-    reach = {"f16": 100000, "q8_0": 150000, "q4_0": 194048}
-    assert _pick(reach) == "q4_0"
-    assert _pick(reach, q4_min_gain = 2.0) == "q8_0"
-    reach["q4_0"] = 300000
-    assert _pick(reach, q4_min_gain = 2.0) == "q4_0"
-
-
-def test_below_the_old_target_q4_0_steps_as_before():
-    # q8_0 short of 131072: q4_0 keeps the most context, as the KV step did before the policy.
-    reach = {"f16": 63232, "q8_0": 91648, "q4_0": 129024}
-    assert _pick(reach, q4_min_gain = 2.0) == "q4_0"
+def test_the_step_never_picks_q4_0():
+    # q8_0 only: the KV step's types hold no q4_0 (a user-set q4_0 is the user's).
+    assert lc._KV_STEP_TYPES == ("q8_0",)
 
 
 def test_a_short_resident_plan_spills_only_to_the_cap():

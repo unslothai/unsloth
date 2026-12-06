@@ -2053,7 +2053,7 @@ class _InferenceRuntimeFields(BaseModel):
         None,
         description = (
             "KV cache data type the running llama-server was launched with for K and V: "
-            "the requested one, or the q8_0 / q4_0 Auto stepped to so the context fits; "
+            "the requested one, or the q8_0 Auto stepped to so the context fits; "
             "None when Studio passed no type (llama.cpp default or an inherited env type)"
         ),
     )
