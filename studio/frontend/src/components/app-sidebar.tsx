@@ -6046,6 +6046,7 @@ export function AppSidebar() {
                       base + (root scale - 1) * 8px. Exact base sizes at 16px. */}
                   <svg
                     viewBox="0 0 36 36"
+                    overflow="visible"
                     aria-hidden="true"
                     className={cn(
                       "relative top-px -left-px shrink-0",
@@ -6055,9 +6056,63 @@ export function AppSidebar() {
                         : "h-[calc(20.5px+0.5rem*var(--ui-font-scale,1))] w-[calc(20.5px+0.5rem*var(--ui-font-scale,1))]",
                     )}
                   >
-                    <circle cx="18" cy="18" r="18" fill="#14b789" />
-                    <circle cx="18" cy="18" r="14.5" fill="#fff" />
-                    <image href="/sloth-mark.png" x="6" y="6" width="24" height="24" />
+                    <defs>
+                      <filter id="sidebar-sloth-outline">
+                        <feMorphology in="SourceAlpha" operator="dilate" radius="0.6" result="grown" />
+                        <feFlood floodColor="#fff" />
+                        <feComposite in2="grown" operator="in" />
+                        <feMerge>
+                          <feMergeNode />
+                          <feMergeNode in="SourceGraphic" />
+                        </feMerge>
+                      </filter>
+                      <linearGradient id="sidebar-sloth-peel-silver" x1="1" y1="1" x2="0" y2="0">
+                        <stop offset="0" stopColor="#9a9a9a" />
+                        <stop offset="0.5" stopColor="#cfcfcf" />
+                        <stop offset="1" stopColor="#e6e6e6" />
+                      </linearGradient>
+                      <linearGradient
+                        id="sidebar-sloth-peel-shadow"
+                        gradientUnits="userSpaceOnUse"
+                        x1="27.2"
+                        y1="32.3"
+                        x2="28.1"
+                        y2="34.2"
+                      >
+                        <stop offset="0" stopColor="#000" stopOpacity="0.45" />
+                        <stop offset="1" stopColor="#000" stopOpacity="0" />
+                      </linearGradient>
+                    </defs>
+                    {/* Disc with its bottom-right edge peeled back along a curved fold. */}
+                    <path d="M32.74 28.32A18 18 0 1 0 21.13 35.73Q27.5 32.5 32.74 28.32Z" fill="#14b789" />
+                    <g transform="rotate(15 18 18)">
+                      {/* Fills only the face, which is transparent in the PNG; the head hides the edges. */}
+                      <rect x="10.1" y="12" width="15.8" height="13.6" rx="4.5" fill="#fff" />
+                      <image
+                        href="/sloth-mark.png"
+                        x="4.5"
+                        y="4.5"
+                        width="27"
+                        height="27"
+                        filter="url(#sidebar-sloth-outline)"
+                      />
+                    </g>
+                    <path
+                      d="M32.74 28.32L33.24 28.67A18.6 18.6 0 0 1 21.23 36.32L21.13 35.73Q27.5 32.5 32.74 28.32Z"
+                      fill="url(#sidebar-sloth-peel-shadow)"
+                    />
+                    <path
+                      d="M32.74 28.32Q28 28.6 24.5 29.5Q22.6 32 21.13 35.73Q27.5 32.5 32.74 28.32Z"
+                      fill="url(#sidebar-sloth-peel-silver)"
+                    />
+                    <path
+                      d="M31 29.2Q27.4 29.7 25.1 31.1"
+                      fill="none"
+                      stroke="#fff"
+                      strokeWidth="0.6"
+                      strokeLinecap="round"
+                      opacity="0.85"
+                    />
                   </svg>
                   <span className="relative -top-px truncate font-heading text-[calc(13px+0.5rem*var(--ui-font-scale,1))] font-semibold tracking-[0em] leading-tight text-black dark:text-foreground dark:tracking-[0.02em]">
                     unsloth
