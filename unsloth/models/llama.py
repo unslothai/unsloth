@@ -3551,6 +3551,8 @@ def _lora_variant_note(model, adapter) -> str:
         variants = module.__dict__.get("lora_variant")
         if variants and adapter in variants:
             name = type(variants[adapter]).__name__
+            if name == "DoraLinearVariant" and _fast_lora.FUSED_DORA:
+                continue
             return (
                 f" The adapter is a PEFT LoRA variant ({name}), so its layers run PEFT's own forward "
                 "instead of the fused LoRA kernels."
@@ -6100,9 +6102,9 @@ class FastLlamaModel:
                         and (getattr(gate_proj, "base_layer", gate_proj).bias is None)
                         and (getattr(up_proj, "base_layer", up_proj).bias is None)
                         and (getattr(down_proj, "base_layer", down_proj).bias is None)
-                        and (len(getattr(gate_proj, "lora_magnitude_vector", []) or []) == 0)
-                        and (len(getattr(up_proj, "lora_magnitude_vector", []) or []) == 0)
-                        and (len(getattr(down_proj, "lora_magnitude_vector", []) or []) == 0)
+                        and not _fast_lora.dora_blocks_fused(gate_proj)
+                        and not _fast_lora.dora_blocks_fused(up_proj)
+                        and not _fast_lora.dora_blocks_fused(down_proj)
                         and not has_mxfp4_base(gate_proj, up_proj, down_proj)
                         and not _has_packed_base(gate_proj, up_proj, down_proj)
                         and not _fast_lora.lora_bias_blocks_fused(gate_proj)
@@ -6129,9 +6131,9 @@ class FastLlamaModel:
                     and (getattr(q_proj, "base_layer", q_proj).bias is None)
                     and (getattr(k_proj, "base_layer", k_proj).bias is None)
                     and (getattr(v_proj, "base_layer", v_proj).bias is None)
-                    and (len(getattr(q_proj, "lora_magnitude_vector", []) or []) == 0)
-                    and (len(getattr(k_proj, "lora_magnitude_vector", []) or []) == 0)
-                    and (len(getattr(v_proj, "lora_magnitude_vector", []) or []) == 0)
+                    and not _fast_lora.dora_blocks_fused(q_proj)
+                    and not _fast_lora.dora_blocks_fused(k_proj)
+                    and not _fast_lora.dora_blocks_fused(v_proj)
                     and not has_mxfp4_base(q_proj, k_proj, v_proj)
                     and not _has_packed_base(q_proj, k_proj, v_proj)
                     and not _fast_lora.lora_bias_blocks_fused(q_proj)
@@ -6155,7 +6157,7 @@ class FastLlamaModel:
                 if (
                     hasattr(o_proj, "lora_A")
                     and (getattr(o_proj, "base_layer", o_proj).bias is None)
-                    and (len(getattr(o_proj, "lora_magnitude_vector", []) or []) == 0)
+                    and not _fast_lora.dora_blocks_fused(o_proj)
                     and not has_mxfp4_base(o_proj)
                     and not _has_packed_base(o_proj)
                     and not _fast_lora.lora_bias_blocks_fused(o_proj)
