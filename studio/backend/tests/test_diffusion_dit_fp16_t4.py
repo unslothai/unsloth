@@ -1293,6 +1293,8 @@ def _compile_decision(
     fp16_compile_ok,
     steps = 500,
     mode = "auto",
+    base_precision = "nf4",
+    w8a8_on = False,
 ):
     """Drive _train_dit's compile decision: returns (compiled, warnings, kwargs seen by _maybe_compile_transformer)."""
     import ast
@@ -1315,8 +1317,8 @@ def _compile_decision(
         "spec": type("S", (), {"family": family})(),
         "cfg": type("C", (), {"compile_transformer": mode, "train_steps": steps})(),
         "on_event": events.append,
-        "base_precision": "nf4",
-        "w8a8_on": False,
+        "base_precision": base_precision,
+        "w8a8_on": w8a8_on,
         "transformer": object(),
         "base_is_bnb": True,
         "device": "cuda",
@@ -1340,3 +1342,13 @@ def test_fp16_path_without_compile_support_stays_eager_and_says_so(monkeypatch):
     compiled, warnings, seen = _compile_decision(monkeypatch, "z-image", False, mode = "on")
     assert compiled is False and not seen
     assert len(warnings) == 1 and "compile_transformer='on' is ignored" in warnings[0]
+
+
+def test_fp16_w8a8_int8_base_stays_eager(monkeypatch):
+    # Only the nf4 base was measured compiled on the fp16 path; `auto` would otherwise compile W8A8 at any step count.
+    for mode in ("auto", "on"):
+        compiled, warnings, seen = _compile_decision(
+            monkeypatch, "flux.2-klein", True, mode = mode, base_precision = "int8", w8a8_on = True
+        )
+        assert compiled is False and not seen
+        assert len(warnings) == (mode == "on")

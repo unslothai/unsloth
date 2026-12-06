@@ -4606,9 +4606,8 @@ def _train_dit(
     # LoRA EMA shadows ONLY the trainable adapter params; initialised after the precision conversions so it tracks the final fp32 objects.
     ema = LoRAEMA(transformer, decay = cfg.ema_decay) if getattr(cfg, "ema_decay", 0.0) else None
 
-    # The fp16 path compiles where measured (dit_fp16_compile_ok), under the nf4 rule (break-even on remaining steps).
-    # T4, FLUX.2 klein 4B nf4: regional compile fuses the fp32 residual stream's casts and elementwise ops (1.15-1.24x).
-    fp16_compile = fp16_amp and dit_fp16_compile_ok(spec.family)
+    # fp16 compile measured only on the nf4 base (T4, FLUX.2 klein); the fp16 W8A8 int8 base stays eager.
+    fp16_compile = fp16_amp and base_precision == "nf4" and dit_fp16_compile_ok(spec.family)
     if fp16_amp and not fp16_compile:
         _warn_fp16_compile_declined(cfg, on_event)
     compiled = (
