@@ -46,7 +46,6 @@ def test_the_all_moe_gate_admits_every_share_below_0_80(share, admitted):
     assert admits(share, drafter = False, all_moe = True) is admitted
     assert admits(share, drafter = True, all_moe = True) is admitted
     assert admits(share, drafter = False, switch = "off", all_moe = True) is False
-    # Without it the band holds (gemma4, ROCm, the kill switch).
     assert admits(0.05, drafter = False) is False
     assert admits(0.79, drafter = False) is False
 
@@ -120,8 +119,7 @@ def test_the_all_moe_paths_stay_off_where_main_kept_them_off(tmp_path, monkeypat
 def test_an_unmeasured_build_or_the_kill_switch_keeps_a_spilled_moe_mapped(
     tmp_path, _moe_cache_host, monkeypatch, gate
 ):
-    # The plain pin is refused only by the default prompt cache: on main a non-Qwen4 / gemma4 MoE kept
-    # the mapped split there, and that is what the kill switch and a ROCm build still launch.
+    # Main kept a non-Qwen4 / gemma4 MoE mapped here; the kill switch and ROCm still do.
     limit = 2 * GIB
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -138,7 +136,6 @@ def test_an_unmeasured_build_or_the_kill_switch_keeps_a_spilled_moe_mapped(
 
 
 def test_a_refused_pin_gives_any_moe_the_mapped_cache(tmp_path, _moe_cache_host, monkeypatch):
-    # Pinning refused at any growth, RAM holds the mapped load: the cache rides the mapped load.
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
     _backend, cmd = _spilled_arch(
         tmp_path, "qwen35moe", "unsloth/Qwen3.6-35B-A3B-GGUF", expert_used = 8
@@ -181,8 +178,7 @@ def test_a_cache_below_the_floor_keeps_the_split(tmp_path, _moe_cache_host, monk
 
 
 def test_a_load_the_band_already_caches_keeps_mains_plan(tmp_path, _moe_cache_host, monkeypatch):
-    # A plain pin and a band share already cache this load: the all-MoE paths (host-share pricing,
-    # micro-batch riding the cache, a larger context) stand down and the plan is main's, byte for byte.
+    # The band and a plain pin already cache this load: the plan stays main's, byte for byte.
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: True)
     keys = ("-c", "--load-mode", "--moe-cache-mib", "--cache-ram", "--ubatch-size", "--parallel")
     (tmp_path / "on").mkdir()

@@ -8620,22 +8620,15 @@ def _moe_resident_expert_share(
 _MOE_CACHE_ANY_SPILL_ARCH = "qwen4exp"
 # Beyond Qwen4, archs whose spilled loads get the expert cache when a plain pin is refused (measured, see _moe_pins_for_cache).
 _MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
-# Every other MoE (expert_count > 1) gets the same pin-for-cache, host-share and mapped-cache paths
-# with its own share gate (_moe_cache_share_admits all_moe); "off" restores the band and pin rules.
+# Any other MoE gets the Qwen4 / gemma4 cache paths with the all_moe share gate; "off" restores main's.
 _MOE_CACHE_ALL_ENV = "UNSLOTH_MOE_CACHE_ALL"
-# Cache vs --fit split, 48 timed cases (Inkling, gemma-4, gpt-oss, Qwen3.6 at 8-24 GB): below 0.80 the
-# cache won or tied every chat and decode case (shares 0.18-0.33 by 1.6-3.4x); llama.cpp's own auto
-# keeps the split above about 0.80.
+# Below 0.80 the cache won or tied every timed case vs the --fit split (48 cases, 8-24 GB cards).
 _MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
-# Small-cache guard: the cache must hold this many tokens' routed experts (resident share >= N x used /
-# expert_count); the smallest measured win held 2.2 (gpt-oss-20b r 0.27: 1.7-2.3x). A cache that holds
-# about one token's experts reloads most of them every token.
+# A cache holding about one token's routed experts reloads most of them every token.
 _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
-# Smallest estimated cache (resident share x expert bytes) worth adding: Qwen3.6-35B-A3B on an RTX
-# 3070 (share 0.14, about 2.9 GB) decoded 1.2-1.9x but prefilled 0.89-0.93x. llama.cpp's own auto skips
-# a cache below its minimum (529 MiB for Inkling-2-Mini).
+# Smaller caches lost prefill (Qwen3.6-35B-A3B, 2.9 GB cache: 0.89-0.93x).
 _MOE_CACHE_ALL_MIN_MIB = 3072
-# Keep their band plans: gpt-oss-20b on an RTX 3070 with the cache decoded 0.88x (prefill 1.57x).
+# gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
 _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
 # Draft depth for the same models when their experts spill: one drafted token gains, two lose.
 _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
@@ -10110,7 +10103,6 @@ class LlamaCppBackend:
         self._requested_n_ubatch: Optional[int] = None
         # The expert-spill micro-batch raise: the pair before it, and the argv tokens.
         self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
-        # Set when the band and a plain pin already cache this load: _moe_cache_all_moe stands down.
         self._moe_cache_follow_main = False
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
@@ -28262,7 +28254,6 @@ class LlamaCppBackend:
             _spill_mtp_share: Optional[float] = None
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
-            # The full spill raise the all-MoE cache would serve (applied only if that cache is added).
             _all_moe_raise_ok = False
             _fit_target_delta_by_idx: Optional[dict[int, float]] = None
             _fit_target_margins_by_idx: Optional[dict[int, float]] = None
@@ -33082,8 +33073,6 @@ class LlamaCppBackend:
                                 any_spill = self._moe_cache_on_any_spill(model_path),
                             )
                         )
-                        # The band rules keep this raise and its context; the all-MoE cache, if it is
-                        # added below, serves the full raise at that context.
                         _all_moe_raise_ok = bool(
                             not _cache_serves_raise
                             and _moe_ub_switch == "auto"
@@ -34355,7 +34344,6 @@ class LlamaCppBackend:
                                 _fit_load_mode, load_mode, _fit_extras, _fit_env
                             )
                         ):
-                            # The band and a plain pin cache this load already: keep that plan.
                             if _moe_cache_share_admits(_moe_share, drafter = _mtp_will_engage):
                                 self._moe_cache_follow_main = True
                         if not _moe_cache_share_admits(
@@ -34583,7 +34571,6 @@ class LlamaCppBackend:
                         and n_ubatch is not None
                         and n_ubatch != _full_raise[1]
                     ):
-                        # The cache serves the experts the full raise evicts; the context stays.
                         _raised_from = n_ubatch
                         (
                             n_batch,
