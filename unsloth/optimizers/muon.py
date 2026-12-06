@@ -1233,7 +1233,10 @@ class UnslothMuon(torch.optim.Optimizer):
         if not small:
             return self._muon_params(group, group["params"], True)
         large = [p for p in group["params"] if p.numel() >= floor]
+        depth = getattr(_HALF_GRAM_PAUSED, "depth", 0)
         self._muon_params(group, small, False)
+        # The small weights' graph fallback pauses half-Gram; the 8-bit weights never graph, so they keep it.
+        _HALF_GRAM_PAUSED.depth = depth
         if large:
             self._muon_params(group, large, True)
 
