@@ -11098,7 +11098,6 @@ def _nvfp4_qat_linear_op():
             scale = nvfp4_nonzero_per_tensor_scale(
                 per_tensor_amax_to_scale(torch.max(torch.abs(t)))
             )
-        # One Triton pass, bit-identical to torchao's eager quantizer (UNSLOTH_NVFP4_FUSED_QUANT=0 keeps it).
         fused = to_nvfp4_fused(t, scale, swizzled)
         if fused is not None:
             return fused
