@@ -169,10 +169,11 @@ def _merge_workspace(items):
 
 
 def _free_bytes(device):
-    if device.type == "cuda":
+    if device.type in ("cuda", "xpu"):
+        backend = getattr(torch, device.type)
         gc.collect()
-        torch.cuda.empty_cache()
-        free, _ = torch.cuda.mem_get_info(device)
+        backend.empty_cache()
+        free, _ = backend.mem_get_info(device)
         return free, "free on its GPU"
     return _host_free(), "of available host RAM"
 
@@ -487,8 +488,11 @@ def release_replica(model):
     replica.swaps.clear()
     replica.attrs.clear()
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    for name in ("cuda", "xpu"):
+        backend = getattr(torch, name, None)
+        if backend is not None and backend.is_available():
+            backend.empty_cache()
+            break
     return True
 
 
@@ -522,10 +526,11 @@ def sync_generation_rng(model):
     cpu = torch.get_rng_state().to(comm)
     dist.broadcast(cpu, src = src, group = group)
     torch.set_rng_state(cpu.cpu())
-    if device.type == "cuda":
-        state = torch.cuda.get_rng_state(device).to(comm)
+    if device.type in ("cuda", "xpu"):
+        backend = getattr(torch, device.type)
+        state = backend.get_rng_state(device).to(comm)
         dist.broadcast(state, src = src, group = group)
-        torch.cuda.set_rng_state(state.cpu(), device)
+        backend.set_rng_state(state.cpu(), device)
 
 
 def tp_generate(level, prior, args, kwargs):
