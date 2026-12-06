@@ -4189,7 +4189,8 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__get_tool_suffix_ids)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__get_tool_suffix_ids)
 
 
-# Server mode gathers all ranks' prompts once; a rank leaving the tool loop early hangs or misroutes rows (TRL #6673).
+# Server mode gathers all ranks' prompts once, and a colocated expert parallel engine steps all ranks together: a
+# rank leaving the tool loop early hangs or misroutes rows.
 _TOOL_LOOP_WHILE = re.compile(
     r"^(?P<indent>[ \t]*)while idxs_with_tool(?P<rest> and [^\n]*)?:\n", re.MULTILINE
 )
@@ -4219,8 +4220,17 @@ def _unsloth_sync_server_tool_loop(source):
     w, b = whiles[0], breaks[0]
     indent = w.group("indent")
     new = (
-        source[: w.start()] + f"{indent}_unsloth_sync_tool_ranks = (\n"
-        f"{indent}    self.use_vllm and self.vllm_mode == 'server' and self.accelerator.num_processes > 1\n"
+        source[: w.start()]
+        + f"{indent}_unsloth_tool_llm = getattr(getattr(self, 'vllm_generation', None), 'llm', None)\n"
+        f"{indent}if _unsloth_tool_llm is None:\n"
+        f"{indent}    _unsloth_tool_llm = getattr(self, 'llm', None)\n"
+        # A colocated expert parallel engine steps on every rank together: a rank that leaves the loop
+        # early never joins its peers' next generate, so their MoE collectives wait forever.
+        f"{indent}_unsloth_sync_tool_ranks = (\n"
+        f"{indent}    self.use_vllm and self.accelerator.num_processes > 1 and (\n"
+        f"{indent}        self.vllm_mode == 'server'\n"
+        f"{indent}        or (getattr(_unsloth_tool_llm, '_unsloth_expert_parallel', None) or 1) > 1\n"
+        f"{indent}    )\n"
         f"{indent})\n"
         + f"{indent}while (idxs_with_tool or _unsloth_sync_tool_ranks){w.group('rest') or ''}:\n"
         + source[w.end() : b.start()]

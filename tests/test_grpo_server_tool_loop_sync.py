@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -188,3 +189,78 @@ def test_two_rank_server_tool_loop(scenario):
     )
     out = proc.stdout + proc.stderr
     assert f"[head {scenario}] VERDICT PASS" in out, out[-4000:]
+
+
+EP_WORKER = Path(__file__).resolve().parent / "_grpo_ep_colocate_tool_loop_worker.py"
+
+
+def test_tool_loop_transform_syncs_colocated_expert_parallel_engines():
+    out = _load()["_unsloth_sync_server_tool_loop"](LOOP)
+
+    class Acc:
+        num_processes = 2
+
+    def sync_flag(
+        mode,
+        ep,
+        attr = "vllm_generation",
+    ):
+        llm = type("LLM", (), {"_unsloth_expert_parallel": ep})()
+        trainer = type("Tr", (), {"use_vllm": True, "vllm_mode": mode, "accelerator": Acc()})()
+        if attr == "vllm_generation":
+            trainer.vllm_generation = type("VG", (), {"llm": llm})()
+        else:
+            trainer.llm = llm
+        src = out.split("while (idxs_with_tool")[0].split("\n", 1)[1]
+        local = {"self": trainer}
+        exec(textwrap.dedent(src), {}, local)
+        return bool(local["_unsloth_sync_tool_ranks"])
+
+    assert sync_flag("server", None)
+    assert sync_flag("colocate", 2)
+    assert sync_flag("colocate", 2, attr = "llm")
+    assert not sync_flag("colocate", None)
+    assert not sync_flag("colocate", 1)
+
+
+def _trl_has_tool_loop():
+    try:
+        import inspect
+
+        from trl.trainer import grpo_trainer
+        loop = inspect.getsource(grpo_trainer.GRPOTrainer._tool_call_loop)
+    except Exception:
+        return False
+    return _load()["_unsloth_sync_server_tool_loop"](loop) != loop
+
+
+@pytest.mark.skipif(not _trl_has_tool_loop(), reason = "needs a TRL (1.2+) with the GRPO tool loop")
+@pytest.mark.parametrize("scenario, ep", [("uneven", 2), ("both", 2), ("uneven", 1)])
+def test_two_rank_colocated_expert_parallel_tool_loop(scenario, ep):
+    """A rank with fewer tool rounds keeps joining its expert parallel peers' engine steps (with no prompts)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = dict(os.environ, MASTER_ADDR = "127.0.0.1", OMP_NUM_THREADS = "1")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "torch.distributed.run",
+            "--nproc-per-node",
+            "2",
+            "--master-port",
+            str(port),
+            str(EP_WORKER),
+            "head",
+            str(SOURCE_PATH),
+            scenario,
+            str(ep),
+        ],
+        capture_output = True,
+        text = True,
+        timeout = 240,
+        env = env,
+    )
+    out = proc.stdout + proc.stderr
+    assert f"[head {scenario} ep={ep}] VERDICT PASS" in out, out[-4000:]
