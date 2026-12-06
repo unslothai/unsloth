@@ -991,9 +991,7 @@ def _input_grad_must_leave_pool(hidden_states):
             continue  # the previous block's region: its own input is its own call's decision
         if isinstance(node, torch.autograd.function.BackwardCFunction):
             forward_cls = getattr(node, "_forward_cls", None)
-            if not (
-                isinstance(forward_cls, type) and issubclass(forward_cls, (_CloneGrad, _PassGrad))
-            ):
+            if not (isinstance(forward_cls, type) and issubclass(forward_cls, _CloneGrad)):
                 return True  # a checkpoint (or other Python autograd Function) may recompute first
         if name == "AccumulateGrad" and not fresh:
             return True  # a view / add of a leaf (inputs_embeds = param.view(...)) keeps the pool gradient
@@ -1064,20 +1062,9 @@ _DIM_MARK_ATTRS = (
 )
 
 
-class _PassGrad(torch.autograd.Function):
-    """Identity view with pass-through backward, so the graphed region always gets a view (Dynamo guards its base)."""
-
-    @staticmethod
-    def forward(ctx, x):
-        return x.view_as(x)
-
-    @staticmethod
-    def backward(ctx, grad):
-        return grad
-
-
 def _clone_grad(x, clone = True):
-    out = (_CloneGrad if clone else _PassGrad).apply(x)
+    # Always a view: Dynamo guards a view's base, so a plain input after a view recompiles.
+    out = _CloneGrad.apply(x) if clone else x.view_as(x)
     for name in _DIM_MARK_ATTRS:
         value = getattr(x, name, None)
         if value is not None:
