@@ -86,7 +86,10 @@ def _worker(rank, world, port, out, mode):
         kernel.sym_gram = gram
         pinned = []
         # No autotuner: "tiles" pins config = rank, "tiles_unknown" gives -rank (unknown on rank 1), else 0.
-        tiles = {"tiles": rank, "tiles_unknown": -rank}.get(mode, 0)
+        tiles = {"tiles": rank, "tiles_locked": rank, "tiles_unknown": -rank}.get(mode, 0)
+        if mode == "tiles_locked" and rank == 1:
+            # Another (overlapping) group already relies on rank 1's tiles for this stack: no re-pin, cuBLAS here.
+            M._HALF_GRAM_LOCKED.add((1, 16, 48, "cpu"))
         M._half_gram_config = lambda kernel, key: tiles
         M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
@@ -196,7 +199,7 @@ def test_one_rank_out_of_memory_turns_the_half_gram_down_on_every_rank():
     assert rows[0]["calls"] == 2 and rows[1]["calls"] == 2, rows
 
 
-@pytest.mark.parametrize("mode", ["tiles", "tiles_unknown"])
+@pytest.mark.parametrize("mode", ["tiles", "tiles_unknown", "tiles_locked"])
 def test_ranks_with_different_tiles_pin_one_or_take_cublas(mode):
     rows = _spawn(2, mode)
     assert all(r["same"] for r in rows), rows
