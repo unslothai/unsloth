@@ -285,19 +285,24 @@ def test_no_collect_before_freeze_without_device_memory(scope, monkeypatch):
     assert calls == []
 
 
-@pytest.mark.parametrize("allocated, expected", [(0, False), (1, True), (RuntimeError, True)])
+@pytest.mark.parametrize(
+    "allocated, expected",
+    [((0, 0), False), ((1, 0), True), ((0, 1), True), (RuntimeError, True)],
+)
 def test_accelerator_memory_probe(scope, monkeypatch, allocated, expected):
+    # (current device, another device): a model on cuda:1 counts while cuda:0 is current.
     import sys
     import types
 
-    def memory_allocated():
+    def memory_allocated(index = 0):
         if allocated is RuntimeError:
             raise RuntimeError("probe failed")
-        return allocated
+        return allocated[index]
 
     cuda = types.SimpleNamespace(
         is_available = lambda: True,
         is_initialized = lambda: True,
+        device_count = lambda: 2,
         memory_allocated = memory_allocated,
     )
     fake = types.SimpleNamespace(cuda = cuda, backends = types.SimpleNamespace())

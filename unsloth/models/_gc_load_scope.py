@@ -52,7 +52,9 @@ def _accelerator_memory_in_use():
                 backend is not None
                 and backend.is_available()
                 and backend.is_initialized()
-                and backend.memory_allocated() > 0
+                and any(
+                    backend.memory_allocated(index) > 0 for index in range(backend.device_count())
+                )
             ):
                 return True
         mps = getattr(torch, "mps", None)
