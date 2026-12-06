@@ -37,6 +37,7 @@ import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.
 import {
   EMPTY_AGENTS_MD,
   composeChatInstructions,
+  projectInstructionsForModel,
 } from "../src/features/chat/utils/agents-md.ts";
 import { formatApiErrorBody } from "../src/lib/format-fastapi-error.ts";
 import { systemPromptClock } from "../src/features/chat/utils/system-prompt-clock.ts";
@@ -182,6 +183,7 @@ function loadExporters(
       });
     },
     composeChatInstructions,
+    projectInstructionsForModel,
     systemPromptClock,
     agentsMdEditCount: () => 0,
     getChatAgentsMd: async () => EMPTY_AGENTS_MD,
