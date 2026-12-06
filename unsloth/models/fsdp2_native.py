@@ -1425,15 +1425,6 @@ def _float32_views_post_hook(module, args, output):
     _float32_local_views(module, False)
 
 
-def _register_cleanup_hook(module, hook):
-    """A forward hook that also runs when the forward raises (checkpoint early stop ends the recompute inside
-    it), so a shadowing view never outlives its forward."""
-    try:
-        return module.register_forward_hook(hook, always_call = True)
-    except TypeError:  # torch without always_call
-        return module.register_forward_hook(hook)
-
-
 def _replicate_float32_kept(model, mesh, replicated):
     """The float32 params kept out of the 16-bit gather become Replicate DTensors on the FSDP mesh, so a
     user-built foreach optimizer sees only DTensors; each forward of their module reads the local tensor.
@@ -1464,7 +1455,8 @@ def _replicate_float32_kept(model, mesh, replicated):
         if names:
             module.__dict__["_unsloth_fsdp2_float32_views"] = tuple(names)
             module.register_forward_pre_hook(_float32_views_pre_hook)
-            _register_cleanup_hook(module, _float32_views_post_hook)
+            # always_call: a checkpoint early stop ends the recompute by raising inside the forward.
+            module.register_forward_hook(_float32_views_post_hook, always_call = True)
     return len(done)
 
 
