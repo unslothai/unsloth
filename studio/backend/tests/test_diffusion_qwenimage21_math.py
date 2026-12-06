@@ -305,7 +305,10 @@ def test_qwen_image_21_1024_splits_below_the_mps_element_cap():
 def test_int8_routed_decode_is_not_split_below_the_route_floor(monkeypatch, routed):
     from core.inference import diffusion_int8_attention_dispatch as D
 
+    from core.inference import diffusion_qwenimage21_rocm as R
+
     monkeypatch.setattr(D, "_on_card", lambda x, r: True)
+    monkeypatch.setattr(R, "_kernel_runs", lambda *a: True)
     D._DECISIONS.clear()
     route = D.Int8Route(None, 1024, torch.float32, 0, 8, "triton", cards = {0: 1024})
     q, k, v = torch.randn(1, 1100, 2, 8), torch.randn(1, 1200, 2, 8), torch.randn(1, 1200, 2, 8)

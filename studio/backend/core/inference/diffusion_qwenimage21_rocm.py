@@ -85,13 +85,24 @@ def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: 
     setting = (os.environ.get(INT8_FULL_QUERY_ENV) or "1").strip().lower()
     if setting in ("0", "false", "off", "no"):
         return False
-    from .diffusion_int8_attention_dispatch import Int8Route, _cached_reason, _reason
+    from .diffusion_int8_attention_dispatch import Int8Route, _cached_reason
 
-    if not isinstance(backend, Int8Route):
+    # traced calls keep the bound: nothing below can be read as a guard
+    if not isinstance(backend, Int8Route) or _thread_compiling():
         return False
-    # the wrapper's own verdict for this call; uncached while tracing, as the wrapper does
-    check = _reason if _thread_compiling() else _cached_reason
-    return check(backend, (query, key, value), {**kwargs, "backend": backend.incumbent}) is None
+    route_takes = (
+        _cached_reason(backend, (query, key, value), {**kwargs, "backend": backend.incumbent})
+        is None
+    )
+    return route_takes and _kernel_runs(query, key, value)
+
+
+def _kernel_runs(query: Any, key: Any, value: Any) -> bool:
+    """Whether the kernel itself serves the call: a failed or unverified one falls back to SDPA on the whole query."""
+    from . import diffusion_int8_attention as I8
+
+    reason, index, impl, _ = I8._call_route(query, key, value)
+    return reason is None and impl is not None and I8._verified_at(index, query, key, value, impl)
 
 
 def _chunk_attention(query: Any, key: Any, value: Any, dispatch: Any, **kwargs: Any) -> Any:

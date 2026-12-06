@@ -210,6 +210,7 @@ def int8_route(monkeypatch):
     from core.inference import diffusion_int8_attention_dispatch as D
 
     monkeypatch.setattr(D, "_on_card", lambda x, route: True)
+    monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: True)
     D._DECISIONS.clear()
     yield D.Int8Route(None, D.MIN_TOKENS, torch.bfloat16, 0, 128, "triton", cards = {0: 1024})
     D._DECISIONS.clear()
@@ -240,8 +241,13 @@ def test_int8_route_takes_the_whole_query_not_short_chunks(monkeypatch, int8_rou
     assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
     int8_route.cards[0] = int8_route.min_tokens = 1024
     D._DECISIONS.clear()
+    # a kernel that failed (or never verified) falls back to SDPA on the whole query, so the chunks stay
+    monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: False)
+    assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
+    monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: True)
     monkeypatch.setattr(chunks, "_thread_compiling", lambda: True)
-    assert chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs) and not D._DECISIONS
+    assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
+    monkeypatch.setattr(chunks, "_thread_compiling", lambda: False)
     monkeypatch.setenv(chunks.INT8_FULL_QUERY_ENV, "0")
     assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
 
@@ -259,6 +265,7 @@ def test_processor_sends_int8_routed_query_whole(monkeypatch, route_kind):
     if route_kind == "kill":
         monkeypatch.setenv(chunks.INT8_FULL_QUERY_ENV, "0")
     monkeypatch.setattr(D, "_on_card", lambda x, r: True)
+    monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: True)
     D._DECISIONS.clear()
     calls = []
     monkeypatch.setattr(module, "dispatch_attention_fn", _routed(calls))
