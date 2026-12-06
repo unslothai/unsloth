@@ -301,6 +301,7 @@ from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_
 from .inkling2 import inkling2_owns_modelopt_quantization
 from .gguf_packed import (
     GGUF_EMBEDDING_HOME,
+    _remember_gguf_load,
     gguf_input_embedding_on_host,
     gguf_packed_auto_offload_plan,
     gguf_packed_no_disk_spill,
@@ -6454,6 +6455,10 @@ class FastBaseModel:
         model = _mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)
         if _explicit_flex:
             setattr(model, _EXPLICIT_FLEX_ATTR, True)
+        if _gguf_packed_offload:
+            # Before the swap plans its disk tier: it reads packed blocks in place from the GGUF this record names
+            # (gguf_packed_config_scope stamps it again once the load returns).
+            _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model, _block_swap_state, planned_prefetch_depth(device_map_planner_kwargs)
