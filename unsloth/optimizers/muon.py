@@ -1631,7 +1631,7 @@ class UnslothMuon(torch.optim.Optimizer):
         for p in members:
             state = self.state[p]
             if len(state) == 0:
-                state["step"] = torch.tensor(0.0, dtype = torch.float32)
+                state["step"] = torch.tensor(0.0, dtype = torch.float32, device = "cpu")
                 state["exp_avg"] = torch.zeros_like(p, memory_format = torch.preserve_format)
                 state["exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
             for key in (
