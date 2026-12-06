@@ -720,7 +720,6 @@ def test_ep_resume_restores_expert_optimizer_state():
         pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
     assert all(r is not None and "error" not in r for r in results), results
     for rank, r in enumerate(results):
-        # One optimizer shard per rank plus the rank inventory the resume check reads.
         assert r["files"] == ["rank00000.pt", "rank00001.pt", RANK_INVENTORY], r["files"]
         assert sorted(r["b"]) == [1, 2, 3, 4], r[
             "b"
