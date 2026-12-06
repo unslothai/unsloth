@@ -268,6 +268,7 @@ _SHAPE_HISTORY = 64
 class _DroppedSchedule:
     def __init__(self, schedule):
         self.pipeline_order = getattr(schedule, "pipeline_order", None)
+        self.schedule_name = getattr(schedule, "schedule_name", type(schedule).__name__)
 
 
 PP_FREE_SENT_STATS = {"freed": 0, "bytes": 0}
