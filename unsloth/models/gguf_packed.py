@@ -1279,8 +1279,7 @@ _GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
 
 
 def _gguf_int8_roots(model):
-    """The model, the model a DDP / accelerate wrapper (.module) or PPO's PolicyAndValueWrapper (.policy) holds, and
-    for a PEFT wrapper its base: prepare and drop may be handed any of them."""
+    """The model, what a DDP (.module) or PPO (.policy) wrapper holds, and a PEFT base: prepare and drop see any."""
     roots = []
     pending = [model]
     while pending:
@@ -1300,7 +1299,7 @@ def _gguf_int8_roots(model):
 
 
 def holds_gguf_int8_codes(model):
-    """Whether a layer holds int8 codes: a generate() that ran out of memory with them kept frees them and retries."""
+    """Whether a layer holds int8 codes (an out-of-memory generate() frees them and retries)."""
     return model is not None and any(
         "_unsloth_gguf_int8_codes" in m.__dict__ for m in model.modules()
     )

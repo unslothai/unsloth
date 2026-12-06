@@ -653,8 +653,7 @@ def redoable(model, kwargs, graphed):
 
 
 def redo_eagerly(model, graphed = True):
-    """After an out-of-memory call: free graphs, kept cache, kept int8 GGUF LoRA codes (for_training prepares them
-    again) and allocator blocks before the redo."""
+    """After an out-of-memory call: free graphs, kept cache, int8 GGUF LoRA codes and allocator blocks."""
     global EAGER_REDOS, _OOM_WARNED
     release(model)
     model.__dict__.pop("_unsloth_generic_call_cache", None)
