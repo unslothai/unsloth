@@ -280,8 +280,8 @@ def test_the_embedding_worker_quiets_dataset_bars():
 def test_evaluation_hands_the_status_back_to_training():
     text = (_BACKEND / "core/training/trainer.py").read_text(encoding = "utf-8")
     on_evaluate = text[text.index("def on_evaluate(") : text.index("def on_prediction_step(")]
-    # active_status() is "Training in progress..." plus Core's keep-layers decision when it kept any layer.
-    assert "active_status(" in on_evaluate
+    # keep.status() is "Training in progress..." plus Core's keep-layers decision when it kept any layer.
+    assert "keep.status()" in on_evaluate
 
 
 def test_the_training_worker_keeps_its_bars_countable():

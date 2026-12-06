@@ -1178,14 +1178,12 @@ class UnslothTrainer:
     def _create_progress_callback(self):
         """Create a TrainerCallback for progress tracking. Reused by all training branches."""
         from transformers import TrainerCallback
-        from core.training.startup_progress import ACTIVE, TrainingStartupProgress, active_status
-
-        def _with_checkpoint_keep(status, model):
-            # The first loss line also says how many layers Core keeps un-checkpointed (UNSLOTH_GC_KEEP_*).
-            return active_status(model) if status == ACTIVE else status
+        from core.training.startup_progress import CheckpointKeepStatus, TrainingStartupProgress
 
         trainer_ref = self
         startup = TrainingStartupProgress()
+        # The training status also says how many layers Core keeps un-checkpointed (UNSLOTH_GC_KEEP_*).
+        keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
@@ -1215,9 +1213,7 @@ class UnslothTrainer:
                 cls._eval_last_report = 0.0
                 # An empty status is ignored downstream, so the UI would stay on "Evaluating...".
                 if had_status and not trainer_ref.should_stop:
-                    trainer_ref._update_progress(
-                        status_message = active_status(kwargs.get("model") or trainer_ref.model)
-                    )
+                    trainer_ref._update_progress(status_message = keep.status())
 
             def on_prediction_step(
                 self,
@@ -1307,8 +1303,10 @@ class UnslothTrainer:
                     status_message = (
                         ""
                         if trainer_ref.should_stop
-                        else _with_checkpoint_keep(
-                            startup.log(logs), kwargs.get("model") or trainer_ref.model
+                        else keep.update(
+                            startup.log(logs),
+                            kwargs.get("model") or trainer_ref.model,
+                            startup.loss_reported,
                         )
                         or ""
                     ),

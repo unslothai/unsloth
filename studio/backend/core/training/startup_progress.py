@@ -91,3 +91,24 @@ def active_status(model):
     """ACTIVE, plus the keep-layers decision when Core kept any layer."""
     note = checkpoint_keep_note(model)
     return f"{ACTIVE} {note}" if note else ACTIVE
+
+
+class CheckpointKeepStatus:
+    """The ACTIVE status with Core's keep-layers decision. Core plans after measuring the first steps (and re-sizes
+    per batch shape), so every later log re-reads the markers and the status changes only when the decision does."""
+
+    def __init__(self):
+        self.note = None
+
+    def status(self):
+        return f"{ACTIVE} {self.note}" if self.note else ACTIVE
+
+    def update(self, status, model, training_active):
+        """``status`` from TrainingStartupProgress.log; ``training_active`` once the first loss was reported."""
+        if status != ACTIVE and not training_active:
+            return status
+        note = checkpoint_keep_note(model)
+        if status != ACTIVE and note == self.note:
+            return status
+        self.note = note
+        return self.status()
