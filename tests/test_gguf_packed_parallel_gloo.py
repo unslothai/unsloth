@@ -973,6 +973,41 @@ def _case_any_rank_mesh_scope(rank, world, tmp):
     }
 
 
+def _case_replicated_int8_refusal_reset(rank, world, tmp):
+    """Rank 0 made int8 codes on the shared device and stays there; rank 1 refused int8 there (no room on a
+    shared cuda:0) and moves to its own device ("cuda:1" here: a layer without home moves no data in the restore).
+    The layer changes device on one rank, so every rank must end undecided, the refusal included."""
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _tiny_packed_lora_model(gp, layers = 1)
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ]
+    for m in bases:
+        packed = m._parameters["weight_packed"]
+        if rank == 0:
+            m.__dict__["_unsloth_gguf_int8_codes"] = (
+                packed,
+                gp._packed_version(packed),
+                torch.empty((2, 2), dtype = torch.int8),
+                torch.empty(2),
+            )
+            m.__dict__["_unsloth_gguf_int8_ok"] = True
+        else:
+            m.__dict__["_unsloth_gguf_int8_ok"] = False
+    device = torch.device("cpu") if rank == 0 else torch.device("cuda", 1)
+    params = [m._parameters["weight_packed"] for m in bases]
+    native._restore_offloaded_replicated(model, params, device)
+    return {
+        "codes": ["_unsloth_gguf_int8_codes" in m.__dict__ for m in bases],
+        "int8_ok": [m.__dict__.get("_unsloth_gguf_int8_ok") for m in bases],
+    }
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -1311,6 +1346,52 @@ def test_fsdp2_replicated_int8_any_rank_stays_in_the_shard_mesh():
         assert res is not None and "error" not in res, res
     assert [r["dp"] for r in results] == [[True, False], [False, False]], results
     assert [r["world"] for r in results] == [[True, False], [True, False]], results
+
+
+def test_fsdp2_replicated_int8_refusal_on_one_rank_resets_every_rank():
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("torch without gloo: the 2-rank case needs the gloo backend")
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_replicated_int8_refusal_reset", tmp)
+    for res in results:
+        assert res is not None and "error" not in res, res
+    assert results[0] == results[1], results
+    assert results[0] == {"codes": [False, False], "int8_ok": [None, None]}, results
+
+
+def test_fsdp2_replicated_cpu_refusal_is_decided_again_after_the_move():
+    """A CPU prepare_gguf_int8 refuses int8 (weight not on CUDA); shard_model moving the layer to the GPU must leave
+    it undecided so for_training can enable int8 there. Offloaded blocks restored onto a CPU mesh land on the CPU
+    also under another default device."""
+    _stub_packages()
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _tiny_packed_lora_model(gp, layers = 1)
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ]
+    params = [m._parameters["weight_packed"] for m in bases]
+    for m in bases:
+        m.__dict__["_unsloth_gguf_int8_ok"] = False
+    native._restore_offloaded_replicated(model, params, torch.device("cuda", 0))
+    assert [m.__dict__.get("_unsloth_gguf_int8_ok") for m in bases] == [None, None]
+    for m in bases:
+        m.__dict__["_unsloth_gguf_packed_home"] = torch.device("cuda", 0)
+        gp._GGUF_OFFLOADED_LAYERS.add(m)
+    try:
+        with torch.device("meta"):
+            native._restore_offloaded_replicated(model, params, torch.device("cpu"))
+    finally:
+        for m in bases:
+            gp._GGUF_OFFLOADED_LAYERS.discard(m)
+    assert [str(m._parameters["weight_packed"].device) for m in bases] == ["cpu", "cpu"]
+    assert not any("_unsloth_gguf_packed_home" in m.__dict__ for m in bases)
 
 
 @pytest.mark.parametrize("kind", ["llama", "moe_file"])

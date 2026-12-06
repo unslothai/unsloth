@@ -18,6 +18,14 @@ import importlib.util
 import pytest
 
 torch = pytest.importorskip("torch")
+
+
+def _default_device_to_restore():
+    """set_default_device(<cpu>) keeps a DeviceContext pushed: restore None when no default device was set."""
+    holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
+    return None if getattr(holder, "device_context", None) is None else torch.get_default_device()
+
+
 pytest.importorskip("triton")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -176,16 +184,14 @@ def test_tracing_sees_functorch_transforms(sr):
 def _device_context(kind, device):
     if kind == "device":
         return torch.device(device)
-    previous = torch.get_default_device()
+    previous = _default_device_to_restore()
 
     class _Default:
         def __enter__(self):
             torch.set_default_device(device)
 
         def __exit__(self, *exc):
-            # set_default_device("cpu") pushes a DeviceContext mode nothing pops; None clears it, so no later test
-            # on this worker runs under a leftover TorchFunctionMode
-            torch.set_default_device(None if previous == torch.device("cpu") else previous)
+            torch.set_default_device(previous)
 
     return _Default()
 

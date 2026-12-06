@@ -14,6 +14,14 @@ import pytest
 from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
+
+
+def _default_device_to_restore():
+    """set_default_device(<cpu>) keeps a DeviceContext pushed: restore None when no default device was set."""
+    holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
+    return None if getattr(holder, "device_context", None) is None else torch.get_default_device()
+
+
 pytest.importorskip("triton")
 
 _PATH = os.path.join(
@@ -295,12 +303,6 @@ def test_bnb_seed_probe_skips_non_cuda_and_tracing(monkeypatch, case):
     assert probed == []
 
 
-def _restore_default_device(previous):
-    # set_default_device("cpu") pushes a DeviceContext function mode that is never popped: restoring the plain
-    # CPU default with it would leak that mode into every later test on this worker (TorchFunctionMode probes)
-    torch.set_default_device(None if previous == torch.device("cpu") else previous)
-
-
 @pytest.mark.parametrize("context", ["device", "default_device"])
 def test_bnb_seed_probe_ignores_default_device_context(monkeypatch, context):
     # with torch.device(...) / set_default_device push a DeviceContext function mode: it traces nothing, so the
@@ -324,13 +326,13 @@ def test_bnb_seed_probe_ignores_default_device_context(monkeypatch, context):
             assert not sr._tracing()
             assert vars(opt)["_unsloth_sr_seed_for"].active()
     else:
-        previous = torch.get_default_device()
+        previous = _default_device_to_restore()
         torch.set_default_device("meta")
         try:
             assert not sr._tracing()
             assert vars(opt)["_unsloth_sr_seed_for"].active()
         finally:
-            _restore_default_device(previous)
+            torch.set_default_device(previous)
 
 
 def test_bnb_fused_step_returns_before_any_work_under_dispatch_mode(monkeypatch):
@@ -378,11 +380,11 @@ def test_multi_tensor_chunk_table_stays_on_host_under_default_device(context):
         with torch.device("meta"):
             table = sr._chunk_table(holder, torch.device("cpu"), sizes)
     else:
-        previous = torch.get_default_device()
+        previous = _default_device_to_restore()
         torch.set_default_device("meta")
         try:
             table = sr._chunk_table(holder, torch.device("cpu"), sizes)
         finally:
-            _restore_default_device(previous)
+            torch.set_default_device(previous)
     assert table.device.type == "cpu"
     assert torch.equal(table, expected)
