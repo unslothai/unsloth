@@ -148,6 +148,11 @@ def graph_key(obj: Any) -> tuple:
     return _walk(obj, [])
 
 
+def _note_seen_key(key: tuple) -> None:
+    from .diffusion_cuda_graph import note_seen_key
+    note_seen_key(key)
+
+
 def _refusal(key: tuple, kwargs: dict) -> Optional[str]:
     def walk(k: tuple) -> Optional[str]:
         kind = k[0]
@@ -515,6 +520,7 @@ class BlockGraph:
         if why:
             self.stats["refused_" + why] += 1
             return self._eager(args, kwargs)
+        _note_seen_key(key)
         placement = self.weights.placement(self.shared.device_index)
         if placement is None:
             self.stats["refused_host_weight"] += 1
@@ -904,6 +910,7 @@ class SegmentGraph:
             return _NOT_HANDLED
         if _refusal(key, kwargs) or any(t.device.type != "cuda" for t in live):
             return _NOT_HANDLED
+        _note_seen_key(key)
         if torch.cuda.current_device() != self.shared.device_index or any(
             t.device.index != self.shared.device_index for t in live
         ):
