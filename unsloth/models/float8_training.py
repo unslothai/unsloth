@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import functools
 import os
+import types
+from typing import Optional
 from functools import lru_cache
 
 import torch
@@ -90,6 +92,7 @@ __all__ = [
     "resolve_float8_training",
     "float8_training_filter",
     "convert_model_to_float8_training",
+    "convert_model_to_int8_training",
     "resolve_fp8_lora",
     "mark_fp8_lora",
     "enable_fp8_lora",
@@ -119,6 +122,8 @@ def resolve_float8_training(float8_training, dtype = None):
         return "tensorwise"
     if isinstance(float8_training, str):
         recipe = float8_training.strip().lower()
+        if recipe in INT8_TRAINING_NAMES:
+            return INT8_TRAINING_RECIPE
         if recipe == "rowwise":
             raise ValueError(
                 "Unsloth: float8_training = 'rowwise' trained slower than bfloat16 on every GPU it was "
@@ -456,6 +461,65 @@ def _reattach_dispatch_hooks(model, names, dispatch_hooks):
             del hook.init_hook
 
 
+INT8_TRAINING_RECIPE = "int8_rotated_full"
+INT8_TRAINING_NAMES = ("int8", INT8_TRAINING_RECIPE)
+
+
+def _int8_training_refusal(device) -> Optional[str]:
+    from ..kernels.int8_lora import int8_lora_supported
+
+    if device is None or device.type != "cuda":
+        return f"the model is on {device}, not an NVIDIA GPU"
+    why = int8_lora_supported(device)
+    if why is not None:
+        return why
+    gpu = _precision.current_gpu_class(device)
+    gate = _precision.get_recipe(INT8_TRAINING_RECIPE).gate(gpu)
+    return f"{gpu}: {gate.reason}" if gate.status == "refused" else None
+
+
+def convert_model_to_int8_training(model, module_filter_fn = None):
+    """Convert eligible nn.Linear layers in place to Int8TrainingLinear; returns the converted module names."""
+    from ..kernels.int8_training import Int8TrainingLinear, eligible_linear
+
+    if module_filter_fn is None:
+        module_filter_fn = float8_training_filter(model, size_filter = False)
+    selected = []
+    for name, module in model.named_modules():
+        if not module_filter_fn(module, name) or eligible_linear(module) is not None:
+            continue
+        selected.append((name, module))
+    for device in {m.weight.device for _, m in selected}:
+        why = _int8_training_refusal(device)
+        if why is not None:
+            raise RuntimeError(f"Unsloth: float8_training = 'int8' cannot run here ({why}).")
+    for _, module in selected:
+        # An Accelerate dispatch hook calls the bound forward it saved as _old_forward: rebind it to the new class.
+        old = module.__dict__.get("_old_forward")
+        module.__class__ = Int8TrainingLinear
+        if getattr(old, "__func__", None) is torch.nn.Linear.forward:
+            module._old_forward = types.MethodType(Int8TrainingLinear.forward, module)
+    converted = [name for name, _ in selected]
+    _record_engagement(model, "float8_training:" + INT8_TRAINING_RECIPE, len(converted))
+    _require_engagement(
+        "float8_training",
+        len(converted),
+        "no eligible Linear layer: 16-bit, in_features a multiple of 128, out_features at least 128",
+    )
+    if not converted:
+        import warnings
+        warnings.warn(
+            "Unsloth: float8_training = 'int8' found no eligible Linear layer; the model trains in its "
+            "original precision.",
+            stacklevel = 2,
+        )
+    try:
+        model._unsloth_float8_linears = converted
+    except Exception:
+        pass
+    return converted
+
+
 def convert_model_to_float8_training(
     model,
     float8_training = True,
@@ -468,6 +532,8 @@ def convert_model_to_float8_training(
     recipe = resolve_float8_training(float8_training)
     if recipe is None:
         return []
+    if recipe == INT8_TRAINING_RECIPE:
+        return convert_model_to_int8_training(model, module_filter_fn = module_filter_fn)
     try:
         from torchao.float8 import Float8LinearConfig, convert_to_float8_training
         from torchao.float8.float8_linear import Float8Linear

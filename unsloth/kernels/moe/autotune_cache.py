@@ -267,6 +267,14 @@ def get_or_autotune_moe_kernels(
             except Exception as e:
                 logger.warning(f"Failed to reconstruct cached configs: {e}")
 
+    if not force_autotune:
+        configs = _pretuned_moe_configs(
+            num_experts, hidden_dim, intermediate_dim, dtype, weight_dtype, device
+        )
+        if configs is not None:
+            _kernel_config_cache[cache_key] = configs
+            return configs
+
     if cache_key in _autotune_completed and not force_autotune:
         logger.info(f"Autotuning already completed for: {cache_key}")
         return _kernel_config_cache[cache_key]
@@ -315,6 +323,56 @@ def get_or_autotune_moe_kernels(
             weight_dtype = weight_dtype,
             **dev_kw,
         )
+
+
+def _pretuned_moe_configs(
+    num_experts,
+    hidden_dim,
+    intermediate_dim,
+    dtype,
+    weight_dtype,
+    device = None,
+):
+    try:
+        from .grouped_gemm.kernels.autotuning import pretuned_configs
+        from .grouped_gemm.kernels.tuning import (
+            KernelConfigForward,
+            KernelConfigBackward_dX,
+            KernelConfigBackward_dW,
+        )
+
+        index = None if device is None else _cuda_index(device)
+        tiles = pretuned_configs(
+            num_experts, hidden_dim, intermediate_dim, dtype, weight_dtype, index = index
+        )
+        if tiles is None:
+            return None
+        configs = []
+        for cls, (m, n, k, warps, stages) in zip(
+            (KernelConfigForward, KernelConfigBackward_dX, KernelConfigBackward_dW), tiles
+        ):
+            configs.append(
+                cls(
+                    BLOCK_SIZE_M = m,
+                    BLOCK_SIZE_N = n,
+                    BLOCK_SIZE_K = k,
+                    num_warps = warps,
+                    num_stages = stages,
+                )
+            )
+        configs = _fit_configs_to_dims(tuple(configs), 2 * intermediate_dim, hidden_dim)
+        # Measured on this arch at these shapes: the LDS model over-counts there, as for a cache hit.
+        configs = _fit_configs_to_smem(
+            configs, dtype, weight_dtype, fit_rocm = False, **_device_kwargs(device)
+        )
+        logger.info(
+            f"Using pretuned MoE kernel configs: {num_experts} experts, {hidden_dim} hidden, "
+            f"{intermediate_dim} intermediate"
+        )
+        return configs
+    except Exception as e:
+        logger.warning(f"Pretuned MoE kernel configs unavailable: {e}")
+        return None
 
 
 def _operand_cuda_device(device):
