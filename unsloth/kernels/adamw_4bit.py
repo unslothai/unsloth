@@ -60,9 +60,22 @@ def _round_store(
     seed,
     IS_BF16: tl.constexpr,  # stochastic rounding to bf16
 ):
+    _round_store_at(p_ptr, offs, offs, x, mask, seed, IS_BF16)
+
+
+@triton.jit
+def _round_store_at(
+    p_ptr,
+    offs,
+    idx,  # the elements' rounding index: offs plus the range's offset in its weight
+    x,
+    mask,
+    seed,
+    IS_BF16: tl.constexpr,
+):
     if IS_BF16:
         # stochastic rounding: add 16 random bits below the bfloat16 mantissa, then truncate
-        r = (_hash(offs, seed) & 0xFFFF).to(tl.int32)
+        r = (_hash(idx, seed) & 0xFFFF).to(tl.int32)
         bits = (x.to(tl.int32, bitcast = True) + r) & -65536
         tl.store(p_ptr + offs, bits.to(tl.float32, bitcast = True).to(tl.bfloat16), mask = mask)
     else:
@@ -247,7 +260,7 @@ def _colcopy_kernel(
 
 @triton.jit(do_not_specialize = ["n", "seed"])
 def _adamw32_sr_kernel(
-    p_ptr, g_ptr, m_ptr, v_ptr, n, b1, b2, omb1, omb2, eps, wd_factor, step_size, inv_sqrt_bc2, seed,
+    p_ptr, g_ptr, m_ptr, v_ptr, n, b1, b2, omb1, omb2, eps, wd_factor, step_size, inv_sqrt_bc2, seed, base,
     IS_BF16: tl.constexpr, E: tl.constexpr,  # stochastic rounding to bf16; elements per program
 ):  # fmt: skip
     offs = tl.program_id(0).to(tl.int64) * E + tl.arange(0, E).to(tl.int64)
@@ -259,19 +272,33 @@ def _adamw32_sr_kernel(
     tl.store(v_ptr + offs, v, mask = mask)
     p = tl.load(p_ptr + offs, mask = mask, other = 0.0).to(tl.float32)
     p = p * wd_factor - step_size * tl.div_rn(m, _sqrt_rn(v) * inv_sqrt_bc2 + eps)
-    _round_store(p_ptr, offs, p, mask, seed, IS_BF16)
+    _round_store_at(p_ptr, offs, offs + base, p, mask, seed, IS_BF16)
 
 
 tag_compile_cache(__file__)
 
 
-def adamw_32bit_sr_step(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
+def adamw_32bit_sr_step(
+    p,
+    g,
+    m,
+    v,
+    b1,
+    b2,
+    eps,
+    wd_factor,
+    step_size,
+    inv_sqrt_bc2,
+    seed,
+    base = 0,
+):
+    """base: p's element offset in its weight (state offload's element ranges), so ranges round as the whole."""
     n = p.numel()
     with torch.cuda.device(p.device):
         _run(
             _adamw32_sr_kernel,
             (-(n // -_E32),),
-            (p, g, m, v, n, b1, b2, 1.0 - b1, 1.0 - b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed),
+            (p, g, m, v, n, b1, b2, 1.0 - b1, 1.0 - b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed, base),
             IS_BF16 = p.dtype == torch.bfloat16,
             E = _E32,
             num_warps = 4,
