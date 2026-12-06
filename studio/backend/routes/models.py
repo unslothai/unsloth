@@ -2458,6 +2458,24 @@ def _gguf_lora_target(model_path: str):
         return None
 
 
+def _adapter_gguf_beside(folder: str) -> Optional[str]:
+    """Newest LoRA adapter GGUF directly in an exported adapter folder, else None."""
+    from utils.models.gguf_lora import is_adapter_gguf
+    from utils.models.model_config import _iter_gguf_files, within_account
+
+    try:
+        candidates = [
+            f for f in _iter_gguf_files(Path(folder)) if within_account(f) and is_adapter_gguf(f)
+        ]
+        if not candidates:
+            return None
+        newest = max(candidates, key = lambda f: (f.stat().st_mtime, f.name))
+        return str(newest.absolute())
+    except OSError as exc:
+        logger.debug("Adapter GGUF lookup failed for %r: %s", folder, exc)
+        return None
+
+
 def _scan_loras_sync(
     resolved_outputs_dir: str, resolved_exports_dir: str, hf_token: Optional[str]
 ) -> List[LoRAInfo]:
@@ -2488,6 +2506,10 @@ def _scan_loras_sync(
     exported = scan_exported_models(exports_dir = resolved_exports_dir)
     for display_name, model_path, export_type, base_model in exported:
         gguf_target = _gguf_lora_target(model_path) if export_type == "gguf" else None
+        gguf_adapter = gguf_target.lora_gguf if gguf_target is not None else None
+        if export_type == "lora":
+            # LoRA Only + GGUF adapter writes the adapter GGUF beside the safetensors.
+            gguf_adapter = _adapter_gguf_beside(model_path)
         lora_list.append(
             LoRAInfo(
                 display_name = display_name,
@@ -2496,7 +2518,7 @@ def _scan_loras_sync(
                 source = "exported",
                 export_type = export_type,
                 gguf_base = gguf_target.base_gguf if gguf_target is not None else None,
-                gguf_adapter = gguf_target.lora_gguf if gguf_target is not None else None,
+                gguf_adapter = gguf_adapter,
                 size_bytes = _disk_bytes(model_path, export_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
