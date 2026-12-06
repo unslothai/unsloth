@@ -292,3 +292,81 @@ def test_prepare_rechecks_the_flash_policy_and_declines_inference_lengths(monkey
     with torch.inference_mode():
         frozen = torch.tensor([3, 5], device = "cuda")
     assert AD.prepare_packed_block(layer, hidden, {"packed_seq_lengths": frozen}) is None
+
+
+def test_packed_block_kernel_takes_the_efficient_varlen_without_flash(monkeypatch):
+    """Pre-Ampere CUDA: no flash varlen, so unwindowed rows take the memory-efficient varlen probe;
+    windowed rows and UNSLOTH_PACKED_BLOCK_EFFICIENT=0 keep the uncompiled forward."""
+    import types
+
+    from unsloth.utils import attention_dispatch as AD
+
+    seen = []
+    monkeypatch.setattr(AD, "_packed_varlen_ok_eager", lambda *a, **k: False)
+    monkeypatch.setattr(AD, "_packed_efficient_ok_eager", lambda *key: seen.append(key) or True)
+    monkeypatch.delenv("UNSLOTH_TORCH_VARLEN", raising = False)
+    config = types.SimpleNamespace(num_attention_heads = 4, num_key_value_heads = 2)
+    layer = torch.nn.Module()
+    layer.self_attn = types.SimpleNamespace(config = config, head_dim = 16, attention_dropout = 0.0)
+    hidden = torch.zeros(1, 8, 64, dtype = torch.float16)
+    assert AD._packed_block_kernel(layer.train(), hidden)
+    assert seen == [(None, torch.float16, 16, 4, 2)]
+    config.sliding_window = 32
+    assert not AD._packed_block_kernel(layer.train(), hidden)
+    assert len(seen) == 1
+
+
+def test_packed_efficient_kill_switch_declines_before_touching_the_device(monkeypatch):
+    from unsloth.utils import attention_dispatch as AD
+
+    monkeypatch.setattr(AD, "_PACKED_EFFICIENT_OK", {})
+    monkeypatch.setenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", "0")
+    # No CUDA call happens: the switch answers first (device index 99 would raise otherwise).
+    assert AD._packed_efficient_ok_eager(99, torch.float16, 64, 4, 2) is False
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_prepared_attention_runs_efficient_varlen_in_one_graph_without_flash(monkeypatch):
+    """No flash varlen (sm75, or forced off here): aten's memory-efficient varlen inside the graph,
+    exact per document in forward and backward, one graph over two pack layouts."""
+    if torch.version.hip is not None:
+        pytest.skip("CUDA only")
+    from unsloth.utils import attention_dispatch as AD
+
+    monkeypatch.setattr(AD, "_PACKED_EFFICIENT_OK", {})
+    monkeypatch.delenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", raising = False)
+    monkeypatch.setattr(AD, "_packed_varlen_ok", lambda *a, **k: False)
+    assert AD._packed_efficient_ok_eager(torch.cuda.current_device(), torch.float16, 64, 4, 2)
+    graphs, calls = [], []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        calls.extend(str(n.target) for n in gm.graph.nodes if n.op == "call_function")
+        return gm.forward
+
+    torch._dynamo.reset()
+    compiled = torch.compile(_attend(None, None), backend = backend, fullgraph = True)
+    for lengths, total in (([3, 1, 50, 7], 64), ([1, 90, 2, 26, 4, 2], 128)):
+        g = torch.Generator(device = "cuda").manual_seed(total)
+        Q, K, V = (
+            torch.randn(1, h, total, 64, generator = g, device = "cuda", dtype = torch.float16)
+            for h in (4, 2, 2)
+        )
+        Q.requires_grad_(), K.requires_grad_(), V.requires_grad_()
+        cu, carrier = (t.cuda() for t in _prepared(lengths, total))
+        for t in (Q, K, V):
+            torch._dynamo.mark_dynamic(t, 2)
+        torch._dynamo.mark_dynamic(cu, 0)
+        torch._dynamo.mark_dynamic(carrier, 0)
+        out = compiled(Q, K, V, cu, carrier)
+        refs = [x.detach().float().requires_grad_() for x in (Q, K, V)]
+        ref = _per_document(*refs, lengths, total)
+        torch.testing.assert_close(out.float(), ref, atol = 2e-2, rtol = 2e-2)
+        grad = torch.randn_like(ref)
+        got = torch.autograd.grad(out, (Q, K, V), grad.half())
+        want = torch.autograd.grad(ref, refs, grad)
+        for a, b in zip(got, want):
+            torch.testing.assert_close(a.float(), b, atol = 3e-2, rtol = 3e-2)
+    assert len(graphs) == 1
+    assert any("packed_efficient_varlen" in c for c in calls), calls
