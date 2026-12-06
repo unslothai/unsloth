@@ -961,3 +961,14 @@ def test_planner_view_shows_offloaded_blocks_on_their_device(fake):
     assert m.weight_packed is packed and m.weight_packed.device.type == "cpu"
     assert torch.equal(packed.detach(), host) and m.__dict__["_unsloth_gguf_int8_codes"] is codes
     gp._GGUF_OFFLOADED_LAYERS.discard(m)
+
+
+def test_inference_switch_raises_when_the_blocks_cannot_come_back(monkeypatch, fake):
+    from unsloth.models import float8_training as f8
+
+    def oom(model):
+        raise torch.cuda.OutOfMemoryError("no room")
+
+    monkeypatch.setattr(gp, "drop_gguf_int8_codes", oom)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        f8.restore_fp8_lora_for_inference(nn.ModuleList([_packed_linear()]))
