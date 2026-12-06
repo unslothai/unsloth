@@ -213,6 +213,9 @@ async function withLimit<T>(
   what: string,
   fn: (s: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  // An abort that fired before this call (a Stop, or a sibling lane failing while a session turn
+  // was still being built) is not replayed to a late listener, so the turn must not start.
+  if (signal.aborted) throw signal.reason ?? abortError();
   const ctl = new AbortController();
   const onAbort = () => ctl.abort(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
