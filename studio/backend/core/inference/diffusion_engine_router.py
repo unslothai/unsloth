@@ -303,7 +303,7 @@ def _vulkan_gpu_for_cpu_torch() -> bool:
     return _hardware_vulkan_driver(rendering_vendors) and _vulkan_loader_loads()
 
 
-# Each vendor's ICD manifests (RADV, AMDVLK, ANV, NVIDIA's nv-vk*); software or other vendors list none.
+# Substrings of each vendor's Vulkan ICD manifest names (RADV, ANV, NVIDIA's nv-vk*).
 _VENDOR_ICD_NEEDLES = {
     "amd": ("radeon", "radv", "amd"),
     "intel": ("intel",),
@@ -388,8 +388,7 @@ def _cuda_gpu_for_cpu_torch() -> bool:
 
 
 def _windows_arm64_vulkan_gpu() -> bool:
-    """Windows arm64 has no CUDA sd.cpp build, so a GPU (NVIDIA included) takes the win-vulkan-arm64 bundle when the
-    pin ships it and Vulkan drives the card. Without NVIDIA (Snapdragon iGPU) only an explicit Vulkan request does."""
+    """A Windows arm64 GPU takes the win-vulkan-arm64 bundle; without NVIDIA, only an explicit Vulkan request does."""
     if not sd_cpp_vulkan_fallback_enabled():
         return False
     if (sys.platform, platform.machine().lower()) != ("win32", "arm64"):
@@ -399,7 +398,7 @@ def _windows_arm64_vulkan_gpu() -> bool:
         ships = _installer_module().pinned_release_ships(
             system = "Windows", machine = "ARM64", accelerator = "vulkan"
         )
-    except Exception:  # noqa: BLE001 -- no installer, no answer: keep the CPU build
+    except Exception:  # noqa: BLE001
         ships = None
     if ships is not True:
         return False
@@ -425,8 +424,7 @@ def _windows_arm64_vulkan_gpu() -> bool:
 
 def image_install_accelerator(backend: str) -> str:
     """The sd.cpp build the IMAGE engine wants: the off-torch card's when one is set, else torch's,
-    else Vulkan for an eligible AMD or Intel GPU (or any GPU on Windows arm64), or CUDA beside an NVIDIA
-    card llama.cpp already renders on. Video keeps ``_install_accelerator_for``, since torch places its loads."""
+    else Vulkan for an eligible GPU. Video keeps ``_install_accelerator_for``, since torch places its loads."""
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:
         return off_torch.accelerator

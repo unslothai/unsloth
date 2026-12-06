@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows arm64 has no CUDA sd.cpp build, so the native win-vulkan-arm64 bundle is its GPU route (RTX Spark):
-taken only when the pinned release ships it and a GPU Vulkan can drive is detected, with the CPU build kept
-everywhere else."""
-
 from __future__ import annotations
 
 import sys
@@ -55,20 +51,13 @@ _SPARK = {"vendor": "nvidia", "index": 0, "name": "NVIDIA RTX Spark N1X"}
 _VEGA = {"vendor": "amd", "index": 0, "name": "AMD Radeon RX 7900 XTX"}
 
 
-# -- installer: asset resolution ---------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "machine,accelerator,expected",
     [
-        # The new asset, only for an explicit Vulkan request on arm64.
         ("ARM64", "vulkan", "win-vulkan-arm64"),
-        # The CPU fallback is unchanged: auto / cpu never take a Vulkan bundle.
         ("ARM64", "auto", "win-cpu-arm64"),
         ("ARM64", "cpu", "win-cpu-arm64"),
-        # No CUDA build for arm64, and never an x64 one.
         ("ARM64", "cuda", None),
-        # x64 is untouched by the arm64 asset.
         ("AMD64", "vulkan", "win-vulkan-x64"),
         ("AMD64", "auto", "win-cpu-x64"),
     ],
@@ -135,9 +124,6 @@ def test_an_overridden_release_is_unknown(monkeypatch, env, value):
     )
 
 
-# -- router: which build the image engine asks for ------------------------------------------------------------------
-
-
 def _host(
     *devices,
     unanswered = (),
@@ -153,7 +139,6 @@ def _platform(monkeypatch, system, machine):
 
 @pytest.fixture
 def spark(monkeypatch):
-    """A Windows arm64 host with an NVIDIA GPU, a working Vulkan loader, and a pin that ships the bundle."""
     for e in _ENVS:
         monkeypatch.delenv(e, raising = False)
     _platform(monkeypatch, "win32", "ARM64")
@@ -174,14 +159,12 @@ def test_spark_with_cpu_torch_takes_the_arm64_vulkan_build(spark):
 
 
 def test_spark_with_cuda_torch_takes_vulkan_for_native_loads(spark):
-    # No CUDA sd.cpp build exists for Windows arm64; asking for one installs nothing.
     assert r.image_install_accelerator("cuda") == "vulkan"
 
 
 def test_a_pin_without_the_bundle_keeps_cpu(spark):
     _pin(spark, _RELEASE_WITHOUT_ARM64_VULKAN)
     assert r.image_install_accelerator("cpu") == "auto"
-    # Unchanged from before: the CUDA request stays as it was.
     assert r.image_install_accelerator("cuda") == "cuda"
 
 
@@ -226,8 +209,6 @@ def test_a_malformed_ggml_vulkan_mask_keeps_cpu(spark):
 
 
 def test_an_integrated_gpu_needs_an_explicit_vulkan_request(spark):
-    # No NVIDIA card (a Snapdragon's Adreno is not in the inventory): like a non-Arc iGPU on x64, only an explicit
-    # Vulkan request takes the GPU build.
     spark.setattr(r, "_physical_inventory", lambda: _host())
     spark.setattr(r, "_nvidia_adapter_present", lambda: False)
     assert r.image_install_accelerator("cpu") == "auto"
@@ -246,7 +227,6 @@ def test_other_hosts_are_unchanged(spark, system, machine):
 
 
 def test_a_failed_vulkan_build_steps_down_to_cpu(spark):
-    # The ladder below Vulkan is unchanged: once the arm64 Vulkan build is shown unrunnable, CPU torch gets CPU.
     spark.setattr(sd_cpp_backend, "_vulkan_cpu_rung_applies", lambda: True)
     spark.setattr(
         sd_cpp_backend, "accelerator_runtime_failed", lambda klass, card = None: klass == "vulkan"
