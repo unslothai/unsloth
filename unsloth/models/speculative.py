@@ -281,13 +281,27 @@ def _wrap_save_pretrained(model):
         if push and files:
             # transformers uploaded the folder before the head existed; send the head files after it.
             from huggingface_hub import HfApi
-            HfApi(token = kwargs.get("token")).upload_folder(
-                repo_id = kwargs.get("repo_id")
-                or str(save_directory).rstrip(os.sep).split(os.sep)[-1],
-                folder_path = save_directory,
-                allow_patterns = files,
-                commit_message = "Add the trained MTP head",
+
+            repo_id = kwargs.get("repo_id") or os.path.basename(
+                os.path.normpath(os.fspath(save_directory))
             )
+            api = HfApi(token = kwargs.get("token"))
+            if "/" not in repo_id:
+                try:
+                    username = api.whoami().get("name")
+                except Exception:
+                    username = None
+                if username:
+                    repo_id = f"{username}/{repo_id}"
+            upload_kwargs = {
+                "repo_id": repo_id,
+                "folder_path": save_directory,
+                "allow_patterns": files,
+                "commit_message": "Add the trained MTP head",
+            }
+            if kwargs.get("revision") is not None:
+                upload_kwargs["revision"] = kwargs["revision"]
+            api.upload_folder(**upload_kwargs)
         return result
 
     save_pretrained._unsloth_saves_mtp_head = True
@@ -295,9 +309,10 @@ def _wrap_save_pretrained(model):
 
 
 def attach_saved_mtp_head(model, directory):
-    if not isinstance(directory, str) or not os.path.isfile(
-        os.path.join(directory, "mtp_head.safetensors")
-    ):
+    if not isinstance(directory, (str, os.PathLike)):
+        return None
+    directory = os.fspath(directory)
+    if not os.path.isfile(os.path.join(directory, "mtp_head.safetensors")):
         return None
     return get_mtp_head(model, source = directory)
 
