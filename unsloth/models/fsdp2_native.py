@@ -1048,11 +1048,10 @@ def _restore_offloaded_replicated(
         stale = codes is not None and any(
             isinstance(t, torch.Tensor) and not _same_device(t.device, device) for t in codes[2:]
         )
-        # Any decision is reset, a refusal too: one made on another device (a CPU prepare, or a rank that ran out
-        # of room on a shared cuda:0) must not outlive the move, or the ranks keep different int8 states.
+        # A refusal resets too: one made on CPU or a full shared cuda:0 must not outlive the move.
         changes.append(moved or stale)
     changes = _any_rank(changes, device, mesh)
-    # Every changed layer's codes go first, as in drop_gguf_int8_codes: their bytes make room for blocks coming back.
+    # All codes go before any blocks return, as in drop_gguf_int8_codes.
     for module, change in zip(layers, changes):
         if change:
             for key in (
