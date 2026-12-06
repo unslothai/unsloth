@@ -64,7 +64,6 @@ def _worker(rank, world, port, out, mode):
         M._on_cuda = lambda Y: True
         M._capturing = lambda device: False
         if mode == "fp32_big":
-            # float32 weights on a "CUDA" device walk the graph plan; these stacks stand in for one over the cap.
             M._graph_device = lambda device: True
             M._capturing_on = lambda device: False
             M._GRAPH_MAX_TOTAL_BYTES = 1024
@@ -132,7 +131,7 @@ def _worker(rank, world, port, out, mode):
             100 + rank
         )  # different data per rank, DDP averages the gradients
         if mode == "dead_proxy":
-            # Any dead weakref.proxy left in the heap (other libraries make them) while the DDP model is looked up.
+
             class _Gone:
                 pass
 
@@ -143,7 +142,7 @@ def _worker(rank, world, port, out, mode):
             opt.zero_grad()
             model(torch.randn(8, 48, generator = g)).square().mean().backward()
             if mode == "late_grad" and step == 0:
-                params[1].grad = None  # frozen for the first step on every rank, trained after
+                params[1].grad = None
             opt.step()
             for other in opts:
                 other.step()
@@ -267,8 +266,6 @@ def test_a_dead_weakref_proxy_in_the_heap_does_not_break_the_ddp_lookup():
 
 
 def test_float32_weights_over_the_graph_cap_keep_the_half_gram():
-    """Too big to graph is known from the shapes on every replica: no cuBLAS pause, the first step's agreement
-    covers the stacks and later steps take the kernel."""
     rows = _spawn(2, "fp32_big")
     assert all(r["same"] for r in rows), rows
     assert all(r["plans"] == [(True, True)] for r in rows), rows

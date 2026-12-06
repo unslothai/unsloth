@@ -1122,9 +1122,7 @@ class UnslothMuon(torch.optim.Optimizer):
         return state
 
     def _agree_half_gram(self):
-        """Agree at the first step's end, on param-group changes and when stacks no agreement covered stepped (a
-        weight unfrozen later): replicas must call this equally often or hang. Every replica steps the same stacks
-        (DDP gives each the same grads), so each sees the same new ones."""
+        """Replicas must call this equally often or hang: same grads (DDP) mean the same stacks are wanted."""
         state = self._half_gram_agreement
         if state.groups == len(self.param_groups) and not state.wanted:
             return
@@ -1139,7 +1137,6 @@ class UnslothMuon(torch.optim.Optimizer):
         params = [p for group in self.param_groups for p in group["params"]]
         device = _collective_device(pg, params) if pg is not None else None
         if device is None:
-            # No replica group to agree in: these stacks stay on cuBLAS, without asking again every step.
             state.table.update(dict.fromkeys(state.wanted, False))
             state.wanted.clear()
             return
@@ -1339,8 +1336,7 @@ class UnslothMuon(torch.optim.Optimizer):
             while len(plans) >= _GRAPH_MAX_PLANS:
                 _drop_plan(plans, next(iter(plans)))
             plans[ids] = plan = _GraphPlan(key)
-            # Too big or mixed stack dtypes follow from the shapes, the same on every replica: step eagerly from the
-            # first step on, so replicas agree on these stacks and keep the half-Gram.
+            # Shapes decide this identically on every replica, so these stacks always step eagerly.
             plan.failed = plan.static = _graph_sizes(grads, self.ns_dtype) is None
             return False if plan.static else None
         if plan.failed:
@@ -1630,7 +1626,6 @@ def _bump_versions(params):
 
 
 def _graph_sizes(grads, ns_dtype):
-    """Segments of a graph plan, or None when the stacks cannot be graphed (mixed stack dtypes, too big)."""
     layout = _chunk_layout(grads, ns_dtype)
     if len({str(c[6]) for c in layout}) != 1:
         return None
