@@ -85,9 +85,13 @@ def _built(factory, tmp_path):
     for file in sorted(os.listdir(tmp_path / "ckpt")):
         if file.endswith(".safetensors"):
             saved.update(safetensors_torch.load_file(os.path.join(tmp_path / "ckpt", file)))
-    # Persistent buffers (router e_score_correction_bias) are not walked by this parameter stream.
+    return model, saved
+
+
+def _params_only(model, saved):
+    # The parameter stream below does not walk persistent buffers (router e_score_correction_bias).
     buffers = {n for n, _ in model.named_buffers()}
-    return model, {k: v for k, v in saved.items() if k not in buffers}
+    return {k: v for k, v in saved.items() if k not in buffers}
 
 
 def _sent(model):
@@ -103,6 +107,7 @@ def fused_ok(request, monkeypatch):
 
 def test_deepseek_v3_fused_experts_sync_under_checkpoint_names(tmp_path, fused_ok):
     model, saved = _built(_deepseek_v3, tmp_path)
+    saved = _params_only(model, saved)
     sent = _sent(model)
     assert not any(".experts.gate_up_proj" in n or n.endswith(".experts.down_proj") for n in sent)
     assert sorted(sent) == sorted(saved)
@@ -113,6 +118,7 @@ def test_deepseek_v3_fused_experts_sync_under_checkpoint_names(tmp_path, fused_o
 @pytest.mark.parametrize("factory", [_qwen3_moe, _glm4_moe], ids = ["qwen3_moe", "glm4_moe"])
 def test_fused_capable_loaders_keep_fused_names(tmp_path, factory, fused_ok):
     model, saved = _built(factory, tmp_path)
+    saved = _params_only(model, saved)
     sent = _sent(model)
     if fused_ok:
         assert R._unsloth_vllm_checkpoint_reverter(model) is None

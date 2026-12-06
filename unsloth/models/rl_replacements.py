@@ -5106,10 +5106,13 @@ class _UnslothVllmFrozenSync:
         state["syncs"] += 1
         self.state = state
         adapted = set(adapted_ids) | _unsloth_vllm_adapter_param_ids(model)
+        # By identity too: a fused expert split into per-expert tensors arrives with its parameter.
+        self.frozen_params = {}
         for param in model.parameters():
             if param.requires_grad or id(param) in adapted:
                 continue
             self.frozen[(param.data_ptr(), tuple(param.shape), param.dtype)] = param
+            self.frozen_params[id(param)] = param
         for _, buffer in _unsloth_vllm_persistent_buffers(model):
             if not buffer.requires_grad:
                 self.frozen.setdefault(
@@ -5151,7 +5154,7 @@ class _UnslothVllmFrozenSync:
         nbytes = tensor.numel() * tensor.element_size()
         frozen = self.frozen.get((tensor.data_ptr(), tuple(tensor.shape), tensor.dtype))
         if frozen is None and param is not None:
-            frozen = self.packed.get(id(param))
+            frozen = self.packed.get(id(param)) or self.frozen_params.get(id(param))
         if frozen is None or (param is not None and frozen is not param):
             self.state["sent"].pop(name, None)
             self.state["sent_bytes"] += nbytes
@@ -5167,17 +5170,15 @@ class _UnslothVllmFrozenSync:
 
 
 _UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
-# vLLM's loaders for these take per-expert names only: fused transformers 5 experts raise KeyError.
-_UNSLOTH_VLLM_PER_EXPERT_LOADERS = frozenset(
+# Fused transformers 5 experts go back to per-expert checkpoint names, which every vLLM loader takes.
+# Only these model types' vLLM loaders (>= 0.26) are known to take the fused tensors as they are;
+# others raise KeyError or silently skip them (a per-expert-only or w1 / w2 / w3 expert mapping).
+_UNSLOTH_VLLM_FUSED_EXPERT_LOADERS = frozenset(
     (
-        "deepseek_v2",
-        "deepseek_v3",
-        "deepseek_v32",
-        "glm4_moe_lite",
-        "glm_moe_dsa",
-        "kimi_k2",
-        "kimi_k25",
-        "longcat_flash",
+        "glm4_moe",
+        "olmoe",
+        "qwen2_moe",
+        "qwen3_moe",
     )
 )
 
@@ -5207,7 +5208,7 @@ def _unsloth_vllm_per_expert_loader(model):
             types.add(getattr(get_text_config(), "model_type", None))
         except Exception:
             pass
-    return not _UNSLOTH_VLLM_PER_EXPERT_LOADERS.isdisjoint(types)
+    return _UNSLOTH_VLLM_FUSED_EXPERT_LOADERS.isdisjoint(types)
 
 
 def _unsloth_vllm_checkpoint_reverter(model):
@@ -5299,8 +5300,11 @@ def _unsloth_vllm_checkpoint_names(
             for name, (tensor, param) in group.items():
                 yield name, tensor, param
             return
+        # One source (a fused expert split per expert): its pieces keep the parameter, so a frozen
+        # one is still recognised; several merged sources have no single parameter.
+        source = next(iter(group.values()))[1] if len(group) == 1 else None
         for name, tensor in reverted.items():
-            yield name, tensor, None
+            yield name, tensor, source
 
     pending, pending_group = {}, None
     for name, tensor, param in items:
