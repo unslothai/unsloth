@@ -670,8 +670,6 @@ def test_ulysses_deepseek_imports_on_torch_without_amp_custom_fwd(device, monkey
 
 @pytest.mark.parametrize("chunk", ["100", "4"])
 def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
-    # The unsloth_zoo sparse kernel route (its torch backend stands in for the GPU kernels here) gives
-    # the chunked path's output and gradients, with the indexer's future fill-in keys dropped.
     import functools
 
     from unsloth.utils import ulysses_deepseek as ud
@@ -684,8 +682,7 @@ def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
     q = torch.randn(1, 2, 12, 8, generator = g)
     k = torch.randn(1, 2, 12, 8, generator = g)
     v = torch.randn(1, 2, 12, 6, generator = g)
-    # Distinct keys per row like torch.topk, its own key first; early rows list future keys, as the
-    # indexer does when fewer than topk keys are visible.
+    # Early rows list future keys, as the indexer's fill-in does; the kernel route must drop them.
     rows = []
     for i in range(12):
         rest = torch.randperm(12, generator = g)

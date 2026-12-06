@@ -441,8 +441,6 @@ _ZOO_SPARSE_GQA = None
 
 
 def _zoo_sparse_gqa():
-    """unsloth_zoo's sparse_gqa_attn (softmax over listed keys, K != V) and its fast-path check, or
-    None on an older unsloth_zoo or with UNSLOTH_CP_SPARSE_MLA_KERNEL=0."""
     global _ZOO_SPARSE_GQA
     if os.environ.get("UNSLOTH_CP_SPARSE_MLA_KERNEL", "1") == "0":
         return None
@@ -460,10 +458,7 @@ def _kernel_device_ok(q):
 
 
 def _sparse_mla_kernel(q, k, v, topk, scaling):
-    """Indexer-selected attention through unsloth_zoo's sparse kernels (flex block-sparse attention
-    over the selected keys on sm80+, fused forward and backward), so no [H / N, chunk, S] score is
-    materialised. None where only its chunked torch fallback would run (CPU, sm75), which is not
-    faster than the chunked path below."""
+    """Zoo sparse-kernel attention, or None when it does not apply (CPU, sm75: no faster than chunked)."""
     zoo = _zoo_sparse_gqa()
     if zoo is None or not _kernel_device_ok(q):
         return None
@@ -472,8 +467,7 @@ def _sparse_mla_kernel(q, k, v, topk, scaling):
     sparse_gqa_attn, sparse_gqa_fast_path = zoo
     if not sparse_gqa_fast_path(q, k, v):
         return None
-    # Future keys the indexer filled in for rows with fewer than topk visible keys are unused (-1);
-    # key 0 is always visible, so no row is empty.
+    # Future fill-in keys become -1 (skipped); each row keeps a visible key, so no softmax row is empty.
     q_pos = torch.arange(q.shape[2], device = topk.device).view(1, -1, 1)
     idx = torch.where(topk.long() <= q_pos, topk, torch.full_like(topk, -1))
     return sparse_gqa_attn(q, k, v, idx, scaling).contiguous()
