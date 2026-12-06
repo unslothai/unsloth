@@ -1413,6 +1413,8 @@ VLLM_SUPPORTED_VLM = [
     "muse_glimmer_text",
     # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
     "qwen4_exp",
+    # Qwen4 MoE (Qwen4-35B-A3B): the same network as qwen4_exp; vLLM without its architecture runs it as Qwen4Exp
+    "qwen4_moe",
     # Inkling 2 rollouts are text only.
     "inkling2",
     "inkling2_loop",
@@ -1551,6 +1553,15 @@ def _zoo_supports_qwen4_exp_fast_inference():
     # Older unsloth_zoo cannot map vLLM's hyper-connection, PLE and QSA weights onto the training model.
     try:
         from unsloth_zoo.vllm_qwen4_exp import is_qwen4_exp_config  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _zoo_supports_qwen4_moe_fast_inference():
+    # Older unsloth_zoo neither maps qwen4_moe onto vLLM's Qwen4Exp weights nor serves it on vLLM <= 0.34.
+    try:
+        from unsloth_zoo.vllm_qwen4_exp import qwen4_moe_vllm_engine_args  # noqa: F401
         return True
     except Exception:
         return False
@@ -4949,6 +4960,15 @@ class FastBaseModel:
                 "Unsloth: qwen4_exp fast_inference needs a newer unsloth_zoo. "
                 "Please run `pip install --upgrade unsloth_zoo`, or set fast_inference = False."
             )
+        if (
+            fast_inference
+            and "qwen4_moe" in model_types
+            and not _zoo_supports_qwen4_moe_fast_inference()
+        ):
+            raise RuntimeError(
+                "Unsloth: qwen4_moe fast_inference needs a newer unsloth_zoo. "
+                "Please run `pip install --upgrade unsloth_zoo`, or set fast_inference = False."
+            )
 
         if any(arch in VLLM_NON_LORA_VLM for arch in model_types):
             # mllama is still only in vllm v0, and vLLM V0 does not support LoRA on multimodal models. TODO: revisit once vLLM V1 supports Llama 3.2 (mllama).
@@ -5985,7 +6005,7 @@ class FastBaseModel:
         # ((1 + weight.float())); a float32 copy would stop sharing them with the rollout engine. DeepSeek-V4.1
         # (weight.float() * x) marks its vLLM-shared model the same way.
         if os.environ.get("UNSLOTH_HIGH_PRECISION_LAYERNORM", "0") == "1" and not (
-            (fast_inference and "qwen4_exp" in model_types)
+            (fast_inference and ("qwen4_exp" in model_types or "qwen4_moe" in model_types))
             or getattr(model, "_unsloth_vllm_shared_norms", False)
         ):
             for jj, (name, module) in enumerate(model.named_modules()):
