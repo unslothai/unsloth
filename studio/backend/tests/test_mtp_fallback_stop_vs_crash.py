@@ -66,6 +66,8 @@ def _record_loads(monkeypatch, b):
 
     def load_model(intent):
         loads.append(intent)
+        b._last_load_intent = intent
+        b._crash_pinned_ask_n_ctx = None
         # A pinned load cuts nothing, so the real commit clears both flags.
         b._slots_cut_for_drafter = b._slots_cut_for_host_ram = False
         done.set()
@@ -190,3 +192,21 @@ def test_the_crash_reload_restores_the_requested_ctx_as_it_was(monkeypatch):
     assert done.wait(timeout = 5)
     _settle(b)
     assert b._requested_n_ctx == 104192
+
+
+def test_oom_strikes_and_the_asked_context_follow_the_pinned_reload(monkeypatch):
+    b = _backend(_Proc(-6))
+    snapshot = b._last_load_intent
+    b._metal_oom_strikes = (b._metal_oom_key(snapshot), 1)
+    b._gpu_oom_strikes = (b._metal_oom_key(snapshot), 1)
+    loads, done = _record_loads(monkeypatch, b)
+    assert b._maybe_recover_from_mtp_crash(RuntimeError("peer closed")) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    pinned = b._metal_oom_key(b._last_load_intent)
+    # A second Metal OOM on the pinned server is the terminal strike, not a fresh first one.
+    assert b._metal_oom_strikes == (pinned, 1)
+    assert b._gpu_oom_strikes == (pinned, 1)
+    # API aliases compare against the ask, not the pinned served context.
+    assert b._last_load_intent.n_ctx == 104192
+    assert b.asked_n_ctx == 1048576

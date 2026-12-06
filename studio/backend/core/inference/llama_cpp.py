@@ -10194,6 +10194,15 @@ class LlamaCppBackend:
         return list(stored) if stored is not None else None
 
     @property
+    def asked_n_ctx(self) -> int:
+        """n_ctx of the load as asked; an MTP-crash reload pinned to the served context keeps the ask."""
+        pinned = getattr(self, "_crash_pinned_ask_n_ctx", None)
+        if pinned is not None:
+            return pinned
+        intent = self._last_load_intent
+        return int(intent.n_ctx) if intent is not None else 0
+
+    @property
     def requested_n_ctx(self) -> int:
         """n_ctx requested by the last load (not the effective cap); 0 means Auto."""
         return self._requested_n_ctx
@@ -38198,6 +38207,7 @@ class LlamaCppBackend:
                 # Commit the known-good snapshot and MTP liveness; the verified-cache hint is
                 # dropped since a respawn replays the snapshot later and must re-resolve the file.
                 self._last_load_intent = replace(intent, verified_gguf = None)
+                self._crash_pinned_ask_n_ctx = None
                 if not getattr(_AUTO_RECOVERY_LOAD, "active", False):
                     self._metal_oom_strikes = None
                     self._metal_oom_terminal_key = None
@@ -40949,6 +40959,14 @@ class LlamaCppBackend:
                                 self._slots_cut_for_drafter,
                                 self._slots_cut_for_host_ram,
                             ) = asked
+                            self._crash_pinned_ask_n_ctx = int(snapshot.n_ctx)
+                            # Strikes are keyed by intent: follow the pinned one, or OOMs never turn terminal.
+                            old_key = self._metal_oom_key(snapshot)
+                            new_key = self._metal_oom_key(self._last_load_intent)
+                            for attr in ("_metal_oom_strikes", "_gpu_oom_strikes"):
+                                prior = getattr(self, attr, None)
+                                if prior is not None and prior[0] == old_key:
+                                    setattr(self, attr, (new_key, prior[1]))
                             # Keep Auto identity so requests match, not a sidecar relaunch.
                             if dropped_draft:
                                 self._mtp_draft_path = None
