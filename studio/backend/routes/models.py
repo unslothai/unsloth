@@ -5104,6 +5104,8 @@ async def list_checkpoints(
                 base_model = metadata.get("base_model"),
                 peft_type = metadata.get("peft_type"),
                 lora_rank = metadata.get("lora_rank"),
+                adapter_params = metadata.get("adapter_params"),
+                adapter_bytes = metadata.get("adapter_bytes"),
                 is_quantized = metadata.get("is_quantized", False),
                 adapter_features = metadata.get("adapter_features"),
                 gguf_base = metadata.get("gguf_base"),
