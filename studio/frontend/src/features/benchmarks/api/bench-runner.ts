@@ -37,6 +37,8 @@ import {
   type VariantOutcome,
   looksOutOfMemory,
   offloadDemand,
+  canonicalSpec,
+  heldFromChat,
   pinFromServed,
   promptsFor,
   SESSION_PROMPT_ID,
@@ -62,6 +64,18 @@ export interface RunnerEvents {
 }
 
 export class BenchSetupError extends Error {}
+
+function drafterKind(spec: string | null | undefined): "dspark" | "dflash" | null {
+  const mode = canonicalSpec(spec ?? null);
+  return mode === "dspark" || mode === "dflash" ? mode : null;
+}
+
+function drafterSkipReason(kind: string, reason: string | null): string {
+  const name = kind === "dspark" ? "DSpark" : "DFlash";
+  return reason === "binary"
+    ? `this llama.cpp build has no ${name} support`
+    : `this model ships no ${name} drafter`;
+}
 
 /** While a sweep holds the server, the backend only takes loads that carry its lease. */
 function leaseHeaders(holder?: string): Record<string, string> {
@@ -476,11 +490,26 @@ export async function runBenchmark(
       results: [],
     };
     events.onStart(run);
-    const draftCacheType = config.variants.some((v) => v.load.spec_draft_cache_type)
-      ? ((await getJson("/api/benchmarks/capabilities", signal))?.draft_cache_type ?? null)
-      : null;
-    // Set from the first row that loads, then held under every later row (pinFromServed).
-    let pin: VariantLoad | null = null;
+    const wantsDrafter = config.variants.some((v) => drafterKind(v.load.speculative_type) !== null);
+    const caps =
+      config.variants.some((v) => v.load.spec_draft_cache_type) || wantsDrafter
+        ? await getJson(`/api/benchmarks/capabilities${wantsDrafter ? "?drafters=true" : ""}`, signal)
+        : null;
+    const draftCacheType = caps?.draft_cache_type ?? null;
+    // A drafter the build or the model can't offer is skipped before its row loads a server.
+    const noDrafter = new Map<string, string>();
+    const offered = (caps?.drafters ?? {}) as Record<string, { available?: boolean | null; reason?: string | null }>;
+    for (const [kind, o] of Object.entries(offered))
+      if (o?.available === false) noDrafter.set(kind, drafterSkipReason(kind, o.reason ?? null));
+    // Slots and KV come from what chat served before the sweep when the sweep measures chat's own
+    // model; the rest (and everything, for another model) from the first row that loads.
+    const sameModel =
+      Boolean(original.active_model) &&
+      original.active_model === status.active_model &&
+      (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
+    const chatHeld = sameModel ? heldFromChat(config.sweep, base, servedSubset(original)) : {};
+    let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
+    let pinnedFromRow = false;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
       const ctx = variant.load.max_seq_length;
@@ -499,6 +528,11 @@ export async function runBenchmark(
           state: "skipped",
           reason: "a lighter placement already ran out of memory",
         });
+        continue;
+      }
+      const kind = drafterKind(variant.load.speculative_type);
+      if (kind && noDrafter.has(kind)) {
+        setOutcome({ label: variant.label, state: "skipped", reason: noDrafter.get(kind) ?? "" });
         continue;
       }
       setOutcome({ label: variant.label, state: "loading" });
@@ -537,6 +571,9 @@ export async function runBenchmark(
         draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
       });
       if (mismatch) {
+        // Found missing at load time: the mode's later rows skip without loading.
+        if (kind && served.spec_fallback_reason === "drafter_not_found")
+          noDrafter.set(kind, mismatch);
         setOutcome({
           label: variant.label,
           state: "skipped",
@@ -556,7 +593,10 @@ export async function runBenchmark(
         state: "running",
         served: servedInfo,
       });
-      pin ??= pinFromServed(config.sweep, base, servedInfo);
+      if (!pinnedFromRow) {
+        pinnedFromRow = true;
+        pin = { ...pinFromServed(config.sweep, base, servedInfo), ...chatHeld };
+      }
       const total = config.warmup + config.repetitions;
       // Slots only matter with requests in flight at once, so a parallel row sends one stream per
       // slot; the other sweeps stay one user, which is what chat is and keeps their rows comparable.

@@ -194,10 +194,35 @@ def release_lease(
             _lease = None
 
 
+def _drafter_offered(backend, kind: str) -> Optional[bool]:
+    """Whether the loaded model has a DSpark or DFlash sidecar, from its snapshot or the Hub listing,
+    without fetching it. None when that can't be told (a loose local file, an unanswered listing)."""
+    from core.inference import llama_cpp as lc
+
+    pick = lc._is_dspark_drafter_path if kind == "dspark" else lc._is_root_dflash_drafter_path
+    path = getattr(backend, "_gguf_path", None)
+    if path:
+        snap = lc._snapshot_dir_of(path)
+        if snap is not None and any(pick(n) for n in lc._gguf_snapshot_files(snap)):
+            return True
+    repo = getattr(backend, "_hf_repo", None)
+    if not repo:
+        return None
+    try:
+        return any(pick(n) for n in lc._companion_repo_files(repo, None))
+    except Exception:
+        return None
+
+
 @router.get("/capabilities")
-def capabilities(current_subject: str = Depends(get_current_subject)):
+def capabilities(
+    drafters: bool = Query(default = False),
+    current_subject: str = Depends(get_current_subject),
+):
     """What the installed llama-server takes that a load's status can't show. The draft KV dtype
-    is dropped silently on builds without its flags, so a draft-cache row would chart the default."""
+    is dropped silently on builds without its flags, so a draft-cache row would chart the default.
+    With `drafters`, whether DSpark and DFlash can run on the loaded model, so a row that can't
+    is skipped without loading a server first."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     try:
@@ -210,7 +235,20 @@ def capabilities(current_subject: str = Depends(get_current_subject)):
         if caps.get("found")
         else None
     )
-    return {"draft_cache_type": draft_cache}
+    out: dict[str, Any] = {"draft_cache_type": draft_cache}
+    if drafters:
+        from routes.inference import get_llama_cpp_backend
+
+        backend = get_llama_cpp_backend()
+        offered: dict[str, Any] = {}
+        for kind in ("dspark", "dflash"):
+            if caps.get("found") and not caps.get(f"supports_{kind}"):
+                offered[kind] = {"available": False, "reason": "binary"}
+                continue
+            has = _drafter_offered(backend, kind) if backend.is_loaded else None
+            offered[kind] = {"available": has, "reason": "sidecar" if has is False else None}
+        out["drafters"] = offered
+    return out
 
 
 LEASE_HEADER = b"x-unsloth-bench-lease"

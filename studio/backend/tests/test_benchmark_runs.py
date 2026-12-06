@@ -515,6 +515,45 @@ def test_capabilities_report_whether_the_build_takes_a_draft_cache_type(monkeypa
     assert caps(found = False) is None
 
 
+def test_capabilities_say_which_drafters_can_run_before_any_load(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc
+    from core.inference.llama_cpp import LlamaCppBackend
+    import routes.inference as inference_routes
+
+    client = _client()
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls: {"found": True, "supports_dspark": True, "supports_dflash": False}),
+    )
+    backend = SimpleNamespace(is_loaded = True, _gguf_path = None, _hf_repo = "unsloth/Qwen4-35B-A3B-GGUF")
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: backend)
+    listing = ["Qwen4-35B-A3B-UD-Q4_K_XL.gguf", "mmproj-F16.gguf"]
+    monkeypatch.setattr(lc, "_companion_repo_files", lambda repo, token: listing)
+
+    def drafters():
+        return client.get("/api/benchmarks/capabilities", params = {"drafters": "true"}).json()["drafters"]
+
+    # The repo lists no DSpark sidecar, and this build can't run DFlash at all.
+    assert drafters() == {
+        "dspark": {"available": False, "reason": "sidecar"},
+        "dflash": {"available": False, "reason": "binary"},
+    }
+    listing.append("dspark/dspark-Qwen4-35B-A3B-Q8_0.gguf")
+    assert drafters()["dspark"] == {"available": True, "reason": None}
+
+    # A listing that didn't answer is unknown, so the row loads as before.
+    def offline(repo, token):
+        raise OSError("offline")
+
+    monkeypatch.setattr(lc, "_companion_repo_files", offline)
+    assert drafters()["dspark"] == {"available": None, "reason": None}
+    # Without the flag the answer stays as it was.
+    assert "drafters" not in client.get("/api/benchmarks/capabilities").json()
+
+
 def test_api_key_callers_get_saved_settings_without_host_paths():
     run = _run()
     run["base"] = [

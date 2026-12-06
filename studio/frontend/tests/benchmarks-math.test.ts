@@ -14,6 +14,7 @@ import {
   SESSION_THREADS,
   SESSION_TURNS,
   chatFeaturesText,
+  heldFromChat,
   runSeries,
   sessionTurns,
   baseLine,
@@ -771,4 +772,15 @@ test("a concurrent row isn't called ramping for being an aggregate", () => {
   assert.equal(rows[0].n, 3);
   assert.equal(rows[0].first?.toFixed(3), (512 / 2.9).toFixed(3));
   assert.deepEqual(rampingRows(rows), []);
+});
+
+test("a sweep holds the slots and KV chat served before it, not row 1's Auto pick", () => {
+  // Chat ran 1 slot, f16 (no KV flag), MTP: the restore target. Row 1's Auto would pick 4 slots.
+  const chat = { parallel_slots: 1, cache_type_kv: null, cache_type_kv_served: "f16", context_length: 207000 };
+  assert.deepEqual(heldFromChat("spec", {}, chat), { n_parallel: 1, cache_type_kv: "f16" });
+  // Their own axis is never held: the parallel sweep varies slots, the KV sweep the dtype.
+  assert.deepEqual(heldFromChat("parallel", {}, chat), { cache_type_kv: "f16" });
+  assert.deepEqual(heldFromChat("kv", {}, chat), { n_parallel: 1 });
+  // A value chat's own settings name is already in the base, so nothing is added over it.
+  assert.deepEqual(heldFromChat("spec", { n_parallel: 2, cache_type_kv: "q8_0" }, chat), {});
 });

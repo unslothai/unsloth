@@ -733,6 +733,20 @@ export function pinFromServed(
   return pin;
 }
 
+/** The slot count and KV chat itself served before the sweep, held from the first row on: they are
+ *  what chat runs and what the sweep restores, not what Auto happens to pick for row 1. */
+export function heldFromChat(
+  sweep: SweepKind,
+  base: VariantLoad,
+  chatServed: Record<string, unknown>,
+): VariantLoad {
+  const p = pinFromServed(sweep, base, chatServed);
+  return {
+    ...(p.n_parallel !== undefined ? { n_parallel: p.n_parallel } : {}),
+    ...(p.cache_type_kv !== undefined ? { cache_type_kv: p.cache_type_kv } : {}),
+  };
+}
+
 /** A load or generation that failed for memory, so the runner can skip the hungrier rows after it. */
 export function looksOutOfMemory(message: string): boolean {
   // The last two are Studio's own refusals before llama-server starts (GpuMemoryShortError).
