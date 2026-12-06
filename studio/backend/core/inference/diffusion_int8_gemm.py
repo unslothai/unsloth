@@ -747,6 +747,7 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_HUGE_UNSEEN,
         _CUT_HUGE_SEEN,
         _CUT_HUGE_PACE,
+        _CUT_HUGE_VETO,
     ):
         d.pop(index, None)
 
@@ -1574,6 +1575,8 @@ _CUT_UNSEEN = "unseen"
 _CUT_HUGE_M = 8192
 _CUT_HUGE_UNSEEN: dict = {}
 _CUT_HUGE_SEEN: dict = {}
+# index -> the load (owner) whose render check sent the race's winners back: its 16384-row races publish nothing
+_CUT_HUGE_VETO: dict = {}
 # index -> shape keys whose idle-only 16384-row race paces a client that never pauses (``defer.huge_pace_after``):
 # the ones main's eager race took (``_huge_main_races``); a shape first needing the point later stays idle-only, as on main
 _CUT_HUGE_PACE: dict = {}
@@ -2646,6 +2649,10 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
         return False
     if not r.get("us"):
         return 0
+    if index in _CUT_HUGE_VETO and _CUT_HUGE_VETO[index] == (_CUT_LIVE_LATER.get(index) or {}).get(
+        "owner"
+    ):
+        return 0  # this load's render check sent the winners back while this shape raced
     if cut.mode() == "force":
         best = min((t for t in r["us"] if t.isdigit()), key = lambda t: r["us"][t], default = None)
         r["tile"] = int(best) if best is not None else None
@@ -2830,6 +2837,8 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
     # renders ran slower on the race's winners: no 16384-row race of this load publishes more of them
     _CUT_HUGE_UNSEEN.pop(index, None)
     _CUT_HUGE_PACE.pop(index, None)
+    # one racing now included: ``_huge_unit_run`` checks this before it publishes
+    _CUT_HUGE_VETO[index] = (_CUT_LIVE_LATER.get(index) or {}).get("owner")
     plan = _CUT_PLAN.get(index) or {}
     losers = [
         (k_, b) for k_, entry in plan.items() for b, tile in entry.items() if tile is not None

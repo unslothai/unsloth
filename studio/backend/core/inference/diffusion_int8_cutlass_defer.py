@@ -283,7 +283,8 @@ _STATE: dict = {
     "quota_wait": False,
     "trickle": False,  # the running unit is a quota unit, not an idle-spell one
     "staged": False,
-    "again": False,  # the next re-record is followed by one more (``_finish`` of a paced 16384-row race)
+    "again": False,
+    "huge_won": False,  # an idle-spell 16384-row win waits for its job's last shape to re-record  # the next re-record is followed by one more (``_finish`` of a paced 16384-row race)
 }
 _STATUS: dict = {
     "state": "none",
@@ -409,11 +410,14 @@ _CHECK: dict = {
     "key": None,
     "t0": None,
     "skip": True,
+    "c_seen": 0,  # renders ended in phase "c" (a paced 16384-row race waits at most this bound for the verdict)
 }
 
 
 def _check_clear() -> None:
-    _CHECK.update(on = False, fn = None, phase = "", t = {}, c = {}, held = 0, key = None, t0 = None, skip = True)
+    _CHECK.update(
+        on = False, fn = None, phase = "", t = {}, c = {}, held = 0, key = None, t0 = None, skip = True, c_seen = 0
+    )
 
 
 def verify(fn: Callable[[bool, float, float], Any]) -> bool:
@@ -432,6 +436,15 @@ def verify(fn: Callable[[bool, float, float], Any]) -> bool:
         _check_clear()
         _CHECK.update(on = True, fn = [fn], phase = "t")
     return True
+
+
+def _check_timing() -> bool:
+    """Caller holds ``_COND``: the render check times its CUTLASS side now (bounded like its Triton side's hold)."""
+    return bool(
+        _CHECK["on"]
+        and _CHECK["phase"] == "c"
+        and _CHECK["c_seen"] < _CHECK_HOLD_MAX + _CHECK_RENDERS
+    )
 
 
 def _check_holds() -> bool:
@@ -454,6 +467,8 @@ def _check_end(
     """Caller holds ``_COND``, outermost render end: time it; returns (fns, keep, triton_s, cutlass_s) once decided."""
     if not _CHECK["on"]:
         return None
+    if _CHECK["phase"] == "c":
+        _CHECK["c_seen"] += 1
     key, t0, skip = _CHECK["key"], _CHECK["t0"], _CHECK["skip"]
     _CHECK.update(key = None, t0 = None, skip = True)
     if (
@@ -791,15 +806,19 @@ def render_end(
             _STATE["busy"] = busy
         if _JOBS and not _STATE["active"]:
             _STATE["ended"] += 1
+            # the render check still timing either side (its CUTLASS side too: a paced wait there skewed it into
+            # sending A100 winners back, 2.190 vs 2.174 s)
+            check_on = _check_timing()
             eager_left, busy_now, gave_up = _eager_left(), _busy(), _STATE["gave_up"]
             for job in _JOBS.values():
                 if not job.drain and 0 < job.promote_after <= _STATE["ended"]:
                     job.drain = True  # a never-idle client still converges
-                # counted only once the eager race and the render check are done, outside a background compile
+                # counted once the eager race and the render check are done, outside a background compile
                 if (
                     not job.drain
                     and job.pace_after > 0
                     and not eager_left
+                    and not check_on
                     and not busy_now
                     and not gave_up
                 ):
@@ -1051,6 +1070,10 @@ def _worker() -> None:
                             # side): this one waits with them, or the re-record would time Triton renders on CUTLASS
                             if trickle or job.eager or _STATE["staged"]:
                                 _STATE["staged"] = True
+                            elif job.pace_after and job.units:
+                                # an idle-spell 16384-row win: the graphs re-record once, after the job's last shape
+                                # (one re-record per shape cost ~0.6 s each on A100-40)
+                                _STATE["huge_won"] = True
                             else:
                                 _STATE["refresh"] = True
                     if _STATE["staged"] and not _quota_units() and not _eager_left():
@@ -1086,6 +1109,13 @@ def _finish(job: _Job) -> None:
             cancelled = job.cancelled
             if _STATE["staged"] and not _quota_units() and not _eager_left():
                 _STATE["staged"], _STATE["refresh"] = False, True
+            if job.pace_after and _STATE["huge_won"]:
+                _STATE["huge_won"] = False
+                if not cancelled:
+                    if _STATE["staged"]:
+                        pass  # released with the staged winners
+                    else:
+                        _STATE["refresh"] = True
             if job.pace_after and job.won and not cancelled:
                 # graphs recorded at the render that switches kernels run slower than ones recorded a render later
                 # (A100-40: 0.550 vs 0.535 s, FLUX.2 klein 4B; Qwen-Image-2.1 batch 4 16.03 vs 15.98 s): record again
@@ -1141,6 +1171,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             _STATE["drain"] = False
             _STATE["gave_up"] = False
             _STATE["again"] = False
+            _STATE["huge_won"] = False
         elif _STATE["staged"] and not _quota_units() and not _eager_left():
             _STATE["staged"], _STATE["refresh"] = False, True
         if had and not _JOBS and _STATUS["state"] in ("pending", "running"):
@@ -1167,6 +1198,7 @@ def _reset_for_tests() -> None:
             trickle = False,
             staged = False,
             again = False,
+            huge_won = False,
         )
         _STATUS.update(
             state = "none",
