@@ -70,7 +70,7 @@ _LOCK = threading.Lock()
 _STATE: dict = {"mod": None, "import_error": None, "failed": None}
 # (device index, dtype name) whose kernels ran in this process.
 _WARM: set = set()
-# conv attribute: (device index, dtype name, min H*W the verdict covers or None for off, act bound)
+# conv attribute: (device index, dtype name, min H*W or None = cuDNN, act bound, min raced depth)
 _ATTR = "_unsloth_wino_cuda"
 # conv -> (weight key, (36, K) filter scales); outside the module so a deep copy never carries a source-card tensor
 _SCALES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
@@ -148,9 +148,6 @@ def _dtype_name(dtype: Any) -> str:
 def _index(device: Any) -> int:
     torch = _torch()
     return int(device.index) if device.index is not None else int(torch.cuda.current_device())
-
-
-# ---------------------------------------------------------------- math
 
 
 def act_bound(norm: Any) -> Optional[float]:
@@ -314,9 +311,6 @@ def _conv3d(mod: Any, x: Any, weight: Any, scale: Any, bias: Any, budget: Option
     return out
 
 
-# ---------------------------------------------------------------- dispatch
-
-
 def _is_oom(exc: BaseException) -> bool:
     """CUDA caching-allocator OOM, or a library's (cuBLAS workspace, Triton launch) out-of-memory error."""
     try:
@@ -435,9 +429,6 @@ def maybe_conv(
     return out
 
 
-# ---------------------------------------------------------------- race / warm-up
-
-
 def resblock_convs(vae: Any) -> list:
     """[(conv, norm)] of every decoder residual block's two causal 3x3x3 convs, in module order."""
     from . import diffusion_vae_fused as fused
@@ -480,8 +471,6 @@ def stage_shapes(vae: Any, width: int, height: int, frames_per_call: int) -> dic
             shapes[id(m)] = (int(m.in_channels), t + 2, h, w, int(m.out_channels))
     return shapes
 
-
-# ---------------------------------------------------------------- race
 
 # Decode sizes raced per conv class (width, height): the smaller sets how far down the verdict reaches.
 RACE_SIZES = ((832, 480), (1280, 704))
@@ -571,7 +560,6 @@ def race_one(
         return {"skip": "not eligible"}  # never stored: a layout question, not a measured verdict
     scale = weight_scale(weight, bound)
     pad = (0, 1, 1)
-    # accuracy: same bf16 / fp16 input for both arms, fp64 reference
     cd, ch, cw = _CHECK
     xs = _input(c, cd, ch, cw, device, dtype, 7)
     from .diffusion_speed import cudnn_benchmark_scope
