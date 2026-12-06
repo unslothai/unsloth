@@ -3688,8 +3688,7 @@ def _h3_others_bytes(
     )
     vae_gb = components[2]
     if te_streamed:
-        # Beside a 3 GB streamed conditioner the VAE term decides the fit: size the VAEs this load built (5.8 GB
-        # in bf16) rather than the hub's fp32 figure (11.1 GB), never above it.
+        # The built VAEs (bf16), not the hub's fp32 figure, decide the fit beside a streamed conditioner.
         built_gb = _h3_vae_device_gb(pipe)
         if built_gb is not None:
             vae_gb = min(vae_gb, built_gb / scale)
@@ -3722,8 +3721,7 @@ def _h3_vae_device_gb(pipe: Any) -> Optional[float]:
 
 
 def _h3_request_vae_gb(state: Any) -> Optional[float]:
-    """The built VAEs for the request floor, only for a resident released bf16 denoiser beside a streamed
-    conditioner (every other tier keeps the shipped VAE floor)."""
+    """Built VAE GB for the request floor of a resident bf16 denoiser beside a streamed conditioner, else None."""
     if (
         not getattr(state, "denoiser_pinned", False)
         or not getattr(state, "te_streamed", False)
@@ -4059,8 +4057,7 @@ H3_DENSE_COMPILE_ENV = "UNSLOTH_H3_DENSE_COMPILE"
 
 
 def _h3_dense_compile_held(default_held: bool = False) -> bool:
-    """True = keep the resident bf16 denoiser eager. "0" forces eager, "1" forces the compile; unset takes
-    ``default_held``."""
+    """True keeps the resident bf16 denoiser eager: "0" forces eager, "1" compiles, unset = ``default_held``."""
     value = (os.environ.get(H3_DENSE_COMPILE_ENV) or "").strip().lower()
     if not value:
         return bool(default_held)
@@ -4070,8 +4067,7 @@ def _h3_dense_compile_held(default_held: bool = False) -> bool:
 def _h3_built_vae_admitted(
     fam: Any, *, denoiser: Any, te_scheme: Optional[str], dtype: Any, free_bytes: Optional[int]
 ) -> bool:
-    """True when the streamed-conditioner tier fits only by the built-VAE sizing (80 GB cards): sized at the
-    table's VAE figure it would not. Compiled vs eager accuracy there is unmeasured, so its compile is opt-in."""
+    """The streamed-conditioner tier fits only by the built-VAE sizing (80 GB cards): compile is opt-in."""
     if free_bytes is None:
         return False
     table_sizes = _h3_dense_denoiser_resident_bytes(
@@ -15480,7 +15476,6 @@ class VideoBackend:
                         denoiser_bytes, others_bytes = sizes
                         if pin_plan is not None:
                             # Resident: no onload hooks for the compile to fight.
-                            # Where only the built-VAE sizing admits this tier, the compile is opt-in (accuracy unmeasured).
                             dense_compile_held = bool(denoiser_pinned) and _h3_dense_compile_held(
                                 default_held = built_vae_admitted
                             )

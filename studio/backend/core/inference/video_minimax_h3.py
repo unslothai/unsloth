@@ -74,8 +74,7 @@ def h3_diffusers_vram_base_gb(
     transformer_pinned: bool = False,
     vae_gb: Optional[float] = None,
 ) -> float:
-    """H3 Diffusers resident-weights VRAM floor; transformer_pinned is the engaged pin, not the request.
-    vae_gb: the built VAEs beside a pinned denoiser (capped at H3_VAE_RESIDENT_GB); None keeps that floor."""
+    """H3 Diffusers resident-weights VRAM floor; transformer_pinned is the engaged pin; vae_gb caps the pinned VAE term."""
     text_encoder = H3_TEXT_ENCODER_BF16_GB if text_encoder_gb is None else float(text_encoder_gb)
     transformer = H3_TRANSFORMER_BF16_GB if transformer_gb is None else float(transformer_gb)
     if transformer_pinned:
