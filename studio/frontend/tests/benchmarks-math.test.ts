@@ -11,6 +11,10 @@ import {
   type Variant,
   type VariantOutcome,
   aggregate,
+  SESSION_THREADS,
+  SESSION_TURNS,
+  sessionSystemPrompt,
+  sessionTurns,
   baseLine,
   canonicalSpec,
   contextSteps,
@@ -489,10 +493,10 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
     speculative_type: "mtp",
     spec_draft_n_max: 1,
   });
-  // A spec sweep varies speculation itself: the context is held, and the KV llama.cpp ran by default.
-  assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992, cache_type_kv: "f16" });
+  // A spec sweep varies speculation itself: only the context is held.
+  assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992 });
   // Context and offload rows carry their own context.
-  assert.deepEqual(pinFromServed("context", {}, served), { cache_type_kv: "f16", speculative_type: "mtp", spec_draft_n_max: 1 });
+  assert.deepEqual(pinFromServed("context", {}, served), { speculative_type: "mtp", spec_draft_n_max: 1 });
   // A context chat set itself already holds; Auto that turned drafting off pins to off.
   assert.deepEqual(
     pinFromServed("parallel", { max_seq_length: 8192 }, {
@@ -501,7 +505,7 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
       speculative_type_served: "none",
       spec_fallback_reason: "mtp_partial_offload",
     }),
-    { cache_type_kv: "f16", speculative_type: "off", spec_draft_n_max: null },
+    { speculative_type: "off", spec_draft_n_max: null },
   );
   // Auto falling back to ngram-mod (drafter_no_vram, mla_mtp_disabled) keeps ngram, not off.
   assert.deepEqual(
@@ -537,10 +541,17 @@ test("KV and parallel sweeps hold the other axis where the first row ran", () =>
   // Auto-tune varies them itself; a value chat set already holds.
   assert.deepEqual(pinFromServed("tune", {}, served), { max_seq_length: 207616 });
   assert.deepEqual(pinFromServed("spec", { n_parallel: 4, cache_type_kv: "q8_0" }, served), { max_seq_length: 207616 });
-  // No KV flag passed: status reports null for llama.cpp's f16, which is held by name.
-  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616 }), { max_seq_length: 207616, cache_type_kv: "f16" });
-  // A KV the user's extra args set is theirs; nothing is pinned over it.
-  assert.deepEqual(pinFromServed("parallel", { llama_extra_args: ["-ctk", "q8_0", "-ctv", "q8_0"] }, { context_length: 207616 }), { max_seq_length: 207616 });
+  // No KV flag passed: Studio's own field is null, so the served pair names what ran (an env
+  // LLAMA_ARG_CACHE_TYPE_K/V included), and it is held by name.
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616, cache_type_kv_served: "f16" }), { max_seq_length: 207616, cache_type_kv: "f16" });
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616, cache_type_kv_served: "q8_0" }), { max_seq_length: 207616, cache_type_kv: "q8_0" });
+  // Unknown, asymmetric K/V, or a KV the user's extra args set: nothing is pinned over it.
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616 }), { max_seq_length: 207616 });
+  assert.deepEqual(pinFromServed("parallel", {}, { context_length: 207616, cache_type_kv_served: "q8_0/f16" }), { max_seq_length: 207616 });
+  assert.deepEqual(pinFromServed("parallel", { llama_extra_args: ["-ctk", "q8_0", "-ctv", "q8_0"] }, { context_length: 207616, cache_type_kv_served: "q8_0" }), { max_seq_length: 207616 });
+  // The served pair shows a silent swap even when Studio's own field stays null.
+  const held = withPin({ label: "4 parallel slots", load: { n_parallel: 4 } }, { cache_type_kv: "f16" });
+  assert.equal(servedMismatch(held, { cache_type_kv: null, cache_type_kv_served: "q8_0", parallel_slots: 4 }), "The server ran KV q8_0 instead of f16");
   // A held f16 the server swapped for q8_0 (4 slots × 207K won't fit) skips the row, visibly.
   const four = withPin({ label: "4 parallel slots", load: { n_parallel: 4 } }, { cache_type_kv: "f16" });
   assert.equal(servedMismatch(four, { cache_type_kv: "q8_0", parallel_slots: 4 }), "The server ran KV q8_0 instead of f16");
@@ -624,4 +635,52 @@ test("Studio's own GPU-memory refusals count as out of memory", () => {
   assert.equal(looksOutOfMemory("Failed to load model: Couldn't allocate memory. Try lowering the context length."), true);
   assert.equal(looksOutOfMemory("ggml_backend_cuda_buffer_type_alloc_buffer: cudaMalloc failed: out of memory"), true);
   assert.equal(looksOutOfMemory("Chat completion answered 400: model not loaded"), false);
+});
+
+test("concurrent rows count every stream's tokens over the run's wall time", () => {
+  const one = (variant: string, rep: number, tps: number, wallMs: number, extra: Partial<RunResult> = {}) =>
+    result(variant, rep, tps, { wallMs, genTokens: 256, ...extra });
+  const rows = aggregate(
+    [
+      // One slot: one stream, 256 tokens in 2 s.
+      one("1 parallel slot", 0, 128, 2000, { streams: 1 }),
+      // Four slots: four streams of 256 tokens, the slowest done in 3 s, each decoding at 90.
+      ...[0, 1, 2, 3].map((k) => one("4 parallel slots", 0, 90, 2900 + k * 25, { streams: 4, stream: k })),
+    ],
+    [],
+    "1 parallel slot",
+  );
+  const four = rows.find((r) => r.label === "4 parallel slots")!;
+  const single = rows.find((r) => r.label === "1 parallel slot")!;
+  assert.equal(single.mean.toFixed(3), (256 / 2).toFixed(3));
+  assert.equal(four.mean.toFixed(3), ((4 * 256) / 2.975).toFixed(3));
+  assert.equal(four.perStream?.toFixed(3), "90.000");
+  assert.equal(four.streams, 4);
+  // Without a concurrent row, the mean stays the decode rate and there is no per-stream figure.
+  const plain = aggregate([one("a", 0, 100, 4000)], [], null);
+  assert.equal(plain[0].mean, 100);
+  assert.equal(plain[0].perStream, null);
+});
+
+test("a chat session replays chat's date line and tool nudge, and reports each turn", () => {
+  assert.equal(
+    sessionSystemPrompt("Tools are available.", new Date(2026, 11, 6, 23, 30)),
+    "The current date is 2026-12-06.\n\nTools are available.",
+  );
+  assert.equal(sessionSystemPrompt("", new Date(2026, 0, 2)), "The current date is 2026-01-02.");
+  assert.ok(SESSION_THREADS.every((t) => t.length >= SESSION_TURNS));
+  const turn = (t: number, extra: Partial<RunResult>) => result("Auto", 1, 100, { turn: t, ...extra });
+  const stats = sessionTurns([
+    turn(0, { ttftMs: 900, promptTps: 1000, promptTokens: 1100, cachedTokens: 0 }),
+    turn(1, { ttftMs: 150, promptTps: 400, promptTokens: 40, cachedTokens: 1350 }),
+    { ...turn(1, { ttftMs: 5000 }), warmup: true },
+    result("Auto", 1, 100),
+  ]);
+  assert.deepEqual(
+    stats.map((s) => [s.turn, s.ttftMs, s.promptTokens, s.cachedTokens]),
+    [
+      [0, 900, 1100, 0],
+      [1, 150, 40, 1350],
+    ],
+  );
 });

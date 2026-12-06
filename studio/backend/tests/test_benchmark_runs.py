@@ -535,3 +535,45 @@ def test_api_key_callers_get_saved_settings_without_host_paths():
         assert not any(part in value for part in ("alice", "Models", "draft.gguf")), value
     # A session caller sees what it saved.
     assert benchmarks_routes._redact_run(run, via_api_key = False)["base"] == run["base"]
+
+
+def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
+    # Four streams of 256 tokens, the slowest done in 2.5 s: 1024 / 2.5 s, not one stream's decode rate.
+    streams = [
+        {**_result("4 parallel slots", 1, 90.0), "streams": 4, "stream": k, "wallMs": 2000.0 + k * 100}
+        for k in range(4)
+    ] + [
+        {**_result("4 parallel slots", 1, 90.0, warmup = True), "streams": 4, "rep": 0},
+        {**_result("1 parallel slot", 1, 128.0), "streams": 1, "wallMs": 2000.0},
+    ]
+    db.upsert_run(_run(results = streams))
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"4 parallel slots": round(1024 / 2.3, 3), "1 parallel slot": 128.0}
+    saved = db.get_run("run-1")["results"]
+    assert {(r["streams"], r["stream"]) for r in saved if r["variant"] == "4 parallel slots" and not r["warmup"]} == {
+        (4, k) for k in range(4)
+    }
+
+
+def test_a_session_turn_and_its_cached_prompt_tokens_round_trip():
+    turn = {**_result("Auto", 1, 100.0), "turn": 2, "cachedTokens": 1350}
+    db.upsert_run(_run(results = [turn]))
+    [saved] = db.get_run("run-1")["results"]
+    assert (saved["turn"], saved["cachedTokens"]) == (2, 1350)
+
+
+def test_a_results_table_from_before_the_stream_columns_gets_them_added():
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE benchmark_results (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,"
+        " variant TEXT NOT NULL, rep INTEGER NOT NULL, warmup INTEGER NOT NULL DEFAULT 0,"
+        " prompt_index INTEGER NOT NULL DEFAULT 0, tps REAL, prompt_tps REAL, prompt_tokens INTEGER,"
+        " gen_tokens INTEGER, ttft_ms REAL, wall_ms REAL NOT NULL, client_tps REAL, draft_n INTEGER,"
+        " draft_accepted INTEGER, load_ms REAL, at INTEGER NOT NULL)"
+    )
+    db.ensure_schema(conn)
+    db.ensure_schema(conn)
+    have = {row[1] for row in conn.execute("PRAGMA table_info(benchmark_results)")}
+    assert {"streams", "stream", "turn", "cached_tokens"} <= have

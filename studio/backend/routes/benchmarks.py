@@ -76,6 +76,10 @@ class BenchmarkResult(BaseModel):
     draftAccepted: Optional[int] = None
     loadMs: Optional[float] = None
     at: int
+    streams: Optional[int] = Field(default = None, ge = 1)
+    stream: Optional[int] = Field(default = None, ge = 0)
+    turn: Optional[int] = Field(default = None, ge = 0)
+    cachedTokens: Optional[int] = None
 
 
 class BenchmarkRun(BaseModel):
@@ -206,6 +210,28 @@ def capabilities(current_subject: str = Depends(get_current_subject)):
         else None
     )
     return {"draft_cache_type": draft_cache}
+
+
+# A default chat turn with Search and Code on, for a text-only GGUF (view_image needs vision).
+_CHAT_DEFAULT_TOOL_NAMES = ("web_search", "python", "terminal", "edit_file")
+
+
+@router.get("/session")
+def chat_session_shape(
+    model: Optional[str] = Query(default = None, max_length = 1000),
+    current_subject: str = Depends(get_current_subject),
+):
+    """The tool nudge and tools a default chat turn sends for `model`, so the page's chat session
+    replays chat's own prefix (the nudge depends on model size, the tool text on the OS)."""
+    from core.inference.tools import ALL_TOOLS
+    from routes.inference import _build_tool_action_nudge
+
+    by_name = {(t.get("function") or {}).get("name"): t for t in ALL_TOOLS}
+    tools = [by_name[name] for name in _CHAT_DEFAULT_TOOL_NAMES if name in by_name]
+    return {
+        "nudge": _build_tool_action_nudge(tools = tools, model_name = model or ""),
+        "tools": tools,
+    }
 
 
 LEASE_HEADER = b"x-unsloth-bench-lease"

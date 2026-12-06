@@ -494,6 +494,8 @@ export interface ServedStatus {
   speculative_type?: string | null;
   spec_fallback_reason?: string | null;
   cache_type_kv?: string | null;
+  /** The KV dtype llama-server runs, env and extras included; set even when Studio passed no flag. */
+  cache_type_kv_served?: string | null;
   /** Slots the server actually serves after load_model's clamps. */
   parallel_slots?: number | null;
   /** A virtualised Mac GPU: every load is rewritten to run on the CPU. */
@@ -641,12 +643,9 @@ export function servedMismatch(
     if (got !== canonicalSpec(want))
       return `The server ran ${got} instead of ${canonicalSpec(want)}`;
   }
-  if (
-    variant.load.cache_type_kv &&
-    st.cache_type_kv &&
-    st.cache_type_kv !== variant.load.cache_type_kv
-  ) {
-    return `The server ran KV ${st.cache_type_kv} instead of ${variant.load.cache_type_kv}`;
+  const ranKv = servedKv(st as Record<string, unknown>);
+  if (variant.load.cache_type_kv && ranKv && ranKv !== variant.load.cache_type_kv) {
+    return `The server ran KV ${ranKv} instead of ${variant.load.cache_type_kv}`;
   }
   if (variant.load.spec_draft_cache_type && st.draft_cache_type === false)
     return "this llama.cpp build has no draft KV cache flags, so the drafter kept its default cache";
@@ -674,6 +673,12 @@ export function servedMismatch(
   return null;
 }
 
+/** The KV dtype a load ran: the served pair when the backend reports it, else what Studio passed. */
+function servedKv(st: Record<string, unknown>): string | null {
+  const ran = st.cache_type_kv_served ?? st.cache_type_kv;
+  return typeof ran === "string" && ran ? ran : null;
+}
+
 const DRAFTED: ReadonlySet<string> = new Set(["mtp", "mtp+ngram", "dspark", "dflash"]);
 
 // Sweeps whose rows set speculation themselves; the others hold it where the first row ran.
@@ -697,12 +702,12 @@ export function pinFromServed(
   const slots = served.parallel_slots;
   if (sweep !== "parallel" && sweep !== "tune" && base.n_parallel == null && typeof slots === "number" && slots > 0)
     pin.n_parallel = slots;
-  // Status leaves the KV null when Studio passed no flag (llama.cpp's f16), and Auto can then move a
-  // hungrier row to q8_0 without saying so; name f16 so that row runs it or is skipped.
-  const kv = served.cache_type_kv;
+  // What llama-server ran, env and extras included; Studio's own field is null when it passed no flag,
+  // and Auto can then move a hungrier row to q8_0. Asymmetric K/V has no single dtype to hold.
+  const kv = servedKv(served);
   const extrasSetKv = stripFlags(base.llama_extra_args ?? [], KV_CACHE_FLAGS).length !== (base.llama_extra_args ?? []).length;
-  if (sweep !== "kv" && sweep !== "tune" && !base.cache_type_kv && !extrasSetKv)
-    pin.cache_type_kv = typeof kv === "string" && kv ? kv : "f16";
+  if (sweep !== "kv" && sweep !== "tune" && !base.cache_type_kv && !extrasSetKv && kv && !kv.includes("/"))
+    pin.cache_type_kv = kv;
   // Auto resolves per load; pin what it ran. "default" (--spec-default) has no row to name it.
   // Auto's fallbacks on a build without ngram-mod emit no --spec-type, so nothing is served: off.
   const ran =
@@ -781,6 +786,43 @@ export interface PromptSet {
 
 // Several prompts per set so measured runs can rotate: llama.cpp's ngram cache learns a
 // repeated answer, and one prompt sent N times measures copying, not drafting.
+// --- chat session -----------------------------------------------------------------
+// A default chat turn: the date line, the tool nudge and the tools chat sends (Search and Code on),
+// then the whole history again each turn. The nudge and tools come from /api/benchmarks/session,
+// so they are the backend's own for the loaded model and OS.
+
+export const SESSION_PROMPT_ID = "session";
+export const SESSION_TURNS = 4;
+
+export function sessionSystemPrompt(nudge: string, now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const date = `The current date is ${day}.`;
+  return nudge ? `${date}\n\n${nudge}` : date;
+}
+
+/** Conversations whose turns build on each other, so each turn re-sends a longer history. */
+export const SESSION_THREADS: readonly (readonly string[])[] = [
+  [
+    "I'm planning a small vegetable garden on a 3 by 4 metre plot that gets about six hours of sun. What should I grow in the first season?",
+    "Lay that out as a planting plan: which crop goes in which part of the plot, and why.",
+    "How should I water it through a hot, dry July without wasting water?",
+    "Turn the whole plan into a short checklist I can print and pin up in the shed.",
+  ],
+  [
+    "I run a small bakery and want to start selling online. What are the first decisions I need to make?",
+    "Of those, which matter most if I only have about ten hours a week to spend on it?",
+    "Draft a short, friendly announcement for my regulars about the new online orders.",
+    "Now list the questions customers are most likely to ask, with a one-line answer to each.",
+  ],
+  [
+    "Explain how a hash map works, the way you'd explain it to a new programmer.",
+    "What happens when two keys land in the same bucket, and how do real implementations handle it?",
+    "When would you pick a sorted tree map over a hash map instead?",
+    "Sum up the trade-offs we've covered in a small comparison table.",
+  ],
+];
+
 export const PROMPT_SETS: PromptSet[] = [
   {
     id: "chat",
@@ -818,9 +860,17 @@ export const PROMPT_SETS: PromptSet[] = [
       "Write a thoughtful letter from a grandparent to a grandchild starting university, full of practical advice.",
     ],
   },
+  {
+    id: SESSION_PROMPT_ID,
+    name: "Chat session",
+    hint: "Chat's system prompt and tools, with a history that grows each turn",
+    prompts: SESSION_THREADS.map((thread) => thread[0]),
+  },
 ];
 
 export const CUSTOM_PROMPT_ID = "custom";
+
+
 
 export function promptsFor(setId: string, custom: string): string[] {
   if (setId === CUSTOM_PROMPT_ID) {
@@ -857,6 +907,13 @@ export interface RunResult {
   /** Set on the first run after a load. */
   loadMs: number | null;
   at: number;
+  /** Requests in flight together in this run (a parallel row's slot count), and which one this is. */
+  streams?: number | null;
+  stream?: number | null;
+  /** A chat session's turn, from 0; null for a single prompt. */
+  turn?: number | null;
+  /** Prompt tokens llama-server reused from its cache (timings.cache_n). */
+  cachedTokens?: number | null;
 }
 
 export type VariantState =
@@ -946,6 +1003,10 @@ export interface AggRow {
   /** The first measured run, which the ngram cache has not seen yet. */
   first: number | null;
   clientOnly: boolean;
+  /** Most requests this row had in flight at once. */
+  streams: number;
+  /** In a run with concurrent rows, `mean` is all streams' tokens over wall time and this is one stream's decode rate. */
+  perStream: number | null;
 }
 
 function mean(xs: number[]): number | null {
@@ -974,6 +1035,9 @@ export function aggregate(
     byLabel.set(r.variant, list);
   }
   const known = new Map(variants.map((v) => [v.label, v]));
+  // With streams in flight together, a row's number is what the server got through: every
+  // stream's tokens over the run's wall time. Every row of that run is counted the same way.
+  const concurrent = results.some((r) => !r.warmup && (r.streams ?? 1) > 1);
   const rows: AggRow[] = [];
   for (const [label, list] of byLabel) {
     list.sort((a, b) => a.rep - b.rep);
@@ -992,16 +1056,33 @@ export function aggregate(
       tokens += n;
       seconds += n / rate;
     }
+    const decodeRate = seconds > 0 ? tokens / seconds : (mean(rates) ?? 0);
+    let throughput: number | null = null;
+    let perRep: number[] = [];
+    if (concurrent) {
+      const reps = new Map<number, { tokens: number; wallMs: number }>();
+      for (const r of list) {
+        const rep = reps.get(r.rep) ?? { tokens: 0, wallMs: 0 };
+        rep.tokens += r.genTokens ?? 0;
+        rep.wallMs = Math.max(rep.wallMs, r.wallMs);
+        reps.set(r.rep, rep);
+      }
+      const totalTokens = [...reps.values()].reduce((a, x) => a + x.tokens, 0);
+      const totalMs = [...reps.values()].reduce((a, x) => a + x.wallMs, 0);
+      throughput = totalMs > 0 ? (totalTokens / totalMs) * 1000 : null;
+      perRep = [...reps.values()].filter((x) => x.wallMs > 0).map((x) => (x.tokens / x.wallMs) * 1000);
+    }
+    const shown = throughput !== null && perRep.length ? perRep : rates;
     const drafts = list.reduce((a, r) => a + (r.draftN ?? 0), 0);
     const accepted = list.reduce((a, r) => a + (r.draftAccepted ?? 0), 0);
     const variant = known.get(label);
     rows.push({
       label,
       family: variant ? familyOf(variant.load) : "other",
-      mean: seconds > 0 ? tokens / seconds : (mean(rates) ?? 0),
-      min: Math.min(...rates),
-      max: Math.max(...rates),
-      n: rates.length,
+      mean: throughput ?? decodeRate,
+      min: Math.min(...shown),
+      max: Math.max(...shown),
+      n: shown.length,
       pct: null,
       isBaseline: baseline !== null && label === baseline,
       ttftMs: mean(list.map((r) => r.ttftMs).filter(finite)),
@@ -1014,6 +1095,8 @@ export function aggregate(
       acceptRate: drafts > 0 ? accepted / drafts : null,
       first: rates[0] ?? null,
       clientOnly: server.length === 0,
+      streams: Math.max(1, ...list.map((r) => r.streams ?? 1)),
+      perStream: throughput !== null ? decodeRate : null,
     });
   }
   const base = rows.find((r) => r.isBaseline);
@@ -1298,20 +1381,83 @@ export function osShort(os: string | null | undefined): string {
   return os;
 }
 
+export interface TurnStat {
+  turn: number;
+  ttftMs: number | null;
+  promptTps: number | null;
+  promptTokens: number | null;
+  cachedTokens: number | null;
+  decodeTps: number | null;
+}
+
+/** Per chat-session turn, over measured runs: how first-token time and prefill move as history grows. */
+export function sessionTurns(results: RunResult[]): TurnStat[] {
+  const byTurn = new Map<number, RunResult[]>();
+  for (const r of results) {
+    if (r.warmup || r.turn === null || r.turn === undefined) continue;
+    byTurn.set(r.turn, [...(byTurn.get(r.turn) ?? []), r]);
+  }
+  const avg = (xs: (number | null | undefined)[]) => mean(xs.filter((x): x is number => finite(x ?? null)));
+  return [...byTurn.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([turn, list]) => {
+      let tokens = 0;
+      let seconds = 0;
+      for (const r of list) {
+        const rate = r.tps ?? r.clientTps;
+        if (!finite(rate) || rate <= 0) continue;
+        const n = r.genTokens && r.genTokens > 0 ? r.genTokens : 1;
+        tokens += n;
+        seconds += n / rate;
+      }
+      const promptTokens = avg(list.map((r) => r.promptTokens));
+      const cachedTokens = avg(list.map((r) => r.cachedTokens));
+      return {
+        turn,
+        ttftMs: avg(list.map((r) => r.ttftMs)),
+        promptTps: avg(list.map((r) => r.promptTps)),
+        promptTokens: promptTokens === null ? null : Math.round(promptTokens),
+        cachedTokens: cachedTokens === null ? null : Math.round(cachedTokens),
+        decodeTps: seconds > 0 ? tokens / seconds : null,
+      };
+    });
+}
+
 export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
   const lines = [
     `### ${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model)}`,
     "",
-    "| Setting | Throughput | vs baseline | Runs | TTFT | Load | Draft accept |",
-    "|---|---|---|---|---|---|---|",
   ];
+  // Concurrent rows report what the server got through and, beside it, one stream's own rate.
+  const concurrent = rows.some((r) => r.perStream !== null);
+  lines.push(
+    concurrent
+      ? "| Setting | Throughput, all streams | Per stream | vs baseline | Runs | TTFT | Load | Draft accept |"
+      : "| Setting | Throughput | vs baseline | Runs | TTFT | Load | Draft accept |",
+    concurrent ? "|---|---|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|",
+  );
   for (const r of rows) {
     const spread = r.n > 1 ? ` (${r.min.toFixed(1)}–${r.max.toFixed(1)})` : "";
     const label = r.clientOnly ? `${r.label} *(client-timed)*` : r.label;
+    const each = concurrent ? ` ${r.perStream === null ? "" : `${r.perStream.toFixed(1)} tok/s × ${r.streams}`} |` : "";
     lines.push(
-      `| ${label} | ${r.mean.toFixed(1)} tok/s${spread} | ${r.isBaseline ? "baseline" : fmtPct(r.pct)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
+      `| ${label} | ${r.mean.toFixed(1)} tok/s${spread} |${each} ${r.isBaseline ? "baseline" : fmtPct(r.pct)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
         r.acceptRate === null ? "" : `${Math.round(r.acceptRate * 100)}%`
       } |`,
+    );
+  }
+  const turns = sessionTurns(run.results);
+  if (turns.length) {
+    lines.push(
+      "",
+      "Per chat-session turn (every row, measured runs):",
+      "",
+      "| Turn | TTFT | Prompt tok/s | Prompt tokens run | Cached tokens | Decode tok/s |",
+      "|---|---|---|---|---|---|",
+      ...turns.map(
+        (t) =>
+          `| ${t.turn + 1} | ${fmtMs(t.ttftMs)} | ${t.promptTps === null ? "" : t.promptTps.toFixed(0)} | ${t.promptTokens ?? ""} | ${t.cachedTokens ?? ""} | ${t.decodeTps === null ? "" : t.decodeTps.toFixed(1)} |`,
+      ),
     );
   }
   const skipped = run.outcomes.filter(
@@ -1361,6 +1507,10 @@ const CSV_COLS: (keyof RunResult)[] = [
   "draftAccepted",
   "loadMs",
   "at",
+  "streams",
+  "stream",
+  "turn",
+  "cachedTokens",
 ];
 
 function csvCell(v: unknown): string {

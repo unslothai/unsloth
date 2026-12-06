@@ -32,6 +32,10 @@ import {
   offloadDemand,
   pinFromServed,
   promptsFor,
+  SESSION_PROMPT_ID,
+  SESSION_THREADS,
+  SESSION_TURNS,
+  sessionSystemPrompt,
   servedMismatch,
   variantLoad,
   withPin,
@@ -67,6 +71,7 @@ function servedSubset(st: InferenceStatusResponse): Record<string, unknown> {
     "spec_drafter_kind",
     "spec_fallback_reason",
     "cache_type_kv",
+    "cache_type_kv_served",
     "context_length",
     "parallel_slots",
     "gguf_variant",
@@ -130,7 +135,25 @@ interface Completion {
   wallMs: number;
   clientTokens: number;
   timings: Record<string, unknown>;
+  /** The reply, which a chat session sends back as history the way chat replays it. */
+  text: string;
+  reasoning: string;
+  toolCalls: ToolCall[];
 }
+
+type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+type ChatMessage = {
+  role: string;
+  content: string;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  reasoning_content?: string;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  tool_calls?: ToolCall[];
+  // biome-ignore lint/style/useNamingConvention: API schema
+  tool_call_id?: string;
+};
+
+type Turn = { c: Completion; promptIndex: number; turn: number | null };
 
 /** A load or a generation past its limit, or a row too slow to be anything but out of memory. */
 class RowLimitError extends Error {}
@@ -191,11 +214,12 @@ async function withLimit<T>(
 
 async function streamOnce(
   model: string,
-  prompt: string,
+  messages: ChatMessage[],
   config: BenchConfig,
   sampling: ChatSampling,
   signal: AbortSignal,
   leaseHolder?: string,
+  tools?: readonly unknown[],
 ): Promise<Completion> {
   const started = performance.now();
   const res = await authFetch("/v1/chat/completions", {
@@ -206,7 +230,8 @@ async function streamOnce(
     },
     body: JSON.stringify({
       model,
-      messages: [{ role: "user", content: prompt }],
+      messages,
+      ...(tools?.length ? { tools } : {}),
       stream: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       stream_options: { include_usage: true },
@@ -232,6 +257,9 @@ async function streamOnce(
   // undercounts because one SSE chunk can carry more than one token.
   let usageTokens: number | null = null;
   let timings: Record<string, unknown> = {};
+  let text = "";
+  let reasoning = "";
+  const calls: ToolCall[] = [];
   // A stream cut before [DONE] or a finish_reason measured only a prefix.
   let finished = false;
   for (;;) {
@@ -274,6 +302,21 @@ async function streamOnce(
           delta.reasoning_content,
           delta.reasoning,
         ].find((x) => typeof x === "string" && x.length > 0);
+        if (typeof delta.content === "string") text += delta.content;
+        const think = delta.reasoning_content ?? delta.reasoning;
+        if (typeof think === "string") reasoning += think;
+        const callDeltas = Array.isArray(delta.tool_calls)
+          ? (delta.tool_calls as Record<string, unknown>[])
+          : [];
+        for (const d of callDeltas) {
+          const i = typeof d.index === "number" ? d.index : calls.length;
+          const fn = (d.function ?? {}) as Record<string, unknown>;
+          calls[i] ??= { id: "", type: "function", function: { name: "", arguments: "" } };
+          if (typeof d.id === "string") calls[i].id = d.id;
+          if (typeof fn.name === "string") calls[i].function.name += fn.name;
+          if (typeof fn.arguments === "string") calls[i].function.arguments += fn.arguments;
+        }
+        if (callDeltas.length && ttftMs === null) ttftMs = performance.now() - started;
         if (piece) {
           clientTokens += 1;
           if (ttftMs === null) ttftMs = performance.now() - started;
@@ -287,6 +330,9 @@ async function streamOnce(
     wallMs: performance.now() - started,
     clientTokens: usageTokens ?? clientTokens,
     timings,
+    text,
+    reasoning,
+    toolCalls: calls.filter(Boolean),
   };
 }
 
@@ -319,6 +365,10 @@ export async function runBenchmark(
   // it at restore time would put the original model back with the last variant's KV/context/etc.
   const originalLoad = chatBaseLoad(original);
   const prompts = promptsFor(config.promptSet, config.customPrompt);
+  // A chat session replays chat's own system prompt and tools over turns whose history grows.
+  const session = config.promptSet === SESSION_PROMPT_ID;
+  let sessionPrompt = "";
+  let sessionTools: unknown[] = [];
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");
 
@@ -376,6 +426,18 @@ export async function runBenchmark(
       );
 
     const base = chatBaseLoad(status);
+    if (session) {
+      // Chat's own nudge and tools for this model, from the backend that builds them for chat.
+      const shape = await getJson(
+        `/api/benchmarks/session?model=${encodeURIComponent(status.active_model)}`,
+        signal,
+      );
+      if (signal.aborted) throw abortError();
+      if (!shape || !Array.isArray(shape.tools))
+        throw new BenchSetupError("Couldn't read chat's tools for the chat-session prompts.");
+      sessionTools = shape.tools as unknown[];
+      sessionPrompt = sessionSystemPrompt(typeof shape.nudge === "string" ? shape.nudge : "");
+    }
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
     run = {
@@ -475,6 +537,10 @@ export async function runBenchmark(
       });
       pin ??= pinFromServed(config.sweep, base, servedInfo);
       const total = config.warmup + config.repetitions;
+      // Slots only matter with requests in flight at once, so a parallel row sends one stream per
+      // slot; the other sweeps stay one user, which is what chat is and keeps their rows comparable.
+      const streams =
+        config.sweep === "parallel" ? Math.max(1, variant.load.n_parallel ?? 1) : 1;
       let rowFailure: string | null = null;
       // Only a genuine memory/limit/floor failure should skip the hungrier rows after it.
       let rowFailureLimited = false;
@@ -492,22 +558,63 @@ export async function runBenchmark(
         // Rotate within a variant, but start every variant on the same prompt so a
         // throughput gap reflects the setting, not a different prompt subset.
         const promptIndex = config.rotatePrompts ? rep % prompts.length : 0;
-        let c: Completion;
+        const limit = (what: string, fn: (s: AbortSignal) => Promise<Completion>) =>
+          withLimit(genLimitMs(config.maxTokens), signal, what, fn);
+        // One lane is one user: a single prompt, or a whole chat session turn by turn.
+        const lane = async (k: number): Promise<Turn[]> => {
+          const first = (promptIndex + k) % prompts.length;
+          if (!session)
+            return [
+              {
+                c: await limit("A generation", (s) =>
+                  streamOnce(
+                    modelId,
+                    [{ role: "user", content: prompts[first] }],
+                    config,
+                    sampling,
+                    s,
+                    events.leaseHolder,
+                  ),
+                ),
+                promptIndex: first,
+                turn: null,
+              },
+            ];
+          // Each lane and run starts a thread; its turns go in order, as a person's would.
+          const thread = SESSION_THREADS[first % SESSION_THREADS.length];
+          const turns: Turn[] = [];
+          const history: ChatMessage[] = [];
+          for (let t = 0; t < Math.min(SESSION_TURNS, thread.length); t++) {
+            const messages: ChatMessage[] = [
+              { role: "system", content: sessionPrompt },
+              ...history,
+              { role: "user", content: thread[t] },
+            ];
+            const c = await limit("A session turn", (s) =>
+              streamOnce(modelId, messages, config, sampling, s, events.leaseHolder, sessionTools),
+            );
+            turns.push({ c, promptIndex: first % SESSION_THREADS.length, turn: t });
+            // Replayed the way chat does: reasoning kept, a tool call answered before the next turn.
+            history.push(
+              { role: "user", content: thread[t] },
+              {
+                role: "assistant",
+                content: c.text,
+                ...(c.reasoning ? { reasoning_content: c.reasoning } : {}),
+                ...(c.toolCalls.length ? { tool_calls: c.toolCalls } : {}),
+              },
+              ...c.toolCalls.map((call) => ({
+                role: "tool",
+                tool_call_id: call.id,
+                content: "Tools are not run during a benchmark. Answer from what you know.",
+              })),
+            );
+          }
+          return turns;
+        };
+        let batch: Turn[][];
         try {
-          c = await withLimit(
-            genLimitMs(config.maxTokens),
-            signal,
-            "A generation",
-            (s) =>
-              streamOnce(
-                modelId,
-                prompts[promptIndex],
-                config,
-                sampling,
-                s,
-                events.leaseHolder,
-              ),
-          );
+          batch = await Promise.all(Array.from({ length: streams }, (_, k) => lane(k)));
         } catch (err) {
           if (signal.aborted) throw abortError();
           rowFailure = err instanceof Error ? err.message : String(err);
@@ -515,46 +622,55 @@ export async function runBenchmark(
             err instanceof RowLimitError || looksOutOfMemory(rowFailure);
           break;
         }
-        const t = c.timings;
-        const genTokens = num(t.predicted_n);
-        const decodeMs = c.ttftMs === null ? null : c.wallMs - c.ttftMs;
-        const result: RunResult = {
-          variant: variant.label,
-          rep,
-          warmup,
-          promptIndex,
-          tps: num(t.predicted_per_second),
-          promptTps: num(t.prompt_per_second),
-          promptTokens: num(t.prompt_n),
-          genTokens,
-          ttftMs: c.ttftMs,
-          wallMs: c.wallMs,
-          clientTps:
-            decodeMs && decodeMs > 0
-              ? ((genTokens ?? c.clientTokens) / decodeMs) * 1000
-              : null,
-          draftN: num(t.draft_n),
-          draftAccepted: num(t.draft_n_accepted),
-          loadMs: rep === 0 ? loadMs : null,
-          at: Date.now(),
-        };
-        run.results.push(result);
-        events.onResult(result);
-        const rate = result.tps ?? result.clientTps ?? 0;
-        if (
-          rate > 0 &&
-          (rate < FLOOR_TPS ||
-            (!warmup &&
-              relativeFloor &&
-              fastest > 0 &&
-              rate < fastest * FLOOR_FRACTION))
-        ) {
-          rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
-          rowFailureLimited = true;
-          rowFloorStop = true;
-          break;
+        for (const [k, turns] of batch.entries()) {
+          for (const { c, promptIndex: pi, turn } of turns) {
+            const t = c.timings;
+            const genTokens = num(t.predicted_n);
+            const decodeMs = c.ttftMs === null ? null : c.wallMs - c.ttftMs;
+            const result: RunResult = {
+              variant: variant.label,
+              rep,
+              warmup,
+              promptIndex: pi,
+              tps: num(t.predicted_per_second),
+              promptTps: num(t.prompt_per_second),
+              promptTokens: num(t.prompt_n),
+              genTokens,
+              ttftMs: c.ttftMs,
+              wallMs: c.wallMs,
+              clientTps:
+                decodeMs && decodeMs > 0
+                  ? ((genTokens ?? c.clientTokens) / decodeMs) * 1000
+                  : null,
+              draftN: num(t.draft_n),
+              draftAccepted: num(t.draft_n_accepted),
+              loadMs: rep === 0 && k === 0 && !turn ? loadMs : null,
+              at: Date.now(),
+              streams,
+              stream: streams > 1 ? k : null,
+              turn,
+              cachedTokens: num(t.cache_n),
+            };
+            run.results.push(result);
+            events.onResult(result);
+            const rate = result.tps ?? result.clientTps ?? 0;
+            if (
+              !rowFailure &&
+              rate > 0 &&
+              (rate < FLOOR_TPS ||
+                (!warmup &&
+                  relativeFloor &&
+                  fastest > 0 &&
+                  rate < fastest * FLOOR_FRACTION))
+            ) {
+              rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
+              rowFailureLimited = true;
+              rowFloorStop = true;
+            }
+            if (!warmup) fastest = Math.max(fastest, rate);
+          }
         }
-        if (!warmup) fastest = Math.max(fastest, rate);
+        if (rowFloorStop) break;
       }
       if (rowFailure) {
         if (rowFailureLimited) {

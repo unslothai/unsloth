@@ -111,7 +111,10 @@ export const BenchChart = memo(function BenchChart({
             tail: r.isBaseline ? "baseline" : fmtPct(r.pct),
             tip: [
               r.label,
-              `${fmtRate(r.mean)}${r.n > 1 ? ` · ${r.min.toFixed(1)}–${r.max.toFixed(1)} over ${r.n} runs` : " · 1 run"}`,
+              `${fmtRate(r.mean)}${r.perStream !== null ? " across all streams" : ""}${r.n > 1 ? ` · ${r.min.toFixed(1)}–${r.max.toFixed(1)} over ${r.n} runs` : " · 1 run"}`,
+              r.perStream !== null
+                ? `${r.streams} stream${r.streams === 1 ? "" : "s"} at once · ${fmtRate(r.perStream)} each`
+                : "",
               [
                 r.ttftMs !== null ? `first token ${fmtMs(r.ttftMs)}` : "",
                 r.loadMs !== null ? `load ${fmtMs(r.loadMs)}` : "",
@@ -135,7 +138,11 @@ export const BenchChart = memo(function BenchChart({
         pending={queued}
         max={niceMax(Math.max(10, ...rows.map((r) => r.max)))}
         format={fmtRate}
-        axisLabel="Generation throughput (tokens / sec)"
+        axisLabel={
+          rows.some((r) => r.perStream !== null)
+            ? "Aggregate throughput, all streams over wall time (tokens / sec)"
+            : "Generation throughput (tokens / sec)"
+        }
         marker={baseline?.mean ?? null}
         ink={{ ink, muted, grid, card }}
         onTip={(t) => setTip(t && { ...t, y: head + t.y })}

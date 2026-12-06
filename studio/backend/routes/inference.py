@@ -9347,6 +9347,16 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
     }
 
 
+def _served_cache_type_kv(llama_backend) -> Optional[str]:
+    """KV dtype llama-server runs, env and pass-through flags included ("q8_0", or "q8_0/f16" when K and V differ)."""
+    if not getattr(llama_backend, "is_loaded", False) or getattr(llama_backend, "is_diffusion", False):
+        return None
+    pair = getattr(llama_backend, "_effective_cache_types", None)
+    if not isinstance(pair, tuple) or len(pair) != 2 or not all(isinstance(x, str) and x for x in pair):
+        return None
+    return pair[0] if pair[0] == pair[1] else f"{pair[0]}/{pair[1]}"
+
+
 def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
     """Runtime state shared by load, dedupe, and status; duplicates echo active settings."""
     from core.inference.chat_template_helpers import tts_voice_options
@@ -9420,6 +9430,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         # Doubles in tests predate the field.
         speculative_type_served = getattr(llama_backend, "speculative_type_served", None),
         spec_draft_n_max_served = getattr(llama_backend, "spec_draft_n_max_served", None),
+        cache_type_kv_served = _served_cache_type_kv(llama_backend),
         requested_parallel_slots = (
             None if llama_backend.is_diffusion else llama_backend.requested_parallel_slots
         ),
