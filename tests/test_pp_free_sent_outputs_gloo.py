@@ -131,12 +131,11 @@ def _recv_buffer_bytes(pp):
                 *getattr(stage, "grad_recv_info", {}).values(),
             ):
                 for info in infos:
-                    if (
-                        info.buffer is not None
-                        and info.buffer.untyped_storage().data_ptr() not in seen
-                    ):
-                        seen.add(info.buffer.untyped_storage().data_ptr())
-                        total += info.buffer.untyped_storage().nbytes()
+                    # The first stage's model inputs are _RootArgPlaceholder entries: no receive buffer.
+                    buffer = getattr(info, "buffer", None)
+                    if buffer is not None and buffer.untyped_storage().data_ptr() not in seen:
+                        seen.add(buffer.untyped_storage().data_ptr())
+                        total += buffer.untyped_storage().nbytes()
     return total
 
 
