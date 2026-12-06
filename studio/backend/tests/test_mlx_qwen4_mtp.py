@@ -43,7 +43,7 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from test_mlx_qwen4_moe import _as_mlx_lm_layout, _save_tiny_mlx_vlm  # noqa: E402
+from test_mlx_qwen4_moe import _as_mlx_lm_layout, _save_tiny_mlx_vlm, _tiny_tokenizer_json  # noqa: E402
 
 _PACKAGE = "mlx_vlm.models.qwen4_exp"
 _DRAFTER = "mlx_vlm.speculative.drafters.qwen4_exp_mtp"
@@ -275,6 +275,11 @@ def wide_pack(tmp_path_factory):
         vocab_size = 4096,
     )
     _add_mtp_head(path)
+    # Studio's engine loads a processor with the model, so the pack needs a tokenizer.
+    _tiny_tokenizer_json(path / "tokenizer.json")
+    (path / "tokenizer_config.json").write_text(
+        json.dumps({"tokenizer_class": "PreTrainedTokenizerFast", "eos_token": "<|im_end|>"})
+    )
     env.undo()
     return path
 
