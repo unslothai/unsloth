@@ -9349,10 +9349,16 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
 
 def _served_cache_type_kv(llama_backend) -> Optional[str]:
     """KV dtype llama-server runs, env and pass-through flags included ("q8_0", or "q8_0/f16" when K and V differ)."""
-    if not getattr(llama_backend, "is_loaded", False) or getattr(llama_backend, "is_diffusion", False):
+    if not getattr(llama_backend, "is_loaded", False) or getattr(
+        llama_backend, "is_diffusion", False
+    ):
         return None
     pair = getattr(llama_backend, "_effective_cache_types", None)
-    if not isinstance(pair, tuple) or len(pair) != 2 or not all(isinstance(x, str) and x for x in pair):
+    if (
+        not isinstance(pair, tuple)
+        or len(pair) != 2
+        or not all(isinstance(x, str) and x for x in pair)
+    ):
         return None
     return pair[0] if pair[0] == pair[1] else f"{pair[0]}/{pair[1]}"
 

@@ -31,7 +31,9 @@ def test_session_shape_is_chats_default_tools_and_their_nudge_for_the_model():
         assert body["tools"] == expected
         assert body["nudge"] == _build_tool_action_nudge(tools = expected, model_name = model)
     # The nudge follows chat's size rule: a small (or small-active) name gets the short web tip.
-    small = _client().get("/api/benchmarks/session", params = {"model": "unsloth/Qwen3-4B-GGUF"}).json()
+    small = (
+        _client().get("/api/benchmarks/session", params = {"model": "unsloth/Qwen3-4B-GGUF"}).json()
+    )
     assert "do not repeat the same search query" in small["nudge"]
     assert "fetch its full content" not in small["nudge"]
 

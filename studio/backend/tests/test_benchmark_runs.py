@@ -540,7 +540,12 @@ def test_api_key_callers_get_saved_settings_without_host_paths():
 def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
     # Four streams of 256 tokens, the slowest done in 2.5 s: 1024 / 2.5 s, not one stream's decode rate.
     streams = [
-        {**_result("4 parallel slots", 1, 90.0), "streams": 4, "stream": k, "wallMs": 2000.0 + k * 100}
+        {
+            **_result("4 parallel slots", 1, 90.0),
+            "streams": 4,
+            "stream": k,
+            "wallMs": 2000.0 + k * 100,
+        }
         for k in range(4)
     ] + [
         {**_result("4 parallel slots", 1, 90.0, warmup = True), "streams": 4, "rep": 0},
@@ -550,9 +555,11 @@ def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
     [run] = db.list_runs()
     assert run["rowMeans"] == {"4 parallel slots": round(1024 / 2.3, 3), "1 parallel slot": 128.0}
     saved = db.get_run("run-1")["results"]
-    assert {(r["streams"], r["stream"]) for r in saved if r["variant"] == "4 parallel slots" and not r["warmup"]} == {
-        (4, k) for k in range(4)
-    }
+    assert {
+        (r["streams"], r["stream"])
+        for r in saved
+        if r["variant"] == "4 parallel slots" and not r["warmup"]
+    } == {(4, k) for k in range(4)}
 
 
 def test_a_session_turn_and_its_cached_prompt_tokens_round_trip():
