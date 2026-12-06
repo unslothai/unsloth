@@ -296,14 +296,14 @@ def test_demoting_a_compiled_resident_denoiser_runs_it_eager_and_says_so(monkeyp
     state = _pinned_state(vid)
     assert vid._h3_dense_demote(pipe, denoiser, state = state)
     assert manager.model_hooks[-1].model is denoiser
-    # In the rotation the compiled graph fights the onload hooks: every block runs its eager call again.
     assert all(block._compiled_call_impl is None for block in denoiser.blocks)
     assert state.denoiser_pinned is False
     assert "compiled" not in state.speed_optims and "tf32" in state.speed_optims
     assert state.resolved["speed_mode"]["reason"] == (
         "lossless optimisations only; the denoiser is in the CPU-offload rotation"
     )
-    assert state.resolved["speed_mode"]["value"] == "default"
+    # Same record a load that placed the denoiser in the rotation writes.
+    assert state.speed_mode == "eager" and state.resolved["speed_mode"]["value"] == "eager"
 
 
 def test_refused_demote_keeps_the_compiled_pin(monkeypatch):
@@ -314,6 +314,7 @@ def test_refused_demote_keeps_the_compiled_pin(monkeypatch):
     assert not vid._h3_dense_demote(pipe, denoiser, state = state)
     assert all(block._compiled_call_impl is not None for block in denoiser.blocks)
     assert state.denoiser_pinned is True and "compiled" in state.speed_optims
+    assert state.speed_mode == "default"
 
 
 def test_demoting_an_eager_denoiser_only_updates_the_record(monkeypatch):

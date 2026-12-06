@@ -4022,8 +4022,8 @@ def _h3_dense_pin_plan(
 
 
 def _h3_dense_drop_compile(denoiser: Any, state: Any = None) -> int:
-    """Eager blocks and a truthful record for a denoiser leaving residency; its regional compile was only engaged
-    because it was resident (in the rotation the graph fights the onload hooks). Returns the blocks restored."""
+    """Eager blocks and a rotation load's record for a denoiser leaving residency (in the rotation the graph fights
+    the onload hooks). Returns the blocks restored."""
     guard = getattr(denoiser, "_unsloth_compile_guard", None)
     restores = (
         list(getattr(guard, "restores", None) or ())
@@ -4037,17 +4037,20 @@ def _h3_dense_drop_compile(denoiser: Any, state: Any = None) -> int:
             pass
     if state is None:
         return len(restores)
-    optims = tuple(getattr(state, "speed_optims", None) or ())
-    # Frozen load state: the status must still describe what runs (as settle_compile_fallback does).
+    # Frozen load state, rewritten as settle_compile_fallback does.
+    speed = SPEED_EAGER if state.speed_mode in (SPEED_DEFAULT, SPEED_MAX) else state.speed_mode
     object.__setattr__(state, "denoiser_pinned", False)
-    if "compiled" in optims:
-        object.__setattr__(state, "speed_optims", tuple(o for o in optims if o != "compiled"))
+    object.__setattr__(state, "speed_mode", speed)
+    optims = tuple(getattr(state, "speed_optims", None) or ())
+    object.__setattr__(state, "speed_optims", tuple(o for o in optims if o != "compiled"))
     resolved = getattr(state, "resolved", None)
     entry = resolved.get("speed_mode") if isinstance(resolved, dict) else None
     if isinstance(entry, dict):
         reason = "lossless optimisations only; the denoiser is in the CPU-offload rotation"
         object.__setattr__(
-            state, "resolved", {**resolved, "speed_mode": {**entry, "reason": reason}}
+            state,
+            "resolved",
+            {**resolved, "speed_mode": {**entry, "value": speed, "reason": reason}},
         )
     return len(restores)
 
