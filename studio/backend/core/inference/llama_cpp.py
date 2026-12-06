@@ -4878,6 +4878,10 @@ _QWEN4_SPILL_CTX_GAIN = 2.0
 # 320 / 231 tok/s at 0 / 100K depth vs 326K q8_0 285 / 193).
 _QWEN4_KV_F16_ENOUGH_CTX = 196608
 _QWEN4_KV_Q4_MIN_GAIN = 2.0
+# A spilled plan never gives up the prompt micro-batch raise (--ubatch-size 2048) for context unless the
+# context it keeps is at least twice the raised plan's: losing it halved prompt speed at 100K depth
+# (RTX 3060 974 -> 498 tok/s, RTX 3090 2153 -> 1176) for 1.4-1.8x the context.
+_QWEN4_UB_KEEP_CTX_GAIN = 2.0
 
 
 def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
@@ -4962,7 +4966,8 @@ def _kv_step_pick(
     wins instead: removing the spill keeps the drafter and the decode speed the spill costs.
 
     ``f16_enough``: an f16 plan reaching that many tokens is kept as is (no quantized step).
-    ``q4_min_gain``: q4_0 is taken only when it plans at least that multiple of q8_0's context."""
+    ``q4_min_gain``: once q8_0 plans the old Auto target (_KV_STEP_AUTO_TARGET_CTX), q4_0 is taken only
+    when it plans at least that multiple of q8_0's context."""
     order = (None, *types)
     planned: dict[Optional[str], int] = {}
     reaches: list[tuple[str, int]] = []
@@ -4983,6 +4988,8 @@ def _kv_step_pick(
             kv_type == "q4_0"
             and q4_min_gain > 0
             and "q8_0" in planned
+            # Below the old Auto target q4_0 steps as before; past it only for the gain.
+            and planned["q8_0"] >= _KV_STEP_AUTO_TARGET_CTX
             and ctx < q4_min_gain * planned["q8_0"]
         ):
             continue
@@ -32978,8 +32985,12 @@ class LlamaCppBackend:
                             _spilled_ctx_floor
                             and effective_ctx > _spilled_ctx_floor
                             and _share_before is not None
-                            # A stepped KV cache paid for this context, so the raise may not take it back.
-                            and _kv_step_chosen is None
+                            # A stepped KV cache paid for this context, so the raise may not take it
+                            # back; Qwen4's context-first Auto keeps the raise unless the context
+                            # it would give up is at least half (_QWEN4_UB_KEEP_CTX_GAIN).
+                            and (
+                                _kv_step_chosen is None or (_qwen4_ctx_policy and not explicit_ctx)
+                            )
                         ):
                             # The spilled Auto context must not cost the raise: keep the largest
                             # context at which it still passes, if it passes at the search's floor.
@@ -33120,6 +33131,14 @@ class LlamaCppBackend:
                                     ) = _floor_tup
                             else:
                                 _kept_ctx = _largest_raise_ctx()
+                            if (
+                                _kv_step_chosen is not None
+                                and _kept_ctx is not None
+                                and _searched_ctx >= _QWEN4_UB_KEEP_CTX_GAIN * _kept_ctx
+                            ):
+                                # Context at least twice what the raise keeps: the context wins.
+                                _kept_ctx = None
+                                _floor_declined = False
                             if _kept_ctx is not None and _kept_ctx >= _searched_ctx:
                                 effective_ctx = _kept_ctx
                                 logger.info(

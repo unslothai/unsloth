@@ -52,3 +52,13 @@ def test_q4_0_needs_twice_the_q8_0_context():
     assert _pick(reach, q4_min_gain = 2.0) == "q8_0"
     reach["q4_0"] = 300000
     assert _pick(reach, q4_min_gain = 2.0) == "q4_0"
+
+
+def test_below_the_old_target_q4_0_steps_as_before():
+    # q8_0 short of 131072: q4_0 keeps the most context, as the KV step did before the policy.
+    reach = {"f16": 63232, "q8_0": 91648, "q4_0": 129024}
+    assert _pick(reach, q4_min_gain = 2.0) == "q4_0"
+
+
+def test_the_ub_guard_needs_twice_the_context():
+    assert lc._QWEN4_UB_KEEP_CTX_GAIN == 2.0
