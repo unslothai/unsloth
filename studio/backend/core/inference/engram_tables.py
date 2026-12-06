@@ -218,14 +218,15 @@ def _cached_shards(snapshots: Sequence[Path]) -> Iterable[tuple[str, int]]:
 
 
 def _table_shard_in(snapshots: Sequence[Path], table: EngramTable) -> Optional[str]:
-    from hub.utils.gguf_lookup_tables import ple_only_local
+    # Size alone is ambiguous (F16 / BF16, Q4_0 / IQ4_NL): the tensor type must match too.
     if table.size_bytes <= 0:
         return None
+    wanted = table.precision.upper()
     return next(
         (
             path
             for path, size in _cached_shards(snapshots)
-            if size == table.size_bytes and ple_only_local(path)
+            if size == table.size_bytes and _ple_table_type(path) == wanted
         ),
         None,
     )

@@ -25,7 +25,7 @@ from core.inference import engram_tables as et  # noqa: E402
 from core.inference import llama_cpp as lc  # noqa: E402
 from core.inference.engram_tables import EngramTable, cached_table_path  # noqa: E402
 from hub.utils.gguf_plan import build_gguf_variant_plans  # noqa: E402
-from test_engram_tables import IQ4_NL, PLE, Q8_0, _gguf  # noqa: E402
+from test_engram_tables import F16, IQ4_NL, PLE, Q8_0, _gguf  # noqa: E402
 
 REPO = "unsloth/Qwen4-35B-A3B-GGUF"
 REAL = {"IQ4_NL": 11_520_258_240, "Q8_0": 21_760_487_616}
@@ -97,6 +97,15 @@ class TestTableFromAnotherQuant:
         )
         assert path == str(snap / _shard("UD-Q8_K_XL", 2))
         assert lc._engram_table_unfetchable_reason(REPO, table) is None
+
+    def test_a_same_size_shard_of_another_type_is_not_it(self, tmp_path, monkeypatch):
+        snap = tmp_path / "snap"
+        _sparse(snap / _shard("UD-F16", 2), _gguf([(PLE, [160, 1024], F16)]), 40_960_917_696)
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        bf16 = EngramTable("BF16", _table("BF16"), 40_960_917_696)
+        assert cached_table_path(REPO, bf16) is None
+        f16 = EngramTable("F16", _table("F16"), 40_960_917_696)
+        assert cached_table_path(REPO, f16) == str(snap / _shard("UD-F16", 2))
 
     def test_offline_the_shard_still_counts_as_the_table(self, tmp_path, monkeypatch):
         import huggingface_hub
