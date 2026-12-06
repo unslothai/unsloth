@@ -376,10 +376,17 @@ def _weight(module):
     params = getattr(base, "_parameters", {})
     if "weight" in params:
         return params["weight"], base
-    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) and "weight_packed" in params:
-        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read, and tensor parallel refuses
-        # these bases (_refuse_base) after reading only their logical shape and dtype, so a meta stand-in.
-        dtype = getattr(base, "compute_dtype", None) or torch.get_default_dtype()
+    if "weight_packed" in params and (
+        getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or _is_nvfp4_linear(base)
+    ):
+        # Packed MXFP4 / NVFP4 / GGUF blocks: `.weight` decodes the whole matrix (or hands out the packed codes
+        # with a whole-matrix quant state). Tensor parallel reads only the logical shape and dtype here, so a meta
+        # stand-in; the packed codes and their scales are sharded by _shard_packed4 (GGUF is refused).
+        dtype = (
+            getattr(base, "compute_dtype", None)
+            or base.__dict__.get("_unsloth_nvfp4_dtype")
+            or torch.get_default_dtype()
+        )
         return torch.empty((base.out_features, base.in_features), dtype = dtype, device = "meta"), base
     return getattr(base, "weight", None), base
 
@@ -1501,12 +1508,13 @@ def _local(t):
 def _tp_lora_parameters(proj, bias = False):
     """get_lora_parameters(_bias) on local shards; row bias is None (the region adds it after the reduce)."""
     weight, base = _weight(proj)
-    W = _local(weight)
-    if (
-        not bias
-    ):  # as kernels/utils.py get_lora_parameters (get_lora_parameters_bias does not fake quantize)
-        W = _fake_quantized(base, W)
-    W_quant = getattr(W, "quant_state", None)
+    if base.__dict__.get("_unsloth_tp_packed4") is not None:
+        W, W_quant = _packed4_local(base)  # QAT on a packed base is refused by _check_packed4
+    else:
+        W = _local(weight)
+        if not bias:  # as kernels/utils.py get_lora_parameters (get_lora_parameters_bias does not fake quantize)
+            W = _fake_quantized(base, W)
+        W_quant = getattr(W, "quant_state", None)
     fp8_scale = _fp8_local_scale(base)
     if fp8_scale is not None:  # the local float8 shard's own scales (kernels/fp8.py fp8_linear)
         W_quant = fp8_scale
@@ -1723,6 +1731,209 @@ def _fp8_local_linear(base, x, W, bias):
     return out if bias is None else out + bias.to(out.dtype)
 
 
+def _is_nvfp4_linear(base):
+    """Unsloth's packed NVFP4 layer (pre-quantized NVFP4 checkpoints and load_in_4bit = "nvfp4" / "mxfp4"),
+    matched by name: importing loader_utils here would pull in the whole loader."""
+    return any(
+        c.__name__ == "_UnslothNVFP4Linear" and c.__module__.startswith("unsloth.")
+        for c in type(base).__mro__
+    )
+
+
+# Packed 4-bit bases tensor parallel shards: (codes per scale, scale dtypes, whole-tensor companions replicated).
+# Two 4-bit codes per byte in weight_packed [out, in / 2]; one scale per block of a row in weight_scale.
+_PACKED4 = {
+    "mxfp4": (32, (torch.uint8,), ()),  # Mxfp4PackedLinear: e8m0 exponent bytes
+    # _UnslothNVFP4Linear: fp8 group scales over a per-tensor global scale; on-the-fly MXFP4 writes this layout
+    # with power-of-two group scales (bfloat16 when their span exceeds e4m3).
+    "nvfp4": (
+        16,
+        (torch.float8_e4m3fn, torch.bfloat16, torch.float16, torch.float32),
+        ("weight_global_scale", "input_global_scale"),
+    ),
+}
+
+
+def _packed4_kind(base):
+    """ "mxfp4" / "nvfp4" for a packed 4-bit base tensor parallel can shard, else None (GGUF blocks and other
+    packed-MXFP4 classes without a quant state for the fused LoRA kernels are refused by _refuse_base)."""
+    cls = type(base)
+    if getattr(cls, "_unsloth_gguf_packed_linear", False):
+        return None
+    if "weight_packed" not in getattr(base, "_parameters", {}):
+        return None
+    if getattr(cls, "_unsloth_mxfp4_packed_linear", False):
+        return "mxfp4" if getattr(cls, "mxfp4_quant_state", None) is not None else None
+    return "nvfp4" if _is_nvfp4_linear(base) else None
+
+
+def _packed4_scheme(path, base, kind):
+    """(block, replicated companion names) of a packed 4-bit base after checking its codes and scales are the
+    whole-row layout _shard_packed4 cuts: weight_packed [out, in / 2] uint8, weight_scale [out, in / block]."""
+    block, scale_dtypes, companions = _PACKED4[kind]
+    what = "MXFP4" if kind == "mxfp4" else "NVFP4"
+    out_features, in_features = int(base.out_features), int(base.in_features)
+    packed = base._parameters.get("weight_packed")
+    scale = base._parameters.get("weight_scale")
+    for name, t in (("weight_packed", packed), ("weight_scale", scale)):
+        if not isinstance(t, nn.Parameter) or _is_dtensor(t):
+            raise ValueError(
+                f"Unsloth: tensor parallelism shards packed {what} tensors held as plain parameters; "
+                f"'{path}.{name}' is {type(t).__name__}."
+            )
+    if in_features % block:
+        raise ValueError(
+            f"Unsloth: packed {what} '{path}': in_features {in_features} is not a multiple of its "
+            f"{block}-element scale block."
+        )
+    if packed.dtype != torch.uint8 or tuple(packed.shape) != (out_features, in_features // 2):
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard packed {what} '{path}.weight_packed' "
+            f"({packed.dtype}, {tuple(packed.shape)}): expected uint8 ({out_features}, {in_features // 2}), "
+            "two 4-bit codes per byte along the input dim."
+        )
+    if scale.dtype not in scale_dtypes or tuple(scale.shape) != (
+        out_features,
+        in_features // block,
+    ):
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard packed {what} '{path}.weight_scale' "
+            f"({scale.dtype}, {tuple(scale.shape)}): expected one {'/'.join(str(d).split('.')[-1] for d in scale_dtypes)} "
+            f"scale per {block} inputs of a row, ({out_features}, {in_features // block})."
+        )
+    for name in companions:
+        t = base._parameters.get(name)
+        if t is None and name == "weight_global_scale":
+            raise ValueError(f"Unsloth: packed {what} '{path}' has no weight_global_scale.")
+        if t is not None and (not isinstance(t, nn.Parameter) or t.numel() != 1):
+            raise ValueError(
+                f"Unsloth: tensor parallelism replicates one {name} per packed {what} layer; '{path}.{name}' "
+                f"is {type(t).__name__} {tuple(getattr(t, 'shape', ()))}."
+            )
+    extra = sorted(
+        n
+        for n, t in base._parameters.items()
+        if t is not None and n not in ("weight_packed", "weight_scale", "bias", *companions)
+    )
+    if extra:
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard packed {what} '{path}': it also holds {extra} "
+            "(zero points, activation scales or a dense weight) that are not cut with the codes."
+        )
+    return block, companions
+
+
+def _check_packed4(path, proj, base, tp):
+    """Block alignment of a packed MXFP4 / NVFP4 projection, run before anything is sharded. Column parallel
+    cuts whole rows (codes and scales of a row stay together); row parallel cuts the input dim, so every rank's
+    columns must start and end on a scale block (block is even: no byte holding two codes is split)."""
+    kind = _packed4_kind(base)
+    if kind is None:
+        return
+    block, _ = _packed4_scheme(path, base, kind)
+    what = "MXFP4" if kind == "mxfp4" else "NVFP4"
+    if proj.style == KV_REPLICATED:
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not replicate packed {what} key / value heads ('{path}', "
+            "num_key_value_heads < tp); use tp <= num_key_value_heads or a 16-bit / 4-bit load."
+        )
+    if base.__dict__.get("_unsloth_tp_grouped"):
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not shard a packed {what} grouped linear ('{path}')."
+        )
+    if getattr(base, "weight_fake_quantizer", None) is not None:
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not shard a packed {what} base under QAT ('{path}')."
+        )
+    for name, t in base._parameters.items():
+        if t is None or name == "bias":
+            continue
+        if _preloaded(t) is not None:
+            raise ValueError(
+                f"Unsloth: '{path}.{name}' was sliced by sharded_loading; load the packed {what} checkpoint in "
+                "full (UNSLOTH_TP_SHARDED_LOAD=0) before apply_tensor_parallel."
+            )
+        if t.requires_grad:
+            raise ValueError(
+                f"Unsloth: tensor parallelism cannot train the packed {what} base '{path}.{name}'; freeze it "
+                "(LoRA via get_peft_model) before apply_tensor_parallel."
+            )
+    if tp <= 1:
+        return
+    in_features = int(base.in_features)
+    if proj.style == COLWISE:
+        bad = [p for p in proj.parts if p % tp]
+        if bad:
+            raise ValueError(
+                f"Unsloth: packed {what} '{path}': output rows {list(proj.parts)} do not split over tp = {tp}."
+            )
+    elif in_features % tp or (in_features // tp) % block:
+        raise ValueError(
+            f"Unsloth: packed {what} '{path}': in_features / tp = {in_features / tp:g} is not a multiple of "
+            f"the {block}-element scale block; row sharding would split scale blocks (and 2-code bytes)."
+        )
+
+
+def _shard_packed4(base, style, parts, mesh, rank, tp):
+    """Cut a packed MXFP4 / NVFP4 projection's codes and scales together (checked by _check_packed4): rows for
+    column parallel; for row parallel `in / tp / 2` code bytes and `in / tp / block` scales per rank."""
+    kind = _packed4_kind(base)
+    block, companions = _packed4_scheme("", base, kind)
+    for name in ("weight_packed", "weight_scale"):
+        t = base._parameters[name]
+        if style == COLWISE:
+            _set_dtensor(base, name, t, mesh, "shard", parts, 0, rank, tp)
+        else:
+            _set_dtensor(base, name, t, mesh, "shard", (t.shape[1],), 1, rank, tp)
+    for name in companions:
+        if base._parameters.get(name) is not None:
+            _set_dtensor(base, name, base._parameters[name], mesh, "replicate")
+    # Mxfp4PackedLinear caches a quant state holding the whole codes: drop it, or they stay resident.
+    base.__dict__.pop("_unsloth_packed_state", None)
+    base.__dict__["_unsloth_tp_packed4"] = (kind, block)
+
+
+def _packed4_local(base):
+    """(codes, quant state) of this rank's packed shard, what kernels.utils hands the fused LoRA kernels on one
+    GPU (Mxfp4PackedState / NVFP4QuantState over the local codes and scales)."""
+    kind, _ = base.__dict__["_unsloth_tp_packed4"]
+    P, S = _local(base.weight_packed), _local(base.weight_scale)
+    if kind == "mxfp4":
+        from .mxfp4_compressed_linear import Mxfp4PackedState
+        return P, Mxfp4PackedState(P, S, base.compute_dtype)
+    from ..kernels.nvfp4 import NVFP4QuantState
+
+    state = NVFP4QuantState(
+        S,
+        _local(base.weight_global_scale),
+        (P.shape[0], P.shape[1] * 2),
+        base.__dict__.get("_unsloth_nvfp4_dtype", torch.bfloat16),
+    )
+    P.quant_state = state  # as the one-GPU `weight` property hands it out
+    return P, state
+
+
+def _packed4_local_linear(base, x, bias):
+    """The packed base GEMM on this rank's shard, the kernel the one-GPU Mxfp4PackedLinear / NVFP4 forward runs."""
+    kind, _ = base.__dict__["_unsloth_tp_packed4"]
+    P, S = _local(base.weight_packed), _local(base.weight_scale)
+    if kind == "mxfp4":
+        from .mxfp4_compressed_linear import (
+            _Mxfp4PackedLinearFunction,
+            _compute_dtype,
+            _packed_linear,
+        )
+        if torch.is_grad_enabled() and (
+            x.requires_grad or (bias is not None and bias.requires_grad)
+        ):
+            return _Mxfp4PackedLinearFunction.apply(x, P, S, bias)
+        return _packed_linear(x, P, S, bias, _compute_dtype(x))
+    from ..kernels.nvfp4 import nvfp4_linear
+
+    out = nvfp4_linear(x, P, S, _local(base.weight_global_scale))
+    return out if bias is None else out + bias.to(out.dtype)
+
+
 def _refuse_base(
     path,
     proj_module,
@@ -1750,16 +1961,22 @@ def _refuse_base(
             f"Unsloth: tensor parallelism v1 does not support bitsandbytes 8-bit weights ({path}); load in "
             "4-bit or 16-bit."
         )
-    if weight.dtype in _FP8_DTYPES:
+    packed4 = _packed4_kind(base)
+    if packed4 is not None:
+        _packed4_scheme(path, base, packed4)
+    elif getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or (
+        "weight_packed" in getattr(base, "_parameters", {})
+    ):
+        raise ValueError(
+            f"Unsloth: tensor parallelism v1 does not support the packed weights of '{path}' ({cls}); "
+            "Mxfp4PackedLinear and Unsloth's NVFP4 layer are sharded."
+        )
+    elif weight.dtype in _FP8_DTYPES:
         _fp8_scheme(path, base, weight)
     elif getattr(base, "weight_scale", None) is not None:
         raise ValueError(
             f"Unsloth: tensor parallelism v1 does not support '{path}' ({cls}): it carries a weight_scale "
             f"but its weight is {weight.dtype}, not float8."
-        )
-    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
-        raise ValueError(
-            f"Unsloth: tensor parallelism v1 does not support packed MXFP4 weights ({path})."
         )
     # Every projection runs through the region's own local-shard GEMM, never the module's forward: fp8
     # training layers would silently train in 16 bit, and per-shard scales would differ from one process.
@@ -3255,7 +3472,9 @@ def _tp_projection_compute(self, x):
     input_dtype = x.dtype
     if base.__dict__.get("_unsloth_tp_grouped"):
         return _tp_grouped_compute(self, base, x, W, bias)
-    if _is_params4bit(W):
+    if base.__dict__.get("_unsloth_tp_packed4") is not None:
+        out = _packed4_local_linear(base, x, bias)
+    elif _is_params4bit(W):
         import bitsandbytes as bnb
 
         compute = getattr(base, "compute_dtype", None) or x.dtype
@@ -4374,14 +4593,17 @@ def apply_tensor_parallel(
             weight, base = _weight(proj.module)
             _refuse_base(path, proj.module, weight, base, proj.style, tp)
             _check_fp8(path, proj, weight, base, tp)
+            _check_packed4(path, proj, base, tp)
             _refuse_adapter(path, proj.module)
             _check_preloaded(path, proj, weight, base, tp_mesh)
-            if id(weight) in covered:
+            # A packed base's weight is a fresh meta stand-in (its id is reused): its codes are the identity.
+            owned = base._parameters["weight_packed"] if _packed4_kind(base) is not None else weight
+            if id(owned) in covered:
                 raise ValueError(
                     f"Unsloth: '{path}' shares its weight with another sharded projection; tensor "
                     "parallelism v1 shards every projection once."
                 )
-            covered.update((id(weight), id(base.bias)))
+            covered.update((id(owned), id(base.bias)))
             if _is_params4bit(weight) and _preloaded(weight) is None:
                 _check_params4bit(path, weight, proj.style, tp)
         for name, norm in region.norms:
@@ -4651,6 +4873,8 @@ def _shard_projection(region, proj, mesh, rank, tp):
         _wrap_preloaded(base, "weight", weight, mesh, 0 if col else 1)
     elif _is_params4bit(weight):
         _shard_params4bit(f"{region.path}.{proj.name}", base, weight, proj.style, parts, rank, tp)
+    elif _packed4_kind(base) is not None:
+        _shard_packed4(base, proj.style, parts, mesh, rank, tp)
     else:
         _set_dtensor(
             base,
