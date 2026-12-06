@@ -972,6 +972,8 @@ export interface ChatFeatures {
   /** A system message went out (chat's prompt, a project's instructions or AGENTS.md). */
   systemPrompt: boolean;
   permissionMode: string | null;
+  /** Chat's fixed seed, which turns llama-server's prompt cache off; null when chat draws one per request. */
+  seed?: number | null;
 }
 
 export interface BenchConfig {
@@ -1030,6 +1032,13 @@ export interface AggRow {
   ttftMs: number | null;
   loadMs: number | null;
   acceptRate: number | null;
+  /** The basis under acceptRate: tokens drafted and accepted, and how many completions drafted at all. */
+  drafted: number;
+  accepted: number;
+  draftingRuns: number;
+  completions: number;
+  /** Completions are chat-session turns, not single prompts. */
+  byTurn: boolean;
   /** The first measured run, which the ngram cache has not seen yet. */
   first: number | null;
   clientOnly: boolean;
@@ -1130,6 +1139,11 @@ export function aggregate(
           .filter(finite),
       ),
       acceptRate: drafts > 0 ? accepted / drafts : null,
+      drafted: drafts,
+      accepted,
+      draftingRuns: list.filter((r) => (r.draftN ?? 0) > 0).length,
+      completions: list.length,
+      byTurn: list.some((r) => r.turn !== null && r.turn !== undefined),
       first: shown[0] ?? null,
       clientOnly: server.length === 0,
       streams: Math.max(1, ...list.map((r) => r.streams ?? 1)),
@@ -1455,6 +1469,13 @@ export function osShort(os: string | null | undefined): string {
   return os;
 }
 
+/** "58% · 55/95 drafted, 2 of 12 turns": a row that rarely drafts must not read like one that always does. */
+export function acceptText(r: AggRow): string {
+  if (r.acceptRate === null) return "";
+  const unit = r.byTurn ? "turns" : r.completions === 1 ? "run" : "runs";
+  return `${Math.round(r.acceptRate * 100)}% · ${r.accepted}/${r.drafted} drafted, ${r.draftingRuns} of ${r.completions} ${unit}`;
+}
+
 export function chatFeaturesText(f: ChatFeatures): string {
   const parts = [
     f.tools.length ? `tools ${f.tools.join(", ")}` : "tools off",
@@ -1463,6 +1484,10 @@ export function chatFeaturesText(f: ChatFeatures): string {
     ...(f.reasoning ? [`thinking ${f.reasoning}`] : []),
     f.systemPrompt ? "system prompt on" : "no system prompt",
     ...(f.permissionMode ? [`permissions ${f.permissionMode}`] : []),
+    // 4294967295 is llama.cpp's "draw one", not a pin.
+    ...(typeof f.seed === "number" && f.seed !== 0xffffffff
+      ? [`seed ${f.seed}, prompt cache off (fixed seed)`]
+      : []),
   ];
   return parts.join(" · ");
 }
@@ -1531,7 +1556,7 @@ export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
     const each = concurrent ? ` ${r.perStream === null ? "" : `${r.perStream.toFixed(1)} tok/s × ${r.streams}`} |` : "";
     lines.push(
       `| ${label} | ${r.mean.toFixed(1)} tok/s${spread} |${each} ${r.isBaseline ? "baseline" : fmtPct(r.pct)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
-        r.acceptRate === null ? "" : `${Math.round(r.acceptRate * 100)}%`
+        acceptText(r)
       } |`,
     );
   }

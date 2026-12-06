@@ -50,6 +50,7 @@ import {
   depthSeries,
   familyOf,
   fmtMs,
+  acceptText,
   fmtPct,
   fmtRate,
   servedNote,
@@ -172,9 +173,7 @@ function ResultsTable({
                 </td>
               )}
               <td className="text-right text-muted-foreground">
-                {r.acceptRate === null
-                  ? "—"
-                  : `${Math.round(r.acceptRate * 100)}%`}
+                {r.acceptRate === null ? "—" : acceptText(r)}
               </td>
             </tr>
           ))}

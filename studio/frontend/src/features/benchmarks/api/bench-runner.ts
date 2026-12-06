@@ -267,7 +267,9 @@ async function streamOnce(
       // biome-ignore lint/style/useNamingConvention: API schema
       max_tokens: config.maxTokens,
       ...sampling,
-      seed: config.seed,
+      // A chat-session turn sends chat's seed or none, as chat does: a fixed seed turns llama-server's
+      // prompt cache off, and every turn would re-prefill the whole history.
+      ...(chatFields ? (chatFields.seed == null ? {} : { seed: chatFields.seed }) : { seed: config.seed }),
     }),
     signal,
   });

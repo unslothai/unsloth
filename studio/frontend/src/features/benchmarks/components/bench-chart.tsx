@@ -10,6 +10,7 @@
 import { type ReactElement, type RefObject, memo, useState } from "react";
 import {
   type AggRow,
+  acceptText,
   type DepthSeries,
   type Family,
   FAMILY_LABEL,
@@ -121,9 +122,7 @@ export const BenchChart = memo(function BenchChart({
               ]
                 .filter(Boolean)
                 .join(" · "),
-              r.acceptRate !== null
-                ? `${Math.round(r.acceptRate * 100)}% of drafted tokens accepted`
-                : "",
+              r.acceptRate !== null ? `draft accept ${acceptText(r)}` : "",
               r.clientOnly ? "No server timings; timed in the browser" : "",
             ].filter(Boolean),
           }),

@@ -13,6 +13,7 @@ import {
   aggregate,
   SESSION_THREADS,
   SESSION_TURNS,
+  acceptText,
   chatFeaturesText,
   completionTokens,
   heldFromChat,
@@ -857,4 +858,31 @@ test("a sweep leaves chat's settings byte-identical", async () => {
   // Released: chat's own changes apply again.
   store.setState({ toolsEnabled: false });
   assert.equal(state.toolsEnabled, false);
+});
+
+test("draft accept shows its basis, so a row that rarely drafts doesn't read like MTP", () => {
+  // Ngram on a chat session: 2 of 4 turns drafted at all, 55 of 95 drafted tokens accepted.
+  const [ngram] = aggregate(
+    [
+      result("Ngram", 1, 77, { turn: 0, draftN: 0, draftAccepted: 0 }),
+      result("Ngram", 1, 77, { turn: 1, draftN: 60, draftAccepted: 40 }),
+      result("Ngram", 1, 77, { turn: 2, draftN: 35, draftAccepted: 15 }),
+      result("Ngram", 1, 77, { turn: 3, draftN: null, draftAccepted: null }),
+    ],
+    [],
+    null,
+  );
+  assert.equal(acceptText(ngram), "58% · 55/95 drafted, 2 of 4 turns");
+  const [mtp] = aggregate([result("MTP 2", 0, 114, { draftN: 100, draftAccepted: 58 })], [], null);
+  assert.equal(acceptText(mtp), "58% · 58/100 drafted, 1 of 1 run");
+  const [off] = aggregate([result("off", 0, 76)], [], null);
+  assert.equal(acceptText(off), "");
+});
+
+test("chat's fixed seed is named with the prompt cache it turns off", () => {
+  const base = { tools: [], mcp: false, rag: false, reasoning: null, systemPrompt: false, permissionMode: null };
+  assert.equal(chatFeaturesText({ ...base, seed: 3407 }), "tools off · no system prompt · seed 3407, prompt cache off (fixed seed)");
+  assert.equal(chatFeaturesText({ ...base, seed: null }), "tools off · no system prompt");
+  // 4294967295 is llama.cpp's "draw one", which keeps the cache on.
+  assert.equal(chatFeaturesText({ ...base, seed: 4294967295 }), "tools off · no system prompt");
 });
