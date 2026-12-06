@@ -997,7 +997,11 @@ class UnslothMuon(torch.optim.Optimizer):
         with replicas if replicas is not None else contextlib.nullcontext():
             for group in self.param_groups:
                 if group.get("use_muon", False):
-                    self._muon_group(group)
+                    depth = getattr(_HALF_GRAM_PAUSED, "depth", 0)
+                    try:
+                        self._muon_group(group)
+                    finally:
+                        _HALF_GRAM_PAUSED.depth = depth
                 else:
                     self._adamw_group(group)
         if replicas is not None:
@@ -1079,8 +1083,14 @@ class UnslothMuon(torch.optim.Optimizer):
         adjust_lr_fn = group["adjust_lr_fn"]
 
         fp16_acc = self.ns_fp16_accumulate
-        if not sr_steps and not eight and self._graph_step(group, params, grads, bufs, lr):
-            return
+        if not sr_steps and not eight:
+            graphed = self._graph_step(group, params, grads, bufs, lr)
+            if graphed:
+                return
+            if graphed is None and _replica_ranks():
+                # Graph-eligible on replicas: another rank may replay its cuBLAS capture, so step eagerly on cuBLAS
+                # too (step() restores the depth).
+                _HALF_GRAM_PAUSED.depth = getattr(_HALF_GRAM_PAUSED, "depth", 0) + 1
         held = [t for b in bufs for t in b[:2]] if eight else bufs
         if not self.batched or not _foreach_ok(params + grads + held):
             self._ns_group([], [])
@@ -1221,13 +1231,13 @@ class UnslothMuon(torch.optim.Optimizer):
             while len(plans) >= _GRAPH_MAX_PLANS:
                 _drop_plan(plans, next(iter(plans)))
             plans[ids] = _GraphPlan(key)
-            return False
+            return None
         if plan.failed:
-            return False
+            return None
         if plan.graph is None and not plan.build(
             params, grads, bufs, self.ns_dtype, _retained_bytes(plans)
         ):
-            return False
+            return None
         momentum = group["momentum"]
         with torch.cuda.device(device):
             torch._foreach_lerp_(bufs, grads, 1 - momentum)
@@ -1674,9 +1684,10 @@ class _GraphPlan:
                 print(f"Unsloth: Muon CUDA graph capture failed ({exc}); stepping without it.")
             torch.cuda.synchronize(device)
             # Fill only reads grads and momentum, so refilling the unreplayed segments is safe.
-            for seg in self.segments[done:]:
-                self.fill(seg, grads, momentum, nesterov)
-                self._body(seg, ns, decay)
+            with _cublas_newton_schulz() if _replica_ranks() else contextlib.nullcontext():
+                for seg in self.segments[done:]:
+                    self.fill(seg, grads, momentum, nesterov)
+                    self._body(seg, ns, decay)
             self.segments = self.buffer = None
             return
         self.graph = True

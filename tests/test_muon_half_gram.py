@@ -565,3 +565,26 @@ def test_tile_config_lookup_and_pin():
     assert M._pin_half_gram_config(kernel, (16, 32, 1, False), 0)
     assert kernel._syrk.cache[(16, 32, 1, False, "torch.bfloat16")] is kernel._syrk.configs[0]
     assert not M._pin_half_gram_config(kernel, (64, 64, 1, False), 0)
+
+
+@pytest.mark.parametrize("graphed", [None, False])
+def test_graph_eligible_replica_groups_step_eagerly_on_cublas(monkeypatch, graphed):
+    """None: graph-eligible but stepping eagerly (first step, failed capture), where other replicas may replay a
+    cuBLAS capture, so the half-Gram stays off. False: not graph-eligible, the agreed dispatch decides."""
+    M = _load()
+    _two_ranks(monkeypatch)
+    monkeypatch.setattr(M.UnslothMuon, "_ns_process_group", lambda self: None)
+    monkeypatch.setattr(M.UnslothMuon, "_graph_step", lambda self, *a: graphed)
+    depths = []
+
+    def use(Y, dtype):
+        depths.append(getattr(M._HALF_GRAM_PAUSED, "depth", 0))
+        return False
+
+    monkeypatch.setattr(M, "_use_half_gram", use)
+    w = torch.nn.Parameter(torch.randn(16, 32))
+    opt = M.UnslothMuon([{"params": [w], "use_muon": True}], lr = 0.01, ns_dtype = torch.bfloat16)
+    w.grad = torch.randn(16, 32)
+    opt.step()
+    assert depths and all(d == (1 if graphed is None else 0) for d in depths), depths
+    assert getattr(M._HALF_GRAM_PAUSED, "depth", 0) == 0
