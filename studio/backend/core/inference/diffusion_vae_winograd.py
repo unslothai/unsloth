@@ -31,6 +31,7 @@ import statistics
 import sys
 import threading
 import time
+import weakref
 from typing import Any, Optional
 
 ENV = "UNSLOTH_VAE_WINOGRAD_CUDA"
@@ -51,6 +52,8 @@ _B_L1 = (10.0, 10.0, 10.0, 6.0, 6.0, 10.0)
 # Largest |input transform| kept in fp16 (headroom 2x under 65504), and the product bound the filter scale enforces.
 _U_MAX = 32768.0
 _P_MAX = 32752.0
+_V_MAX = 16384.0
+_SCALE_EXP = 64
 _MIN_TRITON = (3, 3)
 _INT32_MAX = 2**31 - 1
 _NT, _BC, _BK = 4, 64, 64
@@ -69,7 +72,8 @@ _STATE: dict = {"mod": None, "import_error": None, "failed": None}
 _WARM: set = set()
 # conv attribute: (device index, dtype name, min H*W the verdict covers or None for off, act bound)
 _ATTR = "_unsloth_wino_cuda"
-_SCALE_ATTR = "_unsloth_wino_cuda_scale"
+# conv -> (weight key, (36, K) filter scales); outside the module so a deep copy never carries a source-card tensor
+_SCALES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _LAST_CALL: list = [0.0]
 
 
@@ -177,7 +181,9 @@ def weight_scale(weight: Any, bound: float) -> Any:
     vb = (g[:, None] * g[None, :]).reshape(36, 1) * amax[None, :]
     ub = (b[:, None] * b[None, :]).reshape(36, 1) * float(bound)
     target = _P_MAX / (3 * weight.shape[1] * ub)
-    return torch.exp2(torch.floor(torch.log2(target / vb.clamp_min(1e-30)))).contiguous()
+    # the scaled filter itself stays an fp16 operand (<= 2**14), and a dead channel (vb 0) gets a finite scale
+    ratio = torch.minimum(target, torch.full_like(target, _V_MAX)) / vb.clamp_min(1e-30)
+    return torch.exp2(torch.floor(torch.log2(ratio)).clamp_(-_SCALE_EXP, _SCALE_EXP)).contiguous()
 
 
 def _plan(c: int, d: int, h: int, w: int, k: int, budget: int) -> tuple:
@@ -237,10 +243,39 @@ def conv3d(
     budget: Optional[int] = None,
 ) -> Any:
     """``F.conv3d(x, weight, bias, 1, (0, 1, 1))`` for a channels-last 3x3x3 conv, batch 1 (see :func:`eligible`)."""
-    torch = _torch()
     mod = kernels()
     if mod is None:
         raise RuntimeError("Winograd kernels unavailable: " + str(_STATE["import_error"]))
+    # Triton launches on the current device and stream: pin the operand's card. cuBLAS must accumulate in fp32 even
+    # where a speed tier turned on fp16 accumulation process-wide (the products are scaled for an fp32 sum).
+    with _on_card(x), _fp32_accumulation():
+        return _conv3d(mod, x, weight, scale, bias, budget)
+
+
+def _on_card(t: Any) -> Any:
+    import contextlib
+
+    torch = _torch()
+    dev = getattr(t, "device", None)
+    return (
+        torch.cuda.device(dev) if getattr(dev, "type", None) == "cuda" else contextlib.nullcontext()
+    )
+
+
+def _fp32_accumulation() -> Any:
+    import contextlib
+    try:
+        from .diffusion_speed import fp16_accumulation_scope
+    except Exception:  # noqa: BLE001
+        torch = _torch()
+        if getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False):
+            raise
+        return contextlib.nullcontext()
+    return fp16_accumulation_scope(False)
+
+
+def _conv3d(mod: Any, x: Any, weight: Any, scale: Any, bias: Any, budget: Optional[int]) -> Any:
+    torch = _torch()
     _, c, d, h, w = x.shape
     k = weight.shape[0]
     do = d - 2
@@ -279,6 +314,17 @@ def conv3d(
 # ---------------------------------------------------------------- dispatch
 
 
+def _is_oom(exc: BaseException) -> bool:
+    """CUDA caching-allocator OOM, or a library's (cuBLAS workspace, Triton launch) out-of-memory error."""
+    try:
+        if isinstance(exc, _torch().cuda.OutOfMemoryError):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    text = str(exc).lower()
+    return "out of memory" in text or "alloc_failed" in text
+
+
 def _compiling_or_capturing(torch: Any) -> bool:
     try:
         from .diffusion_compiling import is_compiling
@@ -292,17 +338,24 @@ def _compiling_or_capturing(torch: Any) -> bool:
         return True
 
 
-def bind(conv: Any, device: Any, dtype: Any, min_hw: Optional[int], bound: Optional[float]) -> None:
-    """Attach this card's verdict to a loaded conv (``min_hw`` None = cuDNN)."""
-    setattr(conv, _ATTR, (_index(device), _dtype_name(dtype), min_hw, bound))
-    if hasattr(conv, _SCALE_ATTR):
-        delattr(conv, _SCALE_ATTR)
+def bind(
+    conv: Any,
+    device: Any,
+    dtype: Any,
+    min_hw: Optional[int],
+    bound: Optional[float],
+    min_d: int = 3,
+) -> None:
+    """Attach this card's verdict to a loaded conv (``min_hw`` None = cuDNN; ``min_d`` = shallowest raced depth).
+    Plain values only: a multi-GPU replica deep-copies the conv, and its card index then never matches."""
+    setattr(conv, _ATTR, (_index(device), _dtype_name(dtype), min_hw, bound, int(min_d)))
+    _SCALES.pop(conv, None)
 
 
 def unbind(conv: Any) -> None:
-    for attr in (_ATTR, _SCALE_ATTR):
-        if hasattr(conv, attr):
-            delattr(conv, attr)
+    if hasattr(conv, _ATTR):
+        delattr(conv, _ATTR)
+    _SCALES.pop(conv, None)
 
 
 def _scale_for(conv: Any, weight: Any, bound: float) -> Any:
@@ -312,11 +365,11 @@ def _scale_for(conv: Any, weight: Any, bound: float) -> Any:
     except Exception:  # noqa: BLE001
         version = None
     key = (weight.data_ptr(), weight.device, weight.dtype, version, bound)
-    cached = getattr(conv, _SCALE_ATTR, None)
+    cached = _SCALES.get(conv)
     if cached is not None and cached[0] == key:
         return cached[1]
     scale = weight_scale(weight, bound)
-    setattr(conv, _SCALE_ATTR, (key, scale))
+    _SCALES[conv] = (key, scale)
     return scale
 
 
@@ -330,19 +383,23 @@ def maybe_conv(
     bound_verdict = getattr(conv, _ATTR, None)
     if bound_verdict is None:
         return None
+    torch = _torch()
+    if _compiling_or_capturing(torch):
+        return None  # before any host-side state: nothing here may be traced
     _LAST_CALL[0] = time.monotonic()  # a decode is running: the idle job waits
     m = mode()
     if m == "off" or _STATE["failed"] is not None:
         return None
     try:
-        torch = _torch()
-        index, dname, min_hw, bound = bound_verdict
+        index, dname, min_hw, bound, min_d = bound_verdict
         if bound is None or bound * 100.0 > _U_MAX:
             COUNTS["fallback_shape"] += 1
             return None
         if x.device.type != "cuda" or (_index(x.device), _dtype_name(x.dtype)) != (index, dname):
             return None
-        if m == "auto" and (min_hw is None or x.shape[3] * x.shape[4] < min_hw):
+        if m == "auto" and (
+            min_hw is None or x.shape[3] * x.shape[4] < min_hw or x.shape[2] < min_d
+        ):
             return None
         if (
             tuple(conv.stride) != (1, 1, 1)
@@ -350,19 +407,22 @@ def maybe_conv(
             or conv.groups != 1
             or not eligible(x, conv.weight)
             or torch.is_grad_enabled()
-            and (x.requires_grad or conv.weight.requires_grad)
+            and (
+                x.requires_grad
+                or conv.weight.requires_grad
+                or (bias is not None and bias.requires_grad)
+            )
         ):
             COUNTS["fallback_shape"] += 1
             return None
-        if (index, dname) not in _WARM or _compiling_or_capturing(torch):
+        if (index, dname) not in _WARM:
             COUNTS["fallback_cold"] += 1
             return None
         weight = conv.weight
         scale = _scale_for(conv, weight, bound)
         out = conv3d(x, weight, scale, bias)
     except Exception as exc:  # noqa: BLE001
-        torch = _torch()
-        if isinstance(exc, torch.cuda.OutOfMemoryError):
+        if _is_oom(exc):
             COUNTS["fallback_memory"] += 1
             return None
         COUNTS["fallback_error"] += 1
@@ -448,7 +508,16 @@ def _cudnn_extra() -> dict:
         cudnn = torch.backends.cudnn.version()
     except Exception:  # noqa: BLE001
         cudnn = None
-    return {"cudnn": cudnn}
+    try:
+        from .video_vae_untiled import PAIR_FRAMES_ENV
+    except Exception:  # noqa: BLE001
+        PAIR_FRAMES_ENV = "UNSLOTH_VIDEO_VAE_WAN_PAIR_FRAMES"
+    # what changes a verdict beyond the card / driver / toolchain fingerprint: the band workspace and the raced depth
+    return {
+        "cudnn": cudnn,
+        "workspace_mib": workspace_bytes() >> 20,
+        "pair_frames": (os.environ.get(PAIR_FRAMES_ENV) or "").strip().lower(),
+    }
 
 
 def _store() -> Any:
@@ -525,7 +594,19 @@ def race_one(
     if free < need:
         return {"skip": f"free {free >> 20} MiB < {need >> 20} MiB"}
     x = _input(c, d, h, w, device, dtype, 11)
+    with cudnn_benchmark_scope(
+        False
+    ):  # as a Wan render holds it (family cudnn scope): time the serving algorithm
+        ms = _time_arms(torch, F, x, weight, scale, pad, device, abort)
+    del x
+    rec["ms"] = {nm: round(v, 4) for nm, v in ms.items()}
+    rec["winograd"] = bool(ms["winograd"] < ms["cudnn"] * (1.0 - _MARGIN))
+    return rec
 
+
+def _time_arms(
+    torch: Any, F: Any, x: Any, weight: Any, scale: Any, pad: tuple, device: Any, abort: Any
+) -> dict:
     def cudnn() -> Any:
         return F.conv3d(x, weight, None, 1, pad)
 
@@ -552,11 +633,7 @@ def race_one(
             e1.record(stream)
             e1.synchronize()
             got[nm].append(e0.elapsed_time(e1) / _REPS)
-    del x
-    ms = {nm: statistics.median(v) for nm, v in got.items()}
-    rec["ms"] = {nm: round(v, 4) for nm, v in ms.items()}
-    rec["winograd"] = bool(ms["winograd"] < ms["cudnn"] * (1.0 - _MARGIN))
-    return rec
+    return {nm: statistics.median(v) for nm, v in got.items()}
 
 
 def _verdict_min_hw(results: dict) -> Optional[int]:
@@ -634,19 +711,26 @@ def _class_key(shape: tuple) -> tuple:
 
 
 def _apply(plan: dict, records: dict, device: Any, dtype: Any) -> dict:
-    """Bind each conv's verdict from the per-size records; returns {class: min_hw}."""
+    """Bind each conv's verdict from the per-size records; returns {class: min_hw}. A class with any planned size
+    not measured yet (mid-race, or skipped for memory) stays on cuDNN: a verdict never reaches an unraced size."""
     by_class: dict = {}
+    unmeasured: set = set()
+    min_d: dict = {}
     for skey, (shape, pairs, hw) in plan.items():
+        cls = _class_key(shape)
+        min_d[cls] = min(min_d.get(cls, shape[1]), shape[1])
         rec = records.get(skey)
         if isinstance(rec, dict) and isinstance(rec.get("winograd"), bool):
-            by_class.setdefault(_class_key(shape), {})[hw] = rec["winograd"]
+            by_class.setdefault(cls, {})[hw] = rec["winograd"]
+        else:
+            unmeasured.add(cls)
     verdicts: dict = {}
     for skey, (shape, pairs, hw) in plan.items():
         cls = _class_key(shape)
         if cls not in verdicts:
-            verdicts[cls] = _verdict_min_hw(by_class.get(cls, {}))
+            verdicts[cls] = None if cls in unmeasured else _verdict_min_hw(by_class.get(cls, {}))
         for conv, norm in pairs:
-            bind(conv, device, dtype, verdicts[cls], act_bound(norm))
+            bind(conv, device, dtype, verdicts[cls], act_bound(norm), min_d[cls])
     return verdicts
 
 
@@ -677,6 +761,8 @@ def bind_at_load(
                 _STATS["stored_hits"] += 1
                 records[skey] = stored
                 out["shapes"][skey] = dict(stored, source = "stored")
+            elif mode() == "on":
+                out["shapes"][skey] = {"source": "forced on: not raced"}
             else:
                 missing.append(skey)
                 out["shapes"][skey] = {"source": "queued for an idle race"}
@@ -688,8 +774,7 @@ def bind_at_load(
         )
         if missing or need_warm or mode() == "on":
             out["queued"] = (
-                queue_idle(vae, device, dtype, card, plan, records, missing, logger, start)
-                is not None
+                queue_idle(device, dtype, card, plan, records, missing, logger, start) is not None
             )
         _STATS["last"] = out
         _log(logger, out)
@@ -711,8 +796,13 @@ def warm(device: Any, dtype: Any) -> None:
         .mul_(0.05)
         .to(dtype)
     )
-    conv3d(x, w, weight_scale(w, 4.0))
-    torch.cuda.current_stream(device).synchronize()
+    scale = weight_scale(w, 4.0)
+    conv3d(x, w, scale)
+    conv3d(
+        x, w, scale, w[:, 0, 0, 0, 0].contiguous()
+    )  # the bias variant of unpack: a biased call never compiles
+    if getattr(device, "type", None) == "cuda":
+        torch.cuda.current_stream(device).synchronize()
     _WARM.add((_index(device), _dtype_name(dtype)))
     _STATS["warmed"] += 1
 
@@ -723,8 +813,7 @@ _JOB: list = [None]
 
 
 class _IdleJob:
-    def __init__(self, vae, device, dtype, card, plan, records, missing, logger) -> None:
-        self.vae = vae
+    def __init__(self, device, dtype, card, plan, records, missing, logger) -> None:
         self.device = device
         self.dtype = dtype
         self.card = card
@@ -747,8 +836,17 @@ def _device_scope(device: Any) -> Any:
 
 
 def _busy() -> bool:
+    """Studio busy, or the VAE fold race still has work on its idle job: two idle races never time one card at once."""
     from . import diffusion_vae_fold_race as fold_race
-    return fold_race.studio_busy()
+
+    if fold_race.studio_busy():
+        return True
+    job = fold_race._JOB[0]
+    return (
+        job is not None
+        and not getattr(job, "cancelled", False)
+        and bool(getattr(job, "left", None))
+    )
 
 
 def _wait_idle(job: _IdleJob) -> bool:
@@ -796,7 +894,7 @@ def run_idle_job(job: _IdleJob) -> None:
                 job.aborts += 1
                 continue
             except Exception as exc:  # noqa: BLE001
-                if isinstance(exc, torch.cuda.OutOfMemoryError):
+                if _is_oom(exc):
                     rec = {"skip": "out of memory"}  # never stored
                 else:
                     _STATS["errors"] += 1
@@ -826,7 +924,6 @@ def run_idle_job(job: _IdleJob) -> None:
 
 
 def queue_idle(
-    vae,
     device,
     dtype,
     card,
@@ -837,7 +934,7 @@ def queue_idle(
     start: bool = True,
 ) -> Optional[_IdleJob]:
     try:
-        job = _IdleJob(vae, device, dtype, card, plan, records, missing, logger)
+        job = _IdleJob(device, dtype, card, plan, records, missing, logger)
         cancel_idle()
         with _LOCK:
             _JOB[0] = job

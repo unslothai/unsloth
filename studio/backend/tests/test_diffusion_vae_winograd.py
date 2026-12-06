@@ -26,6 +26,14 @@ from core.inference import diffusion_vae_fused as fused  # noqa: E402
 _WINO_MOD = "core.inference.diffusion_vae_winograd"
 
 
+def _fake_dispatcher(monkeypatch, fake):
+    """Swap the Winograd module ``causal_conv`` imports (``from . import``: the package attribute, then sys.modules)."""
+    import core.inference as pkg
+
+    monkeypatch.setitem(sys.modules, _WINO_MOD, fake)
+    monkeypatch.setattr(pkg, "diffusion_vae_winograd", fake, raising = False)
+
+
 @pytest.fixture
 def wino(monkeypatch):
     from core.inference import diffusion_vae_winograd as w
@@ -96,7 +104,7 @@ def test_causal_conv_routes_a_bound_residual_conv(monkeypatch):
         seen.append((c, tuple(p.shape), bias))
         return sentinel
 
-    monkeypatch.setitem(sys.modules, _WINO_MOD, types.SimpleNamespace(maybe_conv = maybe_conv))
+    _fake_dispatcher(monkeypatch, types.SimpleNamespace(maybe_conv = maybe_conv))
     setattr(conv, "_unsloth_wino_cuda", (0, "float32", 1, 4.0))
     x = torch.randn(1, 8, 2, 6, 5)
     out, new_cache = fused.causal_conv(conv, x, None, norm = norm, act = True, with_bias = False)
@@ -109,9 +117,7 @@ def test_causal_conv_routes_a_bound_residual_conv(monkeypatch):
 
 def test_causal_conv_falls_back_to_cudnn_when_dispatcher_declines(monkeypatch):
     conv, norm = _conv_norm()
-    monkeypatch.setitem(
-        sys.modules, _WINO_MOD, types.SimpleNamespace(maybe_conv = lambda c, p, b: None)
-    )
+    _fake_dispatcher(monkeypatch, types.SimpleNamespace(maybe_conv = lambda c, p, b: None))
     setattr(conv, "_unsloth_wino_cuda", (0, "float32", 1, 4.0))
     x = torch.randn(1, 8, 2, 6, 5)
     cache = torch.randn(1, 8, 2, 6, 5)
@@ -124,9 +130,7 @@ def test_causal_conv_falls_back_to_cudnn_when_dispatcher_declines(monkeypatch):
 def test_causal_conv_skips_dispatcher(monkeypatch, case):
     conv, norm = _conv_norm()
     called = []
-    monkeypatch.setitem(
-        sys.modules, _WINO_MOD, types.SimpleNamespace(maybe_conv = lambda *a: called.append(a))
-    )
+    _fake_dispatcher(monkeypatch, types.SimpleNamespace(maybe_conv = lambda *a: called.append(a)))
     if case != "unbound":
         setattr(conv, "_unsloth_wino_cuda", (0, "float32", 1, 4.0))
     if case == "prepad":
@@ -180,10 +184,11 @@ def _bound_conv(
     wino,
     min_hw = 64,
     bound = 4.0,
+    min_d = 3,
 ):
     conv, _ = _conv_norm()
     conv.weight.requires_grad_(False)
-    setattr(conv, wino._ATTR, (0, "bfloat16", min_hw, bound))
+    setattr(conv, wino._ATTR, (0, "bfloat16", min_hw, bound, min_d))
     return conv
 
 
@@ -492,6 +497,11 @@ def test_stage_shapes_follow_the_upsamplers(wino):
 
 def test_kernels_match_conv3d_under_triton_interpreter(tmp_path):
     pytest.importorskip("triton")
+    from core.inference import diffusion_vae_winograd as w
+
+    if not w._triton_ok():  # below the floor the route is off (cuDNN), never a half-working kernel
+        assert w.kernels() is None
+        pytest.skip(f"Triton older than {w._MIN_TRITON}: route off, cuDNN only")
     script = textwrap.dedent(
         f"""
         import os, sys
@@ -522,6 +532,292 @@ def test_kernels_match_conv3d_under_triton_interpreter(tmp_path):
     )
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-4000:]
     worst = float(r.stdout.split("WORST")[-1])
-    assert (
-        worst < 2e-2
-    )  # bf16 output rounding plus fp16 transforms; a wrong tap, mode or mask is O(1)
+    # bf16 output rounding plus fp16 transforms (~5e-3; the Triton 3.3 interpreter reads 2.4e-2); a wrong tap, mode
+    # or mask is O(1). The error size itself is pinned by the ceiling test below.
+    assert worst < 5e-2
+
+
+# Winograd F(4x4, 3x3) rounds the transformed input and filter to fp16 and the transforms grow the error, so it can
+# never match cuDNN: the ship gate is the decoded video (worst-frame PSNR >= 45 dB, paired LPIPS 95% upper bound <=
+# +0.01). This pins the per-conv error against the irreducible output rounding (the fp64 result rounded to the
+# output dtype) so a regression in the transform (a coefficient, tap, mask, scale or operand precision) is caught.
+# Measured under the interpreter: bf16 2.9-3.0x, fp16 15-18.5x (rel L2); B200 against real cuDNN: bf16 1.7-2.4x,
+# fp16 11.5-17.3x. A 2**-7 output scale error reads 3.8x / 42x: the fp16 ceiling catches it.
+_RATIO_CEILING = {"bfloat16": 4.0, "float16": 25.0}
+
+
+def test_per_conv_error_stays_under_the_measured_ceiling():
+    pytest.importorskip("triton")
+    from core.inference import diffusion_vae_winograd as w
+
+    if not w._triton_ok():
+        assert w.kernels() is None
+        pytest.skip(f"Triton older than {w._MIN_TRITON}: route off, cuDNN only")
+    script = textwrap.dedent(
+        f"""
+        import os, sys, json
+        os.environ["TRITON_INTERPRET"] = "1"
+        sys.path.insert(0, {str(_BACKEND)!r})
+        import torch, torch.nn.functional as F
+        from core.inference import diffusion_vae_winograd as w
+        torch.manual_seed(0)
+        out = {{}}
+        for dt in (torch.bfloat16, torch.float16):
+            worst = {{"rel_l2": 0.0, "mean": 0.0, "negctl_rel_l2": 1e9}}
+            for (C, D, H, W, K) in [(64, 4, 12, 16, 32), (128, 3, 9, 13, 64)]:
+                x = F.silu(torch.randn(1, D, H, W, C)).to(dt).permute(0, 4, 1, 2, 3)
+                wt = (torch.randn(K, C, 3, 3, 3) / (27 * C) ** 0.5).to(dt)
+                y = w.conv3d(x, wt, w.weight_scale(wt, 4.0)).double()
+                ref = F.conv3d(x.double(), wt.double(), None, 1, (0, 1, 1))
+                rnd = ref.to(dt).double() - ref
+                l2 = lambda a: float((a - ref).norm() / rnd.norm())
+                worst["rel_l2"] = max(worst["rel_l2"], l2(y))
+                worst["mean"] = max(worst["mean"], float((y - ref).abs().mean() / rnd.abs().mean()))
+                worst["negctl_rel_l2"] = min(worst["negctl_rel_l2"], l2(y * (1 + 2 ** -7)))
+            out[str(dt).replace("torch.", "")] = worst
+        print("RATIOS", json.dumps(out))
+        """
+    )
+    env = {k: v for k, v in os.environ.items() if k != "TRITON_INTERPRET"}
+    r = subprocess.run(
+        [sys.executable, "-c", script], capture_output = True, text = True, timeout = 900, env = env
+    )
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-4000:]
+    import json
+
+    ratios = json.loads(r.stdout.split("RATIOS", 1)[1])
+    for dt, ceiling in _RATIO_CEILING.items():
+        got = ratios[dt]
+        assert got["rel_l2"] <= ceiling and got["mean"] <= ceiling, (dt, got)
+        assert (
+            got["rel_l2"] >= 1.0
+        )  # never better than the output rounding itself: the measurement is live
+    assert ratios["float16"]["negctl_rel_l2"] > _RATIO_CEILING["float16"]  # the bar can fail
+
+
+# ---------------------------------------------------------------- review fixes (external review, 2026-12-05)
+
+
+class _Launch:
+    """Fake Triton kernel: records whether each launch ran inside the operand-device scope."""
+
+    def __init__(self, log, flag):
+        self.log, self.flag = log, flag
+
+    def __getitem__(self, grid):
+        return lambda *a, **k: self.log.append(self.flag["inside"])
+
+
+def test_conv3d_launches_on_the_operand_card_with_fp32_accumulation(monkeypatch, wino):
+    """Triton launches on the current device, not the operand's; cuBLAS may accumulate fp16 products in fp16 when
+    Studio's speed tier enabled it process-wide. Both must be pinned around the whole conv."""
+    import contextlib
+
+    flag, log, accum = {"inside": False}, [], []
+
+    @contextlib.contextmanager
+    def on_card(t):
+        flag["inside"] = True
+        try:
+            yield
+        finally:
+            flag["inside"] = False
+
+    monkeypatch.setattr(wino, "_on_card", on_card, raising = False)
+    fake = types.SimpleNamespace(
+        _wino_weight = _Launch(log, flag),
+        _wino_pack = _Launch(log, flag),
+        _wino_unpack = _Launch(log, flag),
+    )
+    monkeypatch.setattr(wino, "kernels", lambda: fake)
+    real_bmm = torch.bmm
+
+    def bmm(a, b, *args, **kw):
+        accum.append(torch.backends.cuda.matmul.allow_fp16_accumulation)
+        return real_bmm(a, b, *args, **kw)
+
+    monkeypatch.setattr(torch, "bmm", bmm)
+    prev = torch.backends.cuda.matmul.allow_fp16_accumulation
+    torch.backends.cuda.matmul.allow_fp16_accumulation = True
+    try:
+        x = torch.zeros(1, 3, 4, 8, 8, dtype = torch.bfloat16).permute(0, 4, 1, 2, 3)
+        w = torch.zeros(8, 8, 3, 3, 3, dtype = torch.bfloat16)
+        wino.conv3d(x, w, torch.ones(36, 8))
+    finally:
+        torch.backends.cuda.matmul.allow_fp16_accumulation = prev
+    assert log and all(log), log
+    assert accum and not any(accum), accum
+
+
+def test_weight_scale_stays_finite_for_tiny_bounds_and_dead_channels(wino):
+    torch.manual_seed(0)
+    weight = torch.randn(8, 16, 3, 3, 3) * 0.05
+    weight[0] = 0.0  # a dead output channel
+    for bound in (1e-8, 1e-4, 1.0, 300.0):
+        s = wino.weight_scale(weight, bound).double()
+        assert torch.isfinite(s).all() and (s > 0).all(), bound
+        v = _transform(weight) * s[:, None, :]
+        assert (
+            float(v.abs().max()) <= 16384.0
+        ), bound  # the fp16 filter operand itself cannot overflow
+
+
+def test_mode_strides_are_int64_in_every_kernel():
+    import re
+
+    src = (_BACKEND / "core" / "inference" / "diffusion_vae_winograd_kernels.py").read_text(
+        encoding = "utf-8"
+    )
+    # 35 * a per-mode stride overflows int32 once a mode passes 61M elements (rows clamped to 1 on a huge width)
+    assert not re.search(r"\b\d+ \* (ms|ps|vs)\b", src)
+    for name in ("ms", "ps", "vs"):
+        assert f"{name}64 = {name}.to(tl.int64)" in src
+
+
+def test_force_mode_warms_but_never_races(monkeypatch, wino):
+    monkeypatch.setenv(wino.ENV, "1")
+    vae, convs, plan = _fake_vae(wino, monkeypatch)
+    store = _Store()
+    monkeypatch.setattr(wino, "_store", lambda: store)
+    out = wino.bind_at_load(vae, start = False)
+    job = wino._JOB[0]
+    assert out["queued"] and job is not None and job.left == []
+    assert store.puts == []
+
+
+def test_partial_race_never_reaches_unmeasured_sizes(monkeypatch, wino):
+    vae, convs, plan = _fake_vae(wino, monkeypatch)
+    keys = list(plan)  # 16x16, then 32x32
+    dev = types.SimpleNamespace(type = "cuda", index = 0)
+    verdicts = wino._apply(plan, {keys[0]: {"winograd": True}}, dev, torch.bfloat16)
+    assert verdicts == {(8, 8): None}  # 32x32 not measured yet (or skipped for memory): cuDNN
+    verdicts = wino._apply(
+        plan, {keys[0]: {"winograd": True}, keys[1]: {"winograd": True}}, dev, torch.bfloat16
+    )
+    assert verdicts == {(8, 8): 16 * 16 // 2}
+
+
+def test_temporal_depth_below_the_raced_one_stays_on_cudnn(monkeypatch, wino):
+    """Paired-frame cards race D >= 4: a one-frame call (first chunk, tiled decode) is an unraced regime."""
+    _fake_cuda(monkeypatch, wino)
+    wino._WARM.add((0, "bfloat16"))
+    conv = _bound_conv(wino, min_hw = 1, min_d = 4)
+    assert wino.maybe_conv(conv, _X((1, 8, 3, 32, 32))) is None
+    assert wino.maybe_conv(conv, _X((1, 8, 4, 32, 32))) == "wino-out"
+
+
+def test_compiling_never_enters_the_dispatcher(monkeypatch):
+    conv, norm = _conv_norm()
+    called = []
+    _fake_dispatcher(monkeypatch, types.SimpleNamespace(maybe_conv = lambda *a: called.append(a)))
+    setattr(conv, "_unsloth_wino_cuda", (0, "float32", 1, 4.0, 3))
+    monkeypatch.setattr(fused, "_thread_compiling", lambda: True)
+    fused.causal_conv(conv, torch.randn(1, 8, 2, 6, 5), None, norm = norm, act = True, with_bias = False)
+    assert called == []
+
+
+def test_warm_compiles_the_bias_variant_too(monkeypatch, wino):
+    seen = []
+    monkeypatch.setattr(
+        wino, "conv3d", lambda x, w, s, bias = None, budget = None: seen.append(bias is not None)
+    )
+    monkeypatch.setattr(wino, "_index", lambda d: 0)
+    wino.warm(torch.device("cpu"), torch.bfloat16)
+    assert sorted(seen) == [False, True]
+
+
+@pytest.mark.parametrize(
+    "msg", ["Triton Error [CUDA]: out of memory", "CUBLAS_STATUS_ALLOC_FAILED when calling"]
+)
+def test_library_oom_text_is_a_memory_fallback(monkeypatch, wino, msg):
+    _fake_cuda(monkeypatch, wino)
+    wino._WARM.add((0, "bfloat16"))
+
+    def boom(*a, **k):
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(wino, "conv3d", boom)
+    assert wino.maybe_conv(_bound_conv(wino), _X()) is None
+    assert wino.COUNTS["fallback_memory"] == 1 and wino._STATE["failed"] is None
+
+
+def test_filter_scales_are_not_conv_attributes(wino):
+    """A multi-GPU replica deep-copies the VAE: a cached scale tensor on the conv would land on the source card."""
+    conv, _ = _conv_norm()
+    wino._scale_for(conv, conv.weight.detach(), 4.0)
+    assert not any(
+        torch.is_tensor(v) or isinstance(v, tuple) for k, v in conv.__dict__.items() if "wino" in k
+    )
+
+
+def test_idle_job_waits_for_the_fold_race_and_holds_no_vae(monkeypatch, wino):
+    from core.inference import diffusion_vae_fold_race as fold
+
+    monkeypatch.setattr(fold, "studio_busy", lambda: False)
+    monkeypatch.setattr(fold, "_JOB", [types.SimpleNamespace(left = ["x"], cancelled = False)])
+    assert wino._busy()  # never two idle races timing the same card at once
+    monkeypatch.setattr(fold, "_JOB", [None])
+    assert not wino._busy()
+    job = wino._IdleJob(None, None, "cuda:0", {}, {}, [], None)
+    assert not hasattr(job, "vae")
+
+
+def test_verdict_key_carries_workspace_and_pairing(monkeypatch, wino):
+    extra = wino._cudnn_extra()
+    assert {"cudnn", "workspace_mib", "pair_frames"} <= set(extra)
+
+
+# ---------------------------------------------------------------- real CUDA (runs where a GPU is visible)
+
+
+_needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs an NVIDIA GPU")
+
+
+@_needs_cuda
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_cuda_kernels_match_fp64_conv3d(wino, dtype):
+    if getattr(torch.version, "hip", None) or wino.kernels() is None:
+        pytest.skip("route off here (ROCm or Triton below the floor)")
+    g = torch.Generator(device = "cuda").manual_seed(0)
+    for c, d, h, w, k, bias, wcl, budget in [
+        (
+            128,
+            4,
+            44,
+            80,
+            96,
+            False,
+            True,
+            None,
+        ),  # several channel blocks both ways, channels-last weight
+        (72, 5, 30, 51, 136, True, False, 20000),  # partial tiles, many bands, partial blocks, bias
+    ]:
+        x = (
+            F.silu(torch.randn((1, d, h, w, c), generator = g, device = "cuda"))
+            .to(dtype)
+            .permute(0, 4, 1, 2, 3)
+        )
+        wt = (torch.randn((k, c, 3, 3, 3), generator = g, device = "cuda") / (27 * c) ** 0.5).to(dtype)
+        if wcl:
+            wt = wt.contiguous(memory_format = torch.channels_last_3d)
+        b = (torch.randn((k,), generator = g, device = "cuda") * 0.1).to(dtype) if bias else None
+        y = wino.conv3d(x, wt, wino.weight_scale(wt, 4.0), b, budget = budget)
+        ref = F.conv3d(x.double(), wt.double(), None if b is None else b.double(), 1, (0, 1, 1))
+        assert torch.isfinite(y).all()
+        assert float((y.double() - ref).norm() / ref.norm()) < 6e-3
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "needs two GPUs")
+def test_cuda_launches_on_the_operand_card(wino):
+    if wino.kernels() is None:
+        pytest.skip("route off here")
+    x = (
+        F.silu(torch.randn((1, 4, 16, 24, 64), device = "cuda:1"))
+        .to(torch.bfloat16)
+        .permute(0, 4, 1, 2, 3)
+    )
+    wt = (torch.randn((64, 64, 3, 3, 3), device = "cuda:1") * 0.02).to(torch.bfloat16)
+    with torch.cuda.device(0):
+        y = wino.conv3d(x, wt, wino.weight_scale(wt, 4.0))
+    ref = F.conv3d(x.double(), wt.double(), None, 1, (0, 1, 1))
+    assert y.device == x.device and float((y.double() - ref).norm() / ref.norm()) < 6e-3

@@ -992,7 +992,8 @@ def causal_conv(
         return F.conv3d(y, conv.weight[:, :, -1:], bias, conv.stride, spatial, conv.dilation), y
     # Wan residual-block convs: the spatial Winograd conv where this card's race chose it (diffusion_vae_winograd)
     wino = (
-        norm is not None
+        not _thread_compiling()
+        and norm is not None
         and act
         and not prepad
         and getattr(conv, _WINO_ATTR, None) is not None
