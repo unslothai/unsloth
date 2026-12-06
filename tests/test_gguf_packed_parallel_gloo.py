@@ -786,6 +786,121 @@ def _case_replicated_offload_on_shard(rank, world, tmp, path):
     }
 
 
+def _tiny_packed_lora_model(
+    gp,
+    layers = 2,
+    dim = 64,
+):
+    """UnslothGGUFLinear blocks under a LoRA-style wrapper, built in memory (no GGUF loader / transformers)."""
+    q8_0 = gp._ref.GGML_TYPE_IDS["Q8_0"]
+    row_bytes = gp._ref.row_bytes(q8_0, dim)
+
+    class Lora(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.base_layer = gp.UnslothGGUFLinear.from_packed(
+                torch.zeros(dim, row_bytes, dtype = torch.uint8),
+                q8_0,
+                in_features = dim,
+                out_features = dim,
+            )
+            self.lora_a = torch.nn.Parameter(torch.full((4, dim), 0.01))
+            self.lora_b = torch.nn.Parameter(torch.zeros(dim, 4))
+
+        def forward(self, x):
+            return self.base_layer(x) + (x @ self.lora_a.t()) @ self.lora_b.t()
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q_proj = Lora()
+            self.o_proj = Lora()
+
+        def forward(self, x):
+            return self.o_proj(self.q_proj(x))
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList([Block() for _ in range(layers)])
+
+        def forward(self, x):
+            for layer in self.layers:
+                x = layer(x)
+            return x
+
+    return Model()
+
+
+def _case_replicated_offload_other_home(rank, world, tmp):
+    """Blocks offloaded from another device (home cuda:0) and kept replicated on a CPU mesh go straight to the shard
+    device: nothing is copied to home, the int8 codes keyed on home are dropped, and a host copy kept by an earlier
+    rollout (no home) is released."""
+    from unsloth_models_loader import load_models_module
+
+    gp = _gp()
+    native = load_models_module("fsdp2_native")
+    model = _tiny_packed_lora_model(gp)
+    bases = [
+        m._modules["base_layer"]
+        for m in model.modules()
+        if isinstance(m._modules.get("base_layer"), gp.UnslothGGUFLinear)
+    ]
+    offloaded, kept = bases[::2], bases[1::2]
+    home = torch.device("cuda", 0)
+    for m in offloaded:
+        # As _offload_gguf_packed leaves a layer prepared on cuda:0: blocks in host RAM, codes keyed on home.
+        packed = m._parameters["weight_packed"]
+        m.__dict__["_unsloth_gguf_packed_home"] = home
+        m.__dict__["_unsloth_gguf_int8_codes"] = (
+            packed,
+            gp._packed_version(packed),
+            torch.empty(0, device = "meta"),
+        )
+        m.__dict__["_unsloth_gguf_int8_ok"] = True
+        gp._GGUF_OFFLOADED_LAYERS.add(m)
+    for m in kept:
+        # As restore_offloaded_gguf_packed(keep_host = True) leaves a layer: no home, the host copy kept.
+        packed = m._parameters["weight_packed"]
+        m.__dict__["_unsloth_gguf_packed_host"] = (packed.data.clone(), packed._version)
+    targets = []
+    to = torch.Tensor.to
+
+    def spy(self, *args, **kwargs):
+        if self.dtype == torch.uint8:
+            target = kwargs.get("device", args[0] if args else None)
+            if isinstance(target, (str, torch.device)):
+                targets.append(str(target))
+        return to(self, *args, **kwargs)
+
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "0"
+    torch.Tensor.to = spy
+    try:
+        native.shard_model(
+            model,
+            native.FSDP2Config(
+                device = torch.device("cpu"), param_dtype = torch.float32, shard_frozen = True
+            ),
+        )
+    finally:
+        torch.Tensor.to = to
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+    rollout = gp.restore_offloaded_gguf_packed(model, keep_host = True)
+    return {
+        "layers": len(bases),
+        "home_copies": [t for t in targets if t.startswith("cuda")],
+        "devices": sorted({str(m._parameters["weight_packed"].device) for m in bases}),
+        "offloaded": sum(
+            "_unsloth_gguf_packed_home" in m.__dict__ or m in gp._GGUF_OFFLOADED_LAYERS
+            for m in bases
+        ),
+        "codes": sum("_unsloth_gguf_int8_codes" in m.__dict__ for m in offloaded),
+        "int8_ok": [m.__dict__.get("_unsloth_gguf_int8_ok") for m in offloaded],
+        "host_copies": sum("_unsloth_gguf_packed_host" in m.__dict__ for m in bases),
+        "rollout_copies": len(rollout),
+    }
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -1046,6 +1161,27 @@ def test_fsdp2_replicated_blocks_leave_the_host_ram_offload(tmp_path):
         assert res["layers"] and res["replicated"] == res["layers"], res
         assert res["offloaded"] == 0, res
         assert res["rollout_copies"] == 0 and res["host_copies"] == 0, res
+
+
+def test_fsdp2_replicated_offload_from_another_device_goes_to_the_shard_device():
+    """home != shard device (prepared on cuda:0, sharded on a CPU mesh or onto cuda:LOCAL_RANK): the offloaded blocks
+    go straight to the shard device, never through home, and the codes keyed on home are dropped."""
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip("torch without gloo")
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_replicated_offload_other_home", tmp)
+    for res in results:
+        assert res is not None and "error" not in res, res
+        assert res["layers"] == 4, res
+        assert res["home_copies"] == [], res
+        assert res["devices"] == ["cpu"], res
+        assert res["offloaded"] == 0 and res["codes"] == 0, res
+        assert res["int8_ok"] == [False, False], res
+        assert res["host_copies"] == 0 and res["rollout_copies"] == 0, res
 
 
 @pytest.mark.parametrize("kind", ["llama", "moe_file"])
