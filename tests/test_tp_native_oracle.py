@@ -486,8 +486,18 @@ def test_refuses_quantized_bases_and_accepts_trainable_ones():
     region = tpn.derive_tp_plan(model, 2).regions[0]
     proj = region.projs[0].module
     weight, base = tpn._weight(proj)
-    with pytest.raises(ValueError, match = "fp8"):
-        tpn._refuse_base("p", proj, weight.to(torch.float8_e4m3fn), base)
+    fp8 = weight.detach().to(torch.float8_e4m3fn)
+    # A float8 checkpoint weight shards on its scale blocks (tests/test_tp_fp8_gloo.py); one without a
+    # scale has nothing to cut with the weight and stays refused.
+    with pytest.raises(
+        ValueError, match = r"cannot shard the float8 weight of 'p' .*no weight_scale_inv"
+    ):
+        tpn._refuse_base("p", proj, fp8, base)
+    base.weight_scale = torch.ones((), dtype = torch.float32)
+    try:
+        tpn._refuse_base("p", proj, fp8, base)
+    finally:
+        del base.weight_scale
     int8 = type("Int8Params", (torch.nn.Parameter,), {})
     with pytest.raises(ValueError, match = "8-bit"):
         tpn._refuse_base("p", proj, int8(weight.detach()), base)
