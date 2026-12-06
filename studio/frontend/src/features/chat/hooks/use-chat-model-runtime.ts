@@ -63,7 +63,10 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
-import { loadFailureToastParts } from "../lib/load-failure-message";
+import {
+  LOAD_FAILURE_TOAST_DURATION,
+  loadFailureToastParts,
+} from "../lib/load-failure-message";
 import { isSettingsRouteAbsent } from "@/features/settings/api/settings-route-absent";
 import {
   failureLogPath,
@@ -3608,7 +3611,11 @@ export function useChatModelRuntime() {
               ? modelMemorySettingsAction()
               : (managedLogsAction ?? engineSettingsAction(message) ?? logsAction);
             if (loadToastDismissedRef.current) {
-              toast.error(title, { description, action });
+              toast.error(title, {
+                description,
+                action,
+                duration: LOAD_FAILURE_TOAST_DURATION,
+              });
             } else {
               toast.error(title, {
                 id: toastId,
@@ -3617,7 +3624,7 @@ export function useChatModelRuntime() {
                 cancel: undefined,
                 classNames: undefined,
                 closeButton: true,
-                duration: 8000,
+                duration: LOAD_FAILURE_TOAST_DURATION,
                 onDismiss: undefined,
               });
             }
@@ -3818,7 +3825,7 @@ export function useChatModelRuntime() {
         modelErrorToast(message, {
           id: toastId,
           closeButton: true,
-          duration: 8000,
+          duration: LOAD_FAILURE_TOAST_DURATION,
         });
         await syncInferenceStatusToStore().catch(() => {});
       } finally {
