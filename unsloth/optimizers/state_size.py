@@ -130,10 +130,11 @@ def state_bytes_fn(
                 _parsed_optim_args(_sibling("muon"), args).get("momentum_8bit", False),
             )
         )
+        floor = _sibling("muon")._muon_8bit_min_numel() if eight_bit else 0
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
-                if eight_bit:
+                if eight_bit and p.numel() >= floor:
                     matrices = shape[0] if len(shape) == 3 else 1
                     per = n // max(1, matrices)
                     return n + 4 * matrices * (-(-per // 256))
