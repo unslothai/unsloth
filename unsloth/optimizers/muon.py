@@ -41,6 +41,28 @@ _GRAM_MIN_ASPECT = 1.5
 _GRAM_MIN_ROWS = 256
 
 
+def _cpu_fp32_matmul_full():
+    """False when float32 CPU matmuls may run at reduced internal precision (set_float32_matmul_precision "high" /
+    "medium", or a bf16 / tf32 oneDNN fp32_precision): the tensors stay float32, but the Gram recurrence amplifies
+    that roundoff into updates thousands of times too large. The direct form tolerates it."""
+    mkldnn = getattr(torch.backends, "mkldnn", None)
+    chain = (
+        getattr(getattr(mkldnn, "matmul", None), "fp32_precision", None),
+        getattr(mkldnn, "fp32_precision", None),
+        getattr(torch.backends, "fp32_precision", None),
+    )
+    if chain[0] is not None:
+        # Per-backend settings ("none" inherits from the level above; the legacy setter writes them too).
+        for precision in chain:
+            if precision is not None and precision != "none":
+                return precision == "ieee"
+        return True
+    try:
+        return torch.get_float32_matmul_precision() == "highest"
+    except RuntimeError:  # legacy and per-backend settings mixed: assume reduced
+        return False
+
+
 def _use_gram_ns(Y, dtype):
     # Plain tensors only: on a Partial DTensor Gram, the in-place diagonal add would be summed across ranks.
     if (
@@ -52,6 +74,8 @@ def _use_gram_ns(Y, dtype):
         return False
     if _compiling():
         return False  # avoid shape guards; the direct form is the same iteration
+    if not _cpu_fp32_matmul_full():
+        return False
     m, n = Y.shape[-2:]
     if min(m, n) < _GRAM_MIN_ROWS or min(m, n) * _GRAM_MIN_ASPECT > max(m, n):
         return False
@@ -116,6 +140,14 @@ _HALF_GRAM_CALLS = {"triton": 0}
 _HALF_GRAM_BROKEN = []
 _HALF_GRAM_ROWS_BY_DEVICE = {}
 _HALF_GRAM_PAUSED = threading.local()
+_HALF_GRAM_OOM_SEEN = []
+# (count, rows, columns, device) stacks that ran out of memory: cuBLAS from then on, else tight memory retries the cold
+# autotune every call.
+_HALF_GRAM_OOM_SHAPES = set()
+
+
+def _half_gram_shape(Y):
+    return (Y.size(0) if Y.dim() == 3 else 1, Y.size(-2), Y.size(-1), str(Y.device))
 
 
 def _half_gram_kernel():
@@ -194,6 +226,32 @@ class _cublas_newton_schulz:
         _HALF_GRAM_PAUSED.depth -= 1
 
 
+class _single_owner_newton_schulz:
+    """Newton-Schulz whose result one rank computes and shares (distributed_ns): the half-Gram is safe there."""
+
+    def __enter__(self):
+        _HALF_GRAM_PAUSED.owner = getattr(_HALF_GRAM_PAUSED, "owner", 0) + 1
+
+    def __exit__(self, *exc):
+        _HALF_GRAM_PAUSED.owner -= 1
+
+
+def _replica_ranks():
+    """More than one rank, each running its own Newton-Schulz (DDP replicas unless distributed_ns owns it). A
+    rank-local cuBLAS fallback (out of memory, compile failure) or a card outside the table on one rank would give
+    replicas bitwise different updates of the same reduced gradient, and they would drift apart: replicas take
+    cuBLAS on every rank."""
+    if getattr(_HALF_GRAM_PAUSED, "owner", 0):
+        return False
+    dist = getattr(torch, "distributed", None)
+    return bool(
+        dist is not None
+        and dist.is_available()
+        and dist.is_initialized()
+        and dist.get_world_size() > 1
+    )
+
+
 def _use_half_gram(Y, dtype):
     """Y: wide (stack of) matrices. Untraceable checks come after _compiling(): no graph break."""
     if dtype != torch.bfloat16 or _compiling():
@@ -215,24 +273,33 @@ def _use_half_gram(Y, dtype):
     if _capturing(Y.device):
         return False  # autotuning cannot run inside a CUDA graph capture: cuBLAS there
     if mode != "force":
+        if _replica_ranks():
+            return False
         rows = _half_gram_rows(Y.device)
         if rows is None or Y.size(-2) < rows:
             return False
+    if _HALF_GRAM_OOM_SHAPES and _half_gram_shape(Y) in _HALF_GRAM_OOM_SHAPES:
+        return False
     return _half_gram_kernel() is not None
 
 
 def _half_gram_ns(box, ns_coefficients, ns_steps):
-    """None (box[0] handed back, kernel off for this process) if its first iteration fails, out of memory
-    included (a cold autotune allocates a 256 MiB flush cuBLAS never needs); later out of memory propagates."""
+    """None (box[0] handed back) if its first iteration fails: a compile / launch failure turns the kernel off for
+    this process; out of memory (a cold autotune allocates a 256 MiB flush cuBLAS never needs) falls back for
+    this stack shape from then on, other shapes keep the kernel. Out of memory after the input is consumed
+    propagates."""
+    shape = _half_gram_shape(box[0])
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
     except torch.cuda.OutOfMemoryError as exc:
         if not box:
             raise
-        _HALF_GRAM_BROKEN.append(repr(exc))
-        print(
-            f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); using cuBLAS from now on."
-        )
+        _HALF_GRAM_OOM_SHAPES.add(shape)
+        if not _HALF_GRAM_OOM_SEEN:
+            _HALF_GRAM_OOM_SEEN.append(repr(exc))
+            print(
+                f"Unsloth: Muon half-Gram kernel ran out of memory ({exc!r}); cuBLAS for this matrix shape from now on."
+            )
         return None
     except Exception as exc:
         if not box:
@@ -1102,7 +1169,10 @@ class UnslothMuon(torch.optim.Optimizer):
         device, dtype = chunks[0][4], chunks[0][5]
         pending = None
         for k in range(max(len(o) for o in owned)):
-            O = self._ns_chunk(chunks[owned[rank][k]], ns) if k < len(owned[rank]) else None
+            O = None
+            if k < len(owned[rank]):
+                with _single_owner_newton_schulz():
+                    O = self._ns_chunk(chunks[owned[rank][k]], ns)
             if pending is not None:
                 self._ns_receive(pending, chunks, owned, apply)
                 pending = None

@@ -1101,6 +1101,25 @@ def note_capture(device_index: Optional[int]) -> None:
         _CAPTURES[device_index] = _CAPTURES.get(device_index, 0) + 1
 
 
+# input shapes the denoiser ran on since ``seen_keys_begin`` (the INT8 render check compares renders that ran alike)
+_SEEN_KEYS: list = [None]
+
+
+def seen_keys_begin() -> bool:
+    """False inside an outer render's recording (a nested pass): only the outermost ends it."""
+    if _SEEN_KEYS[0] is not None:
+        return False
+    _SEEN_KEYS[0] = set()
+    return True
+
+
+def seen_keys_end(began: bool = True) -> Optional[int]:
+    seen = _SEEN_KEYS[0]
+    if began:
+        _SEEN_KEYS[0] = None
+    return hash(frozenset(seen)) if seen else None
+
+
 def capture_generation(device_index: Optional[int]) -> int:
     """Graphs ever recorded on ``device_index``. A full cache evicts before it captures, so a replacement leaves
     ``live_graph_count`` unchanged; this count still moves."""
@@ -2549,6 +2568,8 @@ class GraphedForward:
         declined = False
         try:
             key = graph_key((args, kwargs))
+            if _SEEN_KEYS[0] is not None:
+                _SEEN_KEYS[0].add(key)
             if self.protect_keyed is None:
                 self.protect_keyed = _protect_keyed(self.module)
                 if self.protect_keyed:

@@ -3963,8 +3963,36 @@ _MEASURED_SMALL_HOST_INT8_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
 }
 
 
+# Small-host memory-mapped dense DiT, 1024^2: family -> ({tier: whole-render MiB above the resident weights, prefetch
+# window included (learned-peak scale)}, largest loaded DiT MiB covered). Qwen-Image-2.1 T4 fp16: learned 2006-2071.
+MEASURED_ACTIVATION_SMALL_HOST_DENSE_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_SMALL_HOST_DENSE"
+_MEASURED_SMALL_HOST_DENSE_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
+    "qwen-image-2.1": ({"default": 2560}, 13700),
+}
+
+
 def _env_off(name: str) -> bool:
     return (os.environ.get(name) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _small_host_mapped_denoiser(pipe: Any) -> bool:
+    try:
+        from .diffusion_small_host import mapped_denoiser
+        return mapped_denoiser(pipe)
+    except Exception:  # noqa: BLE001 - unreadable: not the small-host dense route
+        return False
+
+
+def _small_host_dense_seed_mib(
+    family: Optional[str], speed_mode: Optional[str], dit_mib: Optional[int]
+) -> Optional[int]:
+    """Seed MiB for a small-host dense denoiser of ``dit_mib`` loaded MiB, or None (unmeasured: the flat plan)."""
+    if _env_off(MEASURED_ACTIVATION_SMALL_HOST_DENSE_ENV) or dit_mib is None:
+        return None
+    entry = _MEASURED_SMALL_HOST_DENSE_PEAK_MIB.get(str(family or "").lower())
+    if entry is None or not 0 < int(dit_mib) <= entry[1]:
+        return None
+    return entry[0].get(str(speed_mode or ""))
 
 
 def _small_host_int8_seed_mib(
@@ -4070,9 +4098,11 @@ def measured_image_runtime_mib(
     dense_bf16: bool = False,
     small_host_int8: bool = False,
     streamed: bool = False,
+    small_host_dense: bool = False,
 ) -> Optional[int]:
     """Measured runtime headroom for ``family`` at this size, or None (unmeasured: use the flat estimate).
     ``streamed``: use ``_MEASURED_STREAMED_IMAGE_PEAK_MIB`` (window excluded) where present.
+    ``small_host_dense``: the small-host route's memory-mapped dense denoiser (``_MEASURED_SMALL_HOST_DENSE_PEAK_MIB``).
     ``phase`` (``diffusion_measured_peaks.PHASES``) reads that phase's learned peak instead of the whole render's.
     ``dense_transformer_mib`` selects the dense eager table; ``compute_bytes`` scales it (fp32 Qwen-Image: 8480 vs 4248).
 
@@ -4089,7 +4119,14 @@ def measured_image_runtime_mib(
     seed: Optional[int] = None
     if dense_transformer_mib is not None and _env_off(MEASURED_ACTIVATION_DENSE_ENV):
         return None
-    if static_seed and dense_transformer_mib is not None:
+    if small_host_dense and dense_transformer_mib is not None:
+        # whole render only: no phase split was measured on this route
+        seed = (
+            _small_host_dense_seed_mib(family, speed_mode, int(dense_transformer_mib))
+            if phase is None
+            else None
+        )
+    elif static_seed and dense_transformer_mib is not None:
         seed = _dense_seed_mib(
             str(family or "").lower(),
             str(speed_mode or ""),
@@ -5405,6 +5442,22 @@ def _refine_plan_from_loaded_weights(
         small_host_int8 = bool(
             packed and not fp8_stored and compute_bytes is not None and pipe_small_host_int8(pipe)
         )
+        # memory-mapped stored weights cast per call: no dense table measured it, its own seed sizes it
+        small_host_dense = bool(
+            dense_mib is not None
+            and not packed
+            and not fp8_stored
+            and not dense_bf16
+            and policy == OFFLOAD_GROUP
+            and bool(getattr(plan, "stream_text_encoders", False))
+            and bool(getattr(plan, "stream_transformer", True))
+            and _small_host_mapped_denoiser(pipe)
+            and _small_host_dense_seed_mib(family, speed_mode, dense_mib) is not None
+            # measured with sub-quadratic SDPA on NVIDIA: math-only / ROCm keep the flat plan
+            and bool(getattr(pipe, "_unsloth_dense_tier_seeds", False))
+        )
+        if small_host_dense:
+            static_seed = False
         quant = learned_peak_label(pipe, attention, model, vae, te, cache, graphs)
         try:
             pipe._unsloth_peak_identity = (family, quant, speed_mode)
@@ -5422,6 +5475,7 @@ def _refine_plan_from_loaded_weights(
             static_seed = static_seed,
             dense_bf16 = dense_bf16,
             small_host_int8 = small_host_int8,
+            small_host_dense = small_host_dense,
         )
         if headroom is None:
             return plan
@@ -5443,6 +5497,7 @@ def _refine_plan_from_loaded_weights(
             measured_static_seed = static_seed,
             measured_dense_bf16 = dense_bf16,
             measured_small_host_int8 = small_host_int8,
+            measured_small_host_dense = small_host_dense,
             measured_learned_cfg_off = bool(cfg_off_only and learned),
             # tier / phase seed measured on text-to-image: unpriced references size flat (measured_request_extra_mib)
             measured_omits_references = bool(
@@ -5504,6 +5559,7 @@ def _refine_plan_from_loaded_weights(
                 dit_room < dit
                 # torchao denoisers only: the slack was measured on the int8 route, not the dense eager table
                 and dense_mib is None
+                and not small_host_dense
                 and (policy == OFFLOAD_STREAMING or stream_te)
                 and _resident_dit_fits(memory, dit, headroom, priced_other)
             ):
@@ -5511,7 +5567,9 @@ def _refine_plan_from_loaded_weights(
                 encode_room = int(dit_room)
                 dit_room, room, whole_dit = dit, dit, True
             elif (
-                dit_room < dit and dense_mib is None and (policy == OFFLOAD_STREAMING or stream_te)
+                dit_room < dit
+                and (dense_mib is None or small_host_dense)
+                and (policy == OFFLOAD_STREAMING or stream_te)
             ):
                 # partial: the encode keeps the flat room (install_encode_release)
                 window = _stream_window_mib(pipe)
@@ -5531,10 +5589,14 @@ def _refine_plan_from_loaded_weights(
                         or headroom,
                     )
                 streamed_room = min(
-                    _streamed_dit_room_mib(memory, streamed_headroom, priced_other, window), dit
+                    # the small-host dense seed already holds the window (the learned scale)
+                    _streamed_dit_room_mib(
+                        memory, streamed_headroom, priced_other, 0 if small_host_dense else window
+                    ),
+                    dit,
                 )
                 phase_reserve = None
-                if window >= 0:
+                if window >= 0 and not small_host_dense:
                     phase_reserve = _denoise_phase_reserve(
                         pipe,
                         family = family,
@@ -7254,6 +7316,8 @@ def derived_reference_need_mib(
 EDIT_LOAD_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_EDIT_LOAD_PLACEMENT"
 # ``_unsloth_measured_reserve`` slot: (denoise phase MiB, MiB the placement covers).
 MEASURED_RESERVE_REFERENCE_INDEX = 14
+# Whether the small-host dense seed (``_MEASURED_SMALL_HOST_DENSE_PEAK_MIB``) sized the load.
+MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX = 15
 
 
 def edit_load_placement_enabled() -> bool:
@@ -7526,6 +7590,10 @@ def _measured_request_extra_mib(
     sized["dense_bf16"] = bool(len(reserve) > 10 and reserve[10])
     sized["small_host_int8"] = bool(len(reserve) > 11 and reserve[11])
     sized["streamed"] = bool(len(reserve) > 12 and reserve[12])
+    sized["small_host_dense"] = bool(
+        len(reserve) > MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
+        and reserve[MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX]
+    )
     need = measured_image_runtime_mib(family, speed_mode, **sized)
     learned = reserve[5] if len(reserve) > 5 else None
     # placed from a peak recorded without CFG: a request that runs it doubles the denoiser batch no measurement covers
@@ -7561,7 +7629,13 @@ def _measured_request_extra_mib(
             )
     if (unpriced_references and tier_seeded) or (
         # eager-only seeds: same invalidation as a learned peak
-        (learned or need is None or sized["dense_bf16"] or sized["small_host_int8"])
+        (
+            learned
+            or need is None
+            or sized["dense_bf16"]
+            or sized["small_host_int8"]
+            or sized["small_host_dense"]
+        )
         and (
             getattr(pipe, "_unsloth_peak_static", False)
             or (tier_moved and tier_peak is None)

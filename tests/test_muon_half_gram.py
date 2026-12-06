@@ -323,7 +323,9 @@ def test_first_iteration_failure_falls_back_to_the_exact_cublas_result(monkeypat
         out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
     assert torch.equal(out, expected)
     assert calls == ([False] if fail.startswith("gram") else [False, True])
-    assert M._HALF_GRAM_BROKEN and getattr(kernel._syrk, "nargs", None) is None
+    # A compile / launch failure turns the kernel off; out of memory falls back for this call only.
+    assert bool(M._HALF_GRAM_BROKEN) is not fail.endswith("oom")
+    assert getattr(kernel._syrk, "nargs", None) is None
 
 
 def test_optimizer_step_survives_an_epilogue_failure(monkeypatch):
@@ -413,3 +415,83 @@ def _set_cuda_autocast(enabled):
         torch.set_autocast_enabled("cuda", enabled)
     except TypeError:  # torch < 2.4: the flag is CUDA's
         torch.set_autocast_enabled(enabled)
+
+
+def test_out_of_memory_keeps_that_shape_on_cublas(monkeypatch):
+    """Out of memory sends that stack shape to cuBLAS from then on; other shapes keep the kernel."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(16, 32, dtype = torch.bfloat16)
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
+    with torch.no_grad():
+        expected = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    calls = []
+
+    def gram(
+        X,
+        Y = None,
+        **kwargs,
+    ):
+        calls.append(tuple(X.shape))
+        if X.size(-1) == 32:
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _bmm_gram(X, Y, **kwargs)
+
+    _half_gram_on_cpu(monkeypatch, M, kernel, gram)
+    monkeypatch.setattr(M, "_HALF_GRAM_OOM_SHAPES", set(), raising = False)
+    monkeypatch.setattr(M, "_half_gram_kernel", lambda: None if M._HALF_GRAM_BROKEN else kernel)
+    before = M._HALF_GRAM_CALLS["triton"]
+    with torch.no_grad():
+        outs = [M.zeropower_via_newtonschulz(X, CO, 5, 1e-7) for _ in range(4)]
+        assert calls == [(1, 16, 32)]
+        M.zeropower_via_newtonschulz(torch.randn(16, 48, dtype = torch.bfloat16), CO, 5, 1e-7)
+    assert all(torch.equal(o, expected) for o in outs)
+    assert M._HALF_GRAM_BROKEN == []
+    assert M._HALF_GRAM_CALLS["triton"] == before + 1
+    assert len(calls) > 1
+
+
+@pytest.mark.parametrize("shape", [(32, 16), (2, 32, 16)])
+def test_tall_input_copy_out_of_memory_hands_the_input_back(monkeypatch, shape):
+    """A tall input reaches the kernel transposed; out of memory while packing it falls back to cuBLAS."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(*shape, dtype = torch.bfloat16)
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
+    with torch.no_grad():
+        expected = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    _half_gram_on_cpu(monkeypatch, M, kernel, _bmm_gram)
+    contiguous = torch.Tensor.contiguous
+    raised = []
+
+    def packing(self, *args, **kwargs):
+        if not raised and not self.is_contiguous():
+            raised.append(tuple(self.shape))
+            raise torch.cuda.OutOfMemoryError("injected while packing")
+        return contiguous(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "contiguous", packing)
+    with torch.no_grad():
+        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    monkeypatch.setattr(torch.Tensor, "contiguous", contiguous)
+    assert raised, "the input was not packed"
+    assert torch.equal(out, expected)
+
+
+def test_replica_ranks_take_cublas(monkeypatch):
+    """Several ranks each stepping their own replica: cuBLAS on every rank unless one rank owns the stack."""
+    M = _load()
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    _cuda_like(monkeypatch, M)
+    Y = _wide(4096)
+    with torch.no_grad():
+        assert M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
+        monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+        monkeypatch.setattr(torch.distributed, "get_world_size", lambda group = None: 2)
+        assert not M._use_half_gram(Y, torch.bfloat16)
+        with M._single_owner_newton_schulz():
+            assert M._use_half_gram(Y, torch.bfloat16)
+        assert not M._use_half_gram(Y, torch.bfloat16)
+        monkeypatch.setattr(torch.distributed, "get_world_size", lambda group = None: 1)
+        assert M._use_half_gram(Y, torch.bfloat16)

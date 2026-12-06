@@ -4189,7 +4189,8 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__get_tool_suffix_ids)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__get_tool_suffix_ids)
 
 
-# Server mode gathers all ranks' prompts once; a rank leaving the tool loop early hangs or misroutes rows (TRL #6673).
+# Server mode, and a colocated vLLM engine spanning ranks (Unsloth expert or tensor parallel), step every rank
+# together: a rank leaving the tool loop early hangs or misroutes rows.
 _TOOL_LOOP_WHILE = re.compile(
     r"^(?P<indent>[ \t]*)while idxs_with_tool(?P<rest> and [^\n]*)?:\n", re.MULTILINE
 )
@@ -4208,10 +4209,38 @@ _SERVER_PROCESS_SLICE = re.compile(
 
 def _unsloth_sync_server_tool_loop(source):
     """All-or-nothing: a loop kept open without the gathered exit would spin to max_tool_calling_iterations."""
-    if "_unsloth_sync_tool_ranks" in source or "sync_processes" in source:
+
+    def spans_ranks(indent):
+        return (
+            f"{indent}_unsloth_tool_llm = getattr(getattr(self, 'vllm_generation', None), 'llm', None)\n"
+            f"{indent}if _unsloth_tool_llm is None:\n"
+            f"{indent}    _unsloth_tool_llm = getattr(self, 'llm', None)\n"
+            f"{indent}_unsloth_tool_engine_spans_ranks = self.use_vllm and self.vllm_mode == 'colocate' and max(\n"
+            f"{indent}    getattr(_unsloth_tool_llm, '_unsloth_expert_parallel', None) or 1,\n"
+            f"{indent}    getattr(_unsloth_tool_llm, '_unsloth_tensor_parallel', None) or 1,\n"
+            f"{indent}) > 1\n"
+        )
+
+    if "_unsloth_tool_engine_spans_ranks" in source:
         return source
     if "Unsupported mode detected" in source:
         return source
+    if "sync_processes" in source:
+        # TRL's own sync covers server mode and its tensor parallel arg, not Unsloth's engines.
+        syncs = list(
+            re.finditer(
+                r"^(?P<indent>[ \t]*)sync_processes = (?P<expr>[^\n]+)\n", source, re.MULTILINE
+            )
+        )
+        if len(syncs) != 1:
+            return source
+        m = syncs[0]
+        return (
+            source[: m.start()]
+            + spans_ranks(m.group("indent"))
+            + f"{m.group('indent')}sync_processes = ({m.group('expr')}) or _unsloth_tool_engine_spans_ranks\n"
+            + source[m.end() :]
+        )
     whiles = list(_TOOL_LOOP_WHILE.finditer(source))
     breaks = list(_TOOL_LOOP_EMPTY_BREAK.finditer(source))
     if len(whiles) != 1 or len(breaks) != 1 or breaks[0].start() < whiles[0].end():
@@ -4219,8 +4248,10 @@ def _unsloth_sync_server_tool_loop(source):
     w, b = whiles[0], breaks[0]
     indent = w.group("indent")
     new = (
-        source[: w.start()] + f"{indent}_unsloth_sync_tool_ranks = (\n"
-        f"{indent}    self.use_vllm and self.vllm_mode == 'server' and self.accelerator.num_processes > 1\n"
+        source[: w.start()]
+        + spans_ranks(indent)
+        + f"{indent}_unsloth_sync_tool_ranks = self.use_vllm and self.accelerator.num_processes > 1 and (\n"
+        f"{indent}    self.vllm_mode == 'server' or _unsloth_tool_engine_spans_ranks\n"
         f"{indent})\n"
         + f"{indent}while (idxs_with_tool or _unsloth_sync_tool_ranks){w.group('rest') or ''}:\n"
         + source[w.end() : b.start()]
@@ -5131,6 +5162,47 @@ class _UnslothVllmFrozenSync:
 
 
 _UNSLOTH_VLLM_LAYER_GROUP = re.compile(r"^(.*?\.(?:layers|blocks|h)\.\d+\.)")
+# vLLM's loaders for these take per-expert names only: fused transformers 5 experts raise KeyError.
+_UNSLOTH_VLLM_PER_EXPERT_LOADERS = frozenset(
+    (
+        "deepseek_v2",
+        "deepseek_v3",
+        "deepseek_v32",
+        "glm4_moe_lite",
+        "glm_moe_dsa",
+        "kimi_k2",
+        "kimi_k25",
+        "longcat_flash",
+    )
+)
+
+
+_unsloth_vllm_fused_experts_ok = None
+
+
+def _unsloth_vllm_loads_fused_experts():
+    # vLLM MoE loaders take fused experts from 0.26; older or unknown: per-expert names, which all load.
+    global _unsloth_vllm_fused_experts_ok
+    if _unsloth_vllm_fused_experts_ok is None:
+        try:
+            _unsloth_vllm_fused_experts_ok = Version(importlib_version("vllm")).release >= (0, 26)
+        except Exception:
+            _unsloth_vllm_fused_experts_ok = False
+    return _unsloth_vllm_fused_experts_ok
+
+
+def _unsloth_vllm_per_expert_loader(model):
+    if not _unsloth_vllm_loads_fused_experts():
+        return True
+    config = getattr(model, "config", None)
+    types = {getattr(config, "model_type", None)}
+    get_text_config = getattr(config, "get_text_config", None)
+    if callable(get_text_config):
+        try:
+            types.add(getattr(get_text_config(), "model_type", None))
+        except Exception:
+            pass
+    return not _UNSLOTH_VLLM_PER_EXPERT_LOADERS.isdisjoint(types)
 
 
 def _unsloth_vllm_checkpoint_reverter(model):
@@ -5162,10 +5234,13 @@ def _unsloth_vllm_checkpoint_reverter(model):
                 continue
         renamings = [c for c in reverse if isinstance(c, WeightRenaming)]
         converters = [c for c in reverse if isinstance(c, WeightConverter)]
-        if renamings:
-            reverter = (base, renamings, converters)
+        # Fused experts keep their checkpoint name stem, so no renaming flags them here.
+        split = bool(converters) and _unsloth_vllm_per_expert_loader(base)
+        if renamings or split:
+            reverter = (base, renamings, converters, split)
             if all(
                 _unsloth_vllm_checkpoint_name(reverter, name) == name
+                and not (split and _unsloth_vllm_converter_of(reverter, name, name))
                 for name, _ in base.named_parameters()
             ):
                 reverter = None
@@ -5184,6 +5259,20 @@ def _unsloth_vllm_checkpoint_name(reverter, name):
     return name
 
 
+def _unsloth_vllm_converter_of(reverter, name, checkpoint_name):
+    if checkpoint_name == name and not reverter[3]:
+        return None
+    return next(
+        (
+            c
+            for c in reverter[2]
+            for key in (name, checkpoint_name)
+            if c.rename_source_key(key)[1] is not None
+        ),
+        None,
+    )
+
+
 def _unsloth_vllm_checkpoint_names(
     model,
     items,
@@ -5194,7 +5283,7 @@ def _unsloth_vllm_checkpoint_names(
     if reverter is None:
         yield from items
         return
-    base, _, converters = reverter
+    base = reverter[0]
     from transformers.core_model_loading import revert_weight_conversion
 
     def revert(group):
@@ -5216,17 +5305,7 @@ def _unsloth_vllm_checkpoint_names(
             yield from revert(pending)
             pending = {}
         checkpoint_name = _unsloth_vllm_checkpoint_name(reverter, name)
-        converter = None
-        if checkpoint_name != name:
-            converter = next(
-                (
-                    c
-                    for c in converters
-                    for key in (name, checkpoint_name)
-                    if c.rename_source_key(key)[1] is not None
-                ),
-                None,
-            )
+        converter = _unsloth_vllm_converter_of(reverter, name, checkpoint_name)
         if converter is None:
             yield checkpoint_name, tensor, param
         elif len(converter.source_patterns) == 1:
@@ -5246,6 +5325,25 @@ def _unsloth_vllm_iter_peft_merged(
     yield from _unsloth_vllm_checkpoint_names(
         model, _unsloth_vllm_iter_runtime(model, fix_name, keep_packed)
     )
+
+
+def _unsloth_vllm_persistent_buffers(model):
+    """Persistent buffers (Gemma 4 layer_scalar, e_score_correction_bias): vLLM loads them as weights."""
+    seen = set()
+    # Adapter state (VeRA's shared projections) is not a base weight; a tuner layer's base keeps its own.
+    for module in model.modules():
+        if getattr(module, "base_layer", None) is not None and hasattr(module, "get_base_layer"):
+            base_ids = {id(buffer) for buffer in module.get_base_layer().buffers()}
+            seen.update(id(b) for b in module.buffers() if id(b) not in base_ids)
+        elif getattr(module, "peft_config", None) is not None:
+            seen.update(id(b) for b in module._buffers.values() if b is not None)
+    for module_name, module in model.named_modules():
+        skip = getattr(module, "_non_persistent_buffers_set", ())
+        for name, buffer in module._buffers.items():
+            if buffer is None or name in skip or id(buffer) in seen:
+                continue
+            seen.add(id(buffer))
+            yield (f"{module_name}.{name}" if module_name else name), buffer
 
 
 @torch.no_grad()
@@ -5324,6 +5422,12 @@ def _unsloth_vllm_iter_runtime(
         else:
             tensor = param.data
         yield name, _unsloth_vllm_full_tensor(tensor), param
+    for full_name, buffer in _unsloth_vllm_persistent_buffers(model):
+        if unserved and full_name.startswith(unserved):
+            continue
+        name = full_name.removeprefix("base_model.model.").replace(".base_layer", "")
+        name = fix_name(_UNSLOTH_VLLM_MODULES_TO_SAVE.sub(".", name))
+        yield name, _unsloth_vllm_full_tensor(buffer), None
 
 
 @torch.no_grad()
@@ -9880,6 +9984,9 @@ def _unsloth_gkd_dense_head(model):
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     if not callable(get_output_embeddings):
         return None
+    # UNSLOTH_FSDP2_SHARD_REF: a held reference / teacher root keeps a DTensor head until gathered.
+    if getattr(model, "_unsloth_ref_hold_root", 0) and hasattr(model, "unshard"):
+        model.unshard()
     try:
         head = get_output_embeddings()
     except Exception:

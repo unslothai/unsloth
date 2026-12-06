@@ -3571,8 +3571,6 @@ def _fused_lora_skip_reason(
     reasons = []
     if lora_dropout != 0 and not _fast_lora.FUSED_LORA_DROPOUT:
         reasons.append(f"lora_dropout = {lora_dropout} with UNSLOTH_FUSED_LORA_DROPOUT=0")
-    if bias != "none":
-        reasons.append(f"bias = '{bias}'")
     if fsdp:
         reasons.append(
             "FSDP1 hands them shard views of the weights they read (UNSLOTH_FORCE_FUSED_LORA=1 "
@@ -5536,8 +5534,8 @@ class FastLlamaModel:
 
         if bias != "none":
             logger.warning_once(
-                f"Unsloth: bias = `none` is supported for fast patching. You are using bias = {bias}.\n"
-                f"Unsloth will patch all other layers, except LoRA matrices, causing a performance hit."
+                f"Unsloth: bias = {bias} trains the base layers' biases. Projections without a bias keep the\n"
+                f"fused LoRA kernels; projections with one use PEFT's forward, which is slower."
             )
 
         validate_init_lora_weights(init_lora_weights, model, r)
@@ -6081,11 +6079,11 @@ class FastLlamaModel:
         # views (#409). FSDP2 unshards each block before its forward; the wrap is re-checked once built.
         fused_lora_declined_for_fsdp = fsdp_will_wrap() and not fsdp2_keeps_fused_lora()
 
+        # PEFT's bias = "all" / "lora_only" only unfreezes existing base biases; the per-projection checks below
+        # keep any projection with a base bias on PEFT's forward, so the rest stay fused.
         if (
-            (lora_dropout == 0 or _fast_lora.FUSED_LORA_DROPOUT)
-            and bias == "none"
-            and not fused_lora_declined_for_fsdp
-        ):
+            lora_dropout == 0 or _fast_lora.FUSED_LORA_DROPOUT
+        ) and not fused_lora_declined_for_fsdp:
             for idx, layer in enumerate(model.model.model.layers):
                 if model_type != "falcon_h1":
                     # LoRAMLP.apply has no gate/down multiplier support yet, so falcon h1 is not patched for now.

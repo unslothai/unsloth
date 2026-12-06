@@ -772,6 +772,18 @@ def _gemv_env():
     return _GEMV_ENV
 
 
+_DECLINED = None  # (rows, weight) guards from .utils, which imports this module
+
+
+def _gemv_declined(X, packed, scale, global_scale):
+    global _DECLINED
+    if _DECLINED is None:
+        from .utils import _shim_rows_declined, _shim_weight_declined
+        _DECLINED = (_shim_rows_declined, _shim_weight_declined)
+    rows, weight = _DECLINED
+    return rows(X) or weight(packed) or weight(scale) or weight(global_scale)
+
+
 def _gemv_ok(X, packed, scale, global_scale):
     if _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
         return False
@@ -794,6 +806,9 @@ def _gemv_ok(X, packed, scale, global_scale):
         if _GEMV_OLD_TRITON:
             cap = min(cap, _GEMV_OLD_TRITON_MAX_ROWS)
     if not (0 < rows <= cap):
+        return False
+    # Fake / traced / functorch tensors have no real pointer: a launch failure would be remembered as a broken tile.
+    if _gemv_declined(X, packed, scale, global_scale):
         return False
     if _GEMV_BROKEN and _gemv_key(X, rows, packed, scale, global_scale) in _GEMV_BROKEN:
         return False

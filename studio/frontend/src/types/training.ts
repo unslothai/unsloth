@@ -26,3 +26,39 @@ export interface S3Config {
 export type DatasetFormat = "auto" | "alpaca" | "chatml" | "sharegpt" | "raw";
 export type GradientCheckpointing = "none" | "true" | "unsloth" | "mlx";
 export type GgufInt8Base = "auto" | "on" | "off";
+export type LoraBasePrecision =
+  | "default"
+  | "fp8"
+  | "fp8_block"
+  | "fp8_lora"
+  | "nvfp4"
+  | "mxfp4";
+export const LORA_BASE_PRECISIONS: readonly LoraBasePrecision[] = [
+  "default",
+  "fp8_lora",
+  "fp8",
+  "fp8_block",
+  "nvfp4",
+  "mxfp4",
+];
+export type QatScheme =
+  | "none"
+  | "int4"
+  | "int8"
+  | "int8-int4"
+  | "fp8-int4"
+  | "fp8-fp8"
+  | "nvfp4"
+  | "mxfp8"
+  | "cactus";
+export const QAT_SCHEMES: readonly QatScheme[] = [
+  "none",
+  "int4",
+  "int8",
+  "int8-int4",
+  "fp8-int4",
+  "fp8-fp8",
+  "nvfp4",
+  "mxfp8",
+  "cactus",
+];
