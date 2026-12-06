@@ -11089,15 +11089,13 @@ def _nvfp4_qat_linear_op():
     )
     from torchao.prototype.mx_formats.utils import hp_data_dims_to_swizzled_scale_dims_nvfp4
 
-    from ..kernels.nvfp4_fused_quant import to_nvfp4_fused
+    from ..kernels.nvfp4_fused_quant import nvfp4_amax, nvfp4_dequantize_fused, to_nvfp4_fused
 
     def quantize(t, per_tensor, swizzled):
         scale = None
         if per_tensor:
             from .qat_expert_stacks import nvfp4_nonzero_per_tensor_scale
-            scale = nvfp4_nonzero_per_tensor_scale(
-                per_tensor_amax_to_scale(torch.max(torch.abs(t)))
-            )
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(nvfp4_amax(t)))
         # One Triton pass, bit-identical to torchao's eager quantizer (UNSLOTH_NVFP4_FUSED_QUANT=0 keeps it).
         fused = to_nvfp4_fused(t, scale, swizzled)
         if fused is not None:
@@ -11126,6 +11124,12 @@ def _nvfp4_qat_linear_op():
     def per_tensor(t, like):
         scale = t.per_tensor_scale
         return like.new_ones((), dtype = torch.float32) if scale is None else scale.float()
+
+    def dequantize(qdata, scale, per_tensor_scale, has_per_tensor, swizzled, dtype):
+        # One Triton pass, bit-identical to NVFP4Tensor.dequantize; None keeps torchao's path below.
+        return nvfp4_dequantize_fused(
+            qdata, scale, per_tensor_scale if has_per_tensor else None, dtype, swizzled
+        )
 
     @torch.library.custom_op(name, mutates_args = (), schema = forward_schema)
     def forward(x, weight, bias, act_per_tensor, w_per_tensor, w_swizzled, w_triton, mm_dtype):
@@ -11185,6 +11189,8 @@ def _nvfp4_qat_linear_op():
         # GEMM output or dense weight is live while the activation dequantizes (full fine-tuning peak).
         x_dq = w_dq = None
         if need_w:
+            x_dq = dequantize(x_qdata, x_scale, x_per_tensor_scale, act_per_tensor, False, x_dtype)
+        if need_w and x_dq is None:
             x_dq = NVFP4Tensor(
                 x_qdata,
                 x_scale,
@@ -11193,6 +11199,10 @@ def _nvfp4_qat_linear_op():
                 per_tensor_scale = x_per_tensor_scale if act_per_tensor else None,
             ).dequantize(x_dtype)
         if need_x:
+            w_dq = dequantize(
+                w_qdata, w_scale, w_per_tensor_scale, w_per_tensor, w_swizzled, w_dtype
+            )
+        if need_x and w_dq is None:
             # Positional: the swizzle flag is `_is_swizzled_scales` in torchao 0.15, `is_swizzled_scales` later.
             w_dq = NVFP4Tensor(
                 w_qdata,
