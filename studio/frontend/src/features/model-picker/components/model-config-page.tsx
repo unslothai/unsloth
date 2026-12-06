@@ -2706,7 +2706,7 @@ function LoraAdapterRow({
     <div className="space-y-2" data-lora-adapter-row="">
       <div className={ROW_CLASS}>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS}>LoRA Adapter</span>
+          <span className={LABEL_CLASS_WRAP}>LoRA Adapter</span>
           <InfoHint>{LORA_ADAPTER_HINT}</InfoHint>
         </div>
         <Select
@@ -2725,7 +2725,13 @@ function LoraAdapterRow({
             aria-label="Add a LoRA adapter GGUF"
           >
             <SelectValue
-              placeholder={available.length === 0 ? "None found" : "Add adapter"}
+              placeholder={
+                available.length > 0
+                  ? "Add adapter"
+                  : choices.length > 0
+                    ? "All attached"
+                    : "None found"
+              }
             />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
