@@ -1024,10 +1024,13 @@ def _restore_offloaded_replicated(
     next prepare_gguf_int8 decides again on each rank's own device. Otherwise rank 0 (home == shard device) kept
     int8 plus both copies of the weight while the other ranks ran the packed path, and a compiled forward on
     cuda:LOCAL_RANK read codes left on cuda:0."""
-    try:
-        from .gguf_packed import _GGUF_OFFLOADED_LAYERS, _restore_gguf_packed
-    except ImportError:
+    # Packed GGUF layers exist only once gguf_packed is loaded; importing it here pulls in the kernel stack and
+    # unsloth_zoo's device probe, which raises on CPU-only ranks.
+    gguf_packed = sys.modules.get(__name__.rpartition(".")[0] + ".gguf_packed")
+    if gguf_packed is None:
         return []
+    _GGUF_OFFLOADED_LAYERS = gguf_packed._GGUF_OFFLOADED_LAYERS
+    _restore_gguf_packed = gguf_packed._restore_gguf_packed
     ids = {id(p) for p in params}
     layers = []
     for module in model.modules():
