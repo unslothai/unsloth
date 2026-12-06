@@ -636,12 +636,20 @@ def test_scan_checkpoints_reports_adapter_size_for_the_export_estimate(
     assert metadata["adapter_bytes"] == (run_dir / weights_name).stat().st_size
 
 
-def test_scan_checkpoints_skips_adapter_size_for_a_broken_weights_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "weights",
+    [(10**12).to_bytes(8, "little") + b"{}", (2).to_bytes(8, "little") + b"[]"],
+    ids = ["oversized_header", "non_object_header"],
+)
+def test_scan_checkpoints_skips_adapter_size_for_a_broken_weights_file(
+    tmp_path, monkeypatch, weights
+):
     outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
     run_dir = outputs_dir / "broken-run"
     run_dir.mkdir()
     (run_dir / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA", "r": 8}))
-    (run_dir / "adapter_model.safetensors").write_bytes((10**12).to_bytes(8, "little") + b"{}")
+    (run_dir / "adapter_model.safetensors").write_bytes(weights)
     [(_, _, metadata)] = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
     assert metadata["peft_type"] == "LORA"
     assert "adapter_params" not in metadata and "adapter_bytes" not in metadata
+    assert checkpoints_module.adapter_weight_stats(run_dir) == (None, None)

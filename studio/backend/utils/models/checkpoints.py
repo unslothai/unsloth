@@ -277,6 +277,8 @@ def adapter_weight_stats(adapter_dir: Path) -> Tuple[Optional[int], Optional[int
                 if header_len <= 0 or header_len > min(size - 8, _SAFETENSORS_HEADER_MAX):
                     return None, None
                 header = json.loads(f.read(header_len))
+            if not isinstance(header, dict):
+                return None, None
             params = 0
             for key, entry in header.items():
                 if key == "__metadata__" or not isinstance(entry, dict):
