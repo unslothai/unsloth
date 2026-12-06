@@ -285,7 +285,6 @@ def test_own_gate_flag_without_apply_gate_stays_per_adapter():
 
 
 def _half_dtype():
-    """A half compute dtype with a grouped GEMM here (shows an fp32 upcast); skip without one."""
     for half in (torch.bfloat16, torch.float16):
         if DEVICE.type == "cuda" and half == torch.bfloat16 and not torch.cuda.is_bf16_supported():
             continue
@@ -295,8 +294,6 @@ def _half_dtype():
 
 
 def test_unflagged_deepseek_v41_experts_stay_per_adapter(monkeypatch):
-    """Unsloth's DeepSeek-V4.1 experts before Zoo flags them (loaded through transformers' auto classes) gate and
-    combine in fp32 in their own forward; grouped mode would run both in half precision, so they stay per adapter."""
     modeling = pytest.importorskip("unsloth.models.deepseek_v41.modeling")
     from unsloth.models.deepseek_v41.configuration import DeepseekV41Config
 
@@ -320,8 +317,6 @@ def test_unflagged_deepseek_v41_experts_stay_per_adapter(monkeypatch):
 
 
 class _Fp32ReferenceExperts(_ClampedExperts):
-    """Declares only Zoo's fp32-reference flag (grouped mode then combines routes in fp32)."""
-
     _unsloth_moe_fp32_reference = True
 
     def __init__(self):
@@ -346,7 +341,6 @@ def test_fp32_reference_flag_alone_gates_in_fp32(monkeypatch):
 
 
 def test_fp8_experts_are_not_grouped():
-    """FP8Experts keep raw float8 stacks with their scales beside them: refused before the probe runs."""
     dtype = _dtype()
     base = _ClampedExperts()
     base._unsloth_own_apply_gate = True
@@ -366,8 +360,6 @@ def test_fp8_experts_are_not_grouped():
 
 
 def test_grouped_dequant_plan_sees_the_experts_module(monkeypatch):
-    """Zoo's 4-bit dequant chunking (Inkling-2's scratch fraction, UNSLOTH_MOE_DEQUANT_MAX_MB) keys on the experts
-    module, as in its single-job forward."""
     dtype = _dtype()
     moe_utils = ml._zoo_moe_utils()
     if moe_utils is None:

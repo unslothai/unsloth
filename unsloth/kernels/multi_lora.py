@@ -995,8 +995,6 @@ def _in_backward() -> bool:
 
 
 def _saving_for_checkpoint() -> bool:
-    """A non-reentrant checkpoint (or offload) hook is packing this forward's saved tensors: a retry would leave the
-    failed pass's saves in its count and the recompute would not match."""
     if not torch.is_grad_enabled():
         return False
     top = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
@@ -1051,7 +1049,6 @@ def _fp32_reference(base) -> bool:
 
 
 def _dequant_plan_kwargs(moe_utils, base) -> dict:
-    """experts_module for Zoo's _selective_dequant_plan when this Zoo takes it."""
     plan = moe_utils._selective_dequant_plan
     takes = _DEQUANT_PLAN_TAKES_MODULE.get(plan)
     if takes is None:
@@ -1284,9 +1281,7 @@ class MultiLoraExperts(nn.Module):
             return f"LoRA on {self.parameter_names}"
         if "GptOss" in type(base).__name__ or getattr(base, "is_concatenated", True) is False:
             return "interleaved gate_up_proj"
-        # Own-gate experts (Zoo's flag) run their _apply_gate here, as Zoo's single-job forward does. Unflagged
-        # experts need an act_fn: without Zoo's flags (DeepSeek-V4.1 loaded before Zoo patched it) the fp32 gate
-        # and combine their own forward runs would be lost.
+        # Unflagged experts need an act_fn: DeepSeek-V4.1 before Zoo flags it has none, so its fp32 gate is lost.
         flagged = _own_gate_flagged(base)
         if flagged and not callable(getattr(base, "_apply_gate", None)):
             return "a custom gate"
@@ -1430,7 +1425,6 @@ class MultiLoraExperts(nn.Module):
         base = self.base_layer
         plan = None
         if moe_utils._moe_recompute_enabled(base.gate_up_proj, dtype = dtype):
-            # experts_module: the experts' 4-bit dequant chunking (Inkling-2) and UNSLOTH_MOE_DEQUANT_MAX_MB.
             plan = moe_utils._selective_dequant_plan(
                 (base.gate_up_proj, base.down_proj),
                 counts,
@@ -1528,8 +1522,7 @@ class MultiLoraExperts(nn.Module):
                 # Handled after the except so the failed pass's tensors are freed first.
                 out_of_memory = True
             if out_of_memory:
-                # Grouped mode keeps more scratch than one adapter at a time: a long batch that does not fit
-                # runs per adapter, and so does every later batch (a checkpoint replays the same path).
+                # Grouped needs more scratch than per adapter, so the switch is permanent for later batches too.
                 self.mode = self.peft_mode
                 MULTI_LORA_MOE_STATS["grouped_fallbacks"] += 1
                 _warn_once(

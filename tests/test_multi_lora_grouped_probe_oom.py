@@ -145,8 +145,6 @@ def test_unfinished_forward_holds_the_reprobe(monkeypatch):
 
 
 def test_grouped_out_of_memory_on_a_later_batch_falls_back(monkeypatch):
-    """Grouped mode keeps more scratch than one adapter at a time: a later batch that runs out of memory there
-    runs per adapter, and the layer stays per adapter (a checkpoint replay takes the same path)."""
     experts, args = _stub_grouped(monkeypatch, lambda self, *a: None)
     first = experts(*args)
     assert experts.mode == "grouped" and torch.equal(first, args[0] * 7.0)
@@ -165,8 +163,7 @@ def test_grouped_out_of_memory_on_a_later_batch_falls_back(monkeypatch):
 
 @pytest.mark.parametrize("reentrant", [False, True])
 def test_grouped_out_of_memory_under_checkpoint(monkeypatch, reentrant):
-    """A non-reentrant checkpoint counts the failed pass's saved tensors, so its recompute would not match: the OOM
-    is raised there. A reentrant one saves nothing in its first pass and falls back."""
+    """Non-reentrant checkpoints re-raise OOM (failed saves would skew their recompute); reentrant ones fall back."""
     from torch.utils.checkpoint import checkpoint
 
     experts, (hidden, index, weights) = _stub_grouped(monkeypatch, lambda self, *a: None)
