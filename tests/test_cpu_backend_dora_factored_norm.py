@@ -120,15 +120,15 @@ def _cpu_probe(env_update = None):
     for name in ("xpu", "npu"):
         try:
             if getattr(torch, name).is_available():
-                pytest.skip(f"{name} host: hiding CUDA leaves that accelerator selected")
+                pytest.skip(reason = f"{name} host: hiding CUDA leaves that accelerator selected")
         except Exception:
             pass
     probe, out = _probe(env_update or {})
     if probe is None and "ROCm" in out.stderr:
-        pytest.skip("ROCm runtime host without a ROCm torch keeps its install hint")
+        pytest.skip(reason = "ROCm runtime host without a ROCm torch keeps its install hint")
     assert probe is not None, out.stderr[-3000:]
     if probe["device_type"] != "cpu":
-        pytest.skip(f"CPU backend not selected (device {probe['device_type']})")
+        pytest.skip(reason = f"CPU backend not selected (device {probe['device_type']})")
     return probe
 
 
