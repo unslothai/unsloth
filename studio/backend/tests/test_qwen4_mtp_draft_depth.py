@@ -197,7 +197,6 @@ def _priced_at(tmp_path, model_id, n):
 
 
 def test_qwen4_launch_and_pricing_share_the_default_depth(tmp_path, monkeypatch):
-    # The fixture has no experts, so it prices like a dense in-file head; Qwen4 (MoE) keeps the copies.
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     depth, charged = _launched_and_priced(tmp_path / "default", Q4)
     assert depth == QWEN4_N

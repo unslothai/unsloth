@@ -4919,9 +4919,7 @@ def _kv_step_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def _mtp_slot_pick(cands: Sequence[tuple[int, int]], goal: int) -> int:
-    """Slot count for the drafter slot cut from (slots, context reached) pairs, most slots first:
-    context first, so more slots only when they cost no context or reach ``goal`` already; with
-    no goal, the most slots."""
+    """Most slots that reach the best context or ``goal`` (with no goal, the most slots)."""
     if not cands:
         return 0
     best = max(c for _s, c in cands)
@@ -5082,8 +5080,7 @@ def _drafter_file_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
 
 
 _REASONING_SLOT_CTX_FLOOR = 32768
-# Largest planned spill share of the weights still counted as on the GPU for a dense / hybrid in-file MTP head at
-# the reasoning floor; between the measured 4.2% (MTP pays) and 7.9% (it no longer does) on a T4.
+# Max reasoning-floor spill share where a dense / hybrid MTP head still pays (T4: 4.2% pays, 7.9% does not).
 _SMALL_SPILL_MTP_FRAC = 0.06
 _REASONING_SPILL_HOST_SHARE = 0.85
 
@@ -6407,9 +6404,7 @@ def _child_spec_env(
 _TARGET_ROLLBACK_SPEC_TYPES = frozenset(
     {"mtp", "draft-mtp", "draft-eagle3", "draft-dflash", "draft-dspark"}
 )
-# llama.cpp rolls these back by replaying kept tokens over one state (cparams.rs_replay, llama-context.cpp,
-# same in b12966 and b13016), so a draft adds no recurrent-state copies; other rollback archs (nemotron_h,
-# lfm2, lfm3, ...) keep n_rs_seq snapshots per sequence.
+# Archs that roll back by token replay (rs_replay): a draft adds no recurrent-state copies; others keep n_rs_seq snapshots.
 _RS_REPLAY_ARCHS = frozenset(
     {
         "qwen35",
@@ -8572,9 +8567,8 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
-# "on" prices rollback copies of the recurrent state for a dense / hybrid target's in-file MTP head again.
+# "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
-# "off" lets Auto keep the most slots the drafter fits at, even when fewer slots keep more context.
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
 _MOE_SPILL_UBATCH_ENV = "UNSLOTH_MOE_SPILL_UBATCH"
 _MOE_SWITCH_ON = frozenset({"1", "on", "true", "yes", "force"})
@@ -29240,7 +29234,6 @@ class LlamaCppBackend:
                 _pin_for_cache_kwargs: Optional[dict] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
-                # MiB the Auto walk planned onto host RAM to reach a reasoning model's floor (None: no such spill).
                 _walk_floor_spill_mib: Optional[float] = None
                 _shared_gpus = frozenset()
                 _integrated_gpus = frozenset()
@@ -29908,9 +29901,7 @@ class LlamaCppBackend:
                         and getattr(self, "_architecture", None) in _RS_REPLAY_ARCHS
                         and _moe_switch(_MTP_ROLLBACK_RESERVE_ENV) != "on"
                     ):
-                        # A dense replay-arch target's in-file MTP head allocates no rollback copies
-                        # (prebuilt b12966, Qwen3.8-27B on a T4: RS buffer 150 -> 160 MiB with MTP 2 at
-                        # 1 slot), so pricing them over-reserved ~300 MiB a slot and stood MTP down.
+                        # Dense replay-arch in-file MTP heads allocate no rollback copies (b12966): pricing them stood MTP down.
                         _target_rollback = False
 
                     # Effective draft depth follows what the child runs on: extras depth wins
@@ -30849,11 +30840,9 @@ class LlamaCppBackend:
                             )
 
                         def _slot_ctx_reach(n: int, budget: float, s: int, ckpts: int) -> int:
-                            """Context the drafter plan reaches at s slots, capped only by the native
-                            window, at the lightest type the KV step may pick (else the set type)."""
+                            """Context reached at s slots, native-window capped, at the lightest KV type the step may pick."""
                             if explicit_ctx:
                                 return 0
-                            # The KV step's own gate (below), less its target.
                             _types = (
                                 _KV_STEP_TYPES
                                 if (
@@ -31025,7 +31014,6 @@ class LlamaCppBackend:
                         # ctx less one-slot trim; extras --parallel kept, env twin scrubbed.
                         if _target_fits_somewhere and not _both_fit_somewhere and _slots_reducible:
                             _mtp_slots = _mtp_slots_ctx = 0
-                            # Every slot count that keeps the drafter, most slots first.
                             _slot_cands = []
                             for _s in range(n_parallel - 1, 0, -1):
                                 _keep = 1 - (
@@ -31046,9 +31034,6 @@ class LlamaCppBackend:
                                         )
                                     break
                             if _slot_cands:
-                                # Context first: a slot is kept only when it costs no context
-                                # or the context already reaches the Auto / requested target,
-                                # both judged uncapped at the KV type the step can reach.
                                 _slot_goal = (
                                     0
                                     if _moe_switch(_MTP_SLOTS_CTX_FIRST_ENV) == "off"
@@ -31328,8 +31313,7 @@ class LlamaCppBackend:
                     elif gpus and self._can_estimate_kv() and effective_ctx > 0:
 
                         def _floor_spill_is_small(spill_mib: Optional[float]) -> bool:
-                            """A dense / hybrid in-file MTP head's reasoning-floor spill small enough that the
-                            fitter keeps nearly every layer and MTP still pays (_SMALL_SPILL_MTP_FRAC)."""
+                            """Floor spill small enough that a dense / hybrid MTP head still pays (_SMALL_SPILL_MTP_FRAC)."""
                             return bool(
                                 spill_mib is not None
                                 and self._nextn_predict_layers
@@ -32687,8 +32671,6 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and (_refit is None or _refit[0] < _REASONING_SLOT_CTX_FLOOR)
                             ):
-                                # The floor was reached with weights on the host; on the GPU alone the
-                                # cut slots would hold less than the floor, so the floor plan stays.
                                 gpu_indices, use_fit, n_parallel, _effective_ubatch = _pre_slot_cut
                                 logger.info(
                                     "Keeping --fit on at context %d: fully on the GPU this reasoning "
@@ -32699,7 +32681,7 @@ class LlamaCppBackend:
                                     _REASONING_SLOT_CTX_FLOOR,
                                 )
                             else:
-                                # Explicit contexts are never rewritten; otherwise the re-fit is the answer, up or down, since any other context was never priced for the final slots
+                                # Explicit contexts are never rewritten; else take the re-fit, up or down (others were never priced at the final slots).
                                 if _refit is not None and not explicit_ctx:
                                     if _refit[0] != effective_ctx:
                                         logger.info(
@@ -32709,7 +32691,6 @@ class LlamaCppBackend:
                                             n_parallel,
                                         )
                                     effective_ctx, gpu_indices = _refit
-                                # After the re-fit, so it names the context that launches.
                                 logger.info(
                                     "Serving slots reduced %d -> %d to keep the model on GPU "
                                     "(avoid --fit offload) at context %d.",
@@ -32717,7 +32698,7 @@ class LlamaCppBackend:
                                     n_parallel,
                                     effective_ctx,
                                 )
-                                # Largest context across every card at the final slot count, matching best_cap; not a hardware max, since a larger request can reduce slots further
+                                # Largest context on any card at the final slot count, as best_cap: not a hardware max (a larger request can cut slots).
                                 _ceiling = (
                                     _refit if len(_plan_gpus) == len(gpus) else _largest_ctx(gpus)
                                 )
@@ -35684,7 +35665,6 @@ class LlamaCppBackend:
                                 gpu_memory_mode != "manual" and _placement_verdict_partial
                             ),
                         )
-                        # A reasoning floor reached with a small planned spill keeps the head (_SMALL_SPILL_MTP_FRAC).
                         and not (
                             _walk_floor_spill_mib is not None
                             and self.n_moe_layers <= 0

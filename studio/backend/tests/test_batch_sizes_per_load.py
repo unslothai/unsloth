@@ -584,10 +584,6 @@ def test_the_recorded_micro_batch_is_derived_from_the_slots_that_launched():
         and isinstance(node.func, ast.Name)
         and node.func.id == "_ubatch_for_slots"
     ]
-    # Twenty: sizing, embedding / host-RAM slot clamps, split pricing, fit-time reduction, cut pin
-    # split check, MoE spill raise + partial raise, Inkling 2 resident raise + --fit on margin,
-    # post-launch record, four drafter-probe steps, drafter slot context reach, GPU-abandon restore,
-    # drafterless retry, reasoning spill-floor slot pricing, floor spill priced at the floor's slots.
     assert len(calls) == 20, f"expected twenty re-derivations, found {len(calls)}"
     # the record must not reuse the sizing pass's value
     compact = "".join(src.split())

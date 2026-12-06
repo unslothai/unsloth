@@ -86,7 +86,6 @@ SLIDING_WINDOW = {
 def _f16_kv(monkeypatch):
     # These fixtures price slot reduction at f16; the KV step would buy the context instead.
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
-    # The expected contexts price the MTP head's rollback copies, which a replay arch no longer pays.
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
 
 
