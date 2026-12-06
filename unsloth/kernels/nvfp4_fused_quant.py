@@ -122,7 +122,8 @@ if triton is not None:
         normal = (((exp + 120) << 23) | (man << 20)).to(tl.float32, bitcast = True)
         scale = tl.where(exp == 0, man.to(tl.float32) * 0.001953125, normal)
         scale = tl.where((b & 127) == 127, float("nan"), scale)
-        scale = tl.where((b & 128) != 0, -scale, scale)
+        # Sign as a bit, not a negation: Triton before 3.8 lowers -x to 0 - x, turning code 0x80 (-0.0) into +0.0.
+        scale = (scale.to(tl.int32, bitcast = True) | ((b & 128) << 24)).to(tl.float32, bitcast = True)
         if HAS_PTS:
             scale = tl.load(pts_ptr) * scale
         v0 = _e2m1_value(packed & 15)

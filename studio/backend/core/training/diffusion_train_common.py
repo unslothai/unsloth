@@ -768,9 +768,15 @@ def dit_fp16_compile_ok(resolved_family: str) -> bool:
         return False
     try:
         import torch
+
         if not torch.cuda.is_available() or torch_is_rocm():
             return False
-        return tuple(torch.cuda.get_device_capability())[:2] >= DIT_FP16_COMPILE_MIN_CAPABILITY
+        if tuple(torch.cuda.get_device_capability())[:2] < DIT_FP16_COMPILE_MIN_CAPABILITY:
+            return False
+        # Windows without Triton / MSVC headers: a missing compiler kills step 1 past suppress_errors.
+        from core.inference.diffusion_speed import torch_compile_runtime_available
+
+        return bool(torch_compile_runtime_available())
     except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the eager path
         return False
 

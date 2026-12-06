@@ -554,6 +554,7 @@ def test_without_the_reason_the_pipeline_keeps_the_torchao_hosted_load(
 
 def test_a_stub_torchao_load_whose_hosted_read_fails_says_so(monkeypatch, release, tmp_path):
     monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
+    torchao_loads: list = []
     with pytest.raises(RuntimeError, match = "no torchao"):
         _pipeline(
             monkeypatch,
@@ -561,7 +562,9 @@ def test_a_stub_torchao_load_whose_hosted_read_fails_says_so(monkeypatch, releas
             tmp_path,
             reason = R.RDNA_H3_IMAGE_W8A8_REASON,
             torchao = False,
+            torchao_loads = torchao_loads,
         )
+    assert torchao_loads == []
 
 
 @pytest.mark.parametrize(
@@ -832,6 +835,7 @@ def test_a_stub_load_that_streams_names_the_placement(monkeypatch, release, tmp_
         "plan_placement",
         lambda **k: dataclasses.replace(real_plan(**k), placement = h3i.PLACE_STREAM),
     )
+    torchao_loads: list = []
     with pytest.raises(RuntimeError, match = "need a resident DiT") as err:
         _pipeline(
             monkeypatch,
@@ -839,5 +843,8 @@ def test_a_stub_load_that_streams_names_the_placement(monkeypatch, release, tmp_
             tmp_path,
             reason = R.RDNA_H3_IMAGE_W8A8_REASON,
             torchao = False,
+            torchao_loads = torchao_loads,
         )
     assert "no torchao" in str(err.value)
+    # Refusal must come before the 33 GB hosted torchao read
+    assert torchao_loads == []

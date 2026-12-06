@@ -1033,6 +1033,89 @@ def test_generate_oom_retry_frees_kept_codes(monkeypatch, fake):
     assert calls == [True, False]
 
 
+def _kept_codes_model():
+    m = _packed_linear()
+    m.mxfp4_quant_state()._codes()
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    return m, model
+
+
+def _oom_once(m, calls):
+    def generate():
+        calls.append("_unsloth_gguf_int8_codes" in m.__dict__)
+        if len(calls) == 1:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return "ok"
+
+    return generate
+
+
+@pytest.mark.parametrize("graphs", [False, True])
+def test_eager_generate_oom_retry_frees_kept_codes(monkeypatch, fake, graphs):
+    # Plain training-time generate() and eager rollouts decode without graphs (or on a model that cannot graph).
+    from unsloth.models import _decode_graphs as dg
+
+    m, model = _kept_codes_model()
+    calls = []
+    monkeypatch.setattr(dg, "graphable", lambda model: False)
+    monkeypatch.setattr(dg, "release_for_training", lambda model, force = False: None)
+    monkeypatch.setattr(dg, "_empty_cache", lambda: None)
+    with gp.keep_gguf_int8_codes():
+        assert dg.generate_with_fallback(model, _oom_once(m, calls), graphs, (), {}) == "ok"
+    assert calls == [True, False]
+
+
+def test_eager_generate_oom_without_codes_still_raises(monkeypatch, fake):
+    from unsloth.models import _decode_graphs as dg
+
+    m = _packed_linear()
+    calls = []
+    monkeypatch.setattr(dg, "_empty_cache", lambda: None)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        dg.generate_with_fallback(nn.ModuleList([_Lora(m)]), _oom_once(m, calls), False, (), {})
+    assert calls == [False]
+
+
+def test_fastmodel_oom_redo_frees_kept_codes(monkeypatch, fake):
+    # FastModel (Gemma 3 / 4, Qwen3-VL, Qwen3.5, Mistral 3) redoes an out-of-memory call through redo_eagerly.
+    from unsloth.models import _generic_decode_graphs as gg
+
+    m, model = _kept_codes_model()
+    monkeypatch.setattr(gg, "release", lambda model: None)
+    monkeypatch.setattr(gg.G, "_empty_cache", lambda: None)
+    with gp.keep_gguf_int8_codes():
+        gg.redo_eagerly(model)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+    # An eager call is redone only when it has kept codes to free.
+    m, model = _kept_codes_model()
+    assert not gg.redoable(model, {"streamer": object()}, graphed = True)
+    assert gg.redoable(model, {}, graphed = False)
+    with gp.keep_gguf_int8_codes():
+        gg.redo_eagerly(model, graphed = False)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+    assert not gg.redoable(model, {}, graphed = False)
+
+
+@pytest.mark.parametrize("attr", ["module", "policy"])
+def test_wrapped_model_reprepared_after_an_oom_still_drops(monkeypatch, fake, attr):
+    # DDP (.module) / PPO's PolicyAndValueWrapper (.policy): the rollout frees the codes of the inner model on an
+    # OOM, then for_training prepares the wrapper; the next drop on the inner model must still free them.
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    m = _packed_linear(prepared = False)
+    inner = nn.ModuleList([_Lora(m)])
+    wrapper = nn.Module()
+    setattr(wrapper, attr, inner)
+    assert gp.prepare_gguf_int8(inner) == 1
+    gp.drop_gguf_int8_codes(inner, force = True)
+    assert gp.prepare_gguf_int8(wrapper) == 1
+    assert "_unsloth_gguf_int8_codes" in m.__dict__
+    gp.drop_gguf_int8_codes(inner)
+    assert (
+        "_unsloth_gguf_int8_codes" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
+    )
+
+
 def test_dtensor_like_weights_are_refused(monkeypatch):
     from unsloth.kernels import int8_lora
 
@@ -1096,3 +1179,125 @@ def test_other_device_move_goes_straight_from_host_ram(monkeypatch, fake):
         "_unsloth_gguf_int8_codes" not in m.__dict__
         and m.__dict__["_unsloth_gguf_int8_ok"] is False
     )
+
+
+def _fail_restore(monkeypatch, times):
+    """The blocks' copy back to the GPU runs out of memory `times` times (None: always)."""
+    real_to = torch.Tensor.to
+    left = [times]
+
+    def to(self, *args, **kwargs):
+        if kwargs.get("copy") and (left[0] is None or left[0] > 0):
+            if left[0] is not None:
+                left[0] -= 1
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return real_to(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", to)
+
+
+def test_rollout_restore_oom_frees_the_kept_codes(monkeypatch, fake):
+    # No room for the blocks beside the kept codes: the codes go (as outside a rollout), then the blocks come back.
+    m = _really_offloaded(monkeypatch, _packed_linear())
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    _fail_restore(monkeypatch, 1)
+    with gp.keep_gguf_int8_codes():
+        gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_int8_codes" not in m.__dict__
+    assert (
+        "_unsloth_gguf_packed_home" not in m.__dict__ and "_unsloth_gguf_int8_ok" not in m.__dict__
+    )
+
+
+def test_restore_oom_leaves_the_layer_on_the_int8_path(monkeypatch, fake):
+    # A layer whose blocks could not come back keeps the int8 path (it reads them in host RAM), not the packed one.
+    m = _really_offloaded(monkeypatch, _packed_linear())
+    model = nn.ModuleList([_Lora(m)])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    _fail_restore(monkeypatch, None)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        gp.drop_gguf_int8_codes(model)
+    assert "_unsloth_gguf_packed_home" in m.__dict__
+    assert m.__dict__.get("_unsloth_gguf_int8_ok") is True
+    assert type(m.mxfp4_quant_state()) is gp.GgufInt8PackedState
+    assert model.__dict__.get(gp._GGUF_INT8_MARKED) is True
+
+
+def test_inference_switch_frees_every_layers_codes_before_restoring(monkeypatch, fake):
+    ms = [_really_offloaded(monkeypatch, _packed_linear()) for _ in range(2)]
+    model = nn.ModuleList([_Lora(m) for m in ms])
+    model.__dict__[gp._GGUF_INT8_MARKED] = True
+    real = gp._restore_gguf_packed
+    seen = []
+
+    def restore(module, *args, **kwargs):
+        seen.append(["_unsloth_gguf_int8_codes" in m.__dict__ for m in ms])
+        return real(module, *args, **kwargs)
+
+    monkeypatch.setattr(gp, "_restore_gguf_packed", restore)
+    gp.drop_gguf_int8_codes(model)
+    assert seen and all(not any(s) for s in seen)
+
+
+def test_int8_path_ignores_a_misshapen_out_buffer(fake):
+    # fast_swiglu_inference hands down_proj up[:, :, :hd]: narrower than the output when intermediate < hidden.
+    m = _offloaded(_packed_linear())
+    st = m.mxfp4_quant_state()
+    X = torch.randn(4, 256)
+    assert st._int8(X)
+    y = st.matmul(X, m.weight_packed, out = torch.empty(4, 7))
+    assert y.shape == (4, 256) and fake.calls[-1] == "fwd"
+
+
+def test_failed_move_keeps_the_layer_offloaded(monkeypatch, fake):
+    m = _really_offloaded(monkeypatch, _packed_linear())
+
+    def fail(self, *args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(nn.Module, "_apply", fail)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        m.to("meta")
+    assert "_unsloth_gguf_packed_home" in m.__dict__ and m in gp._GGUF_OFFLOADED_LAYERS
+
+
+def test_shared_graph_choice_outlives_the_offload(monkeypatch):
+    monkeypatch.setattr(gp, "_shared_graph_ops", lambda: types.SimpleNamespace(types = None))
+    monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
+    m = _packed_linear()
+    layer = nn.Module()
+    layer.proj = m
+    # Blocks in host RAM next to their int8 codes; they belong on cuda:0.
+    m.__dict__["_unsloth_gguf_packed_home"] = torch.device("cuda", 0)
+    gp.choose_shared_graph([layer], budget = 8)
+    assert m.__dict__["_unsloth_gguf_shared_choice"] is True
+    assert layer.__dict__["_unsloth_gguf_shared_graph"] is True
+    # Not shared while offloaded: the per-type path until the blocks are back.
+    assert m.__dict__["_unsloth_gguf_shared"] is False
+
+
+def test_offload_honours_the_cgroup_memory_limit(monkeypatch):
+    import psutil
+    from unsloth_zoo import memory_budget
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: types.SimpleNamespace(available = 1 << 40))
+    monkeypatch.setattr(memory_budget, "_cgroup_memory_bounds", lambda: (2 << 20, 1 << 20))
+    assert not gp._gguf_offload_host_ok(1 << 20, quiet = True)
+    assert gp._gguf_offload_host_ok(1 << 10, quiet = True)
+
+
+def test_declining_fused_lora_for_fsdp_raises_an_oom(monkeypatch, fake):
+    from unsloth.models import llama
+
+    m = _packed_linear()
+    attn = nn.Module()
+    attn.base = _Lora(m)
+    attn.apply_qkv = llama.apply_lora_qkv
+
+    def oom(model, force = False):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(gp, "drop_gguf_int8_codes", oom)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        llama._decline_fused_lora_for_fsdp(nn.ModuleList([attn]), reason = "test")

@@ -79,6 +79,10 @@ def _fake_mode(shape_env = None):
             torch.empty(1, device = "cuda")
     except Exception as error:
         pytest.skip(f"fake CUDA tensors unavailable: {error!r}")
+    # Allocation alone works on a CPU-only torch; slicing a fake CUDA tensor does not.
+    from tests._fake_cuda import require_fake_cuda_ops
+
+    require_fake_cuda_ops(mode)
     return mode
 
 
