@@ -389,19 +389,27 @@ def _probe_half_gram(key):
     return 1, _half_gram_config(kernel, gram), _half_gram_config(kernel, gram_epilogue)
 
 
-def _agree_half_gram(table, wanted, pg, device):
-    """One all_reduce (MIN): tile configs go in as (min, -max); a stack-list hash mismatch turns every stack off."""
+def _agree_half_gram(
+    table,
+    wanted,
+    pg,
+    device,
+    cards = 0,
+):
+    """One all_reduce (MIN): tile configs go in as (min, -max); a stack-list hash mismatch turns every stack off.
+    Returns whether every rank passed the same `cards` (stack layout inputs)."""
     import torch.distributed as dist
 
     keys = sorted(wanted, key = lambda key: (key[:3], key[3]))[:_HALF_GRAM_AGREE_SLOTS]
     wanted.clear()
     layout = zlib.crc32(repr([key[:3] for key in keys]).encode())
     fields = _HALF_GRAM_AGREE_FIELDS
-    payload = [-layout, layout, 0] + [0] * (fields * _HALF_GRAM_AGREE_SLOTS)
+    head = 5
+    payload = [-layout, layout, 0, -cards, cards] + [0] * (fields * _HALF_GRAM_AGREE_SLOTS)
     for i, key in enumerate(keys):
         ok, plain, epilogue = _probe_half_gram(key)
         locked = int(any(t in _HALF_GRAM_LOCKED for t in _half_gram_tuner_keys(key)))
-        payload[3 + i * fields : 3 + (i + 1) * fields] = [
+        payload[head + i * fields : head + (i + 1) * fields] = [
             ok,
             plain,
             -plain,
@@ -418,7 +426,7 @@ def _agree_half_gram(table, wanted, pg, device):
     kernel = _half_gram_kernel()
     for i, key in enumerate(keys):
         ok, plain, neg_plain, epilogue, neg_epilogue, neg_locked = out[
-            3 + i * fields : 3 + (i + 1) * fields
+            head + i * fields : head + (i + 1) * fields
         ]
         agreed = bool(usable and ok and plain >= 0 and epilogue >= 0)
         if agreed and neg_locked and (plain != -neg_plain or epilogue != -neg_epilogue):
@@ -438,7 +446,7 @@ def _agree_half_gram(table, wanted, pg, device):
             _HALF_GRAM_LOCKED.update(_half_gram_tuner_keys(key))
         if agreed and not _HALF_GRAM_AGREED_KERNEL:
             _HALF_GRAM_AGREED_KERNEL.append(kernel)
-    return table
+    return -out[3] == out[4]
 
 
 def _use_half_gram(Y, dtype):
@@ -701,6 +709,15 @@ def _chunk_layout(grads, ns_dtype):
                 start += 1
             out.append((chunk, count, m, n, device, dtype, stack_dtype))
     return out
+
+
+def _stacking(device, ns_dtype):
+    return (
+        device.type,
+        _stack_bytes(device),
+        _per_matrix_device(device),
+        str(_ns_dtype(device, ns_dtype)),
+    )
 
 
 def _per_matrix_device(device):
@@ -1118,13 +1135,15 @@ class UnslothMuon(torch.optim.Optimizer):
         state = self.__dict__.get("_half_gram_agreement")
         if state is None:
             state = self._half_gram_agreement = _half_gram_replicas({}, set())
-            state.groups = None
+            state.groups, state.same_cards = None, False
         return state
 
     def _agree_half_gram(self):
-        """Replicas must call this equally often or hang: same grads (DDP) mean the same stacks are wanted."""
+        """Replicas must call this equally often or hang. New stacks re-agree only when every replica stacks the same
+        way: DDP gives each the same grads, but stack caps follow the card."""
         state = self._half_gram_agreement
-        if state.groups == len(self.param_groups) and not state.wanted:
+        if state.groups == len(self.param_groups) and not (state.wanted and state.same_cards):
+            state.wanted.clear()
             return
         state.groups = len(self.param_groups)
         mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
@@ -1140,7 +1159,10 @@ class UnslothMuon(torch.optim.Optimizer):
             state.table.update(dict.fromkeys(state.wanted, False))
             state.wanted.clear()
             return
-        _agree_half_gram(state.table, state.wanted, pg, device)
+        cards = zlib.crc32(
+            repr(sorted({_stacking(p.device, self.ns_dtype) for p in params})).encode()
+        )
+        state.same_cards = _agree_half_gram(state.table, state.wanted, pg, device, cards)
         if dist.get_rank(pg) == 0 and any(state.table.values()):
             print(
                 f"Unsloth: Muon half-Gram agreed on {sum(state.table.values())} of {len(state.table)} stacks across {dist.get_world_size(pg)} replicas."

@@ -67,6 +67,9 @@ def _worker(rank, world, port, out, mode):
             M._graph_device = lambda device: True
             M._capturing_on = lambda device: False
             M._GRAPH_MAX_TOTAL_BYTES = 1024
+        if mode == "mixed_cards" and rank == 1:
+            # A smaller card's stack cap: one matrix per stack where rank 0 batches same-shaped weights.
+            M._stack_bytes = lambda device: 1
         M._half_gram_kernel = lambda: None if M._HALF_GRAM_BROKEN else kernel
         M._HALF_GRAM_MIN_ROWS = (("A100", 8),)
         M._HALF_GRAM_ROWS_BY_DEVICE.clear()
@@ -103,6 +106,10 @@ def _worker(rank, world, port, out, mode):
         layer = torch.nn.Linear(48, 16, bias = False)
         if mode in ("broken_later", "two_optimizers", "late_grad"):
             layer = torch.nn.Sequential(layer, torch.nn.Linear(16, 16, bias = False))
+        if mode == "mixed_cards":
+            layer = torch.nn.Sequential(
+                layer, torch.nn.Linear(16, 16, bias = False), torch.nn.Linear(16, 16, bias = False)
+            )
         if mode == "layouts":
             layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
         model = (
@@ -143,6 +150,8 @@ def _worker(rank, world, port, out, mode):
             model(torch.randn(8, 48, generator = g)).square().mean().backward()
             if mode == "late_grad" and step == 0:
                 params[1].grad = None
+            if mode == "mixed_cards" and step == 0:
+                params[2].grad = None
             opt.step()
             for other in opts:
                 other.step()
@@ -277,3 +286,10 @@ def test_a_weight_first_stepped_later_joins_the_agreement():
     rows = _spawn(2, "late_grad")
     assert all(r["same"] for r in rows), rows
     assert all(r["triton"] == (STEPS - 1) + (STEPS - 2) for r in rows), rows
+
+
+def test_replicas_with_other_stack_layouts_agree_on_a_later_weight_together():
+    """Rank 0 batches the late weight into a new stack, rank 1 reuses an agreed single stack: both agree, no hang."""
+    rows = _spawn(2, "mixed_cards")
+    assert rows[0]["triton"] == STEPS - 1, rows
+    assert rows[1]["triton"] == 3 * (STEPS - 1), rows
