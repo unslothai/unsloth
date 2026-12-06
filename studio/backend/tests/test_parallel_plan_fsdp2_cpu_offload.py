@@ -27,7 +27,7 @@ def _core_from_this_checkout(monkeypatch):
 
     monkeypatch.setattr(pp, "_core_file", _core_file)
     monkeypatch.setattr(pp, "_CORE_MODULES", {})
-    for key in ("UNSLOTH_FSDP2_CPU_OFFLOAD", "UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION"):
+    for key in ("UNSLOTH_FSDP2_CPU_OFFLOAD", "UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION", _UNITS):
         monkeypatch.delenv(key, raising = False)
     yield
 
@@ -136,6 +136,9 @@ def test_kill_switch_and_missing_fsdp2_keep_layer_split(monkeypatch):
         "layer_split"
     )
     monkeypatch.setenv("UNSLOTH_FSDP2_CPU_OFFLOAD", "0")
+    assert pp.plan({"parallel_mode": "auto"}, _host(), _model(*_BIG))["mode"] == "layer_split"
+    monkeypatch.delenv("UNSLOTH_FSDP2_CPU_OFFLOAD")
+    monkeypatch.setenv(_UNITS, "0")
     assert pp.plan({"parallel_mode": "auto"}, _host(), _model(*_BIG))["mode"] == "layer_split"
 
 

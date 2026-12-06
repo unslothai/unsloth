@@ -1090,15 +1090,13 @@ def _fsdp2_offload_fraction() -> float:
 
 
 def _fsdp2_cpu_offload_fit(model: dict, host: dict, gpus: list) -> Optional[dict]:
-    """{"host_gb", "gpu_gb"} when a full fine-tune that does not fit FSDP2's shards fits with Core's auto CPU
-    offload units, else None. The sharded estimate is weights + gradients + optimizer state over the world plus
-    activations and overhead on every GPU; Core keeps `fraction` of a GPU's free memory for the shards and moves
-    the trailing blocks over it to host RAM, so the rest must fit beside that budget. Host RAM is gated as Core's
-    parallel_auto._offload_plan gates streamed layers: 1.5x the bytes held on host plus 4 GiB, per local rank."""
+    """{"host_gb", "gpu_gb"} when a full fine-tune whose FSDP2 shards do not fit fits with Core's auto CPU offload
+    units, else None. Host RAM is gated like Core's parallel_auto._offload_plan streamed layers."""
     if model.get("mode") != "full":
         return None
     flag = str(os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD", "")).strip().lower()
-    if flag in _FALSY:
+    # The launcher keeps a server-set UNITS, so an explicit 0 there would leave the shards on the GPU.
+    if flag in _FALSY or str(os.environ.get(_FSDP2_OFFLOAD_UNITS_ENV, "")).strip() == "0":
         return None
     world = len(gpus)
     need = model.get("required_gb")
@@ -1111,8 +1109,7 @@ def _fsdp2_cpu_offload_fit(model: dict, host: dict, gpus: list) -> Optional[dict
     if _fits(shard, gpus):
         return None
     if need <= sum(g["free_gb"] for g in gpus) * _FIT_MARGIN:
-        # Layer split holds it across the GPUs, every step on the GPU: offloaded blocks step on the host and were
-        # measured far slower than Layer split.
+        # Layer split holds it with every step on the GPU, measured far faster than offloaded blocks.
         return None
     # need = S + F and shard = S / world + F, so the sharded bytes per GPU are (need - shard) / (world - 1).
     states = (need - shard) / (world - 1)
@@ -1121,9 +1118,8 @@ def _fsdp2_cpu_offload_fit(model: dict, host: dict, gpus: list) -> Optional[dict
         return None
     sm = _sm(gpus) if any(g.get("sm") is not None for g in gpus) else host.get("sm")
     if host.get("device") != "rocm" and (sm is None or sm < 8):
-        # No bfloat16: Core upcasts full fine-tuning weights to float32 (models/vision.py "Float16 full finetuning
-        # uses more memory"), and the offloaded float32 blocks step on the host: Layer split measured 3.75 s/step vs
-        # about 450 s/step for FSDP2 + auto CPU offload (2x T4, a 2.5B full fine-tune).
+        # No bfloat16: Core upcasts full fine-tuning to float32 and the offloaded blocks step on the host (2x T4,
+        # 2.5B: Layer split 3.75 s/step vs about 450 s/step).
         return None
     free = min(g["free_gb"] for g in gpus)
     budget = _fsdp2_offload_fraction() * free
@@ -1291,7 +1287,6 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             # Core keeps FSDP2 blocks gathered when the weights alone fit a card, ignoring optimizer state.
             env["UNSLOTH_FSDP2_LAYOUT"] = "sharded"
         if cpu_offload is not None:
-            # Core picks the fewest trailing blocks to keep in host RAM once the model is loaded.
             env[_FSDP2_OFFLOAD_UNITS_ENV] = "auto"
             notes.append(
                 f"FSDP2 keeps about {cpu_offload['host_gb']:.1f} GB of each GPU's share (its last decoder "
@@ -1479,8 +1474,6 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 )
             except ParallelPlanError:
                 pass
-        # Before Layer split's one process: FSDP2 with Core's auto CPU offload units, only when host RAM holds the
-        # offloaded blocks.
         offload_fit = (
             _fsdp2_cpu_offload_fit(model, host, gpus)
             if core.get(FSDP2) and not _fits(need, [largest])
@@ -1614,7 +1607,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         warnings.append(
             f"The model needs about {need:.1f} GB per GPU, which may not fit; FSDP2 shards it."
         )
-    # An FSDP2 request whose shards do not fit gets the CPU offload Automatic would plan, when host RAM holds it.
+    # An FSDP2 request whose shards do not fit gets the CPU offload Automatic would plan.
     offload_fit = (
         _fsdp2_cpu_offload_fit(model, host, gpus)
         if requested == FSDP2 and offload is None
