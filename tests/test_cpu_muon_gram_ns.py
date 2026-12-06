@@ -412,14 +412,25 @@ def test_cpu_bf16_opt_in_without_precision_api_is_float32(monkeypatch):
     assert torch.equal(out, _muon_step(X))
 
 
+def _stacked_and_single(X):
+    stacked = muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
+    single = torch.stack(
+        [muon.zeropower_via_newtonschulz(x, COEFFS, STEPS, EPS, torch.float32) for x in X]
+    )
+    return stacked, single
+
+
 @pytest.mark.parametrize("shape", [(3, 9, 17), (3, 16, 40), (3, 40, 16), (3, 24, 48), (3, 64, 192)])
 def test_cpu_bf16_opt_in_stack_matches_per_matrix(shape, monkeypatch):
     # State offload splits stacks into single matrices; the opt-in must give the same bits either way.
-    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
     X = torch.randn(*shape)
+    plain_stacked, plain_single = _stacked_and_single(X)
+    monkeypatch.setenv("UNSLOTH_CPU_MUON_BF16_NS", "1")
     with muon._auto_ns_dtype(True):
-        stacked = muon.zeropower_via_newtonschulz(X, COEFFS, STEPS, EPS, torch.float32)
-        single = torch.stack(
-            [muon.zeropower_via_newtonschulz(x, COEFFS, STEPS, EPS, torch.float32) for x in X]
-        )
-    assert torch.equal(stacked, single)
+        stacked, single = _stacked_and_single(X)
+    if torch.equal(plain_stacked, plain_single):
+        assert torch.equal(stacked, single)
+    else:
+        # This CPU's float32 bmm and mm kernels already round differently (AVX2-only runners, where oneDNN also
+        # ignores the bf16 request), so bits cannot match; stacked and single still agree to float32 rounding.
+        torch.testing.assert_close(stacked, single, rtol = 1e-5, atol = 1e-6)
