@@ -2065,7 +2065,7 @@ def _turing_host(monkeypatch, reason):
         "fp16_card_native_scheme",
         lambda _t, requested, family = None: "int8" if requested == "int8" else None,
     )
-    monkeypatch.setattr(dmod, "turing_auto_int8_reason", lambda _t, _family: reason)
+    monkeypatch.setattr(dmod, "turing_auto_int8_reason", lambda _t, _family, **_kw: reason)
 
 
 @pytest.mark.parametrize("request_", [None, "auto"])

@@ -300,6 +300,7 @@ def fp16_card_hosted_int8_planned_scheme(
     has_lora: bool = False,
     base: Optional[str] = None,
     cache_dir: Optional[str] = None,
+    dense_resident: Any = None,
 ) -> Optional[str]:
     """The native scheme the load will build on this fp16-only card, settled before any download the way the load
     settles it (an explicit pick, AUTO's measured Turing int8, or AUTO on a host the dense DiT does not fit:
@@ -322,7 +323,7 @@ def fp16_card_hosted_int8_planned_scheme(
             if speed_mode is not None and str(speed_mode).strip().lower() == "off":
                 return None
             if forces_offload or (
-                turing_auto_int8_reason(target, name) is None
+                turing_auto_int8_reason(target, name, dense_resident = dense_resident) is None
                 and small_host_hosted_int8_reason(fam, target, base = base, cache_dir = cache_dir)
                 is None
             ):

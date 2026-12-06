@@ -1621,12 +1621,54 @@ def fp16_card_fp8_scheme(
 _FAMILY_TURING_AUTO_INT8: dict[str, str] = _profile_table("turing_auto_int8", quant = True)
 
 
-def turing_auto_int8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None (AUTO keeps fp16)."""
+def turing_auto_int8_reason(
+    target: Any,
+    family: Optional[str],
+    *,
+    measured: bool = True,
+    dense_resident: Optional[Callable[[], bool]] = None,
+) -> Optional[str]:
+    """Reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None. ``measured``: the race may keep fp16,
+    only where ``dense_resident()`` proves the fp16 build resident (the race times resident GEMMs, not streaming)."""
     reason = _FAMILY_TURING_AUTO_INT8.get(str(family or "").strip().lower())
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
+    if (
+        measured
+        and dense_resident is not None
+        and _measured_dense_wins(target, family, (TQ_INT8,), dense = "fp16")
+    ):
+        try:
+            if dense_resident():
+                return None
+        except Exception:  # noqa: BLE001 - unproven fit keeps int8
+            pass
     return reason
+
+
+def _measured_dense_wins(target: Any, family: Optional[str], order: tuple, *, dense: str) -> bool:
+    try:
+        from .diffusion_precision_race import measured_decision
+        card = _smoke_cache_device_key(
+            str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
+        )
+        return measured_decision(card, family, order, fp8_gate = False, dense = dense).keep_bf16
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def turing_measured_fp16_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    if turing_auto_int8_reason(target, family, measured = False) is None:
+        return None
+    try:
+        from .diffusion_precision_race import measured_decision
+        card = _smoke_cache_device_key(
+            str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
+        )
+        decision = measured_decision(card, family, (TQ_INT8,), fp8_gate = False, dense = "fp16")
+    except Exception:  # noqa: BLE001
+        return None
+    return decision.reason if decision.keep_bf16 else None
 
 
 def fp16_card_native_host(target: Any, requested: Optional[str]) -> bool:
@@ -1968,6 +2010,8 @@ def _auto_scheme_order(
     device: Any,
     cap: tuple[int, int],
     base_repo: Optional[str] = None,
+    *,
+    measured: bool = True,
 ) -> tuple[str, ...]:
     """Schemes ``auto`` would try here, best first, before deny list and smoke probe; empty below every tier."""
     tier: tuple[str, ...] = ()
@@ -1999,7 +2043,110 @@ def _auto_scheme_order(
             order.append(scheme)
     if tuple(cap) == _SM103_CAP and key in _SM103_FP8_FIRST_FAMILIES:
         order = _sm103_order(order, key)
-    return tuple(order)
+    return _measured_order(tuple(order), family, device) if measured else tuple(order)
+
+
+def fp8_accuracy_gated(family: Optional[str]) -> bool:
+    """The family's fp8 output passed the accuracy gate against bf16 (the sm_103 fp8-first evidence)."""
+    return str(family or "").strip().lower() in _SM103_FP8_FIRST_FAMILIES
+
+
+def _measured_order(order: tuple[str, ...], family: Optional[str], device: Any) -> tuple[str, ...]:
+    """``order`` with fp8 moved first when the card's measured race says so; in-process verdict only, never allocates."""
+    try:
+        from .diffusion_precision_race import FP8, measured_decision
+        decision = measured_decision(
+            _smoke_cache_device_key(str(device)),
+            family,
+            order,
+            fp8_gate = fp8_accuracy_gated(family),
+        )
+    except Exception:  # noqa: BLE001
+        return order
+    if decision.first == FP8 and FP8 in order:
+        return (FP8,) + tuple(s for s in order if s != FP8)
+    return order
+
+
+def measured_auto_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    try:
+        from .diffusion_precision_race import measured_decision
+
+        if not dense_transformer_supported(target):
+            return None
+        cap = _target_capability(target)
+        if cap is None:
+            return None
+        device = str(getattr(target, "device", "cuda"))
+        card = _smoke_cache_device_key(device, getattr(target, "ordinal", None))
+        order = _ladder_order(family, device, cap)
+        decision = measured_decision(card, family, order, fp8_gate = fp8_accuracy_gated(family))
+    except Exception:  # noqa: BLE001
+        return None
+    return decision.reason
+
+
+def measured_verdict_applies(target: Any, family: Optional[str]) -> bool:
+    try:
+        from .diffusion_precision_race import active_verdict
+
+        if not dense_transformer_supported(target):
+            return False
+        card = _smoke_cache_device_key(
+            str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
+        )
+        verdict = active_verdict(card, family)
+        cap = _target_capability(target)
+        head = (
+            next(
+                (
+                    s
+                    for s in _ladder_order(family, str(getattr(target, "device", "cuda")), cap)
+                    if s in (TQ_INT8, TQ_FP8)
+                ),
+                None,
+            )
+            if cap is not None
+            else None
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    # Only a verdict that timed bf16 and the ladder's head replaces the capability rule.
+    return (
+        verdict is not None
+        and not verdict.advisory
+        and bool(verdict.times_ms.get("bf16"))
+        and head is not None
+        and bool(verdict.times_ms.get(head))
+    )
+
+
+def measured_keeps_bf16_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    try:
+        from .diffusion_precision_race import measured_decision
+
+        if not dense_transformer_supported(target):
+            return None
+        cap = _target_capability(target)
+        if cap is None:
+            return None
+        device = str(getattr(target, "device", "cuda"))
+        card = _smoke_cache_device_key(device, getattr(target, "ordinal", None))
+        order = _ladder_order(family, device, cap)
+        decision = measured_decision(card, family, order, fp8_gate = fp8_accuracy_gated(family))
+    except Exception:  # noqa: BLE001
+        return None
+    return decision.reason if decision.keep_bf16 else None
+
+
+def _ladder_order(family: Optional[str], device: Any, cap: tuple[int, int]) -> tuple[str, ...]:
+    order = _auto_scheme_order(family, device, cap, measured = False)
+    card = _smoke_cache_device_key(str(device))
+    # Before this process probes, the persisted table answers, so the first load keys like the race did.
+    persisted: dict = {}
+    if not any((s, card) in _SMOKE_CACHE for s in order):
+        persisted = _persisted_probe_table(card) or {}
+    return tuple(s for s in order if _SMOKE_CACHE.get((s, card), persisted.get(s, True)))
 
 
 def auto_scheme_candidates_cached(target: Any, family: Optional[str] = None) -> tuple[str, ...]:
