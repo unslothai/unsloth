@@ -191,7 +191,7 @@ def test_reduced_fp32_matmul_precision_keeps_the_direct_form(how, monkeypatch):
     """Reduced internal float32 matmul precision keeps tensors float32; the Gram recurrence would amplify it."""
     mkldnn = torch.backends.mkldnn
     if how == "mkldnn_bf16" and not hasattr(getattr(mkldnn, "matmul", None), "fp32_precision"):
-        pytest.skip("no per-backend fp32_precision in this torch")
+        pytest.skip(reason = "torch < 2.9 has no per-backend fp32_precision")
     monkeypatch.setattr(muon, "_GRAM_MIN_ROWS", 256, raising = False)
     saved = [
         (o, n, getattr(o, n))
