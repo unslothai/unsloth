@@ -1008,9 +1008,8 @@ def _drop_packed_state_caches(model, params):
 
 
 def _restore_offloaded_replicated(model, params):
-    """Packed GGUF blocks kept in host RAM and left replicated come back to their device as the layer's own
-    storage: _place_replicated would move them while the layer still counted as offloaded, so a rollout
-    would keep a second device copy as its "host" copy."""
+    """Offloaded packed blocks kept replicated come back as the layer's own storage: moved by _place_replicated
+    instead, a rollout would keep a second device copy as its "host" copy."""
     try:
         from .gguf_packed import _restore_gguf_packed
     except ImportError:

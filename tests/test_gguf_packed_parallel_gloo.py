@@ -751,9 +751,7 @@ def _case_int8_codes_on_shard(rank, world, tmp, path):
 
 
 def _case_replicated_offload_on_shard(rank, world, tmp, path):
-    """Blocks offloaded to host RAM next to their int8 codes and kept replicated (UNSLOTH_FSDP2_SHARD_PACKED=0):
-    shard_model brings them back as the layer's own storage, so a rollout copies nothing and keeps no second
-    copy as its host copy."""
+    """Offloaded blocks kept replicated (UNSLOTH_FSDP2_SHARD_PACKED=0) leave the offload in shard_model."""
     from unsloth_models_loader import load_models_module
 
     gp = _gp()
