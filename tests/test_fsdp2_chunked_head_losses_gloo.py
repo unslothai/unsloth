@@ -277,7 +277,8 @@ def _worker(rank, port, case, out_dir):
         result = {}
         if case.startswith("gkd"):
             teacher = _tiny(1, lora = False)
-            if not case.endswith("_fsdp1"):
+            # accelerate's prepare_model(evaluation_mode = True) leaves GKD's teacher replicated.
+            if not case.endswith(("_fsdp1", "_replicated_teacher")):
                 teacher = accelerator_module.fsdp2_prepare_model(accelerator, teacher)
             result = _gkd_case(rank, rr, model, teacher, accelerator)
         else:
@@ -299,7 +300,7 @@ def _run(case, tmp_path):
         return json.load(f)
 
 
-@pytest.mark.parametrize("case", ["gkd", "dpo"])
+@pytest.mark.parametrize("case", ["gkd", "gkd_replicated_teacher", "dpo"])
 def test_chunked_head_loss_matches_full_logits_under_fsdp2(case, tmp_path):
     r = _run(case, tmp_path)
     print(case, r)

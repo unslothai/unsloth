@@ -472,7 +472,19 @@ def fsdp2_gather_output_head(trainer, model):
     if getattr(plugin, "fsdp_version", 1) != 2:
         return False
     FSDPModule = _fsdp_module_class()
-    if FSDPModule is None or not isinstance(model, FSDPModule) or not hasattr(model, "unshard"):
+    if FSDPModule is None or not isinstance(model, torch.nn.Module):
+        return False
+    if not isinstance(model, FSDPModule):
+        # A model accelerate left unwrapped (GKD's teacher, prepared in evaluation mode) is replicated:
+        # nothing to gather. One with an FSDP unit or a DTensor inside is not.
+        plain = model.__dict__.get("_unsloth_fsdp2_unsharded")
+        if plain is None:
+            plain = not any(isinstance(m, FSDPModule) for m in model.modules()) and not any(
+                hasattr(p, "to_local") for p in model.parameters()
+            )
+            model.__dict__["_unsloth_fsdp2_unsharded"] = plain
+        return plain
+    if not hasattr(model, "unshard"):
         return False
     units = model.__dict__.get("_unsloth_output_head_units")
     if units is None:
