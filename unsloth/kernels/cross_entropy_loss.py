@@ -34,6 +34,44 @@ from unsloth_zoo.loss_utils import (
 )
 
 
+@triton.jit
+def _logit_before_scale(
+    x,
+    SOFTCAP: tl.constexpr,  # Magnitude of the tanh softcap, or zero to disable it.
+    LOGIT_SCALE: tl.constexpr,  # Logit multiplier before softcapping, and zero disables scaling.
+):
+    # Leave the positive scale factor out until after centering. For a negative
+    # scale the largest score comes from the smallest raw logit.
+    if SOFTCAP != 0:
+        if LOGIT_SCALE != 0:
+            x = x * LOGIT_SCALE
+        return triton_tanh(x / (SOFTCAP if SOFTCAP > 0 else -SOFTCAP))
+    elif LOGIT_SCALE < 0:
+        return -x
+    else:
+        return x
+
+
+@triton.jit
+def _scaled_difference(
+    x,
+    center,
+    SCALE: tl.constexpr,  # Absolute value scales the centered gap, and zero leaves it unscaled.
+):
+    if SCALE == 0:
+        return x - center
+    else:
+        magnitude: tl.constexpr = SCALE if SCALE > 0 else -SCALE
+        # Subtract before scaling: nearby large logits can round to different gaps after scaling.
+        gap = x - center
+        if magnitude < 1:
+            # Opposite-sign inputs can overflow in the subtraction before scaling down.
+            return tl.where(
+                tl.abs(gap) == float("inf"), x * magnitude - center * magnitude, gap * magnitude
+            )
+        return gap * magnitude
+
+
 # log1p / expm1 from tl.log / tl.exp only (Kahan's trick), so no libdevice is needed.
 @triton.jit
 def _log1p(x):
@@ -60,6 +98,7 @@ def _cross_entropy_forward(
     logits_ptr,
     logits_row_stride: tl.constexpr,  # VOCAB_SIZE
     loss_ptr,
+    row_max_ptr,
     logsumexp_ptr,
     labels_ptr,
     VOCAB_SIZE: tl.constexpr,  # vocab size
@@ -92,6 +131,7 @@ def _cross_entropy_forward(
     row_idx = tl.program_id(0)
     logits_ptr += row_idx * triton_cast(logits_row_stride, tl.int64)
     loss_ptr += row_idx
+    row_max_ptr += row_idx
     logsumexp_ptr += row_idx
     labels_ptr += row_idx
 
@@ -101,34 +141,29 @@ def _cross_entropy_forward(
     label_idx = tl.load(labels_ptr).to(tl.int32)
     logits = tl.load(logits_ptr + col_offsets, mask = mask, other = -float("inf")).to(tl.float32)
 
-    # Cohere logit scaling t * x; Gemma 2 softcapping t * tanh(1/t * x).
-    if DO_LOGIT_SCALING:
-        logits = LOGIT_SCALE * logits
-    # Do logit softcapping for Gemma 2: t * tanh(1/t * x)
-    if DO_SOFTCAPPING:
-        logits = SOFTCAP * triton_tanh(logits / SOFTCAP)
+    SCALE: tl.constexpr = SOFTCAP if DO_SOFTCAPPING else LOGIT_SCALE
+    logits = _logit_before_scale(logits, SOFTCAP, LOGIT_SCALE)
     if DO_LOGIT_SCALING or DO_SOFTCAPPING:
         # Either transform makes the -inf padding finite: -SOFTCAP via tanh, +inf via a negative scale.
         logits = tl.where(mask, logits, -float("inf"))
 
     c = tl.max(logits, 0)
     # One reduction that skips the label (col_offsets never equals -100); the label is added back below.
-    sum_others = tl.sum(tl.where(col_offsets == label_idx, 0.0, tl.exp(logits - c)), 0)
-    logsumexp = c + tl.log(sum_others)
+    exp_logits = tl.exp(_scaled_difference(logits, c, SCALE))
+    sum_others = tl.sum(tl.where(col_offsets == label_idx, 0.0, exp_logits), 0)
+    logsumexp = tl.log(sum_others)
 
     if label_idx != -100:
         x = tl.load(logits_ptr + label_idx).to(tl.float32)
-        # Go logit scaling for Cohere: t * x
-        if DO_LOGIT_SCALING:
-            x = LOGIT_SCALE * x
-        # Do logit softcapping for Gemma 2: t * tanh(1/t * x)
-        if DO_SOFTCAPPING:
-            x = SOFTCAP * triton_tanh(x / SOFTCAP)
+        x = _logit_before_scale(x, SOFTCAP, LOGIT_SCALE)
+        x = _scaled_difference(x, c, SCALE)
         # lse - x rounds to 0 past a ~16.6 nat margin in fp32 (softmax collapse, arXiv 2610.31642).
+        # Keep the normalizer centered so a common logit offset does not lose precision.
         loss = _softplus(logsumexp - x)
-        logsumexp = c + tl.log(sum_others + tl.exp(x - c))
+        logsumexp = tl.log(sum_others + tl.exp(x))
     else:
         loss = 0.0
+    tl.store(row_max_ptr, c)
     tl.store(logsumexp_ptr, logsumexp)
     tl.store(loss_ptr, loss)
 
@@ -190,9 +225,9 @@ def _chunked_forward_config(device, vocab_size):
 def _chunked_cross_entropy_forward(
     logits_ptr,
     logits_row_stride: tl.constexpr,  # logits row stride (vocab)
-    loss_ptr,
-    logsumexp_ptr,
-    logsumexp_others_ptr,
+    label_logits_ptr,
+    chunk_max_ptr,
+    sum_others_ptr,
     labels_ptr,
     VOCAB_SIZE: tl.constexpr,  # vocab size
     N_CHUNKS: tl.constexpr,  # vocab chunks per row
@@ -213,29 +248,16 @@ def _chunked_cross_entropy_forward(
     If y == 0: CE_i = 0
     If y == 1: CE_i = logsumexp - x
 
-    Notice we can do logsumexp for each chunk and then
-    logsumexp[chunk_sum(logsumexp)] == logsumexp
-
-    chunk_sum = log[chunk_sum(logsumexp)]
-              = log[exp(logsumexp(a)) + ... + exp(logsumexp(z))]
-              = log[exp(log[sum(exp(a))]) + ... + exp(log[sum(exp(z))])]
-              = log[sum(exp(a)) + ... + sum(exp(z))]
-              = logsumexp(x)
-
-    This means we can perform a logsumexp for each chunk, then do a
-    final logsumexp reduction!
-
-    Ie do: logsumexp(chunked_logsumexp) - x
-
-    The loss itself is softplus(logsumexp(chunked_logsumexp_others) - x), where
-    the others skip the label, so it does not round to 0 for confident labels.
+    Each chunk saves the maximum and the sum of exponentials relative to it,
+    both over non-label logits. The reducer combines these sums and adds
+    the label back for the backward normalizer.
     """
     row_idx = tl.program_id(0)
     chunk_idx = tl.program_id(1)
     logits_ptr += row_idx * triton_cast(logits_row_stride, tl.int64)
-    loss_ptr += row_idx
-    logsumexp_ptr += row_idx * N_CHUNKS + chunk_idx
-    logsumexp_others_ptr += row_idx * N_CHUNKS + chunk_idx
+    label_logits_ptr += row_idx
+    chunk_max_ptr += row_idx * N_CHUNKS + chunk_idx
+    sum_others_ptr += row_idx * N_CHUNKS + chunk_idx
     labels_ptr += row_idx
 
     col_offsets = chunk_idx * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
@@ -246,48 +268,28 @@ def _chunked_cross_entropy_forward(
         logits_ptr + col_offsets, mask = mask, other = -float("inf"), eviction_policy = EVICT
     ).to(tl.float32)
 
-    # Cohere logit scaling t * x; Gemma 2 softcapping t * tanh(1/t * x).
-    if DO_LOGIT_SCALING:
-        logits = LOGIT_SCALE * logits
-    if DO_SOFTCAPPING:
-        logits = SOFTCAP * triton_tanh(logits / SOFTCAP)
+    SCALE: tl.constexpr = SOFTCAP if DO_SOFTCAPPING else LOGIT_SCALE
+    logits = _logit_before_scale(logits, SOFTCAP, LOGIT_SCALE)
     if DO_LOGIT_SCALING or DO_SOFTCAPPING:
         # Either transform makes the -inf padding finite: -SOFTCAP via tanh, +inf via a negative scale.
         logits = tl.where(mask, logits, -float("inf"))
 
-    c = tl.max(logits, 0)
-    # All -inf chunk (masked vocab range): shift by 0 so logsumexp is -inf, not NaN.
-    c = tl.where(c == -float("inf"), 0.0, c)
-    exp_logits = tl.exp(logits - c)
-    # One reduction per chunk: the label chunk sums the other terms and adds the label back as a scalar.
     has_label = (label_idx >= chunk_idx * BLOCK_SIZE) & (label_idx < (chunk_idx + 1) * BLOCK_SIZE)
     if has_label:
-        exp_logits = tl.where(col_offsets == label_idx, 0.0, exp_logits)
-    sum_others = tl.sum(exp_logits, 0)
-    logsumexp_others = c + tl.log(sum_others)
-    logsumexp = logsumexp_others
-    if has_label:
-        x_label = tl.load(logits_ptr + label_idx).to(tl.float32)
-        if DO_LOGIT_SCALING:
-            x_label = LOGIT_SCALE * x_label
-        if DO_SOFTCAPPING:
-            x_label = SOFTCAP * triton_tanh(x_label / SOFTCAP)
-        logsumexp = c + tl.log(sum_others + tl.exp(x_label - c))
-    tl.store(logsumexp_others_ptr, logsumexp_others)
+        logits = tl.where(col_offsets == label_idx, -float("inf"), logits)
+    c = tl.max(logits, 0)
+    tl.store(chunk_max_ptr, c)
+    # A chunk with no finite non-label logits contributes zero.
+    c = tl.where(c == -float("inf"), 0.0, c)
+    tl.store(sum_others_ptr, tl.sum(tl.exp(_scaled_difference(logits, c, SCALE)), 0))
 
     if chunk_idx == 0:
-        # logsumexp(chunked_logsumexp) - x, with the -x done separately.
         if label_idx != -100:
             x = tl.load(logits_ptr + label_idx).to(tl.float32)
-            if DO_LOGIT_SCALING:
-                x = LOGIT_SCALE * x
-            if DO_SOFTCAPPING:
-                x = SOFTCAP * triton_tanh(x / SOFTCAP)
-            loss = -1.0 * x
+            x = _logit_before_scale(x, SOFTCAP, LOGIT_SCALE)
         else:
-            loss = 0.0
-        tl.store(loss_ptr, loss)
-    tl.store(logsumexp_ptr, logsumexp)
+            x = -float("inf")
+        tl.store(label_logits_ptr, x)
 
 
 _chunked_cross_entropy_forward = triton.jit(_chunked_cross_entropy_forward)
@@ -299,12 +301,50 @@ _chunked_cross_entropy_forward = triton.heuristics(
 )(_chunked_cross_entropy_forward)
 
 
+@triton.jit
+def _chunked_cross_entropy_reduce(
+    chunk_max_ptr,
+    sum_others_ptr,
+    label_logits_ptr,
+    labels_ptr,
+    row_max_ptr,
+    logsumexp_ptr,
+    loss_ptr,
+    N_CHUNKS: tl.constexpr,  # Number of vocabulary chunks per row.
+    BLOCK_SIZE: tl.constexpr,  # Power-of-two reduction width covering all chunks.
+    SCALE: tl.constexpr,  # Scale applied to centered differences when combining chunk totals.
+):
+    row_idx = tl.program_id(0)
+    offsets = tl.arange(0, BLOCK_SIZE)
+    mask = offsets < N_CHUNKS
+    chunk_offsets = row_idx.to(tl.int64) * N_CHUNKS + offsets
+    chunk_max = tl.load(chunk_max_ptr + chunk_offsets, mask = mask, other = -float("inf"))
+    chunk_sum = tl.load(sum_others_ptr + chunk_offsets, mask = mask, other = 0.0)
+    other_max = tl.max(chunk_max, 0)
+    x = tl.load(label_logits_ptr + row_idx)
+    c = tl.maximum(other_max, x)
+    c = tl.where(c == -float("inf"), 0.0, c)
+    other_max = tl.where(other_max == -float("inf"), c, other_max)
+
+    # Combine the non-label mass before subtracting the label, even when it dominates.
+    others = tl.sum(chunk_sum * tl.exp(_scaled_difference(chunk_max, other_max, SCALE)), 0)
+    label = tl.load(labels_ptr + row_idx)
+    label_gap = _scaled_difference(x, other_max, SCALE)
+    loss = tl.where(label == -100, 0.0, _softplus(tl.log(others) - label_gap))
+    other_mass = others * tl.exp(_scaled_difference(other_max, c, SCALE))
+    logsumexp = tl.log(other_mass + tl.exp(_scaled_difference(x, c, SCALE)))
+    tl.store(row_max_ptr + row_idx, c)
+    tl.store(logsumexp_ptr + row_idx, logsumexp)
+    tl.store(loss_ptr + row_idx, loss)
+
+
 def _cross_entropy_backward(
     logits_ptr,
     logits_row_stride: tl.constexpr,  # logits row stride (vocab)
     dlogits_ptr,
     dloss_ptr,
     dloss_row_stride: tl.constexpr,  # dloss row stride
+    row_max_ptr,
     logsumexp_ptr,
     loss_ptr,
     labels_ptr,
@@ -350,25 +390,18 @@ def _cross_entropy_backward(
 
     x = tl.load(logits_ptr + col_offsets, mask = mask, other = -float("inf")).to(tl.float32)
 
-    # d/dx [s * x] = s for Cohere scaling; d/dx [t * tanh(1/t * x)] = 1 - tanh^2(1/t * x) for Gemma 2 softcapping.
-    if DO_LOGIT_SCALING:
-        # d/dx [s * x] = s
-        x = x * LOGIT_SCALE
+    SCALE: tl.constexpr = SOFTCAP if DO_SOFTCAPPING else LOGIT_SCALE
+    x = _logit_before_scale(x, SOFTCAP, LOGIT_SCALE)
 
-    # Do logit softcapping for Gemma 2: t * tanh(1/t * x)
-    partial = x
-    if DO_SOFTCAPPING:
-        # d/dx [t * tanh(1/t * x)] = 1 - tanh^2(1/t * x)
-        partial = triton_tanh(x / SOFTCAP)
-        x = SOFTCAP * partial
-
+    # The saved logsumexp is relative to the row maximum.
+    c = tl.load(row_max_ptr + row_idx)
     logsumexp = tl.load(logsumexp_ptr + row_idx)
     loss = tl.load(loss_ptr + row_idx)
-    y = tl.exp(x - logsumexp)
+    y = tl.exp(_scaled_difference(x, c, SCALE) - logsumexp)
     y = tl.where(
         col_offsets == label_idx,
         _expm1_neg(loss),  # exp(x - logsumexp) - 1 = exp(-loss) - 1
-        y,  # exp(x - logsumexp)
+        y,  # softmax probability
     )
 
     if DO_LOGIT_SCALING:
@@ -377,7 +410,7 @@ def _cross_entropy_backward(
 
     if DO_SOFTCAPPING:
         # d/dx [t * tanh(1/t * x)] = 1 - tanh^2(1/t * x)
-        y = y * (1.0 - partial * partial)
+        y = y * (1.0 - x * x)
 
     # If y == 0 then dC/dx = 0, and it is already masked to 0, so dloss = 0.
     tl.store(dlogits_ptr + col_offsets, dloss * y, mask = mask)
@@ -445,12 +478,14 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
                 num_warps = num_warps // 2
             num_warps = min(num_warps, max_num_warps())
             logsumexp = torch.empty(n_rows, dtype = torch.float32, device = device)
+            row_max = torch.empty_like(logsumexp)
 
             with torch_gpu_device(device):
                 _cross_entropy_forward[(n_rows,)](
                     logits,
                     logits.stride(0),
                     losses,
+                    row_max,
                     logsumexp,
                     labels,
                     VOCAB_SIZE = vocab_size,
@@ -466,7 +501,7 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
             # For large vocabs > 65336 like Gemma 256K
             BLOCK_SIZE, num_warps = _chunked_forward_config(device, vocab_size)
             n_chunks = (vocab_size + BLOCK_SIZE - 1) // BLOCK_SIZE
-            logsumexp = torch.empty(
+            chunk_max = torch.empty(
                 (
                     n_rows,
                     n_chunks,
@@ -474,7 +509,7 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
                 dtype = torch.float32,
                 device = device,
             )
-            logsumexp_others = torch.empty_like(logsumexp)
+            sum_others = torch.empty_like(chunk_max)
 
             with torch_gpu_device(device):
                 _chunked_cross_entropy_forward[
@@ -486,8 +521,8 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
                     logits,
                     logits.stride(0),
                     losses,
-                    logsumexp,
-                    logsumexp_others,
+                    chunk_max,
+                    sum_others,
                     labels,
                     VOCAB_SIZE = vocab_size,
                     N_CHUNKS = n_chunks,
@@ -500,13 +535,27 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
                     num_warps = num_warps,
                     enable_fp_fusion = True,
                 )
-            # softplus(logsumexp(chunked_logsumexp_others) - x), with the -x done separately.
-            logsumexp = torch.logsumexp(logsumexp, dim = 1)
-            # Out of place: in-place ops on the returned tensor zero its compiled grads (torch 2.11).
-            losses = torch.nn.functional.softplus(torch.logsumexp(logsumexp_others, dim = 1) + losses)
-            losses = losses.masked_fill(labels == -100, 0)  # mask padding out
+                # Keep the output separate from the label logits for compiled autograd.
+                label_logits = losses
+                losses = torch.empty_like(label_logits)
+                row_max = torch.empty_like(label_logits)
+                logsumexp = torch.empty_like(label_logits)
+                _chunked_cross_entropy_reduce[(n_rows,)](
+                    chunk_max,
+                    sum_others,
+                    label_logits,
+                    labels,
+                    row_max,
+                    logsumexp,
+                    losses,
+                    N_CHUNKS = n_chunks,
+                    BLOCK_SIZE = triton.next_power_of_2(n_chunks),
+                    SCALE = logit_softcapping if DO_SOFTCAPPING else logit_scaling,
+                    num_warps = 1,
+                    enable_fp_fusion = True,
+                )
 
-        ctx.save_for_backward(logits, logsumexp, losses, labels)
+        ctx.save_for_backward(logits, row_max, logsumexp, losses, labels)
         ctx.DO_SOFTCAPPING = DO_SOFTCAPPING
         ctx.logit_softcapping = logit_softcapping
         ctx.DO_LOGIT_SCALING = DO_LOGIT_SCALING
@@ -515,7 +564,7 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, dlosses):
-        logits, logsumexp, losses, labels = ctx.saved_tensors
+        logits, row_max, logsumexp, losses, labels = ctx.saved_tensors
         n_rows: int
         vocab_size: int
         n_rows, vocab_size = logits.shape
@@ -537,6 +586,7 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
                 dlogits,
                 dlosses,
                 dlosses.stride(0),
+                row_max,
                 logsumexp,
                 losses,
                 labels,
