@@ -3946,6 +3946,7 @@ export function ChatPage({
   const [pendingHubAutoLoad, setPendingHubAutoLoad] =
     useState<PendingHubAutoLoad | null>(null);
   const stagePickRef = useRef(0);
+  const userPickCountRef = useRef(0);
   const stageOrLoad = useCallback(
     async (pick: SelectedModelInput & { engramStaged?: boolean }) => {
       const { engramStaged, ...selection } = pick;
@@ -3955,9 +3956,12 @@ export function ChatPage({
       // Adopt-only opens download nothing.
       if (!wantManagerStaging && !engramStaged && !selection.adoptOnly) {
         const intentBefore = readModelLoadEpochs().intent;
+        const userPicksBefore = userPickCountRef.current;
         wantManagerStaging = await engramSwitchNeedsDownload(selection);
+        // Any later pick supersedes this one, a no-op reselect of the loaded model included.
         if (
           stagePickRef.current !== stagePick ||
+          userPickCountRef.current !== userPicksBefore ||
           readModelLoadEpochs().intent !== intentBefore
         ) {
           return;
@@ -4232,7 +4236,6 @@ export function ChatPage({
   });
 
   // Every user pick, staged and no-op included: an automatic switch dispatched earlier must not land after it.
-  const userPickCountRef = useRef(0);
   const localPicksInFlightRef = useRef(0);
   const noticeOpenKey =
     active && view.mode === "single"

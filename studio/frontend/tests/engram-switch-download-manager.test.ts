@@ -76,5 +76,8 @@ test("an adopt-only open never probes, and a pick superseded during the probe st
   const after = decision.slice(decision.indexOf("await engramSwitchNeedsDownload"));
   assert.match(after, /stagePickRef\.current !== stagePick/);
   assert.match(after, /readModelLoadEpochs\(\)\.intent !== intentBefore/);
+  assert.match(after, /userPickCountRef\.current !== userPicksBefore/);
+  // A reselect of the loaded model returns early but still counts as a pick.
+  assert.match(page, /if \(!meta\?\.adoptOnly\) userPickCountRef\.current \+= 1;\s*if \(!value\) return;/);
   assert.match(after, /return;/);
 });
