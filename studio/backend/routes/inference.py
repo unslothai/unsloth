@@ -5155,6 +5155,13 @@ def _client_tools_beside_studio_tools(payload, studio_tools) -> list[dict]:
     return client_tools
 
 
+async def _set_request_skill_scope(payload) -> None:
+    """Limit this request's skill catalog and reads to its project's chosen skills, if any."""
+    from core.inference.tools import set_skill_project_scope
+
+    await set_skill_project_scope(getattr(payload, "session_id", None))
+
+
 def _admit_tool_access(payload) -> None:
     """Refuse full access before a stream opens and 400 is no longer possible."""
     from state.tool_policy import require_tool_access
@@ -6212,7 +6219,19 @@ def _invalidate_agent_skills_cache() -> None:
 
 
 def _enabled_agent_skills() -> list[dict]:
-    """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread."""
+    """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread.
+
+    A project chat with its own skill selection sees only those of the enabled skills."""
+    from core.inference.tools import skill_project_scope
+
+    current = _all_enabled_agent_skills()
+    selected = skill_project_scope()
+    if selected is None:
+        return current
+    return [skill for skill in current if skill["name"] in selected]
+
+
+def _all_enabled_agent_skills() -> list[dict]:
     from core.inference.skills import SkillError, enabled_skills
 
     key = _agent_skills_cache_key()
@@ -35226,6 +35245,7 @@ async def produce_openai_chat_completions(
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     request_image_model.set(payload.image_generator)
+    await _set_request_skill_scope(payload)
     # Opt-in per request via UI_STREAM_EVENTS_HEADER; read once so every stream generator shares it.
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
@@ -47693,6 +47713,8 @@ async def chat_count_tokens(
     # Admitted only while idle, not atomic by design; also blocks second-tab and /api runs the UI misses.
     from core.chat_memory import apply_to_request
 
+    # The count prices the same skill catalog the completion will send.
+    await _set_request_skill_scope(payload)
     await _route_to_extra_slot(payload.model, touch = False)
     if model_slots.routed_generation_count() > 0:
         raise HTTPException(
@@ -48529,6 +48551,7 @@ async def anthropic_count_tokens(
             status_code = 400,
             detail = "Token counting is not available for a Connection model.",
         )
+    await _set_request_skill_scope(payload)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     # Reject malformed tools before the switch, like /messages, so an invalid
     # count request can't evict the loaded model.
@@ -49189,6 +49212,7 @@ async def anthropic_messages(
     """
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
+    await _set_request_skill_scope(payload)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     connection = _connection_model_ref(payload.model)
     if connection is not None:
