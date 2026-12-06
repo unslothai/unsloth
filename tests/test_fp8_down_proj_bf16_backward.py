@@ -41,8 +41,7 @@ def _saved_tensor_names():
 
 
 def _saved_tensors(**given):
-    """Saved tensors in the order backward unpacks them; anything not given (dropout masks, DoRA
-    magnitudes) is None, which backward reads as that feature being off."""
+    """Saved tensors in backward's unpack order; unset ones are None, which backward reads as feature off."""
     names = _saved_tensor_names()
     assert set(given) <= set(names), set(given) - set(names)
     return tuple(given.get(name) for name in names)
