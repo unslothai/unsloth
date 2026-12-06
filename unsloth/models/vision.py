@@ -6846,12 +6846,13 @@ class FastBaseModel:
             loftq_config, lora_dropout, bias, init_lora_weights, model, r
         )
 
-        # Prefer the caller's ORIGINAL explicit leaf list over the scoped regex so an attention-only request does not train experts, but only while MLP and language families are both in scope: with finetune_mlp_modules or finetune_language_layers False the scoped regex already dropped the experts.
+        # Prefer the caller's ORIGINAL explicit leaf list over the scoped regex so an attention-only request does not train experts, but only while MLP and language families are both in scope: with finetune_mlp_modules or finetune_language_layers False a regex generated here is not read for experts at all.
         _moe_module_detect = _select_moe_detection_targets(
             _moe_detect_target,
             target_modules,
             finetune_mlp_modules = finetune_mlp_modules,
             finetune_language_layers = finetune_language_layers,
+            auto_regex = _target_modules_auto_regex,
         )
 
         # Widen to per-expert submodules before expert detection; never for vision-only.
