@@ -269,8 +269,7 @@ def test_compiled_meta_matmul_lora():
 
 
 def test_autocast_availability_is_a_trace_time_constant():
-    # torch 2.10's Dynamo cannot trace torch._C._is_autocast_available: a graph break here fails every fullgraph
-    # compile of matmul_lora. The answer depends only on the device type, so it is folded while tracing.
+    # torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available; a break fails fullgraph matmul_lora.
     from unsloth.kernels import utils as U
 
     torch._dynamo.reset()
