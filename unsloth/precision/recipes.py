@@ -324,7 +324,7 @@ _add(
             ),
         },
         notes = "weight quantized every forward (it trains); codes reused for the input gradient; nothing "
-        "cached across steps",
+        "cached across steps; the 1/64 rows with the largest |x| (packed-sequence attention sinks) run 16-bit",
     )
 )
 _add(

@@ -146,3 +146,21 @@ def test_first_call_can_be_compiled(monkeypatch):
     y.sum().backward()
     torch.testing.assert_close(y, x @ w.t())
     torch.testing.assert_close(w.grad, torch.ones(64, 128).t().mm(x))
+
+
+def test_outlier_rows_keep_a_16bit_gemm(monkeypatch):
+    from unsloth.kernels import int8_training as IT
+
+    monkeypatch.setattr(IT._i8, "quantize_rotated_rows", lambda t: (t, t.new_ones(t.shape[0])))
+    monkeypatch.setattr(
+        IT._i8, "_mm", lambda xq, xs, wq, ws, d, dt: torch.zeros(xq.shape[0], wq.shape[0], dtype = dt)
+    )
+    x = torch.randn(128, 64)
+    x[[5, 77]] *= 100  # attention-sink rows
+    w = torch.randn(32, 64)
+    monkeypatch.setattr(IT, "_HP_ROWS_DIV", 64)
+    y = IT._fwd_impl(x, w)[0]
+    torch.testing.assert_close(y[[5, 77]], x[[5, 77]] @ w.t())
+    assert y.abs().sum() == y[[5, 77]].abs().sum()
+    monkeypatch.setattr(IT, "_HP_ROWS_DIV", 0)
+    assert IT._fwd_impl(x, w)[0].abs().sum() == 0
