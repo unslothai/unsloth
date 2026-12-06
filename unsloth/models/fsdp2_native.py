@@ -1012,10 +1012,14 @@ def _restore_offloaded_replicated(model, params, device):
     instead, a rollout would keep a second device copy as its "host" copy. They go straight to the shard device:
     home can be cuda:0 while the shard device is cuda:LOCAL_RANK or the CPU, and every rank would allocate the
     whole weight there."""
-    try:
-        from .gguf_packed import _GGUF_OFFLOADED_LAYERS, _restore_gguf_packed, _set_type_tag
-    except ImportError:
+    # Only packed GGUF layers have anything to restore, and they exist only once gguf_packed is loaded. Importing it
+    # here pulls in the kernel stack and unsloth_zoo's device probe, which raises on CPU-only ranks.
+    gguf_packed = sys.modules.get(__name__.rpartition(".")[0] + ".gguf_packed")
+    if gguf_packed is None:
         return 0
+    _GGUF_OFFLOADED_LAYERS = gguf_packed._GGUF_OFFLOADED_LAYERS
+    _restore_gguf_packed = gguf_packed._restore_gguf_packed
+    _set_type_tag = gguf_packed._set_type_tag
     ids = {id(p) for p in params}
     restored = 0
     for module in model.modules():
