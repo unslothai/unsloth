@@ -292,9 +292,12 @@ def eager_render(pipe: Any):
             diffusion_cuda_graph.set_bypass(handles, True)
         compiled = any(_compiled(module) for module in _denoisers(pipe))
         stance = contextlib.nullcontext()
+        # set_stance is process wide: never under a background compile (image or video), as diffusion's
+        # _batched_dynamo_off; one shared owner (process_stance) so out-of-order exits cannot leave it set.
         if compiled:
-            import torch
-            stance = torch.compiler.set_stance("force_eager")
+            from . import diffusion_batch_race, diffusion_bg_compile
+            if not diffusion_bg_compile.any_compiling():
+                stance = diffusion_batch_race.process_stance("force_eager")
         try:
             with stance:
                 yield

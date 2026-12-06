@@ -345,6 +345,8 @@ def render_check_enabled() -> bool:
 _CHECK: dict = {
     "on": False,
     "fn": None,
+    "owner": None,
+    "won": 0,
     "phase": "",
     "t": {},
     "c": {},
@@ -356,7 +358,19 @@ _CHECK: dict = {
 
 
 def _check_clear() -> None:
-    _CHECK.update(on = False, fn = None, phase = "", t = {}, c = {}, held = 0, key = None, t0 = None, skip = True)
+    _CHECK.update(
+        on = False,
+        fn = None,
+        owner = None,
+        won = 0,
+        phase = "",
+        t = {},
+        c = {},
+        held = 0,
+        key = None,
+        t0 = None,
+        skip = True,
+    )
 
 
 def verify(fn: Callable[[bool, float, float], Any]) -> bool:
@@ -367,13 +381,20 @@ def verify(fn: Callable[[bool, float, float], Any]) -> bool:
     quick race's winners, 0.715 s on the full race's. False with ``RENDER_CHECK_ENV=0``."""
     if not render_check_enabled():
         return False
+    owner = current_owner() or 0
     with _COND:
         # a layer-split load arms one check per card: one render times them all, its verdict goes to each
-        if _CHECK["on"] and _CHECK["phase"] == "t" and not _CHECK["t"] and not _CHECK["c"]:
+        if (
+            _CHECK["on"]
+            and _CHECK["owner"] == owner
+            and _CHECK["phase"] == "t"
+            and not _CHECK["t"]
+            and not _CHECK["c"]
+        ):
             _CHECK["fn"].append(fn)
             return True
         _check_clear()
-        _CHECK.update(on = True, fn = [fn], phase = "t")
+        _CHECK.update(on = True, fn = [fn], owner = owner, phase = "t")
     return True
 
 
@@ -939,6 +960,8 @@ def _worker() -> None:
                             # Published with the winner, before a render waiting on this unit is let in.
                             job.won += won
                             _STATUS["won"] += won
+                            if job.eager and _CHECK["on"]:
+                                _CHECK["won"] += won
                             if trickle or job.eager:
                                 _STATE["staged"] = True
                             else:
@@ -974,6 +997,15 @@ def _finish(job: _Job) -> None:
             _STATE["job"] = None
             _STATE["trickle"] = False
             cancelled = job.cancelled
+            if (
+                not cancelled
+                and job.eager
+                and _CHECK["on"]
+                and not _CHECK["won"]
+                and not any(j.eager for j in _JOBS.values())
+            ):
+                # left on, a later refresh would time renders against these Triton samples and judge the plan
+                _check_clear()
             if _STATE["staged"] and not _quota_units() and not _eager_left():
                 _STATE["staged"], _STATE["refresh"] = False, True
             if not cancelled and not _JOBS:
@@ -1014,8 +1046,9 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             deadline = time.perf_counter() + timeout
             while _STATE["job"] is flying and time.perf_counter() < deadline:
                 _COND.wait(0.5)
-        if owner is None:
+        if owner is None or (_CHECK["on"] and _CHECK["owner"] == owner):
             _check_clear()
+        if owner is None:
             _STATE["refresh"] = False
             _STATE["staged"] = False
             _STATE["quota"] = 0
