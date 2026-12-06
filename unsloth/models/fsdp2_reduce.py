@@ -19,6 +19,10 @@ UNSLOTH_FSDP2_REDUCE_TRANSPORT:
 - "auto" (default): only float16 gradients on exactly 2 ranks, where the result is bitwise FSDP2's own.
 - "on": also bfloat16 gradients and 3+ ranks (float32 summation order differs from NCCL's).
 - "off" / "0" (kill switch): FSDP2's own reduce-scatter everywhere.
+UNSLOTH_FSDP2_REDUCE_SR (default off): also carry gradients FSDP2 accumulated in float32 over micro-batches
+(GA "skip" / "defer"), rounded to the 16-bit dtype stochastically (unbiased: the expected value of each sent element
+is its float32 value). Opt-in, not bitwise. float16 rows are first scaled by a power of two (sent alongside) so
+a sum above 65504 stays finite.
 UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB (default 32): 16-bit send buffer per all-to-all; a larger unit goes in pieces,
 so the scratch stays at most twice this however large the unit (the embedding / LM head root unit).
 """
@@ -29,7 +33,12 @@ import os
 import torch
 import torch.distributed as dist
 
-__all__ = ["install_half_transport_reduce", "half_transport_enabled", "half_transport_mode"]
+__all__ = [
+    "install_half_transport_reduce",
+    "half_transport_enabled",
+    "half_transport_mode",
+    "stochastic_rounding_enabled",
+]
 
 _HALF = (torch.float16, torch.bfloat16)
 _CODES = {None: 0, torch.float16: 1, torch.bfloat16: 2}
@@ -78,6 +87,122 @@ def half_transport_mode():
 
 def half_transport_enabled():
     return half_transport_mode() != "off"
+
+
+def stochastic_rounding_enabled():
+    return os.environ.get("UNSLOTH_FSDP2_REDUCE_SR", "0").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+    )
+
+
+_SR_CHUNK = 1 << 22  # elements per torch fallback pass: bounds its float32 temporaries
+_sr_kernel = None
+
+
+def _sr_grid(dtype):
+    # (mantissa bits, smallest grid exponent): float16 down to its subnormal step 2^-24; bfloat16 on a 2^-126
+    # grid below its normal range (still representable, still unbiased).
+    return (10, -24) if dtype == torch.float16 else (7, -126)
+
+
+def _sr_torch(
+    src,
+    dst,
+    generator,
+    scale = None,
+):
+    """dst <- src (* scale) rounded to dst.dtype stochastically: to the neighbour above |x| on the 16-bit grid
+    with probability (|x| - lo) / ulp, so the expected value is x. Non-finite values round to nearest."""
+    mant, min_exp = _sr_grid(dst.dtype)
+    flat_src, flat_dst = src.reshape(-1), dst.view(-1)
+    for start in range(0, flat_src.numel(), _SR_CHUNK):
+        x = flat_src[start : start + _SR_CHUNK].float()
+        if scale is not None:
+            x = x * scale
+        a = x.abs()
+        exponent = torch.frexp(a).exponent - 1  # floor(log2 |x|)
+        ulp = torch.ldexp(torch.ones_like(a), (exponent - mant).clamp_min(min_exp))
+        finite = a.isfinite()
+        q = torch.where(finite, a / ulp, torch.zeros_like(a))
+        lo = q.floor()
+        u = torch.rand(x.shape, generator = generator, device = "cpu").to(x.device)
+        r = ((lo + (u < q - lo).to(lo.dtype)) * ulp).copysign(x)
+        flat_dst[start : start + x.numel()] = torch.where(finite, r, x).to(dst.dtype)
+
+
+def _get_sr_kernel():
+    global _sr_kernel
+    if _sr_kernel is None:
+        try:
+            import triton
+            import triton.language as tl
+        except Exception:
+            _sr_kernel = False
+            return False
+
+        @triton.jit
+        def _kernel(
+            src, dst, scale_ptr, n, seed, offset,
+            BLOCK: tl.constexpr, MANT: tl.constexpr, MIN_EXP: tl.constexpr, HAS_SCALE: tl.constexpr,
+        ):  # fmt: skip
+            offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+            mask = offs < n
+            x = tl.load(src + offs, mask = mask, other = 0.0).to(tl.float32)
+            if HAS_SCALE:
+                x = x * tl.load(scale_ptr)
+            a = tl.abs(x)
+            k = ((a.to(tl.int32, bitcast = True) >> 23) & 0xFF) - 127  # floor(log2 |x|)
+            e = tl.maximum(k - MANT, MIN_EXP)
+            ulp = ((e + 127) << 23).to(tl.float32, bitcast = True)
+            inv = ((127 - e) << 23).to(tl.float32, bitcast = True)  # 1 / ulp, exact
+            finite = a < float("inf")
+            q = tl.where(finite, a * inv, 0.0)
+            lo = q.to(tl.int32).to(tl.float32)
+            u = tl.rand(seed, offs + offset)
+            r = (lo + tl.where(u < q - lo, 1.0, 0.0)) * ulp
+            r = tl.where(x < 0, -r, r)
+            r = tl.where(finite, r, x)
+            tl.store(dst + offs, r.to(dst.dtype.element_ty), mask = mask)
+
+        _sr_kernel = (triton, _kernel)
+    return _sr_kernel
+
+
+def _stochastic_round_(
+    dst,
+    src,
+    generator,
+    scales = None,
+):
+    """Writes src (float32 rows, row i times scales[i]) into dst (16-bit, same shape), stochastically rounded."""
+    kernel = _get_sr_kernel() if src.is_cuda else False
+    if not kernel:
+        for i in range(src.shape[0]):
+            _sr_torch(src[i], dst[i], generator, None if scales is None else scales[i])
+        return
+    triton, fn = kernel
+    mant, min_exp = _sr_grid(dst.dtype)
+    seed = int(torch.randint(0, 2**31 - 1, (1,), generator = generator))
+    n = src.shape[1]
+    grid = (triton.cdiv(n, 1024),)
+    for i in range(src.shape[0]):
+        scale = src if scales is None else scales[i : i + 1]
+        fn[grid](
+            src[i], dst[i], scale, n, seed, i * n,
+            BLOCK = 1024, MANT = mant, MIN_EXP = min_exp, HAS_SCALE = scales is not None,
+        )  # fmt: skip
+
+
+def _row_scales(rows):
+    """Power-of-two scale per row bringing its largest |value| under 2^15 (exact): a float32 sum of float16
+    gradients over micro-batches can exceed 65504, which a plain cast would send as inf."""
+    amax = rows.abs().amax(dim = 1)
+    exponent = torch.frexp(amax).exponent
+    scale = torch.ldexp(torch.ones_like(amax), (15 - exponent).clamp(-120, 120))
+    return torch.where(amax.isfinite() & (amax > 0), scale, torch.ones_like(amax))
 
 
 def _piece_bytes():
@@ -149,6 +274,14 @@ class _HalfTransportReduceScatter(_Base):
         self.fresh = (
             False  # this rank's packed gradients are all `dtype` (set by the group's hooks)
         )
+        self.accumulated = (
+            False  # ... or float32 sums of `dtype` gradients (needs stochastic rounding)
+        )
+        self.sr = stochastic_rounding_enabled()
+        self.generator = torch.Generator().manual_seed(
+            0x5EED + 1000003 * (dist.get_rank() if dist.is_initialized() else 0)
+        )
+        self.sr_calls = 0
         self.calls = 0
         self.fallbacks = 0
         self.votes = 0
@@ -180,6 +313,8 @@ class _HalfTransportReduceScatter(_Base):
         async_op = False,
     ):
         fresh, self.fresh = self.fresh, False
+        accumulated, self.accumulated = self.accumulated, False
+        rounded = accumulated and not fresh and self.sr
         dtype = self.resolve()
         if self.inert or async_op:
             return self._stock(output_tensor, input_tensor, group, op, async_op)
@@ -189,7 +324,7 @@ class _HalfTransportReduceScatter(_Base):
         width = output_tensor.numel()
         local_ok = (
             keep
-            and fresh
+            and (fresh or rounded)
             and _eligible(self.mode, dtype, world)
             and name in ("SUM", "AVG")
             and world > 1
@@ -230,9 +365,26 @@ class _HalfTransportReduceScatter(_Base):
             count = min(width, start + piece) - start
             send = send_buffer[: world * count].view(world, count)
             recv = recv_buffer[: world * count].view(world, count)
-            send.copy_(rows[:, start : start + count])  # exact: every packed gradient is `dtype`
+            src = rows[:, start : start + count]
+            factors = None
+            if rounded:  # float32 sums: unbiased stochastic rounding to `dtype`
+                scales = _row_scales(src) if dtype == torch.float16 else None
+                _stochastic_round_(send, src, self.generator, scales)
+                if scales is not None:
+                    peer_scales = torch.empty_like(scales)
+                    dist.all_to_all_single(peer_scales, scales, group = group)
+                    factors = peer_scales.reciprocal()  # powers of two: undoing the scale is exact
+                    if scale is not None:
+                        factors.mul_(scale)
+            else:
+                send.copy_(src)  # exact: every packed gradient is `dtype`
             dist.all_to_all_single(recv, send, group = group)
             out = out_flat[start : start + count]
+            if factors is not None:
+                out.copy_(recv[0]).mul_(factors[0])
+                for i in range(1, world):
+                    out.addcmul_(recv[i], factors[i])
+                continue
             out.copy_(recv[0])
             if scale is None:
                 for i in range(1, world):
@@ -243,6 +395,7 @@ class _HalfTransportReduceScatter(_Base):
                 for i in range(1, world):
                     out.add_(recv[i], alpha = scale)
         self.calls += 1
+        self.sr_calls += int(rounded)
         return None
 
 
@@ -304,17 +457,35 @@ def _all_have_dtype(grads, dtype):
     return bool(grads) and dtype in _HALF and all(getattr(g, "dtype", None) == dtype for g in grads)
 
 
-def _legacy_fresh(group, dtype):
+def _accumulated_of(grads, dtype):
+    # float32 sums of `dtype` gradients (FSDP2 accumulated over micro-batches without a reduce), maybe next to
+    # fresh `dtype` ones. Only meaningful once the group's trainable params all compute in `dtype`.
+    kinds = {getattr(g, "dtype", None) for g in grads}
+    return (
+        bool(grads)
+        and dtype in _HALF
+        and torch.float32 in kinds
+        and kinds <= {dtype, torch.float32}
+    )
+
+
+def _legacy_state(group, dtype):
     # torch <= 2.14: unreduced float32 grads live in unsharded_accumulated_grad, rest in .grad.
-    grads = []
+    # Returns (fresh, accumulated).
+    grads, accumulated = [], False
     for p in group.fsdp_params:
-        if getattr(p, "unsharded_accumulated_grad", None) is not None:
-            return False
+        acc = getattr(p, "unsharded_accumulated_grad", None)
+        if acc is not None:
+            accumulated = True
+            grads.append(acc)
+            continue
         param = getattr(p, "_unsharded_param", None)
         grad = getattr(param, "grad", None) if param is not None else None
         if grad is not None:
             grads.append(grad)
-    return _all_have_dtype(grads, dtype)
+    if accumulated:
+        return False, _accumulated_of(grads, dtype)
+    return _all_have_dtype(grads, dtype), False
 
 
 def _wrap_group(group, comm):
@@ -326,7 +497,9 @@ def _wrap_group(group, comm):
         def take_grads(*args, **kwargs):
             params, grads = take(*args, **kwargs)
             if group._reduce_scatter_comm is comm:
-                comm.fresh = _all_have_dtype(grads, comm.resolve())
+                dtype = comm.resolve()
+                comm.fresh = _all_have_dtype(grads, dtype)
+                comm.accumulated = not comm.fresh and _accumulated_of(grads, dtype)
             return params, grads
 
         group._take_unsharded_grads_to_reduce = take_grads
@@ -341,13 +514,13 @@ def _wrap_group(group, comm):
             # setter's comm, and agree on the stock collective everywhere.
             comm.inner, comm.replaced = current, True
             group._reduce_scatter_comm = comm
-        comm.fresh = False
+        comm.fresh = comm.accumulated = False
         try:
             if take is None and group.reduce_grads:
-                comm.fresh = _legacy_fresh(group, comm.resolve())
+                comm.fresh, comm.accumulated = _legacy_state(group, comm.resolve())
             return original(*args, **kwargs)
         finally:
-            comm.fresh = False
+            comm.fresh = comm.accumulated = False
 
     group.post_backward = post_backward
 
