@@ -27,6 +27,7 @@ UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB (default 32): 16-bit send buffer per all-to-a
 so the scratch stays at most twice this however large the unit (the embedding / LM head root unit).
 """
 
+import contextlib
 import math
 import os
 
@@ -187,7 +188,7 @@ def _stochastic_round_(
         n = src.shape[1]
         grid = (triton.cdiv(n, 1024),)
         try:
-            with torch.cuda.device(src.device):
+            with _on_device(src):
                 for i in range(src.shape[0]):
                     scale = src if scales is None else scales[i : i + 1]
                     fn[grid](
@@ -199,17 +200,24 @@ def _stochastic_round_(
             raise
         except Exception:
             _sr_kernel = False  # failed launch: torch fallback from now on
-    for i in range(src.shape[0]):
-        _sr_torch(src[i], dst[i], generator, None if scales is None else scales[i])
+    with _on_device(src):
+        for i in range(src.shape[0]):
+            _sr_torch(src[i], dst[i], generator, None if scales is None else scales[i])
+
+
+def _on_device(t):
+    # torch.ldexp and Triton launch on the current device, not the operand's (illegal access on another GPU).
+    return torch.cuda.device(t.device) if t.is_cuda else contextlib.nullcontext()
 
 
 def _row_scales(rows):
     """Power-of-two scale per row bringing its largest |value| under 2^15 (exact): a float32 sum of float16
     gradients over micro-batches can exceed 65504, which a plain cast would send as inf."""
-    amax = rows.abs().amax(dim = 1)
-    exponent = torch.frexp(amax).exponent
-    scale = torch.ldexp(torch.ones_like(amax), (15 - exponent).clamp(-120, 120))
-    return torch.where(amax.isfinite() & (amax > 0), scale, torch.ones_like(amax))
+    with _on_device(rows):
+        amax = rows.abs().amax(dim = 1)
+        exponent = torch.frexp(amax).exponent
+        scale = torch.ldexp(torch.ones_like(amax), (15 - exponent).clamp(-120, 120))
+        return torch.where(amax.isfinite() & (amax > 0), scale, torch.ones_like(amax))
 
 
 def _piece_bytes():
