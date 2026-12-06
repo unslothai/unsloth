@@ -5147,7 +5147,24 @@ _UNSLOTH_VLLM_PER_EXPERT_LOADERS = frozenset(
 )
 
 
+_unsloth_vllm_fused_experts_ok = None
+
+
+def _unsloth_vllm_loads_fused_experts():
+    # vLLM's MoE loaders took fused expert tensors from 0.26 (Qwen3-MoE 0.25, GLM-4 MoE 0.26);
+    # TRL allows 0.23+ with transformers 5. Unknown version: per-expert names, which every vLLM loads.
+    global _unsloth_vllm_fused_experts_ok
+    if _unsloth_vllm_fused_experts_ok is None:
+        try:
+            _unsloth_vllm_fused_experts_ok = Version(importlib_version("vllm")).release >= (0, 26)
+        except Exception:
+            _unsloth_vllm_fused_experts_ok = False
+    return _unsloth_vllm_fused_experts_ok
+
+
 def _unsloth_vllm_per_expert_loader(model):
+    if not _unsloth_vllm_loads_fused_experts():
+        return True
     config = getattr(model, "config", None)
     types = {getattr(config, "model_type", None)}
     get_text_config = getattr(config, "get_text_config", None)

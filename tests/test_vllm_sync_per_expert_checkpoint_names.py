@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """Merged vLLM weight sync of DeepSeek V3 family models on transformers 5: vLLM's DeepSeek loader only
 accepts per-expert checkpoint names, so the fused runtime experts go out split, as the checkpoint has them.
-Models whose vLLM loader takes the fused tensors (Qwen3-MoE, GLM-4 MoE) keep the fused names."""
+Models whose vLLM loader takes the fused tensors (Qwen3-MoE, GLM-4 MoE on vLLM >= 0.26) keep the fused names."""
 
 import os
 
@@ -79,7 +79,7 @@ def _built(factory, tmp_path):
         for param in model.parameters():
             param.normal_(0, 0.5)
     if not any(n.endswith("mlp.experts.gate_up_proj") for n, _ in model.named_parameters()):
-        pytest.skip("this transformers keeps per-expert modules")
+        pytest.skip(reason = "transformers < 5 keeps per-expert modules: nothing to revert")
     model.save_pretrained(tmp_path / "ckpt", safe_serialization = True)
     saved = {}
     for file in sorted(os.listdir(tmp_path / "ckpt")):
@@ -95,7 +95,13 @@ def _sent(model):
     return {n: t.detach().clone() for n, t, _ in R._unsloth_vllm_checkpoint_names(model, items)}
 
 
-def test_deepseek_v3_fused_experts_sync_under_checkpoint_names(tmp_path):
+@pytest.fixture(params = [True, False], ids = ["vllm_fused_ok", "vllm_old"])
+def fused_ok(request, monkeypatch):
+    monkeypatch.setattr(R, "_unsloth_vllm_fused_experts_ok", request.param)
+    return request.param
+
+
+def test_deepseek_v3_fused_experts_sync_under_checkpoint_names(tmp_path, fused_ok):
     model, saved = _built(_deepseek_v3, tmp_path)
     sent = _sent(model)
     assert not any(".experts.gate_up_proj" in n or n.endswith(".experts.down_proj") for n in sent)
@@ -105,14 +111,41 @@ def test_deepseek_v3_fused_experts_sync_under_checkpoint_names(tmp_path):
 
 
 @pytest.mark.parametrize("factory", [_qwen3_moe, _glm4_moe], ids = ["qwen3_moe", "glm4_moe"])
-def test_fused_capable_loaders_keep_fused_names(tmp_path, factory):
-    model, _ = _built(factory, tmp_path)
+def test_fused_capable_loaders_keep_fused_names(tmp_path, factory, fused_ok):
+    model, saved = _built(factory, tmp_path)
     sent = _sent(model)
-    assert R._unsloth_vllm_checkpoint_reverter(model) is None
-    assert sorted(sent) == sorted(n for n, _ in model.named_parameters())
+    if fused_ok:
+        assert R._unsloth_vllm_checkpoint_reverter(model) is None
+        assert sorted(sent) == sorted(n for n, _ in model.named_parameters())
+        return
+    # vLLM < 0.26 loaders take only per-expert names.
+    assert sorted(sent) == sorted(saved)
+    for name, tensor in saved.items():
+        torch.testing.assert_close(sent[name], tensor, rtol = 0, atol = 0)
 
 
-def test_async_refit_streams_deepseek_v3_checkpoint_names(tmp_path):
+def test_vllm_version_gate(monkeypatch):
+    import importlib.metadata
+
+    for installed, expected in (
+        ("0.23.0", False),
+        ("0.25.1", False),
+        ("0.26.0", True),
+        ("0.34.0", True),
+    ):
+        monkeypatch.setattr(R, "_unsloth_vllm_fused_experts_ok", None)
+        monkeypatch.setattr(R, "importlib_version", lambda name, v = installed: v)
+        assert R._unsloth_vllm_loads_fused_experts() is expected
+
+    def missing(name):
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(R, "_unsloth_vllm_fused_experts_ok", None)
+    monkeypatch.setattr(R, "importlib_version", missing)
+    assert R._unsloth_vllm_loads_fused_experts() is False
+
+
+def test_async_refit_streams_deepseek_v3_checkpoint_names(tmp_path, fused_ok):
     import types
 
     model, saved = _built(_deepseek_v3, tmp_path)
