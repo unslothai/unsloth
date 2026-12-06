@@ -45,6 +45,7 @@ from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
+    INT8_TRAINING_RECIPE,
     mark_fp8_lora,
     resolve_float8_training,
     resolve_fp8_lora,
@@ -3006,7 +3007,10 @@ class FastModel(FastBaseModel):
             )
             if float8_training is not None:
                 converted = convert_model_to_float8_training(model, float8_training)
-                print(f"Unsloth: float8 training on {len(converted)} Linear layers.")
+                print(
+                    f"Unsloth: {'int8' if float8_training == INT8_TRAINING_RECIPE else 'float8'} training on "
+                    f"{len(converted)} Linear layers."
+                )
             if qat_scheme is not None:
                 print("Unsloth: Applying QAT to mitigate quantization degradation")
                 model = FastModel._prepare_for_qat(model, qat_scheme)
@@ -4169,7 +4173,10 @@ class FastModel(FastBaseModel):
         _ignore_block_swap_params_for_ddp(model)
         if float8_training is not None:
             converted = convert_model_to_float8_training(model, float8_training)
-            print(f"Unsloth: float8 training on {len(converted)} Linear layers.")
+            print(
+                f"Unsloth: {'int8' if float8_training == INT8_TRAINING_RECIPE else 'float8'} training on "
+                f"{len(converted)} Linear layers."
+            )
         model = _mark_forced_float32(model, do_forced_float32)
         model = _mark_full_finetuning(model, full_finetuning)
         if fp8_lora is None and float8_training is None:
