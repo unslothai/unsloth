@@ -49,7 +49,6 @@ export function wantsDownloadManagerStaging(x: {
 const samePrecision = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? "").toUpperCase() === (b ?? "").toUpperCase();
 
-/** Whether the pick can ask for a standalone Engram table at all: a Hub quant, not a path or adapter. */
 export function engramSwitchCandidate(
   x: { id: string; ggufVariant?: string; nativePathToken?: string; isLora?: boolean },
   engramPrecision: string | null | undefined,
@@ -63,11 +62,7 @@ export function engramSwitchCandidate(
   );
 }
 
-/**
- * A standalone Engram table this load asks for that is not on disk yet. Such a switch goes through the
- * download manager like a fresh pick (Downloads entry, cancel, Xet retry, HTTP fallback), not inside
- * the load. `variant` is the quant's listing row; null (unlisted or unreachable) leaves the load alone.
- */
+/** A standalone Engram table not on disk yet; a null `variant` (unlisted or unreachable) leaves the load alone. */
 export function engramTableNeedsDownload(
   x: { id: string; ggufVariant?: string; nativePathToken?: string; isLora?: boolean },
   engramPrecision: string | null | undefined,

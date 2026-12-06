@@ -4345,7 +4345,7 @@ def _resolve_variant_gguf_files(
     files: Optional[Sequence[str]] = None,
 ) -> tuple[Optional[str], list[str]]:
     """Module level so the header probe and the download resolve the same file; two copies would drift.
-    ``files`` is a listing the caller already holds (empty when it failed): no second, unbounded read."""
+    ``files``: a listing the caller already holds (empty when it failed)."""
     gguf_filename: Optional[str] = None
     gguf_extra_shards: list[str] = []
     if not hf_variant:
@@ -4471,7 +4471,6 @@ def _engram_model_info(
     hf_token: Optional[str],
     cancel_event: Optional[threading.Event] = None,
 ):
-    """``model_info(files_metadata=True)`` under the worker's 10 s / 30 s timeouts, checking cancel between tries."""
     from huggingface_hub import HfApi
     for attempt, timeout in enumerate(_ENGRAM_METADATA_TIMEOUTS):
         if cancel_event is not None and cancel_event.is_set():
@@ -4500,8 +4499,7 @@ def _resolve_engram_swap(
     load_path: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Optional[EngramSwap]:
-    """Engram table for precision, or None if the quant ships it; ValueError if unpublished.
-    One bounded listing serves both the quant's shards and the tables, so a stalled Hub cannot hang the load."""
+    """Engram table for precision, or None if the quant ships it; ValueError if unpublished."""
     offline = False
     info = None
     try:
