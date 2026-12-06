@@ -1527,10 +1527,11 @@ def _chunk_table(optimizer, device, numels):
     table = cache.get(key)
     if table is None:
         span = _BLOCK * _SUB
-        counts = (torch.tensor(numels, dtype = torch.int64) + span - 1) // span
-        row = torch.repeat_interleave(torch.arange(len(numels)), counts)
+        # host tables say device = "cpu": under set_default_device / `with torch.device(...)` they would move
+        counts = (torch.tensor(numels, dtype = torch.int64, device = "cpu") + span - 1) // span
+        row = torch.repeat_interleave(torch.arange(len(numels), device = "cpu"), counts)
         first = torch.repeat_interleave(torch.cumsum(counts, 0) - counts, counts)
-        chunk = torch.arange(row.numel()) - first
+        chunk = torch.arange(row.numel(), device = "cpu") - first
         table = torch.stack((row, chunk), 1).to(torch.int32).to(device)
         if len(cache) > 8:  # e.g. a model whose trainable set keeps changing
             cache.clear()
@@ -1543,15 +1544,16 @@ def _multi_launch(device, g_dtype, tensors, scalars, chunks, group_scalars):
     scalars: (NEG_STEP, BC2_SQRT) per weight. The table goes over in one copy: 6 int64 columns, then the two
     float32 scalars packed into a 7th."""
     rows = len(tensors)
-    table = torch.empty((rows, 7), dtype = torch.int64, pin_memory = True)
+    table = torch.empty((rows, 7), dtype = torch.int64, device = "cpu", pin_memory = True)
     table[:, :6] = torch.tensor(
         [
             [p.data_ptr(), g.data_ptr(), m.data_ptr(), v.data_ptr(), p.numel(), s]
             for p, g, m, v, s in tensors
         ],
         dtype = torch.int64,
+        device = "cpu",
     )
-    table[:, 6:].view(torch.float32).copy_(torch.tensor(scalars, dtype = torch.float32))
+    table[:, 6:].view(torch.float32).copy_(torch.tensor(scalars, dtype = torch.float32, device = "cpu"))
     table = table.to(device, non_blocking = True)
     decay, w1, b2, w2, eps = group_scalars
     with torch.cuda.device(device):
@@ -1569,8 +1571,8 @@ def _multi_ok(device):
         try:
             gen = torch.Generator(device = "cpu").manual_seed(0)
             sizes = (3, 1025, _BLOCK * _SUB + 7)
-            make = (
-                lambda n, s = 1.0: (torch.randn(n, generator = gen) * s).to(torch.bfloat16).to(device)
+            make = lambda n, s = 1.0: (
+                (torch.randn(n, generator = gen, device = "cpu") * s).to(torch.bfloat16).to(device)
             )
             weights = [
                 [make(n, 0.05), make(n, 1e-3), make(n, 1e-3), make(n, 1e-6).abs()] for n in sizes

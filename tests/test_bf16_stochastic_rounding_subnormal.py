@@ -360,3 +360,24 @@ def test_bnb_fused_step_returns_before_any_work_under_dispatch_mode(monkeypatch)
     with Mode():
         assert sr._bnb_fused_step(Opt(), {}, p, 0, 0, 1234) is False
     assert read == []
+
+
+@pytest.mark.parametrize("context", ["device", "default_device"])
+def test_multi_tensor_chunk_table_stays_on_host_under_default_device(context):
+    # the multi-tensor plan now runs under a default-device context: its host tables must not follow it
+    sr = _load("_bf16_sr_subnormal_chunk_table_device_ctx")
+    sizes = [3, 1025, 16384 * 2 + 5]
+    expected = sr._chunk_table(types.SimpleNamespace(), torch.device("cpu"), sizes)
+    holder = types.SimpleNamespace()
+    if context == "device":
+        with torch.device("meta"):
+            table = sr._chunk_table(holder, torch.device("cpu"), sizes)
+    else:
+        previous = torch.get_default_device()
+        torch.set_default_device("meta")
+        try:
+            table = sr._chunk_table(holder, torch.device("cpu"), sizes)
+        finally:
+            torch.set_default_device(previous)
+    assert table.device.type == "cpu"
+    assert torch.equal(table, expected)
