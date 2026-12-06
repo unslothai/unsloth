@@ -126,6 +126,10 @@ print("OK")
 """
 
 
+@pytest.mark.skipif(
+    torch.version.cuda is None and torch.version.hip is None,
+    reason = "fake CUDA weights need a torch build with CUDA or ROCm support (a +cpu wheel rejects them)",
+)
 def test_bnb_step_under_fake_tensors_leaves_kernel_cache_alone():
     env = dict(
         os.environ, UNSLOTH_BNB_SHIM = "1", UNSLOTH_BNB_SHIM_QUIET = "1", CUDA_VISIBLE_DEVICES = ""
@@ -179,7 +183,9 @@ def _device_context(kind, device):
             torch.set_default_device(device)
 
         def __exit__(self, *exc):
-            torch.set_default_device(previous)
+            # set_default_device("cpu") pushes a DeviceContext mode nothing pops; None clears it, so no later test
+            # on this worker runs under a leftover TorchFunctionMode
+            torch.set_default_device(None if previous == torch.device("cpu") else previous)
 
     return _Default()
 
