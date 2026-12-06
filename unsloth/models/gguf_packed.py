@@ -1420,6 +1420,21 @@ def _int8_kernels_utils():
 _GGUF_INT8_VRAM_MARGIN = 1 << 30
 
 
+# Last int8 preparation report; re-preparing after an inference switch must not print it again.
+_GGUF_INT8_REPORTED = "_unsloth_gguf_int8_reported"
+
+
+def _report_gguf_int8(model, lines):
+    roots = _gguf_int8_roots(model)
+    report = tuple(lines)
+    if any(root.__dict__.get(_GGUF_INT8_REPORTED) == report for root in roots):
+        return
+    for root in roots:
+        root.__dict__[_GGUF_INT8_REPORTED] = report
+    for line in lines:
+        print(line)
+
+
 def prepare_gguf_int8(model):
     """Quantize every eligible packed LoRA base once, eagerly (compiled layers only read the codes); skipped, with a
     message, when the codes do not fit. Returns the layer count."""
@@ -1522,6 +1537,7 @@ def prepare_gguf_int8(model):
         return 0
     total = sum(need.values())
     offloaded = 0
+    lines = []
     if _gguf_offload_wanted() and _gguf_offload_host_ok(
         sum(b._parameters["weight_packed"].numel() for b in bases)
     ):
@@ -1530,20 +1546,21 @@ def prepare_gguf_int8(model):
         if offloaded:
             torch.cuda.empty_cache()
             moved = gguf_packed_offloaded_bytes(model)
-            print(
+            lines.append(
                 f"Unsloth: packed GGUF blocks of {offloaded} int8 layers moved to host RAM (-{moved / 2**30:.1f} GiB "
                 "on the GPU). UNSLOTH_GGUF_LORA_INT8_OFFLOAD=0 keeps them on the GPU."
             )
             total -= moved
     if auto:
-        print(
+        lines.append(
             f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers ({total / 2**30:+.1f} GiB) for "
             "faster training. UNSLOTH_GGUF_LORA_INT8=0 keeps the packed path."
         )
     else:
-        print(
+        lines.append(
             f"Unsloth: packed GGUF LoRA base runs as int8 in {len(bases)} layers ({total / 2**30:+.1f} GiB)."
         )
+    _report_gguf_int8(model, lines)
     return len(bases)
 
 

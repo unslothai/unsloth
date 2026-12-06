@@ -1725,6 +1725,10 @@ export function useChatModelRuntime() {
             }
             // Adopting completes the replacement without a load run; consume the inherited rollback.
             pendingReplacementRollback = null;
+            useChatRuntimeStore.setState({
+              modelsError: null,
+              lastModelLoadError: null,
+            });
 
             void refreshContextUsage({ afterModelLoad: true });
             return;
