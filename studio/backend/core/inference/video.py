@@ -4039,11 +4039,19 @@ def _h3_dense_drop_compile(denoiser: Any, state: Any = None) -> int:
         if guard is not None and not guard.error
         else []
     )
+    restored_all = True
     for restore in restores:
         try:
             restore()
         except Exception:  # noqa: BLE001 -- per-block best-effort, as on a compile failure
-            pass
+            restored_all = False
+    if restores and restored_all:
+        # Every block is eager: drop the compile marks, else compiled_dits_active / compiled_denoiser still say compiled
+        for mark in ("_unsloth_compile_guard", "_unsloth_regional_compile_kwargs"):
+            try:
+                delattr(denoiser, mark)
+            except AttributeError:
+                pass
     if state is None:
         return len(restores)
     # Frozen load state, rewritten as settle_compile_fallback does.
@@ -4056,10 +4064,17 @@ def _h3_dense_drop_compile(denoiser: Any, state: Any = None) -> int:
     entry = resolved.get("speed_mode") if isinstance(resolved, dict) else None
     if isinstance(entry, dict):
         reason = "lossless optimisations only; the denoiser is in the CPU-offload rotation"
+        resolved = {**resolved, "speed_mode": {**entry, "value": speed, "reason": reason}}
+        object.__setattr__(state, "resolved", resolved)
+    memory = resolved.get("memory_mode") if isinstance(resolved, dict) else None
+    if isinstance(memory, dict) and isinstance(memory.get("reason"), str):
+        # The load wrote "stays resident" for the pinned denoiser; it is in the rotation now
+        reason = memory["reason"].replace(
+            "; the pre-quantized denoiser stays resident",
+            "; the denoiser is in the CPU-offload rotation",
+        )
         object.__setattr__(
-            state,
-            "resolved",
-            {**resolved, "speed_mode": {**entry, "value": speed, "reason": reason}},
+            state, "resolved", {**resolved, "memory_mode": {**memory, "reason": reason}}
         )
     return len(restores)
 

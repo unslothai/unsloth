@@ -200,7 +200,14 @@ class _Hook:
 def _demote_fixture(monkeypatch, available_mib):
     import torch
 
-    cm = pytest.importorskip("diffusers.modular_pipelines.components_manager")
+    import sys
+    import types
+
+    # A stand-in module, not importorskip: an earlier diffusers import that cached xformers as available
+    # makes the real import raise under hide_xformers_built_for_another_torch, which skipped these tests.
+    cm = types.ModuleType("diffusers.modular_pipelines.components_manager")
+    cm.custom_offload_with_hook = None
+    monkeypatch.setitem(sys.modules, cm.__name__, cm)
 
     from core.inference import diffusion_memory
     from core.inference import video as vid
@@ -267,6 +274,7 @@ def _compiled_denoiser():
     for block in denoiser.blocks:
         block.compile(dynamic = True)
     assert guard_compiled_blocks(denoiser) == 2
+    denoiser._unsloth_regional_compile_kwargs = {"dynamic": True}
     return denoiser
 
 
@@ -285,7 +293,18 @@ def _pinned_state(vid):
         speed_optims = ("compiled", "tf32"),
         denoiser_pinned = True,
         te_streamed = True,
-        resolved = build_resolved_record({"speed_mode": ("default", "default", reason)}),
+        resolved = build_resolved_record(
+            {
+                "memory_mode": (
+                    None,
+                    "auto",
+                    "MiniMax-H3 ComponentsManager auto CPU offload"
+                    "; the pre-quantized denoiser stays resident"
+                    "; the conditioner streams leaf by leaf (group offload)",
+                ),
+                "speed_mode": ("default", "default", reason),
+            }
+        ),
     )
 
 
@@ -304,6 +323,18 @@ def test_demoting_a_compiled_resident_denoiser_runs_it_eager_and_says_so(monkeyp
     )
     # Same record a load that placed the denoiser in the rotation writes.
     assert state.speed_mode == "eager" and state.resolved["speed_mode"]["value"] == "eager"
+    assert state.resolved["memory_mode"]["reason"] == (
+        "MiniMax-H3 ComponentsManager auto CPU offload"
+        "; the denoiser is in the CPU-offload rotation"
+        "; the conditioner streams leaf by leaf (group offload)"
+    )
+    # Nothing reads the demoted denoiser as compiled any more
+    from core.inference.diffusion_cfg_batch import compiled_denoiser
+    from core.inference.diffusion_speed import compiled_dits_active
+
+    assert compiled_denoiser(denoiser) is None
+    assert not compiled_dits_active(type("P", (), {"transformer": denoiser})())
+    assert "_unsloth_regional_compile_kwargs" not in denoiser.__dict__
 
 
 def test_refused_demote_keeps_the_compiled_pin(monkeypatch):
@@ -313,6 +344,7 @@ def test_refused_demote_keeps_the_compiled_pin(monkeypatch):
     state = _pinned_state(vid)
     assert not vid._h3_dense_demote(pipe, denoiser, state = state)
     assert all(block._compiled_call_impl is not None for block in denoiser.blocks)
+    assert "_unsloth_compile_guard" in denoiser.__dict__
     assert state.denoiser_pinned is True and "compiled" in state.speed_optims
     assert state.speed_mode == "default"
 
