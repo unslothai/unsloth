@@ -1581,13 +1581,16 @@ _HUGE_GATE: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 def _huge_waits(index: int, key: tuple, hit: dict, rows: Any, points: tuple) -> bool:
     from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
 
     if cut._RACE_M_HUGE not in points:
         return False
-    if key in (_CUT_HUGE_SEEN.get(index) or ()):
-        return False
-    if isinstance(rows, list) and cut._RACE_M_HUGE in rows:
-        return False
+    # ``defer.huge_later``: idle spells only (``_huge_later``), even once a call needed it
+    if not defer.huge_later():
+        if key in (_CUT_HUGE_SEEN.get(index) or ()):
+            return False
+        if isinstance(rows, list) and cut._RACE_M_HUGE in rows:
+            return False
     return hit.get(cut._RACE_M_HUGE, _CUT_UNSEEN) in (_CUT_UNSEEN, _CUT_SKIPPED)
 
 
@@ -1656,6 +1659,11 @@ def _cut_misses(index: int, recs: list) -> tuple:
     dev = torch.device("cuda", index)
     seen: dict = {}
     ready, missed = [], []
+    from . import diffusion_int8_cutlass_defer as defer
+
+    # a 16384-row point skipped for memory waits for its idle-spell race as an unseen one does (nothing for the eager
+    # race to do: ``_cutlass_plan`` leaves it to ``_huge_later``)
+    huge_later = defer.huge_later()
     for module, rec in recs:
         kind, weight = rec[0], rec[3]
         wq, ws = _payload(kind, weight)
@@ -1687,8 +1695,10 @@ def _cut_misses(index: int, recs: list) -> tuple:
         waits = cut.huge_race_enabled() and _huge_waits(index, key, hit, recorded.get(skey), points)
         if fixed <= set(hit) and all(
             m in hit
-            and hit[m] != _CUT_SKIPPED
-            and (hit[m] != _CUT_UNSEEN or (waits and m == cut._RACE_M_HUGE))
+            and (
+                hit[m] not in (_CUT_SKIPPED, _CUT_UNSEEN)
+                or (waits and m == cut._RACE_M_HUGE and (hit[m] == _CUT_UNSEEN or huge_later))
+            )
             for m in points
         ):
             ready.append((module, rec))
@@ -2514,9 +2524,14 @@ def _live_unit_run(index: int, key: tuple, b: int, n: int, k: int) -> Any:
 
 
 def _huge_later(index: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
+    key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
+    _huge_ask(index, key)
+
+
+def _huge_ask(index: Any, key: tuple) -> None:
+    """Queue the idle-spell 16384-row race of ``key`` (its point unseen this load) after the next render, once."""
     from . import diffusion_int8_cutlass as cut
 
-    key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
     if key not in (_CUT_HUGE_UNSEEN.get(index) or {}):
         return
     later = _CUT_LIVE_LATER.get(index)
@@ -2546,16 +2561,19 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
     _CUT_LIVE.setdefault(index, set()).add((key, m))
     dev = torch.device("cuda", index)
     if not _huge_race_fits(dev, m, n, k):
-        return (
-            0  # no room: today's path at that size; the stored marker makes the next load race it
-        )
+        # no room: today's path at that size; the stored marker makes the next load race it, and a video load in this
+        # process still finds the point unseen
+        _CUT_HUGE_UNSEEN.setdefault(index, {})[key] = entry
+        return 0
     fam = _CUT_FAMILY.get(index) or cut.family(torch.cuda.get_device_capability(index))
     act = cut.out_dtype_for(fam)
-    g = torch.Generator(device = "cpu").manual_seed(11)
-    w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+    # drawn on the card: a CPU draw of an 18432 x 3072 weight took ~0.3 s, before the race's first stop check
+    on = dev if torch.cuda.is_available() else torch.device("cpu")
+    g = torch.Generator(device = on).manual_seed(11)
+    w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8, device = on).to(dev)
     ws_dt = getattr(torch, str(key[3]).rsplit(".", 1)[-1])
-    wsr = (torch.rand(n, generator = g) * 1e-3 + 1e-5).to(ws_dt).to(dev)
-    br = (torch.randn(n, generator = g) * 0.1).to(act).to(dev) if key[4] else None
+    wsr = (torch.rand(n, generator = g, device = on) * 1e-3 + 1e-5).to(ws_dt).to(dev)
+    br = (torch.randn(n, generator = g, device = on) * 0.1).to(act).to(dev) if key[4] else None
     xs_dt = getattr(torch, str(key[2]).rsplit(".", 1)[-1])
     if _CUT_TRITON_ON.get(index):
         today = lambda a, w_, x_, s_, b_: _launch_or_ref(index, a, w_, x_, s_, b_)  # noqa: E731
@@ -2695,6 +2713,10 @@ def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> A
             if unseen is not None:
                 _CUT_HUGE_UNSEEN.setdefault(index, {})[key] = unseen
             return False
+    if key in (_CUT_HUGE_SEEN.get(index) or ()):
+        # the first image already ran 8192+ row calls of this shape and the point waits for an idle spell
+        # (``defer.huge_later``): later renders may replay CUDA graphs and never call ``_huge_later``, so ask now
+        _huge_ask(index, key)
     return 1 if key in plan else 0
 
 

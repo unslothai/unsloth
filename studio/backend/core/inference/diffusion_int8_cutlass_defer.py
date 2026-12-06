@@ -24,6 +24,8 @@ sustained, can outlast any budget), so the race ends within about one render per
 waits longer than one shape (on an RTX 4090 the eager units of #21598 gave way at every one of 12 back-to-back renders
 and never finished). Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
 made renders 2-7 wait 2.0-3.9 s each on A100-40 (FLUX.2 klein 4B INT8: 0.66x the reference UI over 13 renders).
+An image load's 16384-row point (calls of 8192+ rows: a request of several images) is not part of that race: it runs
+only in idle spells (``huge_later``, ``HUGE_LATER_ENV``), so a back-to-back client of batch requests never waits on it.
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
 timing check (``cut.time_us`` / ``cut.time_sustained_us`` / ``cut.time_round_us`` check about every 25-50 ms of GPU
@@ -52,6 +54,7 @@ PER_RENDER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_PER_RENDER"
 HUGE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_IDLE"
 RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
+HUGE_LATER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_LATER"
 RENDER_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RENDER_CHECK"
 # render check (``verify``): renders timed per side, renders the release may wait for its Triton side, margin to keep
 _CHECK_RENDERS = 2
@@ -133,6 +136,23 @@ def huge_idle() -> bool:
     """Whether 16384-row races run only in idle spells (as a render's quota unit, each made the next render wait)."""
     raw = (os.environ.get(HUGE_IDLE_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
+
+
+def huge_later() -> bool:
+    """An image load's 16384-row race point waits for an idle spell (``diffusion_int8_gemm._huge_later``, an idle-only
+    unit that gives way to every render) even once a call of 8192+ rows needed it. Raced in the load's eager race, it
+    made a back-to-back client of 4-image requests (16-18k rows a call at 1024^2) wait 3-5 s at most renders on an L4:
+    timed sustained and paired, its point ran ~4 s a shape, longer than any gap between renders. Until it runs those
+    calls stay on the Triton kernel (same output). False with ``HUGE_LATER_ENV=0``, ``HUGE_IDLE_ENV=0`` or the eager
+    schedule off (``eager``'s switches): the load's race takes the point once a call needed it, as before."""
+    raw = (os.environ.get(HUGE_LATER_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no") or not huge_idle():
+        return False
+    try:
+        from . import diffusion_int8_cutlass as cut
+        return bool(cut.quick_race_enabled() and race_idle() and per_render())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def first_wait_seconds() -> float:
@@ -939,7 +959,9 @@ def _worker() -> None:
                             # Published with the winner, before a render waiting on this unit is let in.
                             job.won += won
                             _STATUS["won"] += won
-                            if trickle or job.eager:
+                            # winners still held back (the eager race's finalizer or the render check's Triton
+                            # side): this one waits with them, or the re-record would time Triton renders on CUTLASS
+                            if trickle or job.eager or _STATE["staged"]:
                                 _STATE["staged"] = True
                             else:
                                 _STATE["refresh"] = True
