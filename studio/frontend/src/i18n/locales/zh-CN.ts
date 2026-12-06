@@ -4603,7 +4603,7 @@ export const zhCN = {
       offloadOff: "关闭",
       offloadAuto: "自动",
       ggufInt8Base: "GGUF int8 基座",
-      ggufInt8BaseTooltip: "在 GGUF 文件上做 LoRA：冻结的基座权重以 int8 运行，训练更快。每个权重额外占用约 1 字节显存。自动模式会在实测更快且副本能放入空闲显存时开启。",
+      ggufInt8BaseTooltip: "在 GGUF 文件上做 LoRA：冻结的基座权重以 int8 运行，训练更快。单 GPU 训练时 GGUF 权重会移到系统内存，显存中改为每个权重约 1 字节；多 GPU 或空闲内存不足时，每个权重额外占用约 1 字节显存。自动模式会在实测更快且副本能放入空闲显存时开启。",
       ggufInt8On: "开启",
       loraBasePrecision: "LoRA 基座精度",
       loraBasePrecisionTooltip: "在加载 16 位模型时量化冻结的基座权重，替代 4 位 QLoRA。FP8 LoRA 保留 16 位基座，并以 FP8 执行矩阵乘法（NVIDIA L4 / RTX 40 或更新）。FP8 和 FP8 block 以 FP8 存储权重（H100 或更新）。NVFP4 和 MXFP4 以 4 位存储。仅限 LoRA；会关闭 QAT。",

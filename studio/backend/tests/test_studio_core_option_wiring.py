@@ -99,6 +99,13 @@ def test_default_lora_dropout_keeps_the_fused_lora_and_dora_kernels():
         "UNSLOTH_CPU_MUON_BF16_NS",
         "UNSLOTH_GC_KEEP_LAYERS",
         "UNSLOTH_GC_KEEP_MAX_GB",
+        "UNSLOTH_FSDP2_REDUCE_SR",
+        "UNSLOTH_FSDP2_REDUCE_TRANSPORT",
+        "UNSLOTH_MUON_HALF_GRAM",
+        "UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS",
+        "UNSLOTH_GGUF_LORA_INT8_OFFLOAD",
+        "UNSLOTH_BNB_GEMM_4BIT",
+        "UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS",
     ],
 )
 def test_studio_never_overrides_core_opt_ins(env):
@@ -108,3 +115,43 @@ def test_studio_never_overrides_core_opt_ins(env):
         if "tests" not in path.parts and env in path.read_text(encoding = "utf-8", errors = "ignore")
     ]
     assert offenders == []
+
+
+def test_core_opt_ins_reach_every_rank_of_a_multi_process_run():
+    # launch_ranks drops only the layout variables; a Core opt-in exported for the server reaches each rank.
+    from core.training.parallel_launch import _LAYOUT_ENV, _PLAN_ENV
+    dropped = set(_LAYOUT_ENV) | set(_PLAN_ENV)
+    for env in (
+        "UNSLOTH_FSDP2_REDUCE_SR",
+        "UNSLOTH_FSDP2_REDUCE_TRANSPORT",
+        "UNSLOTH_MUON_HALF_GRAM",
+        "UNSLOTH_GC_KEEP_MAX_GB",
+    ):
+        assert env not in dropped
+
+
+def test_gguf_int8_tooltip_follows_cores_host_ram_move():
+    # Core moves the packed GGUF blocks to host RAM by default in a single process, so the int8 base holds about
+    # 1 byte per weight on the GPU in their place; the tooltip says so instead of "1 extra byte".
+    source = (REPO / "unsloth" / "models" / "gguf_packed.py").read_text(encoding = "utf-8")
+    wanted = source[source.index("def _gguf_offload_wanted") :][:900]
+    assert 'os.environ.get("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", "1")' in wanted
+    assert 'os.environ.get("WORLD_SIZE", "1")' in wanted
+    en = (REPO / "studio" / "frontend" / "src" / "i18n" / "locales" / "en.ts").read_text(
+        encoding = "utf-8"
+    )
+    line = next(l for l in en.splitlines() if "ggufInt8BaseTooltip:" in l)
+    assert "system RAM" in line and "with several GPUs" in line
+    assert "Uses about 1 extra byte of VRAM per weight." not in line
+
+
+def test_gguf_int8_choice_leaves_the_offload_and_world_size_alone(monkeypatch):
+    from core.training import worker
+
+    for env in ("UNSLOTH_GGUF_LORA_INT8", "UNSLOTH_GGUF_LORA_INT8_OFFLOAD", "WORLD_SIZE"):
+        monkeypatch.delenv(env, raising = False)
+    worker._apply_gguf_int8_base({"gguf_int8_base": "on"})
+    import os
+
+    assert os.environ.get("UNSLOTH_GGUF_LORA_INT8") == "1"
+    assert "UNSLOTH_GGUF_LORA_INT8_OFFLOAD" not in os.environ and "WORLD_SIZE" not in os.environ
