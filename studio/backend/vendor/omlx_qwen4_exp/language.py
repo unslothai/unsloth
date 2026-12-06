@@ -4942,7 +4942,16 @@ class Qwen4ExpModel(nn.Module):
             ssm_mask = mask
 
         capture = set(capture_layer_ids or [])
-        target_verify = gdn_sink is not None
+        # Unsloth: a batch-one, one-row call under speculation (a verify round
+        # trimmed to its pending token) runs the serial decode step, as oMLX's
+        # host runs its one-row windows: the verify arithmetic is not the decode
+        # step's below two rows. mlx-vlm's ordinary forward records its cache
+        # transitions in the open transaction, which keeps the whole row.
+        target_verify = gdn_sink is not None and not (
+            _ROW_EXACT_VERIFY
+            and inputs_embeds is None
+            and tuple(inputs.shape) == (1, 1)
+        )
         # Each layer's tail residual write stays pending and is applied inside
         # the next hyper-connection norm; ``hidden_states`` is the residual
         # before it.

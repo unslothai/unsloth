@@ -219,7 +219,7 @@ def test_greedy_speculative_output_equals_plain(monkeypatch, packs, fused, pack)
     assert 0 < draft.draft_n_accepted < draft.draft_n
 
 
-@pytest.mark.parametrize("width, spans", [(6, [6]), (9, [5, 4]), (17, [6, 6, 5])])
+@pytest.mark.parametrize("width, spans", [(1, [1]), (6, [6]), (9, [5, 4]), (17, [6, 6, 5])])
 def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs, width, spans):
     """A verify block on the fused runtime, run as unsloth-zoo's engine runs it (mlx-vlm's ``verify_forward``),
     arms oMLX's row-exact mode, so every row's logits equal its serial decode step's bit for bit. Multi-row
@@ -254,10 +254,12 @@ def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs, width
         mx.eval(lm(prompt, cache = cache).logits)
         return cache
 
-    cache = prefilled()
+    after = mx.array([[7]])
+    serial_cache = prefilled()
     calls.clear()
     serial = mx.concatenate(
-        [lm(block[:, i : i + 1], cache = cache).logits[:, -1:] for i in range(block.shape[1])], axis = 1
+        [lm(block[:, i : i + 1], cache = serial_cache).logits[:, -1:] for i in range(block.shape[1])],
+        axis = 1,
     )
     cache = prefilled()
     calls.clear()
@@ -266,9 +268,15 @@ def test_fused_verify_block_logits_equal_serial_decode(monkeypatch, packs, width
     assert calls == spans, calls
     assert not shims.is_row_exact_armed()
     mx.eval(serial, out.logits)
-    transaction.abort()
     assert out.logits.shape == serial.shape
     assert mx.array_equal(out.logits, serial), float(mx.abs(out.logits - serial).max())
+    # Keeping the whole block leaves the cache where the serial steps left theirs.
+    transaction.commit(width)
+    next_verified = lm(after, cache = cache).logits
+    next_serial = lm(after, cache = serial_cache).logits
+    assert mx.array_equal(next_verified, next_serial), float(
+        mx.abs(next_verified - next_serial).max()
+    )
 
 
 def test_row_exact_quantized_linear_rows_equal_one_row_calls(monkeypatch):
