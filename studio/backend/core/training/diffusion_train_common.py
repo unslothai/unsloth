@@ -753,6 +753,33 @@ def dit_fp16_fallback(resolved_family: str) -> bool:
         return False
 
 
+# fp16 families whose regional compile was measured on a T4 (sm75, nf4 base). FLUX.2 klein 4B trains the same losses as
+# eager while the compile fuses the fp32 residual stream's casts and elementwise ops. Z-Image stays eager: its fp32
+# islands sit inside the compiled blocks, and the first backward failed the checkpoint recompute check
+# ("aten._to_copy.default encountered during backward but not found in storage"). Wan2.2 TI2V-5B is unmeasured.
+DIT_FP16_COMPILE_FAMILIES: frozenset[str] = frozenset({"flux.2-klein"})
+# "0" keeps the fp16 path eager.
+DIT_FP16_COMPILE_ENV = "UNSLOTH_STUDIO_DIT_FP16_COMPILE"
+# Only sm_75 was measured; Volta and older stay eager (as the fp16 inference compile).
+DIT_FP16_COMPILE_MIN_CAPABILITY = (7, 5)
+
+
+def dit_fp16_compile_ok(resolved_family: str) -> bool:
+    """Whether the fp16 path may compile ``resolved_family``: a measured family on an sm75+ CUDA card, unless the kill
+    switch is set. The compile itself still follows the nf4 rule (``_should_compile``). Never raises."""
+    if (resolved_family or "").strip().lower() not in DIT_FP16_COMPILE_FAMILIES:
+        return False
+    if os.environ.get(DIT_FP16_COMPILE_ENV, "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        import torch
+        if not torch.cuda.is_available() or torch_is_rocm():
+            return False
+        return tuple(torch.cuda.get_device_capability())[:2] >= DIT_FP16_COMPILE_MIN_CAPABILITY
+    except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the eager path
+        return False
+
+
 def dit_fp16_dense_reason(mode: str) -> str:
     return (
         f"base_precision={mode!r} trains in bf16 compute, which this GPU does not have; on this GPU the "
@@ -1222,9 +1249,12 @@ def family_train_infos() -> list[dict[str, Any]]:
             if is_dit
             else None
         )
-        # H3 compiles under the auto rule; the panel control stays DiT / SDXL only. The fp16 path trains eager.
+        # H3 compiles under the auto rule; the panel control stays DiT / SDXL only. The fp16 path compiles only where
+        # dit_fp16_compile_ok says so, else it trains eager.
         supports_compile = (
-            bool(not dit_block) and name in _DIT_TRAIN_FAMILIES and not dit_fp16_fallback(name)
+            bool(not dit_block)
+            and name in _DIT_TRAIN_FAMILIES
+            and (not dit_fp16_fallback(name) or dit_fp16_compile_ok(name))
         )
         if not is_dit or dit_block:
             fam_modes: list[str] = []
