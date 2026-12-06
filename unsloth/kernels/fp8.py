@@ -812,11 +812,8 @@ def _fp8_tma_gemm_self_check(index):
     return ok
 
 
-# Hopper only: cuBLASLt's 1x128 activation x 128x128 weight block-scaled FP8 GEMM through F.scaled_mm
-# (torch >= 2.10 built with cuBLASLt >= 12.9; torch refuses this recipe on every arch but sm_90). H100,
-# Qwen3-8B shapes: 1.5-2.0x the torchao / Triton kernels from 2048 rows at the same error vs fp32, and no
-# torchao autotune per row bucket (first Qwen3-8B-FP8 LoRA step 30 s -> 5.5 s). Few rows stay on those kernels.
-# UNSLOTH_FP8_CUBLAS_BLOCKWISE=0 keeps the Triton / torchao kernels; _MIN_M sets the row cutoff.
+# cuBLASLt 1x128 x 128x128 block-scaled FP8 GEMM via F.scaled_mm (torch >= 2.10, cuBLASLt >= 12.9); torch
+# refuses this recipe off sm_90. Below _MIN_M rows the Triton / torchao kernels are as fast or faster.
 _FP8_CUBLAS_BLOCKWISE = os.environ.get("UNSLOTH_FP8_CUBLAS_BLOCKWISE", "1").strip().lower() not in (
     "0",
     "false",
@@ -842,8 +839,7 @@ def _fp8_cublas_blockwise_ok(A, B, As, Bs, block_size, output_dtype):
         return False
     N, K = B.shape
     M = A.numel() // K if K else 0
-    # K // 128 % 4: the weight scale's column stride must be 16-byte aligned (torch also wants that padded
-    # shape, so such weights stay on the Triton kernels).
+    # K % 512: the weight scale's column stride must be 16-byte aligned.
     if M < max(_FP8_CUBLAS_BLOCKWISE_MIN_M, 1) or K % 512 or N % 16 or A.shape[-1] != K:
         return False
     if not B.is_contiguous() or tuple(Bs.shape) != ((N + 127) // 128, K // 128):
@@ -877,8 +873,7 @@ def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
     M = A.numel() // K
     A2 = A.reshape(M, K)
     As2 = As.reshape(M, K // 128)
-    # cuBLASLt wants the activation scales M-major with stride exactly M, and rejects M % 4 != 0: pad the
-    # rows (zero activations, unit scales) and drop them from the output.
+    # cuBLASLt rejects M % 4 != 0 and wants activation scales with stride exactly M: pad rows with zeros.
     Mp = (M + 3) // 4 * 4
     if Mp != M:
         A_pad = A2.new_zeros(Mp, K)
