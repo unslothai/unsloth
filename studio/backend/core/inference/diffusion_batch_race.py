@@ -576,6 +576,11 @@ class WouldRecord(RuntimeError):
     """Raised before an idle-race step runs if it would record or warm a CUDA graph; that size is skipped."""
 
 
+class StanceOverridden(WouldRecord):
+    """An idle-race step ran while another render held a stronger stance (force_eager / eager_on_recompile): it ran
+    eager and could not raise its recompile, so that size is skipped and nothing is stored."""
+
+
 def would_compile(exc: BaseException) -> bool:
     text = f"{type(exc).__name__}: {exc}"
     return "fail_on_recompile" in text or "RecompileError" in text
@@ -1124,6 +1129,8 @@ def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
     """``force``: compiled modules run eager (``torch.compiler.set_stance("force_eager")``) for the render holding
     the generation slot; ``no_compile`` (idle race): a recompile raises instead, so the race skips that size."""
     if not force and no_compile and stance_supported():
+        with _STANCE_LOCK:
+            overrides = _STANCE_STATE["overrides"]
         try:
             stance = process_stance("fail_on_recompile")
             stance.__enter__()
@@ -1133,7 +1140,16 @@ def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
             try:
                 yield
             finally:
+                with _STANCE_LOCK:
+                    overridden = _STANCE_STATE["overrides"] != overrides
                 stance.__exit__(None, None, None)
+            if overridden:
+                # Another backend's render (a video batch) held a stronger stance: this step ran eager, compiled
+                # nothing and raised nothing, so its timing and would_compile answer are not this load's.
+                raise StanceOverridden(
+                    "another render held a stronger torch.compile stance than fail_on_recompile "
+                    "during this race step, so it ran eager"
+                )
             return
     if not force or not stance_supported():
         yield
@@ -1154,7 +1170,8 @@ def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
 _STANCE_RANK = {"force_eager": 3, "eager_on_recompile": 2, "fail_on_recompile": 1}
 _STANCE_LOCK = threading.Lock()
 _STANCE_HELD: dict = {}
-_STANCE_STATE: dict = {"restore": None, "applied": None}
+# overrides: times a fail_on_recompile holder (the idle race) found a stronger stance applied
+_STANCE_STATE: dict = {"restore": None, "applied": None, "entries": 0, "overrides": 0}
 
 
 def _held_stance() -> Optional[str]:
@@ -1169,6 +1186,7 @@ def process_stance(name: str) -> Iterator[None]:
 
     with _STANCE_LOCK:
         _STANCE_HELD[name] = _STANCE_HELD.get(name, 0) + 1
+        _STANCE_STATE["entries"] += 1
         try:
             _apply_held_stance(torch)
         except BaseException:
@@ -1179,6 +1197,12 @@ def process_stance(name: str) -> Iterator[None]:
     finally:
         with _STANCE_LOCK:
             _release_stance(name, torch)
+
+
+def stance_mark() -> tuple:
+    """(holders entered so far, whether any holds a stance now): a background compile spanning a change saw it."""
+    with _STANCE_LOCK:
+        return (_STANCE_STATE["entries"], _held_stance() is not None)
 
 
 def _release_stance(name: str, torch: Any) -> None:
@@ -1193,6 +1217,8 @@ def _release_stance(name: str, torch: Any) -> None:
 def _apply_held_stance(torch: Any) -> None:
     """Caller holds _STANCE_LOCK."""
     want = _held_stance()
+    if _STANCE_HELD.get("fail_on_recompile") and want != "fail_on_recompile":
+        _STANCE_STATE["overrides"] += 1
     if want == _STANCE_STATE["applied"]:
         return
     if want is None:

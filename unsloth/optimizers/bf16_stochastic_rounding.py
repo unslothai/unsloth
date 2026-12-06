@@ -55,23 +55,17 @@ if triton is not None:
 
     @triton.jit
     def _sqrt_rn(x):
-        # ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal, e.g. exp_avg_sq after a 1e-20 gradient;
-        # scaling by 2**64 first is exact, so the result matches a correct sqrt bit for bit.
+        # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (exp_avg_sq after a 1e-20
+        # gradient). Scaling by 2**64 is exact; select it before the single sqrt (one sqrt per tl.where branch is slow).
         tiny = x < 1.1754943508222875e-38
-        return tl.where(
-            tiny,
-            tl.sqrt_rn(tl.where(tiny, x, 0.0) * 18446744073709551616.0) * 2.3283064365386963e-10,
-            tl.sqrt_rn(x),
-        )
+        y = tl.sqrt_rn(tl.where(tiny, x * 18446744073709551616.0, x))
+        return tl.where(tiny, y * 2.3283064365386963e-10, y)
 
     @triton.jit
     def _sqrt(x):
         tiny = x < 1.1754943508222875e-38
-        return tl.where(
-            tiny,
-            tl.sqrt(tl.where(tiny, x, 0.0) * 18446744073709551616.0) * 2.3283064365386963e-10,
-            tl.sqrt(x),
-        )
+        y = tl.sqrt(tl.where(tiny, x * 18446744073709551616.0, x))
+        return tl.where(tiny, y * 2.3283064365386963e-10, y)
 
     @triton.jit
     def _round_bf16(x, random):
@@ -915,8 +909,21 @@ def _wrap_bitsandbytes(optimizer, tracked, seed):
             return None
         return _seed_for(optimizer, p, seed, step)
 
-    # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route.
-    seed_for.active = _bnb_fused_enabled
+    def active():
+        # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route, and
+        # so does a device whose kernel probe failed (_triton_ok steps a subnormal exp_avg_sq), as update_step would.
+        # The probe runs CUDA kernels: never while tracing, and only CUDA weights take the kernel route.
+        if not _bnb_fused_enabled() or torch.compiler.is_compiling() or _tracing():
+            return False
+        devices = {
+            p.device
+            for group in optimizer.param_groups
+            for p in group["params"]
+            if id(p) in tracked and p.dtype == torch.bfloat16 and p.device.type != "cpu"
+        }
+        return all(device.type == "cuda" and _triton_ok(device) for device in devices)
+
+    seed_for.active = active
     optimizer.__dict__["_unsloth_sr_seed_for"] = seed_for
 
 

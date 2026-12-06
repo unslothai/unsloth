@@ -16,6 +16,7 @@ import datetime  # noqa: E402
 import importlib.util  # noqa: E402
 import sys  # noqa: E402
 import traceback  # noqa: E402
+import weakref  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
@@ -62,6 +63,13 @@ def _worker(rank, world, port, out, mode):
         # CPU tensors stand in for CUDA ones on a measured card; small matrices qualify.
         M._on_cuda = lambda Y: True
         M._capturing = lambda device: False
+        if mode == "fp32_big":
+            M._graph_device = lambda device: True
+            M._capturing_on = lambda device: False
+            M._GRAPH_MAX_TOTAL_BYTES = 1024
+        if mode == "mixed_cards" and rank == 1:
+            # A smaller card's stack cap: one matrix per stack where rank 0 batches same-shaped weights.
+            M._stack_bytes = lambda device: 1
         M._half_gram_kernel = lambda: None if M._HALF_GRAM_BROKEN else kernel
         M._HALF_GRAM_MIN_ROWS = (("A100", 8),)
         M._HALF_GRAM_ROWS_BY_DEVICE.clear()
@@ -96,13 +104,26 @@ def _worker(rank, world, port, out, mode):
         M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
         layer = torch.nn.Linear(48, 16, bias = False)
-        if mode in ("broken_later", "two_optimizers"):
+        if mode in ("broken_later", "two_optimizers", "late_grad"):
             layer = torch.nn.Sequential(layer, torch.nn.Linear(16, 16, bias = False))
+        if mode == "mixed_cards":
+            layer = torch.nn.Sequential(
+                layer, torch.nn.Linear(16, 16, bias = False), torch.nn.Linear(16, 16, bias = False)
+            )
         if mode == "layouts":
             layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
+        if mode == "dormant":
+            # Same first-step stacks, but rank 0 alone holds a weight that is stepped later.
+            layer = torch.nn.Sequential(
+                layer, *([torch.nn.Linear(16, 24, bias = False)] * (1 - rank))
+            )
+        if mode == "layouts_late":
+            # Layouts already differ on the first step; rank 0 then steps a new shape alone.
+            extra = torch.nn.Linear(16, 16 if rank else 24, bias = False)
+            layer = torch.nn.Sequential(layer, extra)
         model = (
             layer
-            if mode in ("layouts", "no_ddp")
+            if mode in ("layouts", "layouts_late", "dormant", "no_ddp")
             else torch.nn.parallel.DistributedDataParallel(layer)
         )
         params = list(model.parameters())
@@ -120,14 +141,30 @@ def _worker(rank, world, port, out, mode):
             lr = 0.05,
             ns_dtype = torch.bfloat16,
             distributed_ns = mode == "owned",
-            process_group = dist.group.WORLD if mode == "layouts" else None,
+            process_group = dist.group.WORLD
+            if mode in ("layouts", "layouts_late", "dormant")
+            else None,
         )
         g = torch.Generator().manual_seed(
             100 + rank
         )  # different data per rank, DDP averages the gradients
-        for _ in range(STEPS):
+        if mode == "dead_proxy":
+
+            class _Gone:
+                pass
+
+            gone = _Gone()
+            _DEAD.append(weakref.proxy(gone))
+            del gone
+        for step in range(STEPS):
             opt.zero_grad()
             model(torch.randn(8, 48, generator = g)).square().mean().backward()
+            if mode == "late_grad" and step == 0:
+                params[1].grad = None
+            if mode == "mixed_cards" and step == 0:
+                params[2].grad = None
+            if mode in ("layouts_late", "dormant") and step == 0 and rank == 0:
+                params[1].grad = None
             opt.step()
             for other in opts:
                 other.step()
@@ -141,12 +178,19 @@ def _worker(rank, world, port, out, mode):
                 calls = calls[0],
                 triton = M._HALF_GRAM_CALLS["triton"],
                 pinned = pinned,
+                plans = [
+                    (plan.failed, plan.static)
+                    for plan in opt.__dict__.get("_muon_graphs", {}).values()
+                ],
             )
         )
         dist.destroy_process_group()
     except Exception:
         out.put(dict(rank = rank, error = traceback.format_exc()))
         raise
+
+
+_DEAD = []
 
 
 def _spawn(world, mode):
@@ -211,7 +255,7 @@ def test_ranks_with_different_tiles_pin_one_or_take_cublas(mode):
         assert all(r["triton"] == 0 and r["pinned"] == [] for r in rows), rows
 
 
-@pytest.mark.parametrize("mode", ["layouts", "no_ddp"])
+@pytest.mark.parametrize("mode", ["layouts", "layouts_late", "no_ddp"])
 def test_non_replicas_take_cublas_without_hanging(mode):
     rows = _spawn(2, mode)
     assert all(r["triton"] == 0 for r in rows), rows
@@ -235,3 +279,35 @@ def test_a_kernel_lost_in_another_optimizers_probe_keeps_earlier_agreements_on_e
     rows = _spawn(2, "two_optimizers")
     assert all(r["same"] for r in rows), rows
     assert rows[0]["triton"] == rows[1]["triton"] == STEPS - 1, rows
+
+
+def test_a_dead_weakref_proxy_in_the_heap_does_not_break_the_ddp_lookup():
+    rows = _spawn(2, "dead_proxy")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == STEPS - 1 for r in rows), rows
+
+
+def test_float32_weights_over_the_graph_cap_keep_the_half_gram():
+    rows = _spawn(2, "fp32_big")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["plans"] == [(True, True)] for r in rows), rows
+    assert all(r["triton"] == STEPS - 1 for r in rows), rows
+
+
+def test_a_weight_first_stepped_later_joins_the_agreement():
+    """The 16x16 weight has no grad on the first step: agreed at the second step's end, kernel on the third."""
+    rows = _spawn(2, "late_grad")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == (STEPS - 1) + (STEPS - 2) for r in rows), rows
+
+
+def test_replicas_with_other_stack_layouts_agree_on_a_later_weight_together():
+    """Rank 0 batches the late weight into a new stack, rank 1 reuses an agreed single stack: both agree, no hang."""
+    rows = _spawn(2, "mixed_cards")
+    assert rows[0]["triton"] == STEPS - 1, rows
+    assert rows[1]["triton"] == 3 * (STEPS - 1), rows
+
+
+def test_an_explicit_group_never_agrees_again_on_one_ranks_dormant_weight():
+    rows = _spawn(2, "dormant")
+    assert all(r["triton"] == STEPS - 1 for r in rows), rows

@@ -471,7 +471,9 @@ def _compiling():
         return False
 
 
-def _shared_eligible(module):
+def _shared_eligible(module, at_home = False):
+    """at_home: blocks in host RAM next to int8 codes count as on their GPU (the shared-graph choice outlives the
+    offload; _set_type_tag asks without it, so an offloaded layer runs per-type until its blocks come back)."""
     # The raw ops address rows by row_bytes, not the stride: a strided view keeps the per-type path.
     packed = module._parameters.get("weight_packed")
     if packed is None or packed.dim() != 2 or not packed.is_contiguous():
@@ -479,7 +481,8 @@ def _shared_eligible(module):
     # What _shared_graph_args needs at run time: CUDA residency, the logical row count, the SymInt ops if routed.
     chunk = getattr(packed, _FSDP2_PRELOAD, None)
     rows = packed.shape[0] if chunk is None else chunk["shape"][0]
-    if not packed.is_cuda or rows != module.out_features:
+    on_cuda = packed.is_cuda or (at_home and _packed_home(module).type == "cuda")
+    if not on_cuda or rows != module.out_features:
         return False
     routed = _gguf_route(packed) or module._buffers.get("input_permutation") is not None
     if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
@@ -534,7 +537,7 @@ def choose_shared_graph(
     # A layer shares if some Linear in it can run the shared ops (CUDA, supported type, reference kernels off);
     # the others keep their per-type path (_set_type_tag), so a fixed fallback projection does not veto its siblings.
     layer_shared = {
-        id(layer): shared and any(_shared_eligible(m) for m in linears[id(layer)])
+        id(layer): shared and any(_shared_eligible(m, at_home = True) for m in linears[id(layer)])
         for layer in layers
     }
     shared = any(layer_shared.values())
@@ -834,13 +837,15 @@ class UnslothGGUFLinear(nn.Linear):
                 if dtype.is_floating_point:
                     self.compute_dtype = dtype
                 return result
-            # Any other move: the host blocks go straight to the target (no copy back to the old GPU first).
-            self.__dict__.pop("_unsloth_gguf_packed_home", None)
-            self.__dict__.pop("_unsloth_gguf_packed_host", None)
-            _GGUF_OFFLOADED_LAYERS.discard(self)
         packed = self._parameters.get("weight_packed")
         device = home if home is not None else (None if packed is None else packed.device)
         result = super()._apply(fn, *args, **kwargs)
+        if home is not None:
+            # Any other move: the host blocks went straight to the target (no copy back to the old GPU first). Cleared
+            # only once it succeeded: a failed move leaves the layer offloaded, as it was.
+            self.__dict__.pop("_unsloth_gguf_packed_home", None)
+            self.__dict__.pop("_unsloth_gguf_packed_host", None)
+            _GGUF_OFFLOADED_LAYERS.discard(self)
         if dtype.is_floating_point:
             self.compute_dtype = dtype
         packed = self._parameters.get("weight_packed")
@@ -1100,11 +1105,8 @@ def _gguf_offload_wanted():
 def _gguf_offload_host_ok(nbytes, quiet = False):
     """Host RAM for the moved blocks: at most half of what is available now (checkpoint staging, block swap and the
     data loader use the rest)."""
-    try:
-        import psutil
-        available = psutil.virtual_memory().available
-    except Exception:
-        return True
+    # Capped by the container's cgroup limit: psutil alone reads the whole host inside Docker / Colab / Kaggle.
+    available = _host_available_bytes()
     if nbytes <= available // 2:
         return True
     if not quiet:
@@ -1278,16 +1280,40 @@ def _packed_version(packed):
 _GGUF_INT8_MARKED = "_unsloth_gguf_int8_marked"
 
 
+_GGUF_INT8_WRAPPED = (
+    "module",
+    "_fsdp_wrapped_module",
+    "_orig_mod",
+    "policy",
+    "value_model",
+    "pretrained_model",
+)
+
+
 def _gguf_int8_roots(model):
-    """The model and, for a PEFT wrapper, its base: prepare and drop may be handed either."""
-    roots = [model]
-    getter = getattr(model, "get_base_model", None)
-    if getattr(model, "peft_config", None) and callable(getter):
-        try:
-            roots.append(getter())
-        except Exception:
-            pass
+    roots = []
+    pending = [model]
+    while pending:
+        root = pending.pop(0)
+        if root is None or any(root is r for r in roots):
+            continue
+        roots.append(root)
+        children = getattr(root, "_modules", None) or {}
+        pending.extend(children.get(name) for name in _GGUF_INT8_WRAPPED)
+        getter = getattr(root, "get_base_model", None)
+        if getattr(root, "peft_config", None) and callable(getter):
+            try:
+                pending.append(getter())
+            except Exception:
+                pass
     return roots
+
+
+def holds_gguf_int8_codes(model):
+    """Whether a layer holds int8 codes (an out-of-memory generate() frees them and retries)."""
+    return model is not None and any(
+        "_unsloth_gguf_int8_codes" in m.__dict__ for m in model.modules()
+    )
 
 
 # In training, generate()/rollouts keep the codes (not rebuilt each time): decode runs packed under the int8 row floor.
@@ -1310,25 +1336,40 @@ def drop_gguf_int8_codes(model, force = False):
     (a generate() that ran out of memory frees them before its retry)."""
     if model is not None and _KEEP_GGUF_INT8_CODES.get() and not force:
         # A rollout: the codes stay, but decode reads the packed blocks (same tokens as without the host copy).
-        restore_offloaded_gguf_packed(model, keep_host = True)
+        try:
+            restore_offloaded_gguf_packed(model, keep_host = True)
+            return
+        except torch.cuda.OutOfMemoryError:
+            pass
+        # No room for the blocks beside the kept codes: free the codes, as outside a rollout (for_training prepares
+        # them again).
+    if model is None:
         return
-    if model is None or not any(
-        [root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)]
-    ):
+    marked = any([root.__dict__.pop(_GGUF_INT8_MARKED, False) for root in _gguf_int8_roots(model)])
+    # force (OOM retry) also frees codes under an outer wrapper's mark.
+    if not marked and not (force and holds_gguf_int8_codes(model)):
         return
+    modules = [
+        module
+        for module in model.modules()
+        if (
+            "_unsloth_gguf_int8_ok" in module.__dict__
+            or "_unsloth_gguf_int8_codes" in module.__dict__
+            or "_unsloth_gguf_packed_home" in module.__dict__
+        )
+    ]
+    # Every layer's codes go first: their bytes make room for the blocks coming back (Q8_0 / 16-bit blocks are
+    # larger than one layer's codes).
+    for module in modules:
+        module.__dict__.pop("_unsloth_gguf_int8_codes", None)
+        module.__dict__.pop("_unsloth_packed_state", None)
     try:
-        for module in model.modules():
-            if (
-                "_unsloth_gguf_int8_ok" in module.__dict__
-                or "_unsloth_gguf_int8_codes" in module.__dict__
-                or "_unsloth_gguf_packed_home" in module.__dict__
-            ):
-                module.__dict__.pop("_unsloth_gguf_int8_codes", None)
-                module.__dict__.pop("_unsloth_gguf_int8_ok", None)
-                module.__dict__.pop("_unsloth_packed_state", None)
-                # Codes freed first: their bytes make room for the blocks coming back.
-                _restore_gguf_packed(module)
-                module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
+        for module in modules:
+            _restore_gguf_packed(module)
+            # Eligibility goes only once the blocks are back: a layer left in host RAM keeps the int8 path (which
+            # reads its blocks there), never the packed path on a host tensor.
+            module.__dict__.pop("_unsloth_gguf_int8_ok", None)
+            module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
     except torch.cuda.OutOfMemoryError:
         # No room for the blocks: the layers left in host RAM are brought back by the next call.
         for root in _gguf_int8_roots(model):
@@ -1624,7 +1665,8 @@ class GgufInt8PackedState(GgufPackedState):
         else:
             y = i8.int8_lora_fwd(X2, wq, ws)
         y = y.view(*shape[:-1], y.shape[-1])
-        return y if out is None else out.copy_(y)
+        # A misshapen caller buffer (a narrower MLP's scratch) is ignored, as on the packed path.
+        return out.copy_(y) if out is not None and out.shape == y.shape else y
 
     def lora_first(
         self,
@@ -1647,7 +1689,7 @@ class GgufInt8PackedState(GgufPackedState):
         else:
             # The packed route's order and rounding: base product, then the LoRA term accumulated by addmm.
             result = self._packed_matmul(X, W).addmm_(XA, Bt, alpha = alpha)
-        return result if out is None else out.copy_(result)
+        return out.copy_(result) if out is not None and out.shape == result.shape else result
 
     def dgrad_accum(self, dY, W, delta):
         if self._int8(dY):
