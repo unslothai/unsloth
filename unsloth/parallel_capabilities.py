@@ -150,7 +150,7 @@ def _cp_router_aux_formed(q) -> bool:
     )
 
 
-# Muons that gather each FSDP2 row shard to one owner rank (unsloth/optimizers/muon.py, full momentum only).
+# Muons whose FSDP2 row shards are gathered to an owner rank (full momentum only).
 FSDP2_MUONS = ("muon", "unslothmuon")
 
 

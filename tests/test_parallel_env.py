@@ -969,8 +969,6 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     caps.check(_q(dp = 2, optim = "muon"))  # DDP holds whole matrices
     from unsloth.models import fsdp2_native
 
-    # Unsloth's Muon gathers each FSDP2 row shard to an owner rank (tests/test_muon_fsdp2_owner_gloo.py); its 8-bit
-    # momentum and tensor parallel shards are still refused.
     from unsloth.optimizers.muon import UnslothMuon
 
     ours = UnslothMuon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
@@ -990,7 +988,7 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
         optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
     )
     assert caps._optimizer_name(marked) == "muon_8bit"
-    assert caps._optimizer_name(None, muon) != "muon"  # another library's Muon stays refused
+    assert caps._optimizer_name(None, muon) != "muon"
 
     with pytest.raises(NotImplementedError, match = "Muon"):
         fsdp2_native._refuse_bnb_optimizer_instance(

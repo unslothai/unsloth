@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UnslothMuon on FSDP2 / HSDP row shards (Shard(0) DTensors): each 2-D weight's Newton-Schulz runs once, on an
-owner rank, with two all_to_alls per round instead of DTensor collectives inside every iteration. Expert stacks
-hold whole matrices per rank and step locally. The result must equal one process stepping whole matrices."""
-
 import multiprocessing
 import os
 
@@ -28,8 +24,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_pp_native_gloo import _free_port  # noqa: E402
 
 STEPS = 3
-# Uneven rows (49, 7), a weight with fewer rows than ranks (1 x 40), tall and wide, expert stacks with uneven
-# expert counts, and an AdamW vector.
 SHAPES = [
     (49, 32),
     (48, 48),
@@ -71,7 +65,6 @@ def _groups(params):
 
 
 def _oracle(nesterov):
-    """Muon in float64 on whole matrices (the reference the float32 steps must track)."""
     a, b, c = 3.4445, -4.7750, 2.0315
     params = [p.double() for p in _params()]
     bufs = [torch.zeros_like(p) for p in params]
@@ -195,7 +188,6 @@ def test_row_shards_step_like_one_process(name):
     first = results[0]
     for r in results:
         for whole, sharded in zip(first["whole"], r["sharded"]):
-            # Same float32 Newton-Schulz on the same whole matrices: bit identical to one process.
             assert torch.equal(whole, sharded)
     start = _params()
     for i, (whole, ref) in enumerate(zip(first["whole"], oracle)):
@@ -204,20 +196,16 @@ def test_row_shards_step_like_one_process(name):
         update, expected = whole.double() - start[i].double(), ref - start[i].double()
         assert (update - expected).norm() <= 1e-4 * expected.norm(), SHAPES[i]
     for total, rounds in first["comms"]:
-        # Two all_to_alls per round and no other collective; expert stacks and AdamW add none.
         assert rounds >= 1 and total == 2 * rounds, first["comms"]
     if case.get("round_mb") is not None:
         assert first["comms"][0][1] > 1
     owned = sum(r["calls"]["owner_matrices"] for r in results)
-    # Each 2-D weight has one owner per shard group (HSDP: one per replica row).
     replicas = 2 if case.get("hsdp") else 1
     assert owned == STEPS * 7 * replicas, owned
     assert first["calls"]["local_stacks"] == STEPS * 2
 
 
 def test_kill_switch_takes_dtensor_collectives_each_iteration():
-    """UNSLOTH_MUON_FSDP2_OWNER=0: the DTensor Newton-Schulz (collectives inside every iteration) on the same 2-D
-    weights. Same answer to float32 noise, many more collectives, and the owner path never runs."""
     shapes = [(49, 32), (48, 48), (64, 16), (16, 48), (24, 40)]
     on = _launch(2, dict(nesterov = True, shapes = shapes))
     off = _launch(2, dict(nesterov = True, shapes = shapes, off = True))
