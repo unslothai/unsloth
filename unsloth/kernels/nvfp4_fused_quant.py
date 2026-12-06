@@ -61,8 +61,8 @@ if triton is not None:
         n_groups,
         groups_per_scale,
         inv_e2m1_max,
-        HAS_PTS: tl.constexpr,
-        BLOCK_G: tl.constexpr,
+        HAS_PTS: tl.constexpr,  # a per-tensor scale is applied on top of the block scales
+        BLOCK_G: tl.constexpr,  # 16-value groups per program
     ):
         pid = tl.program_id(0)
         g = pid.to(tl.int64) * BLOCK_G + tl.arange(0, BLOCK_G).to(tl.int64)
@@ -106,7 +106,13 @@ if triton is not None:
 
     @triton.jit
     def _dequant_kernel(
-        q_ptr, s_ptr, pts_ptr, out_ptr, n_groups, HAS_PTS: tl.constexpr, BLOCK_G: tl.constexpr
+        q_ptr,
+        s_ptr,
+        pts_ptr,
+        out_ptr,
+        n_groups,
+        HAS_PTS: tl.constexpr,  # a per-tensor scale is applied on top of the block scales
+        BLOCK_G: tl.constexpr,  # 16-value groups per program
     ):
         # Match torchao's float32 op order: value * (per_tensor * E4M3 scale), then one round-to-even cast.
         pid = tl.program_id(0)
@@ -197,6 +203,7 @@ def nvfp4_quantize_fused(data_hp, per_tensor_scale = None):
             _INV_E2M1_MAX,
             HAS_PTS = pts is not None,
             BLOCK_G = _BLOCK_GROUPS,
+            enable_fp_fusion = True,
         )
     return s.view(torch.float8_e4m3fn), q
 
@@ -298,5 +305,6 @@ def _dequantize_launch(qdata, scale_u8, pts, output_dtype):
             n_groups,
             HAS_PTS = pts is not None,
             BLOCK_G = _BLOCK_GROUPS,
+            enable_fp_fusion = True,
         )
     return out

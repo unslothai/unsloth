@@ -148,7 +148,18 @@ if triton is not None:
 
     @triton.jit
     def _dora_scale_backward_kernel(
-        DY, Z, C, DZ, PART, M, N, SDY, SZ, SDZ, BM: tl.constexpr, BN: tl.constexpr
+        DY,
+        Z,
+        C,
+        DZ,
+        PART,
+        M,
+        N,
+        SDY,
+        SZ,
+        SDZ,
+        BM: tl.constexpr,  # rows per program
+        BN: tl.constexpr,  # columns per program
     ):
         # dZ = dY * c and this row block's sum of dY * Z per column (float32), one read of dY and Z.
         m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
@@ -163,7 +174,17 @@ if triton is not None:
         tl.store(PART + tl.program_id(0) * N + n, tl.sum(dy * z, axis = 0), n < N)
 
     @triton.jit
-    def _dora_scale_forward_kernel(Z, C, Y, M, N, SZ, SY, BM: tl.constexpr, BN: tl.constexpr):
+    def _dora_scale_forward_kernel(
+        Z,
+        C,
+        Y,
+        M,
+        N,
+        SZ,
+        SY,
+        BM: tl.constexpr,  # rows per program
+        BN: tl.constexpr,  # columns per program
+    ):
         # Y = Z * c with the product in float32, rounded once.
         m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
         n = tl.program_id(1) * BN + tl.arange(0, BN)
@@ -173,7 +194,17 @@ if triton is not None:
         tl.store(Y + m[:, None] * SY + n[None, :], (z * c[None, :]).to(Y.dtype.element_ty), mask)
 
     @triton.jit
-    def _dora_glu_forward_kernel(EZ, GZ, CG, CU, H, M, N, BM: tl.constexpr, BN: tl.constexpr):
+    def _dora_glu_forward_kernel(
+        EZ,
+        GZ,
+        CG,
+        CU,
+        H,
+        M,
+        N,
+        BM: tl.constexpr,  # rows per program
+        BN: tl.constexpr,  # columns per program
+    ):
         # h = silu(ez * cg) * (gz * cu), all in float32, rounded once into H.
         m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
         n = tl.program_id(1) * BN + tl.arange(0, BN)
@@ -185,7 +216,20 @@ if triton is not None:
 
     @triton.jit
     def _dora_glu_backward_kernel(
-        DH, EZ, GZ, CG, CU, H, DEZ, DGZ, PART_G, PART_U, M, N, BM: tl.constexpr, BN: tl.constexpr
+        DH,
+        EZ,
+        GZ,
+        CG,
+        CU,
+        H,
+        DEZ,
+        DGZ,
+        PART_G,
+        PART_U,
+        M,
+        N,
+        BM: tl.constexpr,  # rows per program
+        BN: tl.constexpr,  # columns per program
     ):
         # From dh: h (for the down LoRA grads), dz of gate / up (scaled by c) and the per-column sums of
         # d(e) * ez and d(g) * gz that give the magnitude gradients. Outputs may alias DH / EZ / GZ.
@@ -808,6 +852,7 @@ def dora_scale_backward(
                     out.stride(0),
                     bm,
                     bn,
+                    enable_fp_fusion = True,
                 )
             return out, part.sum(0)
         except torch.OutOfMemoryError:
@@ -848,7 +893,16 @@ def dora_scale_forward(
         try:
             with torch.cuda.device(Z.device):
                 _dora_scale_forward_kernel[(triton.cdiv(M, bm), triton.cdiv(N, bn))](
-                    Z2, c.contiguous(), Y, M, N, Z2.stride(0), Y.stride(0), bm, bn
+                    Z2,
+                    c.contiguous(),
+                    Y,
+                    M,
+                    N,
+                    Z2.stride(0),
+                    Y.stride(0),
+                    bm,
+                    bn,
+                    enable_fp_fusion = True,
                 )
             return Y.view(shape)
         except torch.OutOfMemoryError:
@@ -879,7 +933,7 @@ def dora_glu_forward(ez, gz, cg, cu):
         try:
             with torch.cuda.device(ez.device):
                 _dora_glu_forward_kernel[(triton.cdiv(M, bm), triton.cdiv(N, bn))](
-                    ez, gz, cg.contiguous(), cu.contiguous(), h, M, N, bm, bn
+                    ez, gz, cg.contiguous(), cu.contiguous(), h, M, N, bm, bn, enable_fp_fusion = True
                 )
             return h
         except torch.OutOfMemoryError:
@@ -928,6 +982,7 @@ def dora_glu_backward(
                     N,
                     bm,
                     bn,
+                    enable_fp_fusion = True,
                 )
             return h, dgz, dez, part_g.sum(0), part_u.sum(0)
         except torch.OutOfMemoryError:

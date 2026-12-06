@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 import pytest
+from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
@@ -72,7 +73,7 @@ def test_subnormal_sqrt_is_exact_interpreted():
     assert out.returncode == 0 and "OK" in out.stdout, out.stdout + out.stderr
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU to run the one-pass kernels")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU to run the one-pass kernels")
 @pytest.mark.parametrize("grad_dtype", [torch.bfloat16, torch.float32])
 def test_tiny_gradients_keep_weights_finite(grad_dtype):
     sr = _load("_bf16_sr_subnormal")
@@ -92,7 +93,7 @@ def test_tiny_gradients_keep_weights_finite(grad_dtype):
     assert torch.equal(p, torch.full_like(p, 0.0123)), p.float().tolist()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU to run the one-pass kernels")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU to run the one-pass kernels")
 def test_tiny_gradient_full_step_matches_float32_route():
     sr = _load("_bf16_sr_subnormal_step")
     torch.manual_seed(0)
