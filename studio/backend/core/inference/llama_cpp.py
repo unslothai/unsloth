@@ -30786,12 +30786,13 @@ class LlamaCppBackend:
                                 )
                                 else ()
                             )
+                            _probe_type = _types[-1] if _types else None
                             ub = _ubatch_for_slots(s)
                             return self._fit_context_to_vram(
                                 self._context_length or 0,
                                 budget,
                                 _probe_base(True, n, s),
-                                _types[-1] if _types else cache_type_kv,
+                                _probe_type or cache_type_kv,
                                 swa_full = swa_full,
                                 n_parallel = s,
                                 kv_unified = planned_kv_unified,
@@ -30803,7 +30804,7 @@ class LlamaCppBackend:
                                     if mtp_overhead_fn is not None
                                     else None
                                 ),
-                                compute_ctx_bytes_fn = lambda c: _cc_bytes(c, n, s),
+                                compute_ctx_bytes_fn = lambda c: _cc_bytes(c, n, s, _probe_type),
                                 budget_frac = 1.0,
                                 pooled = True,
                                 total_mib = None,

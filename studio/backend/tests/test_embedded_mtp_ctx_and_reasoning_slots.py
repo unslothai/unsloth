@@ -553,3 +553,52 @@ def test_the_drafter_slot_reach_prices_no_type_the_kv_step_cannot_pick(tmp_path,
     placement._launch_default_slots(backend, gguf, **kw)
     assert types, "fit never priced"
     assert not {"q8_0", "q4_0"} & set(types), types
+
+
+def test_the_drafter_slot_reach_prices_compute_scratch_at_its_kv_type(tmp_path):
+    gb = GIB
+    backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = 2.0)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
+        2.0 * gb * int(_np or n_parallel or 1) * n_ctx / 8192
+    )
+    backend._kv_step_head_dims_ok = lambda: True
+    cc_types = []
+    real_cc = backend._compute_buffer_ctx_bytes
+
+    def cc(ctx, ub, kv, *a, **k):
+        cc_types.append(kv)
+        return real_cc(ctx, ub, kv, *a, **k)
+
+    backend._compute_buffer_ctx_bytes = cc
+    pairs = []
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        cache_type_kv = None,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        compute_ctx_bytes_fn = None,
+        **k,
+    ):
+        if compute_ctx_bytes_fn is not None:
+            cc_types.clear()
+            compute_ctx_bytes_fn(requested)
+            pairs.append((cache_type_kv, tuple(cc_types)))
+        ctx = requested
+        while (
+            mtp_engaged
+            and mtp_overhead_fn is not None
+            and ctx > 256
+            and base + gb + mtp_overhead_fn(ctx) > budget_mib * 1024**2
+        ):
+            ctx = ctx * 7 // 8 // 256 * 256
+        return ctx
+
+    backend._fit_context_to_vram = fit
+    placement._launch_default_slots(backend, gguf)
+    stepped = [p for p in pairs if p[0] in ("q8_0", "q4_0")]
+    assert stepped, sorted({str(p) for p in pairs})
+    assert all(set(cc) == {kv} for kv, cc in stepped), stepped
