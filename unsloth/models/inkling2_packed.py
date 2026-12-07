@@ -44,7 +44,6 @@ _STACK = {"w13": "gate_up_proj", "w2": "down_proj"}
 _ST_DTYPES = {"U8": torch.uint8, "F8_E4M3": torch.float8_e4m3fn, "F32": torch.float32}
 
 
-# Set while fast_inference builds its training copy of a model vLLM already holds (inkling2_vllm_training_copy_packed).
 _VLLM_TRAINING_COPY = contextvars.ContextVar("unsloth_inkling2_vllm_training_copy", default = False)
 
 
@@ -442,14 +441,9 @@ def install_inkling2_packed_expert_loading() -> bool:
 
 @contextlib.contextmanager
 def inkling2_vllm_training_copy_packed(config):
-    """Keep the routed experts packed in fast_inference's training copy of Inkling 2.
-
-    vLLM serves the experts in their released NVFP4 / MXFP8 form, so they cannot be shared with a dequantized
-    transformers copy: dequantized, they are copied to the GPU in 16 bit (about 49 GB for Inkling-2-Mini) next to
-    vLLM's own ~18 GB, which runs a 40 GB A100 out of memory while loading. Packed, the copy is about the
-    checkpoint's size. LoRA on fast_inference trains only the attention projections (vLLM serves no expert LoRA on
-    packed experts), so the frozen experts lose nothing. Yields whether the packed load is engaged; UNSLOTH_INKLING2_PACKED_EXPERTS=0 opts
-    out, and full finetuning keeps the dequantized experts."""
+    """fast_inference's training copy of Inkling 2 loads its experts packed: vLLM keeps them NVFP4 / MXFP8, so 16-bit
+    copies cannot share its storage (~49 GB for Inkling-2-Mini, OOM on a 40 GB A100). Only attention LoRA reaches
+    vLLM, so the frozen experts lose nothing. Yields whether it engaged."""
     from .inkling2 import is_inkling2_config
 
     if (
