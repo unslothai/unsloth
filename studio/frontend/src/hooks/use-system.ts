@@ -101,6 +101,8 @@ export interface SystemInfoResponse {
     percent_used: number;
     process_used_mb: number;
     process_tree_used_mb?: number;
+    swap_total_gb?: number;
+    swap_used_gb?: number;
   };
   disk: {
     total_gb: number;

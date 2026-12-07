@@ -1048,7 +1048,6 @@ async function titledConversations(
   return conversations;
 }
 
-/** Titled zip paths, in a folder per project when the chats span more than one place. */
 async function zipPathsByChat(threadIds: string[], ext: string): Promise<Map<string, string>> {
   const conversations = await titledConversations(threadIds);
   const projectOf = new Map<string, string | null>();

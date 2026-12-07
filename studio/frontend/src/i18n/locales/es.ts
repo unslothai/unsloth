@@ -131,6 +131,10 @@ export const es = {
     removeFromMessage: "Quitar del mensaje",
   },
   browser: {
+    lanGrant: {
+      title: "¿Permitir este sitio de la red privada?",
+      description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
+    },
     drafts: {
       title: "¿Descargar una página con texto introducido?",
       description: "Para mantener la capacidad de respuesta del chat, solo siguen ejecutándose tres páginas ocultas con texto introducido. Continuar descargará {pages} y podría perder texto sin guardar. Cancelar vuelve a la pestaña anterior.",
@@ -1418,7 +1422,7 @@ export const es = {
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
       about: "Acerca de",
-      data: "Datos",
+      data: "Datos y archivo",
       knowledge: "Conocimiento",
       agents: "Agentes",
       debugging: "Registros",
@@ -2871,6 +2875,14 @@ export const es = {
           "Abre un panel pequeño cuando llega tráfico de la API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carga del procesador en todos los núcleos.",
+        ramHint: "Memoria del sistema en uso, del total.",
+        swapHint: "Memoria movida al disco porque faltó RAM. Un uso intenso ralentiza los modelos.",
+        vramHint: "Memoria de la GPU en uso, del total.",
+        gpuLoadHint: "Qué tan ocupada está la GPU.",
+        temperatureHint: "Temperatura de la GPU. Una tarjeta demasiado caliente se ralentiza.",
+        powerHint: "Potencia que consume la GPU, respecto a su límite.",
         disk: "Disco",
         modelsDisk: "Disco de modelos",
         vram: "VRAM",
@@ -3667,7 +3679,7 @@ export const es = {
         deleteArchivedWarning: "Se eliminarán permanentemente {count} chats archivados y sus mensajes. Esta acción no se puede deshacer.",
         deleting: "Eliminando...",
       },
-      title: "Datos",
+      title: "Datos y archivo",
       backToData: "Volver a Datos",
       exportFailed: "No se pudieron exportar los chats",
       description:
@@ -5137,6 +5149,8 @@ export const es = {
     sectionBundled: "Incluidas",
     sectionBundledHint: "Vienen con Unsloth. Solo lectura.",
     linked: "Enlace",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. El modelo puede cargar esta habilidad, pero no aparece en el menú @.",
     discardTitle: "¿Descartar los cambios?",
     discardDescription: "Los cambios en {name} que no se hayan guardado se perderán.",
     discard: "Descartar",
@@ -5918,7 +5932,8 @@ export const es = {
     monitor: {
       dragHandleLabel: "Mover el monitor en vivo. Las teclas de flecha lo desplazan un poco; con doble clic se restablece.",
       reconnecting: "Reconectando...",
-      resizeHint: "Arrastra un lado o una esquina para cambiar el ancho. Doble clic lo restablece.",
+      dragHint: "Arrastra para mover. Doble clic para restablecer la posición.",
+      resizeHint: "Arrastra un lado o una esquina para cambiar el tamaño. Doble clic lo restablece.",
     },
   },
   projectsPage: {

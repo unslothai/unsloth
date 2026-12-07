@@ -128,6 +128,10 @@ export const it = {
     removeFromMessage: "Rimuovi dal messaggio",
   },
   browser: {
+    lanGrant: {
+      title: "Consentire questo sito della rete privata?",
+      description: "L’uso del browser può leggere {origin} e interagire con esso in questa scheda. L’accesso termina quando lasci il sito o chiudi la scheda.",
+    },
     drafts: {
       title: "Scaricare una pagina con testo inserito?",
       description: "Per mantenere la chat reattiva, solo tre pagine nascoste con testo inserito restano in esecuzione. Continuando verrà scaricata {pages} e il testo non salvato potrebbe andare perso. Annulla torna alla scheda precedente.",
@@ -1286,7 +1290,7 @@ export const it = {
       personalization: "Personalizzazione",
       voice: "Voce",
       connections: "Connessioni",
-      data: "Dati",
+      data: "Dati e archivio",
       knowledge: "Conoscenza",
       apiKeys: "API",
       remoteLan: "Remoto e LAN",
@@ -2748,6 +2752,14 @@ export const it = {
           "Apre un piccolo pannello quando arriva traffico API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carico del processore su tutti i core.",
+        ramHint: "Memoria di sistema in uso, sul totale.",
+        swapHint: "Memoria spostata su disco perché la RAM non bastava. Un uso intenso rallenta i modelli.",
+        vramHint: "Memoria della GPU in uso, sul totale.",
+        gpuLoadHint: "Quanto è impegnata la GPU.",
+        temperatureHint: "Temperatura della GPU. Una scheda troppo calda rallenta.",
+        powerHint: "Potenza assorbita dalla GPU, rispetto al suo limite.",
         disk: "Disco",
         modelsDisk: "Disco dei modelli",
         vram: "VRAM",
@@ -3539,7 +3551,7 @@ export const it = {
         deleteArchivedWarning: "{count} chat archiviate e i relativi messaggi verranno eliminati definitivamente. Questa azione non può essere annullata.",
         deleting: "Eliminazione...",
       },
-      title: "Dati",
+      title: "Dati e archivio",
       backToData: "Torna a Dati",
       exportFailed: "Impossibile esportare le chat",
       description:
@@ -5132,6 +5144,8 @@ export const it = {
     sectionBundled: "Incluse",
     sectionBundledHint: "Fornite con Unsloth. Sola lettura.",
     linked: "Collegamento",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. Il modello può caricare questa competenza, ma non viene proposta nel menu @.",
     discardTitle: "Scartare le modifiche?",
     discardDescription: "Le modifiche non salvate a {name} andranno perse.",
     discard: "Scarta",
@@ -5913,7 +5927,8 @@ export const it = {
     monitor: {
       dragHandleLabel: "Sposta il monitor in tempo reale. I tasti freccia lo spostano leggermente, il doppio clic lo reimposta.",
       reconnecting: "Riconnessione...",
-      resizeHint: "Trascina un lato o un angolo per cambiare la larghezza. Doppio clic la ripristina.",
+      dragHint: "Trascina per spostare. Doppio clic per ripristinare la posizione.",
+      resizeHint: "Trascina un lato o un angolo per cambiare la dimensione. Doppio clic la ripristina.",
     },
   },
   projectsPage: {

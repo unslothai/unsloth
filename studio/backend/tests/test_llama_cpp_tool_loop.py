@@ -6953,6 +6953,27 @@ def test_the_decode_slot_is_asked_for_and_read_only_when_a_caller_wants_it(monke
     assert payloads[0].get("response_fields") == (["id_slot"] if wanted else None)
 
 
+def test_a_stop_sequence_keeps_the_decode_slot_in_the_narrowed_fields(monkeypatch):
+    final = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+    final["__verbose"] = {"id_slot": 3, "stopping_word": "5"}
+    stream = [_sse({"content": "1, 2"}), "data: " + json.dumps(final) + "\n", _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [stream])
+    seen = []
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "count"}],
+        _render_html_tools(),
+        stop = ["5"],
+        on_decode_slot = lambda url, slot: seen.append((url, slot)),
+    )
+
+    assert payloads[0]["response_fields"] == ["id_slot", "stopping_word"]
+    assert seen == [(backend.base_url, 3)]
+    [metadata] = [e for e in events if e.get("type") == "metadata"]
+    assert metadata["stop_sequence"] == "5"
+
+
 @pytest.mark.parametrize(
     "held",
     [

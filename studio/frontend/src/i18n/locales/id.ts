@@ -131,6 +131,10 @@ export const id = {
     removeFromMessage: "Hapus dari pesan",
   },
   browser: {
+    lanGrant: {
+      title: "Izinkan situs jaringan pribadi ini?",
+      description: "Penggunaan browser dapat membaca dan berinteraksi dengan {origin} di tab ini. Akses berakhir saat Anda meninggalkan situs atau menutup tab.",
+    },
     drafts: {
       title: "Lepas halaman yang berisi teks yang dimasukkan?",
       description:
@@ -1540,7 +1544,7 @@ export const id = {
       personalization: "Personalisasi",
       voice: "Suara",
       connections: "Koneksi",
-      data: "Data",
+      data: "Data & Arsip",
       knowledge: "Pengetahuan",
       apiKeys: "API",
       remoteLan: "Jarak jauh & LAN",
@@ -3061,6 +3065,14 @@ export const id = {
         autoOpenDescription: "Membuka panel kecil saat ada lalu lintas API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Beban prosesor di semua inti.",
+        ramHint: "Memori sistem yang terpakai, dari total.",
+        swapHint: "Memori yang dipindahkan ke disk karena RAM kurang. Pemakaian berat memperlambat model.",
+        vramHint: "Memori GPU yang terpakai, dari total.",
+        gpuLoadHint: "Seberapa sibuk GPU.",
+        temperatureHint: "Suhu GPU. Kartu melambat saat terlalu panas.",
+        powerHint: "Daya yang ditarik GPU, dibanding batasnya.",
         disk: "Disk",
         modelsDisk: "Disk model",
         vram: "VRAM",
@@ -3901,7 +3913,7 @@ export const id = {
           "{count} chat yang diarsipkan dan pesannya akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan.",
         deleting: "Menghapus...",
       },
-      title: "Data",
+      title: "Data & Arsip",
       backToData: "Kembali ke Data",
       exportFailed: "Tidak dapat mengekspor chat",
       description:
@@ -5404,6 +5416,8 @@ export const id = {
     sectionBundled: "Bawaan",
     sectionBundledHint: "Disertakan dengan Unsloth. Hanya-baca.",
     linked: "Tautan",
+    agentOnly: "Khusus agen",
+    agentOnlyHint: "user-invocable: false. Model dapat memuat skill ini, tetapi skill ini tidak ditawarkan di menu @.",
     discardTitle: "Buang perubahan?",
     discardDescription:
       "Pengeditan pada {name} yang belum disimpan akan hilang.",
@@ -6241,7 +6255,8 @@ export const id = {
     monitor: {
       dragHandleLabel:
         "Pindahkan pemantau langsung. Tombol panah menggesernya sedikit, klik dua kali untuk mengatur ulang.",
-      resizeHint: "Seret sisi atau sudut untuk mengubah lebar. Klik dua kali untuk mengatur ulang.",
+      dragHint: "Seret untuk memindahkan. Klik dua kali untuk mengatur ulang posisi.",
+      resizeHint: "Seret sisi atau sudut untuk mengubah ukuran. Klik dua kali untuk mengatur ulang.",
       reconnecting: "Menyambungkan kembali...",
     },
   },

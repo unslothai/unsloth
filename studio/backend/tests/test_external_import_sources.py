@@ -66,9 +66,6 @@ def _texts(source, sid):
     ]
 
 
-# Claude Code
-
-
 def test_claude_reads_claude_config_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("UNSLOTH_CLAUDE_HOME", raising = False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "moved"))
@@ -82,13 +79,11 @@ def test_claude_titles_follow_rename_then_generated_title(claude_home):
     run_import(claude.SOURCE)
     assert _thread(claude.SOURCE, "s1")["title"] == "Header fix"
 
-    # A rename wins even though Claude keeps appending generated titles after it.
     _append(path, [{"type": "custom-title", "customTitle": "Renamed"}])
     _append(path, [{"type": "ai-title", "aiTitle": "Later generated"}])
     run_import(claude.SOURCE)
     assert _thread(claude.SOURCE, "s1")["title"] == "Renamed"
 
-    # A title edited in Studio is never overwritten.
     studio_db.update_chat_thread(thread_id_for(claude.SOURCE, "s1"), {"title": "Mine"})
     _append(path, [{"type": "custom-title", "customTitle": "Renamed again"}])
     run_import(claude.SOURCE)
@@ -178,7 +173,6 @@ def test_claude_an_import_from_before_notes_were_dropped_only_gains_new_turns(
     summary = run_import(claude.SOURCE)
     assert summary.messages == 2
     assert _texts(claude.SOURCE, "s1")[-2:] == ["Next", "Ok."]
-    # The title the old reader derived was never the user's, so the clean one replaces it.
     assert _thread(claude.SOURCE, "s1")["title"] == "Fix it"
     assert run_import(claude.SOURCE).messages == 0
 
@@ -230,7 +224,6 @@ def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(claude_
     assert studio_db.get_chat_project(app)["name"] == "Claude · app"
     # s2's old project got instructions, so it stays even after its chat moves.
     studio_db.update_chat_project(old_s2, {"instructions": "keep me"})
-    # A chat the user moved to Recents stays there.
     studio_db.update_chat_thread(thread_id_for(claude.SOURCE, "main"), {"projectId": None})
 
     assert run_import(claude.SOURCE).new_chats == 0
@@ -256,9 +249,6 @@ def test_project_root_follows_a_linked_worktree(tmp_path, monkeypatch):
     assert project_root(str(linked)) == str(checkout)
     assert project_root(str(tmp_path / "plain")) == str(tmp_path / "plain")
     assert project_root("/Users/me/Documents/Codex/2026-07-01/fix-it") is None
-
-
-# Codex
 
 
 def test_codex_uses_its_own_thread_names(codex_home):
@@ -287,9 +277,6 @@ def test_codex_scratch_chats_share_one_project(codex_home):
         studio_db.get_chat_project(_thread(codex.SOURCE, s)["projectId"])["name"] for s in "abc"
     }
     assert names == {"Codex · No folder", "Codex · app"}
-
-
-# OpenCode
 
 
 def _opencode_v1(home: Path) -> Path:
@@ -362,7 +349,6 @@ def test_opencode_imports_its_sqlite_sessions(tmp_path, monkeypatch):
     summary = run_import(opencode.SOURCE)
     assert (summary.new_chats, summary.projects) == (2, 1)
     assert _thread(opencode.SOURCE, "ses_1")["title"] == "Fix login"
-    # OpenCode's placeholder name is not a title.
     assert _thread(opencode.SOURCE, "ses_2")["title"] == "Second chat"
     rows = studio_db.list_chat_messages(thread_id_for(opencode.SOURCE, "ses_1"))
     assert [m["role"] for m in rows] == ["user", "assistant"]
@@ -440,9 +426,6 @@ def test_opencode_reads_the_2x_tables_first(tmp_path, monkeypatch):
     ]
 
 
-# Another Unsloth install
-
-
 def _other_install(tmp_path, monkeypatch) -> Path:
     """Chats written by a second Studio home, then the test's own home is restored."""
     own = os.environ["UNSLOTH_STUDIO_HOME"]
@@ -503,7 +486,6 @@ def test_unsloth_merges_another_installs_chats_and_projects(tmp_path, monkeypatc
     rows = studio_db.list_chat_messages(t1["id"])
     assert rows[1]["parentId"] == rows[0]["id"]
     assert run_import(unsloth.SOURCE, home = other).messages == 0
-    # The database file itself works too.
     assert run_import(unsloth.SOURCE, home = other / "studio.db").new_chats == 0
 
 
@@ -518,7 +500,6 @@ def test_unsloth_reimport_finds_new_turns_after_a_source_deletion(tmp_path, monk
     other = _other_install(tmp_path, monkeypatch)
     run_import(unsloth.SOURCE, home = other)
     thread_id = _thread(unsloth.SOURCE, "t1")["id"]
-    # Deleted here: a re-import must not bring it back.
     first = studio_db.list_chat_messages(thread_id)[0]["id"]
     studio_db.sync_chat_messages(thread_id, [], prune_missing = True)
     with sqlite3.connect(other / "studio.db") as conn:
@@ -580,9 +561,6 @@ def test_unsloth_routes_import_by_path(tmp_path, monkeypatch):
     assert client.get("/api/import/unsloth/candidates").status_code == 200
 
 
-# Review, selection and automatic sync
-
-
 def _client():
     app = FastAPI()
     app.include_router(router, prefix = "/api/import")
@@ -603,7 +581,6 @@ def test_a_reviewed_import_leaves_out_unchecked_projects_and_remembers_it(claude
     body = client.post("/api/import/claude", json = {"excluded": ["-Users-me-api"]}).json()
     assert body["new_chats"] == 1
     assert _thread(claude.SOURCE, "b") is None
-    # A plain re-import (and sync) keeps the selection; new chats elsewhere still land.
     _cwd_session(claude_home, "-Users-me-app", "c", "/Users/me/app")
     assert client.post("/api/import/claude").json()["new_chats"] == 1
     assert _thread(claude.SOURCE, "b") is None
@@ -678,7 +655,6 @@ def test_sync_keeps_chats_deleted_by_clearing_history_deleted(claude_home, monke
 
     assert sync.sync_all()["claude"].new_chats == 0
     assert _thread(claude.SOURCE, "s1") is None
-    # A deliberate import into an empty Studio still brings them back.
     assert client.post("/api/import/claude").json()["new_chats"] == 1
 
 

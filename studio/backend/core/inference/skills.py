@@ -459,6 +459,13 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
+    # Claude Code extension, outside the Agent Skills spec: main ignored it, so an
+    # unreadable value falls back to the default rather than invalidating the skill.
+    user_invocable = frontmatter.get("user-invocable")
+    if isinstance(user_invocable, str):
+        user_invocable = {"true": True, "false": False}.get(user_invocable.strip().lower())
+    elif not isinstance(user_invocable, bool):
+        user_invocable = None
 
     parsed = {
         "name": name,
@@ -467,6 +474,7 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         **({"compatibility": compatibility} if compatibility is not None else {}),
         **({"metadata": metadata} if metadata is not None else {}),
         **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
+        **({"user_invocable": user_invocable} if user_invocable is not None else {}),
     }
     try:
         json.dumps(parsed, ensure_ascii = False).encode("utf-8")

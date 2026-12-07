@@ -43,7 +43,6 @@ class ImportSummary:
 
 @dataclass
 class SourceProject:
-    # None files the sessions under Recents.
     slug: Optional[str]
     name: str
     sessions: list[Path]
@@ -64,7 +63,6 @@ class Transcript:
     messages: list[dict]
     # First-prompt titles this or an earlier build derived: a stored one was never renamed in Studio.
     auto_titles: frozenset[str] = frozenset()
-    # Model and archived state a new chat starts with; a stored chat keeps its own.
     thread: dict = field(default_factory = dict)
     # Which physical file the messages came from; a change (Codex revert) re-bases the ledger
     # at ``inherited``, the count of leading messages carried over from the previous revision.
@@ -83,7 +81,6 @@ class Source:
     # Ledger key and id prefix; changing it duplicates every imported chat.
     key: str
     label: str
-    # The first one set wins.
     home_env: tuple[str, ...]
     default_home: str
     list_projects: Callable[[Path], list[SourceProject]]
@@ -92,19 +89,60 @@ class Source:
     count_sessions: Optional[Callable[[Path], int]] = None
     # Thread identity for a session file; Codex keys by session_meta.id (a revert writes a new file).
     session_key: Optional[Callable[[Path], str]] = None
-    # Where the history lives when no env var names it; default_home under the user's home otherwise.
     locate: Optional[Callable[[], Path]] = None
     # "<label> · <folder>" tells imported tool projects apart; another Unsloth's projects keep their names.
     prefix_projects: bool = True
+    managed_homes: Optional[Callable[[], list[Path]]] = None
 
     def session_id(self, path: Path) -> str:
         return self.session_key(path) if self.session_key else session_id_of(path)
 
     def session_count(self) -> int:
-        home = self.home()
         if self.count_sessions is not None:
-            return self.count_sessions(home)
-        return sum(len(project.sessions) for project in self.list_projects(home))
+            return sum(self.count_sessions(home) for home in self.homes())
+        return sum(len(project.sessions) for project in self.projects())
+
+    def homes(self, override: Optional[Path] = None) -> list[Path]:
+        if override is not None:
+            return [self.home(override)]
+        found: dict[Path, Path] = {}
+        managed = [
+            home for home in (self.managed_homes() if self.managed_homes else ()) if home.is_dir()
+        ]
+        for home in (self.home(), *managed):
+            found.setdefault(home.resolve(), home)
+        return list(found.values())
+
+    def projects(self, override: Optional[Path] = None) -> list[SourceProject]:
+        listed = [self.list_projects(home) for home in self.homes(override)]
+        if len(listed) == 1:
+            return listed[0]
+        # A thread in several homes is read from the home holding its most recently written copy.
+        newest: dict[str, tuple[int, int]] = {}
+        for index, projects in enumerate(listed):
+            for path in (path for project in projects for path in project.sessions):
+                try:
+                    mtime = path.stat().st_mtime_ns
+                except OSError:
+                    mtime = -1  # gone mid-scan or a dangling link: the import warns for it
+                key, stamp = self.session_id(path), (mtime, -index)
+                newest[key] = max(newest.get(key, stamp), stamp)
+        merged: dict[str, SourceProject] = {}
+        for index, projects in enumerate(listed):
+            for project in projects:
+                sessions = [p for p in project.sessions if newest[self.session_id(p)][1] == -index]
+                if not sessions:
+                    continue
+                into = merged.setdefault(
+                    project.slug,
+                    SourceProject(project.slug, project.name, [], legacy_name = project.legacy_name),
+                )
+                into.sessions.extend(sessions)
+                into.instructions = into.instructions or project.instructions
+                into.moved_from.update(
+                    (p, slug) for p, slug in project.moved_from.items() if p in sessions
+                )
+        return list(merged.values())
 
     def home(self, override: Optional[Path] = None) -> Path:
         if override is not None:
@@ -165,7 +203,6 @@ _GITDIR = re.compile(r"gitdir:\s*(.+?)[/\\]\.git[/\\]worktrees[/\\]")
 
 
 def dashed(path: str) -> str:
-    """Claude Code's folder encoding of a path."""
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
@@ -617,7 +654,7 @@ def run_import(
 ) -> ImportSummary:
     summary = ImportSummary()
     now_ms = int(time.time() * 1000)
-    projects = [p for p in source.list_projects(source.home(home)) if project_key(p) not in exclude]
+    projects = [p for p in source.projects(home) if project_key(p) not in exclude]
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.
     if lift_tombstones and not studio_db.list_chat_threads():
         studio_db.lift_chat_thread_tombstones(

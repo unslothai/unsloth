@@ -26,6 +26,15 @@ import inspect
 import trl
 from trl import SFTTrainer
 
+from ._optimizer_groups import (
+    _EMBEDDING_SPLIT_MARKER,
+    _MODULE_IDENTITY_SPLIT,
+    _embedding_module_weight_ids,
+    _group_layout,
+    _install_legacy_resume,
+    _install_legacy_scheduler_resume,
+)
+
 # Bypass the partially-initialised unsloth namespace during the _gpu_init load.
 from .models._utils import is_bfloat16_supported
 import unsloth.optimizers.muon  # noqa: F401  (side effect: HfArgumentParser accepts --optim muon)
@@ -1511,8 +1520,6 @@ class UnslothTrainingArguments(TrainingArguments):
 
 
 def _embedding_weight_ids(model):
-    """Full finetuning has no modules_to_save copy, so the trainable embedding and lm_head
-    are found by identity; matching on the PEFT name alone trained them at the base lr."""
     embedding_ids = set()
     for owner in (model, getattr(model, "module", None)):
         for getter in ("get_input_embeddings", "get_output_embeddings"):
@@ -1522,7 +1529,7 @@ def _embedding_weight_ids(model):
                 continue
             if weight is not None:
                 embedding_ids.add(id(weight))
-        # transformers 4.x's default get_output_embeddings returns None even with an lm_head.
+        # Transformers 4.x can return None despite having an lm_head.
         weight = getattr(getattr(owner, "lm_head", None), "weight", None)
         if weight is not None:
             embedding_ids.add(id(weight))
@@ -1540,12 +1547,12 @@ def _create_unsloth_optimizer(
     loraplus_lr_ratio = None,
 ):
     lr = optimizer_kwargs["lr"]
+    split_embeddings = embedding_lr is not None
     if embedding_lr is None:
         embedding_lr = lr
     # transformers puts weight_decay in optimizer_kwargs only for schedule-free and stable_adamw,
     # so reading it from there alone meant the 0.0 default always won (Trainer.create_optimizer).
     weight_decay = optimizer_kwargs.get("weight_decay", weight_decay)
-    # Trainer.get_decay_parameter_names excludes biases and norms; the default here decays all.
     if decay_parameter_names is None:
         decay_parameter_names = [name for name, _ in model.named_parameters()]
     decay_parameter_names = set(decay_parameter_names)
@@ -1555,19 +1562,23 @@ def _create_unsloth_optimizer(
         "embeddings": {},
     }
 
-    # A subset of non_embeddings, not its own dict: legacy resume replays the old two-group order.
     lora_plus_names = set()
+    getter_ids = _embedding_weight_ids(model)
+    embedding_ids = (
+        getter_ids | _embedding_module_weight_ids(model) if split_embeddings else getter_ids
+    )
 
-    embedding_ids = _embedding_weight_ids(model)
-
-    # Name-only classification of releases before the identity match, kept to resume their checkpoints.
     previous_groups = {"non_embeddings": {}, "embeddings": {}}
+    base_groups = {"non_embeddings": {}, "embeddings": {}}
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
         by_name = name.endswith("modules_to_save.default.weight")
         previous_groups["embeddings" if by_name else "non_embeddings"][name] = param
-        if by_name or id(param) in embedding_ids:
+        was_embedding = by_name or id(param) in getter_ids
+        base_groups["embeddings" if was_embedding else "non_embeddings"][name] = param
+        is_embedding = id(param) in embedding_ids if split_embeddings else was_embedding
+        if is_embedding:
             partial_name = name.removesuffix(".modules_to_save.default.weight")
             partial_name = partial_name.removesuffix(".weight")
             partial_name = partial_name[partial_name.rfind(".") + 1 :]
@@ -1593,9 +1604,7 @@ def _create_unsloth_optimizer(
             f"({loraplus_lr_ratio:g} x {lr:.2e}) for {len(lora_plus_names)} tensors."
         )
 
-    if require_embedding_match and not param_groups["embeddings"]:
-        # FSDP1 renames parameters, so modules_to_save matches nothing and the embedding lr would be dropped.
-        # Only on the delayed path: elsewhere an empty group is ordinary.
+    if require_embedding_match and not param_groups["embeddings"] and not base_groups["embeddings"]:
         raise ValueError(
             "Unsloth: embedding_learning_rate was requested but no embedding parameter "
             "matched after the model was wrapped, so the embeddings would train at the "
@@ -1603,9 +1612,7 @@ def _create_unsloth_optimizer(
             "without FSDP, or drop embedding_learning_rate."
         )
 
-    # Empty groups are dropped (a LoRA run trains no bias and no norm, so both no-decay ones are
-    # empty): AdafactorSchedule.get_lr reads group["params"][0] unguarded, and load_state_dict
-    # rejects a checkpoint whose group count differs, which would break resume.
+    # Empty groups are skipped: AdafactorSchedule reads each group's first parameter.
     def _layout(groups):
         grouped_parameters, roles = [], []
         for group, source, group_lr in (
@@ -1633,17 +1640,18 @@ def _create_unsloth_optimizer(
         return grouped_parameters, roles
 
     optimizer_grouped_parameters, group_roles = _layout(param_groups)
-    previous_layout = None
-    if len(previous_groups["embeddings"]) != len(param_groups["embeddings"]):
-        previous_grouped, _ = _layout(previous_groups)
-        previous_layout = (
-            [param for group in previous_grouped for param in group["params"]],
-            [len(group["params"]) for group in previous_grouped],
-            [group["lr"] for group in previous_grouped],
-        )
-        # Sizes alone cannot tell the layouts apart when only embeddings train: mark this one.
+    previous_layouts = {}
+    named = previous_groups["embeddings"].keys()
+    before = base_groups["embeddings"].keys()
+    current = param_groups["embeddings"].keys()
+    if named != current:
+        previous_layouts[None] = _group_layout(_layout(previous_groups)[0])
+    if named != before and before != current:
+        previous_layouts[True] = _group_layout(_layout(base_groups)[0])
+    if previous_layouts:
+        marker = _MODULE_IDENTITY_SPLIT if before != current else True
         for group in optimizer_grouped_parameters:
-            group[_EMBEDDING_SPLIT_MARKER] = True
+            group[_EMBEDDING_SPLIT_MARKER] = marker
     optimizer = optimizer_cls(optimizer_grouped_parameters, **optimizer_kwargs)
     # Same as Trainer.create_optimizer: keep embedding optimizer state in 32 bits under 8-bit bnb.
     if "bitsandbytes" in str(optimizer_cls) and optimizer_kwargs.get("optim_bits", None) == 8:
@@ -1660,223 +1668,9 @@ def _create_unsloth_optimizer(
         + list(previous_groups["embeddings"].values()),
         legacy_sizes = (len(previous_groups["non_embeddings"]), len(previous_groups["embeddings"])),
         group_roles = group_roles,
-        previous_layout = previous_layout,
+        previous_layouts = previous_layouts,
     )
     return optimizer
-
-
-_LEGACY_ROLE_ORDER = ("non_embeddings", "embeddings")
-
-
-def _migrate_legacy_optimizer_state(
-    state_dict, optimizer, legacy_params, legacy_sizes, group_roles
-):
-    """A pre-split checkpoint rewritten into this optimizer's layout, or None to refuse.
-
-    Exact, not inferred: torch keys saved state by a parameter's position in the flat
-    concatenation of its groups, and the old layout (non-embeddings then embeddings, each
-    in `named_parameters` order) is reproducible from the model. Anything else returns
-    None and lets torch raise, since pairing a parameter with another parameter's moments
-    would corrupt the run in silence where today it stops.
-    """
-    saved_groups = state_dict.get("param_groups") or []
-    if len(saved_groups) != len(_LEGACY_ROLE_ORDER):
-        return None
-    # A LoRA+ group has no legacy counterpart to take hyperparameters from.
-    if any(role not in _LEGACY_ROLE_ORDER for role in group_roles):
-        return None
-    if tuple(len(g["params"]) for g in saved_groups) != tuple(legacy_sizes):
-        return None
-    saved_ids = [i for g in saved_groups for i in g["params"]]
-    if len(saved_ids) != len(legacy_params) or len(set(saved_ids)) != len(saved_ids):
-        return None
-
-    param_of_saved_id = dict(zip(saved_ids, legacy_params))
-    new_index_of_param = {
-        id(param): index
-        for index, param in enumerate(p for g in optimizer.param_groups for p in g["params"])
-    }
-    if len(new_index_of_param) != len(legacy_params):
-        return None
-    try:
-        remapped_state = {
-            new_index_of_param[id(param_of_saved_id[saved_id])]: value
-            for saved_id, value in state_dict["state"].items()
-        }
-    except KeyError:
-        return None
-
-    saved_of_role = dict(zip(_LEGACY_ROLE_ORDER, saved_groups))
-    cursor, migrated_groups = 0, []
-    for group, role in zip(optimizer.param_groups, group_roles):
-        size = len(group["params"])
-        # Saved group as the base so per-group optimizer state survives.
-        migrated = {key: value for key, value in group.items() if key != "params"}
-        migrated.update(
-            {key: value for key, value in saved_of_role[role].items() if key != "params"}
-        )
-        migrated["weight_decay"] = group["weight_decay"]
-        migrated["params"] = list(range(cursor, cursor + size))
-        migrated_groups.append(migrated)
-        cursor += size
-    return {"state": remapped_state, "param_groups": migrated_groups}
-
-
-_EMBEDDING_SPLIT_MARKER = "unsloth_embedding_split"
-
-
-def _migrate_previous_layout_state(
-    state_dict, optimizer, previous_params, previous_sizes, previous_lrs
-):
-    """A checkpoint from before full finetuning embeddings got their own groups, or None.
-
-    Progress is read against the old group's built lr, not initial_lr, which ReduceLROnPlateau never sets.
-    """
-    saved_groups = state_dict.get("param_groups") or []
-    if any(g.get(_EMBEDDING_SPLIT_MARKER) for g in saved_groups):
-        return None
-    if [len(g["params"]) for g in saved_groups] != list(previous_sizes):
-        return None
-    saved_ids = [i for g in saved_groups for i in g["params"]]
-    new_index_of_param = {
-        id(param): index
-        for index, param in enumerate(p for g in optimizer.param_groups for p in g["params"])
-    }
-    if not (len(set(saved_ids)) == len(new_index_of_param) == len(previous_params)):
-        return None
-    param_of_saved_id = dict(zip(saved_ids, previous_params))
-    saved_index_of_param = {
-        id(param_of_saved_id[i]): index
-        for index, group in enumerate(saved_groups)
-        for i in group["params"]
-    }
-    try:
-        remapped_state = {
-            new_index_of_param[id(param_of_saved_id[saved_id])]: value
-            for saved_id, value in state_dict["state"].items()
-        }
-    except KeyError:
-        return None
-
-    cursor, migrated_groups = 0, []
-    for group in optimizer.param_groups:
-        index = saved_index_of_param[id(group["params"][0])]
-        saved = saved_groups[index]
-        base_lr = group.get("initial_lr", group["lr"])
-        progress = saved["lr"] / previous_lrs[index] if previous_lrs[index] else 1.0
-        migrated = {key: value for key, value in saved.items() if key != "params"}
-        migrated.update(lr = base_lr * progress, weight_decay = group["weight_decay"])
-        if "initial_lr" in migrated:
-            migrated["initial_lr"] = base_lr
-        migrated[_EMBEDDING_SPLIT_MARKER] = True
-        migrated["params"] = list(range(cursor, cursor + len(group["params"])))
-        migrated_groups.append(migrated)
-        cursor += len(group["params"])
-    return {"state": remapped_state, "param_groups": migrated_groups}
-
-
-def _unsloth_base_optimizer(optimizer):
-    """The optimizer we built, through any wrapper, or None.
-
-    `accelerator.prepare` swaps in an `AcceleratedOptimizer`, which defines no
-    `__getattr__`, so asking it directly finds nothing and the hook silently no-ops.
-    """
-    seen = 0
-    while optimizer is not None and seen < 8:
-        if "_unsloth_group_roles" in optimizer.__dict__:
-            return optimizer
-        optimizer = getattr(optimizer, "optimizer", None)
-        seen += 1
-    return None
-
-
-def _install_legacy_scheduler_resume(scheduler, optimizer):
-    """The same remap for the scheduler, which keys `base_lrs` by group too.
-
-    Fixing only the optimizer moves the failure one line later: `load_state_dict` overwrites
-    `base_lrs` wholesale, and the next step raises from `zip(..., strict=True)`.
-    """
-    built = _unsloth_base_optimizer(optimizer)
-    if built is None:
-        return scheduler
-    roles = built._unsloth_group_roles
-    base = type(scheduler)
-    if getattr(base, "_unsloth_legacy_resume", False):
-        return scheduler
-
-    # On the subclass, not the instance: attrs enter state_dict, which torch.save can't pickle.
-    def load_state_dict(self, state_dict):
-        state_dict = dict(state_dict)
-        if getattr(built, "_unsloth_loaded_previous", False):
-            # Per-group lists of the old layout: keep the ones built from this optimizer.
-            for key in ("base_lrs", "_last_lr", "min_lrs", "max_lrs", "_init_lrs"):
-                state_dict.pop(key, None)
-            base.load_state_dict(self, state_dict)
-            self._last_lr = [group["lr"] for group in self.optimizer.param_groups]
-            return
-        # Remap only when the optimizer just migrated; length alone cannot tell legacy pairs apart.
-        if not getattr(built, "_unsloth_loaded_legacy", False):
-            return base.load_state_dict(self, state_dict)
-        for key in ("base_lrs", "_last_lr", "min_lrs"):
-            saved = state_dict.get(key)
-            if isinstance(saved, list) and len(saved) == len(_LEGACY_ROLE_ORDER):
-                by_role = dict(zip(_LEGACY_ROLE_ORDER, saved))
-                state_dict[key] = [by_role[role] for role in roles]
-        return base.load_state_dict(self, state_dict)
-
-    scheduler.__class__ = type(
-        base.__name__,
-        (base,),
-        {"load_state_dict": load_state_dict, "_unsloth_legacy_resume": True},
-    )
-    return scheduler
-
-
-def _install_legacy_resume(
-    optimizer,
-    legacy_params,
-    legacy_sizes,
-    group_roles,
-    previous_layout = None,
-):
-    """Let `load_state_dict` accept a checkpoint written before the decay split."""
-    optimizer._unsloth_group_roles = list(group_roles)
-    original = optimizer.load_state_dict
-
-    @wraps(original)
-    def load_state_dict(state_dict):
-        saved = state_dict.get("param_groups") or []
-        previous = None
-        if previous_layout is not None:
-            previous = _migrate_previous_layout_state(state_dict, optimizer, *previous_layout)
-        optimizer._unsloth_loaded_previous = previous is not None
-        if previous is not None:
-            print(
-                "Unsloth: moving the embeddings of a checkpoint saved before full finetuning "
-                "used embedding_learning_rate into their own optimizer group."
-            )
-            optimizer._unsloth_loaded_legacy = False
-            return original(previous)
-        # Migrate every recognisably legacy checkpoint, not only reshaped ones: torch takes group
-        # hyperparameters from saved dict, so same-layout LoRA resumes reload the 0.0 this fixes.
-        migrated = _migrate_legacy_optimizer_state(
-            state_dict, optimizer, legacy_params, legacy_sizes, group_roles
-        )
-        # transformers loads the optimizer first, so this is what the scheduler hook reads.
-        optimizer._unsloth_loaded_legacy = migrated is not None
-        if migrated is not None:
-            if [len(group["params"]) for group in saved] != [
-                len(group["params"]) for group in optimizer.param_groups
-            ]:
-                print(
-                    f"Unsloth: remapping {len(saved)} optimizer parameter group(s) from a "
-                    f"checkpoint saved before weight decay was split out onto "
-                    f"{len(optimizer.param_groups)}."
-                )
-            state_dict = migrated
-        return original(state_dict)
-
-    optimizer.load_state_dict = load_state_dict
 
 
 _SUPER_CREATE_OPTIMIZER_TAKES_MODEL = None
@@ -2006,7 +1800,7 @@ class UnslothTrainer(SFTTrainer):
         if embedding_lr is not None:
             # Fast param -> name lookup, O(N) instead of O(N*M).
             param_to_name = {id(p): name for name, p in model.named_parameters()}
-            embedding_ids = _embedding_weight_ids(model)
+            embedding_ids = _embedding_weight_ids(model) | _embedding_module_weight_ids(model)
 
             new_groups = []
             for group in param_groups:
@@ -2018,9 +1812,7 @@ class UnslothTrainer(SFTTrainer):
                 other_params = []
                 for p in group["params"]:
                     name = param_to_name.get(id(p))
-                    if name and (
-                        name.endswith("modules_to_save.default.weight") or id(p) in embedding_ids
-                    ):
+                    if name and id(p) in embedding_ids:
                         partial_name = name.removesuffix(".modules_to_save.default.weight")
                         partial_name = partial_name.removesuffix(".weight")
                         partial_name = partial_name[partial_name.rfind(".") + 1 :]

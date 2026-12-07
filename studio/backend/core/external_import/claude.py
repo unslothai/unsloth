@@ -220,7 +220,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     expanded = set()
     # /rename wins over the generated title, which keeps being appended after a rename; an empty rename clears it.
     custom_title = ai_title = ""
-    # Every title Claude gave the session: one an earlier import stored was not the user's own.
     titles = set()
     for line in read_jsonl(path):
         if line.get("type") == "custom-title":
@@ -263,7 +262,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     messages: list[dict] = []
     legacy_ends = [0]
     command_ends = [0]
-    # The first prompt as the "commands" reader titled it, before injected notes were dropped.
     first_prompt = ""
     for index, (record, node, parent_node) in enumerate(records):
         if node is not None:
@@ -342,7 +340,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
 SOURCE = Source(
     key = "claude",
     label = "Claude",
-    # CLAUDE_CONFIG_DIR is where Claude Code itself writes when the user moved it.
     home_env = ("UNSLOTH_CLAUDE_HOME", "CLAUDE_CONFIG_DIR"),
     default_home = ".claude",
     list_projects = list_projects,
