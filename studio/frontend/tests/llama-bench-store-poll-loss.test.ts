@@ -105,7 +105,7 @@ test("a run the tab can no longer read is not treated as finished", async () => 
   // The restore stays owed to this run, for the next refresh that can read it.
   assert.equal(store.getState().pendingRestore?.jobId, JOB.id);
   assert.equal(store.getState().phase, "idle");
-  assert.match(store.getState().error ?? "", /502/);
+  assert.match(store.getState().error ?? "", /502\)\. Reopen this tab/);
 });
 
 test("the restore a lost run still owes is paid by the next refresh that reads it finished", async () => {

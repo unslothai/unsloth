@@ -223,9 +223,9 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           } catch (err) {
             unread = true;
             throw new Error(
-              `Lost contact with the run: ${
+              `Lost contact with the run: ${(
                 err instanceof Error ? err.message : String(err)
-              }. Reopen this tab to pick it back up.`,
+              ).replace(/\.+$/, "")}. Reopen this tab to pick it back up.`,
             );
           }
           if (done?.status === "error")
