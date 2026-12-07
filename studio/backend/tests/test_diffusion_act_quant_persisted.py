@@ -517,6 +517,19 @@ def test_q21_qkrope_second_process_reads_the_stored_verdict(
     assert len(calls) == 2
 
 
+def test_q21_qkrope_stored_verdict_is_kept_for_graph_capture(monkeypatch, cache, rope_probes):
+    q21 = rope_probes.q21
+    fake, calls = _counting({"exact": True, "fusion": ("x", "s"), "why": ""})
+    monkeypatch.setattr(q21, "_check", fake)
+    dev = torch.device("cuda", 0)
+    q21.verdict(dev, torch.bfloat16)
+    rope_probes.new_process()
+    assert q21.verdict(dev, torch.bfloat16)["persisted"] is True and len(calls) == 1
+    monkeypatch.setattr(q21, "_capturing", lambda device: True)
+    found = q21.verdict(dev, torch.bfloat16)
+    assert found is not None and found["exact"] is True and len(calls) == 1
+
+
 def test_q21_qkrope_launch_error_is_never_stored(monkeypatch, cache, rope_probes):
     q21 = rope_probes.q21
     fake, _ = _counting(

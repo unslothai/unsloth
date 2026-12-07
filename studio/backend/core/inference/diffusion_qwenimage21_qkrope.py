@@ -532,7 +532,7 @@ def verdict(device: Any, dtype: Any) -> Optional[dict]:
                     "fusion": None,
                     "why": f"{type(exc).__name__}: {exc}"[:200],
                 }
-            _VERDICTS[key] = found
+        _VERDICTS[key] = found
     return found
 
 
