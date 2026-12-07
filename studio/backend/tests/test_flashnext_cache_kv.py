@@ -163,3 +163,10 @@ def test_the_global_kv_step_switch_also_keeps_f16(tmp_path, _moe_cache_host, mon
     monkeypatch.setenv(lc._KV_STEP_ENV, "off")
     cmd = _spilled(tmp_path, monkeypatch, FLASH_NEXT)
     assert _kv(cmd) == (None, None), cmd
+
+
+def test_a_build_without_the_auto_cache_keeps_f16(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.setitem(placement._CACHE_CAPS_ON, "supports_moe_cache_auto", False)
+    cmd = _spilled(tmp_path, monkeypatch, FLASH_NEXT)
+    assert not placement._has_moe_cache(cmd), cmd
+    assert _kv(cmd) == (None, None), cmd
