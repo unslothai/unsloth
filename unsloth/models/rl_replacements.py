@@ -4194,15 +4194,17 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 
 
-# Each tool turn has distinct histories, so server batching must use n=1 (TRL #7418).
+# TRL 0.26-1.14.0 regenerate after a tool call with num_generations completions per prompt, but
+# vLLM server mode keeps only prompts[::num_generations]: every tool history is distinct, so ask for 1.
 _TOOL_REGEN_CALL = re.compile(
-    r"^(?P<call>(?P<indent>[ \t]*)post_tool_ids, post_tool_logprobs = self\._generate_single_turn\(\n)"
+    r"^(?P<call>(?P<indent>[ \t]*)(?:prompt_completion_tool_ids, )?post_tool_ids, post_tool_logprobs(?:, _)? = "
+    r"self\._generate_single_turn\(\n)"
     r"(?P<args>.*?)(?P=indent)\)",
     re.MULTILINE | re.DOTALL,
 )
 _TOOL_REGEN_SIGNATURE = re.compile(
-    r"^(?P<signature>[ \t]*def _generate_single_turn\(self, prompt_ids, images, multimodal_fields"
-    r"(?:, has_tool_images=False)?)\):",
+    r"^(?P<signature>[ \t]*def _generate_single_turn\(self, "
+    r"(?:prompts: list|prompt_ids, images, multimodal_fields(?:, has_tool_images=False)?))\):",
     re.MULTILINE,
 )
 _TOOL_REGEN_DEFAULT = 'self.num_generations if mode == "train" else self.num_generations_eval'
