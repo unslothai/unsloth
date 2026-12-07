@@ -47,6 +47,7 @@ from utils.paths import (
 from core.inference import get_inference_backend
 from core.export import q4nx
 from utils.paths.path_utils import any_not_appledouble_metadata, drop_appledouble_metadata
+from utils.utils import hf_env_offline
 
 # GPU/PyTorch-only imports, skipped on MLX and --no-torch installs so the module stays importable.
 torch = None
@@ -457,11 +458,7 @@ def _has_nvidia_gpu():
 
 def _hf_offline(timeout = 3):
     """Honors HF offline env vars, else a TCP probe avoids hangs; set UNSLOTH_OFFLINE_PROBE=0 to skip it."""
-    _offline = {"1", "true", "yes", "on"}
-    if (
-        os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in _offline
-        or os.environ.get("TRANSFORMERS_OFFLINE", "").strip().lower() in _offline
-    ):
+    if hf_env_offline():
         return True
     if os.environ.get("UNSLOTH_OFFLINE_PROBE", "1").strip().lower() in {"0", "false", "no", "off"}:
         return False
@@ -564,13 +561,25 @@ This model was converted to GGUF format using [Unsloth](https://github.com/unslo
 
 
 # Local bookkeeping whose base model can be a local path; keep it out of the Hub upload, including the GGUF push
-_HUB_UPLOAD_IGNORE = ["export_metadata.json", "._*"]
+# unsloth_gguf_lora.json: names a local GGUF path, meaningless (and private) on the Hub.
+_HUB_UPLOAD_IGNORE = ["export_metadata.json", "unsloth_gguf_lora.json", "._*"]
 # REAP's report: uploaded with a pruned export, and deleted from a reused repo by any other merged
 # or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
 # same commit is kept).
 _REAP_REPORT = "reap_report.json"
+# Root weights an earlier export left: a stale model.safetensors shadows a new shard index.
+_FULL_WEIGHT_DELETE_PATTERNS = [
+    _REAP_REPORT,
+    "model.safetensors",
+    "model-?????-of-?????.safetensors",
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model-?????-of-?????.bin",
+    "pytorch_model.bin.index.json",
+]
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
+_WEIGHT_SHARD = re.compile(r"model.*-\d{5}-of-\d{5}")
 
 
 def _card_base_model(model) -> str:
@@ -606,7 +615,12 @@ def _dir_is_fresh(directory):
     )
 
 
-def _copy_replacing_links(source, destination):
+def _write_replacing_links(
+    source,
+    destination,
+    *,
+    move = False,
+):
     # copytree writes through a destination symlink or hard link, changing the file it points at.
     for dirpath, _, files in os.walk(source):
         target = os.path.join(destination, os.path.relpath(dirpath, source))
@@ -617,7 +631,8 @@ def _copy_replacing_links(source, destination):
             dst = os.path.join(target, name)
             if os.path.lexists(dst):
                 os.unlink(dst)
-            shutil.copy2(os.path.join(dirpath, name), dst)
+            # shutil.move copies when the destination is a mount on another filesystem.
+            (shutil.move if move else shutil.copy2)(os.path.join(dirpath, name), dst)
 
 
 def _holds_checkpoint_weights(directory, files = None):
@@ -752,6 +767,21 @@ def _hub_push_token(hf_token: HfTokenArg) -> HfTokenArg:
     return hf_token
 
 
+def _root_adapter_refusal(hf_token: HfTokenArg, repo_id: Optional[str]) -> Optional[str]:
+    hf_token = _hub_push_token(hf_token)
+    if not repo_id or not hf_token:
+        return None
+    hf_api = HfApi(token = hf_token)
+    if "/" not in repo_id:
+        repo_id = f"{hf_api.whoami()['name']}/{repo_id}"
+    if not hf_api.file_exists(repo_id, "adapter_config.json", repo_type = "model"):
+        return None
+    return (
+        f"{repo_id} already holds a LoRA adapter, and loading it would still give that "
+        "adapter instead of this model. Push to a different repository ID."
+    )
+
+
 def _mlx_kept_sidecars(model, folder, written) -> Optional[List[str]]:
     """unsloth_zoo's MLX save copies source sidecars and its fallback README only when missing:
     a kept sidecar counts as written if it equals a fresh copy; any other kept one -> None."""
@@ -834,7 +864,7 @@ def _push_mlx_merged(
             repo_type = "model",
             allow_patterns = _escaped_patterns(written),
             ignore_patterns = _HUB_UPLOAD_IGNORE,
-            delete_patterns = [_REAP_REPORT],
+            delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
         )
     return repo_id
 
@@ -863,19 +893,33 @@ def _publish_unsloth_model_card(hf_api, repo_id, model, hf_token):
         logger.warning(f"Could not publish the model card: {exception}")
 
 
-def _checkpoint_load_refusal(checkpoint_path, pinned_base) -> Optional[str]:
-    """Why a local checkpoint must not load now: a pinned adapter base it no longer names, or
-    weight entries that point outside the folder."""
-    from core.export.decision import adapter_base_changed
+def _checkpoint_load_refusal(
+    checkpoint_path,
+    pinned_base,
+    adapter_free = False,
+) -> Optional[str]:
+    """Why a local checkpoint must not load now: a pinned adapter base it no longer names (or any,
+    when it was checked with no adapter config), or weight entries that point outside the folder."""
+    from core.export.decision import adapter_base_changed, adapter_load_bases
     from utils.security.file_security import escaping_weight_references
 
-    if pinned_base and adapter_base_changed(checkpoint_path, pinned_base):
+    if (pinned_base and adapter_base_changed(checkpoint_path, pinned_base)) or (
+        adapter_free and adapter_load_bases(checkpoint_path)
+    ):
         return "The adapter's base model changed after it was checked. Load it again."
     if escaping_weight_references(checkpoint_path):
         return "This checkpoint's weight index names files outside its folder."
     # A local base loads too: its own index must stay inside its folder as well.
     if pinned_base and os.path.isdir(pinned_base) and escaping_weight_references(pinned_base):
         return "The base model's weight index names files outside its folder."
+    return None
+
+
+def _restaged_checkpoint_refusal(checkpoint_path) -> Optional[str]:
+    """GGUF export of a full model re-stages its folder from disk, so an index written after the load
+    is followed: re-check it right before the conversion."""
+    if checkpoint_path and os.path.isdir(str(checkpoint_path)):
+        return _checkpoint_load_refusal(checkpoint_path, None)
     return None
 
 
@@ -921,6 +965,50 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
         return None
     commit = os.path.basename(os.path.dirname(path))
     return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else None
+
+
+_TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
+
+
+def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
+    if not checkpoint_path:
+        return {}
+    config_path = os.path.join(checkpoint_path, "adapter_config.json")
+    if not os.path.isfile(config_path):
+        try:
+            from huggingface_hub import try_to_load_from_cache
+            config_path = try_to_load_from_cache(
+                checkpoint_path, "adapter_config.json", revision = revision
+            )
+        except Exception:
+            return {}
+        if not isinstance(config_path, str):
+            return {}
+    try:
+        with open(config_path, encoding = "utf-8-sig") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(config, dict):
+        return {}
+    return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
+
+
+def _stamp_training_precision(adapter_dir: str, fields: dict) -> None:
+    config_path = os.path.join(adapter_dir, "adapter_config.json")
+    with open(config_path, encoding = "utf-8") as f:
+        config = json.load(f)
+    config.update(fields)
+    with open(config_path, "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2)
+
+
+def _gguf_training_base(checkpoint_path: str) -> Optional[str]:
+    try:
+        from utils.models.gguf_training import gguf_training_base
+    except ImportError:
+        return None
+    return gguf_training_base(checkpoint_path)
 
 
 class ExportBackend:
@@ -1003,6 +1091,42 @@ class ExportBackend:
 
         return scan_checkpoints(outputs_dir = outputs_dir)
 
+    def _load_gguf_trained_checkpoint(
+        self,
+        checkpoint_path: str,
+        gguf_base: str,
+        max_seq_length: int,
+        token,
+        placement = None,
+    ) -> Tuple[bool, str]:
+        """Reloads on the same GGUF, packed: the base folder has no config.json to load."""
+        from unsloth import FastLanguageModel
+
+        logger.info(f"Loading LoRA trained on GGUF {gguf_base}")
+        model, tokenizer = FastLanguageModel.from_pretrained(
+            model_name = checkpoint_path,
+            gguf_file = os.path.basename(gguf_base),
+            gguf_packed = True,
+            max_seq_length = max_seq_length,
+            load_in_4bit = False,
+            token = token,
+            local_files_only = True,
+            **(placement or {}),
+        )
+        self._audio_type = None
+        self.is_vision = False
+        self.diffusion_lm_profile = None
+        self.is_peft = isinstance(model, (PeftModel, PeftModelForCausalLM))
+        self.trust_remote_code = False
+        self.current_model = model
+        self.current_tokenizer = tokenizer
+        self.current_checkpoint = checkpoint_path
+        self._checkpoint_token = token
+        self._checkpoint_local_files_only = True
+        self._adapter_commit = None
+        self._gguf_base = gguf_base
+        return True, "Loaded Text model trained on a GGUF (PEFT Adapter) successfully"
+
     def load_checkpoint(
         self,
         checkpoint_path: str,
@@ -1014,6 +1138,7 @@ class ExportBackend:
         base_model: Optional[str] = None,
         offload_layers = "auto",
         _offload_retry: bool = False,
+        adapter_free: bool = False,
     ) -> Tuple[bool, str]:
         """Load a checkpoint for export.
 
@@ -1039,11 +1164,18 @@ class ExportBackend:
             self.cleanup_memory()
             self._gpu_cache_dirty = True
             self.diffusion_lm_profile = None
+            self._gguf_base = None
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
 
             decision = decision_kind(checkpoint_path)
+            if decision is not None and decision[1] and adapter_free:
+                # An adapter-only decision run loads a base: its adapter config was written after the check.
+                return (
+                    False,
+                    "The adapter's base model changed after it was checked. Load it again.",
+                )
             if decision is not None:
                 return self._load_decision_checkpoint(
                     str(Path(checkpoint_path).expanduser()),
@@ -1053,11 +1185,24 @@ class ExportBackend:
                 )
 
             # The decision loader above checks its own base against the pin.
-            refusal = _checkpoint_load_refusal(checkpoint_path, pinned_base)
+            refusal = _checkpoint_load_refusal(checkpoint_path, pinned_base, adapter_free)
             if refusal:
                 return False, refusal
 
             checkpoint_path_obj = Path(checkpoint_path)
+
+            gguf_base = _gguf_training_base(checkpoint_path)
+            if gguf_base is not None and not _IS_MLX:
+                placement = (
+                    _multi_gpu_device_map_kwargs()
+                    if _device_map_override is None
+                    else _device_map_override
+                )
+                # As the ordinary export load: only a fixed layer count offloads up front.
+                placement = {**placement, **_offload_layers_kwargs(offload_layers, placement)}
+                return self._load_gguf_trained_checkpoint(
+                    checkpoint_path, gguf_base, max_seq_length, token, placement
+                )
 
             adapter_config = checkpoint_path_obj / "adapter_config.json"
             if adapter_config.exists():
@@ -1114,7 +1259,7 @@ class ExportBackend:
                     self.is_vision = False
 
             # Again right before the load: the folder may have been edited during the probes.
-            refusal = _checkpoint_load_refusal(checkpoint_path, pinned_base)
+            refusal = _checkpoint_load_refusal(checkpoint_path, pinned_base, adapter_free)
             if refusal:
                 return False, refusal
 
@@ -1395,6 +1540,7 @@ class ExportBackend:
             trust_remote_code = trust_remote_code,
             hf_token = hf_token,
             base_model = base_model,
+            adapter_free = adapter_free,
             **retry_kw,
         )
 
@@ -1662,13 +1808,12 @@ class ExportBackend:
                 _shadow_offered = False
                 try:
                     from utils.transformers_version import (
-                        _env_offline,
                         _llmcompressor_main_disabled,
                         llmcompressor_shadow_pythonpath,
                     )
 
                     # Same rule as the consent probe: the dialog names the shadow whenever it can be provisioned.
-                    _shadow_offered = not _llmcompressor_main_disabled() and not _env_offline()
+                    _shadow_offered = not _llmcompressor_main_disabled() and not hf_env_offline()
                     _shadow_pp = llmcompressor_shadow_pythonpath(
                         allow_provision = install_missing_dependencies,
                     )
@@ -1716,18 +1861,28 @@ class ExportBackend:
             else:
                 save_method = "merged_16bit"
 
+            refusal = push_to_hub and _root_adapter_refusal(hf_token, repo_id)
+            if refusal:
+                return False, refusal, None
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving merged model locally to: {save_directory}")
                 # Reused folders may hold leftovers, so only a fresh one is pushed as is.
                 save_dir_was_empty = _dir_is_fresh(save_directory)
-                ensure_dir(Path(save_directory))
+                ensure_dir(Path(save_directory).parent if is_compressed else Path(save_directory))
                 if (
                     push_to_hub
                     and not (is_compressed or is_torchao or save_dir_was_empty)
                     and not self._export_dir_overlaps_checkpoint(save_directory)
                 ):
                     reused_writes = _ReusedFolderWrites(save_directory)
+                if (
+                    push_to_hub
+                    and (is_compressed or is_torchao)
+                    and not _dir_is_fresh(f"{save_directory}-{compressed_suffix}")
+                ):
+                    # The quantized "<dir>-<suffix>" sibling is pushed whole; an earlier export's files there must not go up.
+                    reused_writes = _ReusedFolderWrites(f"{save_directory}-{compressed_suffix}")
 
                 # save.py turns None into get_token(), so the merge needs the token spelled out.
                 merged_token_kw = (
@@ -1744,7 +1899,63 @@ class ExportBackend:
                     )
                     else {}
                 )
-                if _IS_MLX:
+                final_dir = (
+                    f"{save_directory}-{compressed_suffix}"
+                    if (is_compressed or is_torchao)
+                    else save_directory
+                )
+                # The compressor first writes a 16-bit merge to its save_directory, so stage it away from the user's folder.
+                if is_compressed:
+                    destination = Path(final_dir)
+                    if destination.is_symlink():
+                        raise ValueError("Compressed export destination cannot be a symbolic link")
+                    try:
+                        from core.export.reap import _register_staging, sweep_reap_staging
+                    except ImportError as exc:
+                        logger.warning(f"Could not load REAP staging cleanup: {exc}")
+                        _register_staging = sweep_reap_staging = None
+                    if sweep_reap_staging is not None:
+                        sweep_reap_staging()
+                    try:
+                        staging = tempfile.TemporaryDirectory(
+                            prefix = ".unsloth-compressed-", dir = destination.parent
+                        )
+                    except OSError:
+                        if not destination.is_dir():
+                            raise
+                        staging = _staging_dir(destination.parent)
+                    # Cancel kills the worker before TemporaryDirectory can clean up, so the orchestrator sweeps it.
+                    if _register_staging is not None:
+                        _register_staging(staging.name)
+                    with staging as work_dir:
+                        staged = Path(work_dir) / Path(save_directory).name
+                        self.current_model.save_pretrained_merged(
+                            str(staged),
+                            self.current_tokenizer,
+                            save_method = save_method,
+                            **consent_kw,
+                            **merged_token_kw,
+                        )
+                        compressed = staged.with_name(f"{staged.name}-{compressed_suffix}")
+                        if not compressed.is_dir():
+                            raise RuntimeError(
+                                "Compressed export did not produce its output folder"
+                            )
+                        if destination.is_dir():
+                            # Same stale-shard cleanup save_pretrained does when it writes in place.
+                            for stale in destination.iterdir():
+                                if (
+                                    _WEIGHT_SHARD.fullmatch(
+                                        stale.name.replace(".bin", "").replace(".safetensors", "")
+                                    )
+                                    and stale.is_file()
+                                    and not (compressed / stale.name).exists()
+                                ):
+                                    stale.unlink()
+                            _write_replacing_links(compressed, destination, move = True)
+                        else:
+                            shutil.move(compressed, destination)
+                elif _IS_MLX:
                     self.current_model.save_pretrained_merged(
                         save_directory,
                         self.current_tokenizer,
@@ -1760,12 +1971,6 @@ class ExportBackend:
                         **merged_token_kw,
                     )
 
-                # Compressed / torchao writes to the "<dir>-<suffix>" sibling; report that as output.
-                final_dir = (
-                    f"{save_directory}-{compressed_suffix}"
-                    if (is_compressed or is_torchao)
-                    else save_directory
-                )
                 self._write_export_metadata(final_dir)
                 if not _IS_MLX:
                     # Compressed / torchao siblings carry no stitched MTP head; an EAGLE-3 drafter ships.
@@ -1826,6 +2031,24 @@ class ExportBackend:
                                 )
                                 self._package_drafter_merged(upload_dir, repo_id)
                                 self._sync_reap_report(upload_dir)
+                            if (
+                                (is_compressed or is_torchao)
+                                and reused_writes is not None
+                                and written is None
+                            ):
+                                # An untracked reused quantized sibling is rebuilt in a fresh folder, sidecars too.
+                                staged = stack.enter_context(_staging_dir(Path(output_path).parent))
+                                rebuilt = os.path.join(staged, "model")
+                                self.current_model.save_pretrained_merged(
+                                    rebuilt,
+                                    self.current_tokenizer,
+                                    save_method = save_method,
+                                    **consent_kw,
+                                    **merged_token_kw,
+                                )
+                                upload_dir = f"{rebuilt}-{compressed_suffix}"
+                                self._package_drafter_merged(upload_dir, repo_id, allow_mtp = False)
+                                self._sync_reap_report(upload_dir)
                             # Whatever was built, only weights are worth a repo; without them the
                             # merging push below runs instead, as it did before this was uploaded.
                             if _holds_checkpoint_weights(upload_dir, written):
@@ -1842,7 +2065,7 @@ class ExportBackend:
                                     repo_type = "model",
                                     allow_patterns = _escaped_patterns(written),
                                     ignore_patterns = _HUB_UPLOAD_IGNORE,
-                                    delete_patterns = [_REAP_REPORT],
+                                    delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                                 )
                                 uploaded = True
                     if uploaded:
@@ -1919,6 +2142,9 @@ class ExportBackend:
         save_dir_was_empty = False
         reused_writes: Optional[_ReusedFolderWrites] = None
         try:
+            refusal = push_to_hub and _root_adapter_refusal(hf_token, repo_id)
+            if refusal:
+                return False, refusal, None
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving base model locally to: {save_directory}")
@@ -2014,7 +2240,7 @@ class ExportBackend:
                                 repo_type = "model",
                                 allow_patterns = _escaped_patterns(written),
                                 ignore_patterns = _HUB_UPLOAD_IGNORE,
-                                delete_patterns = [_REAP_REPORT],
+                                delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                             )
                             logger.info(f"Model pushed successfully to {repo_id}")
                         else:
@@ -2125,6 +2351,9 @@ class ExportBackend:
                 try:
                     # Pinned to setup.sh's llama.cpp ref so the converter cannot drift past the pinned
                     # llama-quantize gguf API; scoped to the conversion.
+                    refusal = _restaged_checkpoint_refusal(self.current_checkpoint)
+                    if refusal:
+                        return False, refusal, None
                     with _llama_cpp_scripts_pin(), _converter_remote_code(remote_code_approved):
                         result = self.current_model.save_pretrained_gguf(
                             _model_tmp,
@@ -2172,9 +2401,13 @@ class ExportBackend:
                             "GGUF conversion produced only AppleDouble metadata companions "
                             f"and no usable .gguf file for {abs_save_dir}"
                         )
-                    drafter_gguf_files = self._package_drafter_gguf(
-                        reported.get("save_directory") or _model_tmp, abs_save_dir, exported_ggufs
-                    )
+                    # Runs the converter again (on an EAGLE-3 drafter folder): same trust decision.
+                    with _converter_remote_code(remote_code_approved):
+                        drafter_gguf_files = self._package_drafter_gguf(
+                            reported.get("save_directory") or _model_tmp,
+                            abs_save_dir,
+                            exported_ggufs,
+                        )
                     exported_ggufs.extend(f for f in drafter_gguf_files if f.endswith(".gguf"))
                     exported_is_vlm = bool(
                         reported.get("is_vlm", getattr(self, "is_vision", False))
@@ -2358,6 +2591,9 @@ class ExportBackend:
                     except Exception as exception:
                         logger.warning(f"Could not publish the model card: {exception}")
                 else:
+                    refusal = _restaged_checkpoint_refusal(self.current_checkpoint)
+                    if refusal:
+                        return False, refusal, None
                     # Converts as well as pushes, so it needs the same scoped pin.
                     with _llama_cpp_scripts_pin(), _converter_remote_code(remote_code_approved):
                         self.current_model.push_to_hub_gguf(
@@ -2886,7 +3122,7 @@ class ExportBackend:
                 staged = os.path.join(tmp_dir, Path(directory).name)
                 ensure_dir(Path(staged))
                 ggufs = save_lora_gguf(staged)
-                _copy_replacing_links(staged, directory)
+                _write_replacing_links(staged, directory)
                 staged_gguf_dir = staged
                 return [os.path.join(directory, os.path.basename(f)) for f in ggufs]
             final_ggufs = sorted(
@@ -2904,9 +3140,26 @@ class ExportBackend:
                 )
             return final_ggufs
 
+        def save_peft_adapter(directory, local = False):
+            self.current_model.save_pretrained(directory)
+            fields = dict(precision)
+            gguf_base = getattr(self, "_gguf_base", None)
+            if local and gguf_base:
+                # Reopening the export must reload its base the packed way; never pushed (a local path).
+                fields["unsloth_gguf_file"] = gguf_base
+            if fields:
+                _stamp_training_precision(directory, fields)
+            self.current_tokenizer.save_pretrained(directory)
+            self._package_drafter_lora(directory)
+
         output_path: Optional[str] = None
         save_dir_was_empty = False
         try:
+            precision = (
+                _training_precision(self.current_checkpoint, self._loaded_commit())
+                if not (gguf or _IS_MLX)
+                else {}
+            )
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving LoRA adapter locally to: {save_directory}")
@@ -2929,6 +3182,12 @@ class ExportBackend:
                 if gguf:
                     _apply_wsl_sudo_patch()
                     final_ggufs = save_lora_gguf(save_directory)
+                    gguf_base = getattr(self, "_gguf_base", None)
+                    if gguf_base:
+                        from utils.models.gguf_training import record_exported_gguf_lora
+                        final_ggufs = record_exported_gguf_lora(
+                            save_directory, final_ggufs, gguf_base, outtype
+                        )
                     logger.info(
                         "LoRA GGUF export complete. Files in %s:\n  %s",
                         save_directory,
@@ -2937,9 +3196,7 @@ class ExportBackend:
                 elif _IS_MLX:
                     self._save_mlx_adapter(save_directory, resolved_format)
                 else:
-                    self.current_model.save_pretrained(save_directory)
-                    self.current_tokenizer.save_pretrained(save_directory)
-                    self._package_drafter_lora(save_directory)
+                    save_peft_adapter(save_directory, local = True)
                 self._write_export_metadata(save_directory)
                 logger.info(f"Adapter saved successfully to {save_directory}")
                 output_path = str(Path(save_directory).resolve())
@@ -2991,6 +3248,17 @@ class ExportBackend:
                             folder_path = tmp_dir,
                             repo_id = repo_id,
                             repo_type = "model",
+                        )
+                elif precision:
+                    with tempfile.TemporaryDirectory() as upload_dir:
+                        save_peft_adapter(upload_dir)
+                        repo_id = _open_hub_repo(hf_api, repo_id, private)
+                        _publish_unsloth_model_card(hf_api, repo_id, self.current_model, hf_token)
+                        hf_api.upload_folder(
+                            folder_path = upload_dir,
+                            repo_id = repo_id,
+                            repo_type = "model",
+                            ignore_patterns = [*_HUB_UPLOAD_IGNORE, "README.md"],
                         )
                 else:
                     # Create the repo here: another client could create it public first, and private cannot fix that.

@@ -23,7 +23,12 @@ from hub.utils import download_registry
 from hub.utils import download_manifest
 from hub.utils import gguf_plan
 from hub.utils import inventory_scan as hf_cache_scan
-from hub.utils.hf_cache_state import has_active_incomplete_blobs, preferred_repo_cache_dirs
+from hub.utils.hf_cache_state import (
+    has_active_incomplete_blobs,
+    preferred_repo_cache_dirs,
+    repo_cache_dir_name,
+    scoped_delete_root,
+)
 from hub.utils.snapshot_filters import blob_hashes_for_siblings
 from hub.utils.paths import (
     is_valid_gguf_variant as _is_valid_gguf_variant,
@@ -223,10 +228,33 @@ def _download_cache_paths(download_dir: Optional[str]):
     return paths
 
 
+def _gguf_update_cache_paths(repo_id: str, variant: Optional[str], cache_path: str):
+    from hub.utils.host_paths import resolve_host_path_reference
+    from utils.hf_cache_settings import get_hf_cache_paths, paths_for_known_hub_cache
+
+    if not variant or not _is_valid_gguf_variant(variant) or not _is_valid_repo_id(repo_id):
+        raise HTTPException(status_code = 400, detail = "A GGUF update needs a valid repo and variant.")
+    path = resolve_host_path_reference(cache_path) or cache_path
+    root = scoped_delete_root("model", repo_id, path)
+    if root is None or not Path(path).expanduser().exists():
+        raise HTTPException(
+            status_code = 400, detail = "The selected GGUF copy is no longer in a known cache."
+        )
+    active = get_hf_cache_paths()
+    if account_access.managed_account() and root != active.hub_cache.resolve():
+        # Managed accounts can only write to the Models folder.
+        return active, None
+    expected = repo_cache_dir_name("model", repo_id).lower()
+    resolved = Path(path).expanduser().resolve(strict = False)
+    repo_dir = next(p for p in (resolved, *resolved.parents) if p.name.lower() == expected)
+    return paths_for_known_hub_cache(root), repo_dir.name.split("--", 1)[1].replace("--", "/")
+
+
 def _gate_hub_cache(download_dir: Optional[str]) -> Optional[Path]:
     """The Hub cache a job with ``download_dir`` writes into, without registering the folder; None
     (the Models folder) for no folder or one the job itself will refuse."""
-    if not (download_dir or "").strip():
+    # Resolving creates the folder, and a managed account's folder is refused later anyway.
+    if not (download_dir or "").strip() or account_access.managed_account():
         return None
     try:
         from utils.hf_cache_settings import download_cache_paths
@@ -308,7 +336,20 @@ async def download_model_response(
     # The old-runtime preflight resolves with ambient credentials (resolve() has no anonymous mode),
     # so a caller that must stay anonymous skips it for repos other than the public umbrella.
     stale_gate = bool(hf_token) or allow_ambient_token
-    gate_cache = _gate_hub_cache(getattr(body, "download_dir", None))
+    update_cache_path = getattr(body, "update_cache_path", None)
+    cache_paths = None
+    update_repo_id = None
+    if update_cache_path is not None:
+        if not update_cache_path.strip() or body.scope_id:
+            raise HTTPException(status_code = 400, detail = "A GGUF update needs an installed copy.")
+        cache_paths, update_repo_id = await asyncio.to_thread(
+            _gguf_update_cache_paths, body.repo_id.strip(), body.gguf_variant, update_cache_path
+        )
+    gate_cache = (
+        cache_paths.hub_cache
+        if cache_paths is not None
+        else _gate_hub_cache(getattr(body, "download_dir", None))
+    )
     if body.gguf_variant or not body.scope_id:
         target_repo, target_variant = await _audio_cpp_target(
             body.repo_id,
@@ -319,6 +360,10 @@ async def download_model_response(
             hub_cache = gate_cache,
         )
         if target_repo != body.repo_id.strip():
+            if update_cache_path is not None:
+                cache_paths, update_repo_id = await asyncio.to_thread(
+                    _gguf_update_cache_paths, target_repo, target_variant, update_cache_path
+                )
             body = body.model_copy(update = {"repo_id": target_repo, "gguf_variant": target_variant})
     repo_id = body.repo_id.strip()
     if not _is_valid_repo_id(repo_id):
@@ -329,7 +374,9 @@ async def download_model_response(
     if account_access.managed_account():
         await asyncio.to_thread(account_access.authorize_download, repo_id, "model", hf_token)
     # Canonicalize so two different-cased paste-ins share one job + cache dir.
-    repo_id = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
+    repo_id = update_repo_id or await asyncio.to_thread(
+        resolve_cached_repo_id_case, repo_id, repo_type = "model"
+    )
 
     # Avoid concurrent writers to the same HF cache files.
     _reject_if_load_in_flight(repo_id)
@@ -386,9 +433,10 @@ async def download_model_response(
     )
     transport = download_lifecycle.resolve_transport(use_xet, largest_file_bytes = largest_file_bytes)
     logger.info("Download transport for %s: %s (%s)", repo_id, transport, transport_reason)
-    cache_paths = await asyncio.to_thread(
-        _download_cache_paths, getattr(body, "download_dir", None)
-    )
+    if cache_paths is None:
+        cache_paths = await asyncio.to_thread(
+            _download_cache_paths, getattr(body, "download_dir", None)
+        )
     cache_env = cache_paths.child_env({})
     variant_blob_hashes = frozenset()
     variant_progress_blob_hashes = frozenset()
@@ -431,12 +479,14 @@ async def download_model_response(
                     variant_blob_hashes = swapped.main_hashes
                     variant_progress_blob_hashes = swapped.required_hashes
             if scope_variant is None and not engram_precision:
+                repo_cache_dir = cache_paths.hub_cache / repo_cache_dir_name("model", repo_id)
                 variant_blob_hashes = await asyncio.to_thread(
                     gguf_variants.gguf_variant_blob_hashes,
                     repo_id,
                     variant,
                     hf_token,
                     include_companions = False,
+                    repo_cache_dir = repo_cache_dir,
                 )
                 variant_progress_blob_hashes = await asyncio.to_thread(
                     gguf_variants.gguf_variant_blob_hashes,
@@ -444,6 +494,7 @@ async def download_model_response(
                     variant,
                     hf_token,
                     include_companions = True,
+                    repo_cache_dir = repo_cache_dir,
                 )
         except HTTPException:
             raise
@@ -701,25 +752,35 @@ async def get_active_downloads_response(repo_id: str = "") -> ActiveDownloadsRes
     return ActiveDownloadsResponse(downloads = await asyncio.to_thread(_as_rows))
 
 
-def _variant_transport_status(repo_id: str, variant: str, hf_token: Optional[str]) -> dict:
+def _variant_transport_status(
+    repo_id: str,
+    variant: str,
+    hf_token: Optional[str],
+    *,
+    hub_cache: Optional[Path] = None,
+) -> dict:
+    repo_cache_dir = hub_cache / repo_cache_dir_name("model", repo_id) if hub_cache else None
     incomplete_hashes = download_registry.incomplete_blob_hashes(
         "model",
         repo_id,
         active_only = True,
+        root = hub_cache,
     )
     variant_hashes = gguf_variants.gguf_variant_blob_hashes(
         repo_id,
         variant,
         hf_token,
         allow_remote = False,
+        repo_cache_dir = repo_cache_dir,
     )
     has_partial = hf_cache_scan.is_variant_partial(
         repo_id,
         variant,
         incomplete_blob_hashes = incomplete_hashes,
         variant_blob_hashes = variant_hashes,
+        repo_cache_dir = repo_cache_dir,
     )
-    last_transport = hf_cache_scan.partial_transport_for("model", repo_id, variant)
+    last_transport = hf_cache_scan.partial_transport_for("model", repo_id, variant, repo_cache_dir)
     if (
         last_transport is None
         and has_partial
@@ -731,6 +792,7 @@ def _variant_transport_status(repo_id: str, variant: str, hf_token: Optional[str
             "model",
             repo_id,
             variant,
+            root = hub_cache,
         )
     # A partial counts toward "resumable" only while a writer that reopens it is installed, since the next download start sweeps whatever cannot be reopened.
     resumable_hashes = download_registry.incomplete_blob_hashes(
@@ -738,6 +800,7 @@ def _variant_transport_status(repo_id: str, variant: str, hf_token: Optional[str
         repo_id,
         active_only = True,
         resumable_only = True,
+        root = hub_cache,
     )
     has_resumable_incomplete = bool(
         resumable_hashes and variant_hashes and resumable_hashes.intersection(variant_hashes)
@@ -755,12 +818,22 @@ async def get_model_transport_status_response(
     repo_id: str,
     gguf_variant: str = "",
     hf_token: Optional[str] = None,
+    *,
+    update_cache_path: Optional[str] = None,
 ) -> dict:
     """Resumable only for HTTP partials; XET partials report has_partial, but hf_xet restarts them."""
-    try:
-        repo_id, gguf_variant = await _audio_cpp_target(repo_id, gguf_variant, hf_token)
-    except HTTPException:
-        pass
+    hub_cache = None
+    if update_cache_path:
+        paths, update_repo_id = await asyncio.to_thread(
+            _gguf_update_cache_paths, repo_id.strip(), gguf_variant, update_cache_path
+        )
+        hub_cache = paths.hub_cache
+        repo_id = update_repo_id or repo_id.strip()
+    else:
+        try:
+            repo_id, gguf_variant = await _audio_cpp_target(repo_id, gguf_variant, hf_token)
+        except HTTPException:
+            pass
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_download_progress_access, _registry, repo_id)
         hf_token = account_access.account_hf_token(hf_token)
@@ -771,7 +844,9 @@ async def get_model_transport_status_response(
     if variant:
         if not _is_valid_gguf_variant(variant):
             return {"has_partial": False, "last_transport": None, "resumable": False}
-        return _variant_transport_status(repo_id, variant, hf_token)
+        return await asyncio.to_thread(
+            _variant_transport_status, repo_id, variant, hf_token, hub_cache = hub_cache
+        )
     return {
         "has_partial": has_active_incomplete_blobs("model", repo_id),
         "last_transport": download_registry.read_active_transport_marker("model", repo_id),
@@ -877,19 +952,52 @@ async def get_gguf_download_progress_response(
             "cache_path": None,
         }
 
-    def _metadata_resolver(
-        resolved_repo_id: str, token: Optional[str]
-    ) -> tuple[int, frozenset[str]]:
-        if progress_variant is None:
-            return expected_total, frozenset()
+    plan_files: list[tuple[bool, frozenset[str]]] = []
+
+    def _progress_plan(resolved_repo_id: str, token: Optional[str]):
         requirement = gguf_variants.gguf_variant_requirements(
             resolved_repo_id,
             progress_variant,
             token,
         )
+        if requirement is None:
+            return None
+        plan = (
+            _engram_progress_plan(
+                resolved_repo_id,
+                requirement,
+                engram_precision,
+                # A live download job fetches the standalone table even when a shard holds it.
+                table_shard_ok = not _download_worker_live(
+                    _download_job_key(resolved_repo_id, progress_variant)
+                ),
+            )
+            if engram_precision
+            else requirement
+        )
+        if plan is not requirement:
+            plan_files[:] = [(False, frozenset(f.path for f in plan.expected_files))]
+        elif getattr(plan, "engram_tables", ()):
+            plan_files[:] = [(True, _engram_table_paths(plan.expected_files))]
+        return plan
+
+    def _manifest_accepts(manifest: download_manifest.Manifest) -> bool:
+        # A manifest for another Engram table never verifies: without this check, progress stuck at 99%.
+        if not plan_files:
+            return True
+        tables_only, wanted = plan_files[0]
+        files = manifest.expected_files or ()
+        return wanted == (
+            _engram_table_paths(files) if tables_only else frozenset(f.path for f in files)
+        )
+
+    def _metadata_resolver(
+        resolved_repo_id: str, token: Optional[str]
+    ) -> tuple[int, frozenset[str]]:
+        if progress_variant is None:
+            return expected_total, frozenset()
+        requirement = _progress_plan(resolved_repo_id, token)
         if requirement is not None:
-            if engram_precision:
-                requirement = requirement.with_engram(engram_precision)
             return requirement.download_size_bytes, requirement.required_hashes
         job_key = _download_job_key(resolved_repo_id, progress_variant)
         job = _registry.get_job(job_key)
@@ -932,6 +1040,11 @@ async def get_gguf_download_progress_response(
                 progress_variant,
                 token,
                 allow_remote = False,
+                repo_cache_dir = (
+                    Path(hub_cache) / repo_cache_dir_name("model", resolved_repo_id)
+                    if hub_cache
+                    else None
+                ),
             ),
         )
 
@@ -941,11 +1054,7 @@ async def get_gguf_download_progress_response(
         """What HF says this variant should contain, paths and declared sizes. The only thing that lets a finished variant whose manifest is missing settle terminal instead of staying partial forever, so it has to be the metadata's own file list: a byte tally from the shared blobs/ dir cannot tell this quant's bytes from a sibling's. The requirement lookup is cached, and snapshot_progress calls this only once a reading has otherwise passed for complete."""
         if progress_variant is None:
             return ()
-        requirement = gguf_variants.gguf_variant_requirements(
-            resolved_repo_id,
-            progress_variant,
-            token,
-        )
+        requirement = _progress_plan(resolved_repo_id, token)
         return requirement.expected_files if requirement is not None else ()
 
     def _variant_file_matcher(path: str, *, companions: bool = True) -> bool:
@@ -968,7 +1077,43 @@ async def get_gguf_download_progress_response(
         variant = progress_variant,
         variant_file_matcher = _variant_file_matcher,
         expected_files_resolver = _expected_files_resolver,
+        manifest_accepts = _manifest_accepts,
     )
+
+
+def _engram_table_paths(files) -> frozenset[str]:
+    from core.inference.engram_tables import engram_table_precision
+    return frozenset(f.path for f in files if engram_table_precision(f.path))
+
+
+def _download_worker_live(key: str) -> bool:
+    if _registry.get_job(key).state not in {"running", "cancelling"}:
+        return False
+    return not load_downloads.is_load_owned(_registry, key)
+
+
+def _engram_progress_plan(
+    repo_id: str,
+    requirement,
+    precision: str,
+    *,
+    table_shard_ok: bool = True,
+):
+    swapped = requirement.with_engram(precision)
+    if swapped is requirement or not table_shard_ok:
+        return swapped
+    from core.inference.engram_tables import EngramTable, cached_table_path
+
+    table = requirement.engram_table(precision)
+    if table is None:
+        return swapped
+    found = cached_table_path(
+        repo_id,
+        EngramTable(precision, table.path, int(table.size or 0)),
+    )
+    if found and not Path(found).as_posix().endswith("/" + table.path):
+        return swapped.without_engram_tables()
+    return swapped
 
 
 async def get_download_progress_response(

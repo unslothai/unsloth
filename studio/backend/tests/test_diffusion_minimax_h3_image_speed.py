@@ -272,6 +272,93 @@ def test_the_streamed_tier_installs_the_int8_gemm_with_the_device(
         assert str(streamed[0]) == "cuda"
 
 
+@pytest.mark.parametrize(
+    "placement, streamer, gemm_env, ffn_env, want",
+    [
+        ("stream", "pinned", None, None, True),
+        ("stream", "pinned", None, "0", False),
+        ("stream", "pinned", "0", None, False),
+        ("stream", "pageable", None, None, False),
+        ("resident", None, None, None, True),
+    ],
+)
+def test_the_fused_swiglu_installs_on_every_int8_gemm_route(
+    monkeypatch, placement, streamer, gemm_env, ffn_env, want
+):
+    """The fused SwiGLU follows the int8 GEMM: resident and streamed (the pinned streamer keeps the swapped Linears'
+    parameters); no GEMM, the pageable streamer or UNSLOTH_H3_FUSED_SWIGLU=0 keep the stock MLP."""
+    from core.inference import diffusion_attention as D
+    from core.inference import diffusion_int8_gemm as G
+    from core.inference import video_minimax_h3_ffn as F
+    from core.inference.diffusion_minimax_h3_image import ModuleListStreamer
+
+    monkeypatch.setattr(G, "install", lambda t, logger = None, offload_active = False, device = None: 1)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(D, "select_attention_backend", lambda *a, **k: None)
+    monkeypatch.setattr(D, "apply_attention_backend", lambda *a, **k: None)
+    monkeypatch.setattr(A, "h3_attention_backend", lambda backend, **k: backend)
+    monkeypatch.setattr(S, "_fuse_qkv", lambda t, logger = None: False)
+    seen = []
+    real = F.install
+    monkeypatch.setattr(
+        F, "install", lambda t, device = None, logger = None: seen.append(device) or real(t)
+    )
+    for env, value in ((S.STREAMED_GEMM_ENV, gemm_env), (F.FUSED_SWIGLU_ENV, ffn_env)):
+        if value is None:
+            monkeypatch.delenv(env, raising = False)
+        else:
+            monkeypatch.setenv(env, value)
+    pipe = type("P", (), {})()
+    pipe.transformer = _model()
+    pipe._unsloth_h3_streamers = []
+    if streamer is not None:
+        s = (
+            ModuleListStreamer.__new__(ModuleListStreamer)
+            if streamer == "pageable"
+            else types.SimpleNamespace()
+        )
+        s._unsloth_role = "transformer"
+        pipe._unsloth_h3_streamers.append(s)
+    plan = type("Plan", (), {"placement": placement})()
+    levers = S._install(pipe, plan, "cuda", None)
+    gemm = "h3_int8_gemm" if placement == "resident" else "h3_int8_gemm_streamed"
+    assert (gemm in levers) == (gemm_env != "0" and streamer != "pageable")
+    assert ("h3_fused_swiglu" in levers) == want
+
+
+@pytest.mark.parametrize("placement", ["resident", "stream"])
+@pytest.mark.parametrize("compile_env, want", [(None, True), ("0", True), ("1", False)])
+def test_fp8_row_quant_installs_after_the_qkv_merge_and_never_under_compile(
+    monkeypatch, placement, compile_env, want
+):
+    from core.inference import diffusion_attention as D
+    from core.inference import diffusion_fp8_row_quant as R
+
+    order = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(D, "select_attention_backend", lambda *a, **k: None)
+    monkeypatch.setattr(D, "apply_attention_backend", lambda *a, **k: None)
+    monkeypatch.setattr(A, "h3_attention_backend", lambda backend, **k: backend)
+    monkeypatch.setattr(S, "_fuse_qkv", lambda t, logger = None: order.append("qkv") or True)
+    monkeypatch.setattr(
+        R, "install", lambda t, device = None, logger = None: order.append(("rowq", str(device))) or 3
+    )
+    if compile_env is None:
+        monkeypatch.delenv(S.COMPILE_ENV, raising = False)
+    else:
+        monkeypatch.setenv(S.COMPILE_ENV, compile_env)
+    pipe = type("P", (), {})()
+    pipe.transformer = _model()
+    pipe._unsloth_h3_streamers = []
+    plan = type("Plan", (), {"placement": placement})()
+    levers = S._install(pipe, plan, "cuda", None)
+    assert ("fp8_row_quant" in levers) == want
+    calls = [o for o in order if o != "qkv"]
+    assert calls == ([("rowq", "cuda")] if want else [])
+    if want and placement == "resident":
+        assert order.index("qkv") < order.index(calls[0])
+
+
 @pytest.mark.parametrize("env, want", [("1", True), (None, False), ("0", False)])
 def test_forced_int8_attention_installs_over_a_default_sdpa_pick(monkeypatch, env, want):
     """sm75 / gfx1151 keep default SDPA (no cuDNN / flash pick): the INT8 env switch still installs the strided
@@ -327,3 +414,37 @@ def test_the_loader_installs_the_levers_once_and_reports_them():
     assert src.index("install_h3_image_speed(") > src.rindex("early_streamer.remove()")
     assert src.index("install_h3_image_speed(") < src.index("H3ImageLoadReport(")
     assert "speed_levers" in h3i.H3ImageLoadReport.__dataclass_fields__
+
+
+@pytest.mark.parametrize(
+    "env, want", [(None, "once"), ("once", "once"), ("eager", "eager"), ("bogus", "once")]
+)
+def test_fused_qk_rope_rounds_once_as_the_video_denoiser(monkeypatch, env, want):
+    """The image denoiser's fused q/k norm + RoPE takes the same rotation rounding as the video one (the reference
+    kernel's single rounding); UNSLOTH_H3_QK_ROPE_ROUNDING=eager restores diffusers' chain on both."""
+    from core.inference import diffusion_attention as D
+    from core.inference import video_minimax_h3_qknorm as Q
+
+    if env is None:
+        monkeypatch.delenv(Q.QK_ROPE_ROUNDING_ENV, raising = False)
+    else:
+        monkeypatch.setenv(Q.QK_ROPE_ROUNDING_ENV, env)
+    monkeypatch.delenv(S.QK_ROPE_ENV, raising = False)
+    monkeypatch.delenv(Q.QK_ROPE_ENV, raising = False)
+    monkeypatch.setenv(S.STREAMED_GEMM_ENV, "0")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(Q, "qk_norm_rope_op", lambda: None)
+    monkeypatch.setattr(D, "select_attention_backend", lambda *a, **k: "_native_cudnn")
+    monkeypatch.setattr(D, "apply_attention_backend", lambda *a, **k: "_native_cudnn")
+    monkeypatch.setattr(D, "explicit_pick_fallback", lambda *a, **k: None)
+    monkeypatch.setattr(A, "h3_attention_backend", lambda backend, **k: backend)
+    pipe = type("P", (), {})()
+    pipe.transformer = _model()
+    pipe._unsloth_h3_streamers = []
+    plan = type("Plan", (), {"placement": "dit_resident"})()
+    levers = S.install_h3_image_speed(pipe, plan, "cuda")
+    assert Q.video_qk_rope_rounding() == want
+    procs = [m.processor for m in A._h3_attention_modules(pipe.transformer)]
+    assert len(procs) == 4 and all(p._unsloth_qk_rope for p in procs)
+    assert all(p._unsloth_qk_rope_once is (want == "once") for p in procs)
+    assert "h3_qk_rope" in levers and ("h3_qk_rope_once" in levers) == (want == "once")

@@ -168,6 +168,19 @@ class TestFriendlyUpstreamError:
         assert "compile a grammar" in exc.detail
         assert "llama-server error:" in _openai_passthrough_error(500, "disk full").detail
 
+    def test_passthrough_paths_show_the_server_message_not_its_json_body(self):
+        from routes.inference import _anthropic_upstream_error, _openai_passthrough_error
+
+        message = "Failed to initialize samplers: penalty_repeat must be finite and greater than 0"
+        raw = json.dumps(
+            {"error": {"code": 400, "message": message, "type": "invalid_request_error"}}
+        )
+        expected = f"llama-server error: {message}"
+        assert _openai_passthrough_error(400, raw).detail == expected
+        assert _anthropic_upstream_error(raw) == expected
+        long_raw = json.dumps({"error": {"code": 400, "message": "x" * 800}})
+        assert _friendly_upstream_error(long_raw) == "llama-server error: " + "x" * 500
+
     def test_anthropic_upstream_error_rewords_context_overflow(self):
         from routes.inference import _anthropic_upstream_error
 
@@ -4427,7 +4440,7 @@ class TestGgufVisionMessages:
         assert all(self._PNG_B64 not in str(m.get("content")) for m in priced)
 
     def test_a_mixed_catalog_provider_still_forwards_an_attached_image(self):
-        """The MCP gate says no on openrouter and huggingface, so it must not strip an attached image."""
+        """The MCP gate says no for these unlisted models, so it must not strip an attached image."""
         from core.inference.providers import get_provider_info
         from routes.inference import _build_external_messages, _external_takes_mcp_images
 
@@ -4445,7 +4458,7 @@ class TestGgufVisionMessages:
         ]
 
         for provider, model in (
-            ("openrouter", "openai/gpt-4o"),
+            ("openrouter", "some/unlisted-model"),
             ("huggingface", "Qwen/Qwen2.5-VL-7B-Instruct"),
             ("mistral", "pixtral-large-latest"),
             ("qwen", "qwen-vl-max"),
@@ -4483,7 +4496,7 @@ class TestGgufVisionMessages:
             vision,
             provider_type = "openrouter",
             promote_mcp_images = _external_takes_mcp_images(
-                "openrouter", vision, "openai/gpt-4o", info
+                "openrouter", vision, "some/unlisted-model", info
             ),
         )
 
@@ -10647,6 +10660,32 @@ class TestMergeUserContent:
             {"type": "text", "text": "look"},
             img,
             {"type": "text", "text": "and this?"},
+        ]
+
+    def test_text_parts_meeting_at_the_seam_join_only_when_asked(self):
+        img, receipt = {"type": "image"}, {"type": "text", "text": "receipt."}
+        joined = _merge_user_content([img, receipt], "Total?", join_text_seam = True)
+        assert joined == [img, {"type": "text", "text": "receipt.\n\nTotal?"}]
+        kept = _merge_user_content([img, receipt], "Total?")
+        assert kept == [img, receipt, {"type": "text", "text": "Total?"}]
+
+    @pytest.mark.parametrize(
+        "note",
+        [
+            " ",
+            "Images returned by the tool call above: (1 of 2)",
+            "Images returned by earlier tool calls in this conversation:",
+        ],
+    )
+    def test_an_empty_or_tool_note_part_is_not_joined(self, note):
+        text, img = {"type": "text", "text": note}, {"type": "image"}
+        assert _merge_user_content([img, text], "Total?", join_text_seam = True)[-2:] == [
+            text,
+            {"type": "text", "text": "Total?"},
+        ]
+        assert _merge_user_content("Look.", [text, img], join_text_seam = True)[:2] == [
+            {"type": "text", "text": "Look."},
+            text,
         ]
 
 

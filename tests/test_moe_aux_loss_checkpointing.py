@@ -56,6 +56,10 @@ def _grads(repo, gc):
         for name, p in model.named_parameters():
             if "lora_B" in name:
                 p.copy_((torch.randn(p.shape, generator = generator) * 0.02).to(p.dtype))
+    ids = torch.randint(10, 1000, (2, 48), generator = torch.Generator().manual_seed(2)).cuda()
+    # The first forward asking for router logits switches checkpointing to non-reentrant: count after it.
+    with torch.no_grad():
+        model(input_ids = ids, output_router_logits = True)
     calls = [0]
     for module in model.modules():
         func = module.__dict__.get("_gradient_checkpointing_func")
@@ -71,7 +75,6 @@ def _grads(repo, gc):
 
             module._gradient_checkpointing_func = counted
     model.train()
-    ids = torch.randint(10, 1000, (2, 48), generator = torch.Generator().manual_seed(2)).cuda()
     out = model(input_ids = ids, labels = ids, output_router_logits = True)
     assert out.aux_loss is not None and float(out.aux_loss) > 0
     out.loss.backward()

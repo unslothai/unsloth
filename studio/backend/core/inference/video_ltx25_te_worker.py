@@ -750,7 +750,19 @@ def _pin_host_copy(model: Any, config: dict) -> int:
 
         if not _exact_pin_supported(device):
             return 0
-        host = {name: p.data for name, p in model.named_parameters() if p.device.type == "cpu"}
+        from core.inference.diffusion_te_embed_host import is_host_embedding
+
+        skip = {
+            f"{prefix}.{name}" if prefix else name
+            for prefix, sub in model.named_modules()
+            if is_host_embedding(sub)
+            for name, _ in sub.named_parameters(recurse = False)
+        }
+        host = {
+            name: p.data
+            for name, p in model.named_parameters()
+            if p.device.type == "cpu" and name not in skip
+        }
         buffers = {name: b for name, b in _named_buffers(model) if b.device.type == "cpu"}
         if not _pin_fits_twice(list(host.values()) + list(buffers.values())):
             return 0
@@ -769,7 +781,9 @@ def _own_host_copy(model: Any) -> bool:
     server's pins evict, and each onload then re-reads 23 GB from disk (70-80 s per encode on an A100 host)."""
     import torch
 
-    if not _host_fits(list(model.parameters()) + list(model.buffers()), copies = 1):
+    from core.inference.diffusion_te_embed_host import is_host_embedding
+
+    if not _host_fits(_owned_tensors(model), copies = 1, floor_only = True):
         # Base's streamed and CPU encodes kept the mapping too; a short host keeps it rather than risk the OOM killer.
         return False
     try:
@@ -777,6 +791,8 @@ def _own_host_copy(model: Any) -> bool:
         done: dict = {}
         with torch.no_grad():
             for module in model.modules():
+                if is_host_embedding(module):
+                    continue  # stays on its file mapping: only the prompt's rows are ever paged in
                 for table in (module._parameters, module._buffers):
                     for key, tensor in list(table.items()):
                         if tensor is None or tensor.device.type != "cpu":
@@ -795,6 +811,31 @@ def _own_host_copy(model: Any) -> bool:
         return False
 
 
+def _owned_tensors(model: Any) -> list:
+    """The host tensors ``_own_host_copy`` copies, once each (its walk): the file-mapped embedding table stays out (only
+    the prompt's rows are read from it), so its 1.9 GB is not priced against host RAM."""
+    from core.inference.diffusion_te_embed_host import is_host_embedding
+
+    seen: set = set()
+    out: list = []
+    if not callable(getattr(model, "modules", None)):
+        # Not an nn.Module (no module walk): price every host tensor it exposes, as the pre-walk check did.
+        tables = [list(model.parameters()) + list(model.buffers())]
+    else:
+        tables = [
+            list(module._parameters.values()) + list(module._buffers.values())
+            for module in model.modules()
+            if not is_host_embedding(module)
+        ]
+    for table in tables:
+        for tensor in table:
+            if tensor is None or tensor.device.type != "cpu" or id(tensor) in seen:
+                continue
+            seen.add(id(tensor))
+            out.append(tensor)
+    return out
+
+
 def _pin_fits_twice(tensors: list) -> bool:
     """Whether host RAM holds a second copy of ``tensors`` above the pin reserve. The loaded encoder's tensors share
     storages, so the pinned chunks fill before the pageable copy is freed (24.9 -> 42.7 GB on an A100 host); on a host
@@ -802,8 +843,16 @@ def _pin_fits_twice(tensors: list) -> bool:
     return _host_fits(tensors, copies = 2)
 
 
-def _host_fits(tensors: list, copies: int) -> bool:
-    """Whether host RAM holds ``copies`` more copies of ``tensors`` above the pin reserve."""
+def _host_fits(
+    tensors: list,
+    copies: int,
+    floor_only: bool = False,
+) -> bool:
+    """Whether host RAM holds ``copies`` more copies of ``tensors`` above the pin reserve. ``floor_only`` keeps just
+    the reserve's fixed floor: the owned copy replaces a file mapping the encode would otherwise re-read. Mapped, its
+    clean pages are what the kernel drops first under the server's pinned weights, and refaulting them scattered is
+    bound by the disk's IOPS: 24-54 s per encode on a 52 GB L4 host (4 s owned), with the fraction's reserve
+    (7.8 GB there) refusing the copy that fits beside a 4 GB floor."""
     from core.inference.diffusion_memory import (
         _PIN_RESERVE_FRACTION,
         _PIN_RESERVE_MIN_BYTES,
@@ -815,7 +864,11 @@ def _host_fits(tensors: list, copies: int) -> bool:
     if available is None or total is None:
         return False
     need = sum(int(t.numel()) * int(t.element_size()) for t in tensors)
-    reserve = max(_PIN_RESERVE_MIN_BYTES, int((int(total) << 20) * _PIN_RESERVE_FRACTION))
+    reserve = (
+        _PIN_RESERVE_MIN_BYTES
+        if floor_only
+        else max(_PIN_RESERVE_MIN_BYTES, int((int(total) << 20) * _PIN_RESERVE_FRACTION))
+    )
     return (int(available) << 20) - int(copies) * need >= reserve
 
 
@@ -846,8 +899,11 @@ class _Onload:
         recurse: bool = True,
     ) -> None:
         import torch
+        from core.inference.diffusion_te_embed_host import is_host_embedding
         for module in modules:
             for sub in module.modules() if recurse else (module,):
+                if is_host_embedding(sub):
+                    continue  # gathers on the host from its file mapping
                 for table in _tensor_tables(sub):
                     for key, tensor in list(table.items()):
                         if tensor is None:
@@ -1007,11 +1063,14 @@ def _streamed(
     parts: tuple[list, list, list],
     device: str,
     stats: Optional[dict] = None,
+    share: int = 1,
 ) -> Any:
-    """Context: the resident modules on ``device`` for the encode, each decoder layer only while it runs."""
+    """Context: the resident modules on ``device`` for the encode, each decoder layer only while it runs. ``share``
+    forwards pass each layer in turn (``_forward_rows_streamed``) before it goes back to the host: one upload each."""
     import contextlib
 
     resident, containers, layers = parts
+    share = max(1, int(share))
 
     @contextlib.contextmanager
     def _ctx():
@@ -1030,18 +1089,29 @@ def _streamed(
                 else:
                     ahead.issue(0)
 
+            passes: dict = {}
+
             def before(module: Any, _args: Any) -> None:
+                if id(module) in live:
+                    return  # a shared layer still on the card for the next row
                 copies = ahead.take(module) if ahead is not None else None
                 onload = _Onload(device, copies)
                 live[id(module)] = onload
                 onload.add([module])
+                if stats is not None:
+                    stats["layer_onloads"] = stats.get("layer_onloads", 0) + 1
 
             def after(module: Any, _args: Any, _output: Any) -> None:
-                onload = live.pop(id(module), None)
-                if onload is not None:
-                    onload.restore()
-                    if ahead is not None and onload.ready:
-                        ahead.retire(onload.ready)
+                if id(module) not in live:
+                    return
+                passes[id(module)] = passes.get(id(module), 0) + 1
+                if passes[id(module)] < share:
+                    return
+                passes.pop(id(module), None)
+                onload = live.pop(id(module))
+                onload.restore()
+                if ahead is not None and onload.ready:
+                    ahead.retire(onload.ready)
 
             for layer in layers:
                 handles.append(layer.register_forward_pre_hook(before))
@@ -1156,20 +1226,26 @@ def _encode_on(
     prompts: list,
     max_len: int,
     server_reserved_mib: Optional[int] = None,
+    rows: bool = False,
 ) -> tuple[Any, Any, str]:
+    """``rows``: each prompt is its own batch-1 forward under one onload; embeds and masks come back as lists."""
     resident = bool(config.get("resident"))
     device, stream = _encode_plan(config, model, server_reserved_mib)
     tokenizer.padding_side = "left"
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    inputs = tokenizer(
-        [str(p).strip() for p in prompts],
-        padding = "max_length",
-        max_length = int(max_len),
-        truncation = True,
-        add_special_tokens = True,
-        return_tensors = "pt",
-    )
+
+    def _tokenize(texts: list) -> Any:
+        return tokenizer(
+            [str(p).strip() for p in texts],
+            padding = "max_length",
+            max_length = int(max_len),
+            truncation = True,
+            add_special_tokens = True,
+            return_tensors = "pt",
+        )
+
+    inputs = [_tokenize([p]) for p in prompts] if rows else _tokenize(prompts)
     config["_streamed"] = stream is not None
     config["_stream_stats"] = {}
     oom: Optional[str] = None
@@ -1237,10 +1313,20 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
     resident = bool(config.get("resident"))
     onloaded = not resident and device != "cpu" and stream is None
     if not resident and device != "cpu" and _discrete_card(device):
+        if "_embed_host_bytes" not in config and _onloads_whole(model):
+            from core.inference.diffusion_te_embed_host import keep_on_host
+
+            # Before the copies below, while the table is still the checkpoint's file view.
+            config["_embed_host_bytes"] = keep_on_host(model)
         if config.get("_pin_host") and "_pinned_bytes" not in config:
             config["_pinned_bytes"] = _pin_host_copy(model, config)
         if not config.get("_pinned_bytes") and not config.get("_owned_host"):
             config["_owned_host"] = _own_host_copy(model)
+    if config.get("_embed_host_bytes"):
+        from core.inference.diffusion_te_embed_host import set_device
+
+        # Rows go to this encode's device: under layer streaming every decoder layer is still on the host here.
+        set_device(model, device)
     # Onload copies host tensors up and restores by repointing: no 23 GB device-to-host copy per prompt.
     whole = (
         _Onload(device) if onloaded and _discrete_card(device) and _onloads_whole(model) else None
@@ -1250,21 +1336,38 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
     try:
         if whole is not None:
             whole.add([model])
-        with (
-            _streamed(stream, device, config.setdefault("_stream_stats", {}))
-            if stream is not None
-            else _no_context(),
-            torch.inference_mode(),
-        ):
-            ids = inputs.input_ids.to(device)
-            mask = inputs.attention_mask.to(device)
-            embeds = _pack_hidden_states(model, ids, mask)
-            if config.get("_compact"):
-                # Valid rows only: the connectors zero padded rows before mixing tokens.
-                embeds = compact_valid_rows(embeds, mask)
-            embeds_host = embeds.to("cpu")
-            mask_host = mask.to("cpu")
-            del embeds
+        stats = config.setdefault("_stream_stats", {})
+        batched = (
+            stream is not None
+            and isinstance(inputs, list)
+            and len(inputs) > 1
+            and (os.environ.get(STREAM_ROWS_ENV) or "").strip() != "0"
+        )
+        for by_layer in (True, False) if batched else (False,):
+            try:
+                with (
+                    _streamed(stream, device, stats, share = len(inputs) if by_layer else 1)
+                    if stream is not None
+                    else _no_context(),
+                    torch.inference_mode(),
+                ):
+                    if by_layer:
+                        # Each layer streams once for all rows; every row is still its own batch-1 forward.
+                        rows = _forward_rows_streamed(model, config, inputs, device, stream[2])
+                        stats["stream_rows"] = len(inputs)
+                    elif isinstance(inputs, list):
+                        # One prompt per forward, each exactly its own encode, all under this one onload.
+                        rows = [_forward_to_host(model, config, row, device) for row in inputs]
+                    else:
+                        embeds_host, mask_host = _forward_to_host(model, config, inputs, device)
+                break
+            except _RowsDeclined as exc:
+                print(
+                    f"video.ltx25_te: layer-shared row encode declined ({exc}); one streamed pass per prompt",
+                    file = sys.stderr,
+                    flush = True,
+                )
+                stats.pop("layer_onloads", None)
     finally:
         if whole is not None:
             whole.restore()
@@ -1273,6 +1376,189 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
         # Return the encode's activations (and, onloaded, the weights) to the card: a resident worker otherwise keeps
         # ~1.7 GB cached through the denoise, an onloaded one the whole encoder.
         _empty_accelerator_cache(device)
+    if isinstance(inputs, list):
+        return [e for e, _m in rows], [m for _e, m in rows]
+    return embeds_host, mask_host
+
+
+# "0" streams every decoder layer once per prompt in a multi-prompt (batched render) encode, as before.
+STREAM_ROWS_ENV = "UNSLOTH_LTX25_TE_STREAM_BATCH"
+
+
+class _RowsDeclined(RuntimeError):
+    """The layer-shared row encode cannot reproduce ``_pack_hidden_states`` for this model; the caller reruns it."""
+
+
+class _Aborted(BaseException):
+    """Another row failed: unwinds a row parked between layers."""
+
+
+class _Turns:
+    """Rows run one at a time, round robin, switching at the start of each streamed layer: every row passes layer
+    i before any reaches layer i+1, so ``_streamed(share = rows)`` uploads each layer once."""
+
+    def __init__(self, count: int) -> None:
+        import threading
+
+        self.cond = threading.Condition()
+        self.turn = 0
+        self.done = [False] * count
+        self.error: Optional[BaseException] = None
+
+    def _pass_on(self, row: int) -> None:
+        count = len(self.done)
+        self.turn = -1
+        for step in range(1, count + 1):
+            if not self.done[(row + step) % count]:
+                self.turn = (row + step) % count
+                break
+        self.cond.notify_all()
+
+    def _wait(self, row: int) -> None:
+        self.cond.wait_for(lambda: self.turn == row or self.error is not None)
+        if self.error is not None:
+            raise _Aborted()
+
+    def start(self, row: int) -> None:
+        with self.cond:
+            self._wait(row)
+
+    def switch(self, row: int) -> None:
+        with self.cond:
+            self._pass_on(row)
+            self._wait(row)
+
+    def finish(self, row: int, error: Optional[BaseException]) -> None:
+        with self.cond:
+            self.done[row] = True
+            if error is not None and not isinstance(error, _Aborted) and self.error is None:
+                self.error = error
+            self._pass_on(row)
+
+
+def _forward_rows_streamed(
+    model: Any, config: dict, inputs: list, device: str, layers: list
+) -> list:
+    """``[_forward_to_host(row) for row in inputs]`` under ``_streamed(share = len(inputs))``, outer loop by layer:
+    each row runs the model's own batch-1 forward in its own thread, parked at every streamed layer until the other
+    rows pass it. Hidden states go to the host layer by layer (only the live ``[1, L, D]`` state per row stays on the
+    card) and are stacked there exactly as ``_pack_hidden_states`` stacks them: the same values, bit for bit."""
+    import threading
+
+    import torch
+
+    stack = list(_decoder_layers(model))
+    inner = getattr(model, "model", model)
+    language = getattr(inner, "language_model", inner)
+    turns = _Turns(len(inputs))
+    local = threading.local()
+    cuda_index = None
+    if str(device).startswith("cuda") and torch.cuda.is_available():
+        index = torch.device(device).index
+        cuda_index = torch.cuda.current_device() if index is None else index
+
+    def park(module: Any, _args: Any) -> None:
+        row = getattr(local, "row", None)
+        if row is not None:
+            turns.switch(row)
+
+    def record(module: Any, args: Any, kwargs: Any, output: Any) -> None:
+        states = getattr(local, "states", None)
+        if states is None:
+            return
+        if not states:
+            states.append(local.keep(args[0] if args else kwargs["hidden_states"]))
+        states.append(local.keep(output[0] if isinstance(output, tuple) else output))
+
+    def record_last(module: Any, _args: Any, output: Any) -> None:
+        # transformers ties hidden_states[-1] to the text model's last_hidden_state (after its final norm).
+        if getattr(local, "states", None) is not None:
+            local.last = getattr(output, "last_hidden_state", None)
+
+    def run(row: int, results: list) -> None:
+        error: Optional[BaseException] = None
+        try:
+            if cuda_index is not None:
+                torch.cuda.set_device(cuda_index)
+            turns.start(row)
+            with torch.inference_mode():
+                inputs_row = inputs[row]
+                ids = inputs_row.input_ids.to(device)
+                mask = inputs_row.attention_mask.to(device)
+                compact = bool(config.get("_compact"))
+                valid = mask.bool() if compact else None
+
+                def keep(state: Any) -> Any:
+                    # A layer's input is the previous one's output: one host copy each, made before it moves on.
+                    return (state[valid] if compact else state).to("cpu")
+
+                local.row, local.states, local.keep, local.last = row, [], keep, None
+                out = model(
+                    input_ids = ids, attention_mask = mask, output_hidden_states = False, use_cache = False
+                )
+                states, local.states, local.row = local.states, None, None
+                last = (
+                    local.last
+                    if local.last is not None
+                    else getattr(out, "last_hidden_state", None)
+                )
+                local.last = None
+                if (
+                    getattr(out, "hidden_states", None) is not None
+                    or last is None
+                    or len(states) != len(stack) + 1
+                ):
+                    raise _RowsDeclined(
+                        f"{len(states)} recorded states for {len(stack)} layers, "
+                        f"last_hidden_state {'missing' if last is None else 'present'}"
+                    )
+                states[-1] = keep(last)
+                packed = torch.stack(states, dim = -1)
+                packed = packed.flatten(1, 2) if compact else packed.flatten(2, 3)
+                results[row] = (packed.to(dtype = model.dtype), mask.to("cpu"))
+        except BaseException as exc:  # noqa: BLE001 -- handed to the caller's thread
+            error = exc
+        finally:
+            local.row = local.states = local.last = None
+            turns.finish(row, error)
+            error = None  # the traceback holds this frame: no cycle, so its card tensors free without gc
+
+    results: list = [None] * len(inputs)
+    handles = [layer.register_forward_pre_hook(park, prepend = True) for layer in layers]
+    handles += [m.register_forward_hook(record, with_kwargs = True) for m in stack]
+    if isinstance(language, torch.nn.Module) and language is not model:
+        handles.append(language.register_forward_hook(record_last))
+    threads = [
+        threading.Thread(target = run, args = (row, results), name = f"ltx25-te-row-{row}", daemon = True)
+        for row in range(len(inputs))
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        for handle in handles:
+            handle.remove()
+    error, turns.error = turns.error, None
+    if error is not None:
+        try:
+            raise error
+        finally:
+            del error
+    return results
+
+
+def _forward_to_host(model: Any, config: dict, inputs: Any, device: str) -> tuple[Any, Any]:
+    ids = inputs.input_ids.to(device)
+    mask = inputs.attention_mask.to(device)
+    embeds = _pack_hidden_states(model, ids, mask)
+    if config.get("_compact"):
+        # Valid rows only: the connectors zero padded rows before mixing tokens.
+        embeds = compact_valid_rows(embeds, mask)
+    embeds_host = embeds.to("cpu")
+    mask_host = mask.to("cpu")
+    del embeds
     return embeds_host, mask_host
 
 
@@ -1305,6 +1591,9 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
     try:
         _activate_sidecar(config.get("venv_dir") or "")
         _bind_device(config)
+        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+
+        install_windows_rocm_wide_head_sdpa_guard()
         tokenizer, model = _load(config)
         import transformers
 
@@ -1346,6 +1635,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
         try:
             config["_pin_host"] = bool(msg.get("pin_host"))
             config["_compact"] = bool(msg.get("compact"))
+            rows = bool(msg.get("rows"))
             embeds, mask, device = _encode_on(
                 tokenizer,
                 model,
@@ -1353,20 +1643,30 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                 msg["prompts"],
                 msg.get("max_sequence_length") or 1024,
                 msg.get("server_reserved_mib"),
+                **({"rows": True} if rows else {}),
             )
             resp_queue.put(
                 {
                     "type": "embeds",
                     "id": msg.get("id"),
-                    "embeds": embeds,
-                    "mask": mask,
+                    **(
+                        {"rows": list(zip(embeds, mask))}
+                        if rows
+                        else {"embeds": embeds, "mask": mask}
+                    ),
                     "compact": bool(config.get("_compact")),
                     "device": device,
                     "streamed": bool(config.get("_streamed")),
                     "prefetched_layers": int(
                         (config.get("_stream_stats") or {}).get("prefetched_layers") or 0
                     ),
+                    "layer_onloads": int(
+                        (config.get("_stream_stats") or {}).get("layer_onloads") or 0
+                    ),
+                    "stream_rows": int((config.get("_stream_stats") or {}).get("stream_rows") or 0),
                     "pinned_mib": int(config.get("_pinned_bytes") or 0) >> 20,
+                    "owned_host": bool(config.get("_owned_host")),
+                    "embed_host_mib": int(config.get("_embed_host_bytes") or 0) >> 20,
                     **_memory_stats(config.get("device") or ""),
                 }
             )
