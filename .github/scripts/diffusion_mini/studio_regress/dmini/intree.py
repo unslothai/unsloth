@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Resolve Studio's in-tree model classes (families diffusers does not ship) for tiny.py. Each family group keeps its
 resolver in its own module (intree_img.py, intree_video.py): ``resolve(cls_name)`` returns the class or None. The
 Studio backend of the tree under test is already on sys.path (tiny.py --src)."""

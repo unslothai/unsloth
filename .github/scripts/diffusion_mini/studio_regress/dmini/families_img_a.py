@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tiny family specs, image group A: FLUX.2 Klein, FLUX.3 Klein (+ base), Krea 2, SDXL, FLUX.1 Kontext, Chroma,
 Lumina 2. Rules as in tiny.py's docstring: DiT = 4 heads x the real head dim, 1-2 layers per block type, context
 dims wired to 64-wide text encoders; VAE = real block count, narrow channels."""

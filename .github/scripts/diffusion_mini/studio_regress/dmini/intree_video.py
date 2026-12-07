@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Video-family classes that are not top-level diffusers / transformers exports (tiny.py's in-tree resolver).
 LTX-2 / LTX-2.5 ship their text connectors, vocoder and duration head as diffusers.pipelines.ltx2 classes (the
 "ltx2" library in model_index.json)."""

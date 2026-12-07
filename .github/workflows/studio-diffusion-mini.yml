@@ -1,43 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# diffusion_mini, CPU tier: Studio image / video families as tiny random-weight copies built from their real configs,
-# rendered through Studio's own DiffusionBackend / VideoBackend with each speed lever on and off, on the PR's merge
-# base and on its head, then compared (lever engagement counters, recompiles, LoRA apply / strength / removal, batch
-# rows, determinism, output bytes). The harness is the vendored copy in .github/scripts/diffusion_mini (VENDORED.json).
-# Family configs (configs, schedulers, tokenizers; never weights) are not in the repo: the copy's manifest pins each
-# public Hub repo to a revision with every file's sha256; the shards fetch them anonymously over HTTPS into a cache
-# keyed on the manifest (restored from main), and a failed fetch or a sha mismatch fails the shard (VOID).
-#
-# `diffusion mini verdict` is the check to require. It always reports: in seconds for a PR that touches nothing the
-# suite can see (and for a draft; ready_for_review starts a real run), otherwise after the suite. FAIL on a blocking
-# flag; VOID (never a pass) when a shard did not report or a family was never compared; UNTESTED lines for families
-# whose configs are not vendored here (gated or licence-restricted).
-#
-# Speed: only the families whose worker imports (or can now reach) a changed file run, from the file -> family map
-# (dmini/family_map.json); a change no CPU worker can reach runs a smoke check on the sentinel families. Timing cells
-# (b2b, b2b_gc) never run here: shared runners cannot judge them. Shards are never shorter than the longest family.
-#
-# Trust: the harness, the map and the shard plan come from the MERGE BASE copy, never from the PR head, so a PR cannot
-# weaken the check it is judged by (a PR that first adds the harness runs its own copy, with a warning). No secrets
-# and no Hub token: the configs come from public repos and HF_HUB_OFFLINE=1 is set for the suite, so fork PRs run the
-# same.
+# diffusion_mini CPU tier: tiny random-weight copies of Studio image / video families rendered through Studio's own
+# backends with each lever on and off, merge base vs head, then compared. Harness: .github/scripts/diffusion_mini
+# (vendored, VENDORED.json). Require `diffusion mini verdict`: FAIL on a blocking flag, VOID (never a pass) on a
+# missing shard or family. The harness, map and shard plan come from the merge base, so a PR cannot weaken its own
+# check. No secrets: configs are fetched anonymously from pinned public revisions and sha256-checked.
 
 name: Studio diffusion mini
 
 on:
-  # No path filter: a required check must report on every PR. The plan job decides in seconds whether to run.
+  # No path filter: a required check must report on every PR.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # On main only the caches the PR runs restore are seeded: uv downloads and the family configs (no suite run).
+  # Seeds the uv and config caches only.
   push:
     branches: [main]
     paths:
       - 'studio/backend/requirements/**'
       - '.github/scripts/diffusion_mini/**'
       - '.github/workflows/studio-diffusion-mini.yml'
-  # Nightly, every vendored family, main against main 24 hours earlier. Its concurrency group (event in the key, no
-  # cancel off pull_request) is never cancelled, so a PR run cancelled by a newer push cannot hide a regression on main.
+  # Nightly main vs main 24 h earlier, never cancelled: a cancelled PR run cannot hide a regression.
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
@@ -66,11 +49,8 @@ env:
   HARNESS: .github/scripts/diffusion_mini
   HF_HUB_OFFLINE: '1'
   HF_HUB_DISABLE_TELEMETRY: '1'
-  # Studio's CPU-host RAM preflight sizes the REAL checkpoint (Wan2.2 5B: about 47 GB) and refuses it on a 16 GB
-  # runner; the tiny copies need a few hundred MB, so the check is off here, on both sides alike.
+  # The RAM preflight sizes the real checkpoint and would refuse the tiny copies on a 16 GB runner.
   UNSLOTH_DIFFUSION_HOST_RAM_CHECK: '0'
-  # Shards: about DMINI_TARGET_S suite seconds per side each (COST_S, measured on these runners), never shorter than
-  # the longest selected family; all 11 vendored families make 3 shards, the smoke check 1.
   DMINI_MAX_SHARDS: '4'
   DMINI_TARGET_S: '420'
   DMINI_GATE_ROOT: ${{ github.workspace }}/dmini_gate
@@ -115,7 +95,7 @@ jobs:
               out run false; out why "draft PR: the suite runs when it is marked ready for review"; exit 0
             fi
             head="$PR_HEAD"; tip="$PR_BASE"; base=""
-            # One paginated call; renames count under both names. Unreadable or capped (3000 files) means relevant.
+            # Renames count under both names; an unreadable or capped (3000) list means relevant.
             if gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > pr_files.txt \
                && [ "$(wc -l < pr_files.txt)" -lt 3000 ]; then
               re='^(studio/backend/core/inference/|studio/backend/routes/(inference|video)|studio/backend/requirements/|\.github/scripts/diffusion_mini/|\.github/workflows/studio-diffusion-mini\.yml$)'
@@ -128,7 +108,6 @@ jobs:
               echo "::warning::PR file list unavailable or capped: running the suite"
             fi
           elif [ "$EVENT" = schedule ]; then
-            # main now against main 24 hours ago (the newest commit before then), every family
             head="$SHA"; tip=main; out all true
             since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
             base="$(gh api "repos/$REPO/commits?sha=$SHA&until=$since&per_page=1" --jq '.[0].sha' || true)"
@@ -140,7 +119,7 @@ jobs:
             [ "$IN_ALL" = true ] && out all true
           fi
           case "$head" in *[!0-9a-f]*|'') echo "::error::head must be a full commit SHA, got '$head'"; exit 1;; esac
-          # The merge base, not base.sha: the base branch may have moved since the PR branched.
+          # The merge base, not base.sha (the base branch may have moved).
           [ -n "$base" ] || base="$(gh api "repos/$REPO/compare/$tip...$head" --jq .merge_base_commit.sha 2>/dev/null || true)"
           if [ -z "$base" ]; then
             echo "compare API gave no merge base; computing it from a blob-less fetch"
@@ -204,7 +183,6 @@ jobs:
           set -euo pipefail
           extra=""
           [ "$ALL" = true ] && extra="--all"
-          # The family specs build an edit source image at import (numpy + Pillow); nothing else is needed here.
           python -m pip install -q numpy pillow
           python -I "$FROM/$HARNESS/studio_regress/dmini/ci_shard.py" select --base-tree base --head-tree head \
             --pr-files pr_files.txt --max-shards "$DMINI_MAX_SHARDS" --target-s "$DMINI_TARGET_S" $extra > plan.json
@@ -228,7 +206,6 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
-    # Hang backstop: the longest family plans about 4-5 min per side.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -269,8 +246,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      # No venv cache: the venv is 3 GB per requirements hash against the repo's 10 GB cache budget, and a cold
-      # build takes about 25 s on these runners. The uv download cache is about 0.2 GB.
+      # No venv cache: 3 GB per requirements hash, a cold build is about 30 s.
       - name: Restore the uv download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         continue-on-error: true
@@ -281,10 +257,7 @@ jobs:
             dmini-uv-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-
 
       - name: Install Studio's inference stack (CPU torch, the head's requirement files)
-        # Both sides run in this one environment (the head's pins), so only the code differs between them. Order as
-        # Studio's installer: no-torch-runtime, extras-no-deps --no-deps, studio, diffusers-pin, then the torchao
-        # build Studio pairs with the installed torch, then the readers some families need (Chroma's spiece.model
-        # needs a protobuf new enough for sentencepiece's generated code).
+        # One env (head pins) for both sides, so only code differs; install order as Studio's installer.
         working-directory: head
         run: |
           set -euo pipefail
@@ -311,8 +284,7 @@ jobs:
           key: dmini-cfg-${{ hashFiles(format('{0}/.github/scripts/diffusion_mini/studio_regress/dmini/configs/manifest.json', needs.plan.outputs.harness_from)) }}
 
       - name: Fetch the family configs the cache does not hold (public Hub, pinned revisions, sha256-checked)
-        # Anonymous HTTPS, no token. Exit 1 on a failed download or a sha256 mismatch: this shard then reports
-        # nothing and the verdict is VOID.
+        # A failed download or sha256 mismatch exits 1: no shard result, verdict VOID.
         env:
           FAMILIES: ${{ matrix.families }}
           FROM: ${{ needs.plan.outputs.harness_from }}
@@ -327,7 +299,6 @@ jobs:
           CELLS: ${{ needs.plan.outputs.cells }}
         run: |
           set -o pipefail
-          # The Studio venv runs the driver too: the family specs it imports need numpy / Pillow.
           "$VENV/bin/python" -I "$FROM/$HARNESS/studio_regress/dmini/ci_shard.py" run --shard "$SHARD" --families "$FAMILIES" \
             --cells "$CELLS" --base "$GITHUB_WORKSPACE/base" --head "$GITHUB_WORKSPACE/head" --out "$RUNNER_TEMP/dmini" \
             --python "$VENV/bin/python"

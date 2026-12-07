@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tiny family specs, image group B: Qwen-Image (2.1 / Edit / base), MOSS-Image, MiniMax-H3-Image, HunyuanImage-2.1,
 HiDream-I1. Rules: see tiny.py's docstring. DiT = 4 heads x the real head dim, 1-2 layers per block type, context dims
 wired to the 64-wide text encoders (the hidden state each pipeline feeds the DiT)."""

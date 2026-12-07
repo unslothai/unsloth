@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """In-tree Studio image classes for tiny.py (MOSS-Image, MiniMax-H3-Image): resolve(cls_name) -> class or None.
 The Studio backend of the tree under test is on sys.path when this runs."""
 

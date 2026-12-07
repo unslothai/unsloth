@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """One family's cells, in-process through Studio's own DiffusionBackend / VideoBackend (run by diffusion_mini.py).
 
     python worker.py --src TREE --family NAME --tiny DIR --cells JSON --out DIR [--device cpu|cuda]

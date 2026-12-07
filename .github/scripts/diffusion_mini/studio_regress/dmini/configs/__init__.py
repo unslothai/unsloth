@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Vendored config / scheduler / tokenizer files of every family's real repo (never weights), so a tiny build needs no
 Hub call and no HF_TOKEN (CI, Kaggle, a fork PR).
 

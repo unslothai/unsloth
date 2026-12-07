@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tiny specs for Studio's video families (beyond wan2.2-ti2v-5b in families.py): MiniMax-H3, LTX-2.5, LTX-2, the Wan
 A14B MoE pair, HunyuanVideo-1.5, Wan2.1-1.3B. Shrinking rules: tiny.py docstring."""
 

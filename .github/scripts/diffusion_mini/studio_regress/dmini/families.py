@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tiny family specs for studio_regress/dmini/tiny.py. One ``fam(...)`` per Studio family; see tiny.py's docstring
 for the shrinking rules. DiT: ``heads`` x the real head dim (512 wide), 1-2 layers per block type, context dims wired
 to the 64-wide text encoders. VAE: real block count, narrow channels. ``gen``: the smallest render Studio accepts."""

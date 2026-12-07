@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """`diffusion_mini`: every Studio image / video family as a tiny random-weight copy x the lever matrix, base vs head.
 
 What it catches (each a class of regression Studio shipped and fixed in Oct-Dec 2026, see

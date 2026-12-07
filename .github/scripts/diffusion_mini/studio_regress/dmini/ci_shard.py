@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """diffusion_mini CPU tier as sharded CI jobs: plan the shards, run one shard (both sides + compare), aggregate.
 
     python studio_regress/dmini/ci_shard.py plan [--target-s 330] [--max-shards 8]       # -> JSON on stdout

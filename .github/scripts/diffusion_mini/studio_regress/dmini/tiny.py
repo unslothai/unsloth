@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tiny random-weight copies of Studio's image / video families, built from each family's REAL configs.
 
     python studio_regress/dmini/tiny.py build [--only flux.1,wan2.2-ti2v-5b] [--force] [--src TREE]

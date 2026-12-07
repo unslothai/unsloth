@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The lever matrix diffusion_mini runs per family. A cell = one load (options + env) and four renders (worker.py).
 
 Each cell names the lever it isolates; ``tol`` is the stored per-lever tolerance its OUTPUT may move between base

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """A deterministic tiny LoRA for a tiny family copy: rank 4 on every attention Linear of the denoiser, diffusers
 PEFT key layout (``transformer.<module>.lora_A.weight`` / ``lora_B.weight``; ``unet.`` for UNets). lora_B is
 non-zero (N(0, 0.05)), so an applied adapter visibly moves the render and a silently dropped one does not.

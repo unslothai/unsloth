@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """One-command diffusion_mini gate for a Studio PR: merge base vs head, CPU tier, PASS / FAIL.
 
     python studio_regress/dmini_gate.py --pr N [--repo unslothai/unsloth] [--tier cpu|gpu] [--families a,b]

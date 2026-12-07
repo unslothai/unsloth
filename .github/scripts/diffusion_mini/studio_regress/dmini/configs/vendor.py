@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Refresh / export the vendored family configs (configs/__init__.py has the layout).
 
     python studio_regress/dmini/configs/vendor.py snapshot [--from CFG_DIR]   # Hub (HF_TOKEN for gated) -> configs/
