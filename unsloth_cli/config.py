@@ -177,6 +177,8 @@ class Config(BaseModel):
             "warmup_steps": self.training.warmup_steps,
             "max_steps": self.training.max_steps,
             "save_steps": self.training.save_steps,
+            # Preserve the CLI's existing unlimited retention.
+            "save_total_limit": 0,
             "weight_decay": self.training.weight_decay,
             "random_seed": self.training.random_seed,
             "packing": self.training.packing,

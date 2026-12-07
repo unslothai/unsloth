@@ -768,6 +768,26 @@ def test_a_tmpdir_outside_the_workdir_is_replaced_by_the_private_tmpfs(bwrap, tm
         launch.cleanup()
 
 
+def test_project_temp_variables_point_to_the_private_tmpfs(bwrap, tmp_path):
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    scratch = tmp_path / "private-scratch"
+    scratch.mkdir()
+    plan = ToolLaunchPlan(
+        argv = ("/bin/true",),
+        workdir = str(workdir),
+        env = {key: str(scratch) for key in ("TEMP", "TMP", "TMPDIR")},
+        private_temp_dir = str(scratch),
+    )
+    launch = sandbox_linux.prepare(plan)
+    try:
+        env = dict(_pairs(launch.argv, "--setenv"))
+        assert {env[key] for key in ("TEMP", "TMP", "TMPDIR")} == {"/tmp"}
+        assert str(scratch) not in launch.argv
+    finally:
+        launch.cleanup()
+
+
 def test_the_outer_setsid_preexec_is_preserved(bwrap, tmp_path):
     ran = []
     launch = sandbox_linux.prepare(_plan(tmp_path, preexec_fn = lambda: ran.append("plan")))
@@ -2108,8 +2128,9 @@ def test_a_changed_cache_is_re_inspected_rather_than_trusted(tmp_path, monkeypat
     sandbox_linux._cache_hazard_within_deadline("hub", str(component))
     before = len(calls)
 
-    os.utime(component, (0, 0))
+    # mkdir first: on a coarse-timestamp kernel (5.15) it can land in the first call's mtime tick.
     (component / "models--org--new").mkdir()
+    os.utime(component, (0, 0))
     sandbox_linux._cache_hazard_within_deadline("hub", str(component))
 
     assert len(calls) > before, "a changed cache reused its old verdict"

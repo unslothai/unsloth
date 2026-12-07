@@ -66,6 +66,7 @@ import {
   runBoundedVariantsRequest,
 } from "./gguf-variants-request";
 import { assertCompletedPaddedBody } from "./padded-response";
+import { copyChatEditedSamplingKeys } from "../utils/chat-edited-sampling-keys";
 import {
   type LengthStopCause,
   lengthStopCause,
@@ -537,6 +538,12 @@ export interface ChatCountTokensResponse {
     tools: number;
     messages: number;
     tool_names: string[];
+    memory_tokens?: number;
+    skill_tokens?: number;
+    mcp_tokens?: number;
+    mcp_names?: string[];
+    mcp_servers?: string[];
+    deferred_mcp_names?: string[];
   };
   context_length?: number | null;
   compaction_budget?: number | null;
@@ -765,6 +772,8 @@ export interface LoadProgressResponse {
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
+  /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */
+  warning?: string | null;
 }
 
 /** GGUF load mmap/upload progress, covering the download-to-ready window for large models. */
@@ -870,9 +879,11 @@ export async function getCachedModelPath(
 export async function revealCachedModel(
   repoId: string,
   variant?: string,
+  cachePath?: string | null,
 ): Promise<void> {
   const payload: Record<string, string> = { repo_id: repoId };
   if (variant) payload.variant = variant;
+  if (cachePath) payload.cache_path = cachePath;
   const response = await authFetch("/api/models/reveal-cached-model", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1106,13 +1117,24 @@ export async function uploadChatAttachmentOriginal(
   return parseJsonOrThrow<{ sha256: string; sizeBytes: number }>(response);
 }
 
+export function fetchChatAttachmentBlob(
+  messageId: string,
+  attachmentId: string,
+): Promise<Blob>;
+export function fetchChatAttachmentBlob(
+  messageId: string,
+  attachmentId: string,
+  allowMissing: true,
+): Promise<Blob | null>;
 export async function fetchChatAttachmentBlob(
   messageId: string,
   attachmentId: string,
-): Promise<Blob> {
+  allowMissing = false,
+): Promise<Blob | null> {
   const response = await authFetch(
     `/api/chat/attachments/${encodeURIComponent(messageId)}/${encodeURIComponent(attachmentId)}/file`,
   );
+  if (allowMissing && response.status === 404) return null;
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(parseErrorText(response.status, body));
@@ -1309,6 +1331,7 @@ export async function forkChatThread(
     messages: MessageRecord[];
     containerSnapshotWarning: string | null;
   }>(response);
+  copyChatEditedSamplingKeys(threadId, args.newThreadId);
   notifyChatHistoryUpdated({ thread: data.thread });
   return data;
 }
@@ -1362,9 +1385,11 @@ export async function listChatProjects(
 
 export async function getChatProject(
   projectId: string,
+  args: { requireWorkspace?: boolean } = {},
 ): Promise<ProjectRecord | null> {
+  const query = args.requireWorkspace === false ? "?require_workspace=false" : "";
   const response = await authFetch(
-    `/api/chat/projects/${encodeURIComponent(projectId)}`,
+    `/api/chat/projects/${encodeURIComponent(projectId)}${query}`,
   );
   if (response.status === 404) return null;
   return parseJsonOrThrow<ProjectRecord>(response);
@@ -1563,6 +1588,21 @@ export async function deleteChatProject(
   return Array.isArray(data?.sandboxes_kept) ? data.sandboxes_kept : [];
 }
 
+const confirmedMessageIdsByThread = new Map<string, Set<string>>();
+
+function confirmChatMessages(threadId: string, messages: readonly { id: string }[]): void {
+  let known = confirmedMessageIdsByThread.get(threadId);
+  if (!known) {
+    known = new Set();
+    confirmedMessageIdsByThread.set(threadId, known);
+  }
+  for (const { id } of messages) known.add(id);
+}
+
+export function confirmedChatMessageIds(threadId: string): Set<string> {
+  return new Set(confirmedMessageIdsByThread.get(threadId));
+}
+
 export async function listChatMessages(
   threadId: string,
 ): Promise<MessageRecord[]> {
@@ -1571,6 +1611,7 @@ export async function listChatMessages(
   );
   if (response.status === 404) return [];
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
+  confirmChatMessages(threadId, data.messages);
   return data.messages;
 }
 
@@ -1603,6 +1644,7 @@ export async function batchListChatMessages(
   }>(response);
   for (const id of threadIds) {
     out.set(id, data.messagesByThreadId[id] ?? []);
+    confirmChatMessages(id, out.get(id) ?? []);
   }
   return out;
 }
@@ -1631,7 +1673,9 @@ export async function getChatMessage(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
   );
   if (response.status === 404) return null;
-  return parseJsonOrThrow<MessageRecord>(response);
+  const message = await parseJsonOrThrow<MessageRecord>(response);
+  confirmChatMessages(threadId, [message]);
+  return message;
 }
 
 /** Set by routes/chat_history.py; exposed through the CORS middleware in main.py. */
@@ -1683,6 +1727,7 @@ export async function saveChatMessage(
     );
   }
   const savedMessage = await parseJsonOrThrow<MessageRecord>(response);
+  confirmChatMessages(message.threadId, [message]);
   // Only the per-chunk streaming autosave coalesces; manual edits publish at once.
   notifyChatHistoryUpdated({ coalesce: options.coalesce === true });
   return savedMessage;
@@ -1716,6 +1761,7 @@ export async function syncChatMessages(
     [threadId],
   );
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
+  confirmChatMessages(threadId, skipEcho ? messages : data.messages);
   // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.
   notifyChatHistoryUpdated({ coalesce: options.pruneMissing !== true });
   // An older backend ignores the flag and echoes as before; either answer resolves the same.

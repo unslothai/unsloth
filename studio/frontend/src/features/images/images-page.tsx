@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useIsAccountOwner } from "@/features/auth";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { isRetiredCopySnapshot, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
@@ -121,6 +126,9 @@ import {
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
 import { reseedAction } from "@/lib/failed-load-reseed";
+import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
+import { recipeModelReloadNote, recipeModelToReload } from "@/lib/recipe-precision";
+import { ggufQuantLabel } from "@/features/model-picker";
 import {
   activePrecisionDenials,
   deniedSelectionFallback,
@@ -498,6 +506,7 @@ import {
   withEnhanceChoice,
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
+import { recipeTimeLabel } from "./lib/recipe-time";
 import {
   LORA_FUSE_CONTROL_HINT,
   LORA_FUSE_CONTROL_LABEL,
@@ -1540,8 +1549,13 @@ function RecipePopover({
           {image.generation_seconds != null ? (
             <RecipeRow
               label="Time"
-              value={`${image.generation_seconds.toFixed(image.generation_seconds < 1 ? 2 : 1)} s${(image.generation_count ?? 1) > 1 ? ` (batch of ${image.generation_count})` : ""}`}
-              title="Elapsed time until images are ready to save; may include waiting and processing"
+              value={recipeTimeLabel(image)}
+              wrap={!!image.warmup_render}
+              title={
+                image.warmup_render
+                  ? "First render after the model loaded: this time includes one-time warm-up (torch.compile, kernel tuning and CUDA graph capture when enabled). Later renders show the steady-state time."
+                  : "Elapsed time until images are ready to save; may include waiting and processing"
+              }
             />
           ) : null}
           {!viaConnection && <RecipeRow label="Steps" value={String(image.steps)} />}
@@ -1690,14 +1704,18 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
 function reportLoadFailure(failure: unknown, fallback: string): void {
   const text = failureMessage(failure).trim();
   if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {
-    toast.error(MULTI_MODEL_REFUSAL_TITLE, { description: text || fallback, action: modelMemorySettingsAction() });
+    trackLoadFailureToast(toast.error(MULTI_MODEL_REFUSAL_TITLE, {
+      description: text || fallback,
+      action: modelMemorySettingsAction(),
+      duration: LOAD_FAILURE_TOAST_DURATION,
+    }));
     return;
   }
   if (text && isPrecisionRefusal(text)) {
-    toast.error(PRECISION_REFUSAL_TITLE, { description: text });
+    trackLoadFailureToast(toast.error(PRECISION_REFUSAL_TITLE, { description: text, duration: LOAD_FAILURE_TOAST_DURATION }));
     return;
   }
-  modelErrorToast(text || fallback);
+  trackLoadFailureToast(modelErrorToast(text || fallback, { duration: LOAD_FAILURE_TOAST_DURATION }));
 }
 
 type Busy = "loading" | "unloading" | "generating" | null;
@@ -3217,6 +3235,12 @@ export function ImagesPage({
     // Restore from the BASE batch seed, not this image's derived seed, or a replay with batch_size
     // advances it again.
     if (!viaConnection) setSeed(String(image.batch_seed ?? image.seed));
+    if (via === "restore" && !viaConnection) {
+      const precision = clipPrecisionSelection(image.transformer_quant, image.model_kind);
+      if (precision) setTransformerQuant(precision);
+      const encoderPrecision = clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind);
+      if (encoderPrecision) setTextEncoderQuant(encoderPrecision);
+    }
     // A Hires fix image records its output size; the Width / Height controls take the base pass.
     const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
     const restored = restorableSize(base.width, base.height, image.workflow, sizeLimits);
@@ -3303,6 +3327,10 @@ export function ImagesPage({
       toast.warning("Some settings in this image were not applied", {
         description: `Not applied: ${notApplied.join(", ")}. This model or build does not support them.`,
       });
+    }
+    const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
+    if (reloadModel) {
+      toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
   }, [changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
@@ -3743,6 +3771,7 @@ export function ImagesPage({
         }
         const evicted = pendingEvicted.current;
         pendingEvicted.current = [];
+        dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
@@ -5883,6 +5912,7 @@ export function ImagesPage({
       return;
     }
     let baseSeed: number;
+    const seedPicked = Boolean(vary) || Boolean(seed.trim() && !external);
     if (vary) {
       baseSeed = vary.seed;
     } else if (seed.trim() && !external) {
@@ -5943,6 +5973,7 @@ export function ImagesPage({
         steps,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
+        seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
         // Transform/Inpaint/Extend send the source image (and mask) with a strength; the backend
         // derives output size from the image.

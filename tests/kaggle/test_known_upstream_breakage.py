@@ -49,7 +49,7 @@ def test_a_listed_model_that_starts_AGREEING_fails():
     """A listed model that starts agreeing in bf16 means a kernel or the stack changed, so CI must
     fail and say to delete the entry rather than carry a stale expectation."""
     agreeing = _record(agrees = {"2": True, "4": True, "8": True})
-    broken = batched_generation_failures(agreeing, "unsloth/Qwen3.5-2B")
+    broken = batched_generation_failures(agreeing, "unsloth/gemma-4-E2B-it")
     assert broken, "a fixed upstream bug must turn the leg red"
     assert "delete the entry" in broken[0]
 
@@ -63,7 +63,7 @@ def test_a_listed_model_still_fails_every_other_rule():
         ({"empty_batched_outputs": {"8": [2]}}, "inside the batch"),
         ({"singles": ["x"] * 2}, "largest batch was never actually formed"),
     ):
-        broken = batched_generation_failures(_record(**over), "unsloth/Qwen3.5-2B")
+        broken = batched_generation_failures(_record(**over), "unsloth/gemma-4-E2B-it")
         assert any(
             expect in f for f in broken
         ), f"{over} was excused along with the known disagreement"
@@ -81,3 +81,13 @@ def test_the_list_is_short_and_explicit():
         "if this list is growing, the mechanism is being used to silence "
         "failures rather than to hold one filed upstream bug"
     )
+
+
+def test_qwen3_5_2b_agreeing_on_t4_is_a_pass():
+    assert "unsloth/Qwen3.5-2B" not in KNOWN_BATCHED_GENERATION_BREAKAGE
+    agreeing = _record(
+        singles = ["__UNSLOTH__!!!"] * 8,
+        batched = {size: ["__UNSLOTH__!!!"] * 8 for size in ("2", "4", "8")},
+        agrees = {"2": True, "4": True, "8": True},
+    )
+    assert batched_generation_failures(agreeing, "unsloth/Qwen3.5-2B") == []

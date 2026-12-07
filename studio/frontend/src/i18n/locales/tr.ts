@@ -131,6 +131,10 @@ export const tr = {
     removeFromMessage: "Mesajdan kaldır",
   },
   browser: {
+    lanGrant: {
+      title: "Bu özel ağ sitesine izin verilsin mi?",
+      description: "Tarayıcı kullanımı bu sekmede {origin} adresini okuyabilir ve onunla etkileşime girebilir. Siteden ayrıldığınızda veya sekmeyi kapattığınızda erişim sona erer.",
+    },
     drafts: {
       title: "Metin girilmiş bir sayfa bellekten kaldırılsın mı?",
       description:
@@ -692,6 +696,12 @@ export const tr = {
       clearDataFailed: "Site verileri temizlenemedi. Yeniden deneyin.",
     },
   },
+  toolApproval: {
+    sandboxed: "İşletim sistemi korumalı alanında kalır. Yalnızca şunları görür: {paths}.",
+    sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
+    readOnly: "{path} (salt okunur)",
+    writable: "{path} (yazılabilir)",
+  },
   computerUse: {
     label: "Bilgisayar kullanımı",
     pill: "Bilgisayar",
@@ -827,8 +837,6 @@ export const tr = {
     copiedRunIt:
       "Komut kopyalandı. Unsloth'u çalıştıran bilgisayarda bir terminalde çalıştırın, ardından Yüksek'e geçin.",
     ownerOnly: "Yalnızca sahip, Unsloth'u çalıştıran bilgisayardan kurabilir.",
-    windowsNote:
-      "Her yeniden başlatmadan sonra bir yönetici adımı gerekir. MXC bir önizlemedir, güvenlik sınırı değildir.",
     running:
       "Kuruluyor. Unsloth'u çalıştıran bilgisayardaki parola veya yönetici izni isteğini onaylayın…",
     succeeded:
@@ -842,6 +850,14 @@ export const tr = {
     retry: "Yeniden dene",
     keepsRunning:
       "Bunu kapatmak kurulumu durdurmaz. Sonuç, Ayarlar > Güvenlik bölümünde görünür.",
+    close: "Kapat",
+    limitsNote:
+      "Bir araç çalışırken klasör izinlerini geçici olarak değiştirerek Python ve Terminal erişimini sohbetin klasörüyle sınırlar.",
+    adminHint: "Yönetici onayı gerekir. Her yeniden başlatmadan sonra yeniden onay alınır.",
+    manualToggle: "Bunun yerine elle çalıştır",
+    stepAdmin: "Terminal uygulamasını yönetici yetkileriyle aç",
+    stepPaste: "Aşağıdaki komutu kopyala, açtığın Terminal penceresine yapıştır ve çalıştır.",
+    stepReturn: "Buraya dön ve Yüksek düzeyine geç",
   },
   composerSettings: {
     shareDraft: "Taslakları sohbetler arasında paylaş",
@@ -963,6 +979,29 @@ export const tr = {
     tools: "Araçlar ({count})",
     messages: "Mesajlar",
     free: "Boş",
+    systemPrompt: "Sistem istemi",
+    memoryFacts: "Kaydedilen anılar",
+    skillCatalog: "Beceri kataloğu",
+    mcpTools: "MCP araçları ({count})",
+    otherTools: "Diğer araçlar ({count})",
+    replySpace: "Yanıt için ayrılan",
+    availableBeforeCompaction: "Sıkıştırma öncesi boş alan",
+    deferredMcp: "Ertelenen MCP araçları",
+    connectors: "MCP bağlantıları",
+    memoryTitle: "Bu sohbetteki bellek",
+    memoryLabel: "Belleği kullan",
+    memoryThreadDisabled: "Bellek kapalı.",
+    memorySettingsDisabled: "Bellek, Ayarlar’da kapalı.",
+    memoryTemporary: "Geçici sohbetlerde bellek kapalıdır.",
+    memoryUnsaved: "Bu sohbet kaydedildikten sonra bellek kullanılabilir.",
+    memoryPersonal: "Kişisel",
+    memoryProject: "Proje",
+    memorySavedHere: "Bu konuşmadan kaydedilenler ({count})",
+    memoryNoneSavedHere: "Mevcut anılardan hiçbiri en son bu konuşmadan kaydedilmedi.",
+    memoryNone: "Bu konuşma için henüz kaydedilmiş anı yok.",
+    memoryOmitted: "Bağlam sınırı nedeniyle dışarıda bırakılan anılar ({count})",
+    memoryLoadFailed: "Sohbet belleği yüklenemedi.",
+    memorySaveFailed: "Sohbet belleği kaydedilemedi.",
     compactsAt: "{tokens} tokende otomatik olarak sıkıştırılır",
     waitForResponse: "Mevcut yanıtın bitmesini bekleyin",
     noModel: "/context kullanmak için bir model yükleyin",
@@ -1521,6 +1560,102 @@ export const tr = {
       connections: "Bağlantılar",
       dataAccess: "Veriler ve erişim",
     },
+    importExport: {
+      title: "İçe ve dışa aktarma",
+      description:
+        "Diğer uygulamalardaki sohbetleri ve projeleri Unsloth’a aktar. Kendi içeriklerini de istediğin yerde kullanmak için dışa aktar.",
+      syncSection: "Otomatik eşitleme",
+      keepInSync: "İçe aktarılan içerikleri eşitle",
+      syncOn:
+        "İçe aktarım yaptığın uygulamaları {minutes} dakikada bir ve Unsloth açıldığında kontrol eder.",
+      syncPaused: "Eşitleme duraklatıldı. İçerik seçimlerin kaydedildi.",
+      syncSaveFailed: "Otomatik eşitleme ayarı değiştirilemedi.",
+      contentToSync: "Eşitlenecek içerik",
+      contentAfterFirstImport: "İlk içe aktarmadan sonra kullanılabilir",
+      customize: "Özelleştir",
+      customizeTitle: "Eşitlenecek içerik",
+      customizeDescription:
+        "Hangi projelerin eşitlenmeye devam edeceğini seç. Yeni projeler, eşitlemelerini kapatana kadar dahil edilir.",
+      selectionSaved: "{source} kaynağından eşitlenecek içerik seçimi kaydedildi.",
+      fromAppsSection: "Başka bir uygulamadan içe aktar",
+      fromAppsDescription:
+        "Bu uygulamalar bu bilgisayarda bulundu. İçe aktarmadan önce neleri almak istediğini gözden geçir.",
+      lastImported: "Son içe aktarma: {when}",
+      reviewFirst: "İçe aktarmadan önce mevcut öğeleri gözden geçir",
+      recents: "Proje dışındaki sohbetler",
+      chatCount: "{count} sohbet",
+      chatCountOne: "1 sohbet",
+      nothingFound: "{source} kaynağında hiçbir konuşma bulunamadı.",
+      saveSelection: "Kaydet",
+      unslothRow: "Başka bir Unsloth kurulumu",
+      otherApps: "Diğer uygulamalar",
+      selectTitle: "İçe aktarılacak öğeleri seç",
+      selectDescription:
+        "{source} kaynağından neleri almak istediğini seç. Mevcut sohbetlerin ve ayarların etkilenmez.",
+      toolsSetup: "Araçlar ve kurulum",
+      mcpServersShort: "MCP sunucuları",
+      instructions: "Talimatlar",
+      instructionsDetail: "{path} içeriğini Unsloth belleğine ekle",
+      instructionsAlready: "Zaten Unsloth belleğinde",
+      instructionsInfo:
+        "Talimatlar, Ayarlar > Kişiselleştirme bölümündeki belleğine eklenir. Unsloth bunları her sohbette okur. Talimatları oradan düzenleyebilir veya kaldırabilirsin.",
+      mcpServers: "MCP sunucuları ({count})",
+      mcpServersInfo:
+        "Sunucular, Unsloth içindeki MCP sunucuları listesine kapalı olarak eklenir. Her sunucu ancak sen açtığında çalışır.",
+      mcpAlready: "Zaten eklendi",
+      projects: "Projeler ({count})",
+      projectsDetail: "Mevcut proje klasörlerini kullan",
+      projectsInfo:
+        "Sohbetlerin için kullandığın her klasör bir Unsloth projesine dönüşür. Seçilmeyen projeler otomatik eşitlemeye de dahil edilmez.",
+      chatSessions: "Sohbet oturumları ({count})",
+      chatSessionsDetail: "Seçtiğin projelerdeki konuşmalar",
+      chatSessionsRecents: "Son sohbetler “Son kullanılanlar”a eklenir",
+      chatSessionsInfo:
+        "Mesajları, araç çağrılarını ve sonuçlarını, ayrıca yapıştırılan görselleri içerir. Yeniden içe aktarırsan yalnızca yeni içerik eklenir.",
+      importToUnsloth: "Unsloth’a aktar",
+      setupImported: "{source} kaynağındaki yapılandırma içe aktarıldı.",
+      addedInstructions: "Talimatlar belleğe eklendi.",
+      addedMcpServer: "1 MCP sunucusu kapalı olarak eklendi.",
+      addedMcpServers: "{count} MCP sunucusu kapalı olarak eklendi.",
+      notFound: "Bu bilgisayarda {source} sohbetleri bulunamadı.",
+      fromFileSection: "Dosyalardan içe aktar",
+      importFiles: "Dosyalar…",
+      importFolder: "Klasör…",
+      batchProgress:
+        "Sohbetler içe aktarılıyor: {file}/{files}. Şu ana kadar {count} sohbet aktarıldı…",
+      batchDone: "{files} dosyadan {count} konuşma “Son kullanılanlar”a aktarıldı.",
+      batchNone: "Hiçbir konuşma içe aktarılmadı.",
+      batchNothing: "Bu klasörde JSON, JSONL, NDJSON, CSV, Markdown veya ZIP dosyası yok.",
+      batchFailedChats: "{count} konuşma kaydedilemedi.",
+      batchFailedChatsOne: "1 konuşma kaydedilemedi.",
+      batchEmptyFiles: "{count} dosyada konuşma yoktu.",
+      batchEmptyFilesOne: "1 dosyada konuşma yoktu.",
+      batchUnreadable: "{count} dosya okunamadı ({names}).",
+      batchUnreadableOne: "1 dosya okunamadı ({names}).",
+      batchPartial:
+        "{count} dosya işlenirken işlem yarıda kesildi. O ana kadar işlenen sohbetler içe aktarıldı ({names}).",
+      batchPartialOne:
+        "1 dosya işlenirken işlem yarıda kesildi. O ana kadar işlenen sohbetler içe aktarıldı ({names}).",
+      exportSection: "Dışa aktar",
+      exportChoose: "Nelerin dışa aktarılacağını seç",
+      exportChooseDescription:
+        "Projeleri, arşivlenen sohbetleri, bir zaman aralığını ve biçimi seç.",
+      exportTitle: "Dışa aktarılacak öğeleri seç",
+      exportDescription:
+        "İndirilen dosyaya nelerin ekleneceğini seç. Unsloth içindeki veriler değişmez.",
+      exportProjectsDetail: "Projeler ve proje dışındaki sohbetler",
+      exportArchived: "Arşivlenen sohbetler ({count})",
+      exportArchivedDetail: "Arşivlediğin sohbetleri dahil et",
+      exportRange: "Zaman aralığı",
+      exportRange_all: "Tüm zamanlar",
+      exportRange_week: "Son 7 gün",
+      exportRange_month: "Son 30 gün",
+      exportRange_year: "Son 12 ay",
+      exportFormat: "Biçim",
+      exportMerged: "Tüm sohbetleri tek dosyada birleştir",
+      exportOne: "1 sohbeti dışa aktar",
+      exportCount: "{count} sohbeti dışa aktar",
+    },
     tabs: {
       sandbox: "Güvenlik",
       accounts: "Hesaplar",
@@ -1532,7 +1667,7 @@ export const tr = {
       personalization: "Kişiselleştirme",
       voice: "Ses",
       connections: "Bağlantılar",
-      data: "Veriler",
+      data: "Veriler ve Arşiv",
       knowledge: "Bilgi",
       apiKeys: "API",
       remoteLan: "Uzak ve LAN",
@@ -1540,6 +1675,7 @@ export const tr = {
       keyboardShortcuts: "Kısayollar",
       debugging: "Günlükler",
       about: "Hakkında",
+      importExport: "İçe ve dışa aktarma",
     },
     keyboardShortcuts: {
       title: "Klavye kısayolları",
@@ -3049,6 +3185,14 @@ export const tr = {
         autoOpenDescription: "API trafiği geldiğinde küçük bir panel açar.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Tüm çekirdeklerdeki işlemci yükü.",
+        ramHint: "Toplam içinden kullanılan sistem belleği.",
+        swapHint: "RAM yetmediği için diske taşınan bellek. Yoğun kullanım modelleri yavaşlatır.",
+        vramHint: "Toplam içinden kullanılan GPU belleği.",
+        gpuLoadHint: "GPU'nun ne kadar meşgul olduğu.",
+        temperatureHint: "GPU sıcaklığı. Fazla ısınan kart yavaşlar.",
+        powerHint: "GPU'nun sınırına göre çektiği güç.",
         disk: "Disk",
         modelsDisk: "Model diski",
         vram: "VRAM",
@@ -3246,6 +3390,16 @@ export const tr = {
           "İndirilen modellerin depolandığı yer. Modelleri sistem sürücünüzün dışında tutmak için değiştirin. Yalnızca yeni indirmeler için geçerlidir. Mevcut modelleriniz oldukları yerde kalır.",
         modelsFolderKeywords:
           "modeller klasör dizin yol konum indir indirmeler önbellek depolama disk sürücü taşı yer değiştir hugging face models folder",
+        projectsFolder: {
+          label: "Yeni projeler için varsayılan konum",
+          description: "Yeni proje çalışma alanlarının oluşturulduğu konum. Mevcut projeler bulundukları yerde kalır.",
+          chooseTitle: "Proje klasörünü seç",
+          chooseAction: "Yeni projeler için kullan",
+          saved: "Proje klasörü güncellendi",
+          loadError: "Proje klasörü yüklenemedi",
+          saveError: "Proje klasörü güncellenemedi",
+          keywords: "Proje klasörü projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Yalnızca yeni indirmeler",
         environmentManaged:
           "{variable} ortam değişkeni tarafından yönetiliyor.",
@@ -3764,6 +3918,16 @@ export const tr = {
       sourceUpdated: "{source} kaynağından {count} yeni mesaj eklendi.",
       sourceUpToDate: "{source} sohbetleri zaten güncel.",
       importedSourcePartial: "Bazı {source} sohbetleri içe aktarılamadı.",
+      importFromUnsloth: "Başka bir Unsloth kurulumundan içe aktar",
+      importFromUnslothDescription:
+        "Daha eski bir kurulum veya başka bir bilgisayardan alınmış bir kopya gibi başka bir Unsloth kurulumundaki sohbetleri ve projeleri birleştirin.",
+      importFromUnslothDialogDescription:
+        "Sohbetler ve projeler sizinkilerin yanına kopyalanır. Aynı klasörü yeniden içe aktarmak yalnızca yeni olanları ekler.",
+      importFromUnslothFolder: "Unsloth klasörü",
+      importFromUnslothFolderHint:
+        "studio.db dosyasını içeren klasör; genellikle diğer kurulumun ana klasöründeki .unsloth/studio.",
+      importFromUnslothFound: "Bu bilgisayarda bulundu",
+      importFromUnslothChatCount: "{count} sohbet",
       clearHistory: "Sohbet geçmişini temizle",
       clearHistoryDescription: "Sohbet geçmişini bu cihazdan silin.",
       clearAction: "Temizle",
@@ -3882,7 +4046,7 @@ export const tr = {
           "Arşivlenmiş {count} sohbet ve mesajları kalıcı olarak silinecek. Bu işlem geri alınamaz.",
         deleting: "Siliniyor...",
       },
-      title: "Veriler",
+      title: "Veriler ve Arşiv",
       backToData: "Verilere dön",
       exportFailed: "Sohbetler dışa aktarılamadı",
       description:
@@ -4538,6 +4702,7 @@ export const tr = {
       advancedSettings: "Gelişmiş ayarlar",
       defaultAdvancedSettings: "Varsayılanlar",
       nonDefaultAdvancedSettings: "{count} varsayılan dışı",
+      ggufQuant: "GGUF niceleme",
     },
     datasetPicker: {
       noun: "veri kümesi",
@@ -4592,7 +4757,10 @@ export const tr = {
       reasonTypeMismatch:
         "Bu model, önceki adımda seçilen eğitim türüyle eşleşmiyor.",
       reasonEmptyId: "Bir model kimliği veya yerel model yolu girin.",
-      reasonGguf: "GGUF modelleri eğitim için kullanılamaz.",
+      reasonGguf:
+        "Yalnızca bu cihaza önceden indirilmiş bir GGUF eğitilebilir. Önce Sohbet'te indirin.",
+      reasonGgufNeedsLora:
+        "Bir GGUF üzerinde eğitim, GGUF'un kendi ağırlıkları üzerinde bir LoRA eğitir. Eğitim yöntemi olarak LoRA'yı seçin.",
       reasonAdapter:
         "Adaptör çıktıları temel eğitim modeli olarak kullanılamaz.",
       reasonNotTrainable: "Bu cihazdaki model eğitilemez.",
@@ -4881,6 +5049,8 @@ export const tr = {
       drafterDraftSteps: "Taslak tokenları",
       maxSteps: "Maksimum Adım",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "{model} için önerilen ayarlar uygulandı. Değiştirilen: {fields}.",
       useMaxSteps: "Maksimum Adım kullan",
       useEpochs: "Epoch kullan",
       stepGuidancePass: "Yaklaşık {steps} adım, {batch} etkin batch ile {rows} satırınız üzerinden bir geçiştir.",
@@ -4929,7 +5099,7 @@ export const tr = {
       memory: "Bellek",
       optimizer: "Optimize Edici",
       optimizerTooltip:
-        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir.",
+        "Optimizasyon algoritması. 8-bit varyantlar bellek kullanımını azaltır. Görüntü modelleri için Fused önerilir. Lion ve AdEMAMix genellikle AdamW'den daha düşük bir öğrenme oranı gerektirir.",
       optimizerTooltipMlx:
         "Optimizasyon algoritması. Varsayılan AdamW'dir. Lion daha az bellek kullanır ancak genellikle daha düşük bir öğrenme oranı gerektirir.",
       lrScheduler: "Öğrenme Oranı Zamanlayıcısı",
@@ -4938,14 +5108,24 @@ export const tr = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Doğrusal",
         cosine: "Kosinüs",
+        constantWithWarmup: "Sabit + ısınma",
+        constant: "Sabit",
       },
       batchSize: "Toplu İş Boyutu",
       batchSizeTooltip:
@@ -4963,6 +5143,10 @@ export const tr = {
       saveSteps: "Kaydetme Adımları",
       saveStepsTooltip:
         "Her N adımda bir kontrol noktası kaydeder. Devre dışı bırakmak için 0.",
+      keepLatestCheckpoints: "Kontrol noktalarını sınırla",
+      keepLatestCheckpointsTooltip:
+        "Belirtilen sayıda en yeni kontrol noktasını tutar ve eskilerini siler. Tüm kontrol noktalarını tutmak için kapatın.",
+      checkpointLimit: "Tutulacak kontrol noktası sayısı",
       evalSteps: "Değerlendirme Adımları",
       evalStepsTooltip:
         "Değerlendirmeler arasındaki adımların toplam eğitim adımlarına oranı (0-1). Değerlendirmeyi devre dışı bırakmak için 0 ayarlayın. Örn. 0.01 = adımların her %1'inde değerlendir.",
@@ -4976,6 +5160,20 @@ export const tr = {
         "Kod çözücü katmanlarını sistem RAM'inde tutar ve her birini çalışmadan hemen önce GPU'ya aktarır; böylece VRAM'inizden büyük bir model LoRA ile eğitilebilir. Otomatik seçeneği sığacak kadar az katman boşaltır; bir sayı girilirse tam olarak o kadar katman boşaltılır. Gradyan kontrol noktası oluşturmayı gerektirir.",
       offloadOff: "Kapalı",
       offloadAuto: "Otomatik",
+      ggufInt8Base: "GGUF int8 tabanı",
+      ggufInt8BaseTooltip: "GGUF dosyasında LoRA: dondurulmuş taban ağırlıkları daha hızlı eğitim için int8 olarak çalışır. Tek GPU'da GGUF ağırlıkları eğitim sırasında sistem RAM'ine taşınır, böylece GPU onların yerine ağırlık başına yaklaşık 1 bayt tutar; birden fazla GPU'da ya da boş RAM yetersizse ağırlık başına yaklaşık 1 bayt ek VRAM kullanır. Otomatik, daha hızlı ölçüldüğü ve kopyanın boş VRAM'e sığdığı yerde açar.",
+      ggufInt8On: "Açık",
+      loraBasePrecision: "LoRA taban hassasiyeti",
+      loraBasePrecisionTooltip: "16 bit model yüklenirken dondurulmuş taban ağırlıklarını 4 bit QLoRA yerine nicemler. FP8 LoRA 16 bit tabanı korur ve matris çarpımlarını FP8 ile yapar (NVIDIA L4 / RTX 40 veya daha yeni). FP8 ve FP8 block ağırlıkları FP8 olarak saklar (H100 veya daha yeni). NVFP4 ve MXFP4 onları 4 bitte saklar. Yalnızca LoRA; QAT'yi kapatır.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Nicemleme farkındalıklı eğitim: modelin bu biçimde dışa aktarıldığında doğru kalması için eğitim sırasında bu nicemlenmiş biçimi taklit eder. 16 bit taban üzerinde eğitir, bu yüzden QLoRA'dan fazla VRAM kullanır.",
+      fullFinetuningPrecision: "Tam ince ayar hassasiyeti",
+      fullFinetuningPrecisionTooltip: "Yalnızca tam ince ayar. INT8, doğrusal katmanların matris çarpımlarının çoğunu 16 bit yerine INT8 ile çalıştırır; ağırlıklar, optimize edici ve kaydedilen model 16 bit kalır, bellek kullanımı değişmez. RTX 3090 ve RTX 5090'da adım başına yaklaşık 1,3x daha hızlı ölçüldü, değerlendirme kaybı yaklaşık %0,2 içinde; diğer GPU'lar henüz ölçülmedi. En çok RTX 30 gibi FP8 olmayan GPU'larda işe yarar. Yalnızca NVIDIA; QAT'yi kapatır.",
+      precisionDefault: "Varsayılan",
+      offloadOptimizerState: "Optimizer durumunu boşalt",
+      offloadOptimizerStateTooltip: "Optimizer durumunu sistem RAM'inde tutar ve her adımda GPU'ya aktarır. Optimizer'ın VRAM'inin çoğunu boşaltır; en çok tam ince ayarda işe yarar. Daha fazla sistem RAM'i kullanır ve her adımı biraz yavaşlatır.",
+      asyncCheckpoint: "Checkpoint'leri arka planda kaydet",
+      asyncCheckpointTooltip: "Eğitim devam ederken checkpoint'leri arka planda yazar, böylece her kayıt eğitimi yalnızca kısa bir süre duraklatır. Kopya için ek sistem RAM'i kullanır. FSDP2, tensor, pipeline ve expert parallel çalıştırmaları normal şekilde kaydeder ve bu ayarı reddeder.",
       offloadCount: "Sayı",
       offloadVramBudget: "VRAM bütçesi (GiB)",
       offloadVramBudgetTooltip:
@@ -5032,6 +5230,8 @@ export const tr = {
         learningRatePositive: "Sıfırdan büyük bir öğrenme oranı girin.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        cptLoraTargetRequired:
+          "q_proj gibi en az bir projeksiyon modülü seçin. embed_tokens ve lm_head tek başına değil, LoRA ile birlikte eğitilir.",
         decisionColumnsMissing:
           "Karar modelleri için state, questions ve gold (veya answers) sütunları gerekir. Eksik: {columns}.",
         decisionOwnerOnly:
@@ -5258,6 +5458,7 @@ export const tr = {
       terminalStart: "> unsloth eğitimi başlıyor...",
       preparingResources: "> Model ve veri kümesi hazırlanıyor...",
       gettingReady: "> Çalıştırmanız için her şeyi hazırlıyoruz...",
+      hide: "Gizle (eğitim devam eder)",
       resumingTraining: "Eğitim sürdürülüyor...",
       startingTraining: "eğitim başlatılıyor...",
       dataset: "Veri kümesi",
@@ -5354,6 +5555,8 @@ export const tr = {
     sectionBundled: "Yerleşik",
     sectionBundledHint: "Unsloth ile birlikte gelir. Salt okunur.",
     linked: "Bağlantı",
+    agentOnly: "Yalnızca ajan",
+    agentOnlyHint: "user-invocable: false. Model bu beceriyi yükleyebilir, ancak @ menüsünde sunulmaz.",
     discardTitle: "Değişiklikler atılsın mı?",
     discardDescription:
       "{name} becerisinde kaydedilmemiş düzenlemeler kaybolacak.",
@@ -5457,7 +5660,7 @@ export const tr = {
       auto: "Yazarken çevir",
       autoDescription: "Model yüklendiğinde otomatik olarak başlar.",
       saveHistory: "Geçmişi kaydet",
-      saveHistoryDescription: "Yalnızca bu tarayıcıda saklanır.",
+      saveHistoryDescription: "Unsloth'ta saklanır ve tüm cihazlarınızda paylaşılır.",
       showPrompt: "İstemi göster",
       showPromptDescription: "Modele gönderilen talimatların tam halini görün.",
       keepNames: "Orijinal adları koru",
@@ -5465,14 +5668,14 @@ export const tr = {
         "Her adın ardından orijinal yazılışını gösterir, örneğin डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Geçmişe kaydedilmedi: tarayıcı depolama alanı dolu.",
+      notSaved: "Geçmişe kaydedilmedi.",
       title: "Geçmiş",
       search: "Geçmişte ara",
       empty: "Çevirileriniz burada görünür.",
       noMatches: "Eşleşen çeviri yok.",
       clearAll: "Tümünü temizle",
       clearTitle: "Çeviri geçmişi temizlensin mi?",
-      clearDescription: "Bu işlem, kayıtlı tüm çevirileri bu tarayıcıdan kaldırır.",
+      clearDescription: "Bu işlem tüm cihazlarınızdaki kayıtlı çevirilerin tümünü kaldırır.",
       delete: "Çeviriyi sil",
       export: "Dışa aktar",
       chatRecent: "Son çevirilerle sohbet et",
@@ -5574,15 +5777,13 @@ export const tr = {
       projectNone: "Yok",
       model: "Model",
       modelLoaded: "Hangi model yüklüyse",
-      modelOnDevice: "Bu cihazda",
       modelNote:
         "Görev çalıştığında bu model yüklü değilse Unsloth önce size sorar.",
       modelNoteAllowed:
         "Bu modeli yalnızca siz Unsloth'tan uzaktayken yükler, ardından önceki modelinizi geri getirir.",
-      modelEmpty:
-        "Başka bir model seçmek için Model merkezinden bir model indirin veya bir bağlantı ekleyin.",
       modelMissing: "{model} (bu cihazda değil)",
       modelIncompatible: "{model} (metin çıktısını desteklemiyor)",
+      modelAdapter: "{model} bir bağdaştırıcıdır. Birleştirdiğiniz veya dışa aktardığınız modeli seçin.",
       allowLoad: "Uzaktayken otomatik olarak geçiş yap",
       allowLoadHint:
         "Bu görevin zamanı geldiğinde ve Unsloth'u 5 dakikadır kullanmadıysanız, bu modeli sormadan yükler, görevi çalıştırır ve ardından önceki modelinize geri döner. O sırada Unsloth'u kullanıyor veya eğitim yapıyorsanız çalıştırma atlanır ve modelinize dokunulmaz. Kapalıyken Unsloth yüklemeden önce sorar.",
@@ -6191,7 +6392,8 @@ export const tr = {
     monitor: {
       dragHandleLabel:
         "Canlı izleyiciyi taşıyın. Ok tuşları onu kaydırır, çift tıklama sıfırlar.",
-      resizeHint: "Genişliği değiştirmek için bir kenarı veya köşeyi sürükleyin. Çift tıklama sıfırlar.",
+      dragHint: "Taşımak için sürükleyin. Konumu sıfırlamak için çift tıklayın.",
+      resizeHint: "Boyutu değiştirmek için bir kenarı veya köşeyi sürükleyin. Çift tıklama sıfırlar.",
       reconnecting: "Yeniden bağlanılıyor...",
     },
   },

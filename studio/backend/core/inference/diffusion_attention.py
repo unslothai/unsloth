@@ -16,6 +16,7 @@ import re
 import threading
 import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ATTN_AUTO = "auto"
 ATTN_NATIVE = "native"
@@ -2630,8 +2631,7 @@ def _sage_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any) -> Op
 def _note_reroute(label: str, reason: str, counts: dict, logged: set) -> None:
     """Count and log once per reason. Eager only: under torch.compile it would be a traced side effect."""
     try:
-        import torch
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
     except Exception:  # noqa: BLE001
         pass
@@ -2868,8 +2868,7 @@ def _with_rocm_flash_replicas(dits: list) -> list:
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -3940,29 +3939,39 @@ CUDNN_HEAD_DIM_PROBE_ENV = "UNSLOTH_DIFFUSION_CUDNN_HEAD_DIM_PROBE"
 
 
 def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
-    """True when cuDNN attention serves ``head_dim`` per SDPA's own gate (launches no kernel); raises when unaskable."""
+    """True when cuDNN attention runs at ``head_dim``: SDPA's gate, then one launch; raises when unaskable."""
     import torch
 
     if dtype not in (torch.float16, torch.bfloat16):
         dtype = torch.bfloat16
-    q = torch.empty((1, 2, 8, int(head_dim)), device = device, dtype = dtype)
+    # Not _probe_sdpa_kernels' shape: torch segfaults on relaunching a shape cuDNN failed to build (MHA.cpp graph cache).
+    q = torch.zeros((1, 2, 16, int(head_dim)), device = device, dtype = dtype)
     try:
         from torch.backends.cuda import SDPAParams, can_use_cudnn_attention
     except ImportError:
         SDPAParams = can_use_cudnn_attention = None
+    direct = None
     if SDPAParams is not None and can_use_cudnn_attention is not None:
         try:
             params = SDPAParams(q, q, q, None, 0.0, False, False)
         except TypeError:  # torch < 2.5 has no enable_gqa argument
             params = SDPAParams(q, q, q, None, 0.0, False)
-        return bool(can_use_cudnn_attention(params, False))
+        if not can_use_cudnn_attention(params, False):
+            return False
+        # cuDNN can still build no engine (a cu128 torch with the CUDA 13 NVRTC the Docker image uses on sm_121).
+        # sdpa_kernel's flags are process-wide and would fail other threads' attention, CPU included; only the gate
+        # makes the bare op safe to ask (alone it accepts head_dim 256).
+        direct = torch._scaled_dot_product_cudnn_attention
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     try:
-        with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
-            torch.nn.functional.scaled_dot_product_attention(q, q, q)
-    except torch.cuda.OutOfMemoryError:
-        raise
+        if direct is not None:
+            direct(q, q, q, None, False)
+        else:
+            with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
+                torch.nn.functional.scaled_dot_product_attention(q, q, q)
+    except (torch.cuda.OutOfMemoryError, TypeError):
+        raise  # TypeError: the op was re-signed, so no answer
     except Exception:  # noqa: BLE001 - "No available kernel" is the answer
         return False
     return True
@@ -3975,7 +3984,9 @@ def _cudnn_runs_head_dim(target: Any, head_dim: int) -> Optional[bool]:
         return None
     device = _indexed_cuda_device(device)
     dtype = getattr(target, "dtype", None)
-    key = (device, str(dtype), int(head_dim))
+    # Keyed on the dtype the probe runs at, so fp32 then bf16 never launches a failed shape twice (segfault).
+    asked = "torch.float16" if str(dtype) == "torch.float16" else "torch.bfloat16"
+    key = (device, asked, int(head_dim))
     cached = _CUDNN_HEAD_DIM_CACHE.get(key)
     if cached is not None:
         return cached
@@ -4565,6 +4576,21 @@ def _tag_dits(
             setattr(dit, NATIVE_KERNEL_ATTR, bool(native_kernel and backend is not None))
         except Exception:  # noqa: BLE001
             pass
+        _refresh_native_kernel(dit, bool(native_kernel and backend is not None))
+
+
+def _refresh_native_kernel(dit: Any, native_kernel: bool) -> None:
+    """Strided processors copy the tag, so a later pick must reach them too or a cuDNN re-pick stays unwrapped."""
+    modules = getattr(dit, "modules", None)
+    if not callable(modules):
+        return
+    try:
+        for m in modules():
+            proc = getattr(m, "processor", None)
+            if proc is not None and hasattr(type(proc), "_unsloth_native_kernel"):
+                proc._unsloth_native_kernel = native_kernel
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _active_attention_backend() -> Optional[str]:

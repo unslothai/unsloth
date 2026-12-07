@@ -37,7 +37,6 @@ import io
 import routes.models as models_route
 import routes.settings as settings_route
 import storage.studio_db as db
-import utils.paths as paths
 from core.inference.tools import cached_mcp_tools
 from hub.services import download_lifecycle
 from models.inference import ChatMessage, ImageContentPart, ImageUrl
@@ -2218,8 +2217,47 @@ def test_v1_models_retrieve_is_case_insensitive(monkeypatch):
     assert unknown.value.status_code == 404
 
 
+def _local_sources(monkeypatch, tmp_path, **roots):
+    """Point the shared local scan at empty roots under tmp_path, plus the given ones."""
+    from hub.services.models import local_inventory
+
+    sources = local_inventory._LocalInventorySources(
+        **{
+            "hf_cache_dir": tmp_path / "no-active-cache",
+            "legacy_hf": tmp_path / "no-legacy-cache",
+            "hf_default": tmp_path / "no-default-cache",
+            "lm_dirs": (),
+            "ollama_dirs": (),
+            "hermes_dirs": (),
+            "known_hf_caches": (),
+            **roots,
+        }
+    )
+    monkeypatch.setattr(local_inventory, "_local_inventory_sources", lambda: sources)
+    return sources
+
+
+def _scanned_row(
+    path,
+    *,
+    source = "models_dir",
+    model_id = None,
+    display_name = None,
+):
+    from hub.services.models.common import _local_model_info
+    return _local_model_info(
+        scan_path = Path(path),
+        load_path = Path(path),
+        source = source,
+        model_format = "gguf",
+        model_id = model_id,
+        display_name = display_name,
+    )
+
+
 def test_index_excludes_hidden_models(tmp_path, monkeypatch):
     # The validation probe and RAG embedding weights must never become auto-switch targets.
+    from hub.services.models import local_inventory
 
     normal = tmp_path / "normal-Q4_K_M.gguf"
     normal.write_bytes(b"x" * 32)
@@ -2230,31 +2268,22 @@ def test_index_excludes_hidden_models(tmp_path, monkeypatch):
     local_default_embedder = tmp_path / "bge-small-en-v1.5-F16.gguf"
     local_default_embedder.write_bytes(b"x" * 32)
 
-    def _info(mid, path):
-        return SimpleNamespace(id = mid, path = str(path), model_id = mid, display_name = mid)
-
+    _local_sources(monkeypatch, tmp_path)
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
     monkeypatch.setattr(
-        models_route,
+        local_inventory,
         "_scan_models_dir",
         lambda *a, **k: [
-            _info("org/Normal-GGUF", normal),
-            _info("ggml-org/models", probe),
-            SimpleNamespace(
-                id = str(embedder),
-                path = str(embedder),
+            _scanned_row(normal, model_id = "org/Normal-GGUF"),
+            _scanned_row(probe, model_id = "ggml-org/models"),
+            _scanned_row(
+                embedder,
                 model_id = "unsloth/bge-small-en-v1.5-GGUF",
                 display_name = "embedding-Q8_0",
             ),
-            SimpleNamespace(
-                id = str(local_default_embedder),
-                path = str(local_default_embedder),
-                model_id = None,
-                display_name = local_default_embedder.name,
-            ),
+            _scanned_row(local_default_embedder, display_name = local_default_embedder.name),
         ],
     )
-    monkeypatch.setattr(models_route, "_scan_hf_cache", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: tmp_path)
     resolver._scan = (0.0, {})
 
     index = resolver._index()
@@ -2439,35 +2468,34 @@ def test_keepwarm_tracks_inflight_even_when_auto_switch_off(monkeypatch):
 
 def test_build_index_covers_legacy_default_lmstudio_and_custom_roots(monkeypatch, tmp_path):
     # _build_index must scan every root the picker lists, or shown models get the loaded one.
-    from utils import paths as upaths
+    from hub.services.models import local_inventory
     import storage.studio_db as studio_db
 
     scanned = []
     monkeypatch.setattr(
-        models_route,
+        local_inventory,
         "_scan_models_dir",
-        lambda d, limit = None: scanned.append(("models", str(Path(d).resolve()))) or [],
+        lambda d, **_: scanned.append(("models", str(Path(d).resolve()))) or [],
     )
     monkeypatch.setattr(
-        models_route,
-        "_scan_hf_cache",
+        local_inventory,
+        "_discover_hf_cache",
         lambda d, **_: scanned.append(("hf", str(Path(d).resolve()))) or [],
     )
     monkeypatch.setattr(
-        models_route,
+        local_inventory,
         "_scan_lmstudio_dir",
-        lambda d: scanned.append(("lm", str(Path(d).resolve()))) or [],
+        lambda d, **_: scanned.append(("lm", str(Path(d).resolve()))) or [],
     )
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: tmp_path / "active")
-    monkeypatch.setattr(models_route, "_is_hidden_model", lambda *a, **k: False)
-    monkeypatch.setattr(
-        hf_cache_settings,
-        "known_hf_hub_caches",
-        lambda: [tmp_path / "active", tmp_path / "previous"],
+    _local_sources(
+        monkeypatch,
+        tmp_path,
+        hf_cache_dir = tmp_path / "active",
+        legacy_hf = tmp_path / "legacy",
+        hf_default = tmp_path / "default",
+        lm_dirs = (tmp_path / "lmstudio",),
+        known_hf_caches = (tmp_path / "active", tmp_path / "previous"),
     )
-    monkeypatch.setattr(upaths, "legacy_hf_cache_dir", lambda: tmp_path / "legacy")
-    monkeypatch.setattr(upaths, "hf_default_cache_dir", lambda: tmp_path / "default")
-    monkeypatch.setattr(upaths, "lmstudio_model_dirs", lambda: [tmp_path / "lmstudio"])
     monkeypatch.setattr(
         studio_db, "list_scan_folders", lambda: [{"path": str(tmp_path / "custom")}]
     )
@@ -2489,33 +2517,21 @@ def test_build_index_covers_legacy_default_lmstudio_and_custom_roots(monkeypatch
 def test_build_index_covers_hermes_downloads(monkeypatch, tmp_path):
     # Hermes requests its staged GGUF by name, so the name must resolve to that exact file.
     from pathlib import Path
-    import routes.models as models_route
-    from hub.services.models import hermes as hermes_scan
-    from utils import paths as upaths
-    from utils import hf_cache_settings
+    from hub.services.models import local_inventory
     import storage.studio_db as studio_db
 
-    monkeypatch.setattr(models_route, "_scan_models_dir", lambda d, limit = None: [])
-    monkeypatch.setattr(models_route, "_scan_hf_cache", lambda d, **_: [])
-    monkeypatch.setattr(models_route, "_scan_lmstudio_dir", lambda d: [])
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: tmp_path / "active")
-    monkeypatch.setattr(models_route, "_is_hidden_model", lambda *a, **k: False)
-    monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [])
-    monkeypatch.setattr(upaths, "legacy_hf_cache_dir", lambda: tmp_path / "legacy")
-    monkeypatch.setattr(upaths, "hf_default_cache_dir", lambda: tmp_path / "default")
-    monkeypatch.setattr(upaths, "lmstudio_model_dirs", lambda: [])
     monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
 
     hermes_models = tmp_path / ".hermes" / "models"
     hermes_models.mkdir(parents = True)
     weight = hermes_models / "Qwen3.8-27B-UD-Q4_K_M.gguf"
     weight.write_bytes(b"\x00" * 32)
-    monkeypatch.setattr(upaths, "hermes_model_dirs", lambda: [hermes_models])
+    _local_sources(monkeypatch, tmp_path, hermes_dirs = (hermes_models,))
 
     scanned = []
-    real_scan = hermes_scan.scan_hermes_dir
+    real_scan = local_inventory.scan_hermes_dir
     monkeypatch.setattr(
-        hermes_scan,
+        local_inventory,
         "scan_hermes_dir",
         lambda d, **kw: scanned.append(str(Path(d).resolve())) or real_scan(d, **kw),
     )
@@ -2528,6 +2544,108 @@ def test_build_index_covers_hermes_downloads(monkeypatch, tmp_path):
     assert entry is not None
     assert entry.is_gguf
     assert Path(entry.load_path).resolve() == weight.resolve()
+
+
+def _switch_through_the_local_catalog(monkeypatch):
+    """Auto-switch and /v1/models over the real local scan, with a recorded load."""
+    backend = _FakeBackend(None)
+    rec = _LoadRecorder(backend)
+    monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_load_model_impl", rec)
+    monkeypatch.setattr(inference_route, "_auto_switch_waiters", {})
+    monkeypatch.setattr(inference_route, "_preflight_speech_codec_for_switch", lambda *_a: None)
+    monkeypatch.setattr(inference_route, "_peek_inference_backend", lambda: None)
+    for name in ("_media_model_objects", "_stt_model_objects", "_audio_cpp_speech_model_objects"):
+        monkeypatch.setattr(inference_route, name, lambda *a: [])
+    catalog = inference_route._classified_catalog(
+        models_route.collect_local_models(Path("models").resolve(), materialize_ollama_links = False)
+    )
+
+    async def _catalog():
+        return catalog
+
+    monkeypatch.setattr(inference_route, "_cached_local_catalog", _catalog)
+
+    def listed(prefix):
+        return [
+            (row["id"], row["loaded"])
+            for row in asyncio.run(inference_route._openai_catalog_objects())
+            if row["id"].startswith(prefix)
+        ]
+
+    return backend, rec, listed
+
+
+@pytest.mark.parametrize("weights", ["model.safetensors", "pytorch_model.bin"])
+def test_a_folder_with_gguf_and_safetensors_is_listed_and_loaded_as_its_name(
+    monkeypatch, tmp_path, weights
+):
+    # The Model Hub labels each format "both (GGUF)"; every other reader names the folder "both".
+    from hub.services.models import local_inventory
+
+    scan = tmp_path / "scan"
+    both = scan / "both"
+    both.mkdir(parents = True)
+    (both / "both-Q6_K.gguf").write_bytes(b"GGUF" + b"\0" * 60)
+    (both / "config.json").write_text(json.dumps({"model_type": "llama"}))
+    (both / weights).write_bytes(b"\0" * 64)
+    # A folder whose own name ends in a format label keeps it.
+    literal = scan / "Literal (GGUF)"
+    literal.mkdir()
+    (literal / "lit-Q4_K_M.gguf").write_bytes(b"GGUF" + b"\0" * 60)
+    for module in (studio_db, local_inventory):
+        monkeypatch.setattr(module, "list_scan_folders", lambda: [{"path": str(scan)}])
+    monkeypatch.setattr(resolver, "_host_has_a_non_gguf_backend", lambda: False)
+    monkeypatch.chdir(tmp_path)
+    _local_sources(monkeypatch, tmp_path)
+
+    hub_names = sorted(
+        m.display_name
+        for m in asyncio.run(local_inventory.list_local_models_response()).models
+        if m.display_name.startswith("both")
+    )
+    # The Hub's own scan lists a .bin checkpoint beside a GGUF only by its GGUF.
+    expected = (
+        ["both (GGUF)", "both (Safetensors)"]
+        if weights.endswith(".safetensors")
+        else ["both (GGUF)"]
+    )
+    assert hub_names == expected
+    local = asyncio.run(
+        models_route.list_local_models(
+            models_dir = "./models", current_subject = "tester", via_api_key = False
+        )
+    )
+    assert sorted(m.display_name for m in local.models) == ["Literal (GGUF)", "both"]
+
+    backend, rec, listed = _switch_through_the_local_catalog(monkeypatch)
+    assert listed("both") == [("both", False)]
+    _run_hook("both")
+    assert [(Path(c.model_path), c.gguf_variant) for c in rec.calls] == [(both, "Q6_K")]
+    assert backend._openai_advertised_id == "both"
+    assert listed("both") == [("both", True)]
+
+
+def test_a_split_hermes_download_loads_under_its_hermes_name_and_settings(monkeypatch, tmp_path):
+    # Hermes names a split download without its split suffix; the load and saved settings use that name.
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    hermes_models = tmp_path / ".hermes" / "models"
+    hermes_models.mkdir(parents = True)
+    for part in (1, 2):
+        (hermes_models / f"Sample-Q4_K_M-0000{part}-of-00002.gguf").write_bytes(
+            b"GGUF" + b"\0" * 60
+        )
+    _local_sources(monkeypatch, tmp_path, hermes_dirs = (hermes_models,))
+    _mock_override_store(monkeypatch)
+    settings.set_model_override("Sample-Q4_K_M", max_seq_length = 8192)
+
+    backend, rec, _listed = _switch_through_the_local_catalog(monkeypatch)
+    _run_hook("Sample-Q4_K_M")
+    assert [(Path(c.model_path).name, c.max_seq_length) for c in rec.calls] == [
+        ("Sample-Q4_K_M-00001-of-00002.gguf", 8192)
+    ]
+    assert backend._openai_advertised_id == "Sample-Q4_K_M"
 
 
 def _json_body_request(payload):
@@ -3256,11 +3374,9 @@ def test_inactive_hf_cache_entry_skips_newer_companion_only_snapshot(tmp_path):
     os.utime(old, (1_000, 1_000))
     os.utime(newer.parent, (2_000, 2_000))
 
-    [info] = models_route._scan_hf_cache(
-        tmp_path,
-        active_cache = False,
-        classify_format = False,
-    )
+    from hub.services.models import local_inventory
+
+    [info] = local_inventory._scan_hf_cache(tmp_path, active_cache = False)
     assert Path(info.path) == newer.parent.resolve()
 
     entry = resolver._local_gguf_entry("org/Repo", info)
@@ -4433,12 +4549,7 @@ def test_index_advertises_alias_not_filesystem_path(tmp_path, monkeypatch):
         model_id = "org/Repo-GGUF",
         display_name = "Repo",
     )
-    monkeypatch.setattr(models_route, "_scan_models_dir", lambda *a, **k: [info])
-    monkeypatch.setattr(models_route, "_scan_hf_cache", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(models_route, "_is_hidden_model", lambda *a, **k: False)
-    monkeypatch.setattr(paths, "lmstudio_model_dirs", lambda: [])
-    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    monkeypatch.setattr(models_route, "collect_local_models", lambda *a, **k: [info])
     resolver._scan = (0.0, {})
 
     # The advertised id is the alias, never the absolute path.
@@ -4469,16 +4580,7 @@ def test_inactive_cache_revision_aliases_keep_exact_companion_scope(tmp_path, mo
         display_name = "Vision-GGUF",
         source = "hf_cache",
     )
-    monkeypatch.setattr(models_route, "_scan_models_dir", lambda *a, **k: [info])
-    monkeypatch.setattr(models_route, "_scan_hf_cache", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_scan_lmstudio_dir", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: tmp_path / "active")
-    monkeypatch.setattr(models_route, "_is_hidden_model", lambda *a, **k: False)
-    monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [])
-    monkeypatch.setattr(paths, "legacy_hf_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "hf_default_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "lmstudio_model_dirs", lambda: [])
-    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    monkeypatch.setattr(models_route, "collect_local_models", lambda *a, **k: [info])
 
     index = resolver._build_index()
 
@@ -4497,23 +4599,37 @@ def test_inactive_cache_revision_aliases_keep_exact_companion_scope(tmp_path, mo
     } == {str(selected)}
 
 
+def test_a_repo_in_two_hf_caches_keeps_the_other_copys_revision_pins(tmp_path, monkeypatch):
+    # The listing keeps the active cache's copy; a pin on the other copy's exact revision still loads it.
+    active, previous = tmp_path / "active", tmp_path / "previous"
+    for hub, revision, quant in ((active, "a" * 40, "Q4_K_M"), (previous, "b" * 40, "Q8_0")):
+        snapshot = hub / "models--org--Two-GGUF" / "snapshots" / revision
+        snapshot.mkdir(parents = True)
+        (snapshot / f"Two-{quant}.gguf").write_bytes(b"GGUF" + b"\0" * 60)
+    _local_sources(monkeypatch, tmp_path, hf_cache_dir = active, known_hf_caches = (previous, active))
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+
+    assert resolver.resolve_local_gguf("org/Two-GGUF")[1] == "Q4_K_M"
+    pinned = previous / "models--org--Two-GGUF" / "snapshots" / ("b" * 40)
+    for name in (str(pinned), "b" * 40):
+        assert resolver.resolve_local_gguf(name)[:2] == (str(pinned), "Q8_0")
+
+
 def test_build_index_survives_a_failing_scanner(tmp_path, monkeypatch):
     # One failing scanner must drop only its own source, not abort the whole index.
 
     def _boom(*a, **k):
         raise OSError("permission denied")
 
-    lm_info = SimpleNamespace(
-        id = "org/Repo-GGUF", path = "/lm/Repo", model_id = "org/Repo-GGUF", display_name = "Repo"
+    from hub.services.models import local_inventory
+
+    lm_info = _scanned_row(
+        "/lm/Repo", source = "lmstudio", model_id = "org/Repo-GGUF", display_name = "Repo"
     )
-    monkeypatch.setattr(models_route, "_scan_models_dir", _boom)
-    monkeypatch.setattr(models_route, "_scan_hf_cache", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(models_route, "_is_hidden_model", lambda *a, **k: False)
-    monkeypatch.setattr(models_route, "_scan_lmstudio_dir", lambda *a, **k: [lm_info])
-    monkeypatch.setattr(paths, "legacy_hf_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "hf_default_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "lmstudio_model_dirs", lambda: [tmp_path])
+    monkeypatch.setattr(local_inventory, "_scan_models_dir", _boom)
+    monkeypatch.setattr(local_inventory, "_scan_lmstudio_dir", lambda *a, **k: [lm_info])
+    _local_sources(monkeypatch, tmp_path, lm_dirs = (tmp_path,))
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
     monkeypatch.setattr(
         resolver,
         "_local_gguf_entry",
@@ -4533,26 +4649,15 @@ def test_build_index_groups_overlapping_custom_gguf_roots(tmp_path, monkeypatch)
     quant_dir.mkdir()
     (quant_dir / "model-Q8_0.gguf").write_bytes(b"xx")
     (quant_dir / "config.json").write_text("{}", encoding = "utf-8")
-    scan_models_dir = models_route._scan_models_dir
-    scan_lmstudio_dir = models_route._scan_lmstudio_dir
+    from hub.services.models import local_inventory
 
+    scan_models_dir = local_inventory._scan_models_dir
     monkeypatch.setattr(
-        models_route,
+        local_inventory,
         "_scan_models_dir",
         lambda path, **kwargs: scan_models_dir(path, **kwargs) if path in {root, quant_dir} else [],
     )
-    monkeypatch.setattr(
-        models_route,
-        "_scan_lmstudio_dir",
-        lambda path: scan_lmstudio_dir(path) if path in {root, quant_dir} else [],
-    )
-    monkeypatch.setattr(models_route, "_scan_hf_cache", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: tmp_path / "active")
-    monkeypatch.setattr(models_route, "_is_hidden_model", lambda *a, **k: False)
-    monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [])
-    monkeypatch.setattr(paths, "legacy_hf_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "hf_default_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "lmstudio_model_dirs", lambda: [])
+    _local_sources(monkeypatch, tmp_path)
     monkeypatch.setattr(
         studio_db,
         "list_scan_folders",
@@ -4573,16 +4678,7 @@ def test_non_gguf_entries_skip_gguf_sibling_revision_scans(tmp_path, monkeypatch
         model_id = "org/Repo",
         display_name = "Repo",
     )
-    monkeypatch.setattr(models_route, "_scan_models_dir", lambda *a, **k: [info])
-    monkeypatch.setattr(models_route, "_scan_hf_cache", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_scan_lmstudio_dir", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(models_route, "_is_hidden_model", lambda *a, **k: False)
-    monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [])
-    monkeypatch.setattr(paths, "legacy_hf_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "hf_default_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "lmstudio_model_dirs", lambda: [])
-    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    monkeypatch.setattr(models_route, "collect_local_models", lambda *a, **k: [info])
     monkeypatch.setattr(
         resolver,
         "_local_servable_entry",
@@ -5922,12 +6018,15 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     body = _counted_body(payload)
 
     assert 0 < body["input_tokens"] < 2048
-    rendered = json.dumps(counted[-1])
+    # Served: the replayed prompt. A checkpoint also prices restating a turn the window has no room for.
+    assert len(counted) == (3 if policy == "checkpoint" else 2)
+    final = counted[1]
+    assert body["input_tokens"] == sum(max(1, len(str(m.get("content", ""))) // 4) for m in final)
+    rendered = json.dumps(final)
     assert "Old passage 0" not in rendered
     assert "Old passage 3" in rendered
     assert "Here is the current answer." in rendered
     assert "search_conversation" in rendered
-    assert body["input_tokens"] == count(counted[-1])
 
 
 @pytest.mark.parametrize("context_overflow", [None, "error", "truncate_oldest"])
@@ -6047,7 +6146,7 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
     monkeypatch.setattr(
         llama_cpp_mod,
         "_sticky_compaction_details",
-        lambda *_args, **_kwargs: (2, checkpoint_boundary, False, False),
+        lambda *_args, **_kwargs: (2, checkpoint_boundary, False),
     )
     payload = _count_request(
         messages,
@@ -6062,11 +6161,15 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
 
     if context_length == 2048:
         assert 1536 < body["input_tokens"] < 2048
-        assert "Passage 0" not in json.dumps(counted[-1])
-        assert len(counted) == 2
+        final = counted[1]
+        assert "Passage 0" not in json.dumps(final)
+        # A checkpoint replay also prices restating the compacted turn, which does not fit here.
+        assert len(counted) == (3 if checkpoint_boundary else 2)
+        assert "Passage 0" in json.dumps(counted[-1]) or not checkpoint_boundary
     else:
+        final = counted[0]
         assert counted == [messages]
-    assert body["input_tokens"] == sum(len(message["content"]) // 4 for message in counted[-1])
+    assert body["input_tokens"] == sum(len(message["content"]) // 4 for message in final)
 
 
 def test_chat_count_tokens_checks_checkpoint_recall_off_the_event_loop(monkeypatch):
@@ -6385,6 +6488,46 @@ def test_breakdown_does_not_price_tools_omitted_after_an_assistant_reply():
     assert parts == {"system": 4, "tools": 0, "messages": 20, "tool_names": ["t"]}
 
 
+def test_breakdown_attributes_only_selected_context_and_preserves_the_total():
+    memory = "selected memory"
+    skills = "selected skills"
+    messages = [
+        {"role": "system", "content": "policy\n\n" + memory},
+        {"role": "user", "content": memory},
+    ]
+    tools = [{"function": {"name": name}} for name in ("python", "docs")]
+
+    def count(
+        candidate,
+        active,
+        *,
+        include_system = True,
+        omit_text = None,
+    ):
+        instruction = skills if active else ""
+        if omit_text:
+            instruction, candidate = inference_route._omit_context_section(
+                instruction, candidate, omit_text
+            )
+        return len(instruction) + sum(len(m["content"]) for m in candidate) + 8 * len(active or [])
+
+    total, parts = inference_route._count_breakdown(
+        count,
+        messages,
+        tools,
+        memory,
+        [skills],
+        {"active_names": ["docs"], "servers": ["Docs"], "deferred_names": ["search"]},
+    )
+    assert total == parts["tools"] + parts["system"] + parts["messages"]
+    assert parts["memory_tokens"] == len(memory) + 2
+    assert parts["skill_tokens"] == len(skills)
+    assert parts["mcp_tokens"] == 8
+    assert parts["messages"] == len(memory)
+    assert parts["mcp_names"] == ["docs"]
+    assert parts["deferred_mcp_names"] == ["search"]
+
+
 def test_chat_count_tokens_breakdown_returns_the_full_prompt_it_priced(monkeypatch):
     # /context's prompt view: the full render, never one of the breakdown's prefixes.
     _count_tokens_backend(monkeypatch, count = 5)
@@ -6696,6 +6839,46 @@ def test_chat_count_tokens_prices_cached_mcp_schemas(tmp_path, monkeypatch):
     assert (
         "mcp__s1__lookup" in names
     ), "a cached MCP schema is in the completion's prompt, so it must be in the count"
+
+
+def test_chat_count_reports_memory_skills_and_only_rendered_mcp_tools(tmp_path, monkeypatch):
+    from core import chat_memory
+    from core.inference import tools as tools_mod
+
+    _count_tokens_backend(monkeypatch, supports_tools = True)
+    model = inference_route.get_llama_cpp_backend()
+    model.count_chat_tokens = lambda msgs, _sys, tools, **kw: (
+        sum(len(m["content"].split()) for m in msgs) + 40 * len(tools or []) + 3
+    )
+    monkeypatch.setattr(chat_memory, "context", lambda *_: {"text": "one stored fact"})
+    monkeypatch.setattr(inference_route, "_skill_tool_tip", lambda **_: "sample skill catalog")
+    monkeypatch.setattr(inference_route, "_select_request_tools", _select_only("read_skill"))
+    _enabled_mcp_server(
+        tmp_path,
+        monkeypatch,
+        cached = [
+            *MCP_TOOL_PAYLOAD,
+            {**MCP_TOOL_PAYLOAD[0], "name": "scan"},
+        ],
+    )
+    monkeypatch.setattr(tools_mod, "_mcp_listing", lambda listed: listed[0][2][:1])
+    body = _counted_body(
+        _count_request(
+            [{"role": "user", "content": "one stored fact"}],
+            enable_tools = True,
+            mcp_enabled = True,
+            breakdown = True,
+        )
+    )
+    parts = body["breakdown"]
+    assert parts["memory_tokens"] == 3
+    assert parts["skill_tokens"] == 3
+    assert parts["mcp_tokens"] == 40
+    assert parts["mcp_names"] == ["mcp__s1__lookup"]
+    assert parts["deferred_mcp_names"] == ["mcp__s1__scan"]
+    assert parts["mcp_servers"] == ["S"]
+    assert parts["messages"] == 6
+    assert body["input_tokens"] == sum(parts[k] for k in ("messages", "tools", "system"))
 
 
 def test_chat_count_tokens_ignores_an_mcp_server_the_request_did_not_enable(tmp_path, monkeypatch):
@@ -11292,18 +11475,12 @@ def test_an_adapter_only_directory_is_not_a_servable_chat_model(tmp_path):
 
 def test_an_installed_mlx_model_is_indexed_and_resolves(tmp_path, monkeypatch):
     # An unloaded MLX model must be visible to the resolver, not 404 as not downloaded.
-    from utils import paths
-
     path = _local_checkpoint(tmp_path)
     (path / "config.json").write_text(
         '{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "quantization": {"group_size": 64, "bits": 4}}'
     )
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.MLX)
-    monkeypatch.setattr(models_route, "_scan_hf_cache", lambda *a, **k: [])
-    monkeypatch.setattr(models_route, "_scan_lmstudio_dir", lambda *a, **k: [])
-    monkeypatch.setattr(paths, "legacy_hf_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "hf_default_cache_dir", lambda: None)
-    monkeypatch.setattr(paths, "lmstudio_model_dirs", lambda: [])
+    _local_sources(monkeypatch, tmp_path)
     monkeypatch.setattr("storage.studio_db.list_scan_folders", lambda: [{"path": str(tmp_path)}])
 
     resolver._scan = (0.0, {})
@@ -14001,3 +14178,156 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     assert exc.value.status_code == 409
     assert checks == [1.0, 2.0]
     assert loads == [] and backend.model_identifier == "org/A-GGUF"
+
+
+def test_text_repo_prefers_active_cache_across_formats(tmp_path, monkeypatch):
+    active, previous = tmp_path / "active", tmp_path / "previous"
+    active_repo = active / "models--org--Mixed"
+    previous_repo = previous / "models--org--Mixed"
+    active_snapshot = active_repo / "snapshots" / ("a" * 40)
+    previous_snapshot = previous_repo / "snapshots" / ("b" * 40)
+    active_snapshot.mkdir(parents = True)
+    previous_snapshot.mkdir(parents = True)
+    (active_snapshot / "Mixed-Q4_K_M.gguf").write_bytes(b"GGUF weights")
+    (previous_snapshot / "model.safetensors").write_bytes(b"weights")
+    (previous_snapshot / "config.json").write_text(
+        '{"model_type":"llama","architectures":["LlamaForCausalLM"]}'
+    )
+    os.utime(active_repo, (1_000, 1_000))
+    os.utime(previous_repo, (2_000, 2_000))
+    _local_sources(monkeypatch, tmp_path, hf_cache_dir = active, known_hf_caches = (previous,))
+    monkeypatch.setattr(studio_db, "list_scan_folders", list)
+    monkeypatch.setattr(resolver, "_host_has_a_non_gguf_backend", lambda: True)
+
+    rows = models_route.collect_local_models(tmp_path / "models")
+    assert [(row.active_cache, row.model_format) for row in rows] == [
+        (True, "gguf"),
+        (False, "safetensors"),
+    ]
+    for name in ("org/Mixed", "org/Mixed:Q4_K_M"):
+        assert resolver.resolve_local_gguf(name)[:2] == (str(active_snapshot), "Q4_K_M")
+    assert resolver.resolve_local_gguf(str(previous_snapshot))[:2] == (
+        str(previous_snapshot),
+        None,
+    )
+
+
+def _write_ollama_tag(root, blob_byte):
+    digest = blob_byte * 64
+    blob = root / "blobs" / f"sha256-{digest}"
+    blob.parent.mkdir(parents = True)
+    blob.write_bytes(b"GGUF" + blob_byte.encode() * 32)
+    tag = root / "manifests" / "registry.ollama.ai" / "library" / "llama3" / "latest"
+    tag.parent.mkdir(parents = True)
+    tag.write_text(
+        json.dumps(
+            {
+                "config": {},
+                "layers": [
+                    {
+                        "mediaType": "application/vnd.ollama.image.model",
+                        "digest": f"sha256:{digest}",
+                    }
+                ],
+            }
+        ),
+        encoding = "utf-8",
+    )
+
+
+def test_build_index_keeps_a_folded_ollama_store_by_manifest_id(tmp_path, monkeypatch):
+    first, second = tmp_path / "ollama-a", tmp_path / "ollama-b"
+    _write_ollama_tag(first, "a")
+    _write_ollama_tag(second, "b")
+    _local_sources(monkeypatch, tmp_path)
+    from hub.storage import scan_folders
+
+    folders = [{"path": str(first)}, {"path": str(second)}]
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: folders)
+    monkeypatch.setattr(scan_folders, "list_scan_folders", lambda: folders)
+    folded = []
+    listed = models_route.collect_local_models(
+        tmp_path / "models", materialize_ollama_links = False, folded = folded
+    )
+    refs = [m.id for m in (*listed, *folded) if m.source == "ollama"]
+    assert len(refs) == 2 and len({*refs}) == 2
+
+    index = resolver._build_index()
+
+    for ref in refs:
+        assert index[ref.lower()].load_path == ref
+    tag_entry = index["ollama/llama3:latest"]
+    assert tag_entry is index[listed[0].id.lower()]
+
+
+def test_build_index_keeps_a_folded_ollama_mlx_checkpoint_by_its_path(tmp_path, monkeypatch):
+    def row(store):
+        path = str(tmp_path / store / "mlx" / "llama3-latest")
+        return SimpleNamespace(
+            id = path,
+            path = path,
+            source = "ollama",
+            model_format = "safetensors",
+            model_id = "ollama/llama3:latest",
+            display_name = "llama3:latest",
+            partial = False,
+        )
+
+    listed, copy = row("a"), row("b")
+
+    def collect(
+        *_a,
+        folded = None,
+        **_k,
+    ):
+        folded.append(copy)
+        return [listed]
+
+    monkeypatch.setattr(models_route, "collect_local_models", collect)
+    monkeypatch.setattr(
+        resolver,
+        "_local_servable_entry",
+        lambda loader_id, info: resolver._LocalGgufEntry(loader_id, info.id, (), is_gguf = False),
+    )
+
+    index = resolver._build_index()
+
+    assert index[copy.id.lower()].load_path == copy.id
+    assert index["ollama/llama3:latest"].load_path == listed.id
+
+
+def test_a_folded_lmstudio_copy_keeps_its_quant_qualified_name(tmp_path, monkeypatch):
+    first, second = tmp_path / "lm-a", tmp_path / "lm-b"
+    small = first / "publisher" / "Model" / "Model-Q4_K_M.gguf"
+    large = second / "publisher" / "Model" / "Model-Q8_0.gguf"
+    for path, size in ((small, 64), (large, 256)):
+        path.parent.mkdir(parents = True)
+        path.write_bytes(b"GGUF" + b"x" * size)
+    _local_sources(monkeypatch, tmp_path, lm_dirs = (first, second))
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+
+    index = resolver._build_index()
+
+    q4 = resolver._resolve_from_index("publisher/Model:Q4_K_M", index)
+    q8 = resolver._resolve_from_index("publisher/Model:Q8_0", index)
+    assert q4 is not None and q4[1] == "Q4_K_M" and q4[0].startswith(str(first))
+    assert q8 is not None and q8[1] == "Q8_0" and q8[0].startswith(str(second))
+    monkeypatch.setattr(resolver, "_index", lambda: index)
+    assert resolver.local_gguf_pinned_variant("publisher/Model:Q4_K_M") == "Q4_K_M"
+    assert resolver.local_gguf_pinned_variant("publisher/Model:Q8_0") == "Q8_0"
+
+
+def test_overlapping_scan_folders_keep_the_publisher_qualified_name(tmp_path, monkeypatch):
+    root = tmp_path / "scan"
+    model = root / "publisher" / "Model"
+    model.mkdir(parents = True)
+    (model / "Model-Q4_K_M.gguf").write_bytes(b"GGUF" + b"x" * 64)
+    _local_sources(monkeypatch, tmp_path)
+    folders = [{"path": str(root / "publisher")}, {"path": str(root)}]
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: folders)
+
+    index = resolver._build_index()
+
+    for name in ("publisher/Model", "Model"):
+        hit = resolver._resolve_from_index(name, index)
+        assert hit is not None and hit[0] == str(model), name

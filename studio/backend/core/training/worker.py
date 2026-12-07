@@ -192,7 +192,7 @@ def _escaping_weights_error(config: dict) -> str | None:
 
 def _untrainable_model_format_error(config: dict) -> str | None:
     model_format = str(config.get("model_format") or "").strip().lower()
-    if model_format == "gguf":
+    if model_format == "gguf" and not config.get("gguf_file"):
         return "GGUF models are inference-only and cannot be trained."
     if model_format == "adapter":
         # LoRA / CPT may continue from a saved adapter; full finetune still cannot (#13140).
@@ -215,6 +215,25 @@ def _untrainable_model_format_error(config: dict) -> str | None:
             return None
         return "Adapter models are inference-only and cannot be trained as base models."
     return None
+
+
+def _cpt_target_modules_error(config: dict) -> str | None:
+    targets = config.get("target_modules") or []
+    if (
+        config.get("training_type") != "Continued Pretraining"
+        or not targets
+        or config.get("is_embedding")
+        or str(config.get("model_format") or "").strip().lower() == "adapter"
+        or config.get("adapter_base_pin") is not None
+        or config.get("resume_from_checkpoint")
+    ):
+        return None
+    if any(str(module).rsplit(".", 1)[-1] not in _CPT_TARGET_NAMES for module in targets):
+        return None
+    return (
+        "Continued pretraining trains embed_tokens and lm_head alongside LoRA adapters, not on "
+        "their own. Select at least one projection module, such as q_proj, in Target Modules."
+    )
 
 
 def _lora_uses_loftq(config: dict) -> bool:
@@ -580,7 +599,11 @@ def _mlx_diffusion_lm_error(config: dict, model_load_target: str) -> str | None:
 def _validate_training_worker_config(config: dict, event_queue: Any) -> bool:
     if not _verify_config_pins(config, event_queue):
         return False
-    format_error = _untrainable_model_format_error(config) or _adapter_base_changed_error(config)
+    format_error = (
+        _untrainable_model_format_error(config)
+        or _adapter_base_changed_error(config)
+        or _cpt_target_modules_error(config)
+    )
     if format_error:
         event_queue.put(
             {
@@ -2794,7 +2817,7 @@ def _require_mlx_video_collation(*splits):
         raise ValueError(_MLX_ZOO_VIDEO_TOO_OLD)
 
 
-_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant"}
+_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant", "constant_with_warmup"}
 
 
 # Fallback mirroring unsloth_zoo._normalize_mlx_optimizer_name when mlx isn't importable.
@@ -2811,6 +2834,14 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_hf",
         "adamw_anyprecision",
         "adamw_apex_fused",
+        "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        # The UI shows every CUDA-only optimizer as AdamW on Mac, so these follow it.
+        "lion_8bit",
+        "paged_lion_8bit",
+        "ademamix_8bit",
+        "paged_ademamix_8bit",
+        "muon_8bit",
     )
 )
 _MLX_STUDIO_NATIVE_OPTIMIZERS = ("adafactor", "adamw", "adam", "sgd", "muon", "lion")
@@ -3584,8 +3615,9 @@ def _run_mlx_training(
         raise ValueError(_MLX_AUDIO_NEEDS_AUDIO_INPUT_MODEL)
     vision_image_size = config.get("vision_image_size")
     # DeepSeek OCR uses a coupled preset tuple; skip resize like the Torch path.
-    _model_name_lower = str(config.get("model_name", "")).lower()
-    _is_deepseek_ocr = "deepseek" in _model_name_lower and "ocr" in _model_name_lower
+    from core.inference.model_ids import trains_as_deepseek_ocr
+
+    _is_deepseek_ocr = trains_as_deepseek_ocr(model, config.get("model_name"))
     if is_vlm and vision_image_size is not None and _is_deepseek_ocr:
         _send(
             "status",
@@ -3798,6 +3830,7 @@ def _run_mlx_training(
                 dataset_revision = config.get("dataset_revision"),
                 custom_format_mapping = custom_format_mapping,
                 progress_callback = _fmt_progress,
+                seed = mlx_max_train_rows_seed,
             )
             if vlm_info.get("success"):
                 vision_image_layout = (
@@ -3825,6 +3858,7 @@ def _run_mlx_training(
                     dataset_name = hf_dataset or "local",
                     dataset_revision = config.get("dataset_revision"),
                     custom_format_mapping = custom_format_mapping,
+                    seed = mlx_max_train_rows_seed,
                 )
                 if ev_info.get("success"):
                     vision_image_layout = (
@@ -4052,6 +4086,8 @@ def _run_mlx_training(
         mlx_config_kwargs["dataset_order"] = "sequential" if dataset_streaming else "torch_randperm"
     if "max_grad_leaf_norm" in _supported_fields:
         mlx_config_kwargs["max_grad_leaf_norm"] = max_grad_leaf_norm
+    if "save_total_limit" in _supported_fields:
+        mlx_config_kwargs["save_total_limit"] = int(config.get("save_total_limit", 2) or 0)
     if "report_grad_norm" in _supported_fields:
         # Grad norm is free under global-norm clipping; switching clip modes would change loss.
         mlx_config_kwargs["report_grad_norm"] = True
@@ -4145,7 +4181,11 @@ def _run_mlx_training(
             trainer,
             model_name,
             train_on_responses_only,
-            notify = lambda level, message: _send("status", status_message = message),
+            notify = lambda level, message: (
+                _send("warning", message = message)
+                if level == "objective_warning"
+                else _send("status", status_message = message)
+            ),
             dataset_template = dataset_template,
         )
         if not masking_applied:
@@ -4453,6 +4493,29 @@ def _download_decision_checkpoint(event_queue: Any, config: dict) -> None:
         event_queue.put({"type": "model_load_completed", "ts": time.time()})
 
 
+# unsloth reads UNSLOTH_GGUF_LORA_INT8 at import; "auto" leaves the user's environment / unsloth's default.
+_GGUF_INT8_BASE_ENV = {"on": "1", "off": "0"}
+
+
+def _apply_gguf_int8_base(config: dict) -> None:
+    choice = str(config.get("gguf_int8_base") or "auto").strip().lower()
+    value = _GGUF_INT8_BASE_ENV.get(choice)
+    if value is not None:
+        os.environ["UNSLOTH_GGUF_LORA_INT8"] = value
+
+
+_TRAINING_ENV_TOGGLES = (
+    ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
+    ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
+)
+
+
+def _apply_training_env_toggles(config: dict) -> None:
+    for key, env in _TRAINING_ENV_TOGGLES:
+        if config.get(key) is True:
+            os.environ[env] = "1"
+
+
 @keeps_system_awake
 def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> None:
     """Fresh subprocess entrypoint: events out on event_queue, stop commands in on stop_queue."""
@@ -4466,6 +4529,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     # The NF4 dequant cache (unsloth/kernels/dequant_cache.py) fills the GPU's free memory, which Studio reads
     # to keep or load a chat model during training: off in the worker unless the user's environment sets it.
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
+    _apply_gguf_int8_base(config)
+    _apply_training_env_toggles(config)
     # Until unsloth is imported below; transformers is first imported well before that.
     metadata_scan_cache = _install_metadata_scan_cache()
 
@@ -4618,10 +4683,22 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     try:
-        _activate_transformers_version(
-            model_load_target,
-            _worker_hf_token(config),
-        )
+        if config.get("gguf_file"):
+            from utils.transformers_version import (
+                TRANSFORMERS_GGUF_VERSION,
+                activate_transformers_for_gguf_training,
+            )
+            _send_status(
+                event_queue,
+                f"Preparing transformers {TRANSFORMERS_GGUF_VERSION} for GGUF training "
+                "(installed once, on the first GGUF run)...",
+            )
+            activate_transformers_for_gguf_training()
+        else:
+            _activate_transformers_version(
+                model_load_target,
+                _worker_hf_token(config),
+            )
     except Exception as exc:
         event_queue.put(
             {
@@ -5163,6 +5240,24 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     finally:
         _uninstall_metadata_scan_cache(metadata_scan_cache)
 
+    # Resolved here so the diffusion check, the VRAM budget and the loader all see one value.
+    if config.get("offload_layers") is None:
+        from core.training.offload_default import default_offload_layers
+        _plain_text_run = not (
+            config.get("is_decision") or config.get("is_embedding") or config.get("batch_members")
+        )
+        config["offload_layers"] = (
+            default_offload_layers(
+                full_finetuning = config.get("training_type", "LoRA/QLoRA")
+                not in ("LoRA/QLoRA", "Continued Pretraining"),
+                use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
+                is_dataset_audio = bool(config.get("is_dataset_audio")),
+                gpu_ids = config.get("resolved_gpu_ids"),
+            )
+            if _plain_text_run
+            else 0
+        )
+
     if config.get("offload_layers"):
         from utils.models.diffusion_lm import diffusion_lm_profile_for_model
 
@@ -5264,6 +5359,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     trainer = UnslothTrainer()
+    trainer.gguf_file = config.get("gguf_file") or None
+    trainer.lora_base_precision = config.get("lora_base_precision") or "default"
+    trainer.qat_scheme = config.get("qat_scheme") or None
+    trainer.full_finetuning_precision = config.get("full_finetuning_precision") or "default"
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
 
@@ -5531,7 +5630,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 actual_model_repo_id = config.get("actual_model_repo_id"),
                 model_revision = model_revision,
                 use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                offload_layers = config.get("offload_layers", 0),
+                offload_layers = config.get("offload_layers"),
                 prefetch_depth = config.get("prefetch_depth", 2),
                 offload_plan_shape = _offload_plan_shape(config),
             )
@@ -5600,7 +5699,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                         actual_model_repo_id = config.get("actual_model_repo_id"),
                         model_revision = model_revision,
                         use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                        offload_layers = config.get("offload_layers", 0),
+                        offload_layers = config.get("offload_layers"),
                         prefetch_depth = config.get("prefetch_depth", 2),
                         offload_plan_shape = _offload_plan_shape(config),
                     )
@@ -5805,6 +5904,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             warmup_ratio = config.get("warmup_ratio"),
             max_steps = max_steps if max_steps and max_steps > 0 else 0,
             save_steps = save_steps if save_steps and save_steps > 0 else 0,
+            save_total_limit = config.get("save_total_limit", 2),
             weight_decay = config.get("weight_decay", 0.001),
             random_seed = config.get("random_seed", 3407),
             packing = config.get("packing", False),
@@ -5985,6 +6085,34 @@ def _mlx_has_checkpoint_at_step(output_dir, step: int) -> bool:
     )
 
 
+def _prune_mlx_stop_checkpoints(trainer, output_dir, stop_step: int) -> None:
+    limit = getattr(getattr(trainer, "args", None), "save_total_limit", None)
+    if not limit or limit <= 0:
+        return
+
+    best_step = getattr(getattr(trainer, "state", None), "best_global_step", None)
+    protected_steps = {stop_step, best_step}
+    protected_count = 0
+    candidates = []
+    for checkpoint in Path(output_dir).glob("checkpoint-*"):
+        if checkpoint.is_symlink() or not checkpoint.is_dir():
+            continue
+        step = _checkpoint_state(checkpoint)
+        if step is None or checkpoint.name != f"checkpoint-{step}":
+            continue
+        if step in protected_steps:
+            protected_count += 1
+        else:
+            candidates.append((step, checkpoint))
+
+    remaining = max(0, limit - protected_count)
+    for _, checkpoint in sorted(candidates, reverse = True)[remaining:]:
+        try:
+            shutil.rmtree(checkpoint)
+        except OSError:
+            logger.warning("Failed to prune old MLX checkpoint %s", checkpoint, exc_info = True)
+
+
 def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
     """Writes a resume checkpoint for a stopped MLX run; True if the current step is covered."""
     step = int(getattr(trainer, "_global_step", 0) or 0)
@@ -6018,7 +6146,10 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
         logger.info("Saved stop checkpoint to %s", ckpt_dir)
     except Exception:
         logger.exception("Failed to write stop checkpoint under %s", output_dir)
-    return _mlx_has_checkpoint_at_step(output_dir, step)
+    checkpoint_valid = _mlx_has_checkpoint_at_step(output_dir, step)
+    if checkpoint_valid:
+        _prune_mlx_stop_checkpoints(trainer, output_dir, step)
+    return checkpoint_valid
 
 
 def _create_trainer_progress_callback(event_queue: Any) -> Callable[[TrainingProgress], None]:
@@ -6207,6 +6338,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
 
         ensure_real_packages("unsloth_zoo", "unsloth")
         from unsloth import FastSentenceTransformer, is_bfloat16_supported
+        from unsloth.optimizers.muon import build_training_args
         from sentence_transformers import (
             SentenceTransformerTrainer,
             SentenceTransformerTrainingArguments,
@@ -6643,21 +6775,25 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     elif warmup_steps_val is not None and warmup_steps_val > 0:
         training_args_kwargs["warmup_steps"] = warmup_steps_val
 
-    apply_save_strategy(training_args_kwargs, save_steps_val)
+    apply_save_strategy(training_args_kwargs, save_steps_val, config.get("save_total_limit", 2))
 
     if eval_dataset is not None:
         training_args_kwargs["eval_strategy"] = "steps"
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
-    args = SentenceTransformerTrainingArguments(**training_args_kwargs)
+    args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:
         total_steps = max_steps_val
     else:
         effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
-        steps_per_epoch = max(len_dataloader // gradient_accumulation_steps, 1)
+        steps_per_epoch = max(
+            len_dataloader // gradient_accumulation_steps
+            + int(len_dataloader % gradient_accumulation_steps > 0),
+            1,
+        )
         total_steps = steps_per_epoch * effective_epochs
 
     progress_callback = _create_embedding_progress_callback(

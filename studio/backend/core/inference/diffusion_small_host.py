@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 SMALL_HOST_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST"
 HOST_RAM_CHECK_ENV = "UNSLOTH_DIFFUSION_HOST_RAM_CHECK"
@@ -472,12 +473,23 @@ def small_host_ineligible(compute_dtype: Any, *, device: str) -> Optional[str]:
     return None
 
 
-def _converted_components(components: dict[str, StoredComponent]) -> dict[str, StoredComponent]:
-    """The components a dense load converts on the host: large bf16 ones."""
+def _converted_components(
+    components: dict[str, StoredComponent], compute: str = "float16"
+) -> dict[str, StoredComponent]:
+    """The components a dense load converts on the host: large bf16 ones, and a large float32 DiT when the compute
+    dtype is narrower (Z-Image Turbo)."""
     return {
         name: comp
         for name, comp in components.items()
-        if comp.dtype == "bfloat16" and comp.mib >= _STREAM_MIN_MIB
+        if comp.mib >= _STREAM_MIN_MIB
+        and (
+            comp.dtype == "bfloat16"
+            or (
+                comp.dtype == "float32"
+                and name in INT8_DENOISER_NAMES
+                and _itemsize(compute) < _itemsize(comp.dtype)
+            )
+        )
     }
 
 
@@ -527,7 +539,7 @@ def dense_load_fits(
     ``decide_small_host`` prices it (same conversion margin, reserve and commit rule). fits is None when host RAM is
     unreadable; True when nothing converts."""
     compute = _dtype_name(compute_dtype)
-    converted = _converted_components(components)
+    converted = _converted_components(components, compute)
     if not converted:
         return True, 0
     dense = _dense_mib(converted, compute)
@@ -568,7 +580,7 @@ def decide_small_host(
     if skip:
         return SmallHostDecision(False, skip)
     compute = _dtype_name(compute_dtype)
-    converted = _converted_components(components)
+    converted = _converted_components(components, compute)
     if not converted:
         return SmallHostDecision(False, "no large bf16 component to convert")
     dense = _dense_mib(converted, compute)
@@ -576,7 +588,7 @@ def decide_small_host(
     # (``prepare_streamed_encoder_`` converts the first parameter's owner on the host: 3.8 GB for Qwen3.5-9B); a DiT
     # lands as int8, or memory-mapped like an encoder
     route = sum(
-        c.mib // 2
+        c.mib // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES and not dense_denoiser
         else c.kept_fp32_mib * 4 // _itemsize(c.dtype) + _widened_embed_mib(c, compute)
         if n.startswith("text_encoder")
@@ -669,7 +681,7 @@ def _spill_choice(
     spill_free_mib: Optional[int],
 ) -> tuple[bool, int]:
     """(spill, host MiB of the spilled route). Auto only when the in-RAM route does not fit."""
-    dit = sum(c.mib // 2 for n, c in converted.items() if n in INT8_DENOISER_NAMES)
+    dit = sum(c.mib // _itemsize(c.dtype) for n, c in converted.items() if n in INT8_DENOISER_NAMES)
     if not dit or spill_free_mib is None or spill_disabled():
         return False, route
     # route holds a widened encoder embedding only; a same-width one joins here
@@ -823,7 +835,7 @@ def _int8_linear_class():
 
         def forward(self, x):
             # Eager-only: mutating a global int under Dynamo recompiles every call.
-            count = not torch.compiler.is_compiling()
+            count = not _thread_compiling()
             if self._int8_act_ok(x):
                 if count:
                     _INT8_ACT_COUNTS["int8_act"] += 1
@@ -862,13 +874,15 @@ def quantize_int8_weight_(
     keep_device: Any = "cpu",
     act_int8: bool = False,
     spill_dir: Any = None,
+    stored_dtype: Any = None,
 ) -> dict[str, int]:
     """Replace every large ``nn.Linear`` with per-row int8 weights in place, one Linear at a time (quantised on
     ``work_device``, stored on ``keep_device``); everything else casts to ``compute_dtype``. ``act_int8`` lets the
     new Linears run W8A8 where ``Int8WeightLinear`` allows it. ``spill_dir``: int8 weights go to an ``Int8Spill``
-    there (same bytes, file-backed)."""
+    there (same bytes, file-backed). ``stored_dtype`` float32: float32 parameters convert too."""
     import torch
 
+    sources = _source_dtypes(stored_dtype)
     cls = int8_linear_class()
     work = torch.device(work_device)
     keep = torch.device(keep_device)
@@ -912,7 +926,7 @@ def quantize_int8_weight_(
             if isinstance(sub, cls):
                 continue
             for pname, p in list(sub.named_parameters(recurse = False)):
-                if p.dtype == torch.bfloat16 and p.dtype != compute_dtype:
+                if p.dtype in sources and p.dtype != compute_dtype:
                     p.data = p.data.to(keep, compute_dtype)
                 elif p.device != keep:
                     p.data = p.data.to(keep)
@@ -924,23 +938,35 @@ def quantize_int8_weight_(
     return stats
 
 
+def _source_dtypes(stored_dtype: Any) -> tuple:
+    """Dtypes a routed component converts from: bf16, plus float32 for a float32-stored component."""
+    import torch
+    return (torch.bfloat16, torch.float32) if stored_dtype is torch.float32 else (torch.bfloat16,)
+
+
 def _keep_fp32_patterns(module: Any) -> tuple[str, ...]:
     pats = getattr(module, "_keep_in_fp32_modules", None) or ()
     strict = getattr(module, "_keep_in_fp32_modules_strict", None) or ()
     return tuple(str(p) for p in (*pats, *strict))
 
 
-def cast_resident_(module: Any, device: Any, compute_dtype: Any) -> None:
+def cast_resident_(
+    module: Any,
+    device: Any,
+    compute_dtype: Any,
+    stored_dtype: Any = None,
+) -> None:
     """Move ``module`` to ``device`` one tensor at a time, cast as the dense load would (fp32 for kept modules)."""
     import torch
 
+    sources = _source_dtypes(stored_dtype)
     dev = torch.device(device)
     keep = _keep_fp32_patterns(module)
     with torch.no_grad():
         for mname, sub in module.named_modules():
             want = torch.float32 if keep and any(k in mname for k in keep) else compute_dtype
             for pname, p in list(sub.named_parameters(recurse = False)):
-                dt = want if p.dtype == torch.bfloat16 else p.dtype
+                dt = want if p.dtype in sources else p.dtype
                 p.data = p.data.to(dev).to(dt)
             for bname, b in list(sub.named_buffers(recurse = False)):
                 if b is None:
@@ -1003,6 +1029,7 @@ def prepare_streamed_encoder_(
     module: Any,
     compute_dtype: Any,
     keep_mapping: bool = True,
+    stored_dtype: Any = None,
 ) -> int:
     """Layerwise-cast a memory-mapped bf16 encoder (or a denoiser kept dense, ``dense_denoiser``): Linear / Embedding
     weights keep their stored dtype, everything else converts now, including the owner of the first float parameter
@@ -1010,6 +1037,7 @@ def prepare_streamed_encoder_(
     import torch
     from diffusers.hooks import HookRegistry, apply_layerwise_casting
 
+    sources = _source_dtypes(stored_dtype)
     keep = _keep_fp32_patterns(module)
     streamable = (torch.nn.Linear, torch.nn.Embedding)
 
@@ -1022,18 +1050,33 @@ def prepare_streamed_encoder_(
     def _convert(sub: Any, want: Any) -> None:
         # fp32 buffers (RoPE ``inv_freq``) stay fp32, as in the dense load
         for pname, p in list(sub.named_parameters(recurse = False)):
-            if p.dtype == torch.bfloat16 and p.dtype != want:
+            if p.dtype in sources and p.dtype != want:
                 p.data = p.data.to(want)
         for bname, b in list(sub.named_buffers(recurse = False)):
             if b is not None and b.dtype == torch.bfloat16 and b.dtype != want:
                 sub._buffers[bname] = b.to(want)
 
     hook_cls = _mapped_cast_hook_class() if keep_mapping else None
-    first_owner = None
-    for pname, p in module.named_parameters():
-        if p.is_floating_point():
-            first_owner = pname.rpartition(".")[0]
-            break
+    floats = [
+        (pname.rpartition(".")[0], p)
+        for pname, p in module.named_parameters()
+        if p.is_floating_point()
+    ]
+    first_owner = floats[0][0] if floats else None
+    host_table = _host_table_owner(module) if keep_mapping and first_owner is not None else None
+    table_want = _want(first_owner) if first_owner is not None else None
+    if host_table is not None and host_table[0] == first_owner and table_want != torch.bfloat16:
+        # module.dtype reads the next float param once the table leaves
+        nxt = next(((o, p) for o, p in floats if o != first_owner), None)
+        if (
+            nxt is not None
+            and (_want(nxt[0]) if nxt[1].dtype == torch.bfloat16 else nxt[1].dtype) == table_want
+        ):
+            first_owner = nxt[0]
+        else:
+            host_table = None
+    else:
+        host_table = None
     streamed = 0
     with torch.no_grad():
         for mname, sub in module.named_modules():
@@ -1063,12 +1106,30 @@ def prepare_streamed_encoder_(
                 continue
             _convert(sub, want)
     if keep_mapping:
-        _host_token_table_(module)
+        if not _host_token_table_(module) and host_table is not None:
+            _convert(host_table[1], _want(host_table[0]))
         _host_resident_first_layer_(module)
     return streamed // _MIB
 
 
 HOST_TABLE_ATTR = "_unsloth_host_token_table"
+
+
+def _host_table_owner(module: Any) -> Optional[tuple[str, Any]]:
+    import torch
+
+    try:
+        emb = module.get_input_embeddings()
+    except Exception:  # noqa: BLE001
+        return None
+    if type(emb) is not torch.nn.Embedding or emb.max_norm is not None:
+        return None
+    table = emb._parameters.get("weight")
+    if table is None or table.device.type != "cpu" or table.dtype != torch.bfloat16:
+        return None
+    if sum(1 for m in module.modules() for p in m._parameters.values() if p is table) != 1:
+        return None
+    return next(((n, m) for n, m in module.named_modules() if m is emb), None)
 
 
 def _host_token_table_(module: Any) -> int:

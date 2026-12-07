@@ -21,14 +21,20 @@
   refusal stands.
 
 `load_in_4bit = True` is untouched.
+
+UNSLOTH_FP4_CACHE=1 keeps FP4 conversions on disk for later loads (UNSLOTH_FP4_CACHE_DIR); expert stacks are not cached.
 """
 
 import contextlib
 import contextvars
 import functools
+import glob
+import hashlib
 import inspect
+import json
 import os
 import types
+import uuid
 
 import torch
 
@@ -38,6 +44,7 @@ __all__ = [
     "onthefly_lowbit_load",
     "onthefly_fp4_loading",
     "onthefly_fp4_stats",
+    "onthefly_fp4_active",
 ]
 
 
@@ -85,7 +92,21 @@ _BNB8_KEPT = contextvars.ContextVar("unsloth_bnb8_kept", default = False)
 # Set while transformers 5 finalizes a load: it materializes missing / mismatched weights through setattr as
 # uninitialized storage and initializes them afterwards, so those stay dense until _finalize quantizes them.
 _DEFER = contextvars.ContextVar("unsloth_onthefly_fp4_defer", default = False)
-_STATS = {"linear": 0, "experts": 0, "skipped": 0, "late": 0}
+_STATS = {
+    "linear": 0,
+    "experts": 0,
+    "skipped": 0,
+    "late": 0,
+    "cache_hits": 0,
+    "cache_misses": 0,
+    "cache_writes": 0,
+    "cache_stale": 0,
+}
+
+
+def onthefly_fp4_active():
+    state = _ACTIVE.get()
+    return state.get("fmt") if isinstance(state, dict) else None
 
 
 def onthefly_fp4_stats(reset = False):
@@ -363,6 +384,8 @@ def _auto_8bit_common_reason(arguments, extra):
         return "load_in_16bit"
     if extra.get("float8_training", None) not in (None, False):
         return "float8_training"
+    if extra.get("gguf_packed", False) and extra.get("gguf_file", None):
+        return "gguf_packed"
     try:
         from ..precision.hardware import dtype_tag
     except Exception:
@@ -743,8 +766,16 @@ def _quantize_linear_(module, weight):
 
     fmt = module.__dict__["_unsloth_onthefly_fmt"]
     dtype = weight.dtype if weight.dtype in (torch.float16, torch.bfloat16) else torch.bfloat16
+    cache = module.__dict__.get("_unsloth_fp4_cache")
+    name = module.__dict__.get("_unsloth_onthefly_name")
     with torch.no_grad():
-        packed, scale, global_scale = fp4_quantize_weight(weight.detach(), fmt)
+        hit = cache.get(name, weight) if cache is not None and name is not None else None
+        if hit is not None:
+            packed, scale, global_scale = hit
+        else:
+            packed, scale, global_scale = fp4_quantize_weight(weight.detach(), fmt)
+            if cache is not None and name is not None:
+                cache.put(name, weight, packed, scale, global_scale)
     params = module._parameters
     for key, value in (
         ("weight_packed", packed),
@@ -828,7 +859,205 @@ def _quantize_expert_stacks(experts, fmt):
     return count
 
 
-def _prepare(model, fmt):
+FP4_CACHE_ENV = "UNSLOTH_FP4_CACHE"
+FP4_CACHE_DIR_ENV = "UNSLOTH_FP4_CACHE_DIR"
+_FP4_CACHE_DEFAULT = "0"
+_FP4_CACHE_VERSION = 1
+_FP4_CACHE_PART_BYTES = 1 << 30
+_FP4_CACHE_WARNED = set()
+
+
+def _cache_warn(message):
+    if message in _FP4_CACHE_WARNED:
+        return
+    _FP4_CACHE_WARNED.add(message)
+    print(f"Unsloth: FP4 conversion cache: {message}; quantizing instead.")
+
+
+def _fp4_cache_enabled():
+    value = os.environ.get(FP4_CACHE_ENV, _FP4_CACHE_DEFAULT).strip().lower()
+    return value not in ("0", "off", "false", "no", "")
+
+
+def _fp4_cache_root():
+    root = os.environ.get(FP4_CACHE_DIR_ENV)
+    if root:
+        return root
+    try:
+        from huggingface_hub import constants
+        home = constants.HF_HOME
+    except Exception:
+        home = os.environ.get("HF_HOME") or os.path.join(
+            os.path.expanduser("~"), ".cache", "huggingface"
+        )
+    return os.path.join(home, "unsloth_fp4_cache")
+
+
+def _checkpoint_identity(model, args, kwargs):
+    # An explicit state_dict is not the checkpoint the config names: never cache it.
+    state_dict = kwargs["state_dict"] if "state_dict" in kwargs else (args[0] if args else None)
+    if state_dict is not None:
+        return None
+    files = kwargs.get("checkpoint_files")
+    if files is None and len(args) >= 2:
+        files = args[1]
+    if isinstance(files, (list, tuple)) and files and all(isinstance(f, str) for f in files):
+        out = []
+        for f in files:
+            st = os.stat(f)
+            out.append((os.path.realpath(f), st.st_size, st.st_mtime_ns))
+        return sorted(out)
+    config = getattr(model, "config", None)
+    commit = getattr(config, "_commit_hash", None)
+    name = getattr(config, "_name_or_path", None)
+    if commit and name:
+        return [name, commit]
+    return None
+
+
+def _weight_guard(weight):
+    """amax, sum and abs sum in float32, reduced without a float32 copy of the weight."""
+    return torch.stack(
+        (
+            torch.linalg.vector_norm(weight, float("inf"), dtype = torch.float32),
+            weight.sum(dtype = torch.float32),
+            torch.linalg.vector_norm(weight, 1, dtype = torch.float32),
+        )
+    ).cpu()
+
+
+class _FP4CacheParts:
+    """Directory keyed by checkpoint identity; every hit is rechecked against the incoming weight (_weight_guard)."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.index = {}
+        self.dtypes = {}
+        self.new = {}
+        self.new_meta = {}
+        self.new_bytes = 0
+        self.broken = False
+        from safetensors import safe_open
+
+        paths = glob.glob(os.path.join(directory, "part-*.safetensors"))
+        for path in sorted(paths, key = lambda p: (os.path.getmtime(p), p)):  # newer parts win
+            try:
+                handle = safe_open(path, framework = "pt", device = "cpu")
+                meta = handle.metadata() or {}
+                names = json.loads(meta.get("unsloth_fp4_entries", "{}"))
+            except Exception as exc:
+                _cache_warn(f"could not read {path} ({exc})")
+                continue
+            for name, dtype in names.items():
+                self.index[name] = handle
+                self.dtypes[name] = dtype
+
+    @classmethod
+    def open(cls, model, fmt, args, kwargs):
+        if not _fp4_cache_enabled():
+            return None
+        try:
+            identity = _checkpoint_identity(model, args, kwargs)
+            if identity is None:
+                return None
+            from unsloth.kernels import fp4_quantize as fq
+
+            method = (
+                fq.nvfp4_weight_quant_method(None)
+                if fmt == "nvfp4"
+                else fq.mxfp4_weight_quant_method(None)
+            )
+            with open(fq.__file__, "rb") as f:
+                source = hashlib.sha256(f.read()).hexdigest()
+            key = json.dumps([_FP4_CACHE_VERSION, fmt, method, source, identity], default = str)
+            directory = os.path.join(
+                _fp4_cache_root(), hashlib.sha256(key.encode()).hexdigest()[:32]
+            )
+            return cls(directory)
+        except Exception as exc:
+            _cache_warn(f"disabled for this load ({type(exc).__name__}: {exc})")
+            return None
+
+    def get(self, name, weight):
+        handle = self.index.get(name)
+        if handle is None or self.broken:
+            _STATS["cache_misses"] += 1
+            return None
+        try:
+            N, K = weight.shape
+            guard = handle.get_tensor(f"{name}.guard")
+            packed = handle.get_tensor(f"{name}.packed")
+            scale = handle.get_tensor(f"{name}.scale")
+            global_scale = handle.get_tensor(f"{name}.global_scale")
+            mine = _weight_guard(weight)
+            if (
+                self.dtypes.get(name) != str(weight.dtype)
+                or tuple(packed.shape) != (N, K // 2)
+                or packed.dtype != torch.uint8
+                or scale.shape[0] != N
+                or guard[0].item() != mine[0].item()
+                or abs(guard[1].item() - mine[1].item()) > 1e-5 * max(mine[2].item(), 1e-30)
+                or abs(guard[2].item() - mine[2].item()) > 1e-5 * max(mine[2].item(), 1e-30)
+            ):
+                _STATS["cache_stale"] += 1
+                _STATS["cache_misses"] += 1
+                return None
+            device = weight.device
+            out = (packed.to(device), scale.to(device), global_scale.to(device))
+        except Exception as exc:
+            _cache_warn(f"could not read the entry for {name} ({type(exc).__name__}: {exc})")
+            self.broken = True
+            _STATS["cache_misses"] += 1
+            return None
+        _STATS["cache_hits"] += 1
+        return out
+
+    def put(self, name, weight, packed, scale, global_scale):
+        try:
+            tensors = {
+                f"{name}.guard": _weight_guard(weight),
+                f"{name}.packed": packed.detach().cpu(),
+                f"{name}.scale": scale.detach().cpu(),
+                f"{name}.global_scale": global_scale.detach().cpu().reshape(-1),
+            }
+        except Exception as exc:
+            _cache_warn(f"could not stage {name} ({type(exc).__name__}: {exc})")
+            return
+        self.new.update(tensors)
+        self.new_meta[name] = str(weight.dtype)
+        self.new_bytes += sum(t.numel() * t.element_size() for t in tensors.values())
+        if self.new_bytes >= _FP4_CACHE_PART_BYTES:
+            self.flush()
+
+    def flush(self):
+        if not self.new:
+            return
+        tensors, meta = self.new, self.new_meta
+        self.new, self.new_meta, self.new_bytes = {}, {}, 0
+        tmp = None
+        try:
+            from safetensors.torch import save_file
+
+            os.makedirs(self.directory, exist_ok = True)
+            path = os.path.join(self.directory, f"part-{uuid.uuid4().hex}.safetensors")
+            tmp = path + ".tmp"
+            save_file(tensors, tmp, metadata = {"unsloth_fp4_entries": json.dumps(meta)})
+            os.replace(tmp, path)
+            _STATS["cache_writes"] += len(meta)
+        except Exception as exc:
+            _cache_warn(f"could not write to {self.directory} ({type(exc).__name__}: {exc})")
+            if tmp is not None:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
+
+def _prepare(
+    model,
+    fmt,
+    cache = None,
+):
     """Before the weights load (model on meta): mark the Linears and expert stacks to quantize."""
     skip = _skip_names() + _architecture_skips(getattr(model, "config", None))
     structural = _structural_skips(model)
@@ -851,6 +1080,9 @@ def _prepare(model, fmt):
                 continue
             module.__class__ = _PendingFP4Linear
             module.__dict__["_unsloth_onthefly_fmt"] = fmt
+            module.__dict__["_unsloth_onthefly_name"] = name
+            if cache is not None:
+                module.__dict__["_unsloth_fp4_cache"] = cache
             marked.append(module)
             continue
         params = module._parameters
@@ -894,6 +1126,8 @@ def _finalize(model, fmt):
     (not through setattr) are quantized now, layer by layer; still-meta ones go back to nn.Linear."""
     _UnslothNVFP4Linear, _patch_peft, _forward = _routed_linear_parts()
     count = 0
+    pending = skipped = 0
+    caches = {}
     for module in model.modules():
         if getattr(module, "_unsloth_fp4_pending_experts", False):
             _maybe_quantize_experts(module)
@@ -908,6 +1142,10 @@ def _finalize(model, fmt):
             continue
         if type(module) is not _PendingFP4Linear:
             continue
+        pending += 1
+        cache = module.__dict__.get("_unsloth_fp4_cache")
+        if cache is not None:
+            caches[id(cache)] = cache
         params = module._parameters
         if "weight_packed" not in params:
             weight = params.get("weight")
@@ -924,10 +1162,15 @@ def _finalize(model, fmt):
             else:
                 module.__class__ = torch.nn.Linear
                 module.__dict__.pop("_unsloth_onthefly_fmt", None)
+                module.__dict__.pop("_unsloth_onthefly_name", None)
+                module.__dict__.pop("_unsloth_fp4_cache", None)
                 _STATS["skipped"] += 1
+                skipped += 1
                 continue
         params.pop("weight", None)
         module.__dict__.pop("_unsloth_onthefly_fmt", None)
+        module.__dict__.pop("_unsloth_onthefly_name", None)
+        module.__dict__.pop("_unsloth_fp4_cache", None)
         module.__class__ = _UnslothNVFP4Linear
         module.forward = _forward.__get__(module)
         # No compressed-tensors scheme here: PEFT merges / SVD inits decode with Unsloth's own kernels.
@@ -935,8 +1178,17 @@ def _finalize(model, fmt):
         module._unsloth_onthefly_fp4 = True
         module._register_state_dict_hook(_dense_state_dict_hook)
         count += 1
+    for cache in caches.values():
+        cache.flush()
     if count:
         _patch_peft()
+    if skipped:
+        import warnings
+        warnings.warn(
+            f"Unsloth: load_in_4bit = '{fmt}' quantized {count} of {pending} Linear layers; {skipped} were not on "
+            f"a GPU when the load finished (meta / CPU / sharded loading) and stay 16 bit.",
+            stacklevel = 2,
+        )
     _STATS["linear"] += count
     experts = sum(1 for m in model.modules() if m.__dict__.get("_unsloth_onthefly_fp4_experts"))
     # Linears + expert modules quantized here: save_pretrained keys on it.
@@ -1084,7 +1336,12 @@ def _install_hooks():
     )
     finalize_raw = PreTrainedModel.__dict__.get("_finalize_model_loading")
 
-    def _around(model, call):
+    def _around(
+        model,
+        call,
+        args = (),
+        kwargs = None,
+    ):
         state = _ACTIVE.get()
         if state is None or getattr(model, "config", None) is None:
             return call()
@@ -1097,7 +1354,8 @@ def _install_hooks():
                 )
                 state["warned"] = True
             return call()
-        _prepare(model, state["fmt"])
+        cache = _FP4CacheParts.open(model, state["fmt"], args, kwargs or {})
+        _prepare(model, state["fmt"], cache)
         state["prepared"] = state.get("prepared", 0) + 1
         warmup = mu.__dict__.get("caching_allocator_warmup")
         # The warmup reserves the whole 16-bit model on the GPU up front, the copy this load avoids.
@@ -1126,13 +1384,13 @@ def _install_hooks():
 
         @functools.wraps(original_fn)
         def _load_pretrained_model(cls, model, *args, **kwargs):
-            return _around(model, lambda: original_fn(cls, model, *args, **kwargs))
+            return _around(model, lambda: original_fn(cls, model, *args, **kwargs), args, kwargs)
 
     else:
 
         @functools.wraps(original_fn)
         def _load_pretrained_model(model, *args, **kwargs):
-            return _around(model, lambda: original_fn(model, *args, **kwargs))
+            return _around(model, lambda: original_fn(model, *args, **kwargs), args, kwargs)
 
     _load_pretrained_model.__wrapped__ = original_fn
     PreTrainedModel._load_pretrained_model = (

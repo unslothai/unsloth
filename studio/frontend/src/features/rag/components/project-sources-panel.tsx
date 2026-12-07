@@ -26,9 +26,9 @@ import {
 import { LinkedFoldersManager } from "./linked-folders-manager";
 import { ProjectSourceChip } from "./project-source-chip";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
 } from "./source-drop-policy";
 import {
   type RagUploadItem,
@@ -87,7 +87,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     openFolderPicker(({ files: supported, truncated }) => {
       if (supported.length === 0) {
         toast.info("No supported files in that folder", {
-          description: SUPPORTED_SOURCES_HINT,
+          description: SUPPORTED_LIBRARY_SOURCES_HINT,
         });
         return;
       }
@@ -98,7 +98,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
         });
       }
       handleItems(fileItems(supported));
-    }, isSupportedSourceName);
+    }, isSupportedLibrarySourceName);
   }, [handleItems]);
 
   const groups = useMemo(() => groupByLinkedFolder(documents), [documents]);
@@ -149,7 +149,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
   } = useNativeFileDrop({
     onFiles: handleFiles,
     onNativeIntents: handleNativeIntents,
-    accept: RAG_SOURCE_UPLOAD_ACCEPT,
+    accept: RAG_LIBRARY_UPLOAD_ACCEPT,
     folders: true,
   });
 
@@ -174,7 +174,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
         ref={fileInputRef}
         type="file"
         multiple={true}
-        accept={RAG_SOURCE_UPLOAD_ACCEPT}
+        accept={RAG_LIBRARY_UPLOAD_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
@@ -202,7 +202,8 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
               Give this project context
             </p>
             <p className="max-w-sm text-sm text-muted-foreground">
-              Add documents, spreadsheets, slides, e-books, email, text or code.
+              Add documents, spreadsheets, slides, e-books, email, text, code,
+              images or videos.
               Every chat in this project can use them.
             </p>
           </div>

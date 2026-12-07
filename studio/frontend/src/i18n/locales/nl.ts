@@ -131,6 +131,10 @@ export const nl = {
     removeFromMessage: "Verwijderen uit bericht",
   },
   browser: {
+    lanGrant: {
+      title: "Deze site in het privénetwerk toestaan?",
+      description: "Browsergebruik kan {origin} in dit tabblad lezen en bedienen. De toegang stopt wanneer je de site verlaat of het tabblad sluit.",
+    },
     drafts: {
       title: "Pagina met ingevoerde tekst ontladen?",
       description:
@@ -696,6 +700,12 @@ export const nl = {
       clearDataFailed: "Kan sitegegevens niet wissen. Probeer het opnieuw.",
     },
   },
+  toolApproval: {
+    sandboxed: "Blijft in de OS-sandbox. Ziet alleen: {paths}.",
+    sandboxedNoPaths: "Blijft in de OS-sandbox. De genoemde paden blijven verborgen.",
+    readOnly: "{path} (alleen lezen)",
+    writable: "{path} (schrijfbaar)",
+  },
   computerUse: {
     label: "Computergebruik",
     pill: "Computer",
@@ -834,8 +844,6 @@ export const nl = {
       "Opdracht gekopieerd. Voer deze uit in een terminal op de computer waarop Unsloth draait en schakel daarna over naar Hoog.",
     ownerOnly:
       "Alleen de eigenaar kan deze installeren, vanaf de computer waarop Unsloth draait.",
-    windowsNote:
-      "Vereist na elke herstart een stap als beheerder. MXC is een preview, geen beveiligingsgrens.",
     running:
       "Bezig met instellen. Sta het verzoek om je wachtwoord of beheerdersrechten toe op de computer waarop Unsloth draait…",
     succeeded: "De OS-sandbox is klaar. Sandbox Hoog is ingeschakeld.",
@@ -848,6 +856,15 @@ export const nl = {
     retry: "Opnieuw proberen",
     keepsRunning:
       "Als je dit sluit, wordt het instellen niet gestopt. Het resultaat wordt weergegeven in Instellingen > Beveiliging.",
+    close: "Sluiten",
+    limitsNote:
+      "Beperkt Python en Terminal tot de chatmap door de mapmachtigingen tijdelijk te wijzigen terwijl een tool wordt uitgevoerd.",
+    adminHint: "Vereist toestemming van een beheerder. Die is na elke herstart opnieuw nodig.",
+    manualToggle: "Handmatig uitvoeren",
+    stepAdmin: "Open Terminal met beheerdersrechten",
+    stepPaste:
+      "Kopieer de onderstaande opdracht, plak deze in het geopende Terminal-venster en voer de opdracht uit.",
+    stepReturn: "Ga terug naar dit scherm en kies Hoog",
   },
   composerSettings: {
     shareDraft: "Concepten delen tussen chats",
@@ -978,6 +995,29 @@ export const nl = {
     tools: "Tools ({count})",
     messages: "Berichten",
     free: "Vrij",
+    systemPrompt: "Systeemprompt",
+    memoryFacts: "Opgeslagen herinneringen",
+    skillCatalog: "Vaardighedencatalogus",
+    mcpTools: "MCP-tools ({count})",
+    otherTools: "Andere tools ({count})",
+    replySpace: "Gereserveerd voor antwoord",
+    availableBeforeCompaction: "Vrij vóór inkorting",
+    deferredMcp: "Uitgestelde MCP-tools",
+    connectors: "MCP-verbindingen",
+    memoryTitle: "Geheugen in deze chat",
+    memoryLabel: "Geheugen gebruiken",
+    memoryThreadDisabled: "Het geheugen staat uit.",
+    memorySettingsDisabled: "Het geheugen staat uit in Instellingen.",
+    memoryTemporary: "Het geheugen staat uit in tijdelijke chats.",
+    memoryUnsaved: "Het geheugen is beschikbaar nadat deze chat is opgeslagen.",
+    memoryPersonal: "Persoonlijk",
+    memoryProject: "Project",
+    memorySavedHere: "Opgeslagen vanuit dit gesprek ({count})",
+    memoryNoneSavedHere: "Geen van de huidige herinneringen is voor het laatst vanuit dit gesprek opgeslagen.",
+    memoryNone: "Er zijn nog geen opgeslagen herinneringen voor dit gesprek.",
+    memoryOmitted: "Weggelaten herinneringen vanwege de contextlimiet ({count})",
+    memoryLoadFailed: "Het chatgeheugen kon niet worden geladen.",
+    memorySaveFailed: "Het chatgeheugen kon niet worden opgeslagen.",
     compactsAt: "Wordt automatisch gecomprimeerd bij {tokens} tokens",
     waitForResponse: "Wacht tot het huidige antwoord klaar is",
     noModel: "Laad een model om /context te gebruiken",
@@ -1540,6 +1580,99 @@ export const nl = {
       connections: "Verbindingen",
       dataAccess: "Gegevens & toegang",
     },
+    importExport: {
+      title: "Importeren en exporteren",
+      description:
+        "Importeer chats en projecten uit andere apps in Unsloth en exporteer je eigen chats en projecten om ze overal te gebruiken.",
+      syncSection: "Automatische synchronisatie",
+      keepInSync: "Geïmporteerde inhoud synchroniseren",
+      syncOn: "Controleert de bronapps elke {minutes} min en wanneer Unsloth start.",
+      syncPaused: "Synchronisatie gepauzeerd. Je selectie is opgeslagen.",
+      syncSaveFailed: "De automatische synchronisatie kon niet worden gewijzigd.",
+      contentToSync: "Te synchroniseren inhoud",
+      contentAfterFirstImport: "Beschikbaar na je eerste import",
+      customize: "Aanpassen",
+      customizeTitle: "Te synchroniseren inhoud",
+      customizeDescription:
+        "Kies welke projecten je wilt blijven synchroniseren. Nieuwe projecten worden meegenomen totdat je synchronisatie ervoor uitschakelt.",
+      selectionSaved: "Je selectie voor synchronisatie vanuit {source} is opgeslagen.",
+      fromAppsSection: "Importeren uit een andere app",
+      fromAppsDescription:
+        "Deze apps zijn op deze computer gevonden. Controleer vóór het importeren wat je wilt overnemen.",
+      lastImported: "Laatst geïmporteerd: {when}",
+      reviewFirst: "Beschikbare items controleren vóór het importeren",
+      recents: "Chats buiten projecten",
+      chatCount: "{count} chats",
+      chatCountOne: "1 chat",
+      nothingFound: "Geen gesprekken van {source} gevonden.",
+      saveSelection: "Opslaan",
+      unslothRow: "Een andere installatie van Unsloth",
+      otherApps: "Andere apps",
+      selectTitle: "Selecteer items om te importeren",
+      selectDescription:
+        "Kies wat je uit {source} wilt overnemen. Je bestaande chats en instellingen blijven behouden.",
+      toolsSetup: "Tools en configuratie",
+      mcpServersShort: "MCP-servers",
+      instructions: "Instructies",
+      instructionsDetail: "{path} aan het geheugen van Unsloth toevoegen",
+      instructionsAlready: "Staat al in het geheugen van Unsloth",
+      instructionsInfo:
+        "De instructies worden toegevoegd aan je geheugen onder Instellingen > Personalisatie. Unsloth leest ze in elke chat. Je kunt ze daar bewerken of verwijderen.",
+      mcpServers: "MCP-servers ({count})",
+      mcpServersInfo:
+        "De servers worden uitgeschakeld toegevoegd aan de lijst met MCP-servers in Unsloth. Elke server werkt pas wanneer je deze inschakelt.",
+      mcpAlready: "Al toegevoegd",
+      projects: "Projecten ({count})",
+      projectsDetail: "Je bestaande projectmappen gebruiken",
+      projectsInfo:
+        "Elke map die je voor chats gebruikte, wordt een Unsloth-project. Projecten die je niet aanvinkt, worden ook niet automatisch gesynchroniseerd.",
+      chatSessions: "Chatsessies ({count})",
+      chatSessionsDetail: "Gesprekken in de geselecteerde projecten",
+      chatSessionsRecents: "Recente chats worden toegevoegd aan ‘Recent’",
+      chatSessionsInfo:
+        "Inclusief berichten, toolaanroepen met hun resultaten en geplakte afbeeldingen. Bij opnieuw importeren wordt alleen nieuwe inhoud toegevoegd.",
+      importToUnsloth: "Importeren in Unsloth",
+      setupImported: "Configuratie geïmporteerd uit {source}.",
+      addedInstructions: "Instructies toegevoegd aan het geheugen.",
+      addedMcpServer: "1 MCP-server toegevoegd en uitgeschakeld gelaten.",
+      addedMcpServers: "{count} MCP-servers toegevoegd en uitgeschakeld gelaten.",
+      notFound: "Er zijn op deze computer geen chats van {source} gevonden.",
+      fromFileSection: "Importeren uit bestanden",
+      importFiles: "Bestanden…",
+      importFolder: "Map…",
+      batchProgress: "Chats importeren: bestand {file} van {files}, tot nu toe {count} chats…",
+      batchDone: "{count} gesprekken uit {files} bestanden geïmporteerd naar ‘Recent’.",
+      batchNone: "Er zijn geen gesprekken geïmporteerd.",
+      batchNothing: "Deze map bevat geen JSON-, JSONL-, NDJSON-, CSV-, Markdown- of ZIP-bestanden.",
+      batchFailedChats: "{count} gesprekken konden niet worden opgeslagen.",
+      batchFailedChatsOne: "1 gesprek kon niet worden opgeslagen.",
+      batchEmptyFiles: "{count} bestanden bevatten geen gesprekken.",
+      batchEmptyFilesOne: "1 bestand bevatte geen gesprekken.",
+      batchUnreadable: "{count} bestanden konden niet worden gelezen ({names}).",
+      batchUnreadableOne: "1 bestand kon niet worden gelezen ({names}).",
+      batchPartial:
+        "De verwerking van {count} bestanden is onderbroken. De chats die al waren verwerkt, zijn geïmporteerd ({names}).",
+      batchPartialOne:
+        "De verwerking van 1 bestand is onderbroken. De chats die al waren verwerkt, zijn geïmporteerd ({names}).",
+      exportSection: "Exporteren",
+      exportChoose: "Kies wat je wilt exporteren",
+      exportChooseDescription:
+        "Selecteer projecten, gearchiveerde chats, een periode en een indeling.",
+      exportTitle: "Selecteer items om te exporteren",
+      exportDescription: "Kies wat er in de download komt. Er verandert niets in Unsloth.",
+      exportProjectsDetail: "Projecten en chats buiten projecten",
+      exportArchived: "Gearchiveerde chats ({count})",
+      exportArchivedDetail: "Chats opnemen die je hebt gearchiveerd",
+      exportRange: "Periode",
+      exportRange_all: "Alle datums",
+      exportRange_week: "Afgelopen 7 dagen",
+      exportRange_month: "Afgelopen 30 dagen",
+      exportRange_year: "Afgelopen 12 maanden",
+      exportFormat: "Indeling",
+      exportMerged: "Alle chats in één bestand plaatsen",
+      exportOne: "1 chat exporteren",
+      exportCount: "{count} chats exporteren",
+    },
     tabs: {
       sandbox: "Beveiliging",
       accounts: "Accounts",
@@ -1551,7 +1684,7 @@ export const nl = {
       personalization: "Personalisatie",
       voice: "Spraak",
       connections: "Verbindingen",
-      data: "Gegevens",
+      data: "Gegevens & archief",
       knowledge: "Kennis",
       apiKeys: "API",
       remoteLan: "Extern en LAN",
@@ -1559,6 +1692,7 @@ export const nl = {
       keyboardShortcuts: "Sneltoetsen",
       debugging: "Logboeken",
       about: "Over",
+      importExport: "Importeren en exporteren",
     },
     keyboardShortcuts: {
       title: "Sneltoetsen",
@@ -3092,6 +3226,14 @@ export const nl = {
           "Opent een klein paneel wanneer er API-verkeer binnenkomt.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Processorbelasting over alle cores.",
+        ramHint: "Systeemgeheugen in gebruik, van het totaal.",
+        swapHint: "Geheugen dat naar schijf is verplaatst omdat het RAM vol raakte. Veel gebruik vertraagt modellen.",
+        vramHint: "GPU-geheugen in gebruik, van het totaal.",
+        gpuLoadHint: "Hoe druk de GPU is.",
+        temperatureHint: "GPU-temperatuur. Een te hete kaart wordt trager.",
+        powerHint: "Vermogen dat de GPU opneemt, ten opzichte van de limiet.",
         disk: "Schijf",
         modelsDisk: "Modellenschijf",
         vram: "VRAM",
@@ -3290,6 +3432,16 @@ export const nl = {
           "Waar gedownloade modellen worden opgeslagen. Wijzig dit om modellen buiten je systeemschijf te houden. Geldt alleen voor nieuwe downloads. Modellen die je al hebt, blijven waar ze zijn.",
         modelsFolderKeywords:
           "modellenmap map directory pad locatie downloaden downloads cache opslag schijf station verplaatsen hugging face",
+        projectsFolder: {
+          label: "Standaardlocatie voor nieuwe projecten",
+          description: "Hier worden werkruimten voor nieuwe projecten aangemaakt. Bestaande projecten blijven op hun huidige locatie.",
+          chooseTitle: "Projectmap kiezen",
+          chooseAction: "Gebruiken voor nieuwe projecten",
+          saved: "Projectmap bijgewerkt",
+          loadError: "Kan de projectmap niet laden",
+          saveError: "Kan de projectmap niet bijwerken",
+          keywords: "Projectmap projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Alleen nieuwe downloads",
         environmentManaged: "Beheerd door de omgevingsvariabele {variable}.",
         locationFree: "{free} vrij",
@@ -3805,6 +3957,16 @@ export const nl = {
       sourceUpToDate: "{source}-gesprekken zijn al up-to-date.",
       importedSourcePartial:
         "Sommige {source}-gesprekken konden niet worden geïmporteerd.",
+      importFromUnsloth: "Importeren uit een andere Unsloth-installatie",
+      importFromUnslothDescription:
+        "Voeg chats en projecten samen uit een andere Unsloth-installatie, zoals een oudere of een kopie van een andere computer.",
+      importFromUnslothDialogDescription:
+        "Chats en projecten worden naast die van jou gekopieerd. Dezelfde map opnieuw importeren voegt alleen toe wat nieuw is.",
+      importFromUnslothFolder: "Unsloth-map",
+      importFromUnslothFolderHint:
+        "De map die studio.db bevat, meestal .unsloth/studio in de thuismap van de andere installatie.",
+      importFromUnslothFound: "Gevonden op deze computer",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Chatgeschiedenis wissen",
       clearHistoryDescription: "Chatgeschiedenis van dit apparaat verwijderen.",
       clearAction: "Wissen",
@@ -3927,7 +4089,7 @@ export const nl = {
           "Hiermee worden {count} gearchiveerde chats en hun berichten definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
         deleting: "Verwijderen...",
       },
-      title: "Gegevens",
+      title: "Gegevens & archief",
       backToData: "Terug naar Gegevens",
       exportFailed: "Kan chats niet exporteren",
       description:
@@ -4587,6 +4749,7 @@ export const nl = {
       advancedSettings: "Geavanceerde instellingen",
       defaultAdvancedSettings: "Standaard",
       nonDefaultAdvancedSettings: "{count} niet-standaard",
+      ggufQuant: "GGUF-kwantisatie",
     },
     datasetPicker: {
       noun: "datasets",
@@ -4642,7 +4805,10 @@ export const nl = {
       reasonTypeMismatch:
         "Dit model past niet bij het trainingstype dat in de vorige stap is geselecteerd.",
       reasonEmptyId: "Voer een model-ID of lokaal modelpad in.",
-      reasonGguf: "GGUF-modellen kunnen niet worden gebruikt voor training.",
+      reasonGguf:
+        "Alleen een GGUF die al op dit apparaat is gedownload, kan worden getraind. Download deze eerst in Chat.",
+      reasonGgufNeedsLora:
+        "Trainen op een GGUF traint een LoRA op de eigen gewichten van de GGUF. Kies LoRA als trainingsmethode.",
       reasonAdapter:
         "Adapteruitvoer kan niet worden gebruikt als basismodel voor training.",
       reasonNotTrainable: "Dit model op het apparaat kan niet worden getraind.",
@@ -4932,6 +5098,8 @@ export const nl = {
       drafterDraftSteps: "Draft-tokens",
       maxSteps: "Max. stappen",
       epochs: "Epochs",
+      modelDefaultsReplacedEdits:
+        "Aanbevolen instellingen voor {model} toegepast. Vervangen: {fields}.",
       useMaxSteps: "Max. stappen gebruiken",
       useEpochs: "Epochs gebruiken",
       stepGuidancePass: "Ongeveer {steps} stappen is één doorgang over je {rows} rijen bij een effectieve batch van {batch}.",
@@ -4979,7 +5147,7 @@ export const nl = {
       memory: "Geheugen",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "Optimalisatiealgoritme. 8-bit varianten verminderen het geheugengebruik. Fused wordt aanbevolen voor visiemodellen.",
+        "Optimalisatiealgoritme. 8-bit varianten verminderen het geheugengebruik. Fused wordt aanbevolen voor visiemodellen. Lion en AdEMAMix hebben meestal een lagere learning rate nodig dan AdamW.",
       optimizerTooltipMlx:
         "Optimalisatiealgoritme. AdamW is de standaard. Lion gebruikt minder geheugen, maar heeft meestal een lagere leersnelheid nodig.",
       lrScheduler: "LR-scheduler",
@@ -4988,14 +5156,24 @@ export const nl = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineair",
         cosine: "Cosinus",
+        constantWithWarmup: "Constant + opwarmen",
+        constant: "Constant",
       },
       batchSize: "Batchgrootte",
       batchSizeTooltip:
@@ -5012,6 +5190,10 @@ export const nl = {
       saveSteps: "Opslagstappen",
       saveStepsTooltip:
         "Sla elke N stappen een checkpoint op. 0 om uit te schakelen.",
+      keepLatestCheckpoints: "Aantal checkpoints beperken",
+      keepLatestCheckpointsTooltip:
+        "Bewaart het opgegeven aantal nieuwste checkpoints en verwijdert oudere. Schakel dit uit om alle checkpoints te bewaren.",
+      checkpointLimit: "Aantal te bewaren checkpoints",
       evalSteps: "Evaluatiestappen",
       evalStepsTooltip:
         "Fractie van het totale aantal trainingsstappen tussen evaluaties (0-1). Stel in op 0 om evaluatie uit te schakelen. Bijv. 0,01 = evalueer elke 1% van de stappen.",
@@ -5025,6 +5207,20 @@ export const nl = {
         "Houd decoderlagen in het systeem-RAM en stream elke laag naar de GPU vlak voordat die wordt uitgevoerd, zodat een model dat groter is dan je VRAM met LoRA kan trainen. Automatisch besteedt zo weinig mogelijk lagen uit; een aantal besteedt precies zoveel lagen uit. Vereist gradient checkpointing.",
       offloadOff: "Uit",
       offloadAuto: "Automatisch",
+      ggufInt8Base: "GGUF-int8-basis",
+      ggufInt8BaseTooltip: "LoRA op een GGUF-bestand: de bevroren basisgewichten draaien als int8 voor snellere training. Op één GPU gaan de GGUF-gewichten tijdens het trainen naar het systeem-RAM, zodat de GPU er ongeveer 1 byte per gewicht voor in de plaats houdt; met meerdere GPU's, of te weinig vrij RAM, gebruikt het ongeveer 1 byte extra VRAM per gewicht. Auto zet het aan waar het sneller is gemeten en de kopie in het vrije VRAM past.",
+      ggufInt8On: "Aan",
+      loraBasePrecision: "LoRA-basisprecisie",
+      loraBasePrecisionTooltip: "Kwantiseert de bevroren basisgewichten tijdens het laden van het 16-bits model, in plaats van 4-bits QLoRA. FP8 LoRA houdt een 16-bits basis en voert de matrixvermenigvuldigingen uit in FP8 (NVIDIA L4 / RTX 40 of nieuwer). FP8 en FP8 block slaan de gewichten op in FP8 (H100 of nieuwer). NVFP4 en MXFP4 slaan ze op in 4 bits. Alleen LoRA; zet QAT uit.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Kwantisatiebewust trainen: simuleert dit gekwantiseerde formaat tijdens het trainen, zodat het model nauwkeurig blijft na export in dat formaat. Traint op een 16-bits basis en gebruikt dus meer VRAM dan QLoRA.",
+      fullFinetuningPrecision: "Precisie van volledige finetuning",
+      fullFinetuningPrecisionTooltip: "Alleen volledige finetuning. INT8 voert de meeste matrixvermenigvuldigingen van de lineaire lagen uit in INT8 in plaats van 16 bit; gewichten, optimizer en opgeslagen model blijven 16 bit en het geheugengebruik verandert niet. Gemeten ongeveer 1,3x sneller per stap op RTX 3090 en RTX 5090, met eval-loss binnen ongeveer 0,2%; andere GPU's zijn nog niet gemeten. Het nuttigst op GPU's zonder FP8, zoals RTX 30. Alleen NVIDIA; zet QAT uit.",
+      precisionDefault: "Standaard",
+      offloadOptimizerState: "Optimizerstatus uitbesteden",
+      offloadOptimizerStateTooltip: "Houd de optimizerstatus in het systeemgeheugen en stream die bij elke stap naar de GPU. Maakt het grootste deel van het VRAM van de optimizer vrij, vooral nuttig bij volledige fine-tuning. Gebruikt meer systeemgeheugen en maakt elke stap iets trager.",
+      asyncCheckpoint: "Checkpoints op de achtergrond opslaan",
+      asyncCheckpointTooltip: "Schrijf checkpoints op de achtergrond terwijl de training doorloopt, zodat elke opslag de training maar kort pauzeert. Gebruikt extra systeemgeheugen voor de kopie. FSDP2-, tensor-, pipeline- en expert-parallel-runs slaan normaal op en weigeren deze instelling.",
       offloadCount: "Aantal",
       offloadVramBudget: "VRAM-budget (GiB)",
       offloadVramBudgetTooltip:
@@ -5080,6 +5276,8 @@ export const nl = {
         learningRatePositive: "Voer een leersnelheid groter dan nul in.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
+        cptLoraTargetRequired:
+          "Selecteer minstens één projectiemodule, zoals q_proj. embed_tokens en lm_head trainen samen met LoRA, niet op zichzelf.",
         decisionColumnsMissing:
           "Beslissingsmodellen hebben de kolommen state, questions en gold (of answers) nodig. Ontbrekend: {columns}.",
         decisionOwnerOnly:
@@ -5309,6 +5507,7 @@ export const nl = {
       terminalStart: "> unsloth-training start...",
       preparingResources: "> Model en dataset voorbereiden...",
       gettingReady: "> We maken alles klaar voor je run...",
+      hide: "Verbergen (training loopt door)",
       resumingTraining: "Training hervatten...",
       startingTraining: "training starten...",
       dataset: "Dataset",
@@ -5405,6 +5604,8 @@ export const nl = {
     sectionBundled: "Meegeleverd",
     sectionBundledHint: "Meegeleverd met Unsloth. Alleen-lezen.",
     linked: "Link",
+    agentOnly: "Alleen agent",
+    agentOnlyHint: "user-invocable: false. Het model kan deze skill laden, maar hij wordt niet aangeboden in het @-menu.",
     discardTitle: "Wijzigingen negeren?",
     discardDescription: "Niet-opgeslagen wijzigingen in {name} gaan verloren.",
     discard: "Negeren",
@@ -5507,7 +5708,7 @@ export const nl = {
       auto: "Vertalen tijdens het typen",
       autoDescription: "Start automatisch zodra het model is geladen.",
       saveHistory: "Geschiedenis opslaan",
-      saveHistoryDescription: "Wordt alleen in deze browser bewaard.",
+      saveHistoryDescription: "Opgeslagen in Unsloth en gedeeld met al je apparaten.",
       showPrompt: "Prompt tonen",
       showPromptDescription: "Bekijk de exacte instructies die naar het model gaan.",
       keepNames: "Originele namen behouden",
@@ -5515,14 +5716,14 @@ export const nl = {
         "Toon na elke naam de oorspronkelijke spelling, zoals डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Niet opgeslagen in de geschiedenis: de opslag van de browser is vol.",
+      notSaved: "Niet opgeslagen in de geschiedenis.",
       title: "Geschiedenis",
       search: "Geschiedenis doorzoeken",
       empty: "Je vertalingen verschijnen hier.",
       noMatches: "Geen overeenkomende vertalingen.",
       clearAll: "Alles wissen",
       clearTitle: "Vertaalgeschiedenis wissen?",
-      clearDescription: "Hiermee worden alle opgeslagen vertalingen uit deze browser verwijderd.",
+      clearDescription: "Hiermee worden alle opgeslagen vertalingen op al je apparaten verwijderd.",
       delete: "Vertaling verwijderen",
       export: "Exporteren",
       chatRecent: "Chatten met recente vertalingen",
@@ -5626,15 +5827,13 @@ export const nl = {
       projectNone: "Geen",
       model: "Model",
       modelLoaded: "Het model dat geladen is",
-      modelOnDevice: "Op dit apparaat",
       modelNote:
         "Als dit model niet geladen is wanneer de taak wordt uitgevoerd, vraagt Unsloth het eerst.",
       modelNoteAllowed:
         "Laadt dit model alleen terwijl je niet met Unsloth bezig bent en zet daarna terug wat je had.",
-      modelEmpty:
-        "Download een model in Modelhub of voeg een verbinding toe om een ander model te kiezen.",
       modelMissing: "{model} (niet op dit apparaat)",
       modelIncompatible: "{model} (ondersteunt geen tekstuitvoer)",
+      modelAdapter: "{model} is een adapter. Kies het model waarin je hem hebt samengevoegd of naar hebt geëxporteerd.",
       allowLoad: "Automatisch wisselen als ik weg ben",
       allowLoadHint:
         "Wanneer deze taak aan de beurt is en je Unsloth 5 minuten niet hebt gebruikt, wordt dit model zonder te vragen geladen, wordt de taak uitgevoerd en wordt daarna teruggeschakeld naar het model dat je had. Als je op dat moment Unsloth gebruikt of aan het trainen bent, wordt de uitvoering overgeslagen en blijft je model ongemoeid. Als dit uit staat, vraagt Unsloth het voordat er wordt geladen.",
@@ -6250,7 +6449,8 @@ export const nl = {
     monitor: {
       dragHandleLabel:
         "De live monitor verplaatsen. Pijltoetsen verschuiven hem, dubbelklikken zet hem terug.",
-      resizeHint: "Sleep een zijkant of hoek om de breedte te wijzigen. Dubbelklik om te herstellen.",
+      dragHint: "Sleep om te verplaatsen. Dubbelklik om de positie te herstellen.",
+      resizeHint: "Sleep een zijkant of hoek om de grootte te wijzigen. Dubbelklik om te herstellen.",
       reconnecting: "Opnieuw verbinden...",
     },
   },

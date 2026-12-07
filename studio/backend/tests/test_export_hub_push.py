@@ -645,7 +645,7 @@ def test_mlx_export_push_to_a_reused_folder_does_not_upload_its_leftovers(
     assert output_path == str(export_dir.resolve())
     assert backend.current_model.merges == [_MLX_EXPORTS[export][3]] * 2
     # A REAP report an earlier export pushed to this repo is deleted in the same commit.
-    assert seen["delete_patterns"] == ["reap_report.json"]
+    assert "reap_report.json" in seen["delete_patterns"]
     assert seen["folder"] != output_path
     assert not Path(seen["folder"]).exists()
 
@@ -704,6 +704,64 @@ def test_mlx_export_push_never_makes_an_existing_private_repo_public(
         {"repo_id": "owner/model", "private": True} if private else None
     )
     assert seen["uploaded"] == _MLX_MERGED_FILES
+
+
+_FULL_WEIGHT_PUSHES = {
+    "merged_16bit": ("export_merged_model", {}),
+    "merged_4bit": ("export_merged_model", {"format_type": "4-bit (FP4)"}),
+    "merged_torchao": ("export_merged_model", {"compressed_method": "torchao_fp8"}),
+    "merged_without_a_folder": ("export_merged_model", {}),
+    "base": ("export_base_model", {}),
+    **{f"mlx_{export}": None for export in _MLX_EXPORTS},
+}
+
+
+def _full_weight_push(monkeypatch, export, calls, seen):
+    if export.startswith("mlx_"):
+        return _mlx_backend(
+            monkeypatch, "test_export_hub_push_adapter_repo", calls, seen, export[4:]
+        )
+    backend = _non_mlx_backend(monkeypatch, "test_export_hub_push_adapter_repo", calls, seen)
+    method, kwargs = _FULL_WEIGHT_PUSHES[export]
+    return backend, functools.partial(getattr(backend, method), **kwargs)
+
+
+@pytest.mark.parametrize("repo_id", ["model", "owner/model"])
+@pytest.mark.parametrize("export", _FULL_WEIGHT_PUSHES)
+def test_full_weight_push_refuses_a_repo_that_holds_an_adapter(
+    tmp_path, monkeypatch, export, repo_id
+):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"adapter_config.json": True, "README.md": True}}
+    backend, push = _full_weight_push(monkeypatch, export, calls, seen)
+    folder = "" if export == "merged_without_a_folder" else str(tmp_path / "export")
+
+    success, message, output_path = push(
+        folder, push_to_hub = True, repo_id = repo_id, hf_token = "hf_fake"
+    )
+
+    assert success is False
+    assert message.startswith("owner/model already holds a LoRA adapter")
+    assert output_path is None
+    assert calls == []
+    assert backend.current_model.merges == []
+    assert not (tmp_path / "export").exists()
+
+
+@pytest.mark.parametrize(
+    "export", [export for export in _FULL_WEIGHT_PUSHES if export != "merged_without_a_folder"]
+)
+def test_full_weight_push_updates_a_repo_without_an_adapter(tmp_path, monkeypatch, export):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"config.json": True, "model.safetensors": True}}
+    _backend, push = _full_weight_push(monkeypatch, export, calls, seen)
+
+    success, message, _path = push(
+        str(tmp_path / "export"), push_to_hub = True, repo_id = "owner/model", hf_token = "hf_fake"
+    )
+
+    assert success is True, message
+    assert "upload_folder" in calls
 
 
 def test_base_export_push_keeps_the_export_metadata_out_of_the_repo(tmp_path, monkeypatch):
@@ -1178,7 +1236,62 @@ def test_hub_uploads_delete_a_reap_report_left_in_a_reused_repo(tmp_path, monkey
         str(tmp_path / "export"), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
     )
     assert success is True, message
-    assert seen["delete_patterns"] == ["reap_report.json"]
+    assert "reap_report.json" in seen["delete_patterns"]
+
+
+_SHARDED = [
+    "model-00001-of-00002.safetensors",
+    "model-00002-of-00002.safetensors",
+    "model.safetensors.index.json",
+]
+
+
+class _ShardedModel(_Model):
+    def save_pretrained(self, save_directory):
+        for name in _SHARDED:
+            Path(save_directory, name).write_bytes(b"weights")
+
+    def save_pretrained_merged(
+        self,
+        save_directory,
+        tokenizer,
+        save_method = None,
+        token = None,
+    ):
+        self.merges.append(save_method)
+        Path(save_directory).mkdir(parents = True, exist_ok = True)
+        self.save_pretrained(save_directory)
+
+
+def _repo_after_upload(remote, seen):
+    from huggingface_hub.utils import filter_repo_objects
+    deleted = set(filter_repo_objects(remote, allow_patterns = seen["delete_patterns"]))
+    return (set(remote) - deleted) | set(seen["uploaded"])
+
+
+@pytest.mark.parametrize("method", ["merged", "base"])
+@pytest.mark.parametrize("sharded", [True, False])
+def test_hub_push_replaces_the_weights_layout_an_earlier_export_left(
+    tmp_path, monkeypatch, method, sharded
+):
+    calls: list[str] = []
+    seen: dict = {}
+    backend = _non_mlx_backend(monkeypatch, f"test_export_hub_push_layout_{method}", calls, seen)
+    if sharded:
+        backend.current_model = _ShardedModel()
+    export = backend.export_merged_model if method == "merged" else backend.export_base_model
+    success, message, _ = export(
+        str(tmp_path / "export"), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
+    )
+    assert success is True, message
+
+    sidecars = {".gitattributes", "README.md", "config.json", "notes/model.safetensors"}
+    earlier = ["model.safetensors"] if sharded else _SHARDED
+    repo = _repo_after_upload([*sidecars, *earlier], seen)
+
+    assert sidecars <= repo
+    weights = {name for name in repo - sidecars if name.startswith("model")}
+    assert weights == (set(_SHARDED) if sharded else {"model.safetensors"})
 
 
 def test_cleanup_clears_reap_state_even_when_an_unload_fails(tmp_path, monkeypatch):
@@ -1607,7 +1720,9 @@ def test_mlx_reexport_into_the_same_folder_saves_once(tmp_path, monkeypatch, exp
     assert "generation_config.json" in uploaded and "modeling_qwen.py" in uploaded
     assert uploaded == expected
     assert seen["uploaded"] == sorted(expected)
-    assert seen["delete_patterns"] == ["reap_report.json"]
+    earlier = [f"model-0000{i}-of-00003.safetensors" for i in (1, 2, 3)]
+    repo = _repo_after_upload(["README.md", "reap_report.json", *earlier], seen)
+    assert repo == {"README.md", *expected}
     assert Path(output_path, "old.Q4_K_M.gguf").is_file()
 
 

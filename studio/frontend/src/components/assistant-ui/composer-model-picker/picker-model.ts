@@ -3,6 +3,7 @@
 
 // No path aliases here, so node:test can import it directly.
 
+import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
 import {
   compactHaystackHasTerms,
   compactSearchHaystack,
@@ -205,6 +206,9 @@ export function sortDeviceRows<T extends PickerRow>(
     (b.updatedAt ?? -1) - (a.updatedAt ?? -1) ||
     rankOf(a) - rankOf(b) ||
     a.label.localeCompare(b.label);
+  // Load times are ms, inventory times seconds.
+  const recency = (row: T) =>
+    Math.max(lastLoaded(row), normalizeTimestamp(row.updatedAt) ?? -1);
   const sorted = [...rows].sort((a, b) => {
     if (key === "name") {
       return a.label.localeCompare(b.label);
@@ -215,7 +219,7 @@ export function sortDeviceRows<T extends PickerRow>(
         a.label.localeCompare(b.label)
       );
     }
-    return lastLoaded(b) - lastLoaded(a) || byDate(a, b);
+    return recency(b) - recency(a) || byDate(a, b);
   });
   return desc === DEVICE_SORT_DESC[key] ? sorted : sorted.reverse();
 }
