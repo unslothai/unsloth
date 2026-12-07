@@ -5,7 +5,8 @@
 any row count; swaps match by module and call kind, not call order; plan mismatch or error keeps
 one card.
 FLUX.2 runs one joint text + image sequence: each card holds half the text and half the image tokens,
-and every self-attention rebuilds the one-card key order."""
+and every self-attention rebuilds the one-card key order. A FLUX.3 edit adds the reference tokens as a
+third run: each card holds half of each run, and a joint call rebuilds text, image, reference order."""
 
 from __future__ import annotations
 
@@ -76,6 +77,10 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("", "input", "img_ids", 1, 3),
         ("", "input", "txt_ids", 0, 2),
         ("", "input", "txt_ids", 1, 3),
+        # an edit's reference tokens (absent in text-to-image, then nothing is cut)
+        ("", "input", "image_cond_hidden_states", 1, 3),
+        ("", "input", "image_cond_ids", 0, 2),
+        ("", "input", "image_cond_ids", 1, 3),
         ("proj_out", "gather_input", 0, 1, 3),
     ),
     # Z-Image's token cuts are made in ``_zimage_rank``; this plan lists only the final joint gather.
@@ -103,12 +108,18 @@ SP_JOINT_PREFIX: dict[str, str] = {
     "Flux2Transformer2DModel": "encoder_hidden_states",
     "Flux3Transformer2DModel": "encoder_hidden_states",
 }
+# Joint-sequence classes with an optional trailing run: (that run's input, the input whose tokens sit between the
+# prefix and it). When the trailing input is set, a joint self-attention rebuilds prefix, middle, trailing order.
+SP_JOINT_TAIL: dict[str, tuple] = {
+    "Flux3Transformer2DModel": ("image_cond_hidden_states", "hidden_states"),
+}
 # Name prefix of the joint modules (unlisted classes: all joint); the rest take no text prefix.
 SP_JOINT_BLOCKS: dict[str, str] = {
     "Flux3Transformer2DModel": "single_transformer_blocks.",
     "ZImageTransformer2DModel": "layers.",
 }
-# Marked attention under these prefixes is exempt from the swap check: a plain text-to-image call never runs it.
+# Marked attention under these prefixes is exempt from the swap check unless the call sets the class's
+# SP_JOINT_TAIL input: a plain text-to-image call never runs it.
 SP_SWAP_CHECKED: dict[str, tuple] = {
     "Flux3Transformer2DModel": ("mode_blocks.image_cond.",),
     "ZImageTransformer2DModel": ("siglip_refiner.",),
@@ -127,8 +138,6 @@ SP_UNSPLIT_INPUTS: dict[str, tuple] = {
         "joint_attention_kwargs",
     ),
     "Flux3Transformer2DModel": (
-        "image_cond_hidden_states",
-        "image_cond_ids",
         "attention_kwargs",
         "unsloth_cond",
         "unsloth_prefix",
@@ -421,7 +430,13 @@ def call_tokens(
         prefix = SP_JOINT_PREFIX.get(type(module).__name__)
         if prefix is not None:
             text = (kwargs or {}).get(prefix)
-            return int(latent.shape[1]) + (int(text.shape[1]) if text is not None else 0)
+            tail = SP_JOINT_TAIL.get(type(module).__name__)
+            ref = (kwargs or {}).get(tail[0]) if tail is not None else None
+            return (
+                int(latent.shape[1])
+                + (int(text.shape[1]) if text is not None else 0)
+                + (int(ref.shape[1]) if ref is not None else 0)
+            )
         patch = tuple(int(p) for p in module.config.patch_size)
         f, h, w = (int(s) for s in latent.shape[-3:])
         return (f // patch[0]) * (h // patch[1]) * (w // patch[2])
@@ -486,12 +501,22 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
     prefix = SP_JOINT_PREFIX.get(name)
     if prefix is None:
         return None
-    for key in ("hidden_states", prefix):
+    keys = ["hidden_states", prefix]
+    tail = SP_JOINT_TAIL.get(name)
+    if tail is not None and kwargs.get(tail[0]) is not None:
+        keys.append(tail[0])
+    for key in keys:
         value = kwargs.get(key)
         if not torch.is_tensor(value) or value.dim() != 3:
             return f"{key} is not a [B, S, C] tensor"
         if int(value.shape[1]) % 2:
             return f"odd {key} token count ({int(value.shape[1])})"
+    if len(keys) > 2:
+        # the reference ids are cut with its tokens: one row per token, in either diffusers layout
+        ids = kwargs.get("image_cond_ids")
+        n = int(kwargs[tail[0]].shape[1])
+        if not torch.is_tensor(ids) or ids.dim() not in (2, 3) or int(ids.shape[-2]) != n:
+            return f"image_cond_ids does not hold one row per {tail[0]} token"
     return None
 
 
@@ -661,7 +686,9 @@ class _Store:
 
 
 class _Rank:
-    __slots__ = ("store", "rank", "prefix", "joint")
+    """``prefix`` / ``middle``: each card's leading runs of a joint call, (rank 0, rank 1) tokens; the rest trails."""
+
+    __slots__ = ("store", "rank", "prefix", "joint", "middle")
 
     def __init__(
         self,
@@ -669,11 +696,13 @@ class _Rank:
         rank: int,
         prefix: tuple = (0, 0),
         joint: Optional[str] = None,
+        middle: tuple = (0, 0),
     ):
         self.store = store
         self.rank = rank
         self.prefix = (int(prefix[0]), int(prefix[1]))
         self.joint = joint
+        self.middle = (int(middle[0]), int(middle[1]))
 
 
 @contextlib.contextmanager
@@ -736,17 +765,23 @@ def _ulysses(
     else:
         pq = got[0]
         pk, pv = got[1].unbind(0)
-    t0, t1 = ctx.prefix if ctx.joint is None or name.startswith(ctx.joint) else (0, 0)
+    joint = ctx.joint is None or name.startswith(ctx.joint)
+    cuts = tuple(c for c in (ctx.prefix, ctx.middle) if c[0] or c[1]) if joint else ()
+    lead = (sum(c[0] for c in cuts), sum(c[1] for c in cuts))
     sizes = (int(q.shape[1]), int(pq.shape[1])) if r == 0 else (int(pq.shape[1]), int(q.shape[1]))
-    if sizes[0] < t0 or sizes[1] < t1:
-        raise SequenceParallelError(f"{name}: {sizes} tokens hold no ({t0}, {t1}) prefix")
+    if sizes[0] < lead[0] or sizes[1] < lead[1]:
+        raise SequenceParallelError(f"{name}: {sizes} tokens hold no {cuts} leading runs")
 
     def join(mine: Any, theirs: Any) -> Any:
         a, b = (mine, theirs) if r == 0 else (theirs, mine)
-        if not (t0 or t1):
+        if not cuts:
             return torch.cat((a, b), dim = 1)
-        # one-card order: rank 0's prefix, rank 1's prefix, then rank 0's and rank 1's remaining tokens
-        return torch.cat((a[:, :t0], b[:, :t1], a[:, t0:], b[:, t1:]), dim = 1)
+        # one-card order: run by run, rank 0's part then rank 1's (text, then image, then the reference tokens)
+        parts, at = [], [0, 0]
+        for n0, n1 in cuts:
+            parts += [a[:, at[0] : at[0] + n0], b[:, at[1] : at[1] + n1]]
+            at = [at[0] + n0, at[1] + n1]
+        return torch.cat((*parts, a[:, at[0] :], b[:, at[1] :]), dim = 1)
 
     full = (join(q[:, :, own], pq), join(k[:, :, own], pk), join(v[:, :, own], pv))
     rest = tuple(args[3:]) if len(args) > 3 else ()
@@ -758,14 +793,19 @@ def _ulysses(
         out = _i8.int8_attention_call(*full, int8[1]) if int8[1] else _i8.int8_attention_call(*full)
     else:
         out = inner(*full, *rest, **kw)
-    if not (t0 or t1):
+    if not cuts:
         pieces = (out[:, : sizes[0]], out[:, sizes[0] :])
     else:
-        text, img0 = t0 + t1, sizes[0] - t0
-        pieces = (
-            torch.cat((out[:, :t0], out[:, text : text + img0]), dim = 1),
-            torch.cat((out[:, t0:text], out[:, text + img0 :]), dim = 1),
-        )
+        own: tuple = ([], [])
+        at = 0
+        for n0, n1 in cuts:
+            own[0].append(out[:, at : at + n0])
+            own[1].append(out[:, at + n0 : at + n0 + n1])
+            at += n0 + n1
+        rest0 = sizes[0] - lead[0]
+        own[0].append(out[:, at : at + rest0])
+        own[1].append(out[:, at + rest0 :])
+        pieces = tuple(torch.cat(p, dim = 1) for p in own)
     mine_tok, their_tok = pieces if r == 0 else pieces[::-1]
     ctx.store.publish(r, name, "out", (their_tok.contiguous(),))
     (theirs,) = ctx.store.fetch(r, name, "out")
@@ -1100,6 +1140,20 @@ def run(
         if not all(torch.is_tensor(t) and t.dim() == 3 for t in held):
             raise SequenceParallelError(f"{joint} is not a [B, S, C] tensor")
         prefix = (int(held[0].shape[1]), int(held[1].shape[1]))
+    middle = (0, 0)
+    tail = SP_JOINT_TAIL.get(type(module).__name__)
+    if tail is not None:
+
+        def held_input(a: tuple, k: dict, key: str) -> Any:
+            index = _param_index(forward, key)
+            return k.get(key, a[index] if index is not None and index < len(a) else None)
+
+        trailing = [held_input(a, k, tail[0]) for a, k in ((a0, k0), (a1, k1))]
+        if any(t is not None for t in trailing):
+            mid = [held_input(a, k, tail[1]) for a, k in ((a0, k0), (a1, k1))]
+            if not all(torch.is_tensor(t) and t.dim() == 3 for t in (*trailing, *mid)):
+                raise SequenceParallelError(f"{tail[0]} or {tail[1]} is not a [B, S, C] tensor")
+            middle = (int(mid[0].shape[1]), int(mid[1].shape[1]))
     engaged: tuple = ({}, {})
     handles = []
     try:
@@ -1110,7 +1164,7 @@ def run(
 
             def second() -> Any:
                 try:
-                    ctx = _Rank(store, 1, prefix, blocks)
+                    ctx = _Rank(store, 1, prefix, blocks, middle)
                     with _as_rank(ctx), _rank_patch(replica, ctx, engaged[1]):
                         return replica(*a1, **k1)
                 except BaseException as exc:
@@ -1120,7 +1174,7 @@ def run(
 
             job = submit(second)
             try:
-                ctx = _Rank(store, 0, prefix, blocks)
+                ctx = _Rank(store, 0, prefix, blocks, middle)
                 with _as_rank(ctx), _rank_patch(module, ctx, engaged[0]):
                     out = primary_forward(*a0, **k0)
             except BaseException as exc:
@@ -1151,6 +1205,9 @@ def run(
             STATS["failures"] += 1
             raise SequenceParallelError(f"rank {rank} never reached {', '.join(missing)}")
     skipped = SP_SWAP_CHECKED.get(type(module).__name__)
+    if skipped is not None and any(middle):
+        # the call ran the attention a text-to-image call skips: it swaps too
+        skipped = ()
     if skipped is not None:
         marked = {
             name
