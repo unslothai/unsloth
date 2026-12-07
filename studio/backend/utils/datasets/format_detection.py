@@ -616,6 +616,7 @@ def detect_multimodal_dataset(dataset):
 
     image_keywords = [
         "image",
+        "images",
         "img",
         "pixel",
         "jpg",

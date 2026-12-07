@@ -65,12 +65,34 @@ def test_detected_image_lists_convert_through_public_formatting(chatml, image_co
 
     assert detected["detected_format"] == "sharegpt_with_images"
     assert detected["requires_manual_mapping"] is False
+    assert detected["is_image"] is True
     assert result["success"], result["errors"]
     assert result["final_format"] == "vlm_messages"
     messages = result["dataset"][0]["messages"]
     assert _pixels(messages) == [(255, 0, 0), (0, 0, 255)]
     assert [message["role"] for message in messages] == ["user", "assistant"]
     assert messages[1]["content"] == [{"type": "text", "text": "Red became blue."}]
+
+
+# Values the value probe cannot read as images: only the column name marks the dataset as vision.
+@pytest.mark.parametrize("image_column", ["image", "images"])
+@pytest.mark.parametrize(
+    "first_value",
+    [["https://example.com/a.png"], [{"bytes": None, "path": "a.png"}], []],
+    ids = ["url", "undecoded", "empty"],
+)
+def test_image_list_column_name_marks_the_dataset_as_vision(image_column, first_value):
+    rows = [
+        {
+            image_column: first_value,
+            "conversations": [
+                {"from": "human", "value": "<image>Describe."},
+                {"from": "gpt", "value": "A picture."},
+            ],
+        }
+    ]
+
+    assert check_dataset_format(rows, is_vlm = True)["is_image"] is True
 
 
 def test_encoded_image_lists_follow_markers_across_turns():
