@@ -135,11 +135,16 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
 
 def _listed_window(entry: dict[str, Any]) -> Optional[int]:
     top = entry.get("top_provider")
+    widest = _positive_int(entry.get("context_length"))
+    routed = _positive_int(top.get("context_length") if isinstance(top, dict) else None)
+    if widest and routed:
+        # OpenRouter's context_length is the widest route; the default route may be narrower.
+        return min(widest, routed)
     return (
-        _positive_int(entry.get("context_length"))
+        widest
         or _positive_int(entry.get("context_window"))
         or _positive_int(entry.get("max_context_length"))
-        or _positive_int(top.get("context_length") if isinstance(top, dict) else None)
+        or routed
     )
 
 
@@ -7803,11 +7808,12 @@ class ExternalProviderClient:
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
-        entry = by_id.get(model) or next(
+        matched = by_id.get(model) or next(
             (e for e in entries if isinstance(e.get("aliases"), list) and model in e["aliases"]),
-            # a single-model llama-server serves its only model for any requested id.
-            entries[0] if len(entries) == 1 else None,
+            None,
         )
+        # a single-model llama-server serves its only model for any requested id.
+        entry = matched or (entries[0] if len(entries) == 1 else None)
         if entry is None:
             return None
         window = _reported_window(entry)
@@ -7820,8 +7826,10 @@ class ExternalProviderClient:
         if window is not None:
             return window
         if entry.get("owned_by") != "llamacpp":
+            # A gateway listing one other model may still accept this id: its window is not ours.
+            listed = _listed_window(entry) if matched is not None else None
             key = (self.provider_type, self.base_url, self._credential_digest(), model)
-            _listed_windows[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, _listed_window(entry))
+            _listed_windows[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, listed)
             return None
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.
         entry_id = entry.get("id")

@@ -108,6 +108,8 @@ def test_the_opt_in_does_not_reach_unlisted_providers(provider_type):
         ({"top_provider": {"context_length": 65536}}, 65536),
         ({"context_length": 0, "context_window": "big", "max_context_length": True}, None),
         ({"context_length": -1, "top_provider": {"context_length": 2048}}, 2048),
+        ({"context_length": 131072, "top_provider": {"context_length": 32768}}, 32768),
+        ({"context_length": 32768, "top_provider": {"context_length": 131072}}, 32768),
         ({}, None),
     ],
 )
@@ -128,6 +130,19 @@ def test_a_gateway_listed_window_is_display_only(monkeypatch):
     assert loop.run_until_complete(client.served_context_window("m")) is None
     assert loop.run_until_complete(client.listed_context_window("m")) == 32768
     assert client._known_served_window("m") is None
+
+
+def test_a_single_listed_model_lends_no_window_to_another_id(monkeypatch):
+    async def models_payload(self, timeout):
+        return None, [{"id": "listed", "context_length": 32768}]
+
+    monkeypatch.setattr(ExternalProviderClient, "_models_payload", models_payload)
+    client = ExternalProviderClient(
+        provider_type = "custom", base_url = "http://one-model.example/v1", api_key = "k"
+    )
+    loop = asyncio.new_event_loop()
+    assert loop.run_until_complete(client.listed_context_window("manual")) is None
+    assert loop.run_until_complete(client.listed_context_window("listed")) == 32768
 
 
 def _route_chunks(
