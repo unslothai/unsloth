@@ -521,6 +521,45 @@ def test_measuring_pass_restores_buffers_the_forward_updates(af, sr, monkeypatch
     assert _max_diff(standard, head) < 1e-5
 
 
+@pytest.mark.parametrize("warmup_length, sequence_length", [(8, 64), (64, 8)])
+def test_measuring_pass_restores_dynamic_rope_cache(af, warmup_length, sequence_length):
+    from types import SimpleNamespace
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(12)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            max_position_embeddings = 16,
+            rope_scaling = {"rope_type": "dynamic", "factor": 2.0},
+            use_cache = False,
+        )
+    )
+    model(input_ids = torch.randint(0, 64, (2, warmup_length)))
+    reference = copy.deepcopy(model)
+    ids = torch.randint(0, 64, (2, sequence_length))
+    rotary = model.model.rotary_emb
+    cached_length = rotary.max_seq_len_cached
+    frequencies = rotary.inv_freq.clone()
+    with af._repeatable(SimpleNamespace(), model):
+        model(input_ids = ids, labels = ids).loss.backward()
+    model.zero_grad(set_to_none = True)
+    assert rotary.max_seq_len_cached == cached_length
+    assert torch.equal(rotary.inv_freq, frequencies)
+    actual = model(input_ids = ids, labels = ids)
+    expected = reference(input_ids = ids, labels = ids)
+    assert torch.equal(actual.logits, expected.logits)
+    actual.loss.backward()
+    expected.loss.backward()
+    for got, want in zip(model.parameters(), reference.parameters()):
+        assert torch.equal(got.grad, want.grad)
+
+
 def _lora_model():
     from peft import LoraConfig, get_peft_model
 
@@ -1712,6 +1751,83 @@ def test_planned_state_bytes_match_the_real_optimizer(af, optim):
     assert plan["states"] == real, (optim, plan["states"], real)
     two_moments = sum(2 * p.numel() * p.element_size() for p in params)
     assert real < two_moments
+
+
+@pytest.mark.parametrize("name", ["AdamW8bit", "Adam8bit", "AdamW4bit", "AdamWFp8", "AdamFp8"])
+def test_planned_state_bytes_match_a_custom_torchao_class(af, name):
+    torchao_optim = pytest.importorskip("torchao.optim")
+    cls = getattr(torchao_optim, name)
+    model = _PricedModel()
+    try:
+        real = _real_state_bytes(lambda m: cls(m.parameters(), lr = 1e-3), model)
+    except (RuntimeError, NotImplementedError) as error:
+        pytest.skip(f"{name} cannot step on CPU here ({error})")
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (cls, {"lr": 1e-3})
+    plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plan["states"] == real, (name, plan["states"], real)
+
+
+@pytest.mark.parametrize(
+    "module, expected",
+    [
+        ("torchao.optim.adam", "adamw_torch_8bit"),
+        ("torchao.prototype.low_bit_optim.adam", "adamw_torch_8bit"),
+        ("bitsandbytes.optim.adamw", "adamw_torch adamw8bit bnb"),
+    ],
+)
+def test_torchao_class_label_follows_its_module(af, module, expected):
+    cls = type("AdamW8bit", (), {"__module__": module})
+    assert af._optimizer_label("adamw_torch", cls) == expected
+
+
+def _qwen3_4b_meta():
+    transformers = pytest.importorskip("transformers")
+    config = transformers.Qwen3Config(
+        vocab_size = 151936,
+        hidden_size = 2560,
+        intermediate_size = 9728,
+        num_hidden_layers = 36,
+        num_attention_heads = 32,
+        num_key_value_heads = 8,
+        head_dim = 128,
+        tie_word_embeddings = True,
+        torch_dtype = torch.bfloat16,
+    )
+    with torch.device("meta"):
+        model = transformers.Qwen3ForCausalLM(config).to(torch.bfloat16)
+    model._unsloth_full_finetuning = True
+    return model
+
+
+def _torchao_formula(params, block, code_bytes, qmap):
+    # Mirrors torchao.optim.adam._AdamBase._new_buffer.
+    total = 0
+    for p in params:
+        n = p.numel()
+        if n >= 4096 and n % block == 0:
+            total += 2 * (int(n * code_bytes) + (n // block) * 4 + qmap * 4)
+        else:
+            total += 2 * n * p.element_size()
+    return total
+
+
+@pytest.mark.parametrize(
+    "name, layout",
+    [("AdamW8bit", (256, 1, 256)), ("AdamW4bit", (128, 0.5, 16)), ("AdamWFp8", (256, 1, 0))],
+)
+def test_qwen3_4b_custom_torchao_state_matches_its_layout(af, name, layout):
+    torchao_optim = pytest.importorskip("torchao.optim")
+    model = _qwen3_4b_meta()
+    params = [p for p in model.parameters() if p.requires_grad]
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (getattr(torchao_optim, name), {"lr": 1e-3})
+    expected = _torchao_formula(params, *layout)
+    states = af._state_bytes("", getattr(torchao_optim, name), params, model)
+    assert states == expected, (name, states / GB, expected / GB)
+    assert af._optimizer_label("adamw_torch", getattr(torchao_optim, name)).startswith(
+        "adamw_torch_"
+    )
 
 
 @pytest.mark.parametrize("min_4bit_numel", [4096, 65537])

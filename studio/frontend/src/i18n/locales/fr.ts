@@ -131,6 +131,10 @@ export const fr = {
     removeFromMessage: "Retirer du message",
   },
   browser: {
+    lanGrant: {
+      title: "Autoriser ce site du réseau privé ?",
+      description: "L’utilisation du navigateur peut lire {origin} et interagir avec ce site dans cet onglet. L’accès prend fin lorsque vous quittez le site ou fermez l’onglet.",
+    },
     drafts: {
       title: "Décharger une page contenant du texte saisi ?",
       description: "Pour préserver la réactivité du chat, seules trois pages masquées contenant du texte saisi restent actives. Continuer déchargera {pages} et risque de perdre le texte non enregistré. Annuler revient à l’onglet précédent.",
@@ -1419,7 +1423,7 @@ export const fr = {
       apiKeys: "API",
       remoteLan: "Accès distant et LAN",
       about: "À propos",
-      data: "Données",
+      data: "Données et archives",
       knowledge: "Connaissances",
       agents: "Agents",
       debugging: "Journaux",
@@ -2874,6 +2878,14 @@ export const fr = {
           "Ouvre un petit panneau lorsque l’API reçoit du trafic.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Charge du processeur sur tous les cœurs.",
+        ramHint: "Mémoire système utilisée, sur le total.",
+        swapHint: "Mémoire déplacée sur le disque faute de RAM. Un usage intensif ralentit les modèles.",
+        vramHint: "Mémoire GPU utilisée, sur le total.",
+        gpuLoadHint: "Niveau d'occupation du GPU.",
+        temperatureHint: "Température du GPU. Une carte trop chaude ralentit.",
+        powerHint: "Puissance consommée par le GPU, par rapport à sa limite.",
         disk: "Disque",
         modelsDisk: "Disque des modèles",
         vram: "VRAM",
@@ -3672,7 +3684,7 @@ export const fr = {
         deleteArchivedWarning: "{count} chats archivés et leurs messages seront définitivement supprimés. Cette action est irréversible.",
         deleting: "Suppression...",
       },
-      title: "Données",
+      title: "Données et archives",
       backToData: "Retour aux données",
       exportFailed: "Impossible d’exporter les chats",
       description:
@@ -5148,6 +5160,8 @@ export const fr = {
     sectionBundled: "Intégrées",
     sectionBundledHint: "Livrées avec Unsloth. Lecture seule.",
     linked: "Lien",
+    agentOnly: "Agent uniquement",
+    agentOnlyHint: "user-invocable: false. Le modèle peut charger cette compétence, mais elle n’est pas proposée dans le menu @.",
     discardTitle: "Abandonner les modifications ?",
     discardDescription: "Les modifications non enregistrées de {name} seront perdues.",
     discard: "Abandonner",
@@ -5929,7 +5943,8 @@ export const fr = {
     monitor: {
       dragHandleLabel: "Déplacer le moniteur en direct. Les touches fléchées le déplacent légèrement, un double-clic le réinitialise.",
       reconnecting: "Reconnexion...",
-      resizeHint: "Faites glisser un côté ou un coin pour changer la largeur. Double-cliquez pour la rétablir.",
+      dragHint: "Faites glisser pour déplacer. Double-cliquez pour rétablir la position.",
+      resizeHint: "Faites glisser un côté ou un coin pour changer la taille. Double-cliquez pour la rétablir.",
     },
   },
   projectsPage: {

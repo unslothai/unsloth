@@ -89,12 +89,14 @@ import { useEffect, useRef, useState } from "react";
 import {
   EXTERNAL_IMPORT_LABELS,
   EXTERNAL_IMPORT_SOURCES,
+  type ExternalImportResult,
   type ExternalImportSource,
   type ExternalImportStatus,
   importExternalChats,
   loadExternalImportStatus,
 } from "../api/external-import";
 import { ArchivedChatsView } from "../components/archived-chats-dialog";
+import { UnslothImportDialog } from "../components/unsloth-import-dialog";
 import {
   type ArchivedMediaKind,
   ArchivedMediaView,
@@ -213,6 +215,7 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
   >({});
   const [externalImporting, setExternalImporting] =
     useState<ExternalImportSource | null>(null);
+  const [unslothImportOpen, setUnslothImportOpen] = useState(false);
   const [fineTuneExporting, setFineTuneExporting] = useState(false);
   const [openingRecipe, setOpeningRecipe] = useState(false);
   const [loadingTraining, setLoadingTraining] = useState(false);
@@ -449,34 +452,38 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     }
   };
 
+  const announceImport = async (result: ExternalImportResult, source: string) => {
+    notifyChatProjectsUpdated();
+    setCount(await countAllChats().catch(() => count));
+    const vars = { source };
+    if (result.warnings.length > 0) {
+      toast.warning(t("settings.chat.importedSourcePartial", vars), {
+        description: result.warnings.join("\n"),
+      });
+    } else if (result.newChats === 0) {
+      toast.success(
+        result.messages > 0
+          ? t("settings.chat.sourceUpdated", { ...vars, count: result.messages })
+          : t("settings.chat.sourceUpToDate", vars),
+      );
+    } else {
+      toast.success(
+        result.newChats === 1
+          ? t("settings.chat.importedSourceOneChat", vars)
+          : t("settings.chat.importedSourceChatCount", {
+              ...vars,
+              count: result.newChats,
+            }),
+      );
+    }
+  };
+
   const handleExternalImport = async (source: ExternalImportSource) => {
     setExternalImporting(source);
     try {
       const result = await importExternalChats(source);
-      notifyChatProjectsUpdated();
-      setCount(await countAllChats().catch(() => count));
       await refreshExternalStatus(source);
-      const vars = { source: EXTERNAL_IMPORT_LABELS[source] };
-      if (result.warnings.length > 0) {
-        toast.warning(t("settings.chat.importedSourcePartial", vars), {
-          description: result.warnings.join("\n"),
-        });
-      } else if (result.newChats === 0) {
-        toast.success(
-          result.messages > 0
-            ? t("settings.chat.sourceUpdated", { ...vars, count: result.messages })
-            : t("settings.chat.sourceUpToDate", vars),
-        );
-      } else {
-        toast.success(
-          result.newChats === 1
-            ? t("settings.chat.importedSourceOneChat", vars)
-            : t("settings.chat.importedSourceChatCount", {
-                ...vars,
-                count: result.newChats,
-              }),
-        );
-      }
+      await announceImport(result, EXTERNAL_IMPORT_LABELS[source]);
     } catch (error) {
       toast.error(t("settings.chat.importFailed"), {
         description: error instanceof Error ? error.message : String(error),
@@ -901,6 +908,21 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
             </SettingsRow>
           ) : null,
         )}
+        {isOwner ? (
+          <SettingsRow
+            label={t("settings.chat.importFromUnsloth")}
+            description={t("settings.chat.importFromUnslothDescription")}
+          >
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setUnslothImportOpen(true)}
+              disabled={externalImporting !== null}
+            >
+              {t("settings.chat.importChatsAction")}
+            </Button>
+          </SettingsRow>
+        ) : null}
         <SettingsRow
           label={t("settings.chat.exportHistory")}
           description={t("settings.chat.exportHistoryDescription")}
@@ -1139,6 +1161,12 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
       </SettingsSection>
 
       {isOwner ? <DocumentsRagSection /> : null}
+
+      <UnslothImportDialog
+        open={unslothImportOpen}
+        onOpenChange={setUnslothImportOpen}
+        onImported={(result) => void announceImport(result, "Unsloth")}
+      />
 
       <Dialog open={archiveConfirmOpen} onOpenChange={setArchiveConfirmOpen}>
         <DialogContent className="max-w-md">

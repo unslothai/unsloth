@@ -632,7 +632,8 @@ _SHAPES_NOTE = (
 
 _PACKED_STOCK_NOTE = (
     "Unsloth: packed / padding-free rows run each transformer block uncompiled; only unpacked "
-    "batches use the compiled blocks."
+    "batches use the compiled blocks. Without flash varlen (T4, V100), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
+    "compiles them too (faster on small models; can raise peak memory)."
 )
 
 
@@ -2485,6 +2486,9 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         weight = named.get("weight", kwargs.get("weight"))
         bias = named.get("bias", kwargs.get("bias"))
         activation = named.get("activation", kwargs.get("activation"))
+        # Qwen4's PLE short conv shares this global and passes dilation = ngram_size; the fused op is dilation 1 only.
+        dilation = kwargs.get("dilation")
+        dilation = 1 if dilation is None else dilation
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
@@ -2493,17 +2497,22 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and weight is not None
             and weight.dim() == 2
             and activation in (None, "silu", "swish")
+            and type(dilation) is int
+            and dilation >= 1
             and all(kwargs.get(key) is None for key in ("seq_idx", "cu_seqlens", "initial_states"))
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
-            if conv_op_ready(hidden_states, weight, bias, activation):
+            if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
                 _count_at_trace(_count_conv_op)
                 return torch.ops.unsloth.gdn_causal_conv1d(
                     hidden_states.transpose(1, 2), weight, activation is not None
                 ).transpose(1, 2)
             _count_at_trace(_count_conv_torch)
-            out = depthwise_conv(hidden_states, weight)
+            if dilation == 1:
+                out = depthwise_conv(hidden_states, weight)
+            else:
+                out = depthwise_conv(hidden_states, weight, dilation)
             if bias is not None:
                 out = out + bias[:, None]
             if activation is not None:

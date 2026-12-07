@@ -662,6 +662,31 @@ def _race_check() -> None:
         raise RaceYield()
 
 
+# A deferred unit's price check (``defer.unit_stop``): fn(seconds, short_win) -> False = do not start that much
+# sustained timing now; the race gives way as a render would make it (``RaceYield``) and keeps the points it finished.
+_RACE_PRICE = threading.local()
+
+
+class race_price:
+    def __init__(self, fn: Optional[Callable[[float, float], bool]]) -> None:
+        self.fn = fn
+        self.prev: Optional[Callable[[float, float], bool]] = None
+
+    def __enter__(self) -> "race_price":
+        self.prev = getattr(_RACE_PRICE, "fn", None)
+        _RACE_PRICE.fn = self.fn
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _RACE_PRICE.fn = self.prev
+
+
+def _price_check(seconds: float, win: float) -> None:
+    fn = getattr(_RACE_PRICE, "fn", None)
+    if fn is not None and not fn(seconds, win):
+        raise RaceYield()
+
+
 SUSTAINED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_SUSTAINED"
 # seconds per candidate to let a power-capped card's clock settle on that kernel, then the same again timed
 _SUSTAIN_S = 0.25
@@ -1114,6 +1139,13 @@ def race(
         elif sustained_for(m) and quick_decides(m, timing, top, base_name, index):
             info = {"sustained": False, "quick": True}
         elif sustained_for(m):
+            if quick_on() and m < _HUGE_M:
+                # ~2 s of back-to-back timing for a win under ``_QUICK_WIN`` (twice that with the paired pass): a
+                # deferred unit prices it first
+                base_us = timing.get(base_name) or 0.0
+                win = 1.0 - min(timing[t] for t in top) / base_us if base_us > 0 else 0.0
+                passes = 2 if paired_for(m, index) else 1
+                _price_check(2.0 * _SUSTAIN_S * len(fns) * passes, win)
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)
             info = {

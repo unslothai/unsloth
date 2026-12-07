@@ -258,6 +258,69 @@ def _gather_case(rank, case, fsdp2, model, accelerator):
         return {"raised": type(e).__name__}
 
 
+def _root_unsharded(model):
+    from torch.distributed.tensor import DTensor
+    return sorted(n for n, p in model.named_parameters() if not isinstance(p, DTensor))
+
+
+def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
+    from torch.distributed.fsdp import fully_shard
+
+    trainer = types.SimpleNamespace(
+        accelerator = accelerator, is_fsdp_enabled = True, is_deepspeed_enabled = False
+    )
+    g = torch.Generator().manual_seed(30 + rank)
+    ids = torch.randint(0, VOCAB, (4, 12), generator = g)
+    kwargs = dict(attention_mask = torch.ones_like(ids))
+    labels = ids[:, 1:]
+    result = {}
+    if case == "head_only":
+        model = _tiny(0, lora = False)
+        model.lm_head.weight.requires_grad_(True)
+        model = prepare(model)
+        chunked = rr._unsloth_dpo_chunked_head(trainer, model, {}, "concatenated_forward")
+        result["selected"] = chunked is not None
+        out = rr._unsloth_dpo_model_forward(model, ids, kwargs, chunked is not None)
+        if chunked is not None:
+            mask = torch.ones_like(labels, dtype = torch.bool)
+            logps, _, _ = rr._unsloth_dpo_hidden_logps(
+                trainer, chunked, out.logits[:, :-1], labels, mask
+            )
+        else:
+            logps = torch.log_softmax(out.logits[:, :-1], -1).gather(-1, labels[..., None])
+        logps.mean().backward()
+        weight = model.lm_head.weight
+        result["head_resharded"] = hasattr(weight, "to_local")
+        result["sharded_grad"] = hasattr(weight, "to_local") and weight.grad is not None
+    elif case == "frozen_ref":
+        policy = prepare(_tiny(0, lora = True))
+        trainer.model = trainer.model_wrapped = policy
+        ref = _tiny(1, lora = False)
+        fully_shard(ref, mesh = mesh, reshard_after_forward = True)
+        ref.eval()
+        for _ in range(2):
+            with torch.no_grad():
+                chunked = rr._unsloth_dpo_chunked_head(trainer, ref, {}, "_compute_loss")
+                result["selected"] = chunked is not None
+                out = rr._unsloth_dpo_model_forward(ref, ids, kwargs, chunked is not None)
+                if chunked is not None:
+                    mask = torch.ones_like(labels, dtype = torch.bool)
+                    rr._unsloth_dpo_loss_stats(
+                        trainer, chunked, out.logits[:, :-1], labels, mask, ref = True
+                    )
+        result["unsharded"] = _root_unsharded(ref)
+    elif case == "declined_head":
+        model = _wrap_like_accelerate_1_13(_tiny(0, lora = True), mesh, fsdp2, accelerator)
+        model.base_model.model.lm_head.register_forward_hook(lambda module, args, output: None)
+        chunked = rr._unsloth_dpo_chunked_head(trainer, model, {}, "concatenated_forward")
+        result["selected"] = chunked is not None
+        with torch.no_grad():
+            rr._unsloth_dpo_model_forward(model, ids, kwargs, False)
+        # Unsloth keeps the last block gathered after forward (backward starts there): only the root's own.
+        result["unsharded"] = [n for n in _root_unsharded(model) if ".layers." not in n]
+    return result
+
+
 def _worker(rank, port, case, out_dir):
     if not torch.cuda.is_available():
         # Spawned ranks skip conftest, whose CUDA spoof lets `import unsloth` run on CPU-only runners.
@@ -311,6 +374,12 @@ def _worker(rank, port, case, out_dir):
                 return _wrap_like_accelerate_1_13(m, mesh, fsdp2, accelerator)
             return accelerator_module.fsdp2_prepare_model(accelerator, m)
 
+        if case.startswith("guard_"):
+            result = _guard_case(rank, case[6:], rr, fsdp2, mesh, accelerator, prepare)
+            if rank == 0:
+                with open(os.path.join(out_dir, f"{case}.json"), "w") as f:
+                    json.dump(result, f)
+            return
         model = _tiny(0, lora = True)
         if not case.endswith("_fsdp1"):
             model = prepare(model)
@@ -322,8 +391,8 @@ def _worker(rank, port, case, out_dir):
             result = {"ranks": gathered}
         elif case.startswith("gkd"):
             teacher = _tiny(1, lora = False)
-            # accelerate's prepare_model(evaluation_mode = True) leaves GKD's teacher replicated.
-            if not case.endswith(("_fsdp1", "_replicated_teacher")):
+            # accelerate leaves GKD's teacher replicated; a sharded one keeps TRL's loss.
+            if case.endswith("_sharded_teacher"):
                 teacher = prepare(teacher)
             result = _gkd_case(rank, rr, model, teacher, accelerator)
         else:
@@ -345,9 +414,7 @@ def _run(case, tmp_path):
         return json.load(f)
 
 
-@pytest.mark.parametrize(
-    "case", ["gkd", "gkd_replicated_teacher", "dpo", "gkd_root_reshards", "dpo_root_reshards"]
-)
+@pytest.mark.parametrize("case", ["gkd", "dpo", "gkd_root_reshards", "dpo_root_reshards"])
 def test_chunked_head_loss_matches_full_logits_under_fsdp2(case, tmp_path):
     r = _run(case, tmp_path)
     print(case, r)
@@ -359,7 +426,9 @@ def test_chunked_head_loss_matches_full_logits_under_fsdp2(case, tmp_path):
     assert worst < 1e-4, r
 
 
-@pytest.mark.parametrize("case", ["gkd_off", "dpo_off", "gkd_fsdp1", "dpo_fsdp1"])
+@pytest.mark.parametrize(
+    "case", ["gkd_off", "dpo_off", "gkd_fsdp1", "dpo_fsdp1", "gkd_sharded_teacher"]
+)
 def test_kill_switch_and_fsdp1_keep_the_full_logits(case, tmp_path):
     r = _run(case, tmp_path)
     assert r["engaged"] == 0, r
@@ -374,3 +443,18 @@ def test_ranks_agree_on_the_head_path(tmp_path):
 def test_an_out_of_memory_unshard_is_raised_not_swallowed(tmp_path):
     r = _run("oom", tmp_path)
     assert r["ranks"] == [{"raised": "OutOfMemoryError"}, {"raised": "OutOfMemoryError"}], r
+
+
+def test_a_head_only_model_keeps_the_full_logits(tmp_path):
+    r = _run("guard_head_only", tmp_path)
+    assert r == {"selected": False, "head_resharded": True, "sharded_grad": True}, r
+
+
+def test_a_frozen_reference_is_not_left_gathered(tmp_path):
+    r = _run("guard_frozen_ref", tmp_path)
+    assert r == {"selected": False, "unsharded": []}, r
+
+
+def test_a_declined_head_keeps_the_root_resharded_after_forward(tmp_path):
+    r = _run("guard_declined_head", tmp_path)
+    assert r == {"selected": False, "unsharded": []}, r

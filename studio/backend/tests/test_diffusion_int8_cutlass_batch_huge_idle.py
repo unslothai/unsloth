@@ -573,6 +573,9 @@ def test_one_image_requests_never_pace_or_wait(monkeypatch):
     _image_load(0, [_rec()])
     got = [_render(4176) for _ in range(14)]
     assert max(w for w, _ in got) < 0.1, got
+    # The point races run on the background worker in idle spells: on a loaded runner they may still be
+    # pending after the last render, so wait for them instead of reading the list mid-race.
+    _wait_jobs(lambda: len(raced) >= 2)
     assert cut._RACE_M_HUGE not in starts and raced == [(64, 512), (64, 4224)]
     assert not any(j.pace_after for j in defer._JOBS.values())
 

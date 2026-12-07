@@ -109,6 +109,11 @@ Unsloth works on **Windows, Linux, WSL** and **macOS**. We support **Multi GPU s
 unsloth start claude --model unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS
 ```
 
+Use `unsloth start claude --lean` or `unsloth start codex --lean` for routine edits on a
+model with a smaller context window. Claude Code starts with Bash, Read, Edit, and Write.
+Codex lean mode requires Codex 0.147.0 or newer. It uses shorter instructions and
+skips optional web search, image viewing, and agent delegation tools.
+
 | Agent | Command |
 | --- | --- |
 | Claude Code | `unsloth start claude` |
