@@ -1000,9 +1000,13 @@ def _open_lists(
     opened = list(columns)
     item_indent = indent
     rest = line
+    nested_item = False
     while True:
         marker = item.group("marker")
-        raw_padding = _indent_width(item.group("space"), item_indent + len(marker))
+        # Only a nested marker measures its tab from its own column, so outer items read as before.
+        raw_padding = _indent_width(
+            item.group("space"), item_indent + len(marker) if nested_item else 0
+        )
         # An empty or over-indented item still holds one column of content.
         padding = 1 if raw_padding == 0 or raw_padding > _MAX_ITEM_PADDING else raw_padding
         content_column = item_indent + len(marker) + padding
@@ -1018,6 +1022,7 @@ def _open_lists(
             break
         item = nested
         item_indent = content_column + relative
+        nested_item = True
     return _ListState(tuple(opened), empty_item = empty)
 
 

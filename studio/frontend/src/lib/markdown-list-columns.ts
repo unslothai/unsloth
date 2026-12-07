@@ -243,9 +243,14 @@ function sameLineListColumns(
   let rest = line;
   const columns = [...outerColumns];
 
+  let nestedItem = false;
   while (true) {
     const marker = item[1] ?? "";
-    const rawPadding = indentWidth(item[2] ?? "", itemIndent + marker.length);
+    // Only a nested marker measures its tab from its own column, so outer items read as before.
+    const rawPadding = indentWidth(
+      item[2] ?? "",
+      nestedItem ? itemIndent + marker.length : 0,
+    );
     const padding =
       rawPadding === 0 || rawPadding > MAX_ITEM_PADDING ? 1 : rawPadding;
     const contentColumn = itemIndent + marker.length + padding;
@@ -265,6 +270,7 @@ function sameLineListColumns(
     }
     item = nested;
     itemIndent = contentColumn + relativeIndent;
+    nestedItem = true;
   }
   return columns;
 }
