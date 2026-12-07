@@ -15,6 +15,7 @@ from typing import Any, Iterator, Optional
 from loggers import get_logger
 
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = get_logger(__name__)
 
@@ -1294,11 +1295,26 @@ def install_ltx2_full_mask_drop(pipe: Any, logger: Any = None) -> int:
 LTX2_LEAN_CONNECTOR_ENV = "UNSLOTH_LTX2_LEAN_CONNECTOR_FEATURES"
 _LTX2_CONNECTORS_CLS = "LTX2TextConnectors"
 _LTX2_LEAN_CONNECTOR_ATTR = "_unsloth_lean_connector_features"
-# sha256 of ``inspect.getsource(LTX2TextConnectors.forward)`` this copy matches (diffusers 0.42.1); any other source
-# keeps the diffusers forward.
+# Accepted sha256 of ``inspect.getsource(LTX2TextConnectors.forward)``: 0.42.1, and 0.43.0 (docstring-only change).
 _LTX2_CONNECTORS_FORWARD_SHA256 = frozenset(
-    {"9764cf89cec9603d1190a95d5e3daa95cde08eb567ce19e2eee31644ed15f6dd"}
+    {
+        "9764cf89cec9603d1190a95d5e3daa95cde08eb567ce19e2eee31644ed15f6dd",
+        "cbd8c22c54401c054db9e797371332bc748e23e980e7ca66712b134b9dbaf878",
+    }
 )
+
+
+# diffusers' per_token_rms_norm, resolved at install: an import inside the compiled forward breaks its graph.
+_LTX2_PER_TOKEN_RMS_NORM: list = [None]
+
+
+def _ltx2_per_token_rms_norm() -> Any:
+    try:  # 0.43.0 moved the connectors; pipelines.ltx2.connectors keeps a class alias
+        from diffusers.models.condition_embedders.condition_embedder_ltx2 import per_token_rms_norm
+    except ImportError:
+        from diffusers.pipelines.ltx2.connectors import per_token_rms_norm
+    _LTX2_PER_TOKEN_RMS_NORM[0] = per_token_rms_norm
+    return per_token_rms_norm
 
 
 def ltx2_lean_connector_disabled() -> bool:
@@ -1327,7 +1343,8 @@ def _ltx2_lean_connectors_forward(
     import math
 
     import torch
-    from diffusers.pipelines.ltx2.connectors import per_token_rms_norm
+
+    per_token_rms_norm = _LTX2_PER_TOKEN_RMS_NORM[0] or _ltx2_per_token_rms_norm()
 
     if not self.config.per_modality_projections:
         return type(self).forward(
@@ -1355,7 +1372,7 @@ def _ltx2_lean_connectors_forward(
     features = scaled_input(self.config.audio_hidden_dim)
     audio_text_emb_proj = self.audio_text_proj_in(features)
     del features
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         # eager-only engagement count: a traced attribute write would add a Dynamo guard and a recompile
         self.__dict__["_unsloth_lean_connector_runs"] = (
             self.__dict__.get("_unsloth_lean_connector_runs", 0) + 1
@@ -1401,6 +1418,7 @@ def install_ltx2_lean_connector_features(pipe: Any, logger: Any = None) -> bool:
             return False
         import types
 
+        _ltx2_per_token_rms_norm()
         connectors.forward = types.MethodType(_ltx2_lean_connectors_forward, connectors)
         setattr(connectors, _LTX2_LEAN_CONNECTOR_ATTR, True)
     except Exception:  # noqa: BLE001 - memory lever only; the diffusers forward stays
@@ -1886,9 +1904,7 @@ def _deterministic_cudnn(mel_spec: Any) -> Iterator[None]:
 
 def _is_compiling() -> bool:
     try:
-        import torch
-        check = getattr(getattr(torch, "compiler", None), "is_compiling", None)
-        return bool(check()) if check is not None else False
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

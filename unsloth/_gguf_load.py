@@ -14,10 +14,13 @@ __all__ = [
     "require_gguf_package",
     "refuse_gguf_on_mlx",
     "refuse_gguf_fast_inference",
-    "refuse_gguf_packed_on_cpu",
     "has_tokenizer_files",
     "gguf_only_base_hint",
     "adapter_base",
+    "adapter_gguf_load_kwargs",
+    "recorded_gguf_retry_kwargs",
+    "ADAPTER_GGUF_FILE_KEY",
+    "ADAPTER_GGUF_RECORD",
     "load_gguf_tokenizer_if_missing",
 ]
 
@@ -111,20 +114,6 @@ def refuse_gguf_fast_inference(model_name, gguf_file, fast_inference):
     )
 
 
-def refuse_gguf_packed_on_cpu(kwargs):
-    """The CPU backend loads a GGUF through transformers' dequantizing loader only; `gguf_packed` would reach
-    transformers as an unknown keyword and be dropped silently, so the model would load 16-bit while the caller
-    asked for packed blocks. Refuse it with the alternatives instead."""
-    if not kwargs.get("gguf_packed"):
-        kwargs.pop("gguf_packed", None)
-        return
-    raise NotImplementedError(
-        "Unsloth: `gguf_packed = True` keeps GGUF blocks packed for LoRA on CUDA GPUs; the CPU backend cannot "
-        "train on packed GGUF weights. Drop `gguf_packed` to load the GGUF dequantized to 16-bit on CPU "
-        f"(`gguf_file = {kwargs.get('gguf_file')!r}`), or run on a CUDA GPU."
-    )
-
-
 def has_tokenizer_files(
     model_name,
     revision = None,
@@ -180,6 +169,42 @@ def _is_network_share(path):
         )
 
 
+# Separate file: PEFT warns about unknown keys inside adapter_config.json. Studio writes an absolute path there instead.
+ADAPTER_GGUF_RECORD = "unsloth_gguf.json"
+ADAPTER_GGUF_FILE_KEY = "unsloth_gguf_file"
+
+
+def _adapter_config(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+    filename = "adapter_config.json",
+):
+    """(the adapter's `filename` as a dict, is the adapter local), or (None, local)."""
+    import json
+
+    path = os.path.join(model_name, filename)
+    local = os.path.isdir(model_name)
+    try:
+        if not local:
+            from huggingface_hub import hf_hub_download
+            path = hf_hub_download(
+                model_name,
+                filename,
+                token = token,
+                revision = revision,
+                cache_dir = cache_dir,
+                local_files_only = bool(local_files_only),
+            )
+        with open(path, encoding = "utf-8") as f:
+            config = json.load(f)
+    except Exception:
+        return None, local
+    return (config if isinstance(config, dict) else None), local
+
+
 def adapter_base(
     model_name,
     token = None,
@@ -188,28 +213,96 @@ def adapter_base(
     local_files_only = False,
 ):
     """The adapter's `base_model_name_or_path`, else None (also for a Hub adapter's network-share base)."""
-    import json
-
-    path = os.path.join(model_name, "adapter_config.json")
-    local = os.path.isdir(model_name)
-    try:
-        if not local:
-            from huggingface_hub import hf_hub_download
-            path = hf_hub_download(
-                model_name,
-                "adapter_config.json",
-                token = token,
-                revision = revision,
-                cache_dir = cache_dir,
-                local_files_only = bool(local_files_only),
-            )
-        with open(path, encoding = "utf-8") as f:
-            base = json.load(f).get("base_model_name_or_path")
-    except Exception:
-        return None
+    config, local = _adapter_config(model_name, token, revision, cache_dir, local_files_only)
+    base = (config or {}).get("base_model_name_or_path")
     if not isinstance(base, str) or not base or (not local and _is_network_share(base)):
         return None
     return base
+
+
+def adapter_gguf_load_kwargs(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """{"gguf_file", "gguf_packed"} the adapter was trained on (ADAPTER_GGUF_RECORD, else Studio's key), else None.
+    Studio's absolute path becomes the path inside the base folder or Hub snapshot."""
+    where = (model_name, token, revision, cache_dir, local_files_only)
+    record, _ = _adapter_config(*where, filename = ADAPTER_GGUF_RECORD)
+    config, _ = _adapter_config(*where)
+    if record:
+        gguf_file, packed = record.get("gguf_file"), record.get("gguf_packed")
+    else:
+        gguf_file, packed = (config or {}).get(ADAPTER_GGUF_FILE_KEY), None
+    if not isinstance(gguf_file, str) or not gguf_file.lower().endswith(".gguf"):
+        return None
+    if os.path.isabs(gguf_file):
+        base = (config or {}).get("base_model_name_or_path")
+        path = gguf_file.replace("\\", "/")
+        if isinstance(base, str) and os.path.isdir(base):
+            try:
+                relative = os.path.relpath(gguf_file, base)
+            except ValueError:  # Windows: another drive
+                return None
+            if relative.startswith(".."):
+                return None
+            gguf_file = relative.replace("\\", "/")
+        elif "/snapshots/" in path:
+            # .../models--org--name/snapshots/<revision>/<file in the repo>
+            gguf_file = path.split("/snapshots/", 1)[1].split("/", 1)[-1]
+        else:
+            return None
+        # Studio trains GGUFs only packed.
+        packed = True if packed is None else packed
+    return {"gguf_file": gguf_file, "gguf_packed": bool(packed)}
+
+
+def _recorded_gguf_on_disk(
+    base,
+    gguf_file,
+    cache_dir = None,
+):
+    if os.path.isdir(base):
+        return os.path.isfile(os.path.join(base, gguf_file))
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        return isinstance(try_to_load_from_cache(base, gguf_file, cache_dir = cache_dir), str)
+    except Exception:
+        return False
+
+
+def recorded_gguf_retry_kwargs(model_name, kwargs):
+    """`kwargs` + the recorded `gguf_file` / `gguf_packed` when `model_name` is an adapter trained on a GGUF of a
+    GGUF-only base (or, offline, the recorded file is already on disk), else None. An explicit `gguf_packed` wins."""
+    if not isinstance(model_name, (str, os.PathLike)):
+        return None
+    where = (
+        os.fspath(model_name),
+        kwargs.get("token"),
+        kwargs.get("revision"),
+        kwargs.get("cache_dir"),
+        bool(kwargs.get("local_files_only")),
+    )
+    base = adapter_base(*where)
+    recorded = adapter_gguf_load_kwargs(*where) if base else None
+    if recorded is None:
+        return None
+    if gguf_only_base_hint(*where) is None and not _recorded_gguf_on_disk(
+        base, recorded["gguf_file"], where[3]
+    ):
+        return None
+    print(
+        f"Unsloth: {where[0]} was trained on the GGUF `{recorded['gguf_file']}`; loading its base from that file "
+        f"(gguf_packed = {recorded['gguf_packed']})."
+    )
+    packed = kwargs.get("gguf_packed")
+    return {
+        **kwargs,
+        "gguf_file": recorded["gguf_file"],
+        "gguf_packed": recorded["gguf_packed"] if packed is None else packed,
+    }
 
 
 def gguf_only_base_hint(
@@ -224,7 +317,11 @@ def gguf_only_base_hint(
     base = adapter or model_name
     try:
         if os.path.isdir(base):
-            files = os.listdir(base)
+            # Recursive like the Hub listing: quantizations often sit in subfolders (UD-IQ1_S/...).
+            files = []
+            for root, dirs, names in os.walk(base):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                files += [os.path.relpath(os.path.join(root, f), base) for f in names]
         else:
             from huggingface_hub import HfApi
 
@@ -275,10 +372,31 @@ def load_gguf_tokenizer_if_missing(
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
     if local_files_only:
         hub_kwargs["local_files_only"] = True
-    tokenizer = AutoTokenizer.from_pretrained(
-        model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
-    )
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(
+            model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+        )
+    except Exception as error:
+        # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
+        scope = _packed_only_arch_scope(error)
+        if scope is None:
+            raise
+        with scope:
+            tokenizer = AutoTokenizer.from_pretrained(
+                model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+            )
     return _drop_tokens_outside_the_gguf(tokenizer)
+
+
+def _packed_only_arch_scope(error):
+    """The packed loader's GGUF config scope if `error` refuses a packed-only architecture, else None."""
+    try:
+        from .models import gguf_packed
+    except Exception:
+        return None
+    if gguf_packed.packed_only_gguf_arch(error) is None:
+        return None
+    return gguf_packed._extra_gguf_config_archs()
 
 
 def _drop_tokens_outside_the_gguf(tokenizer):

@@ -13,7 +13,7 @@ from routes import export as export_routes
 from utils.models import checkpoints
 
 
-async def _fake_ensure_export_supported():
+async def _fake_ensure_export_supported(*_args, **_kwargs):
     pass
 
 

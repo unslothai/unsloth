@@ -552,3 +552,21 @@ def test_static_grad_dtype_reads_the_policy_before_lazy_init():
 def test_invalid_piece_budget_uses_default(monkeypatch, value):
     monkeypatch.setenv("UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB", value)
     assert _reduce_module()._piece_bytes() == 32 * 2**20
+
+
+def test_static_grad_dtype_reads_per_param_policy():
+    policy = SimpleNamespace(param_dtype = torch.float16, reduce_dtype = torch.float32)
+    trainable = SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1)), mp_policy = policy)
+    frozen = SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1), requires_grad = False))
+    static = _reduce_module()._static_grad_dtype
+    assert static(SimpleNamespace(fsdp_params = [frozen, trainable])) == torch.float16
+    # Older torch: the group holds the policy.
+    group = SimpleNamespace(
+        mp_policy = policy,
+        fsdp_params = [SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1)))],
+    )
+    assert static(group) == torch.float16
+    # A float16 reduce dtype on any trainable param keeps the stock collective.
+    half_reduce = SimpleNamespace(param_dtype = torch.float16, reduce_dtype = torch.float16)
+    other = SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1)), mp_policy = half_reduce)
+    assert static(SimpleNamespace(fsdp_params = [trainable, other])) is None

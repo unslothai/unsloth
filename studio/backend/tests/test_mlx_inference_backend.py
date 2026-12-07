@@ -7027,6 +7027,39 @@ def test_a_created_template_is_not_reported_as_the_model_default():
     assert backend.models["o"]["chat_template_info"]["template"] == "{{ live }}"
 
 
+def test_a_python_renderer_records_its_reasoning_controls():
+    from core.inference import mlx_inference
+
+    class _Renderer:
+        chat_template = None
+
+        def apply_chat_template(
+            self,
+            messages,
+            enable_thinking = None,
+            **kwargs,
+        ):
+            if kwargs.get("reasoning_effort") not in (None, "low", "high"):
+                raise ValueError("unsupported reasoning_effort")
+            return f"{enable_thinking}|{kwargs.get('reasoning_effort')}|{messages[-1]['content']}"
+
+    backend = mlx_inference.MLXInferenceBackend.__new__(mlx_inference.MLXInferenceBackend)
+    backend.models = {
+        "py": {"tokenizer": _Renderer(), "processor": None},
+        "jinja": {
+            "tokenizer": SimpleNamespace(chat_template = "{{ enable_thinking }}"),
+            "processor": None,
+        },
+    }
+    backend._populate_chat_template_info("py", None)
+    backend._populate_chat_template_info("jinja")
+
+    flags = backend.models["py"]["chat_template_info"]["renderer_reasoning"]
+    assert flags["reasoning_style"] == "enable_thinking_effort"
+    assert flags["reasoning_effort_levels"] == ["low", "high"]
+    assert backend.models["jinja"]["chat_template_info"]["renderer_reasoning"] is None
+
+
 def _marker_renderer(monkeypatch, marks_image):
     """Stand in for the real render: only marks_image=True reacts to an image part."""
 
@@ -9350,13 +9383,31 @@ def test_the_mlx_mcp_snapshot_is_taken_under_the_same_guard_the_gguf_count_uses(
     """The MCP handlers hold this guard across the row change and the schema-cache
     invalidation, so a snapshot outside it can pair a new row with a stale schema."""
     from routes import inference as route
+    import ast
     import inspect
 
-    body = inspect.getsource(route._mlx_count_chat_tokens)
-    assert "mcp_server_snapshot_guard" in body, "the MLX snapshot is unguarded"
-    guard = body.index("async with mcp_server_snapshot_guard():")
-    snapshot = body.index("asyncio.to_thread(cached_mcp_tools)")
-    assert guard < snapshot, "the guard must be held across the snapshot, not after it"
+    for fn in (route._mlx_count_chat_tokens, route.chat_count_tokens):
+        tree = ast.parse(inspect.getsource(fn))
+        (guard,) = (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncWith)
+            and any(
+                ast.unparse(item.context_expr) == "mcp_server_snapshot_guard()"
+                for item in node.items
+            )
+        )
+        (snapshot,) = (
+            call
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and ast.unparse(call.func) == "asyncio.to_thread"
+            and call.args
+            and ast.unparse(call.args[0]) == "cached_mcp_tools"
+        )
+        assert snapshot in ast.walk(
+            guard
+        ), "read scoped rows and the cached catalog under the same guard"
 
 
 @pytest.fixture(autouse = True)
@@ -14255,3 +14306,68 @@ def test_a_chosen_batch_size_caps_the_replies_one_batched_prefill_takes():
     assert [backend._prefill_rows(width) for width in (1, 3, 6)] == [1, 3, 4]
     backend._prefill_step, backend._prefill_grid = 256, None  # the grid's default step is wider
     assert backend._prefill_rows(6) == max(1, 4096 // mlx_inference.vlm_prefill_step())
+
+
+class _CleanupRewrite:
+    _steps = [("I", ""), ("I '", "I"), ("I'm", "I")]
+
+    def __init__(self, *_a, **_k):
+        self.text = self.stable_text = ""
+        self._n = 0
+
+    def feed(self, _token):
+        self.text, self.stable_text = self._steps[self._n]
+        self._n += 1
+        return self.text
+
+    def __call__(self, ids):
+        while self._n < len(ids):
+            self.feed(ids[self._n])
+        return self.text
+
+
+def _cleanup_rewrite_replies(monkeypatch, stop):
+    from core.inference import mlx_inference
+
+    monkeypatch.setattr(mlx_inference, "IncrementalDecode", _CleanupRewrite)
+    mlx_lm = types.ModuleType("mlx_lm")
+    sample_utils = types.ModuleType("mlx_lm.sample_utils")
+    sample_utils.make_sampler = lambda **_k: object()
+    mlx_lm.sample_utils = sample_utils
+    mlx_lm.stream_generate = lambda *_a, **_k: iter([_Resp("", i) for i in range(3)])
+    monkeypatch.setitem(sys.modules, "mlx_lm", mlx_lm)
+    monkeypatch.setitem(sys.modules, "mlx_lm.sample_utils", sample_utils)
+    monkeypatch.setattr(mlx_inference, "_mlx_sampling_processors", lambda **_k: None)
+    monkeypatch.setattr(mlx_inference, "_build_grammar_constraint", lambda *_a, **_k: None)
+    backend = _budget_backend(monkeypatch)
+    monkeypatch.setattr(
+        backend,
+        "_render_text_prompt",
+        lambda *_a, **_k: SimpleNamespace(prompt = "P", reasoning_channel_markers = None),
+        raising = False,
+    )
+    single = list(backend._generate_text(_TEXT_TURN, 0.0, 1.0, 0, 0.0, 8, 1.0, None, stop = [stop]))
+    stream = mlx_inference._RowStream(sequences = (stop,), decode = _CleanupRewrite())
+    fed = [snap for i in range(3) for snap in stream.feed(token = i)]
+    return single, fed, stream
+
+
+def test_a_cleanup_rewrite_never_streams_the_start_of_a_stop_sequence(monkeypatch):
+    monkeypatch.setattr(
+        _CleanupRewrite,
+        "_steps",
+        [("Ready I", ""), ("Ready I '", "Ready "), ("Ready I'm", "Ready I")],
+    )
+    single, fed, stream = _cleanup_rewrite_replies(monkeypatch, "I'm")
+    assert single == ["Ready "]
+    assert stream.stopped
+    assert fed == ["Ready "]
+    assert stream.settle() == []
+
+
+def test_an_unmatched_stop_streams_stable_text_and_flushes_the_rest(monkeypatch):
+    single, fed, stream = _cleanup_rewrite_replies(monkeypatch, "zz")
+    assert single == ["I", "I'm"]
+    assert fed == ["I"]
+    assert not stream.stopped
+    assert stream.settle() == ["I'm"]

@@ -85,6 +85,51 @@ def _no_deleted_torch_config_entries():
 
 
 @pytest.fixture(autouse = True)
+def _no_leftover_unsloth_trainer_stand_in():
+    """A test that leaves a stand-in for unsloth.trainer in sys.modules errors at its own teardown; see
+    tests/_shared/module_identity_guard.py."""
+    from module_identity_guard import after_test, before_test
+
+    before_test()
+    yield
+    after_test()
+
+
+@pytest.fixture(autouse = True)
+def _no_leftover_torch_function_mode():
+    """A test that leaves a default device or TorchFunctionMode active (set_default_device("meta") restored
+    with set_default_device(<cpu>) keeps a DeviceContext pushed) makes later tests in its worker see a
+    mode: offload_layers then refuses its windows. Fail the leaking test at its teardown and pop the mode."""
+    torch = sys.modules.get("torch")
+    overrides = getattr(torch, "overrides", None)
+    _get_current_function_mode_stack = getattr(overrides, "_get_current_function_mode_stack", None)
+    if _get_current_function_mode_stack is None:
+        yield
+        return
+
+    holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
+    device_before = getattr(holder, "device_context", None)
+    depth_before = len(_get_current_function_mode_stack())
+    yield
+    leaked = []
+    if device_before is None and getattr(holder, "device_context", None) is not None:
+        leaked.append(f"default device {torch.get_default_device()}")
+        torch.set_default_device(None)
+    stack = _get_current_function_mode_stack()
+    if len(stack) > depth_before:
+        leaked.extend(type(mode).__name__ for mode in stack[depth_before:])
+        while len(_get_current_function_mode_stack()) > depth_before:
+            torch._C._pop_torch_function_stack()
+    if leaked:
+        pytest.fail(
+            "test left torch function mode(s) active: "
+            + ", ".join(leaked)
+            + "; restore a default device with set_default_device(None) when none was set",
+            pytrace = False,
+        )
+
+
+@pytest.fixture(autouse = True)
 def _fresh_parallel_layout():
     """unsloth.models.tp_env reads the UNSLOTH_TP_SIZE / UNSLOTH_PARALLEL layout once per process. A test
     that read it under another environment would hand every later test in its worker that stale layout,

@@ -387,12 +387,16 @@ test("the live adapter saves identities for ordinary, approval and provider card
       const confirmed: string[] = [];
       const confirmedThreads: string[] = [];
       const confirmedRuns: string[] = [];
+      const automatic: string[] = [];
+      const runSignal = { aborted: false };
+      let authEpoch = 0;
       const context = vm.createContext({
         toolCallParts: parts,
         toolPartIdByBackendId: new Map(
           kind === "provider" ? [["call_0", "provider-id"]] : [],
         ),
         toolConfirmationIdsByBackendId: new Map(),
+        unparsedLiveArgs: new Set<string>(),
         toolConfirmationScopeId: "session:thread",
         resolvedThreadId: "thread",
         sandboxSessionId: "session",
@@ -402,6 +406,10 @@ test("the live adapter saves identities for ordinary, approval and provider card
         cancelId: "cancel-1",
         computerUseAsk: () => undefined,
         sandboxPathsFrom: () => undefined,
+        runSignal,
+        authEpoch: 0,
+        getAuthSessionEpoch: () => authEpoch,
+        applyRememberedToolApproval: (id: string) => automatic.push(id),
         generationRunId,
         generationSeq: 7,
         cumulativeText: "",
@@ -468,11 +476,21 @@ test("the live adapter saves identities for ordinary, approval and provider card
         kind === "approval" ? ["thread-live"] : [],
       );
       assert.deepEqual(confirmedRuns, kind === "approval" ? ["cancel-1"] : []);
+      assert.deepEqual(automatic, kind === "approval" ? [saved.toolCallId] : []);
       const carried = [{ at: 0, part: saved }];
       const replay = createGenerationToolRecovery(carried, "run", 7);
       assert.equal(replay.replayFrom, 7);
       replay.apply(end(), 0, 8);
       assert.equal(carried[0].part.result, "ok");
+      if (kind === "approval") {
+        automatic.length = 0;
+        authEpoch++;
+        context.receive(event);
+        authEpoch--;
+        runSignal.aborted = true;
+        context.receive(event);
+        assert.deepEqual(automatic, []);
+      }
     }
   }
 });
@@ -502,6 +520,7 @@ async function recoverRun(
     stallBefore?: number;
     /** The real follower drops repeated seqs; a repeat would reach the publish a lone event skips. */
     yieldOnce?: boolean;
+    hidden?: boolean;
   } = {},
 ) {
   class ChatGenerationStalledError extends Error {}
@@ -609,7 +628,14 @@ async function recoverRun(
     stored,
     [stored],
     {
-      threadListItem: () => ({ getState: () => ({ remoteId: "thread" }) }),
+      threadListItem: () => ({
+        getState: () => ({ id: "local-thread", remoteId: "thread" }),
+      }),
+      threads: () => ({
+        getState: () => ({
+          mainThreadId: options.hidden ? "other-thread" : "local-thread",
+        }),
+      }),
       thread: () => ({
         export: () => shown,
         import: (value: typeof shown) => {
@@ -692,6 +718,16 @@ test("the recovery scheduler persists provider compaction metadata", async () =>
       "chat_completions",
     ),
   );
+});
+
+test("a run recovered while another chat is on screen saves without touching that chat", async () => {
+  const payloads = [{ choices: [{ delta: { content: "done" } }] }];
+  const { snapshots, imports } = await recoverRun([], payloads, { hidden: true });
+  assert.equal(
+    snapshots.at(-1)?.content.map((part) => part.text).join(""),
+    "done",
+  );
+  assert.equal(imports.length, 0);
 });
 
 test("a progress frame that ends the replay shows the tool result it rebuilt", async () => {

@@ -51,6 +51,8 @@ def ac(monkeypatch):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
+    # Tile dims only: the ROCm fallback dW warps have their own test (test_moe_rocm_fallback_dw_warps.py).
+    monkeypatch.setattr(module, "_rocm_fallback_dw_warps", lambda configs, dtype = None: configs)
     yield module
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):

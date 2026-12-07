@@ -525,6 +525,19 @@ def _reaches_any(tensor, wanted):
     return False
 
 
+class _UndefinedGradAnchor(torch.autograd.Function):
+    """Exact 0 tied to `anchor` whose backward returns None: DDP's hook fires (reducer finalizes) but the
+    parameter stays unused, so grad stays None and AdamW does not step it (a zero grad would)."""
+
+    @staticmethod
+    def forward(ctx, anchor):
+        return anchor.new_zeros(())
+
+    @staticmethod
+    def backward(ctx, grad):
+        return None
+
+
 def install_ddp_skip_anchor(model):
     """Under find_unused_parameters = True, a micro-batch that drops every trainable layer (layerdrop,
     cross-attention) yields a loss reaching no reduced parameter: no DDP hook fires, the reducer never finalizes,
@@ -576,8 +589,7 @@ def install_ddp_skip_anchor(model):
                 continue
             if _reaches_any(value, wanted):
                 return output
-            # An empty slice's sum: exactly 0 (never NaN), and its backward gives the anchor a zero gradient.
-            output[key] = value + anchor.reshape(-1)[:0].sum().to(value.dtype)
+            output[key] = value + _UndefinedGradAnchor.apply(anchor).to(value.dtype)
             DDP_SKIP_ANCHOR_STATS["anchored"] += 1
             return output
         return output

@@ -197,6 +197,21 @@ def sse_line_is_context_overflow(line: str) -> bool:
     return is_context_overflow_error(text, status)
 
 
+def sse_line_refuses_tools(line: str) -> bool:
+    """A server that cannot take function tools (Ollama, vLLM without a tool parser, llama-server
+    without --jinja) answers with an error naming them."""
+    payload = _sse_json(line)
+    error = payload.get("error") if payload else None
+    if error is None or sse_line_is_context_overflow(line):
+        return False
+    text = (
+        " ".join(str(error.get(key)) for key in ("message", "type") if error.get(key) is not None)
+        if isinstance(error, dict)
+        else str(error)
+    )
+    return "tool" in text.lower()
+
+
 def _sse_line_has_output(line: str) -> bool:
     """Anything a client would render: once seen, a resend would duplicate it."""
     payload = _sse_json(line)
@@ -210,6 +225,7 @@ def _sse_line_has_output(line: str) -> bool:
 async def stream_with_overflow_retry(
     start: Callable[[], AsyncIterator[str]],
     recover: Callable[[], Awaitable[Optional[Callable[[], AsyncIterator[str]]]]],
+    refused: Callable[[str], bool] = sse_line_is_context_overflow,
 ) -> AsyncIterator[str]:
     """Relay ``start()``; if the provider refuses the prompt as too long before any output,
     ``recover()`` compacts and returns the stream to send instead. That one is relayed as is,
@@ -219,7 +235,7 @@ async def stream_with_overflow_retry(
     try:
         started = False
         async for line in upstream:
-            if not started and sse_line_is_context_overflow(line):
+            if not started and refused(line):
                 retry = await recover()
                 if retry is None:
                     yield line

@@ -2639,6 +2639,113 @@ def _fp8_dequantize_quantization_config(model_config):
         return None
 
 
+def _int8_target_cuda_index(device_map):
+    """The CUDA device a single-GPU load lands on, else None (CPU, disk or a split device_map)."""
+    # The default "unsloth" plan fills one card first, like "sequential".
+    if device_map is None or device_map in ("sequential", "auto", "cuda", UNSLOTH_DEVICE_MAP):
+        return torch.cuda.current_device()
+    if isinstance(device_map, dict):
+        devices = {str(v) for v in device_map.values()}
+        if len(devices) != 1:
+            return None
+        device_map = next(iter(device_map.values()))
+    if isinstance(device_map, int) and not isinstance(device_map, bool):
+        return device_map
+    if isinstance(device_map, torch.device):
+        device_map = str(device_map)
+    if isinstance(device_map, str) and device_map.startswith("cuda"):
+        device = torch.device(device_map)
+        return torch.cuda.current_device() if device.index is None else device.index
+    return None
+
+
+def _keep_fp8_checkpoint_for_int8(
+    old_model_name,
+    new_model_name,
+    revision = None,
+    token = None,
+    trust_remote_code = False,
+    qat_scheme = None,
+    fast_inference = False,
+    full_finetuning = False,
+    fp8_lora = None,
+    dtype = None,
+    device_map = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    if not isinstance(old_model_name, str) or not isinstance(new_model_name, str):
+        return False
+    # The probe below reads the Hugging Face Hub; a ModelScope run resolves its repos elsewhere.
+    if os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1":
+        return False
+    lower = old_model_name.lower()
+    if lower == new_model_name.lower() or os.path.isdir(old_model_name):
+        return False
+    block = FLOAT_TO_FP8_BLOCK_MAPPER.get(lower)
+    if block is None or block.lower() != lower:
+        return False
+    try:
+        from .float8_training import INT8_LORA_RECIPE, int8_lora_auto_expected
+
+        # Another float8_training recipe takes no FP8Linear base.
+        if fp8_lora is not None and fp8_lora != INT8_LORA_RECIPE:
+            return False
+        # The dequantized base is bf16 only: float16 / float32 runs keep the 16-bit copy.
+        if isinstance(dtype, str):
+            dtype = getattr(torch, dtype, None)
+        if dtype is not None and dtype != torch.bfloat16:
+            return False
+        index = _int8_target_cuda_index(device_map)
+        if index is None:
+            return False
+        if not int8_lora_auto_expected(
+            full_finetuning = full_finetuning,
+            qat_scheme = qat_scheme,
+            fast_inference = fast_inference,
+            device = index,
+        ):
+            return False
+        # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.
+        if tuple(torch.cuda.get_device_capability(index)) < (8, 9):
+            return False
+        from transformers import AutoConfig
+
+        config = AutoConfig.from_pretrained(
+            old_model_name,
+            revision = revision,
+            token = token,
+            trust_remote_code = trust_remote_code,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+        )
+        from ..kernels.int8_lora import MIN_HIDDEN
+    except Exception:
+        return False
+    text = getattr(config, "text_config", None) or config
+    hidden = getattr(text, "hidden_size", None)
+    # Below MIN_HIDDEN the int8 base stays off after the load: the FP8 checkpoint would only lose precision.
+    if not isinstance(hidden, int) or hidden < MIN_HIDDEN:
+        return False
+    stored = getattr(text, "dtype", None) or getattr(text, "torch_dtype", None)
+    if isinstance(stored, str):
+        stored = getattr(torch, stored, None)
+    if dtype is None and stored is not None and stored != torch.bfloat16:
+        return False
+    quant = getattr(config, "quantization_config", None)
+    if quant is None:
+        quant = getattr(getattr(config, "text_config", None), "quantization_config", None)
+    if not isinstance(quant, dict):
+        quant = getattr(quant, "to_dict", lambda: None)()
+    if not isinstance(quant, dict):
+        return False
+    method = quant.get("quant_method", "")
+    if str(getattr(method, "value", method)).lower() != "fp8":
+        return False
+    block_size = quant.get("weight_block_size")
+    return isinstance(block_size, (list, tuple)) and len(block_size) == 2
+
+
 def _fp8_load_as_is(
     model_name,
     revision = None,
@@ -3077,6 +3184,7 @@ def _route_compressed_tensors_fp8_to_unsloth(
             scale.block_size = block
             module.block_size = block
         module.forward = _unsloth_compressed_tensors_fp8_forward.__get__(module)
+        module._apply = _unsloth_compressed_tensors_fp8_apply.__get__(module)
         module._unsloth_compressed_tensors_fp8 = True
         module._unsloth_ct_compute_dtype = compute_dtype
         converted += 1
@@ -3085,6 +3193,67 @@ def _route_compressed_tensors_fp8_to_unsloth(
         _patch_peft_for_routed_compressed_tensors()
         model._unsloth_compressed_tensors_fp8 = converted
     return converted
+
+
+def _moved_keeping_storage_dtype(param, fn):
+    """Module._apply's callback for a quantization tensor whose dtype must never change: a callback that keeps the
+    dtype (device moves with non_blocking, to_empty, share_memory) runs as is; a dtype cast only moves the device.
+    Returns the new tensor, or None when nothing changes. Mutates nothing."""
+    data = param.data  # each .data access is a new alias: compare against this one
+    probe = fn(data.new_empty(0))
+    if probe.dtype == param.dtype:
+        new = fn(data)
+    elif probe.device != param.device:
+        new = data.to(probe.device)
+    else:
+        return None
+    return None if new is data else new
+
+
+def _commit_keeping_storage_dtype(param, new):
+    if new is None:
+        return param
+    if torch._has_compatible_shallow_copy_type(param.data, new):
+        param.data = new  # in place like Module._apply: tied weights / scales stay shared
+        return param
+    moved = torch.nn.Parameter(new, requires_grad = False)
+    moved.__dict__.update(param.__dict__)  # block_size and similar tags
+    return moved
+
+
+def _apply_keeping_storage_dtype(param, fn):
+    return _commit_keeping_storage_dtype(param, _moved_keeping_storage_dtype(param, fn))
+
+
+def _apply_quant_keeping_storage_dtype(quant, fn):
+    """Every quantization tensor moved first, then committed: a failed move leaves all of them untouched."""
+    moved = {name: _moved_keeping_storage_dtype(param, fn) for name, param in quant.items()}
+    return {name: _commit_keeping_storage_dtype(quant[name], new) for name, new in moved.items()}
+
+
+def _unsloth_compressed_tensors_fp8_apply(
+    self,
+    fn,
+    recurse = True,
+):
+    """A routed compressed-tensors FP8 Linear: model.half() / .to(dtype) keep the FP8 codes and their scale in the
+    checkpoint dtypes (a 16-bit cast doubles the codes and can overflow the scale); device moves still apply."""
+    # Every tensor but the bias is quantization data (codes, weight scale, a W8A8 input scale).
+    quant = {
+        name: self._parameters.pop(name)
+        for name in list(self._parameters)
+        if name != "bias" and self._parameters.get(name) is not None
+    }
+    try:
+        type(self)._apply(self, fn, recurse)
+        quant.update(_apply_quant_keeping_storage_dtype(quant, fn))
+    finally:
+        self._parameters.update(quant)
+    dtype = getattr(self, "_unsloth_ct_compute_dtype", None)
+    if dtype is not None:
+        # Explicit CPU probe: a `torch.device("meta")` default cannot be moved.
+        self._unsloth_ct_compute_dtype = fn(torch.empty(0, dtype = dtype, device = "cpu")).dtype
+    return self
 
 
 def _remove_compressed_tensors_decompress_hook(model):
@@ -3180,23 +3349,31 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
                 quant[name] = self._parameters.pop(name)
         try:
             super()._apply(fn, recurse)
+            # Probed with an empty tensor: a scalar (0-d) global scale has no [:0] slice.
+            quant.update(_apply_quant_keeping_storage_dtype(quant, fn))
         finally:
-            for name, param in quant.items():
-                device = fn(param.data[:0]).device
-                if param.device != device:
-                    param = torch.nn.Parameter(param.data.to(device), requires_grad = False)
-                self._parameters[name] = param
+            # Registered back whatever failed above: a failed move never drops a quantization tensor.
+            self._parameters.update(quant)
         # The compute dtype follows the cast (model.half() dequantizes to fp16 from then on).
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
-        self._unsloth_nvfp4_dtype = fn(torch.empty(0, dtype = dtype)).dtype
+        self._unsloth_nvfp4_dtype = fn(torch.empty(0, dtype = dtype, device = "cpu")).dtype
         return self
 
     def dequantize_(self):
         """Turn this layer into a plain nn.Linear holding the dense weight (PEFT merges add into `.weight`)."""
+        dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
+        dense = None
+        if dtype != torch.bfloat16:
+            # compressed-tensors always decodes to bf16; ours rounds once from fp32 to the cast compute dtype.
+            from unsloth.kernels.nvfp4 import nvfp4_dequantize
+            with torch.inference_mode(False), torch.no_grad():
+                dense = nvfp4_dequantize(
+                    self.weight_packed, self.weight_scale, self.weight_global_scale, dtype
+                )
         self.__dict__.pop("forward", None)
         self.__class__ = torch.nn.Linear
         self._unsloth_compressed_tensors_nvfp4 = False
-        _decompress_like_a_full_load(self)
+        _decompress_like_a_full_load(self, dense)
         return self
 
 
@@ -3209,15 +3386,19 @@ _CT_QUANT_PARAMS = (
 )
 
 
-def _decompress_like_a_full_load(module):
+def _decompress_like_a_full_load(module, dense = None):
     """compressed-tensors' own per-module decompress, then a plain dense layer. The config still says compressed
-    for the rest, so the layer joins its ignore list: save_pretrained then writes a checkpoint that reloads."""
+    for the rest, so the layer joins its ignore list: save_pretrained then writes a checkpoint that reloads.
+    `dense`: a weight already decoded by the caller, used instead of a second decode."""
     try:
         from compressed_tensors.compressors import decompress_module
     except ImportError:
         decompress_module = None  # compressed-tensors < 0.13
     with torch.inference_mode(False), torch.no_grad():
-        if decompress_module is not None:
+        if dense is not None:
+            module._parameters.pop("weight_packed", None)
+            module.weight = torch.nn.Parameter(dense, requires_grad = False)
+        elif decompress_module is not None:
             decompress_module(module)
         else:
             _dequantize_in_place_without_compressed_tensors(module)
@@ -3327,6 +3508,8 @@ def _patch_peft_for_native_fp8(model):
     except Exception:
         return False
     for module in modules:
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
+            continue  # GGUF blocks, never fp8; their `weight` decodes the whole matrix
         weight = getattr(module, "weight", None)
         if (
             isinstance(weight, torch.Tensor)
@@ -3337,8 +3520,43 @@ def _patch_peft_for_native_fp8(model):
             )
         ):
             _patch_peft_for_routed_compressed_tensors()
+            _patch_peft_adapter_dtype_for_fp8()
             return True
     return False
+
+
+def _patch_peft_adapter_dtype_for_fp8():
+    """PEFT casts new adapters to the base weight's dtype: an fp8 base would round the fp32 init to fp8."""
+    try:
+        from peft.tuners.tuners_utils import BaseTunerLayer
+    except Exception:
+        return
+    move = BaseTunerLayer._move_adapter_to_device_of_base_layer
+    if getattr(move, "_unsloth_fp8", False):
+        return
+
+    @functools.wraps(move)
+    def patched_move(
+        self,
+        adapter_name,
+        device = None,
+    ):
+        base = self.get_base_layer()
+        weight = getattr(base, "weight", None)
+        if not isinstance(weight, torch.Tensor) or weight.dtype not in _FP8_DTYPES:
+            return move(self, adapter_name, device)
+        target = device if device is not None else weight.device
+        for name in self.adapter_layer_names + self.other_param_names:
+            layer = getattr(self, name, None)
+            if not isinstance(layer, torch.nn.Module) or adapter_name not in layer:
+                continue
+            if any(p.device.type == "meta" for p in layer.parameters()):
+                continue
+            # Device only: the adapter keeps its init dtype, as it would on a 16-bit base before the fp32 upcast.
+            layer[adapter_name] = layer[adapter_name].to(target)
+
+    patched_move._unsloth_fp8 = True
+    BaseTunerLayer._move_adapter_to_device_of_base_layer = patched_move
 
 
 def _dequantize_routed_linear_(module):
@@ -3347,8 +3565,33 @@ def _dequantize_routed_linear_(module):
         return module.dequantize_()
     if getattr(module, "_unsloth_compressed_tensors_fp8", False):
         module.__dict__.pop("forward", None)
+        module.__dict__.pop("_apply", None)
         module._unsloth_compressed_tensors_fp8 = False
+        dtype = getattr(module, "_unsloth_ct_compute_dtype", None)
+        scale = module._parameters.get("weight_scale")
+        if (
+            dtype is not None
+            and scale is not None
+            and scale.is_floating_point()
+            and scale.dtype not in (dtype, torch.float32, torch.float64)
+        ):
+            # compressed-tensors decodes in the scale's dtype: fp32 is exact, so the cast below rounds once.
+            module._parameters["weight_scale"] = torch.nn.Parameter(
+                scale.data.float(), requires_grad = False
+            )
         _decompress_like_a_full_load(module)
+        # The decompressed weight takes the scale's dtype, which a cast left alone: give it the compute dtype the
+        # bias and activations were cast to (model.half() then merge_and_unload).
+        weight = module._parameters.get("weight")
+        if (
+            dtype is not None
+            and weight is not None
+            and weight.is_floating_point()
+            and weight.dtype != dtype
+        ):
+            module._parameters["weight"] = torch.nn.Parameter(
+                weight.data.to(dtype), requires_grad = False
+            )
     return module
 
 

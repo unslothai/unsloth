@@ -203,6 +203,19 @@ def test_formats_the_loader_does_not_keep_per_rank_stay_refused(clean, kind, set
     assert "ep" not in probe and why in probe["ep_why"], probe
 
 
+def test_mixed_packed_and_fused_16_bit_experts_are_refused(clean):
+    mp, _, auto = clean
+    header = _setup(mp, auto, "nvfp4")
+    fused = "model.layers.0.mlp.experts."
+    header[:] = [t for t in header if not t[0].startswith(fused)] + [
+        (fused + "gate_up_proj", "BF16", (E, 2 * I, H)),
+        (fused + "down_proj", "BF16", (E, H, I)),
+    ]
+    probe, _ = _probe(auto, header)
+    assert "ep" not in probe, probe["ep"]
+    assert "fused expert stacks (model.layers.0.mlp.experts.down_proj)" in probe["ep_why"], probe
+
+
 def test_fp8_to_nf4_and_non_block_fp8_stay_refused(clean):
     mp, _, auto = clean
     header = _setup(mp, auto, "fp8")

@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from contextlib import closing
+from datetime import date, datetime, timezone
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -26,6 +27,7 @@ from auth.authentication import (
 
 from routes.provider_credentials import (
     current_credential_write,
+    provider_config_guard,
     require_ui_session,
     resolve_provider_api_key_or_400,
     serialize_provider_config,
@@ -33,6 +35,10 @@ from routes.provider_credentials import (
 from core.inference.key_exchange import (
     get_public_key_fingerprint,
     get_public_key_pem,
+)
+from core.inference.openai_realtime_speech import (
+    OPENAI_SPEECH_MODEL_MAX_SPEEDS,
+    is_direct_openai_speech_provider,
 )
 from core.inference.providers import (
     answers_decisions_only,
@@ -54,6 +60,7 @@ from core.inference.external_provider import (
 from core.inference import openai_codex_auth, openai_codex_client
 from routes import github_copilot_auth
 from core.inference.provider_model_capabilities import (
+    catalog_lookup_ids,
     MODEL_CAPABILITY_PROVIDERS,
     MODELS_DEV_URL,
     models_dev_chat_models,
@@ -69,6 +76,7 @@ from models.providers import (
     ProviderModelInfo,
     ProviderResponse,
     ProviderRegistryEntry,
+    ProviderSpeechModelInfo,
     ProviderTestRequest,
     ProviderTestResult,
     ProviderUpdate,
@@ -200,6 +208,11 @@ def _request_extra_headers(payload, via_api_key: bool) -> dict[str, str]:
     return normalize_provider_extra_headers(row.get("extra_headers"))
 
 
+def _typed_model_ids(typed: list[str], models: list[str]) -> list[str]:
+    enabled = {model.strip() for model in models}
+    return [model for model in typed if model.strip() in enabled]
+
+
 def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResponse:
     if row["provider_type"] == "github_copilot":
         auth_status = github_copilot_auth.auth_status(row["id"])
@@ -230,6 +243,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         auth_status = auth_status,
         models = row.get("models") or [],
         available_models = row.get("available_models") or [],
+        manual_models = row.get("manual_models") or [],
         max_output_tokens = row.get("max_output_tokens"),
         auto_compact_tokens = row.get("auto_compact_tokens"),
         auto_compact_percent = row.get("auto_compact_percent"),
@@ -478,6 +492,7 @@ async def create_provider_config(
             base_url = base_url,
             models = payload.models,
             available_models = payload.available_models,
+            manual_models = _typed_model_ids(payload.manual_models, payload.models),
             max_output_tokens = payload.max_output_tokens,
             api_type = payload.api_type,
             reasoning_config = payload.reasoning_config,
@@ -586,6 +601,7 @@ async def update_provider_config(
         "is_enabled",
         "models",
         "available_models",
+        "manual_models",
         "max_output_tokens",
         "auto_compact_tokens",
         "auto_compact_percent",
@@ -615,6 +631,15 @@ async def update_provider_config(
         if not replacement_api_key:
             raise HTTPException(status_code = 400, detail = "API key cannot be empty")
 
+    manual_models = None
+    if payload.manual_models is not None or payload.models is not None:
+        manual_models = _typed_model_ids(
+            payload.manual_models
+            if payload.manual_models is not None
+            else existing.get("manual_models") or [],
+            payload.models if payload.models is not None else existing.get("models") or [],
+        )
+
     metadata_updates: dict = {}
     if metadata_requested:
         metadata_updates = dict(
@@ -624,6 +649,7 @@ async def update_provider_config(
             is_enabled = payload.is_enabled,
             models = payload.models,
             available_models = payload.available_models,
+            manual_models = manual_models,
             api_type = payload.api_type,
             shared = payload.shared,
         )
@@ -655,6 +681,7 @@ async def update_provider_config(
         is_enabled = bool(existing["is_enabled"]),
         models = existing.get("models") or [],
         available_models = existing.get("available_models") or [],
+        manual_models = existing.get("manual_models") or [],
         max_output_tokens = existing.get("max_output_tokens"),
         auto_compact_tokens = existing.get("auto_compact_tokens"),
         auto_compact_percent = existing.get("auto_compact_percent"),
@@ -1382,9 +1409,12 @@ def cached_catalog_model_inputs(namespace: str, model: str) -> list[str] | None:
     if _model_catalog_cache is None:
         _model_catalog_cache = _read_model_catalog_file()
     bucket = ((_model_catalog_cache or {}).get("providers") or {}).get(namespace) or {}
-    entry = bucket.get(model.strip().lower())
-    inputs = entry.get("input") if isinstance(entry, dict) else None
-    return inputs if isinstance(inputs, list) else None
+    for candidate in catalog_lookup_ids(namespace, model):
+        entry = bucket.get(candidate)
+        inputs = entry.get("input") if isinstance(entry, dict) else None
+        if isinstance(inputs, list):
+            return inputs
+    return None
 
 
 async def _fetch_models_dev_catalog() -> dict:
@@ -1511,6 +1541,11 @@ def _model_capability_names(model: dict) -> Optional[list[str]]:
     if not isinstance(values, list):
         return None
     return [name for name in values if isinstance(name, str) and name]
+
+
+def _ollama_embedding_only(model: dict) -> bool:
+    names = _model_capability_names(model) or []
+    return "embedding" in names and "completion" not in names
 
 
 async def _catalog_window(row: dict, model: str, request: Optional[Request]) -> Optional[int]:
@@ -1705,6 +1740,8 @@ async def list_provider_models(
             denylist = info.get("model_id_denylist")
             if denylist is not None:
                 models = [m for m in models if not denylist.search(m.get("id", ""))]
+        if payload.provider_type == "ollama":
+            models = [m for m in models if not _ollama_embedding_only(m)]
         if shared_models is not None:
             models = [m for m in models if m.get("id", "") in shared_models]
         limit = info.get("model_id_limit")
@@ -1739,6 +1776,82 @@ async def list_provider_models(
         ) from None
     finally:
         await client.close()
+
+
+@router.get("/{provider_id}/speech-models", response_model = list[ProviderSpeechModelInfo])
+async def list_openai_speech_models(
+    provider_id: str, via_api_key: bool = Depends(authenticated_via_api_key)
+):
+    """List supported, active speech models from the saved OpenAI project's live catalog."""
+    require_ui_session(via_api_key)
+    config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "Connection not found.")
+    if not config["is_enabled"]:
+        raise HTTPException(status_code = 400, detail = "Connection is disabled.")
+    base_url = config["base_url"] or get_base_url("openai") or ""
+    if not is_direct_openai_speech_provider(config["provider_type"], base_url):
+        raise HTTPException(status_code = 400, detail = "This requires a direct OpenAI connection.")
+    try:
+        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    shared = bool(config.get("shared_by_owner"))
+    allowed = set(config.get("models") or []) if shared else None
+    if allowed is not None and allowed.isdisjoint(OPENAI_SPEECH_MODEL_MAX_SPEEDS):
+        return []
+    async with provider_config_guard(provider_id, shared_by_owner = shared):
+        # Keep the saved key and extra headers bound to the checked endpoint across edits.
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+        if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+            raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    if not api_key:
+        raise HTTPException(status_code = 400, detail = "Save an OpenAI API key on the connection.")
+
+    client = await asyncio.to_thread(
+        ExternalProviderClient,
+        provider_type = "openai",
+        base_url = base_url,
+        api_key = api_key,
+        extra_headers = config.get("extra_headers"),
+        timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
+    )
+    try:
+        models = await client.list_models()
+    except (httpx.HTTPError, ValueError) as exc:
+        detail = _known_provider_error(exc, base_url, listing_models = True)
+        raise HTTPException(
+            status_code = 502, detail = detail or "Failed to list OpenAI speech models."
+        ) from None
+    finally:
+        await client.close()
+
+    if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+        raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    today = datetime.now(timezone.utc).date()
+    speech = {}
+    for entry in models:
+        model = entry.get("id")
+        if not isinstance(model, str) or model not in OPENAI_SPEECH_MODEL_MAX_SPEEDS:
+            continue
+        if allowed is not None and model not in allowed:
+            continue
+        raw_shutdown_date = entry.get("shutdown_date")
+        shutdown_date = None
+        if isinstance(raw_shutdown_date, str):
+            try:
+                shutdown_date = date.fromisoformat(raw_shutdown_date)
+            except ValueError:
+                pass
+        if shutdown_date is not None and shutdown_date <= today:
+            continue
+        speech[model] = ProviderSpeechModelInfo(
+            id = model,
+            max_speed = OPENAI_SPEECH_MODEL_MAX_SPEEDS[model],
+            shutdown_date = shutdown_date.isoformat() if shutdown_date else None,
+        )
+    return list(speech.values())
 
 
 router.include_router(github_copilot_auth.router)

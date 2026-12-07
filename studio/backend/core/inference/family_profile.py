@@ -66,6 +66,8 @@ class FamilyProfile:
     # tokens above. For layers whose quantisation error is measured to dominate the image delta regardless of the
     # scheme (FLUX.3: per-token modulations, the 20480-wide text projection, the text-stream per-mode blocks).
     quant_exclude_tokens: tuple[str, ...] = ()
+    # fp8 Linears dequantised to bf16 at load (no act quant); not an exclusion, so hosted fp8 files still validate.
+    fp8_weight_only_tokens: tuple[str, ...] = ()
     # int8 name tokens whose small-M Linears get activation rows PADDED to the ``_int_mm`` floor instead of excluded.
     int8_pad_tokens: tuple[str, ...] = ()
     int8_convrot: Optional[ConvRotSpec] = None
