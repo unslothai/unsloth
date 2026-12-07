@@ -53,7 +53,6 @@ def _format_exit_code(code: int) -> str:
 
 
 def log(message: str, tag: str = "GenieXHost") -> None:
-    """Format log lines in lemond's timestamped format so LemonadeServer captures them."""
     stamp = time.strftime("%Y-%m-%d %H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}"
     try:
         print(f"{stamp} [Info] ({tag}) {message}", flush = True)
@@ -69,7 +68,6 @@ def safe_model_id(checkpoint: str) -> str:
 
 
 def hub_repo(checkpoint: str) -> Optional[str]:
-    """The Hugging Face repo a checkpoint downloads from; None for a local Studio export."""
     repo = checkpoint.split(":", 1)[0].strip()
     return None if not repo or repo.startswith("studio-export/") else repo
 
@@ -134,7 +132,6 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
 
 
 def _json_rows(output: str) -> Optional[list[dict[str, Any]]]:
-    """The JSON array in output; run() joins stdout and stderr, so skip text around it."""
     decoder = json.JSONDecoder()
     for match in re.finditer(r"\[", output):
         try:
@@ -410,14 +407,12 @@ class Serving:
         self.lock = threading.RLock()
         self.respawn_lock = threading.Lock()
         self.process: Optional[subprocess.Popen] = None
-        # A child still warming up: stop() kills it too, so an unload never waits behind it.
         self.starting: Optional[subprocess.Popen] = None
         self.model_id: Optional[str] = None
         self.tag: Optional[str] = None
         self.ctx: Optional[int] = None
         self.port: Optional[int] = None
         self.desired_load: Optional[dict[str, Any]] = None
-        # Bumped by load / unload / delete: a respawn that started before one must not commit.
         self.generation = 0
 
     def supersede(self) -> int:
@@ -431,7 +426,6 @@ class Serving:
         return process is not None and process.poll() is None
 
     def stop(self, generation: Optional[int] = None) -> bool:
-        """Kill the serving and starting children; with generation, only while it is current."""
         with self.lock:
             if generation is not None and generation != self.generation:
                 return False
@@ -492,7 +486,6 @@ def detect_system_profile(cache_dir: Optional[Path] = None) -> dict[str, Any]:
 
 
 def step_down_ctx_size(requested: int, previous: Optional[int]) -> int:
-    """Half the context that just failed, floored at 4096 but never above it."""
     ceiling = min(requested, previous) if isinstance(previous, int) and previous > 0 else requested
     return min(ceiling, max(4096, ceiling // 2))
 
@@ -511,7 +504,6 @@ def plan_model_execution(
     profile: Optional[dict[str, Any]] = None,
     requested_ctx: int = 8192,
 ) -> dict[str, Any]:
-    """Attempts run in order until one warms up; every attempt stays on the NPU."""
     prof = profile or detect_system_profile()
     total_ram_gb = max(4.0, float(prof.get("total_ram_gb") or 16.0))
     raw_avail = prof.get("avail_ram_gb")
@@ -558,7 +550,6 @@ def plan_model_execution(
             attempts.append(_attempt(-1, 4096, 180.0))
     else:
         tier = "hybrid_npu_ssd"
-        # Stream the rest of the weights from the read-only mmap instead of repacking into RAM.
         env_overrides = {"GGML_HEXAGON_RT_REPACK": "0", "LLAMA_ARG_REPACK": "0"}
         if avail_ram_gb < min(10.5, total_ram_gb * 0.68):
             if avail_ram_gb >= 4.5:
@@ -634,7 +625,6 @@ def _translate_flm_args(flm_args: Optional[str]) -> list[str]:
             i += 2
             continue
         if tok in ("--prefill-chunk-len", "--img-pre-resize") and i + 1 < len(tokens):
-            # AMD FastFlowLM-specific tuning flags; safely ignored on Hexagon
             i += 2
             continue
         i += 1
@@ -684,7 +674,6 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             self.wfile.write(body)
 
         def _error(self, status: int, message: str) -> None:
-            # The request body may be unread: close rather than parse it as the next request.
             self._json(status, {"error": {"message": message, "type": "server_error"}}, close = True)
 
         def _authorized(self) -> bool:
@@ -866,7 +855,6 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             generation: int,
         ) -> tuple[Optional[dict[str, Any]], str]:
             superseded = "Another load or unload replaced this model."
-            # Stop the previous child first so its freed RAM counts as headroom.
             if not serving.stop(generation):
                 return None, superseded
             eff_req_ctx = int(requested_ctx)
@@ -963,7 +951,6 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     log(f"Attempt {idx + 1} failed ({last_error}); trying fallback if available...")
                     continue
 
-                # Warm-load weights / mmap pages onto Hexagon HTP0 + host cache now
                 try:
                     warm = client.post(
                         f"http://127.0.0.1:{port}/v1/chat/completions",
@@ -1178,8 +1165,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                         content = raw or None,
                         headers = headers,
                     ) as upstream:
-                        # From here a failure is the client leaving or a mid-stream error, never a
-                        # reason to respawn geniex and replay the request.
+                        # Once headers are sent, never respawn geniex and replay the request.
                         headers_sent = True
                         self.send_response(upstream.status_code)
                         for key, value in upstream.headers.items():

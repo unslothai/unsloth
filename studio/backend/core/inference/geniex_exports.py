@@ -44,7 +44,6 @@ def resolve_studio_exports() -> Path:
 
 
 def detect_quant_from_filename(path: Path) -> Optional[str]:
-    # The last tag is the file's quant: "gemma-4-E2B-it-qat-q4_0-F16" is F16.
     tags = _QUANT_TAG_RE.findall(path.stem)
     return tags[-1].upper() if tags else None
 
@@ -80,7 +79,6 @@ def derive_repo_name(source_path: Path) -> str:
 
 
 def _link(src: Path, dst: Path) -> None:
-    """Hardlink src to dst; never copies, so a cache on another volume is skipped."""
     dst.parent.mkdir(parents = True, exist_ok = True)
     if dst.exists():
         if os.path.samefile(src, dst):
@@ -154,7 +152,6 @@ def _removed(geniex_cache: Path) -> dict[str, list[int]]:
 
 
 def forget_export(geniex_cache: Path, checkpoint: str) -> None:
-    """Remember a deleted export so the next scan skips it until it is exported again."""
     repo, _, quant = checkpoint.partition(":")
     if not repo.startswith(EXPORT_OWNER + "/") or not quant:
         return
@@ -184,7 +181,6 @@ def scan_studio_exports(geniex_cache: Path) -> int:
             dirs[:] = []
         for fname in sorted(files):
             low = fname.lower()
-            # mmproj and drafter companions are not models; a drafter would overwrite its model's entry.
             if (
                 not low.endswith(".gguf")
                 or low.startswith((".", "eagle3-", "mtp-"))

@@ -247,7 +247,6 @@ def test_studio_exports_in_a_native_quant_are_hardlinked_once(tmp_path, monkeypa
     cache = tmp_path / "geniex"
     assert gx.scan_studio_exports(cache) == 1
     [manifest] = cache.glob("models/studio-export/*/geniex.json")
-    # "local-" ids belong to the AMD Q4NX exports; an export here must never read as one.
     from core.inference import npu_local_models
 
     model_id = gh.safe_model_id(f"{json.loads(manifest.read_text())['Name']}:Q4_0")
@@ -297,7 +296,7 @@ def test_a_deleted_export_stays_gone_until_it_is_exported_again(tmp_path, monkey
     [manifest] = cache.glob("models/studio-export/*/geniex.json")
     checkpoint = f"{json.loads(manifest.read_text())['Name']}:Q4_0"
     gx.forget_export(cache, checkpoint)
-    for child in manifest.parent.iterdir():  # what `geniex remove` does
+    for child in manifest.parent.iterdir():
         child.unlink()
     assert gx.scan_studio_exports(cache) == 0
     source.write_bytes(b"gguf" * 9)
@@ -316,7 +315,6 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(
         gh, "detect_system_profile", lambda *a: {"total_ram_gb": 16.0, "avail_ram_gb": 10.0}
     )
-    # Windows cannot exec a .py; run the fake on this interpreter.
     real = gh.subprocess
     patched = types.SimpleNamespace(**vars(real))
     patched.run = lambda cmd, **k: real.run([sys.executable, *cmd], **k)
@@ -358,7 +356,6 @@ def test_models_list_presets_by_npu_name(host):
     row = rows["unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"]
     assert row["downloaded"] and row["hf_repo"] == "unsloth/Qwen3-0.6B-GGUF"
     assert not rows["unsloth--Qwen3-4B-GGUF-Q4_0-NPU"]["downloaded"]
-    # A real repo, so the Hub inspector's README, links and metadata resolve.
     assert all(r["hf_repo"] == r["checkpoint"].split(":")[0] for r in rows.values())
     downloaded = client.get("/v1/models").json()["data"]
     assert [r["id"] for r in downloaded] == ["unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"]
