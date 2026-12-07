@@ -248,6 +248,21 @@ def test_free_vram_that_cannot_hold_batch_two_skips_and_stores_nothing(_isolated
     assert again.runs == [] and idle_race.status()["state"] == "skipped"
 
 
+def test_a_race_that_skipped_every_size_reports_skipped_not_measured(_isolated):
+    clock = _isolated
+    skipped = {
+        str(k): {"skipped": "static compile has no graph for this batch size"} for k in (2, 3, 4)
+    }
+    backend = _Stub(report = {"sizes": skipped})
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert idle_race.status()["state"] == "skipped"
+    assert idle_race.status()["label"] == (
+        "batch race: skipped (static compile has no graph for this batch size)"
+    )
+
+
 def test_a_failed_race_is_skipped_not_retried_forever(_isolated):
     clock = _isolated
 
@@ -823,6 +838,12 @@ def test_a_dynamo_off_win_is_served_with_dynamo_off_and_nothing_else_is(monkeypa
     assert (
         engine._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
     ), "never under a background compile"
+    engine._bg_compile_running = lambda: False
+    monkeypatch.setattr(diffusion_module.bg_compile, "any_compiling", lambda: True)
+    assert (
+        engine._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
+    ), "never under another backend's (video) background compile"
+    monkeypatch.setattr(diffusion_module.bg_compile, "any_compiling", lambda: False)
     plain = _engine(speed_optims = ())
     assert plain._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
 
@@ -833,7 +854,7 @@ def test_the_slot_holder_alone_runs_under_the_stance(monkeypatch):
     import contextlib
 
     @contextlib.contextmanager
-    def stance(force):
+    def stance(force, no_compile = False):
         seen.append(("enter", force))
         yield
         seen.append(("exit", force))
@@ -1347,3 +1368,203 @@ def test_only_a_plain_txt2img_render_counts_toward_the_race_readiness():
     src = inspect.getsource(DiffusionBackend.generate)
     block = src[src.index("note_rows = (") : src.index("note_layout = (")]
     assert 'workflow == "txt2img"' in block
+
+
+def test_a_render_that_recorded_a_graph_or_compiled_leaves_its_canvas_unserved(_isolated):
+    idle_race.note_step(0.4, 1024, 1024, ("t5", 256), warm = False)
+    assert not idle_race.served(1024, 1024, {("t5", 256)})
+    assert idle_race._STATE["step"] is not None, "its step time still sizes the budget"
+    idle_race.note_step(0.4, 1024, 1024, ("t5", 256), warm = True)
+    assert idle_race.served(1024, 1024, {("t5", 256)})
+
+
+def test_generate_notes_a_render_warm_only_when_it_recorded_and_compiled_nothing():
+    import inspect
+
+    from core.inference.diffusion import DiffusionBackend
+
+    src = inspect.getsource(DiffusionBackend.generate)
+    block = src[src.index("note_warm_before = (") : src.index("gen.eta_seconds = _estimate_eta(")]
+    assert "cuda_graph.capture_generation(note_index)" in block and "dynamo_graph_count()" in block
+    assert "warm = note_warm_before is None" in block
+
+
+def test_the_idle_race_never_warms_or_records_a_cuda_graph():
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    class _Step(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            return (self.lin(x),)
+
+    handle = cg.GraphedForward(_Step()).enable()
+    recorded: list = []
+    handle._capture = lambda args, kwargs, call, key: recorded.append(key)
+    x = torch.randn(2, 4)
+    token = idle_race._RACING.set(True)
+    try:
+        with pytest.raises(race.WouldRecord, match = "CUDA graph of _Step"):
+            handle(x, return_dict = False)
+    finally:
+        idle_race._RACING.reset(token)
+    assert recorded == [], "refused before anything ran"
+    handle(x, return_dict = False)
+    assert len(recorded) == 1, "a user's render still records"
+
+
+def test_a_size_whose_step_would_record_or_compile_is_skipped_and_smaller_sizes_race(monkeypatch):
+    stored = {}
+    monkeypatch.setattr(
+        race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v
+    )
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        if len(rows) == 4:
+            raise race.WouldRecord("its step would record a CUDA graph of Flux2Transformer2DModel")
+        if len(rows) == 3:
+            raise RuntimeError(
+                "Detected recompile when torch.compile stance is 'fail_on_recompile'"
+            )
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    report = race.run_race(
+        generate,
+        types.SimpleNamespace(cuda_graphs = ()),
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (2, 3, 4),
+        repeats = 3,
+        clock = clock,
+        idle_safe = True,
+    )
+    four, three = report["sizes"]["4"], report["sizes"]["3"]
+    assert four["would_record"] and "record a CUDA graph" in four["skipped"] and 4 not in stored
+    assert three["would_record"] and "compile" in three["skipped"] and 3 not in stored
+    assert not four.get("memory_refused") and not report.get("aborted")
+    assert 2 in stored
+
+
+def test_an_idle_race_size_timed_under_another_renders_force_eager_is_not_stored(monkeypatch):
+    """A video batch's force_eager outranks the race's fail_on_recompile: that size ran eager and raised nothing, so
+    its verdict was persisted as if timed on the load's own compiled graphs."""
+    import torch
+
+    if not race.stance_supported():
+        pytest.skip("torch has no compiler.set_stance")
+    stored = {}
+    monkeypatch.setattr(
+        race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v
+    )
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        with race.dynamo_stance(False, no_compile = True):
+            if len(rows) == 3:
+                with race.process_stance("force_eager"):  # a video batch on its own backend lock
+                    pass
+            return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    torch.compiler.set_stance("default")
+    try:
+        report = race.run_race(
+            generate,
+            types.SimpleNamespace(cuda_graphs = ()),
+            idle = lambda: True,
+            width = 512,
+            height = 512,
+            sizes = (2, 3),
+            repeats = 3,
+            clock = clock,
+            idle_safe = True,
+        )
+    finally:
+        torch.compiler.set_stance("default")
+    three = report["sizes"]["3"]
+    assert three["would_record"] and not three["persisted"] and 3 not in stored
+    assert "stronger torch.compile stance" in three["skipped"]
+    assert 2 in stored
+
+
+def test_an_idle_race_render_that_keeps_dynamo_on_fails_on_recompile(monkeypatch):
+    import torch
+
+    seen: list = []
+
+    class _Stance:
+        def __init__(self, name) -> None:
+            seen.append(name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(torch.compiler, "set_stance", _Stance)
+    with race.dynamo_stance(False, no_compile = True):
+        pass
+    with race.dynamo_stance(True, no_compile = True):
+        pass
+    with race.dynamo_stance(False):
+        pass
+    assert seen == ["fail_on_recompile", "force_eager"]
+
+
+@pytest.mark.parametrize("racing", [False, True])
+def test_the_idle_race_queues_no_cutlass_row_race(monkeypatch, racing):
+    import torch
+
+    from core.inference import diffusion_int8_gemm as gemm
+
+    seen: list = []
+    monkeypatch.setattr(gemm, "_defer_note_rows", lambda *a: seen.append("defer"))
+    monkeypatch.setattr(gemm, "_live_race_later", lambda *a: seen.append("later"))
+    monkeypatch.setattr(gemm, "_live_row_race", lambda *a: seen.append("live"))
+    monkeypatch.setitem(gemm._CUT_DEFER_KEYS, None, {("k",)})
+    monkeypatch.setitem(gemm._CUT_PLAN, None, {("k",): {4096: "tile"}})
+    monkeypatch.setitem(gemm._CUT_LIVE_LATER, None, {"want": [], "hooked": False, "owner": 1})
+    a = torch.zeros(1088, 8, dtype = torch.int8)
+    token = idle_race._RACING.set(racing)
+    try:
+        try:
+            gemm._run(a, torch.zeros(8, 8, dtype = torch.int8), None, None, None)
+        except Exception:  # noqa: BLE001 - the GEMM needs CUDA; only the bookkeeping before it is tested
+            pass
+    finally:
+        idle_race._RACING.reset(token)
+    assert seen == ([] if racing else ["defer", "later"])

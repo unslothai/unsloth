@@ -6018,12 +6018,15 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     body = _counted_body(payload)
 
     assert 0 < body["input_tokens"] < 2048
-    rendered = json.dumps(counted[-1])
+    # Served: the replayed prompt. A checkpoint also prices restating a turn the window has no room for.
+    assert len(counted) == (3 if policy == "checkpoint" else 2)
+    final = counted[1]
+    assert body["input_tokens"] == sum(max(1, len(str(m.get("content", ""))) // 4) for m in final)
+    rendered = json.dumps(final)
     assert "Old passage 0" not in rendered
     assert "Old passage 3" in rendered
     assert "Here is the current answer." in rendered
     assert "search_conversation" in rendered
-    assert body["input_tokens"] == count(counted[-1])
 
 
 @pytest.mark.parametrize("context_overflow", [None, "error", "truncate_oldest"])
@@ -6143,7 +6146,7 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
     monkeypatch.setattr(
         llama_cpp_mod,
         "_sticky_compaction_details",
-        lambda *_args, **_kwargs: (2, checkpoint_boundary, False, False),
+        lambda *_args, **_kwargs: (2, checkpoint_boundary, False),
     )
     payload = _count_request(
         messages,
@@ -6158,11 +6161,15 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
 
     if context_length == 2048:
         assert 1536 < body["input_tokens"] < 2048
-        assert "Passage 0" not in json.dumps(counted[-1])
-        assert len(counted) == 2
+        final = counted[1]
+        assert "Passage 0" not in json.dumps(final)
+        # A checkpoint replay also prices restating the compacted turn, which does not fit here.
+        assert len(counted) == (3 if checkpoint_boundary else 2)
+        assert "Passage 0" in json.dumps(counted[-1]) or not checkpoint_boundary
     else:
+        final = counted[0]
         assert counted == [messages]
-    assert body["input_tokens"] == sum(len(message["content"]) // 4 for message in counted[-1])
+    assert body["input_tokens"] == sum(len(message["content"]) // 4 for message in final)
 
 
 def test_chat_count_tokens_checks_checkpoint_recall_off_the_event_loop(monkeypatch):

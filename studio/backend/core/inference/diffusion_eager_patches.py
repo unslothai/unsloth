@@ -14,6 +14,7 @@ import torch
 import torch.nn.functional as F
 
 from .diffusion_patch_backend import apply_patch, revert_patch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = logging.getLogger(__name__)
 
@@ -219,7 +220,7 @@ _video_pinned: list = []
 
 def _video_rmsnorm_fast(self, hidden_states):
     # Under torch.compile keep diffusers' ops (Inductor fuses them anyway).
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return _STOCK_RMSNORM_FORWARD(self, hidden_states)  # type: ignore[misc]
     return F.rms_norm(hidden_states, self.dim, None, self.eps)
 

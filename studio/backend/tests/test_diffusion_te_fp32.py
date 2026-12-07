@@ -77,6 +77,32 @@ def test_klein_family_is_eligible_for_fp32_encode():
     assert _family("flux.1").te_fp32_compute is False
 
 
+def test_zimage_offers_the_fp32_encode(monkeypatch):
+    assert _family("flux.3-klein-base").te_fp32_compute is False
+    assert _family("krea-2").te_fp32_compute is False
+    ref = _tiny_qwen3().model
+    enc = copy.deepcopy(ref).to(torch.bfloat16)
+    bf16 = copy.deepcopy(enc)
+    pipe = type("Pipe", (), {})()
+    pipe.text_encoder = enc
+    monkeypatch.setenv(te32.TE_FP32_ENV, "1")
+    assert te32.apply_te_fp32(pipe, family = _family("z-image"))["applied"]["text_encoder"] > 0
+    ids = torch.randint(0, 256, (2, 20))
+    mask = torch.ones_like(ids, dtype = torch.bool)
+    mask[1, 12:] = False
+
+    def encode(model):
+        with torch.no_grad():
+            h = model(input_ids = ids, attention_mask = mask, output_hidden_states = True).hidden_states[
+                -2
+            ]
+        assert h.dtype == torch.bfloat16 or model is ref
+        return torch.cat([h[i][mask[i]] for i in range(2)]).float()[:, 4:]
+
+    want = encode(ref)
+    assert _rel(encode(enc), want) < _rel(encode(bf16), want)
+
+
 def test_installed_encoder_matches_fp32_reference():
     ids = torch.randint(0, 256, (1, 24))
     ref = _tiny_qwen3()

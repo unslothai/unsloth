@@ -217,6 +217,25 @@ def _untrainable_model_format_error(config: dict) -> str | None:
     return None
 
 
+def _cpt_target_modules_error(config: dict) -> str | None:
+    targets = config.get("target_modules") or []
+    if (
+        config.get("training_type") != "Continued Pretraining"
+        or not targets
+        or config.get("is_embedding")
+        or str(config.get("model_format") or "").strip().lower() == "adapter"
+        or config.get("adapter_base_pin") is not None
+        or config.get("resume_from_checkpoint")
+    ):
+        return None
+    if any(str(module).rsplit(".", 1)[-1] not in _CPT_TARGET_NAMES for module in targets):
+        return None
+    return (
+        "Continued pretraining trains embed_tokens and lm_head alongside LoRA adapters, not on "
+        "their own. Select at least one projection module, such as q_proj, in Target Modules."
+    )
+
+
 def _lora_uses_loftq(config: dict) -> bool:
     """A resume rebuilds its adapter before loading the checkpoint, so it reruns LoftQ only when the checkpoint was
     trained with it: runs saved while Studio never applied LoftQ kept the original base weights."""
@@ -580,7 +599,11 @@ def _mlx_diffusion_lm_error(config: dict, model_load_target: str) -> str | None:
 def _validate_training_worker_config(config: dict, event_queue: Any) -> bool:
     if not _verify_config_pins(config, event_queue):
         return False
-    format_error = _untrainable_model_format_error(config) or _adapter_base_changed_error(config)
+    format_error = (
+        _untrainable_model_format_error(config)
+        or _adapter_base_changed_error(config)
+        or _cpt_target_modules_error(config)
+    )
     if format_error:
         event_queue.put(
             {
@@ -2811,6 +2834,14 @@ _MLX_STUDIO_ADAMW_ALIASES = frozenset(
         "adamw_hf",
         "adamw_anyprecision",
         "adamw_apex_fused",
+        "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        # The UI shows every CUDA-only optimizer as AdamW on Mac, so these follow it.
+        "lion_8bit",
+        "paged_lion_8bit",
+        "ademamix_8bit",
+        "paged_ademamix_8bit",
+        "muon_8bit",
     )
 )
 _MLX_STUDIO_NATIVE_OPTIMIZERS = ("adafactor", "adamw", "adam", "sgd", "muon", "lion")
@@ -4462,6 +4493,29 @@ def _download_decision_checkpoint(event_queue: Any, config: dict) -> None:
         event_queue.put({"type": "model_load_completed", "ts": time.time()})
 
 
+# unsloth reads UNSLOTH_GGUF_LORA_INT8 at import; "auto" leaves the user's environment / unsloth's default.
+_GGUF_INT8_BASE_ENV = {"on": "1", "off": "0"}
+
+
+def _apply_gguf_int8_base(config: dict) -> None:
+    choice = str(config.get("gguf_int8_base") or "auto").strip().lower()
+    value = _GGUF_INT8_BASE_ENV.get(choice)
+    if value is not None:
+        os.environ["UNSLOTH_GGUF_LORA_INT8"] = value
+
+
+_TRAINING_ENV_TOGGLES = (
+    ("offload_optimizer_state", "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"),
+    ("async_checkpoint", "UNSLOTH_ASYNC_CHECKPOINT"),
+)
+
+
+def _apply_training_env_toggles(config: dict) -> None:
+    for key, env in _TRAINING_ENV_TOGGLES:
+        if config.get(key) is True:
+            os.environ[env] = "1"
+
+
 @keeps_system_awake
 def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> None:
     """Fresh subprocess entrypoint: events out on event_queue, stop commands in on stop_queue."""
@@ -4475,6 +4529,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     # The NF4 dequant cache (unsloth/kernels/dequant_cache.py) fills the GPU's free memory, which Studio reads
     # to keep or load a chat model during training: off in the worker unless the user's environment sets it.
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
+    _apply_gguf_int8_base(config)
+    _apply_training_env_toggles(config)
     # Until unsloth is imported below; transformers is first imported well before that.
     metadata_scan_cache = _install_metadata_scan_cache()
 
@@ -5286,6 +5342,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     trainer = UnslothTrainer()
     trainer.gguf_file = config.get("gguf_file") or None
+    trainer.lora_base_precision = config.get("lora_base_precision") or "default"
+    trainer.qat_scheme = config.get("qat_scheme") or None
+    trainer.full_finetuning_precision = config.get("full_finetuning_precision") or "default"
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
 
@@ -6261,6 +6320,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
 
         ensure_real_packages("unsloth_zoo", "unsloth")
         from unsloth import FastSentenceTransformer, is_bfloat16_supported
+        from unsloth.optimizers.muon import build_training_args
         from sentence_transformers import (
             SentenceTransformerTrainer,
             SentenceTransformerTrainingArguments,
@@ -6704,7 +6764,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
-    args = SentenceTransformerTrainingArguments(**training_args_kwargs)
+    args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:
         total_steps = max_steps_val

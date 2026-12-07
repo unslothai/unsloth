@@ -111,6 +111,34 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
         )
 
 
+def _guard_peft_bin_on_old_torch() -> None:
+    """The hf backend never imports unsloth, so its PEFT guard is absent: PEFT reads adapter_model.bin
+    with torch.load(weights_only=True), which runs code on torch < 2.6 (CVE-2025-32434). Idempotent."""
+    try:
+        import torch
+        from packaging.version import Version
+
+        if Version(torch.__version__.split("+")[0]) >= Version("2.6"):
+            return
+        import peft.utils.save_and_load as peft_save_and_load
+    except Exception:
+        return
+    torch_load = getattr(peft_save_and_load, "torch_load", None)
+    if torch_load is None or getattr(torch_load, "_unsloth_old_torch_guard", False):
+        return
+    version = torch.__version__
+
+    def _guarded(f, *args, **kwargs):
+        raise RuntimeError(
+            f"Refusing to load `{os.path.basename(str(f))}` with torch {version}: torch < 2.6 can run "
+            "code hidden in .bin files even with weights_only=True (CVE-2025-32434). Upgrade to "
+            "torch >= 2.6, or use an adapter saved as adapter_model.safetensors."
+        )
+
+    _guarded._unsloth_old_torch_guard = True
+    peft_save_and_load.torch_load = _guarded
+
+
 def _is_studio_output(path: Path) -> bool:
     # same scope as Studio Chat: downloads and merged exports keep the 4-bit default
     try:
@@ -406,6 +434,9 @@ def _doc_column(key: str) -> str:
 
 def _gold_options(value, top = True):
     # None alternates drop, an option-less list matches its literal text; rstrip: responses are stripped
+    if value is None:
+        # an absent answer, not the word "None"
+        return []
     if isinstance(value, list):
         options = [o for item in value if item is not None for o in _gold_options(item, False)]
         return options or ([str(value)] if top else [])
@@ -423,7 +454,7 @@ def doc_to_target(row):
 
 def process_results(doc, results):
     # few-shot examples still show gold as written
-    golds = _gold_options(doc_to_target(doc))
+    golds = _gold_options(doc[TARGET_KEY])
     response = results[0]
     # a single-line option ends at the first newline, where a single-line dataset's stop ends it
     first_line = response.split("\\n")[0]
@@ -518,7 +549,8 @@ def _completion_budget(
     sizes = [
         (
             prompt_size("" if row.get(input_key) is None else str(row.get(input_key))),
-            sorted(count(o) + 16 for o in _gold_options(row.get(target_key))),
+            # a row with no answer reserves nothing
+            sorted(count(o) + 16 for o in _gold_options(row.get(target_key))) or [0],
         )
         for row in rows
     ]
@@ -1038,6 +1070,7 @@ def evaluate(
             model_args = {"pretrained": model}
             if effective_base:
                 model_args = {"pretrained": effective_base, "peft": model}
+                _guard_peft_bin_on_old_torch()
                 if _has_tokenizer_files(model):
                     model_args["tokenizer"] = model
                 typer.echo(f"Evaluating adapter '{model}' on base '{effective_base}'.")

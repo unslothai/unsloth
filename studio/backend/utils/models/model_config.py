@@ -3505,6 +3505,21 @@ def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
     return _pick_best_gguf(rel_files) if rel_files else None
 
 
+def _main_gguf_rel_files(folder: Path) -> list[str]:
+    rel_files = []
+    for f in _iter_gguf_files(folder, recursive = True):
+        rel = f.relative_to(folder).as_posix()
+        if (
+            _is_mmproj(f.name)
+            or _is_mtp_drafter(rel)
+            or _is_imatrix_path(f.name)
+            or _is_big_endian_gguf_path(rel, _extract_quant_label(rel))
+        ):
+            continue
+        rel_files.append(rel)
+    return rel_files
+
+
 def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> list[str]:
     """Main GGUF paths of repo_id's first cached snapshot holding any, or of all snapshots with
     every_snapshot (newest first, unique), incl. remembered caches as the strict load lookup."""
@@ -3515,18 +3530,7 @@ def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> 
     else:
         snapshots = _iter_hf_cache_snapshots(repo_id)
     for snap in snapshots:
-        rel_files = []
-        for f in _iter_gguf_files(snap, recursive = True):
-            rel = f.relative_to(snap).as_posix()
-            quant = _extract_quant_label(rel)
-            if (
-                _is_mmproj(f.name)
-                or _is_mtp_drafter(rel)
-                or _is_imatrix_path(f.name)
-                or _is_big_endian_gguf_path(rel, quant)
-            ):
-                continue
-            rel_files.append(rel)
+        rel_files = _main_gguf_rel_files(snap)
         if rel_files and not every_snapshot:
             return rel_files
         found += [rel for rel in rel_files if rel not in found]

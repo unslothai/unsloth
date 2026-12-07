@@ -24,7 +24,12 @@ import {
   MLX_OPTIMIZER_OPTIONS,
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
-import { useTrainingConfigStore } from "@/features/training";
+import {
+  trainerHooksSupported,
+  trainsOnGguf,
+  useTrainingConfigStore,
+} from "@/features/training";
+import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -54,6 +59,22 @@ function formatOptimizerLabel(
       return t("studio.params.optimizerOptions.adamwTorch");
     case "adamw_torch_fused":
       return t("studio.params.optimizerOptions.adamwTorchFused");
+    case "adamw_torch_8bit":
+      return t("studio.params.optimizerOptions.adamwTorch8bit");
+    case "adamw_4bit_unsloth":
+      return t("studio.params.optimizerOptions.adamw4bitUnsloth");
+    case "lion_8bit":
+      return t("studio.params.optimizerOptions.lion8bit");
+    case "paged_lion_8bit":
+      return t("studio.params.optimizerOptions.pagedLion8bit");
+    case "ademamix_8bit":
+      return t("studio.params.optimizerOptions.ademamix8bit");
+    case "paged_ademamix_8bit":
+      return t("studio.params.optimizerOptions.pagedAdemamix8bit");
+    case "muon":
+      return t("studio.params.optimizerOptions.muon");
+    case "muon_8bit":
+      return t("studio.params.optimizerOptions.muon8bit");
     default:
       return fallback;
   }
@@ -83,6 +104,8 @@ export function TrainingHyperparametersSection({
 }): ReactElement {
   const t = useT();
   const platformDeviceType = usePlatformStore((state) => state.deviceType);
+  const cpuTrainingHost = usePlatformStore((state) => state.isCpuTrainingHost());
+  const system = useSystemInfo();
   const store = useTrainingConfigStore(
     useShallow((state) => ({
       epochs: state.epochs,
@@ -96,6 +119,9 @@ export function TrainingHyperparametersSection({
       warmupSteps: state.warmupSteps,
       saveSteps: state.saveSteps,
       saveTotalLimit: state.saveTotalLimit,
+      asyncCheckpoint: state.asyncCheckpoint,
+      trainingGguf: state.trainingGguf,
+      selectedModel: state.selectedModel,
       evalSteps: state.evalSteps,
       earlyStoppingPatience: state.earlyStoppingPatience,
       randomSeed: state.randomSeed,
@@ -108,6 +134,7 @@ export function TrainingHyperparametersSection({
       setEpochs: state.setEpochs,
       setSaveSteps: state.setSaveSteps,
       setSaveTotalLimit: state.setSaveTotalLimit,
+      setAsyncCheckpoint: state.setAsyncCheckpoint,
       setEvalSteps: state.setEvalSteps,
       setEarlyStoppingPatience: state.setEarlyStoppingPatience,
       setRandomSeed: state.setRandomSeed,
@@ -124,12 +151,18 @@ export function TrainingHyperparametersSection({
   );
   const checkpointToggleId = useId();
   const checkpointLimitId = useId();
+  const asyncCheckpointId = useId();
+  const showAsyncCheckpoint =
+    store.saveSteps > 0 &&
+    !trainsOnGguf(store) &&
+    platformDeviceType !== "mac" &&
+    trainerHooksSupported(system, cpuTrainingHost);
   const limitsCheckpoints = store.saveTotalLimit > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
-  const isCudaAliasOptimizer = OPTIMIZER_OPTIONS.some(
-    (option) => option.value === store.optimizerType,
-  );
+  const isCudaAliasOptimizer =
+    OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType) &&
+    !MLX_OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType);
   const selectedOptimizer =
     isMac && isCudaAliasOptimizer ? "adamw" : store.optimizerType;
   const tabs = [
@@ -424,6 +457,22 @@ export function TrainingHyperparametersSection({
                       }}
                       onBlur={() => setCheckpointLimitDraft(null)}
                       className="w-28 font-mono"
+                    />
+                  </ParamsRow>
+                )}
+                {showAsyncCheckpoint && (
+                  <ParamsRow
+                    label={t("studio.params.asyncCheckpoint")}
+                    htmlFor={asyncCheckpointId}
+                    tooltip={t("studio.params.asyncCheckpointTooltip")}
+                  >
+                    <Switch
+                      id={asyncCheckpointId}
+                      data-testid="async-checkpoint"
+                      checked={store.asyncCheckpoint}
+                      onCheckedChange={(checked) =>
+                        store.setAsyncCheckpoint(checked)
+                      }
                     />
                   </ParamsRow>
                 )}

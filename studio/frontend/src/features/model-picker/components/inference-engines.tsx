@@ -115,7 +115,7 @@ export function EngineInstall({
       if (operation === "cancel") {
         useAfterInstall.current = false;
       }
-      await changeEngine(engine.engine, operation);
+      await changeEngine(engine.engine, operation, engine.current);
       setConfirm(false);
     } catch (err) {
       useAfterInstall.current = false;
@@ -337,6 +337,7 @@ export function InferenceEnginesSection({
 }
 
 export function InferenceEnginePicker({
+  expanded,
   value,
   onChange,
   onReadyChange,
@@ -355,6 +356,7 @@ export function InferenceEnginePicker({
   onGpuChange,
   isGguf = false,
 }: {
+  expanded: boolean;
   value: InferenceEngine;
   onChange: (engine: InferenceEngine) => void;
   onReadyChange: (ready: boolean) => void;
@@ -405,9 +407,12 @@ export function InferenceEnginePicker({
   ) {
     return null;
   }
+  if (value === "auto" && !engines.some((engine) => engine.installed)) {
+    return null;
+  }
   return (
-    <div className="space-y-2 rounded-lg border p-3">
-      <div className="flex items-center justify-between gap-3 text-ui-13">
+    <div hidden={!expanded} className="space-y-2">
+      <div className="config-row flex min-h-8 items-center justify-between gap-3 text-ui-13">
         <span>{t("managedEngines.picker")}</span>
         <Select
           value={value}
