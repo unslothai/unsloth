@@ -6839,9 +6839,7 @@ def _lora_gguf_converter_input(
     }
     from transformers.pytorch_utils import Conv1D
 
-    # Conv1D checkpoints (GPT-2, also bnb layers with it as source_cls) store (in, out), so the converter transposes
-    # the weight and with it the pair, (A, B) -> (B.T, A.T). PEFT saves A (r, in), B (out, r) either way: hand it
-    # (B.T, A.T), which that transpose turns back into (A, B) in the base GGUF's (out, in).
+    # Conv1D stores (in, out), so the converter transposes the (A, B) pair: store (B.T, A.T) to get (A, B) back.
     conv1d = set()
     for n in live:
         base = model.get_submodule(n).get_base_layer()
