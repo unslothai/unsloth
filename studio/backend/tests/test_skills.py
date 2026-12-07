@@ -1358,14 +1358,19 @@ def test_user_invocable_false_is_kept_and_the_agent_still_sees_the_skill(
     assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills())
 
 
-@pytest.mark.parametrize("value", ['"false"', "0", "[]"])
-def test_user_invocable_must_be_a_boolean(isolated_skills, value):
+@pytest.mark.parametrize(
+    "value, expected",
+    [('"false"', False), ("' True '", True), ("0", None), ("[]", None), ('"maybe"', None)],
+)
+def test_user_invocable_reads_quoted_booleans_and_ignores_other_values(
+    isolated_skills, value, expected
+):
     home, _ = isolated_skills
     _write_skill(home, "agents", "helper", frontmatter = f"user-invocable: {value}")
 
     record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
 
-    assert record["valid"] is False and "user-invocable" in record["error"]
+    assert record["valid"] is True and record.get("user_invocable") is expected
 
 
 def test_update_skill_rewrites_the_manifest_and_keeps_the_rest_of_its_frontmatter(isolated_skills):
