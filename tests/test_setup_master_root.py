@@ -1345,7 +1345,7 @@ def test_a_no_torch_install_makes_no_inductor_cache(tmp_path, no_torch, denied):
         (tmp_path / "blocker").write_text("")
         cache = tmp_path / "blocker" / "tc"
     block = block.replace(r'"C:\tc"', _ps_quote(str(cache)))
-    assert str(cache) in block, "the C:\\tc fallback moved"
+    assert _ps_quote(str(cache)) in block, "the C:\\tc fallback moved"
     script = tmp_path / "no_torch_cache.ps1"
     script.write_text(
         f"""$ErrorActionPreference = 'Stop'
