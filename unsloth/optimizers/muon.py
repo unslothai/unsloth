@@ -1460,7 +1460,7 @@ class UnslothMuon(torch.optim.Optimizer):
             lb.lerp_(lg, 1 - momentum)
             if lp.numel() == 0:
                 continue
-            # One shard group: each expert has one owner, so the half-Gram needs no agreement (as _owner_ns_mesh).
+            # Without replicas each expert has one owner, so the half-Gram needs no agreement
             replicated = any(mesh.size(d) > 1 for d in range(mesh.ndim) if d != dim)
             m, n = p.shape[-2:]
             start = _row_spans(p.shape[0], mesh.size(dim))[mesh.get_local_rank(dim)][0]

@@ -195,12 +195,9 @@ def test_rounding_with_a_generator_traces_on_any_torch():
 
 
 def test_make_fx_replay_of_torch_adamw_steps_the_live_moments(monkeypatch):
-    """The float32 route rounds the moments back into the state's own bfloat16 tensors: a make_fx graph holds
-    those, so each replay steps them as torch's capturable AdamW does (a fresh tensor left replays on the
-    trace-time ones)."""
     from torch.fx.experimental.proxy_tensor import make_fx
 
-    # capturable keeps `step` a tensor the graph steps; torch allows it on accelerators only, CPU stands in here
+    # torch allows capturable only on accelerators; CPU stands in for one here
     modules = [
         importlib.import_module(f"torch.optim.{name}") for name in ("optimizer", "adam", "adamw")
     ]
@@ -225,7 +222,7 @@ def test_make_fx_replay_of_torch_adamw_steps_the_live_moments(monkeypatch):
         opt = torch.optim.AdamW([p], lr = 0.1, capturable = True)
         assert sr.enable_bf16_stochastic_rounding(opt, seed = 1, verbose = False) == 1
         p.grad = torch.full_like(p, 0.5)
-        opt.step()  # warm state: exp_avg > 0
+        opt.step()
         return p, opt
 
     p, opt = make()

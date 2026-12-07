@@ -868,7 +868,6 @@ def _moments(state, p, dtype):
 
 
 def _upcast_state(state, p):
-    """Returns the bfloat16 moments it replaced, for _store_state to round back into."""
     originals = {}
     for key in _moments(state, p, torch.bfloat16):
         originals[key] = state[key]
@@ -883,8 +882,7 @@ def _store_state(
     seed,
     originals = None,
 ):
-    # Back into the original moments in place, as torch steps them: a make_fx graph holds those as constants, so
-    # a fresh tensor would leave every replay stepping from the trace-time moments.
+    # Update the original moments in place: a make_fx graph holds them as constants, so new tensors go stale
     originals = originals or {}
     for key in _moments(state, p, torch.float32):
         value = state[key]

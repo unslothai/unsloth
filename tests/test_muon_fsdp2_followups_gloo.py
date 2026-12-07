@@ -250,8 +250,6 @@ def test_rounded_expert_stacks_keep_the_stack_byte_cap():
 
 
 def test_rounded_expert_stacks_follow_the_owner_rule():
-    """Rounded expert stacks on one shard group have one owner per expert, as 2-D owner weights do: the half-Gram
-    needs no replica agreement there (none exists without DDP). HSDP replicas still follow the replica rule."""
     fsdp2 = _launch(2, dict(name = "sr", steps = 2))
     hsdp = _launch(4, dict(name = "sr", steps = 2, hsdp = True))
     assert fsdp2[0]["replicas"] and not any(fsdp2[0]["replicas"]), fsdp2[0]["replicas"]
