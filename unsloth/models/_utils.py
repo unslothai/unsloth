@@ -223,11 +223,11 @@ except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
 try:
     from unsloth_zoo.block_swap import host_offload_budget_bytes
-except ImportError:  # unsloth_zoo predates the host RAM budget
+except ImportError:
     host_offload_budget_bytes = None
 try:
     from unsloth_zoo.block_swap_disk import disk_tier_reason
-except ImportError:  # no disk tier: host RAM is the only place swapped layers can go
+except ImportError:
     disk_tier_reason = None
 from unsloth_zoo.gradient_checkpointing import (
     Unsloth_Offloaded_Gradient_Checkpointer,
@@ -12317,8 +12317,7 @@ _AUTO_OFFLOAD_BATCH_SIZE = 2
 
 
 def _optimizer_state_bytes_per_param(optim):
-    """Card bytes per trainable param an optimizer adds: two 8-bit moments for the bitsandbytes 8-bit ones,
-    else AdamW's two fp32 moments plus the foreach temp. Unknown (no trainer yet): the fp32 figure."""
+    """2 bytes for 8-bit optimizers, else 12 (AdamW's two fp32 moments plus the foreach temp)."""
     name = str(getattr(optim, "value", optim) or "").lower()
     return 2 if "8bit" in name else 12
 
@@ -12330,7 +12329,7 @@ def _training_reserve_bytes(
     batch_size = None,
     optim = None,
 ):
-    # Grads plus optimizer state; before get_peft_model every param still says requires_grad.
+    # Before get_peft_model every param still says requires_grad.
     extra = 0
     if trainable:
         state = _optimizer_state_bytes_per_param(optim)
@@ -13672,7 +13671,6 @@ def _gguf_planner_view(model):
 
 
 def _auto_offload_host_bytes(layers, indices):
-    """Host RAM an "auto" plan's swapped layers take (a moved embedding is already out of free RAM)."""
     return sum(p.nbytes for i in indices for p in layers[i].parameters() if p.device.type == "cuda")
 
 
@@ -13706,8 +13704,6 @@ def _auto_block_swap_indices(
     strict = False,
     optim = None,
 ):
-    """Layers to swap so each GPU keeps a training step's reserve free; [] when it already does.
-    strict (the trainer's final batch): raise instead of warning when no plan can fit."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
@@ -13723,7 +13719,6 @@ def _auto_block_swap_indices(
     if indices and _offload_embedding_for_room(model):
         with _gguf_planner_view(model):
             indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
-    # The disk tier serves what host RAM cannot hold.
     if (
         indices
         and host_offload_budget_bytes is not None
