@@ -174,6 +174,14 @@ def test_snapshot_skips_what_cannot_be_restored(monkeypatch):
     snap = update._capture_reload_snapshot(backend)
     assert snap is not None and snap.identity == ("p", "Q4", "adv") and snap.extra["user_loaded"]
 
+    import core.inference.gpu_arbiter as arbiter
+
+    monkeypatch.setattr(arbiter, "owner_account", lambda owner = None: "owner")
+    assert update._capture_reload_snapshot(backend) is not None
+    monkeypatch.setattr(arbiter, "owner_account", lambda owner = None: "acct-2")
+    assert update._capture_reload_snapshot(backend) is None
+    monkeypatch.setattr(arbiter, "owner_account", lambda owner = None: None)
+
     monkeypatch.setattr(slots, "slots", [object()])
     assert update._capture_reload_snapshot(backend) is None
     monkeypatch.setattr(slots, "slots", [])

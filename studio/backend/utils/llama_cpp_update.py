@@ -1108,6 +1108,13 @@ def _capture_reload_snapshot(backend):
             return None
         if list(model_slots.slots):
             return None
+        from core.inference import gpu_arbiter
+        from utils.account_context import OWNER_ACCOUNT_ID
+
+        # The restore runs as the owner; another account's model must not come back under it.
+        holder = gpu_arbiter.owner_account(gpu_arbiter.CHAT)
+        if holder is not None and holder != OWNER_ACCOUNT_ID:
+            return None
         identity = loaded_identity()
         launch = launch_to_replay(backend)
         if identity is None or launch is None:

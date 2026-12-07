@@ -468,4 +468,15 @@ test("an update that reloaded the model does not ask for a manual reload", () =>
     }),
     "llama.cpp updated to b9600-mix-def. Reload your model to use it.",
   );
+  assert.equal(
+    llamaUpdateToastMessage({
+      component: "llama.cpp",
+      migrating: false,
+      jobMessage:
+        "Updated llama.cpp to b9600-mix-def. Could not restore x automatically (reloaded 'a', expected 'b'). Reload your model to use it.",
+      updatedTag: "b9600-mix-def",
+      reloadRequired: true,
+    }),
+    "llama.cpp updated to b9600-mix-def. Reload your model to use it.",
+  );
 });
