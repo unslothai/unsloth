@@ -19290,6 +19290,38 @@ def _managed_engine_offer_for(config, hf_token) -> Optional[dict]:
         )
     except Exception as exc:
         logger.debug("Managed engine offer check failed for '%s': %s", config.identifier, exc)
+        # A repository of single-file packs (Basalt) has no config.json; its own engine may still load it.
+        return _pack_engine_offer(config, hf_token)
+
+
+def _pack_engine_offer(config, hf_token) -> Optional[dict]:
+    """The server engines whose own pack format this model is in, offered like EXL3's; None on any failure."""
+    if any(getattr(config, kind, False) for kind in ("is_gguf", "is_lora", "is_audio")):
+        return None
+    try:
+        from core.inference.engine_install import ENGINE_NAMES, support_reason
+        from core.inference.engine_specs import managed_server_engines, model_format
+
+        local = Path(config.path) if config.is_local else None
+        engines, found = [], None
+        for name, server in managed_server_engines().items():
+            if local is not None:
+                pack = model_format(local, str(config.path))
+            else:
+                pack = server.hub_format(config.identifier, hf_token)
+            if pack in server.formats and pack not in ("gguf", "safetensors"):
+                if support_reason(name) is None:
+                    engines.append(name)
+                    found = pack
+        if not engines:
+            return None
+        return {
+            "quantization": found,
+            "engines": engines,
+            "names": {name: ENGINE_NAMES.get(name, name) for name in engines},
+        }
+    except Exception as exc:
+        logger.debug("Pack engine offer check failed for '%s': %s", config.identifier, exc)
         return None
 
 
@@ -21212,6 +21244,8 @@ async def _managed_engine_options(request, config, hf_token) -> dict:
             kv_cache_dtype = getattr(request, "engine_kv_cache_dtype", "auto"),
             seed = getattr(request, "engine_seed", None),
             gpu_memory_utilization = getattr(request, "engine_gpu_memory_utilization", None),
+            # A server engine reads it as the file to load from a repository of alternatives (a Basalt pack).
+            variant = getattr(request, "gguf_variant", None),
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc

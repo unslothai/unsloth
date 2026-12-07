@@ -54,7 +54,7 @@ export function isEngineReady(engine: EngineStatus | undefined): boolean {
 
 export function enginesForModel(
   engines: readonly EngineStatus[],
-  model: { isGguf: boolean },
+  model: { isGguf: boolean; isBasalt?: boolean },
 ): EngineStatus[] {
   return engines.filter((engine) => engineLoadsModel(engine, model));
 }

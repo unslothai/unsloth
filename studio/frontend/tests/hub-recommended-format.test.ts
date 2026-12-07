@@ -67,6 +67,31 @@ test("Recommended lists every GGUF and only the checkpoints this GPU runs native
   assert.equal(matchesRecommended(nvfp4, ["fp8", "nvfp4"]), true);
 });
 
+test("Basalt packs list only where Basalt runs, whatever quant their names carry", () => {
+  const packs = [
+    { id: "jesdga/Qwen3.8-Flash-Next-Basalt", isGguf: false },
+    { id: "jesdga/Qwen4-35B-A3B-Basalt", isGguf: false },
+    { id: "jesdga/Qwen3.8-FN-UD-Q4_K_XL.basalt", isGguf: false },
+    { id: "org/Model-NVFP4-Basalt", isGguf: false },
+  ];
+  for (const pack of packs) {
+    assert.equal(checkpointQuantFormat(pack), "basalt", pack.id);
+    assert.equal(matchesRecommended(pack, ["fp8", "nvfp4"]), false, pack.id);
+    assert.equal(matchesRecommended(pack, ["basalt"]), true, pack.id);
+    assert.equal(loadsOnTorchCpu(pack), false, pack.id);
+    assert.equal(runsRecommendedFormat(pack, ["fp8"], false, true), false, pack.id);
+  }
+  // A GGUF repo is still a GGUF, and a name merely containing the word is not a pack.
+  assert.equal(
+    checkpointQuantFormat({ id: "org/Basalt-GGUF", isGguf: true }),
+    null,
+  );
+  assert.equal(
+    checkpointQuantFormat({ id: "org/Basaltic-7B-FP8", isGguf: false }),
+    "fp8",
+  );
+});
+
 test("Recommended browsing needs 10 likes on Unsloth's own checkpoints and none on others'", async () => {
   assert.equal(hasRecommendedCheckpointLikes({ ...gguf, likes: 0 }), true);
   assert.equal(hasRecommendedCheckpointLikes({ ...fp8Dynamic, likes: 0 }), true);

@@ -326,6 +326,7 @@ client-owned tool calls and tool-call healing.
 | ExLlamaV3 | EXL3 and full-precision checkpoints | TabbyAPI, its server, at a pinned commit in its own environment |
 | Strata | GGUF, for the model families Strata ships an engine for | Strata's signed release installer |
 | Project Maya | GGUF, EXL3 | not installed: it compiles from source |
+| Basalt | Basalt packs (`.basalt`) | Basalt's release archive, pinned by checksum, with its server in its own Python 3.12 environment |
 
 The engine picker lists only the engines that load the selected model's format. An
 EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
@@ -347,9 +348,30 @@ Strata limits:
 - Strata needs the full Unsloth install. A GGUF-only install (`UNSLOTH_NO_TORCH=1`)
   cannot assign a GPU to an engine.
 
+Basalt runs large mixture-of-experts models on one Blackwell GPU and keeps the experts
+that do not fit in VRAM in system RAM. Unsloth installs Basalt 0.7.1 on Linux x86_64,
+Linux Arm64 (DGX Spark) and Windows x64, with the CUDA 13 runtime and cuBLAS in its
+environment. It is offered only where a GPU has compute capability 12.x (GeForce RTX 50
+series, RTX PRO Blackwell, DGX Spark) and the NVIDIA driver is 580 or newer.
+- A Basalt repo (one whose files are `.basalt` packs, such as
+  `jesdga/Qwen3.8-Flash-Next-Basalt`) needs no `config.json`. Unsloth downloads only one
+  pack, never the whole repo: the one `gguf_variant` names in the load request (`UD-Q4_K_XL`
+  or the full file name), else Basalt's own NVFP4 build (the smallest if there are
+  several), else the quant it would pick among GGUFs of the same names. The model picker
+  has no pack choice yet, so a load from the UI takes that default.
+- Before anything unloads, Unsloth reads the pack's section table (the first 64 KiB, one
+  ranged request for a Hub pack). A pack with a vision projector starts with
+  `--vision dynamic`. A version 1 pack is refused with the name of Basalt's migration
+  script.
+- With several GPUs selected, Basalt runs in its `peer` mode: the first card runs every
+  layer and the others help. The launch key reaches Basalt in a private file, not on the
+  command line.
+- When Basalt runs here, Basalt repos show in the Hub's Recommended list, and picking one
+  on Default offers Basalt.
+
 A server you start yourself, including Project Maya, is added under
-**Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
-and Maya from their `/health` reply, reads the served chat template from `/props`,
+**Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata,
+Basalt and Maya from their `/health` reply, reads the served chat template from `/props`,
 and then sends their sampling and thinking fields and heals tool calls in the served
 model's own format.
 
@@ -367,7 +389,11 @@ turns it off.
 Add one module that subclasses `ServerEngine` (`core/inference/engine_specs.py`),
 calls `register()`, and is imported at the bottom of that file. It supplies the model
 formats, `install()`, `command()`, `ready()` and, if the server has one, a token
-counter and a `/health` fingerprint. `tests/test_server_engines.py` runs the shared
+counter and a `/health` fingerprint. An engine with its own model container can also
+override `check_gpus()` (refuse GPUs it cannot use, from `nvidia-smi`'s driver and
+compute capability), `hub_format()` (recognise a Hub repo that has no `config.json`)
+and `model_options()` (choose the file to download and read what it holds before
+anything unloads); `engine_basalt.py` does all three. `tests/test_server_engines.py` runs the shared
 install, launch, readiness, cancel and stop paths against a stand-in engine and
 checks every registered engine against the contract. Start the real server from the
 engine's `command()` and run a tool-calling request on supported hardware before

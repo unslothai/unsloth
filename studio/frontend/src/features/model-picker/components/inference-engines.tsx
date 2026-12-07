@@ -20,7 +20,11 @@ import { formatGiB } from "@/lib/memory/format";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { type Ref, useEffect, useRef, useState } from "react";
-import { engineDisplayName, isStackEngine } from "@/lib/managed-engine";
+import {
+  engineDisplayName,
+  isBasaltModel,
+  isStackEngine,
+} from "@/lib/managed-engine";
 import {
   type EngineStatus,
   hasPrecisionChoice,
@@ -355,6 +359,7 @@ export function InferenceEnginePicker({
   onSeedChange,
   onGpuChange,
   isGguf = false,
+  modelId,
 }: {
   expanded: boolean;
   value: InferenceEngine;
@@ -376,9 +381,14 @@ export function InferenceEnginePicker({
   onSeedChange: (seed: number | null) => void;
   onGpuChange: (ids: number[]) => void;
   isGguf?: boolean;
+  /** The selected model's repository or path: a Basalt pack lists only Basalt. */
+  modelId?: string | null;
 }) {
   const { engines: allEngines, error } = useEngines();
-  const engines = enginesForModel(allEngines, { isGguf });
+  const engines = enginesForModel(allEngines, {
+    isGguf,
+    isBasalt: isBasaltModel(modelId),
+  });
   const t = useT();
   const devices = useGpuDevices(true)?.filter(isEngineGpuDevice);
   // The backend's default for an unpicked GPU, so a first pick cannot keep a hidden GPU 0.

@@ -34,11 +34,20 @@ export function engineDisplayName(
   return Object.hasOwn(FALLBACK_NAMES, id) ? FALLBACK_NAMES[id] : id;
 }
 
+// A `.basalt` pack, or a Hub repository of them named as Basalt names its own (`org/Model-Basalt`).
+const BASALT_MODEL = /(?:\.basalt$|(?:^|[-_/.\\])basalt(?:[-_/.\\]|$))/i;
+
+export function isBasaltModel(id: string | null | undefined): boolean {
+  return typeof id === "string" && BASALT_MODEL.test(id.trim());
+}
+
 export function engineLoadsModel(
   row: { formats?: readonly string[] | null },
-  model: { isGguf: boolean },
+  model: { isGguf: boolean; isBasalt?: boolean },
 ): boolean {
   const formats = row.formats?.length ? row.formats : ["safetensors"];
+  // Only Basalt reads its packs, and Basalt reads nothing else.
+  if (model.isBasalt) return formats.includes("basalt");
   return model.isGguf
     ? formats.includes("gguf")
     : formats.includes("safetensors") || formats.includes("exl3");
