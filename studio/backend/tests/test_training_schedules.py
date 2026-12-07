@@ -387,12 +387,22 @@ def test_the_scheduler_records_why_a_run_could_not_start(monkeypatch):
         monkeypatch,
         response = SimpleNamespace(
             status = "error",
-            job_id = "",
+            job_id = "someone-elses-run",
             message = "Training is already in progress.",
         ),
     )
     assert settled["status"] == db.FAILED
     assert settled["error"] == "Training is already in progress."
+    assert settled["jobId"] is None
+
+
+def test_the_scheduler_records_a_structured_refusal_as_its_message(monkeypatch):
+    settled = _run_execute(
+        monkeypatch,
+        error = HTTPException(status_code = 409, detail = {"code": "job_busy", "message": "Busy"}),
+    )
+    assert settled["status"] == db.FAILED
+    assert settled["error"] == "Busy"
 
 
 def test_the_scheduler_records_a_refused_start(monkeypatch):

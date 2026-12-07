@@ -5,13 +5,14 @@ import {
   AUTH_SESSION_CLEARED_EVENT,
   getAuthSessionEpoch,
 } from "@/features/auth";
-import { localMinuteKey, nextQuarterHour } from "@/lib/schedule-time.ts";
+import { nextQuarterHour } from "@/lib/schedule-time.ts";
 import { create } from "zustand";
 import {
   cancelTrainingSchedule,
   createTrainingSchedule,
   listTrainingSchedules,
 } from "../api/train-api";
+import { trainingScheduleDraftValid } from "../lib/scheduled-training";
 import type {
   TrainingSchedule,
   TrainingScheduleInput,
@@ -113,7 +114,7 @@ export const useScheduledTrainingStore = create<ScheduledTrainingState>()(
       set((state) => {
         if (!enabled) return { draftEnabled: false };
         const now = new Date();
-        const stale = `${state.draftDate}T${state.draftTime}` <= localMinuteKey(now);
+        const stale = !trainingScheduleDraftValid(state.draftDate, state.draftTime, now);
         const next = stale ? nextQuarterHour(now) : null;
         return {
           draftEnabled: true,

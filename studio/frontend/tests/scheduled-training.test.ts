@@ -173,6 +173,7 @@ function loadScheduledTrainingStore(api: {
         localMinuteKey: () => "2026-10-29T10:07",
         nextQuarterHour: () => ({ date: "2026-10-29", time: "10:15" }),
       },
+      "../lib/scheduled-training": { trainingScheduleDraftValid },
       "../api/train-api": {
         listTrainingSchedules: api.listTrainingSchedules,
         createTrainingSchedule:
@@ -247,15 +248,13 @@ test("turning scheduling on replaces a draft that is already in the past", () =>
     const state = loadScheduledTrainingStore({
       listTrainingSchedules: async () => ({ schedules: [], now: 0 }),
     }).useScheduledTrainingStore;
-    state.setState({
-      draftEnabled: false,
-      draftDate: "2020-01-01",
-      draftTime: "00:00",
-    });
-    state.getState().setDraftEnabled(true);
-    assert.equal(state.getState().draftEnabled, true);
-    assert.equal(state.getState().draftDate, "2026-10-29");
-    assert.equal(state.getState().draftTime, "10:15");
+    for (const draftDate of ["2020-01-01", ""]) {
+      state.setState({ draftEnabled: false, draftDate, draftTime: "00:00" });
+      state.getState().setDraftEnabled(true);
+      assert.equal(state.getState().draftEnabled, true);
+      assert.equal(state.getState().draftDate, "2026-10-29");
+      assert.equal(state.getState().draftTime, "10:15");
+    }
   } finally {
     globals.window = savedWindow;
   }

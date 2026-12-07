@@ -223,6 +223,7 @@ from . import (  # noqa: E402  domain tables import Factory and register their s
     factories_runs,
     factories_scheduled_tasks,
     factories_training,
+    factories_training_schedules,
 )
 
 DOMAINS = (
@@ -234,6 +235,7 @@ DOMAINS = (
     factories_runs,
     factories_scheduled_tasks,
     factories_training,
+    factories_training_schedules,
 )
 
 FACTORIES = merge(CORE_FACTORIES, *(domain.FACTORIES for domain in DOMAINS))

@@ -42,6 +42,8 @@ def retire_account_training_schedules(account: AccountContext) -> None:
 
 
 def _error_text(message: Any) -> str:
+    if isinstance(message, dict) and isinstance(message.get("message"), str):
+        message = message["message"]
     text = str(message or "").strip() or "Training could not be started."
     return text if len(text) <= _ERROR_TEXT_LIMIT else f"{text[:_ERROR_TEXT_LIMIT]}…"
 
@@ -231,12 +233,12 @@ class TrainingScheduleScheduler:
             if await _account_inactive(account):
                 return _inactive_account_result()
             return db.FAILED, None, _error_text(exc)
-        job_id = response.job_id or None
         if response.status == "error":
             if await _account_inactive(account):
                 return _inactive_account_result()
-            return db.FAILED, job_id, _error_text(response.message)
-        return db.STARTED, job_id, None
+            # An error reply's job_id is whichever run already holds the backend, not this one.
+            return db.FAILED, None, _error_text(response.message)
+        return db.STARTED, response.job_id or None, None
 
     @staticmethod
     def _training_active() -> bool:
