@@ -141,10 +141,6 @@ def test_plan_does_not_warn_off_an_accelerator():
     assert pp.plan({"offload_layers": 0}, _host(device = "mps"), _model(99.0))["warnings"] == []
 
 
-# An unset offload_layers is Auto only where the worker's default can run it (a LoRA run with gradient
-# checkpointing on one NVIDIA card); everywhere else it trains with no offload, so the overflow warning applies.
-
-
 def test_plan_does_not_warn_when_unset_resolves_to_auto():
     assert pp.plan({"offload_layers": None}, _host(), _model(33.3))["warnings"] == []
 

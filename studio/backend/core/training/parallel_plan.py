@@ -702,8 +702,7 @@ def _offload_layers(request: dict):
 
 
 def _offload_resolves_off(request: dict, host: dict, model: dict) -> bool:
-    """True when a single-GPU run will train without Offload layers: offload_layers 0, or unset where the
-    worker's default (core.training.offload_default) resolves to 0 rather than Auto."""
+    """True when the run trains without Offload layers, unset included where offload_default resolves to 0."""
     offload = request.get("offload_layers")
     if offload is not None:
         return _offload_layers(request) is None
