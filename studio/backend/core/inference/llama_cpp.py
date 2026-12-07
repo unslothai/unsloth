@@ -32435,10 +32435,14 @@ class LlamaCppBackend:
                                     ) = _kv_step_saved
                                     cache_type_kv, _scratch_cache_type_kv = _kv_step_base_types
 
-                            # On a #501 CUDA build q8_0 decodes near f16, so f16 must reach the whole target.
+                            # #501 covers one KV stream only: per-slot streams keep the f16 floor.
                             _kv_step_cuda_q8 = (
                                 _qwen4_ctx_policy
                                 and not explicit_ctx
+                                and (
+                                    planned_kv_unified
+                                    or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
+                                )
                                 and self._cuda_quant_kv_decodes_near_f16(
                                     binary, gpu_ids = [g[0] for g in gpus]
                                 )

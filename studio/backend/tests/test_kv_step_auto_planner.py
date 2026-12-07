@@ -712,3 +712,15 @@ def test_the_cuda_quant_kv_gate(monkeypatch, marker, caps, sms, gpu_ids, expecte
         LlamaCppBackend._cuda_quant_kv_decodes_near_f16("/fake/llama-server", gpu_ids = gpu_ids)
         is expected
     )
+
+
+def test_qwen4_per_slot_kv_streams_keep_the_f16_floor_on_a_fast_cuda_build(tmp_path, monkeypatch):
+    unified = _qwen4_plan(
+        tmp_path / "u", monkeypatch, _NEW_CUDA, extra_args = ["-np", "4", "--kv-unified"]
+    )
+    split = _qwen4_plan(
+        tmp_path / "s", monkeypatch, _NEW_CUDA, extra_args = ["-np", "4", "--no-kv-unified"]
+    )
+
+    assert _kv(unified) == ("q8_0", "q8_0"), unified
+    assert _kv(split) == (None, None), split
