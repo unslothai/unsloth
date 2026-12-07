@@ -23,6 +23,8 @@ QUANT_METADATA_KEY = "_quantization_metadata"
 LEGACY_SCALED_FP8_KEY = "scaled_fp8"
 COMFY_INT8_ENV = "UNSLOTH_DIFFUSION_COMFY_INT8"
 COMFY_FP8_ENV = "UNSLOTH_DIFFUSION_COMFY_FP8"
+# ``1``: plain fp8 single files load as unit-scale fp8 layers. Off by default: further from bf16 than widening.
+PLAIN_FP8_ENV = "UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE"
 # Store fp8 layers no fp8 GEMM takes as fp8, widened per layer (ComfyUI manual_cast). Unset: only when widening
 # would offload or crowd host RAM (per-layer widen costs eager steps); ``1``: always; ``0``: never.
 FP8_STORAGE_ENV = "UNSLOTH_DIFFUSION_FP8_STORAGE"
@@ -35,8 +37,7 @@ CONVROT_W4A4 = "convrot_w4a4"
 FP8_E4M3 = "float8_e4m3fn"
 FP8_FORMATS = {"float8_e4m3fn": "F8_E4M3", "float8_e5m2": "F8_E5M2"}
 
-# Every companion tensor a ComfyUI quantized layer can carry. A suffix outside what a supported format
-# consumes means a format this loader does not implement, so it is refused rather than dropped.
+# Companion tensors of a ComfyUI quant layer; an unconsumed suffix is refused, not dropped.
 _SCALE_SUFFIXES = (
     ".weight_scale",
     ".weight_scale_2",
@@ -80,6 +81,8 @@ class ComfyQuantLayer:
     packed_bits: int = 0
     group_size: int = 0
     packed_format: str = ""
+    # A plain fp8 file's layer: no scale tensor in the file, the codes are the weights (scale 1.0).
+    unit_scale: bool = False
 
 
 @dataclass
@@ -88,6 +91,10 @@ class ComfyQuantScan:
 
     layers: dict = field(default_factory = dict)
     legacy_scaled_fp8: bool = False
+    # ``.scale_weight`` on every fp8 weight but no ``scaled_fp8`` marker: read as the legacy format.
+    unmarked_scaled_fp8: bool = False
+    # fp8 weights and no scale tensors, read as scale 1.0 (``scan_comfy_quant(plain_fp8 = True)`` only).
+    plain_fp8: bool = False
     problems: list = field(default_factory = list)
 
     def counts(self) -> dict:
@@ -202,8 +209,85 @@ def header_has_fp8_weights(path: Optional[str], *, fnuz_only: bool = False) -> O
     )
 
 
-def scan_comfy_quant(path: Optional[str]) -> Optional[ComfyQuantScan]:
-    """Torch-free header read; None for a plain checkpoint, and never raises on an unreadable file."""
+_UNMARKED_HINT = (
+    "a single-file fp8 checkpoint without a scaled_fp8 marker loads only when every fp8 weight matrix is "
+    "float8_e4m3fn or float8_e5m2 with its own .scale_weight, all in one format"
+)
+# The legacy marker, bare or under the container prefix its weights carry (``model.diffusion_model.scaled_fp8``).
+_LEGACY_MARKER_KEYS = (LEGACY_SCALED_FP8_KEY,) + tuple(
+    p + LEGACY_SCALED_FP8_KEY for p in _DECLARATION_PREFIXES
+)
+
+
+def legacy_marker_key(keys: Any) -> Optional[str]:
+    """The ``scaled_fp8`` marker key of a header, bare or prefixed, else None."""
+    return next((k for k in _LEGACY_MARKER_KEYS if k in keys), None)
+
+
+def _unmarked_scaled_fp8(header: dict, keys: set) -> tuple[Optional[str], list]:
+    """``(format, problems)`` for legacy ``.scale_weight`` scales without a marker: unambiguous only when every
+    fp8 weight matrix has its own scale, all in one fp8 format; anything else is refused, not guessed."""
+    names = sorted(k[: -len(".scale_weight")] for k in keys if k.endswith(".scale_weight"))
+    problems = []
+    formats = set()
+    for name in names:
+        weight = header.get(name + ".weight")
+        dtype = (weight or {}).get("dtype")
+        fmt = next((f for f, d in FP8_FORMATS.items() if d == dtype), None)
+        if weight is None:
+            problems.append(f"{name}.scale_weight has no {name}.weight to scale")
+        elif fmt is None:
+            problems.append(f"{name}.scale_weight scales a {dtype} weight, not an fp8 one")
+        elif len(weight.get("shape") or ()) != 2:
+            problems.append(
+                f"{name}.weight is fp8 of shape {weight.get('shape')}, not a 2-D matrix"
+            )
+        else:
+            formats.add(fmt)
+    scaled = set(names)
+    unscaled = sorted(
+        key
+        for key, entry in header.items()
+        if key.endswith(".weight")
+        and isinstance(entry, dict)
+        and entry.get("dtype") in (*FP8_FORMATS.values(), *FP8_FNUZ_TAGS)
+        and len(entry.get("shape") or ()) == 2
+        and key[: -len(".weight")] not in scaled
+    )
+    if unscaled:
+        problems.append(
+            f"{len(unscaled)} fp8 weight matrix(es) without a .scale_weight next to scaled ones "
+            f"(e.g. {unscaled[0]}), so their scale is unknown"
+        )
+    if len(formats) > 1:
+        problems.append(f"scaled weights in both {' and '.join(sorted(formats))}")
+    if problems:
+        return None, [f"{p}; {_UNMARKED_HINT}" for p in problems[:3]]
+    return formats.pop(), []
+
+
+def _plain_fp8_scan(header: dict) -> Optional[ComfyQuantScan]:
+    """Unit-scale fp8 layers when every fp8 tensor is one OCP format, else None (generic widened load)."""
+    fp8 = {
+        key: entry
+        for key, entry in header.items()
+        if isinstance(entry, dict) and entry.get("dtype") in (*FP8_FORMATS.values(), *FP8_FNUZ_TAGS)
+    }
+    dtypes = {entry.get("dtype") for entry in fp8.values()}
+    if len(dtypes) != 1 or dtypes & set(FP8_FNUZ_TAGS):
+        return None
+    fmt = next(f for f, d in FP8_FORMATS.items() if d in dtypes)
+    scan = ComfyQuantScan(plain_fp8 = True)
+    for key, entry in sorted(fp8.items()):
+        if key.endswith(".weight") and len(entry.get("shape") or ()) == 2:
+            name = key[: -len(".weight")]
+            scan.layers[name] = ComfyQuantLayer(name, fmt, unit_scale = True)
+    return scan if scan.layers else None
+
+
+def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optional[ComfyQuantScan]:
+    """Torch-free header read; None for a plain checkpoint, never raises. ``plain_fp8``: an unscaled fp8 file
+    reads as unit-scale fp8 layers instead of None."""
     if not path or not str(path).lower().endswith(".safetensors") or not os.path.isfile(path):
         return None
     try:
@@ -230,13 +314,23 @@ def scan_comfy_quant(path: Optional[str]) -> Optional[ComfyQuantScan]:
             declared.update({str(k): v for k, v in table.items()})
         except Exception:  # noqa: BLE001
             scan.problems.append(f"unreadable {QUANT_METADATA_KEY} header")
-    if LEGACY_SCALED_FP8_KEY in keys and not raw_meta:
+    marker_key = legacy_marker_key(keys)
+    if marker_key is not None and not raw_meta:
         scan.legacy_scaled_fp8 = True
-        marker = str(header[LEGACY_SCALED_FP8_KEY].get("dtype", ""))
+        marker = str(header[marker_key].get("dtype", ""))
         fmt = "float8_e5m2" if marker == "F8_E5M2" else "float8_e4m3fn"
         for key in keys:
             if key.endswith(".scale_weight"):
                 declared.setdefault(key[: -len(".scale_weight")], {"format": fmt})
+    elif not declared and not raw_meta and any(k.endswith(".scale_weight") for k in keys):
+        fmt, problems = _unmarked_scaled_fp8(header, keys)
+        if problems:
+            scan.problems.extend(problems)
+            return scan
+        scan.unmarked_scaled_fp8 = True
+        for key in keys:
+            if key.endswith(".scale_weight"):
+                declared[key[: -len(".scale_weight")]] = {"format": fmt}
 
     for name in [n for n in declared if n + ".weight" not in keys]:
         for prefix in _DECLARATION_PREFIXES:
@@ -263,7 +357,7 @@ def scan_comfy_quant(path: Optional[str]) -> Optional[ComfyQuantScan]:
                 f"{name}: scale tensors with no quantization format declared (weight {dtype})"
             )
     if not declared and not scan.problems and not scan.legacy_scaled_fp8:
-        return None
+        return _plain_fp8_scan(header) if plain_fp8 else None
 
     unsupported: dict = {}
     for name, raw in sorted(declared.items()):
@@ -392,8 +486,7 @@ def fp8_stored_by_header(
     name: str = "",
     keep_fp32: Any = (),
 ) -> bool:
-    """Header rule for fp8 layers kept as codes, shared by the host RAM estimate and the planner; the loader can only
-    widen more (charged live)."""
+    """Rule for fp8 codes shared by RAM estimate and planner; loader only widens, charged live."""
     return fmt in FP8_FORMATS and len(shape or ()) == 2 and not keeps_fp32(name, keep_fp32)
 
 
@@ -635,9 +728,9 @@ def comfy_quant_error(scan: Optional[ComfyQuantScan], filename: str = "") -> Opt
     )
 
 
-def refuse_comfy_quant(path: Optional[str]) -> Optional[ComfyQuantScan]:
+def refuse_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optional[ComfyQuantScan]:
     """``scan_comfy_quant`` that raises ``ValueError`` for a checkpoint it would have to refuse."""
-    scan = scan_comfy_quant(path)
+    scan = scan_comfy_quant(path, plain_fp8 = plain_fp8)
     problem = comfy_quant_error(scan, os.path.basename(str(path or "")))
     if problem:
         raise ValueError(problem)
@@ -795,9 +888,8 @@ def _fp8_tensor(
     dtype: Any,
     fast_accum: Optional[bool] = None,
 ) -> Optional[Any]:
-    """The torchao fp8 weight a hosted FP8 checkpoint rebuilds into (per-row ``Float8Tensor``, dynamic
-    per-row fp8 activations with the same 1e-12 floor, the plain-torch kernel), built by the same decoder.
-    A per-tensor scale is the per-row layout with every row's scale equal, so it is repeated, not changed."""
+    """Torchao per-row Float8Tensor for hosted FP8 checkpoints, from the same decoder; dynamic
+    per-row fp8 activations (1e-12 floor, plain-torch kernel); per-tensor scales repeat per row."""
     import torch
 
     from .diffusion_transformer_quant import _resolve_fast_accum
@@ -1202,8 +1294,7 @@ def fp8_widen_chosen(
 
 
 def comfy_fp8_storage(target: Any = None, *, lora: bool = False) -> bool:
-    """Whether fp8 storage can run: same weights as the load-time dequant, half the bytes. Off for a LoRA (needs
-    dense Linears) and torch without float8."""
+    """fp8 storage (same weights as dequant); off for LoRA (needs dense Linears) or no float8."""
     if lora or fp8_storage_disabled():
         return False
     try:
@@ -1428,7 +1519,8 @@ def load_comfy_quant_transformer(
                 f"{os.path.basename(path)}: ComfyUI-quantized layers outside the denoiser "
                 f"({stray[0]}) are not supported"
             )
-    state.pop(LEGACY_SCALED_FP8_KEY, None)
+    for key in _LEGACY_MARKER_KEYS:
+        state.pop(key, None)
     for key in [k for k in state if k.endswith(COMFY_QUANT_SUFFIX)]:
         del state[key]
     for key in list(state):
@@ -1565,6 +1657,8 @@ def load_comfy_quant_transformer(
                 decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
             )
             codes = decode_int8_torch(codes, s_rel, codebook, layer.group_size, layer.packed_bits)
+        elif layer.unit_scale:
+            scale = torch.ones(1, dtype = torch.float32)
         else:
             scale = state.pop(layer.name + ".weight_scale")
         if layer.packed_int4:
@@ -1691,8 +1785,7 @@ def load_comfy_quant_transformer(
                 sources[i][2].reshape(-1, 1).expand(sources[i][1].shape[0], 1)[r : r + n]
                 for i, r, n in segments
             ]
-            # one segment (a split or renamed layer) is a row slice of a contiguous tensor: no copy; a
-            # reorder (a stock converter swapping gate / proj halves) is a full copy of the kept codes
+            # A split or rename is a row slice (no copy); a reorder copies the kept codes.
             charge_host_ram((_nbytes(parts) if len(parts) > 1 else 0) + _nbytes(scale_parts))
             codes = parts[0] if len(parts) == 1 else torch.cat(parts)
             scale = torch.cat(scale_parts)

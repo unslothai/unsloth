@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { matchesSearch as matchesTerms, searchTerms } from "../../../lib/search-match.ts";
+
+export { matchesTerms, searchTerms };
+
 export const CHATS_SECTIONS = ["all", "chats", "projects", "sections", "archived"] as const;
 export type ChatsSection = (typeof CHATS_SECTIONS)[number];
 
@@ -64,19 +68,6 @@ export function chatFiltersActive(filters: ChatFilters): boolean {
   );
 }
 
-function searchable(value: string): string {
-  return value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-}
-
-export function searchTerms(query: string): string[] {
-  return searchable(query).trim().split(/\s+/).filter(Boolean);
-}
-
-export function matchesTerms(terms: string[], ...fields: (string | undefined | null)[]): boolean {
-  if (terms.length === 0) return true;
-  const haystack = searchable(fields.filter(Boolean).join(" "));
-  return terms.every((term) => haystack.includes(term));
-}
 
 export interface ChatContext {
   pinned: ReadonlySet<string>;

@@ -80,9 +80,13 @@ def _first_trainable(stack):
 
 def _plan(model, stacks, heads):
     """(stack, k) when the first k layers of one stack, and everything feeding them, hold nothing trainable."""
+    if any(
+        getattr(layer, "_unsloth_pipeline_stand_in", False) for stack in stacks for layer in stack
+    ):
+        # Pipeline parallel: off (later stages' first layers pass through; non-last raise).
+        return None
     for stack in stacks:
-        # Runs on every training forward: a stack that trains its first layer (adapters everywhere) or
-        # nothing (a frozen vision tower) is settled here, without walking the whole model's parameters.
+        # Per training forward, stacks training layer 0 or nothing skip the full param walk.
         k = _first_trainable(stack)
         if not k:
             continue
@@ -128,9 +132,8 @@ def _input_leaves(args, kwargs):
 
 
 def _leaf(hidden):
-    """Layer k's input: requires grad (reentrant checkpointing needs one), but is not a leaf, so code
-    between layers may still write into it in place (Qwen3-VL DeepStack on transformers 4.57). Subtracting
-    a zero that requires grad is exact for every value (-0.0 and NaN included) and allocates nothing."""
+    """Input requires grad (reentrant checkpointing) but is not a leaf, so inter-layer code
+    (Qwen3-VL DeepStack, transformers 4.57) may write in place; x - zero is exact, no copy."""
     hidden = hidden.detach()
     zero = torch.zeros((), device = hidden.device, dtype = hidden.dtype, requires_grad = True)
     try:
@@ -157,8 +160,7 @@ def install_frozen_prefix_skip(model):
         else:
             return None
         state["cut"] = True
-        # One cut per forward: a stack run again (looped / recurrent-depth models such as Ouro) feeds
-        # the prefix from trainable layers, so later passes keep their graph and checkpointing.
+        # One cut per forward; looped models (Ouro) keep graph and checkpointing on later runs.
         _release(state["active"])
         return output
 
@@ -204,7 +206,13 @@ def install_frozen_prefix_skip(model):
         stack, k = plan
         flags, handles = [], []
         for layer in stack[:k]:
-            flags.append((layer, layer.gradient_checkpointing))
+            # A kept layer reads False: save the underlying flag so restoring it does not disable checkpointing.
+            raw = (
+                layer.__dict__.get("_unsloth_gc_flag")
+                if getattr(type(layer), "_unsloth_skip_aware", False)
+                else None
+            )
+            flags.append((layer, layer.gradient_checkpointing if raw is None else raw))
             # Off: the hooks then run outside the checkpoint, and the layer runs once.
             layer.gradient_checkpointing = False
             handles.append(layer.register_forward_pre_hook(_detach_inputs, with_kwargs = True))

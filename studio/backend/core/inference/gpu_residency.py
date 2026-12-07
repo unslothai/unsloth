@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import sys
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional
 
@@ -22,6 +24,9 @@ K3_RETRY_AFTER_S = 15
 
 MEDIA_OWNERS = (arb.DIFFUSION, arb.VIDEO)
 _MEDIA_KIND = {arb.DIFFUSION: "image", arb.VIDEO: "video"}
+image_swap_owns_chat_load_gate: ContextVar[bool] = ContextVar(
+    "image_swap_owns_chat_load_gate", default = False
+)
 
 
 class MediaNeed(dict):
@@ -112,19 +117,39 @@ def media_owner_held_mib(owner: str) -> Optional[int]:
 
 
 def media_unallocated_mib() -> dict[int, int]:
-    """{physical GPU id: MiB} of the media price live free VRAM still shows as free: an idle resident's generation
-    headroom, or all of a resident still loading. Never raises."""
+    """{GPU: MiB} of media not yet allocated: idle headroom or a loading model. Never raises."""
     try:
         held: dict[int, int] = {}
+        idle: dict[int, int] = {}
         for owner, need in _media_records().items():
             loading = _media_busy(owner)[0]
             for gpu, mib in need.items():
-                unallocated = int(mib) if loading else int(getattr(need, "headroom_mib", 0))
-                held[gpu] = held.get(gpu, 0) + unallocated
+                if loading:
+                    held[gpu] = held.get(gpu, 0) + int(mib)
+                else:
+                    idle[gpu] = idle.get(gpu, 0) + int(getattr(need, "headroom_mib", 0))
+        for gpu, mib in idle.items():
+            held[gpu] = held.get(gpu, 0) + mib - idle_cache_credit_mib(gpu, mib)
         return held
     except Exception as exc:  # noqa: BLE001
         logger.warning("gpu_residency: could not price the resident media models: %s", exc)
         return {}
+
+
+def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
+    """MiB of idle headroom on physical ``gpu`` already cached by this process's allocator (so NVML counts it used).
+    CUDA graph pools are not credited (only their graphs reuse them). 0 if unreadable; never raises."""
+    if idle_headroom_mib <= 0:
+        return 0
+    torch = sys.modules.get("torch")
+    try:
+        if torch is None or not torch.cuda.is_initialized():
+            return 0
+        from core.inference.diffusion_memory import cuda_reusable_cache_bytes
+        cached_mib = cuda_reusable_cache_bytes(_ordinal_for_physical(gpu)) // (1024 * 1024)
+    except Exception:  # noqa: BLE001
+        return 0
+    return max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
 
 def _media_engine(owner: str) -> Any:
@@ -173,8 +198,7 @@ def summarize_resident_media() -> dict[str, Any]:
 
 
 def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> Optional[MediaNeed]:
-    """MiB a new image or video load will hold, from files on disk; None if unknown, or automatic on
-    several GPUs."""
+    """MiB a media load holds, from disk files; None if unknown or automatic on several GPUs."""
     try:
         from utils.hardware.hardware import get_parent_visible_gpu_ids
 
@@ -223,6 +247,69 @@ def _cached_pick(repo: str, filename: Optional[str]) -> Optional[str]:
     return None
 
 
+def _pipeline_complete(
+    fam: Any,
+    root: Any,
+    *,
+    without_transformer: bool = False,
+) -> bool:
+    """The loader's own completeness check, with the family's manifest (FLUX.3 and Anima ship a modular one)."""
+    from core.inference.diffusion import _base_manifest_name, _fixed_component_folders
+    from core.inference.diffusion_families import local_pipeline_components_are_complete
+
+    return local_pipeline_components_are_complete(
+        root,
+        _base_manifest_name(fam),
+        excluded_components = ("transformer",) if without_transformer else (),
+        fixed_component_folders = _fixed_component_folders(fam),
+    )
+
+
+def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
+    """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
+    its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
+    from core.inference.diffusion import DiffusionBackend as DB
+
+    quant = str(getattr(request, "transformer_quant", None) or "auto").strip().lower()
+    repos = dict(getattr(fam, "prequant_repos", ()) or ())
+    if quant not in ("auto", "int8", "fp8") or not repos or getattr(request, "loras", None):
+        return None
+    if not any(_pipeline_complete(fam, d, without_transformer = True) for d in dirs):
+        return None
+    from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
+
+    scheme = "int8" if quant == "auto" else quant
+    try:
+        source = resolve_prequant_source(
+            fam, scheme, base_repo = getattr(request, "model_path", None)
+        )
+    except Exception:  # noqa: BLE001 - unresolved: unpriced, as before
+        source = None
+    location = (
+        getattr(source, "location", None) if getattr(source, "kind", None) == "repo" else None
+    )
+    location = location or repos.get(scheme)
+    # A root file the loader reads (int8 ConvRot or fp8), or anything under transformer/.
+    names = set(candidate_filenames_of(source)) if source is not None else set()
+    sizes: dict[str, int] = {}
+
+    def grab(d):
+        found = {
+            rel: size
+            for rel, size in DB._local_dir_weight_sizes(d, exclude_transformer = False).items()
+            if rel.split("/", 1)[0] == "transformer" or rel in names
+        }
+        for rel, size in found.items():
+            sizes[rel] = max(sizes.get(rel, 0), size)
+        return found
+
+    if location:
+        DB._union_over_cached_revs(location, grab)
+    folder = sum(size for rel, size in sizes.items() if rel.startswith("transformer/"))
+    # The loader reads one root checkpoint (a .pt and its .safetensors successor may both be cached).
+    return folder or max((size for rel, size in sizes.items() if rel in names), default = 0) or None
+
+
 def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
     """(weights MiB, headroom MiB) for a diffusers image load, the way DiffusionBackend._plan_memory prices it."""
     from core.inference.diffusion import (
@@ -239,7 +326,6 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
     )
     from core.inference.diffusion_families import (
         detect_family_for_pick,
-        local_pipeline_components_are_complete,
         named_variant_base,
         prefer_ungated_mirror,
         resolve_base_repo,
@@ -291,9 +377,16 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
 
         DB._union_over_cached_revs(prefer_ungated_mirror(repo), grab)
         # A partial download would be priced as the whole pipeline.
-        if not any(local_pipeline_components_are_complete(d, "model_index.json") for d in dirs):
-            return None
-        weights = (resident_bytes_from_declared(repo, files.items()) or 0) // mib
+        prequant = 0
+        if not any(_pipeline_complete(fam, d) for d in dirs):
+            prequant = _prequant_transformer_bytes(fam, request, dirs)
+            if prequant is None:
+                return None
+            # Already at load width: never widened by the base's float32 factor.
+            files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
+        weights = (
+            resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
+        ) // mib
     else:
         path = _cached_pick(repo, name)
         if path is None:
@@ -334,8 +427,10 @@ def _mlx_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
     from core.inference.diffusion_families import resolve_base_repo
     from core.inference.mlx_diffusion_backend import (
         decode_headroom_bytes,
+        dense_bit_options,
         fetch_base_snapshot,
         get_mlx_diffusion_backend,
+        mlx_config_for_base,
         plan_for_load,
         resolve_variant_base,
     )
@@ -355,7 +450,12 @@ def _mlx_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
         )
     base_dir = fetch_base_snapshot(base, None, local_files_only = True)
     headroom = decode_headroom_bytes(get_mlx_diffusion_backend()._rt())
-    plan = plan_for_load(gguf, base_dir, headroom_bytes = headroom)
+    plan = plan_for_load(
+        gguf,
+        base_dir,
+        headroom_bytes = headroom,
+        dense_options = dense_bit_options(fam, mlx_config_for_base(fam, base)),
+    )
     if plan.source != "plan":
         return None
     mib = 1024 * 1024
@@ -453,6 +553,55 @@ def _metal_pool() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     return {0: {"free_mib": min(wired, available) // (1024 * 1024), "metal": True}}, None
 
 
+_SYSFS_ROOT = "/sys"
+
+
+def _linux_rocm_apu_ids() -> set[int]:
+    if not sys.platform.startswith("linux"):
+        return set()
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        from utils.hardware.hardware import (
+            _rocm_device_ordinal_active,
+            _rocm_visibility_masks_are_stacked,
+        )
+
+        if _rocm_device_ordinal_active() or _rocm_visibility_masks_are_stacked():
+            return set()
+        physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+        # HIP skips repeated IDs, but llama.cpp's resolver retains them.
+        if physical_ids and len(set(physical_ids)) != len(physical_ids):
+            return set()
+        return set(LlamaCppBackend._rocm_unified_memory_gpu_ids())
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _amd_apu_pool(gpu: int) -> Optional[dict]:
+    try:
+        from core.inference.llama_cpp import LlamaCppBackend
+        from core.inference.video_minimax_h3 import amdgpu_gtt_reading, amdgpu_vram_free_bytes
+        from utils.hardware.hardware import _rocm_kfd_gpu_pci_ids
+
+        pci_ids = _rocm_kfd_gpu_pci_ids()
+        if not 0 <= gpu < len(pci_ids):
+            return None
+        slot = pci_ids[gpu].lower()
+        gtt_free, gtt_known = amdgpu_gtt_reading(slot, _SYSFS_ROOT)
+        vram_free = amdgpu_vram_free_bytes(slot, _SYSFS_ROOT)
+        available = LlamaCppBackend._available_system_memory_mib()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("gpu_residency: AMD APU memory probe failed: %s", exc)
+        return None
+    if gtt_free is None or not gtt_known or vram_free is None or available is None:
+        return None
+    mib = 1024 * 1024
+    return {
+        "free_mib": vram_free // mib + min(gtt_free // mib, max(int(available), 0)),
+        "apu_pool": True,
+    }
+
+
 def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     """{physical id: {free_mib, total_mib}} or (None, reason) when the host can't be priced."""
     try:
@@ -469,8 +618,14 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     if util.get("index_kind") != "physical":
         return None, "unmapped_gpus"
     rows: dict[int, dict] = {}
+    apus = _linux_rocm_apu_ids() if util.get("backend") == "rocm" else set()
     for device in util.get("devices") or ():
         total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
+        if device["index"] in apus:
+            pool = _amd_apu_pool(device["index"])
+            if pool is not None:
+                rows[device["index"]] = pool
+                continue
         if device.get("unified_memory") or device.get("shared_memory") or not total_gb:
             rows[device["index"]] = {"unified": True}
             continue
@@ -482,6 +637,16 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
             "total_mib": total,
         }
     return rows, None
+
+
+def _apu_media_memory(gpu: int):
+    from core.inference.diffusion_memory import DeviceMemory, _cuda_memory_reading
+
+    ordinal = _ordinal_for_physical(gpu)
+    free, total, kind, _ = _cuda_memory_reading("rocm", ordinal = ordinal)
+    if free is None or total is None:
+        return None
+    return DeviceMemory("rocm", f"cuda:{ordinal}", kind, free, total)
 
 
 def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_mib: int) -> bool:
@@ -525,6 +690,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
     # A resident still loading has not allocated its weights yet either, so live free VRAM misses all of it.
     loading = {name for name in records if name != owner and _media_busy(name)[0]}
     info: dict[str, Any] = {"need_mib": {}, "free_mib": {}, "short_mib": {}, "reason": "fits"}
+    kind = getattr(need_mib, "kind", None)
     for gpu, mib in need_mib.items():
         row = rows.get(gpu)
         if row is None:
@@ -532,12 +698,13 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         if row.get("unified"):
             return False, {"reason": "unified_memory", "gpu": gpu}
         free = row["free_mib"]
-        # An idle resident's generation headroom is not allocated yet; it will be when it generates.
-        free -= sum(
-            int(need[gpu]) if name in loading else getattr(need, "headroom_mib", 0)
-            for name, need in records.items()
-            if name != owner and gpu in need
+        others = [(name, need) for name, need in records.items() if name != owner and gpu in need]
+        free -= sum(int(need[gpu]) for name, need in others if name in loading)
+        # Idle headroom is unallocated, minus what the allocator already caches (counted used in free_mib).
+        idle = sum(
+            int(getattr(need, "headroom_mib", 0)) for name, need in others if name not in loading
         )
+        free -= idle - (0 if row.get("metal") else idle_cache_credit_mib(gpu, idle))
         if row.get("metal"):
             free -= _mlx_chat_unallocated_mib() or 0
         free += getattr(need_mib, "credit_mib", 0)
@@ -545,13 +712,39 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
             # Reloading the same owner frees what it holds now.
             free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
-        if free < mib + FIT_MARGIN_MIB:
-            info["short_mib"][gpu] = int(mib + FIT_MARGIN_MIB - free)
+        short = mib + FIT_MARGIN_MIB - free
+        if kind in ("image", "video") and row.get("apu_pool"):
+            from core.inference.diffusion_memory import (
+                DEFAULT_BASE_OVERHEAD_MIB,
+                _safe_device_budget_mib,
+            )
+
+            memory = _apu_media_memory(gpu)
+            if memory is None:
+                return False, {"reason": "probe_error", "gpu": gpu}
+            adjustment = free - row["free_mib"]
+            if memory.is_unified:
+                budget = _safe_device_budget_mib(memory, free_adjustment_mib = adjustment)
+                weight_need = need_mib.weights_mib + DEFAULT_BASE_OVERHEAD_MIB
+                if weight_need - budget > max(short, 0):
+                    info["need_mib"][gpu], info["free_mib"][gpu] = weight_need, budget
+                    short = weight_need - budget
+            elif (
+                short <= 0
+                and kind == "image"
+                and not _keeps_transformer_resident(
+                    need_mib, gpu, max(0, memory.free_mib + adjustment), memory.total_mib
+                )
+            ):
+                info["reason"] = "would_stream"
+                return False, info
+        if short > 0:
+            info["short_mib"][gpu] = int(short)
             info["reason"] = "short"
     if info["short_mib"]:
         return False, info
-    if getattr(need_mib, "kind", None) == "image":
-        for gpu in [g for g in need_mib if not rows[g].get("metal")]:
+    if kind == "image":
+        for gpu in [g for g in need_mib if not (rows[g].get("metal") or rows[g].get("apu_pool"))]:
             if not _keeps_transformer_resident(
                 need_mib, gpu, info["free_mib"][gpu], rows[gpu]["total_mib"]
             ):
@@ -566,7 +759,7 @@ def chat_load_in_flight() -> bool:
         from core.inference import llama_keepwarm, model_slots
         from core.inference.llama_cpp import chat_load_active
         return bool(
-            llama_keepwarm._load_lock.locked()
+            (llama_keepwarm._load_lock.locked() and not image_swap_owns_chat_load_gate.get())
             or chat_load_active()
             or model_slots.loading is not None
         )
@@ -733,8 +926,9 @@ def foreign_on(owner: str, account_id: Optional[str]) -> int:
             import sys
 
             video = sys.modules.get("core.inference.video")
-            running = video.generation_account_in_flight() if video is not None else None
-            return int(running is not None and running != account_id)
+            from hub.services.models.account_access import _video_holders
+
+            return int(any(holder != account_id for holder in _video_holders(video)))
     except Exception as exc:  # noqa: BLE001 - unknown reads as busy, so nothing is torn down under a stream
         logger.warning("gpu_residency: could not count generations on %s: %s", owner, exc)
         return 1
@@ -787,9 +981,8 @@ def _free_steps(
     acting: Optional[str] = None,
     media_only: bool = False,
 ) -> list[str]:
-    """Caller holds the arbiter lock; frees cheapest residents on gpu_ids only (never other GPUs),
-    stopping once the load fits (or after one step when unpriced); active chat model last;
-    media_only spares chat models; keep-in-memory does not protect."""
+    """Caller holds the lock; frees cheapest residents on gpu_ids only, until it fits (one step if
+    unpriced); active chat last; media_only spares chat; keep-in-memory does not protect."""
     target = set(gpu_ids) if gpu_ids is not None else None
     freed: list[str] = []
 
@@ -894,7 +1087,6 @@ def media_fit_kwargs(
     gpu_ordinal: Optional[int],
     policy: Optional[str] = None,
 ) -> dict:
-    """The acquire_for keywords for an image or video load: the policy and, when known, what it will hold."""
     policy = policy or current_policy()
     if policy == "off":
         return {}
@@ -908,24 +1100,37 @@ def media_fit_kwargs(
     return kwargs
 
 
-def settle_unpriced_chat_beside_media(policy: str) -> None:
-    """Media beside an unpriced chat model: When they fit evicts it, Always refuses."""
+def _evict_or_refuse_locked(
+    names,
+    policy,
+    allow_evict,
+    acting,
+    evicted,
+    *,
+    spare_chat: bool = False,
+) -> None:
+    if not names:
+        return
+    if policy == "always":
+        raise arb.refusal_for(
+            [slot for name in names for slot in arb.resident_slots(name)], arb.KIND_LABELS[names[0]]
+        )
+    if not allow_evict:
+        raise arb.GpuOwnerBusyError(names[-1])
+    if spare_chat and arb.CHAT in names:
+        raise arb.GpuOwnerBusyError(arb.CHAT)
+    for name in names:
+        _evict_resident(name, acting, evicted, [])
+
+
+def settle_unpriced_chat_beside_media(policy: str, *, allow_evict: bool = True) -> None:
     if policy not in ("fit", "always") or not _on_metal():
         return
     from utils.account_context import current_account_id
-
     with arb._lock:
         arb._sync_from_view()
         media = [name for name in MEDIA_OWNERS if name in arb._residents]
-        if not media:
-            return
-        if policy == "always":
-            raise arb.refusal_for(
-                [slot for name in media for slot in arb.resident_slots(name)],
-                arb.KIND_LABELS[media[0]],
-            )
-        for name in media:
-            _evict_resident(name, current_account_id(), None, [])
+        _evict_or_refuse_locked(media, policy, allow_evict, current_account_id(), None)
 
 
 def forget_media_price(owner: str, cancel: Any = None) -> None:
@@ -1023,9 +1228,10 @@ def coreside_locked(
     evict_first: bool,
     acting: Optional[str],
     evicted: Optional[list],
+    spare_chat: bool = False,
 ) -> None:
     """Makes room for owner under When they fit / Always; under When they fit, unpriceable residents
-    are evicted first."""
+    are evicted first. ``spare_chat`` refuses with GpuOwnerBusyError(CHAT) where a chat model would go."""
     target = (
         arb.physical_gpu_ids(gpu_ids)
         if gpu_ids is not None
@@ -1049,16 +1255,8 @@ def coreside_locked(
             kept.remove(name)
 
     def evict_or_refuse(names: list[str]) -> None:
-        if not names:
-            return
-        if policy == "always":
-            raise arb.refusal_for(
-                [slot for n in names for slot in arb.resident_slots(n)], arb.KIND_LABELS[names[0]]
-            )
-        if not allow_evict:
-            raise arb.GpuOwnerBusyError(names[-1])
+        _evict_or_refuse_locked(names, policy, allow_evict, acting, evicted, spare_chat = spare_chat)
         for name in names:
-            _evict_resident(name, acting, evicted, [])
             kept.remove(name)
 
     if not kept:
@@ -1099,11 +1297,12 @@ def coreside_locked(
         evicted,
         need_mib = need_mib,
         acting = acting,
-        media_only = owner == arb.CHAT and _on_metal(),
+        media_only = spare_chat or (owner == arb.CHAT and _on_metal()),
     )
     if not can_load_alongside(owner, need_mib)[0]:
         # Still short: unload the rest on these GPUs, as Off does, and let the planner offload.
-        for name in [
-            n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)
-        ]:
+        rest = [n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)]
+        if spare_chat and arb.CHAT in rest:
+            raise arb.GpuOwnerBusyError(arb.CHAT)
+        for name in rest:
             _evict_resident(name, acting, evicted, [])

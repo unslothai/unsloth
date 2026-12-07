@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import string
+import time
 import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
@@ -29,6 +30,15 @@ _GEMMA_TEMPLATE_OPENERS = (
     _GEMMA_THOUGHT_OPEN + "\\n",
     _GEMMA_THOUGHT_OPEN + _GEMMA_THOUGHT_CLOSE,
 )
+_INKLING_THOUGHT_OPEN = "<|content_thinking|>"
+_INKLING_MESSAGE_END = "<|end_message|>"
+_INKLING_TOOL_CALL_OPEN = "<|content_invoke_tool_json|>"
+_INKLING_ROLE_OPEN = "<|message_model|>"
+_INKLING_TEXT_OPEN = "<|content_text|>"
+_INKLING_CONTENT_OPENS = (_INKLING_TEXT_OPEN, _INKLING_THOUGHT_OPEN, _INKLING_TOOL_CALL_OPEN)
+_INKLING_BODY_ENDS = (_INKLING_MESSAGE_END, _INKLING_ROLE_OPEN)
+# A header names at most a tool; a longer held header is content after all.
+_INKLING_HEADER_MAX_LEN = 128
 
 # Both header prefixes occur: the first header arrives without the prompt's "<|start|>assistant".
 _ATEM_REASONING_RECIPIENT = "self"
@@ -38,7 +48,19 @@ _ATEM_END_OF_TURN = "<|eot|>"
 # <|eom|> ends a block, <|eot|> ends the whole turn; either terminates the block in hand.
 _ATEM_BLOCK_ENDS = (_ATEM_CLOSE, _ATEM_END_OF_TURN)
 _ATEM_BLOCK_END_MAX_LEN = max(len(marker) for marker in _ATEM_BLOCK_ENDS)
-_ATEM_TEMPLATE_OPENER = "<|start|>assistant to=self<|message|>"
+_ATEM_GENERATED_THOUGHT_OPENER = f"to={_ATEM_REASONING_RECIPIENT}<|message|>"
+_ATEM_TEMPLATE_OPENER = "<|start|>assistant " + _ATEM_GENERATED_THOUGHT_OPENER
+NATIVE_THOUGHT_PAIRS = (
+    (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
+    (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    (_INKLING_ROLE_OPEN + _INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    *(
+        (opener, closer)
+        for opener in (_ATEM_GENERATED_THOUGHT_OPENER, _ATEM_TEMPLATE_OPENER)
+        for closer in _ATEM_BLOCK_ENDS
+    ),
+)
+INLINE_THOUGHT_PAIRS = ((_THINK_OPEN, _THINK_CLOSE), ("[THINK]", "[/THINK]"), *NATIVE_THOUGHT_PAIRS)
 _ATEM_HEADER_PREFIXES = ("<|start|>assistant to=", "to=")
 # Generous, not a name cap: keeps the holdback below at least as long as any real header.
 _ATEM_RECIPIENT_MAX_LEN = 256
@@ -73,15 +95,15 @@ _ATEM_TAGS = (
     "</atem:parameter>",
 )
 
-# Control markup from user/system/tool turns must not reach the prompt raw: it can forge turns (#7066).
-# The name list is closed on purpose so "<div>", "List<String>" and "[1]" stay as typed.
-# \uXXXX escapes keep this file ASCII.
+# Stops user/system/tool markup forging turns (#7066); closed names keep <div>; ASCII file.
 _CONTROL_MARKUP = re.compile(
     r"<(?="
     # Phi-4 Mini closes with "<|/tool|>" / "<|/tool_call|>".
     r"\|/?(?:(?:start|end)_(?:header_id|of_role)|tool(?:_call|_response)?"
     # Kimi K2 / Moonshot wrap history in a section and begin/end call pairs; none is the short tool_call spelling, so a paste could fabricate a call.
     r"|tool_calls?(?:_section)?_(?:begin|end)|tool_call_argument_begin"
+    # LFM2 / LFM2.5 open a call list with this; its closer is the Kimi tool_call_end above.
+    r"|tool_call_start"
     r"|end(?:_of_(?:turn|text))?"
     # Document boundaries from reserved vocabulary: a pasted copy is split back to the real token id and becomes a document break.
     r"|begin_of_text|endoftext"
@@ -181,7 +203,6 @@ _TTS_MARKUP_BY_CODEC = {
     ),
     # Higgs v3 tokenizes user text directly before adding its own <|audio|> boundary.
     "higgs_tts3": re.compile(r"<(?=\|(?:tts|ref_audio|ref_text|text|audio)\|>)"),
-    # minimax wraps lyrics with chatml, caption, lyric, and audio stream boundaries.
     "minimax_music3": re.compile(
         r"<(?=\|(?:im_(?:start|end)|caption_(?:start|end)|lyrics_(?:start|end)"
         r"|audio_(?:start|end|cfg))\|>)"
@@ -237,6 +258,51 @@ _DYNAMIC_ATTR_OPENER = re.compile(
 # tool_call_parser accepts the space and backslash-escaped DeepSeek spellings too.
 _FULLWIDTH_MARKER = re.compile("\\A<\uff5c([A-Za-z][A-Za-z\u2581_ \\\\]{0,39})\uff5c>\\Z")
 _ALIAS_SEPARATORS = "(?:\u2581|\\\\?_| )"
+
+
+def chat_template_tojson(
+    value,
+    ensure_ascii = False,
+    indent = None,
+    separators = None,
+    sort_keys = False,
+):
+    return json.dumps(
+        value,
+        ensure_ascii = ensure_ascii,
+        indent = indent,
+        separators = separators,
+        sort_keys = sort_keys,
+    )
+
+
+@functools.lru_cache(maxsize = 32)
+def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
+    from jinja2 import nodes
+    from jinja2.ext import Extension
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    class GenerationScope(Extension):
+        tags = {"generation"}
+
+        def parse(self, parser):
+            line = next(parser.stream).lineno
+            body = parser.parse_statements(("name:endgeneration",), drop_needle = True)
+            return nodes.Scope(body).set_lineno(line)
+
+    def raise_exception(message):
+        raise ValueError(message)
+
+    environment = ImmutableSandboxedEnvironment(
+        trim_blocks = trim_blocks,
+        lstrip_blocks = trim_blocks,
+        extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do", GenerationScope],
+    )
+    environment.filters["tojson"] = chat_template_tojson
+    environment.globals.update(
+        raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
+    )
+    return environment.from_string(template)
 
 
 @functools.lru_cache(maxsize = 1)
@@ -465,8 +531,7 @@ ORPHEUS_VOICES = ("tara", "leah", "jess", "leo", "dan", "mia", "zac", "zoe")
 
 
 def tts_voice_options(audio_type) -> Optional[list]:
-    """The voice picker a codec TTS model offers, in the audio.cpp ``audio_options`` shape, or None.
-    No default, so an unset voice keeps the unprefixed prompt fine-tunes were trained on."""
+    """Voices in audio.cpp audio_options shape, else None; unset keeps the unprefixed prompt."""
     if audio_type != "snac":
         return None
     return [
@@ -654,8 +719,7 @@ def _neutralize_content_parts(
             [carriers[i + 1] == carriers[i] + 1 for i in range(len(carriers) - 1)],
         )
         if redistributed is None:
-            # A split across a non-text part: moving the opener is smaller harm than collapsing all
-            # text.
+            # Across a non-text part, moving the opener is less harm than collapsing all text.
             redistributed = _redistribute_swept(run, rewrite)
         if redistributed is None:
             # Last resort, unreachable for every known marker; kept because collapsing is safer than a marker surviving a renderer that trims parts.
@@ -864,8 +928,7 @@ def neutralize_control_markup_in_messages(
             # Templates compare roles case-sensitively, so a known role is canonicalized.
             if role in _SCHEMA_ROLES and new_role != role:
                 new_role = role
-            # Phi-3 renders an unknown role as "<|" + role + "|>", so "end" spells its terminator. Falls back
-            # to "user" rather than padding, since a template that trims the role would undo a space.
+            # Role end spells Phi-3's terminator, so fall back to user; padding gets trimmed.
             elif role not in _SCHEMA_ROLES:
                 wrapped = f"<|{new_role}|>"
                 if neutralize_control_markup(wrapped, markup) != wrapped:
@@ -888,8 +951,7 @@ def neutralize_control_markup_in_messages(
             new_name = neutralize_control_markup(name, markup)
             if new_name != name:
                 updates["name"] = new_name
-        # Concatenated into the header by a recipient-addressed template, so one carrying markup forged a whole system
-        # turn (#7066). Never holds delimiters.
+        # Header-joined recipient: markup forged a system turn (#7066); never holds delimiters.
         recipient = msg.get("recipient")
         if isinstance(recipient, str) and recipient:
             new_recipient = neutralize_control_markup(recipient, markup)
@@ -1052,23 +1114,19 @@ _SCHEMA_VALUED_IDENTIFIERS = frozenset(
         "required",
         "pattern",
         "default",
-        # Under format assertion (or a custom validator) this is a constraint the MCP server checks, so a rewrite
-        # leaves the model targeting a different contract from the one the server enforces, exactly as for "pattern".
+        # Under format assertion the server enforces it; a rewrite targets another contract.
         "format",
         # contentEncoding and contentMediaType are machine-valued strings a validator decodes against; contentSchema stays out since the scan reads it.
         "contentEncoding",
         "contentMediaType",
-        # OpenAPI discriminator leaves are machine-valued identifiers, so the server resolves the
-        # original.
+        # Discriminator leaves are machine-valued identifiers; server resolves the original.
         "discriminator",
-        # Same shape: an OpenAPI xml object is "name" / "namespace" / "prefix" plus two booleans, all serialization
-        # identifiers and no prose, so a rewrite would advertise element names the server does not produce.
+        # xml name, namespace, prefix are identifiers; a rewrite advertises unproduced names.
         "xml",
         # References are resolved, not read; "$ref" can also name an external URI.
         "$ref",
         "$id",
         "$anchor",
-        # The dialect a validator resolves the whole schema against.
         "$schema",
         "$dynamicRef",
         "$dynamicAnchor",
@@ -1193,8 +1251,7 @@ def catalog_tool_names(tools) -> set:
         if not isinstance(tool, dict):
             continue
         function = tool.get("function")
-        # Names are read from both function.name and the flat name, else a dropped tool escapes the
-        # catalog.
+        # Read both function.name and the flat name, so no dropped tool escapes the catalog.
         nested = function.get("name") if isinstance(function, dict) else None
         for name in (nested, tool.get("name")):
             if isinstance(name, str):
@@ -1221,6 +1278,57 @@ def _vocabulary_of(tokenizer) -> Optional[list]:
     """The delimiter-shaped side of a tokenizer's vocabulary, or None."""
     inner = getattr(tokenizer, "tokenizer", tokenizer)
     return _tokenizer_strings(inner)
+
+
+_RENDERER_PROBE_TURN = ({"role": "user", "content": "hi"},)
+_RENDERER_PROBE_HISTORY = (
+    {"role": "user", "content": "hi"},
+    {"role": "assistant", "content": "a", "reasoning_content": "r"},
+    {"role": "user", "content": "again"},
+)
+
+
+def renderer_reasoning_flags(target) -> Optional[dict]:
+    """detect_reasoning_flags for a renderer with no template text, found by rendering since its
+    signature may be ``**kwargs``; None when enable_thinking changes nothing."""
+    from core.inference.llama_cpp import _REASONING_EFFORT_SCALE, detect_reasoning_flags
+
+    def render(messages = _RENDERER_PROBE_TURN, **kwargs):
+        try:
+            out = target.apply_chat_template(
+                [dict(m) for m in messages], tokenize = False, add_generation_prompt = True, **kwargs
+            )
+        except Exception:
+            return None
+        return out if isinstance(out, str) else None
+
+    on = render(enable_thinking = True)
+    off = render(enable_thinking = False)
+    if on is None or off is None or on == off:
+        return None
+    flags = dict(detect_reasoning_flags(None), supports_reasoning = True)
+    accepted = {
+        level: out
+        for level in _REASONING_EFFORT_SCALE
+        if level != "none"
+        and (out := render(enable_thinking = True, reasoning_effort = level)) is not None
+    }
+    # A renderer that accepts any string never told us which levels it supports.
+    checks_level = render(enable_thinking = True, reasoning_effort = "not-a-level") is None
+    if checks_level and len(set(accepted.values())) > 1:
+        flags["reasoning_style"] = "enable_thinking_effort"
+        flags["reasoning_effort_levels"] = list(accepted)
+        flags["reasoning_effort_default"] = next(
+            (level for level, out in accepted.items() if out == on), None
+        )
+    kept = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = True)
+    dropped = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = False)
+    if kept is not None and dropped is not None and kept != dropped:
+        flags["supports_preserve_thinking"] = True
+        flags["preserve_thinking_default"] = (
+            render(_RENDERER_PROBE_HISTORY, enable_thinking = True) == kept
+        )
+    return flags
 
 
 def mapped_chat_template(model_info: dict, active_model_name):
@@ -1252,6 +1360,74 @@ def mapped_chat_template(model_info: dict, active_model_name):
         return None  # unresolved, so retry next turn rather than pinning None
     model_info["mapped_chat_template"] = mapped
     return mapped
+
+
+_THOUGHT_PROBE_QUESTION = "Studio thought probe question."
+_THOUGHT_PROBE_RESULT = "Studio thought probe result."
+THOUGHT_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "thought_probe",
+        "description": "Studio thought probe.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+def drops_thinking_after_tool_result(render) -> bool:
+    """True when thinking changes the prompt, yet a reply after a tool result gets neither a thought
+    opener nor the reply opening a user message gets: the template opens no thought there.
+    ``render(messages, thinking, add_generation_prompt)`` returns the prompt or None; an
+    unanswerable render reads as False."""
+    question = [{"role": "user", "content": _THOUGHT_PROBE_QUESTION}]
+    after_tool = question + [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_thought_probe",
+                    "type": "function",
+                    "function": {"name": "thought_probe", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "name": "thought_probe",
+            "tool_call_id": "call_thought_probe",
+            "content": _THOUGHT_PROBE_RESULT,
+        },
+    ]
+
+    prompts = {
+        (marker, thinking): render(copy.deepcopy(messages), thinking, True)
+        for messages, marker in (
+            (question, _THOUGHT_PROBE_QUESTION),
+            (after_tool, _THOUGHT_PROBE_RESULT),
+        )
+        for thinking in (True, False)
+    }
+    bare = render(copy.deepcopy(question), True, False)
+    if not isinstance(bare, str) or not all(
+        isinstance(p, str) and marker in p for (marker, _), p in prompts.items()
+    ):
+        return False
+    question_on = prompts[_THOUGHT_PROBE_QUESTION, True]
+    # Thinking that changes nothing (always on, or absent) has nothing to lose.
+    if question_on == prompts[_THOUGHT_PROBE_QUESTION, False]:
+        return False
+    if not question_on.startswith(bare):
+        return False
+    opener = question_on[len(bare) :]
+
+    def _tail(thinking):
+        prompt = prompts[_THOUGHT_PROBE_RESULT, thinking]
+        return prompt[prompt.rindex(_THOUGHT_PROBE_RESULT) + len(_THOUGHT_PROBE_RESULT) :]
+
+    tool_on = _tail(True)
+    # Kept: a thought opened after the tool result, or the reply opened as after a question.
+    return tool_on == _tail(False) and not tool_on.endswith(opener)
 
 
 def _is_processor(obj) -> bool:
@@ -1645,6 +1821,8 @@ def _detect_reasoning_channel_markers_from_templates(
         return _GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE
     if any(_ATEM_TEMPLATE_OPENER in template for template in templates):
         return _ATEM_REASONING_RECIPIENT, _ATEM_REPLY_RECIPIENT
+    if any(_INKLING_THOUGHT_OPEN in template for template in templates):
+        return _INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END
     return None
 
 
@@ -1687,6 +1865,22 @@ def detect_reasoning_channel_markers_from_model_info(
     return None
 
 
+def replays_reasoning_content(
+    tokenizer,
+    model_info: Optional[dict] = None,
+    tools = None,
+    template = None,
+) -> bool:
+    """Inkling's thought replays as a field; read the rendering template, not the cached native one an override hides."""
+    if template is None and tokenizer is None and isinstance(model_info, dict):
+        template = (model_info.get("chat_template_info") or {}).get("template")
+    if template is not None:
+        markers = detect_reasoning_channel_markers_from_template(template, tools)
+    else:
+        markers = detect_reasoning_channel_markers(tokenizer, tools = tools)
+    return markers == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END)
+
+
 @dataclass(frozen = True)
 class ChatTemplateRenderResult:
     """Prompt plus response-protocol metadata selected by the renderer."""
@@ -1727,8 +1921,7 @@ def _split_partial_marker(text: str, marker: str) -> tuple[str, str]:
 
 
 def _find_atem_block_end(text: str, start: int = 0) -> tuple[int, int]:
-    """Earliest block terminator at or after ``start``. Callers that keep feeding the same buffer
-    pass what they have already searched, so a held block costs one scan."""
+    """Earliest block terminator at or after start; callers pass the already-searched offset."""
     index, length = -1, 0
     for marker in _ATEM_BLOCK_ENDS:
         found = text.find(marker, start)
@@ -1930,6 +2123,140 @@ class ReasoningChannelNormalizer:
         return output
 
 
+class InklingMessageNormalizer:
+    """Convert Inkling 2's ``[<|message_model|>][name]<|content_KIND|>body<|end_message|>`` messages: headers and
+    text closers go, the first thought becomes ``<think>`` (later ones show as text), and a tool call keeps its
+    opener and closer for the tool-call parser."""
+
+    def __init__(
+        self,
+        *_markers,
+        in_reasoning: bool = False,
+        continued: bool = False,
+    ):
+        self._buffer = ""
+        self._state = "thought" if in_reasoning else "text" if continued else "header"
+        self._thought_seen = in_reasoning
+        self._think_open = False
+        self._in_string = False
+        self._escape = False
+        # [at, len] of each <think> written: the opener's offset in the output, then the body length.
+        self.thought_spans: list[list[int]] = []
+        self._emitted = 0
+
+    def feed(self, text: str) -> str:
+        self._buffer += text or ""
+        return self._consume(final = False)
+
+    def drain(self) -> str:
+        return self._consume(final = True)
+
+    def finish(self) -> str:
+        output = self.drain()
+        if self._think_open:
+            output += _THINK_CLOSE
+            self._emitted += len(_THINK_CLOSE)
+            self._think_open = False
+        return output
+
+    def _consume(self, final: bool) -> str:
+        output: list[str] = []
+        while self._buffer:
+            if self._state == "header":
+                found = [
+                    (self._buffer.find(opener), opener)
+                    for opener in _INKLING_CONTENT_OPENS
+                    if opener in self._buffer
+                ]
+                if not found:
+                    if not final and len(self._buffer) <= _INKLING_HEADER_MAX_LEN:
+                        break
+                    self._state = "text"
+                    continue
+                index, opener = min(found)
+                self._buffer = self._buffer[index + len(opener) :]
+                if opener == _INKLING_TOOL_CALL_OPEN:
+                    output.append(opener)
+                    self._state, self._in_string, self._escape = "tool", False, False
+                elif opener == _INKLING_THOUGHT_OPEN and not self._thought_seen:
+                    self._state, self._thought_seen = "thought", True
+                else:
+                    self._state = "text"
+            elif self._state == "tool":
+                index = self._tool_call_end()
+                if index < 0:
+                    # Only outside a string can the tail be the start of the closer.
+                    held = (
+                        ""
+                        if final or self._in_string
+                        else _split_partial_marker(self._buffer, _INKLING_MESSAGE_END)[1]
+                    )
+                    output.append(self._buffer[: len(self._buffer) - len(held)])
+                    self._buffer = held
+                    break
+                index += len(_INKLING_MESSAGE_END)
+                output.append(self._buffer[:index])
+                self._buffer = self._buffer[index:]
+                self._state = "header"
+            else:
+                found = [
+                    (self._buffer.find(marker), marker)
+                    for marker in _INKLING_BODY_ENDS
+                    if marker in self._buffer
+                ]
+                if not found:
+                    held = (
+                        ""
+                        if final
+                        else max(
+                            (
+                                _split_partial_marker(self._buffer, marker)[1]
+                                for marker in _INKLING_BODY_ENDS
+                            ),
+                            key = len,
+                        )
+                    )
+                    output.append(self._body(self._buffer[: len(self._buffer) - len(held)], output))
+                    self._buffer = held
+                    break
+                index, marker = min(found)
+                output.append(self._body(self._buffer[:index], output))
+                self._buffer = self._buffer[index + len(marker) :]
+                if self._think_open:
+                    output.append(_THINK_CLOSE)
+                    self._think_open = False
+                self._state = "header"
+        result = "".join(output)
+        self._emitted += len(result)
+        return result
+
+    def _body(self, text: str, output: list) -> str:
+        if self._state != "thought" or not text:
+            return text
+        if self._think_open:
+            self.thought_spans[-1][1] += len(text)
+            return text
+        self._think_open = True
+        self.thought_spans.append([self._emitted + sum(map(len, output)), len(text)])
+        return _THINK_OPEN + text
+
+    def _tool_call_end(self) -> int:
+        """Index of the closer outside the call's JSON strings, or -1."""
+        for index, char in enumerate(self._buffer):
+            if self._escape:
+                self._escape = False
+            elif self._in_string:
+                if char == "\\":
+                    self._escape = True
+                elif char == '"':
+                    self._in_string = False
+            elif char == '"':
+                self._in_string = True
+            elif self._buffer.startswith(_INKLING_MESSAGE_END, index):
+                return index
+        return -1
+
+
 class RecipientChannelNormalizer:
     """Convert a recipient-addressed reasoning protocol to ``<think>``.
 
@@ -1983,8 +2310,7 @@ class RecipientChannelNormalizer:
                 if pieces is not None:
                     output.append("".join(text for _, text in pieces))
                     continue
-                # No call in it at all: keep the body, but this block is closed and the next header is still ours to
-                # read, so do not stop normalizing the turn.
+                # A block with no call keeps its body; the turn is still normalized after it.
                 output.append(_atem_surrounding_text(block))
                 continue
 
@@ -2067,8 +2393,7 @@ class RecipientChannelNormalizer:
         return "".join(output)
 
     def finish(self) -> str:
-        """Flush a naturally completed stream, closing an open reasoning block and keeping any call
-        that closed inside a block the model never terminated."""
+        """Flush a finished stream: close open reasoning and keep calls in unterminated blocks."""
         output = self._flush(keep_calls = True)
         if self._in_reasoning:
             output += _THINK_CLOSE
@@ -2100,10 +2425,37 @@ class RecipientChannelNormalizer:
         return output
 
 
-def make_reasoning_normalizer(markers: tuple[str, ...], *, in_reasoning: bool = False):
+class ThoughtSpans(str):
+    """A normalized snapshot carrying ``thought_spans``, so a literal ``<think>`` in it is never read as one."""
+
+    thought_spans: tuple = ()
+
+
+def with_thought_spans(
+    text: str,
+    normalizer,
+    prefix: str = "",
+) -> str:
+    # A prefilled prefix is text no span covers, so that snapshot keeps tag parsing.
+    spans = getattr(normalizer, "thought_spans", None)
+    if spans is None or prefix:
+        return text
+    snapshot = ThoughtSpans(text)
+    snapshot.thought_spans = tuple(map(tuple, spans))
+    return snapshot
+
+
+def make_reasoning_normalizer(
+    markers: tuple[str, ...],
+    *,
+    in_reasoning: bool = False,
+    continued: bool = False,
+):
     if markers and markers[0] == _ATEM_REASONING_RECIPIENT:
         # The generation prompt ends at "<|start|>assistant", so the model always writes its own header.
         return RecipientChannelNormalizer(*markers)
+    if tuple(markers) == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END):
+        return InklingMessageNormalizer(*markers, in_reasoning = in_reasoning, continued = continued)
     return ReasoningChannelNormalizer(*markers, in_reasoning = in_reasoning)
 
 
@@ -2131,9 +2483,9 @@ def normalize_reasoning_snapshots(
     prompt: Optional[str] = None,
     continued: bool = False,
     ended = None,
+    prefix: str = "",
 ):
-    """Normalize prefix-monotonic cumulative streams; read ended after, so a stop-ended turn still
-    closes."""
+    """Normalize prefix-monotonic streams; read ended after, so stop-ended turns still close."""
     markers = markers or detect_reasoning_channel_markers(tokenizer, tools = tools)
     if markers is None:
         yield from stream
@@ -2142,6 +2494,7 @@ def normalize_reasoning_snapshots(
     normalizer = make_reasoning_normalizer(
         markers,
         in_reasoning = prompt_opens_reasoning_channel(prompt, markers, continued),
+        continued = continued,
     )
     raw_output = ""
     normalized_output = ""
@@ -2152,7 +2505,7 @@ def normalize_reasoning_snapshots(
         raw_output = snapshot
         if delta:
             normalized_output += delta
-            yield normalized_output
+            yield with_thought_spans(normalized_output, normalizer, prefix)
 
     cancelled = (
         not (ended is not None and ended()) and cancel_event is not None and cancel_event.is_set()
@@ -2160,7 +2513,7 @@ def normalize_reasoning_snapshots(
     tail = normalizer.drain() if cancelled else normalizer.finish()
     if tail:
         normalized_output += tail
-        yield normalized_output
+        yield with_thought_spans(normalized_output, normalizer, prefix)
 
 
 def detect_think_prefill(
@@ -2320,8 +2673,7 @@ def _special_token_strings(tokenizer) -> dict:
         try:
             value = getattr(tokenizer, name, None)
         except Exception:
-            # A tokenizer property can raise on a partially loaded model; a missing special is simply one fewer
-            # marker, never a failed request.
+            # Raising properties are skipped on a partly loaded model; never a failed request.
             continue
         # AddedToken rather than str on some tokenizers, and its str() is the content.
         if value is not None and not isinstance(value, str):
@@ -2375,8 +2727,7 @@ def _vocabulary_size_key(inner):
 
 
 def _native_markup_for_tokenizer(tokenizer, native_tpl, tools) -> Optional[ModelMarkup]:
-    """model_markup of the native fallback template, which walks the whole vocabulary, cached per tokenizer.
-    model_markup reads tools only for truthiness."""
+    """Walks the whole vocabulary, so cached per tokenizer; tools matter only for truthiness."""
     inner = getattr(tokenizer, "tokenizer", tokenizer)
     specials = _special_token_strings(inner)
     key = (
@@ -2492,6 +2843,43 @@ def count_structured_images(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_IMAGE_TYPES)
 
 
+def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Optional[list]:
+    """String content for a template that concatenates ``message['content']``: parts in order, an
+    image as ``image_marker``. None when nothing is a part list or a part has nowhere to go."""
+
+    def typed(text):
+        # The template never names the marker, so the sweep left a typed one; only images may mark.
+        if image_marker and isinstance(text, str):
+            return text.replace(image_marker, f"{image_marker[0]} {image_marker[1:]}")
+        return text
+
+    flattened, changed = [], False
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            flattened.append(
+                {**message, "content": typed(content)} if isinstance(content, str) else message
+            )
+            continue
+        pieces = []
+        for part in content:
+            if isinstance(part, str):
+                text = typed(part)
+            elif not isinstance(part, dict):
+                return None
+            elif part.get("type") == "text":
+                text = typed(part.get("text"))
+            elif str(part.get("type", "")).lower() in _STRUCTURED_IMAGE_TYPES and image_marker:
+                text = image_marker
+            else:
+                return None
+            if isinstance(text, str) and text:
+                pieces.append(text)
+        flattened.append({**message, "content": "\n".join(pieces)})
+        changed = True
+    return flattened if changed else None
+
+
 def count_structured_videos(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_VIDEO_TYPES)
 
@@ -2554,8 +2942,7 @@ def messages_have_tool_history(messages) -> bool:
 
 
 def alternating_turns(messages: list) -> list:
-    """User/assistant text turns, alternating and ending on the newest user turn as sent; of two
-    same-role neighbours the later one is kept."""
+    """Alternating user/assistant text turns ending on the newest user; same-role: later kept."""
     from core.inference.message_content import content_to_text, named_turn
 
     messages = list(messages or [])
@@ -2579,6 +2966,67 @@ def alternating_turns(messages: list) -> list:
         elif turns or turn["role"] == "user":
             turns.append(turn)
     return turns
+
+
+def merge_user_content(
+    a: Any,
+    b: Any,
+    *,
+    join_text_seam: bool = False,
+) -> Any:
+    """Join two user ``content`` values: strings with a blank line, else as concatenated parts.
+    ``join_text_seam`` also joins text parts meeting at the seam, for templates that render parts bare."""
+    if isinstance(a, str) and isinstance(b, str):
+        if not a:
+            return b
+        if not b:
+            return a
+        return a + "\n\n" + b
+
+    def _parts(c: Any) -> list:
+        if c is None:
+            return []
+        if isinstance(c, str):
+            return [{"type": "text", "text": c}] if c else []
+        if isinstance(c, list):
+            return list(c)
+        return [{"type": "text", "text": str(c)}]
+
+    def _prose(part: Any) -> Any:
+        from core.inference.mcp_images import _is_image_turn_note
+        text = part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+        # A tool picture's note stays its own part: image trimming finds it by its prefix.
+        return (
+            text
+            if isinstance(text, str) and text.strip() and not _is_image_turn_note(text)
+            else None
+        )
+
+    head, tail = _parts(a), _parts(b)
+    if join_text_seam and head and tail and _prose(head[-1]) and _prose(tail[0]):
+        # Templates concatenate text parts bare, which would glue the two turns' words together.
+        seam = {**head[-1], "text": _prose(head[-1]) + "\n\n" + _prose(tail[0])}
+        return [*head[:-1], seam, *tail[1:]]
+    return head + tail
+
+
+def coalesce_consecutive_user_turns(
+    messages: list[dict], *, join_text_seam: bool = False
+) -> list[dict]:
+    """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
+    out: list[dict] = []
+    for m in messages:
+        if m.get("role") == "user" and out and out[-1].get("role") == "user":
+            prev = dict(out[-1])
+            prev["content"] = merge_user_content(
+                prev.get("content"), m.get("content"), join_text_seam = join_text_seam
+            )
+            if prev.get("name") != m.get("name"):
+                prev.pop("name", None)
+            out[-1] = prev
+            continue
+        out.append(m)
+    return out
 
 
 def messages_with_attached_image(
@@ -2726,8 +3174,7 @@ def template_resumes_thought(tokenizer, tools = None) -> bool:
 
 
 def splice_resumed_thought(prefix: str, thought: str) -> str:
-    """Reopen *thought* on a generation prompt, cutting the template's own reasoning prefill (open
-    or empty closed block) as llama-server does."""
+    """Reopen thought; cut the template's open or empty reasoning prefill as llama-server does."""
     open_at = prefix.rfind(_THINK_OPEN)
     if open_at != -1 and prefix[open_at + len(_THINK_OPEN) :].strip() in ("", _THINK_CLOSE):
         prefix = prefix[:open_at]
@@ -2785,8 +3232,10 @@ def apply_chat_template_for_generation(
     reasoning_effort: Optional[str] = None,
     preserve_thinking: Optional[bool] = None,
     continue_final_message: bool = False,
+    image_marker: Optional[str] = None,
 ) -> str:
-    """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn."""
+    """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
+    A template that cannot take part lists is retried on flattened content, images as ``image_marker``."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
 
     for template in _selected_chat_template_strings(tokenizer, tools):
@@ -2808,7 +3257,21 @@ def apply_chat_template_for_generation(
     if reasoning_kwargs:
         attempts.append(dict(reasoning_kwargs))
     attempts.append({})
-    if reasoning_effort is not None:
+    if enable_thinking is False and reasoning_effort is None:
+        from core.inference.llama_cpp import _thinking_off_effort
+
+        # Swapped, not added: a processor rejecting enable_thinking would otherwise drop "none" with it.
+        def _off(kw: dict) -> dict:
+            template = "\n".join(_selected_chat_template_strings(tokenizer, kw.get("tools")))
+            if "enable_thinking" not in kw or _thinking_off_effort(template) != "none":
+                return kw
+            return {
+                **{k: v for k, v in kw.items() if k != "enable_thinking"},
+                "reasoning_effort": "none",
+            }
+
+        attempts = [_off(kw) for kw in attempts]
+    if any("reasoning_effort" in kw for kw in attempts):
         from core.inference.llama_cpp import _fit_reasoning_effort_to_template
 
         # Fit per attempt: sanitizing or a tools-less retry can switch tool_use to default.
@@ -2817,7 +3280,7 @@ def apply_chat_template_for_generation(
                 **kw,
                 "reasoning_effort": _fit_reasoning_effort_to_template(
                     "\n".join(_selected_chat_template_strings(tokenizer, kw.get("tools"))),
-                    reasoning_effort,
+                    kw["reasoning_effort"],
                 ),
             }
             if "reasoning_effort" in kw
@@ -2838,8 +3301,7 @@ def apply_chat_template_for_generation(
             _fallback_markup = markup_for_tokenizer(tokenizer, None)
         return neutralize_control_markup_in_messages(msgs, None, _fallback_markup)
 
-    # Anything not continuable (an empty partial included, matching the route guard and render_prompt_with_boundary)
-    # renders as an ordinary new turn.
+    # Not continuable, empty partials too (matching render_prompt_with_boundary): a new turn.
     _continue_text = trailing_assistant_text(messages) if continue_final_message else None
     _continuing = bool(_continue_text)
     _resumes_thought = (
@@ -2965,6 +3427,12 @@ def apply_chat_template_for_generation(
             try:
                 # Split again: gpt-oss renders only tool_calls[0] and names every later result after it.
                 return _render_with_fallback(_split_parallel_tool_calls(repaired))
+            except Exception:
+                pass
+        flattened = flatten_part_lists(normalized, image_marker)
+        if flattened is not None:
+            try:
+                return _render_with_fallback(flattened)
             except Exception:
                 pass
         raise
@@ -3154,9 +3622,8 @@ def render_with_native_template_fallback(
         return prompt
 
     if not tools:
-        # Gemma 4 can emit its native reasoning protocol even when a generation-time Unsloth override rendered a
-        # marker-free prompt. Preserve the live-verified no-tools thinking behavior without letting cached native
-        # metadata describe unrelated tool prompts that kept the active override.
+        # Gemma 4 can emit native reasoning despite an override's marker-free prompt; keep
+        # live-verified no-tools thinking, not cached native metadata for unrelated tool prompts.
         markers = live_markers
         if markers is None:
             markers = detect_reasoning_channel_markers_from_model_info(

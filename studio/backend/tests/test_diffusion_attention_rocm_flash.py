@@ -152,6 +152,7 @@ _NVIDIA_EXPECTED = {
     "xformers": ("xformers", "xformers"),
     "aiter": (None, None),
     "unsloth_int8": ("_native_cudnn", "_native_cudnn"),
+    "flash_sdpa": ("_native_flash", "_native_flash"),
 }
 
 
@@ -262,8 +263,14 @@ def test_cudnn_head_dim_probe_still_answers_fp32_at_bf16(monkeypatch):
     monkeypatch.setattr(
         tbc, "can_use_cudnn_attention", lambda p, debug: seen.append(p.query.dtype) or True
     )
+    monkeypatch.setattr(
+        torch,
+        "_scaled_dot_product_cudnn_attention",
+        lambda q, *_args: seen.append(q.dtype),
+        raising = False,
+    )
     assert att._run_cudnn_head_dim_probe("cpu", torch.float32, 128) is True
-    assert seen == [torch.bfloat16]
+    assert seen == [torch.bfloat16, torch.bfloat16]
 
 
 def _klein():

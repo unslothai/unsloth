@@ -4,6 +4,7 @@
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
+import { useRequestLogSplit } from "./request-log-split";
 import { apiMonitorTourSteps } from "./tour";
 
 import { Button } from "@/components/ui/button";
@@ -20,12 +21,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
-import { resolveInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
+import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type ApiMonitorEntry, useChatModelRuntime } from "@/features/chat";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
 import { isExternalModelId } from "@/features/chat/external-providers";
-import { modelIdsMatch } from "@/features/hub/lib/model-identity";
+import { ggufVariantsMatch, modelIdsMatch } from "@/features/hub/lib/model-identity";
 import {
   type ModelConfigHandoffRequest,
   createModelConfigHandoffRequestId,
@@ -100,6 +101,7 @@ import { unloadResident } from "./unload-resident";
 import { useApiModelReload } from "./use-api-model-reload";
 import { ContextUsageBar as ContextUsageChip } from "@/features/chat/components/context-usage-bar";
 import {
+  checkpointNamesMonitor,
   residentHasRunSettings,
   keptRunSettingsRequest,
   runSettingsRequest,
@@ -275,29 +277,43 @@ function servedModels(
   // Status says MLX only for the primary model; kept slots carry no backend.
   loadedIsMlx: boolean | null,
 ): ServedModel[] {
-  const activeId = monitorSelection(activeModel).id;
+  const { id: activeId, ggufVariant: activeQuant } = monitorSelection(activeModel);
   // At most one primary row: two local files can share a public name, and marking both ejected the primary.
-  const named = (model: { id: string }): boolean =>
+  const byId = (model: { id: string }): boolean =>
     Boolean(activeId) && modelIdsMatch(model.id, activeId);
+  // Only when no row carries the monitor's id: a file-picker primary is listed by its file name.
+  const named = loaded.some(byId)
+    ? byId
+    : (model: { id: string; checkpoint?: string }): boolean =>
+        Boolean(activeId) && checkpointNamesMonitor(model.checkpoint ?? model.id, activeId);
   const byCheckpoint = residentCheckpoint
     ? loaded.findIndex(
         (model) =>
           named(model) && (model.checkpoint ?? model.id) === residentCheckpoint,
       )
     : -1;
+  const byQuant = activeQuant
+    ? loaded.findIndex((model) => named(model) && ggufVariantsMatch(model.quant, activeQuant))
+    : -1;
   const activeIndex =
-    byCheckpoint >= 0 ? byCheckpoint : loaded.findIndex(named);
-  const rows = loaded.map((model, index) => ({
-    name:
-      model.quant && !model.id.includes(":")
-        ? `${model.id}:${model.quant}`
-        : model.id,
-    id: monitorSelection(model.id).id,
-    checkpoint: model.checkpoint ?? model.id,
-    active: index === activeIndex,
-    quant: model.quant ?? null,
-    isMlx: index === activeIndex && loadedIsMlx === true,
-  }));
+    byCheckpoint >= 0 ? byCheckpoint : byQuant >= 0 ? byQuant : loaded.findIndex(named);
+  const rows = loaded.map((model, index) => {
+    // Matched by path: show and log it under the monitor's name, never the path.
+    const byPath =
+      index === activeIndex && activeModel != null && !modelIdsMatch(model.id, activeId);
+    return {
+      name: byPath
+        ? activeModel
+        : model.quant && !model.id.includes(":")
+          ? `${model.id}:${model.quant}`
+          : model.id,
+      id: byPath ? activeId : monitorSelection(model.id).id,
+      checkpoint: model.checkpoint ?? model.id,
+      active: index === activeIndex,
+      quant: model.quant ?? null,
+      isMlx: index === activeIndex && loadedIsMlx === true,
+    };
+  });
   if (activeModel && !rows.some((row) => row.active)) {
     rows.unshift({
       name: activeModel,
@@ -877,6 +893,20 @@ function RequestDetail({
             label: "Input (prompt)",
             value: optionalCount(entry.prompt_tokens),
           },
+          ...(entry.cached_prompt_tokens != null && entry.prompt_tokens != null
+            ? [
+                {
+                  label: "Cached input",
+                  value: optionalCount(entry.cached_prompt_tokens),
+                },
+                {
+                  label: "Fresh input",
+                  value: optionalCount(
+                    entry.prompt_tokens - entry.cached_prompt_tokens,
+                  ),
+                },
+              ]
+            : []),
           {
             label: "Output (completion)",
             value: optionalCount(entry.completion_tokens),
@@ -1095,7 +1125,7 @@ export function ApiMonitorPage(): ReactElement {
       const { unloadedAliases, stillResident } = await unloadResident({
         readResident: async () => {
           const status = await getInferenceStatus();
-          const checkpoint = resolveInferenceCheckpointId(status);
+          const checkpoint = servedInferenceCheckpointId(status);
           if (!checkpoint) {
             return null;
           }
@@ -1139,6 +1169,7 @@ export function ApiMonitorPage(): ReactElement {
   const deferredQuery = useDeferredValue(query);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const split = useRequestLogSplit();
 
   const focusRequestId = useApiMonitorOverlayStore((s) => s.focusRequestId);
   const scrollToSelected = useRef(false);
@@ -1970,9 +2001,16 @@ export function ApiMonitorPage(): ReactElement {
             </div>
           ) : (
             <div
+              ref={split.ref}
               data-tour="api-log"
-              className="grid min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)] 4xl:grid-cols-[minmax(0,480px)_minmax(0,1fr)]"
+              style={split.style}
+              className="relative grid min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,var(--api-log-list-width))_minmax(0,1fr)]"
             >
+              <span
+                className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[var(--api-log-list-width)] max-lg:hidden"
+              >
+                {split.handle}
+              </span>
               <div
                 ref={listRef}
                 onKeyDown={onListKeyDown}

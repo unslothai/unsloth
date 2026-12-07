@@ -17,6 +17,7 @@ import subprocess
 import sys
 import sysconfig
 import textwrap
+import types
 import time
 import zipfile
 
@@ -147,8 +148,11 @@ class TestAutoFallsBackOnAHostThatCannotIsolate:
         capability = os_sandbox.capability_snapshot()
         assert capability.available is False
         assert capability.remediation
-        if sys.platform == "linux" and os.path.exists(
-            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+        # Without bwrap the remediation is to install it first; the AppArmor step comes after.
+        if (
+            sys.platform == "linux"
+            and shutil.which("bwrap")
+            and os.path.exists("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
         ):
             blocked = (
                 subprocess.run(
@@ -1205,43 +1209,6 @@ def test_the_shim_never_loads_a_chat_planted_stdlib_module(monkeypatch, tmp_path
     out = tools._bash_exec(command, None, 60, _SESSION, tool_execution_mode = "software")
     assert "42" in out, out
     assert not marker.exists()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
-def test_an_approved_host_access_call_imports_the_chats_editable_installs(monkeypatch, tmp_path):
-    """A path-line editable in the chat folder loads in a host-access call; setuptools finders stay inert there."""
-    workdir = tmp_path / "chat"
-    site_dir = workdir / os_sandbox.SESSION_PACKAGES_RELPATH / os_sandbox._PIP_PREFIX_LIB_DIRS[0]
-    site_dir.mkdir(parents = True)
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "chat_path_editable.py").write_text("")
-    (site_dir / "__editable__.chat_path_editable-1.0.pth").write_text(str(tmp_path / "src") + "\n")
-    template = os.path.join(
-        sysconfig.get_paths()["purelib"], "setuptools", "command", "editable_wheel.py"
-    )
-    names = ["chat_path_editable"]
-    if os.path.exists(template):
-        (tmp_path / "flat").mkdir()
-        (tmp_path / "flat" / "__init__.py").write_text("")
-        finder = "__editable___chat_flat_editable_1_0_finder"
-        (site_dir / "__editable__.chat_flat_editable-1.0.pth").write_text(
-            f"import {finder}; {finder}.install()\n"
-        )
-        mapping = {"chat_flat_editable": str(tmp_path / "flat")}
-        (site_dir / f"{finder}.py").write_text(f"MAPPING = {mapping!r}\nNAMESPACES = {{}}\n")
-        names.append("chat_flat_editable")
-    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
-    code = "import sys, chat_path_editable; print(chat_path_editable.__file__); print(sys.path)"
-    if len(names) == 2:
-        code += "; import importlib.util as u; print(u.find_spec('chat_flat_editable'))"
-    command = f'ls /srv/pr-approved >/dev/null 2>&1; python -c "{code}"'
-    out = tools._bash_exec(
-        command, None, 60, _SESSION, tool_execution_mode = "auto", host_access_approved = True
-    )
-    assert "user_approved_host_access" in tools._last_tool_execution_record.limitations
-    assert str(tmp_path / "src" / "chat_path_editable.py") in out, out
-    # A finder would sit outside the host finder's package boundary and plant a path-hook entry on sys.path.
-    assert str(tmp_path / "flat") not in out, out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "posix shell commands")
@@ -2469,16 +2436,11 @@ def test_a_managed_account_without_confinement_still_refuses_required(monkeypatc
     ids = ["python", "terminal"],
 )
 @pytest.mark.parametrize(
-    "approved, mode, jailed",
-    [
-        (True, "auto", False),
-        (False, "auto", True),
-        (True, "required", True),
-    ],
+    "approved, mode",
+    [(True, "auto"), (False, "auto"), (True, "required")],
 )
-def test_an_approved_host_path_call_runs_as_it_does_without_the_jail(
-    monkeypatch, run, approved, mode, jailed
-):
+def test_an_approved_host_path_call_stays_in_the_jail(monkeypatch, run, approved, mode):
+    """A missing named path grants nothing: the call still runs jailed, never on the host."""
     planned: list = []
 
     def prepare(plan):
@@ -2486,14 +2448,11 @@ def test_an_approved_host_path_call_runs_as_it_does_without_the_jail(
         return _echoing_prepare(_Recorder())(plan)
 
     monkeypatch.setattr(os_sandbox, "prepare_tool_launch", prepare)
-    tools._last_tool_execution_record = None
     out = run(host_access_approved = approved, tool_execution_mode = mode)
     assert "ran" in out
-    assert bool(planned) is jailed
-    if not jailed:
-        record = tools._last_tool_execution_record
-        assert record.effective_mode == "software_safeguards"
-        assert "user_approved_host_access" in record.limitations
+    assert [(p.requested_mode, p.approved_read_paths, p.approved_write_paths) for p in planned] == [
+        (mode, (), ())
+    ]
 
 
 def test_an_approval_does_not_lift_the_jail_for_a_call_that_needs_no_host_path(monkeypatch):
@@ -2571,3 +2530,146 @@ def test_a_sandboxed_run_gets_the_configured_memory_limit(monkeypatch, env, save
     ):
         lines = dict(line.split(" ", 1) for line in out.splitlines() if line.startswith("AS "))
         assert int(lines["AS"]) == expected * 1024**3, out
+
+
+_OVER_THE_LIMIT = (
+    "import os, time\n"
+    "held = []\n"
+    "for _ in range(12):\n"
+    "    held.append(os.urandom(256 * 1024 * 1024))\n"
+    "time.sleep(5)\n"
+    "print('SURVIVED', len(held))\n"
+)
+
+
+def test_a_sandboxed_run_over_the_memory_limit_does_not_survive(monkeypatch):
+    """RLIMIT_AS on Linux, the job memory limit on Windows, the watchdog on macOS: 3 GiB never fits in 1."""
+    from utils import sandbox_memory_limit
+
+    monkeypatch.setenv(sandbox_memory_limit.MEMORY_LIMIT_ENV, "1")
+    out = tools._python_exec(_OVER_THE_LIMIT, None, 120, _SESSION)
+    assert "SURVIVED" not in out, out
+    if sys.platform == "darwin":
+        assert "1 GB sandbox memory limit" in out, out
+    else:
+        assert "MemoryError" in out, out
+
+
+def test_a_sandboxed_run_under_the_memory_limit_is_left_alone(monkeypatch):
+    from utils import sandbox_memory_limit
+
+    monkeypatch.setenv(sandbox_memory_limit.MEMORY_LIMIT_ENV, "4")
+    code = "import os\nheld = os.urandom(64 * 1024 * 1024)\nprint('SURVIVED', len(held))"
+    out = tools._python_exec(code, None, 120, _SESSION)
+    assert "SURVIVED 67108864" in out, out
+    assert "sandbox memory limit" not in out
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "the watchdog is the POSIX path")
+def test_the_memory_watchdog_stops_a_tree_over_the_limit():
+    child = "import os, time; held = os.urandom(300 * 1024 * 1024); time.sleep(60)"
+    grandparent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+    proc = subprocess.Popen([sys.executable, "-c", grandparent], start_new_session = True)
+    try:
+        pgid = tools._capture_process_group(proc)
+        tools._memory_watchdog(proc, 100 * 1024 * 1024, pgid, 0.1)
+        assert proc.wait(timeout = 20) != 0
+        assert tools._memory_exceeded_note(proc).startswith("Stopped: this call used more than")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "the watchdog is the POSIX path")
+def test_the_memory_watchdog_also_stops_a_child_in_its_own_session(tmp_path):
+    import psutil
+
+    pid_file = tmp_path / "child.pid"
+    child = "import os, time; held = os.urandom(300 * 1024 * 1024); time.sleep(60)"
+    parent = (
+        "import subprocess, sys, pathlib\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session = True)\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))\n"
+        "p.wait()\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", parent], start_new_session = True)
+    try:
+        tools._memory_watchdog(proc, 100 * 1024 * 1024, tools._capture_process_group(proc), 0.1)
+        proc.wait(timeout = 20)
+        child_pid = int(pid_file.read_text())
+        deadline = time.time() + 10
+        while psutil.pid_exists(child_pid) and time.time() < deadline:
+            if psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE:
+                break
+            time.sleep(0.1)
+        assert not psutil.pid_exists(child_pid) or (
+            psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+        )
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        if pid_file.exists():
+            try:
+                psutil.Process(int(pid_file.read_text())).kill()
+            except psutil.Error:
+                pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "the watchdog is the POSIX path")
+def test_the_memory_watchdog_leaves_a_small_tree_alone():
+    proc = subprocess.Popen([sys.executable, "-c", "print(1)"], start_new_session = True)
+    tools._memory_watchdog(proc, 1024**3, tools._capture_process_group(proc), 0.05)
+    assert proc.wait(timeout = 20) == 0
+    assert tools._memory_exceeded_note(proc) == ""
+
+
+@pytest.mark.parametrize("pgid_kind", ["windows-job-refused", "windows-tree"])
+def test_windows_falls_back_to_the_watchdog_without_a_job_memory_limit(monkeypatch, pgid_kind):
+    class _RefusingJob:
+        def set_memory_limit(self, limit_bytes):
+            return False
+
+    started = []
+
+    class _Thread:
+        def __init__(self, target, args, daemon):
+            started.append((target, args))
+
+        def start(self):
+            pass
+
+    pgid = (
+        ("windows-job", _RefusingJob())
+        if pgid_kind == "windows-job-refused"
+        else ("windows-tree", 1, None)
+    )
+    monkeypatch.setattr(tools.sys, "platform", "win32")
+    monkeypatch.setattr(tools.os, "name", "nt")
+    monkeypatch.setattr(tools.sandbox_memory_limit, "memory_limit_bytes", lambda: 1024**3)
+    monkeypatch.setattr(tools.threading, "Thread", _Thread)
+    tools._cap_tool_memory(object(), pgid, True)
+    assert [target for target, _ in started] == [tools._memory_watchdog]
+
+
+def test_the_windows_watchdog_counts_committed_memory(monkeypatch):
+    class _Process:
+        pid = 1
+
+        def memory_info(self):
+            return types.SimpleNamespace(rss = 50 * 1024**2, vms = 3 * 1024**3)
+
+    monkeypatch.setattr(tools.sys, "platform", "win32")
+    assert tools._tree_memory_bytes([_Process()]) == 3 * 1024**3
+    monkeypatch.setattr(tools.sys, "platform", "linux")
+    assert tools._tree_memory_bytes([_Process()]) == 50 * 1024**2
+
+
+def test_a_memory_watchdog_kill_is_not_a_finished_run():
+    class _Proc:
+        pass
+
+    proc = _Proc()
+    assert tools._completion_reason(proc, False, None) == "finished"
+    proc._unsloth_memory_exceeded = 1024**3
+    assert tools._completion_reason(proc, False, None) == "cancelled"
+    assert tools._completion_reason(proc, True, None) == "timed_out"

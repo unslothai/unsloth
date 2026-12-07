@@ -25,7 +25,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from auth.authentication import get_current_subject, request_admitted_without_credential
+from auth.authentication import (
+    authenticated_via_api_key,
+    get_current_subject,
+    request_admitted_without_credential,
+)
 from core.rag import config, folder_sync, ingestion, reembed, retrieval, store
 from storage import rag_db
 from utils.account_context import (
@@ -166,7 +170,9 @@ def _save_upload(
     )
 
 
-def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
+def _save_native_path_upload(
+    lease: str, extra_exts: frozenset[str] = frozenset()
+) -> tuple[str, str, str]:
     """The webview names no path; the Rust-signed lease is re-verified before a single byte is read."""
     from utils.native_path_leases import NativePathLeaseError, verify_native_path_lease
 
@@ -176,7 +182,7 @@ def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
             operation = "attach",
             expected_kind = "attachment",
             expected_path_type = "file",
-            allowed_suffixes = sorted(config.UPLOAD_EXTS),
+            allowed_suffixes = sorted(config.UPLOAD_EXTS | extra_exts),
         )
     except NativePathLeaseError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -190,19 +196,22 @@ def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
                 source,
                 filename,
                 empty_detail = "Dropped file is empty.",
+                extra_exts = extra_exts,
             )
     except OSError as exc:
         raise HTTPException(status_code = 400, detail = "Dropped file could not be read.") from exc
 
 
 def _resolve_document_upload(
-    file: UploadFile | None, native_path_lease: str | None
+    file: UploadFile | None,
+    native_path_lease: str | None,
+    extra_exts: frozenset[str] = frozenset(),
 ) -> tuple[str, str, str]:
     if native_path_lease:
-        return _save_native_path_upload(native_path_lease)
+        return _save_native_path_upload(native_path_lease, extra_exts)
     if file is None:
         raise HTTPException(status_code = 400, detail = "No file was provided.")
-    return _save_upload(file)
+    return _save_upload(file, extra_exts)
 
 
 def _remove_stored_upload(stored_path: str | None) -> None:
@@ -272,6 +281,19 @@ class LinkFolderRequest(BaseModel):
 class UpdateFolderRequest(BaseModel):
     name: str | None = Field(default = None, max_length = 200)
     auto_sync: bool | None = Field(default = None, alias = "autoSync")
+
+
+class ServerLinkFolderRequest(BaseModel):
+    server_folder_id: str = Field(alias = "serverFolderId", min_length = 1)
+    name: str | None = Field(default = None, alias = "displayName", max_length = 200)
+    auto_sync: bool = Field(default = True, alias = "autoSync")
+
+
+def _require_server_folder_session(via_api_key: bool) -> None:
+    if via_api_key or not current_account().is_owner:
+        raise HTTPException(
+            status_code = 403, detail = "Server source folders require an owner UI session"
+        )
 
 
 def _resolve_linked_folder_path(
@@ -377,8 +399,18 @@ def _require_document_owner(conn: sqlite3.Connection, document: dict) -> None:
 
 
 def _create_linked_folder(scope_type: str, scope_id: str, payload: LinkFolderRequest) -> dict:
-    from utils.native_path_leases import redact_native_paths
     path, signed_identity = _resolve_linked_folder_path(payload.native_path_lease)
+    return _create_linked_folder_at_path(scope_type, scope_id, payload, path, signed_identity)
+
+
+def _create_linked_folder_at_path(
+    scope_type: str,
+    scope_id: str,
+    payload: LinkFolderRequest | ServerLinkFolderRequest,
+    path: str,
+    expected_identity: tuple[int, int],
+) -> dict:
+    from utils.native_path_leases import redact_native_paths
     try:
         with folder_sync.scope_lock(_scope_for_owner(scope_type, scope_id)):
             _require_scope_owner(scope_type, scope_id)
@@ -386,7 +418,7 @@ def _create_linked_folder(scope_type: str, scope_id: str, payload: LinkFolderReq
                 scope_type = scope_type,
                 scope_id = scope_id,
                 path = path,
-                expected_identity = signed_identity,
+                expected_identity = expected_identity,
                 name = payload.name,
                 auto_sync = payload.auto_sync,
             )
@@ -425,6 +457,15 @@ def list_knowledge_bases(subject: str = Depends(get_current_subject)) -> dict:
                     "description": kb.get("description"),
                     "createdAt": kb.get("created_at"),
                     "documentCount": len(docs),
+                    # A completed row without chunks is a legacy empty index the next upload redoes.
+                    "indexedCount": sum(
+                        1
+                        for doc in docs
+                        if doc.get("status") == "completed" and doc.get("num_chunks")
+                    ),
+                    "indexingCount": sum(
+                        1 for doc in docs if doc.get("status") in ("pending", "running")
+                    ),
                 }
             )
         return {"knowledgeBases": out, **_availability(True)}
@@ -515,7 +556,9 @@ def upload_kb_document(
         conn.close()
     scope = store.kb_scope(kb_id)
     _raise_if_scope_retired(scope)
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     try:
         with folder_sync.scope_lock(scope):
             _require_scope_owner("knowledge_base", kb_id)
@@ -570,7 +613,9 @@ def upload_thread_document(
     subject: str = Depends(get_current_subject),
 ) -> dict:
     _require_rag()
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     with _rag_unavailable_as_503(stored_path):
         document_id, job_id = ingestion.start_ingestion(
             store.thread_scope(thread_id),
@@ -625,7 +670,9 @@ def upload_project_document(
         raise HTTPException(status_code = 404, detail = "Project not found")
     scope = store.project_scope(project_id)
     _raise_if_scope_retired(scope, "Project is being deleted")
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     try:
         with folder_sync.scope_lock(scope):
             _require_scope_owner("project", project_id)
@@ -673,6 +720,57 @@ def link_project_folder(
     _require_rag()
     _require_scope_owner("project", project_id)
     return _create_linked_folder("project", project_id, payload)
+
+
+@router.get("/server-source-folders")
+def list_server_source_folders(
+    subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+) -> dict:
+    from core.rag import server_folders
+
+    _require_server_folder_session(via_api_key)
+    _require_rag()
+    return {"folders": server_folders.available_folders()}
+
+
+def _link_server_source_folder(
+    scope_type: str, scope_id: str, payload: ServerLinkFolderRequest, via_api_key: bool
+) -> dict:
+    from core.rag import server_folders
+
+    _require_server_folder_session(via_api_key)
+    _require_rag()
+    _require_scope_owner(scope_type, scope_id)
+    try:
+        path, identity = server_folders.resolve_folder(payload.server_folder_id)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code = 400, detail = "Server source folder is unavailable") from exc
+    if payload.name is None:
+        payload = payload.model_copy(
+            update = {"name": server_folders.display_name(payload.server_folder_id)}
+        )
+    return _create_linked_folder_at_path(scope_type, scope_id, payload, path, identity)
+
+
+@router.post("/projects/{project_id}/server-linked-folders")
+def link_server_project_folder(
+    project_id: str,
+    payload: ServerLinkFolderRequest,
+    subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+) -> dict:
+    return _link_server_source_folder("project", project_id, payload, via_api_key)
+
+
+@router.post("/knowledge-bases/{kb_id}/server-linked-folders")
+def link_server_kb_folder(
+    kb_id: str,
+    payload: ServerLinkFolderRequest,
+    subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+) -> dict:
+    return _link_server_source_folder("knowledge_base", kb_id, payload, via_api_key)
 
 
 @router.get("/linked-folders")
@@ -1007,8 +1105,13 @@ def _image_png(opened) -> bytes:
     return out.getvalue()
 
 
-def _image_text(path: str, filename: str) -> tuple[str, str | None]:
-    """The loaded vision model reads each page, else local Tesseract; returns the text and any warning."""
+def _image_text(
+    path: str,
+    filename: str,
+    blocks: list | None = None,
+) -> tuple[str, str | None]:
+    """The loaded vision model reads each page, else local Tesseract; returns the text and any warning.
+    ``blocks`` collects Tesseract's text blocks of a one-page image."""
     import tempfile
 
     from PIL import Image
@@ -1053,7 +1156,11 @@ def _image_text(path: str, filename: str) -> tuple[str, str | None]:
                 for number in rest:
                     with open(normalized, "wb") as handle:
                         handle.write(pngs[number])
-                    text = pdf_ocr.ocr_pages(normalized, [1]).get(1, "")
+                    if blocks is not None and not multipage:
+                        text, found = pdf_ocr.ocr_image_blocks(normalized)
+                        blocks.extend(found)
+                    else:
+                        text = pdf_ocr.ocr_pages(normalized, [1]).get(1, "")
                     if text:
                         texts[number] = text
         except OSError:
@@ -1079,8 +1186,14 @@ def _image_text(path: str, filename: str) -> tuple[str, str | None]:
     return text, " ".join(notes) or None
 
 
-def _page_text(page, scanned_text: dict[int, str]) -> str:
-    original = page.text.strip()
+def _page_text(
+    page,
+    scanned_text: dict[int, str],
+    *,
+    raw: bool = False,
+) -> str:
+    # raw: leading whitespace is content (an empty TSV cell, a code block).
+    original = page.text if raw else page.text.strip()
     scanned = scanned_text.get(page.page_number, "")
     return scanned if original in scanned else "\n\n".join(filter(None, [original, scanned]))
 
@@ -1162,14 +1275,17 @@ def extract_text(
     file: UploadFile = File(...),
     # Translate keeps only its first max_chars characters; scanned pages past them are not OCR'd.
     max_chars: Annotated[int | None, Form(ge = 1)] = None,
+    # Translate draws the translation over an image Tesseract read; a vision model gives no boxes.
+    boxes: Annotated[bool, Form()] = False,
     subject: str = Depends(get_current_subject),
 ) -> dict:
     from core.rag import parsers
 
     stored_path, filename, _digest = _save_upload(file, _IMAGE_TEXT_EXTS)
     if os.path.splitext(filename)[1].lower() in _IMAGE_TEXT_EXTS:
+        blocks: list | None = [] if boxes else None
         try:
-            text, warning = _image_text(stored_path, filename)
+            text, warning = _image_text(stored_path, filename, blocks)
         except Exception as exc:
             raise HTTPException(
                 status_code = 422, detail = f"{filename} could not be read: {exc}"
@@ -1186,6 +1302,8 @@ def extract_text(
         result = {"filename": filename, "text": text, "truncated": False}
         if warning:
             result["warning"] = warning
+        if blocks:
+            result["blocks"] = blocks
         return result
     try:
         pages = parsers.parse(stored_path)
@@ -1202,8 +1320,10 @@ def extract_text(
     parts: list[bytes] = []
     room = _EXTRACT_TEXT_MAX_BYTES
     truncated = kept < len(pages)
+    ext = os.path.splitext(filename)[1].lower()
+    raw = ext in (".txt", ".md", ".markdown") or ext in config.SOURCE_TEXT_EXTS
     for page in pages[:kept]:
-        chunk = _page_text(page, scanned_text).encode("utf-8")
+        chunk = _page_text(page, scanned_text, raw = raw).encode("utf-8")
         if not chunk:
             continue
         if parts:
@@ -1251,7 +1371,9 @@ def search(payload: SearchRequest, subject: str = Depends(get_current_subject)) 
         elif payload.mode == "dense":
             hits = retrieval.retrieve_dense(conn, scope, payload.query, payload.top_k)
         else:
-            hits = retrieval.retrieve_hybrid(conn, scope, payload.query, k = payload.top_k)
+            hits = retrieval.retrieve_hybrid(
+                conn, scope, payload.query, k = payload.top_k, min_score = payload.min_score
+            )
         hits = retrieval.filter_min_score(hits, payload.min_score)
         rows = store.chunks_by_id(conn, [h.chunk_id for h in hits])
         results = []

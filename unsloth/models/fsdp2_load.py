@@ -2,9 +2,14 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Inside fsdp2_sharded_loading() or UNSLOTH_FSDP2_SHARDED_LOAD=1, each rank reads only its dim-0
-chunk of nn.Linear / nn.Embedding weights (output head included); others whole. 16-bit and pre-quantized bitsandbytes 4-bit
-checkpoints: a 4-bit weight's chunk is its byte range of the packed storage (the QuantState stays whole),
-which FSDP2 shards the same way whatever float dtype later holds the packed bytes."""
+chunk of nn.Linear / nn.Embedding weights (output head included) and 3-D MoE expert stacks; others whole. 16-bit
+and pre-quantized bitsandbytes 4-bit checkpoints: a 4-bit weight's chunk is its byte range of the packed storage (the QuantState stays whole),
+which FSDP2 shards the same way whatever float dtype later holds the packed bytes.
+
+Quantizing on load (bitsandbytes 4-bit of a 16-bit or transformers-converted checkpoint, transformers 5): transformers
+loads and quantizes every tensor as in a full load, and each rank keeps only its chunk of it right after it is set on
+the model (packed 4-bit bytes, MoE expert stacks included; 16-bit nn.Linear / nn.Embedding rows), so a rank never
+holds more than its chunks plus the tensor being converted. The chunks are the full load's bytes and QuantState."""
 
 from __future__ import annotations
 
@@ -30,9 +35,18 @@ _STATS = "_unsloth_fsdp2_load_stats"
 _ACTIVE = [0]
 
 _QUANTIZED_HINT = (
-    "QLoRA quantizing on load (load_in_4bit / 8-bit of a 16-bit checkpoint) under native FSDP2 loads the full "
-    "model on every rank: drop fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD for it, or load a "
-    "pre-quantized bnb-4bit checkpoint."
+    "QLoRA quantizing on load sharded needs a 4-bit BitsAndBytesConfig as quantization_config on transformers 5; "
+    "8-bit, bare load_in_4bit / load_in_8bit kwargs and transformers 4.x load the full model on every rank: drop "
+    "fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD for them, or load a pre-quantized bnb-4bit checkpoint."
+)
+_PREQUANTIZED_HINT = (
+    "Load it without fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD (the full model on every rank), or "
+    "load a 16-bit or pre-quantized bnb-4bit checkpoint."
+)
+_GGUF_HINT = (
+    "A gguf_packed = True load over a 1-D mesh of 2+ ranks keeps only each rank's chunk of the packed blocks "
+    "(unless UNSLOTH_FSDP2_GGUF_SHARDED_LOAD=0); otherwise drop fsdp2_sharded_loading / "
+    "UNSLOTH_FSDP2_SHARDED_LOAD: native FSDP2 then shards the model after a full load."
 )
 # A 4-bit chunk is a byte range: equal for every float storage FSDP2 may view the packed bytes in (up to
 # 4-byte float32) when the packed size divides by this many bytes per rank.
@@ -40,8 +54,7 @@ _PACKED_UNIT = 4
 
 
 def _chunk_rows(rows, world, rank):
-    """Rows [start, stop) of dim-0 chunk `rank` as fully_shard cuts it (torch.chunk: ceil(rows / world) per
-    chunk, so the last ranks may hold fewer rows or none)."""
+    """Rows [start, stop) of rank's torch.chunk piece; last ranks may hold fewer rows or none."""
     size = math.ceil(rows / world) if rows else 0
     start = min(rank * size, rows)
     return start, min(start + size, rows)
@@ -75,7 +88,11 @@ def _guard_dora_init():
     @functools.wraps(update)
     def update_layer(self, *args, **kwargs):
         base = kwargs.get("base_layer", args[0] if args else None)
-        if _sharded_chunk(getattr(base, "weight", None)):
+        # A packed GGUF linear's weight property decodes a fresh tensor without the chunk marker.
+        params = getattr(base, "_parameters", None) or {}
+        if any(_sharded_chunk(p) for p in params.values()) or (
+            "weight" not in params and _sharded_chunk(getattr(base, "weight", None))
+        ):
             raise ValueError(_DORA_REFUSAL)
         return update(self, *args, **kwargs)
 
@@ -95,8 +112,30 @@ def _refuse_unsharded_forward(
     )
 
 
+def _guard_expert_lora_shape():
+    """PEFT sizes expert LoRA from the parameter's dim 0: give it the whole stack's expert count."""
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except ImportError:
+        return
+
+    update = ParamWrapper.update_layer
+    if getattr(update, _GUARD, False):
+        return
+
+    @functools.wraps(update)
+    def full_shape(self, *args, **kwargs):
+        info = _preload(self.get_param())
+        if info is not None and len(info["shape"]) == 3:
+            self.num_experts = info["shape"][0]
+        return update(self, *args, **kwargs)
+
+    setattr(full_shape, _GUARD, True)
+    ParamWrapper.update_layer = full_shape
+
+
 def _materialize(model, name, kwargs, mesh, plan, device):
-    """Fill a meta model: nn.Linear / nn.Embedding weights as this rank's dim-0 chunk, the rest whole."""
+    """Fill a meta model: Linear / Embedding weights and 3-D expert stacks as this rank's dim-0 chunk, the rest whole."""
     from .tp_native import _fill_from_checkpoint
 
     world, rank = mesh.size(), mesh.get_local_rank()
@@ -107,10 +146,17 @@ def _materialize(model, name, kwargs, mesh, plan, device):
         if isinstance(m, (nn.Linear, nn.Embedding))
         and isinstance(getattr(m, "weight", None), torch.Tensor)
     }
+    experts = {
+        id(p)
+        for module_name, module in model.named_modules()
+        if module_name.rsplit(".", 1)[-1] == "experts"
+        for p in module.parameters(recurse = False)
+        if p.ndim == 3
+    }
     owners = {}
 
     def read_local(old, reader, key):
-        if id(old) not in linear or old.ndim < 2:
+        if (id(old) not in linear and id(old) not in experts) or old.ndim < 2:
             return None
         module = reader.quant.module(old) if reader.quant is not None else None
         if module is not None:
@@ -152,6 +198,7 @@ def _materialize(model, name, kwargs, mesh, plan, device):
         read_local,
         label = "native FSDP2",
         fallback = "a full load, then shard_model",
+        stacked_experts = True,
     )
     guards = [model.register_forward_pre_hook(_refuse_unsharded_forward)]
     for module in model.modules():
@@ -170,13 +217,15 @@ def _materialize(model, name, kwargs, mesh, plan, device):
     model.__dict__[_STATS] = stats
     if owners and world > 1:
         _guard_dora_init()
+    if experts:
+        _guard_expert_lora_shape()
     return stats
 
 
 @contextlib.contextmanager
 def fsdp2_sharded_loading(mesh = None):
     """Every transformers `from_pretrained` inside reads only this rank's native FSDP2 shard of the linear
-    weights (see the module docstring). `mesh`: the 1-D DeviceMesh shard_model will use (default: the
+    and expert weights (see the module docstring). `mesh`: the 1-D DeviceMesh shard_model will use (default: the
     world, which is shard_model's default too)."""
     with _fsdp2_loading(mesh) as live:
         yield live
@@ -195,9 +244,18 @@ def _fsdp2_loading(mesh, auto = False):
         "materialize": _materialize,
         "label": "native FSDP2",
         "quantized_hint": _QUANTIZED_HINT,
-        "prequantized_hint": _QUANTIZED_HINT,
+        "prequantized_hint": _PREQUANTIZED_HINT,
+        "gguf_hint": _GGUF_HINT,
+        "gguf_chunks": _load_gguf_chunks,
         "mesh_hint": "Unsloth: native FSDP2 sharded loading takes a 1-D mesh (HSDP / 2-D meshes load in full).",
         "auto": auto,
+        "quantize_on_load": _load_quantizing,
+        "prequantized_chunks": (
+            _load_prequantized_chunks
+            if os.environ.get("UNSLOTH_FSDP2_SHARDED_LOAD_PREQUANTIZED", "1").strip().lower()
+            not in ("0", "false", "no", "off")
+            else None
+        ),
     }
     _ACTIVE[0] += 1
     try:
@@ -207,16 +265,500 @@ def _fsdp2_loading(mesh, auto = False):
         _ACTIVE[0] -= 1
 
 
+def bnb4_on_load(kwargs):
+    """True when this from_pretrained call quantizes to bitsandbytes 4-bit on load through a 4-bit
+    BitsAndBytesConfig (what Unsloth's loaders pass) on a transformers that sets each loaded tensor through
+    core_model_loading.set_param_for_module (5.x); bare load_in_4bit kwargs, 8-bit and transformers 4.x keep
+    the previous behaviour (whole load, or the refusal under explicit sharded loading)."""
+    if kwargs.get("load_in_8bit") or kwargs.get("load_in_4bit"):
+        return False
+    asked = kwargs.get("quantization_config")
+    if asked is None:
+        return False
+    try:
+        from transformers import core_model_loading as loading
+    except Exception:
+        return False
+    if not callable(getattr(loading, "set_param_for_module", None)):
+        return False
+    from .bnb_sharded_load import _as_dict
+
+    try:
+        qc = _as_dict(asked) or {}
+    except Exception:
+        return False
+    method = qc.get("quant_method", "")
+    method = str(getattr(method, "value", method)).lower()
+    return (
+        method == "bitsandbytes"
+        and bool(qc.get("load_in_4bit") or qc.get("_load_in_4bit"))
+        and not (qc.get("load_in_8bit") or qc.get("_load_in_8bit"))
+    )
+
+
+def quantized_load_bytes(index, kwargs):
+    """Bytes one rank would hold after a whole bitsandbytes 4-bit load of the checkpoint `index` ({tensor:
+    file}): 2-D linear weights at about 0.53 bytes per parameter (packed codes + absmax) unless the
+    quantization_config skips their module, stacked 3-D MoE experts too, packed / fp8 tensors as stored,
+    the rest in the 16-bit load dtype."""
+    from safetensors import safe_open
+
+    from ..parallel_auto import _DTYPE_BYTES, _is_quantizable
+    from .bnb_sharded_load import _as_dict
+
+    try:
+        qc = _as_dict(kwargs.get("quantization_config")) or {}
+    except Exception:
+        qc = {}
+    skip = [m for m in (qc.get("llm_int8_skip_modules") or ()) if isinstance(m, str)]
+    dtype = kwargs.get("dtype", kwargs.get("torch_dtype"))
+    dense = 4 if dtype in (torch.float32, "float32") else 2
+    by_file = collections.defaultdict(list)
+    for key, path in index.items():
+        by_file[path].append(key)
+    total = 0
+    for path, keys in by_file.items():
+        with safe_open(path, framework = "pt", device = "cpu") as f:
+            for key in keys:
+                piece = f.get_slice(key)
+                dt, shape = str(piece.get_dtype()).upper(), tuple(piece.get_shape())
+                numel = math.prod(shape) if shape else 1
+                if not dt.startswith(("F", "BF")) or dt.startswith("F8"):
+                    total += numel * _DTYPE_BYTES.get(dt, 1)
+                    continue
+                module = key[: -len(".weight")] if key.endswith(".weight") else key
+                stacked = len(shape) == 3 and "expert" in key.lower()
+                if (_is_quantizable(key, shape) or stacked) and not any(m in module for m in skip):
+                    total += int(numel * 0.53)
+                else:
+                    total += numel * dense
+    return total
+
+
+_CT_ROW_PARAMS = ("weight", "weight_packed", "weight_scale", "weight_zero_point")
+_CT_CHUNK = "_unsloth_fsdp2_ct_chunk"
+
+
+def _ct_rows_plan(module, world, rank):
+    """Rows a rank keeps per param of a compressed-tensors module; {} if it stays whole, None if not one."""
+    scheme = getattr(module, "quantization_scheme", None)
+    if scheme is None or getattr(scheme, "weights", None) is None:
+        return None
+    rows = getattr(module, "out_features", None)
+    if not isinstance(rows, int) or rows < world:
+        return {}
+    start, stop = _chunk_rows(rows, world, rank)
+    block = list(getattr(scheme.weights, "block_structure", None) or ())
+    plan = {}
+    for name, q in module._parameters.items():
+        if q is None:
+            continue
+        info = _preload(q)
+        shape = tuple(info["shape"]) if info is not None else tuple(q.shape)
+        if name not in _CT_ROW_PARAMS:
+            if math.prod(shape) == 1 or name == "bias":
+                continue
+            return {}
+        if len(shape) == 2 and shape[0] == rows and not (name == "weight_scale" and block):
+            plan[name] = (start, stop)
+        elif (
+            name == "weight_scale"
+            and len(block) == 2
+            and len(shape) == 2
+            and shape[0] == -(-rows // int(block[0]))
+            and all(
+                _chunk_rows(shape[0], world, r)
+                == (
+                    _chunk_rows(rows, world, r)[0] // int(block[0]),
+                    -(-_chunk_rows(rows, world, r)[1] // int(block[0])),
+                )
+                for r in range(world)
+            )
+        ):
+            plan[name] = _chunk_rows(shape[0], world, rank)
+        else:
+            # A per-tensor or 1-D scale is reshaped by the FP8 route after the load: the module stays whole.
+            return {}
+    if "weight" not in plan and "weight_packed" not in plan:
+        return {}
+    return plan
+
+
+def _keep_chunk(module, p, world, rank, ranks):
+    """This rank's dim-0 chunk of a just-loaded param, tagged as sharded, for quantized Params4bit
+    (packed [n, 1] bytes, QuantState whole), compressed-tensors codes/scales, or 16-bit Linear/Embedding; else None."""
+    if not isinstance(p, torch.Tensor) or p.is_meta or _preload(p) is not None:
+        return None
+    is4 = any(c.__name__ == "Params4bit" for c in type(p).__mro__)
+    plan = None if is4 else _ct_rows_plan(module, world, rank)
+    if plan is not None:
+        name = next((n for n, q in module._parameters.items() if q is p), None)
+        if name not in plan:
+            return None
+        start, stop = plan[name]
+        with torch.no_grad():
+            local = p.data[start:stop].clone()
+        new = nn.Parameter(local, requires_grad = False)
+        shape, packed = tuple(p.shape), False
+        module.__dict__[_CT_CHUNK] = {
+            "rows": _chunk_rows(module.out_features, world, rank),
+            "world": world,
+            "rank": rank,
+            "ranks": ranks,
+        }
+    elif is4:
+        if not getattr(p, "bnb_quantized", False) or p.ndim != 2 or p.shape[1] != 1:
+            return None
+        if getattr(p, "quant_state", None) is None:
+            return None
+        rows, itemsize = p.shape[0], p.element_size()
+        if (rows * itemsize) % (_PACKED_UNIT * world):
+            return None  # kept whole: fully_shard cuts it as from a full load
+        start, stop = rank * rows // world, (rank + 1) * rows // world
+        with torch.no_grad():
+            local = p.data[start:stop].clone()
+        new = torch.Tensor._make_subclass(type(p), local, p.requires_grad)
+        shape, packed = (rows * itemsize, 1), True
+        start, stop = start * itemsize, stop * itemsize
+    elif (
+        isinstance(module, (nn.Linear, nn.Embedding))
+        and p is module._parameters.get("weight")
+        and p.ndim >= 2
+        and p.is_floating_point()
+    ):
+        rows = p.shape[0]
+        start, stop = _chunk_rows(rows, world, rank)
+        with torch.no_grad():
+            local = p.data[start:stop].clone()
+        new = nn.Parameter(local, requires_grad = p.requires_grad)
+        shape, packed = tuple(p.shape), False
+    else:
+        return None
+    for attr, value in p.__dict__.items():
+        new.__dict__[attr] = value
+    setattr(
+        new,
+        _PRELOAD,
+        {
+            "shape": shape,
+            "ranks": ranks,
+            "world": world,
+            "rank": rank,
+            "rows": (start, stop),
+            "packed": packed,
+        },
+    )
+    return new
+
+
+_ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
+
+
+def _kept_byte_count(
+    model,
+    device_map,
+    hf_quantizer = None,
+):
+    """Bytes each device holds for the parameters in device_map, counted whole: what a pipeline stage retains.
+    transformers' own get_total_byte_count (5.0-5.18) divides every parameter its tp_plan names by the world size
+    once a process group is up, which undercounts a stage that keeps those weights unsplit. Tied weights count
+    once and a DTensor counts its local shard, as upstream does."""
+    tied = getattr(model, "all_tied_weights_keys", None) or {}
+    counts = collections.defaultdict(int)
+    for name, device in device_map.items():
+        if name in tied:
+            continue
+        param = model.get_parameter_or_buffer(name)
+        if hf_quantizer is not None:
+            size = hf_quantizer.param_element_size(model, name, param)
+        else:
+            size = param.element_size()
+        local = getattr(param, "_local_tensor", None)
+        numel = local.numel() if isinstance(local, torch.Tensor) else param.numel()
+        counts[device] += numel * size
+    return counts
+
+
+def _shard_allocator_warmup(world, keep = None):
+    """transformers 5 reserves the whole (quantized) model on each GPU before loading (caching_allocator_warmup,
+    capped by total, not free, memory), which can OOM a rank that only keeps part of it. For a sharded load size it
+    to this rank's share: the parameters `keep(model, name)` accepts when given (a pipeline stage), else
+    get_total_byte_count / world; skip it when that helper is missing. Returns the restore callable."""
+    try:
+        from transformers import modeling_utils as mu
+    except Exception:
+        return lambda: None
+    warmup = mu.__dict__.get("caching_allocator_warmup")
+    if not callable(warmup):
+        return lambda: None
+    counter = mu.__dict__.get("get_total_byte_count")
+    if callable(counter):
+
+        def per_rank(model, device_map, *args, **kwargs):
+            if keep is not None:
+                try:
+                    kept = {n: d for n, d in device_map.items() if keep(model, n)}
+                except Exception:
+                    kept = None  # no stage plan for this model: the 1/world floor below
+                if kept is not None:
+                    return _kept_byte_count(model, kept, *args, **kwargs)
+            counts = counter(model, device_map, *args, **kwargs)
+            for device in list(counts):
+                counts[device] = -(-int(counts[device]) // world)
+            return counts
+
+        mu.get_total_byte_count = per_rank
+
+        def restore():
+            mu.get_total_byte_count = counter
+
+        return restore
+
+    mu.caching_allocator_warmup = lambda *args, **kwargs: None
+
+    def restore():
+        mu.caching_allocator_warmup = warmup
+
+    return restore
+
+
+@contextlib.contextmanager
+def sharded_load_memory(world, keep = None):
+    """Around a sharded quantize-on-load (FSDP2, TP, PP): the allocator warmup sized to this rank's share
+    (_shard_allocator_warmup) and synchronous materialization. transformers 5.0-5.3 materializes tensors on worker
+    threads ahead of the setter loop even when quantizing on the fly, so the Futures hold whole full-precision
+    tensors on the card; HF_DEACTIVATE_ASYNC_LOAD=1 unless the user set it. Both restored on exit."""
+    restore_warmup = _shard_allocator_warmup(world, keep)
+    forced_sync = _ASYNC_LOAD_ENV not in os.environ
+    if forced_sync:
+        os.environ[_ASYNC_LOAD_ENV] = "1"
+    try:
+        yield
+    finally:
+        if forced_sync:
+            os.environ.pop(_ASYNC_LOAD_ENV, None)
+        restore_warmup()
+
+
+def _load_prequantized_chunks(original, cls, name, args, kwargs, mesh, state):
+    return _load_quantizing(original, cls, name, args, kwargs, mesh, state, prequantized = True)
+
+
+def _load_quantizing(
+    original,
+    cls,
+    name,
+    args,
+    kwargs,
+    mesh,
+    state,
+    prequantized = False,
+):
+    """A bitsandbytes 4-bit quantize-on-load under native FSDP2 sharded loading: transformers' own load, each
+    parameter replaced by this rank's chunk as soon as transformers sets it (see the module docstring).
+    transformers without core_model_loading.set_param_for_module (4.x) loads in full, as before."""
+    try:
+        from transformers import core_model_loading as loading
+    except Exception:
+        loading = None
+    set_param = getattr(loading, "set_param_for_module", None)
+    if not callable(set_param):
+        return original(cls, name, *args, **kwargs)
+    world, rank = mesh.size(), mesh.get_local_rank()
+    ranks = mesh.mesh.tolist()
+    owners = {}
+    counts = {"kept_bytes": 0, "loaded_bytes": 0, "whole_bytes": 0}
+
+    def set_and_chunk(model, target_name, param_value, *rest, **more):
+        set_param(model, target_name, param_value, *rest, **more)
+        module_path, _, pname = target_name.rpartition(".")
+        try:
+            module = model.get_submodule(module_path) if module_path else model
+        except AttributeError:
+            return
+        p = module._parameters.get(pname)
+        if not isinstance(p, torch.Tensor) or p.is_meta:
+            return
+        nbytes = p.numel() * p.element_size()
+        counts["loaded_bytes"] += nbytes
+        new = _keep_chunk(module, p, world, rank, ranks)
+        if new is None:
+            counts["whole_bytes"] += nbytes
+            return
+        module._parameters[pname] = new
+        owners[id(new)] = new
+        counts["kept_bytes"] += new.numel() * new.element_size()
+
+    loading.set_param_for_module = set_and_chunk
+    state["active"] = True
+    try:
+        with sharded_load_memory(world):
+            loaded = original(cls, name, *args, **kwargs)
+    finally:
+        loading.set_param_for_module = set_param
+        state["active"] = False
+    model = loaded[0] if isinstance(loaded, tuple) else loaded
+    live = {
+        id(p) for p in model.parameters() if _preload(p) is not None
+    }  # tied / re-set parameters drop out
+    # Prepended so it runs before compressed-tensors' decompress-on-forward hook, which broadcasts rank 0's tensors.
+    guards = [model.register_forward_pre_hook(_refuse_unsharded_forward, prepend = True)]
+    for module in model.modules():
+        if isinstance(module, nn.Linear) and any(
+            id(q) in live for q in module._parameters.values() if q is not None
+        ):
+            guards.append(module.register_forward_pre_hook(_refuse_unsharded_forward))
+    model.__dict__[_GUARD] = guards
+    model.__dict__[_STATS] = {
+        "world": world,
+        "rank": rank,
+        "quantized_on_load": not prequantized,
+        "prequantized": prequantized,
+        "sharded_tensors": len(live),
+        **counts,
+    }
+    if live and world > 1:
+        _guard_dora_init()
+    state["models"].append(model)
+    return loaded
+
+
+def _gguf_chunk_target(model, module_path, module, pname, p, hf_quantizer):
+    if not isinstance(p, torch.Tensor) or p.is_meta or p.dtype != torch.uint8 or p.dim() < 2:
+        return False
+    if _preload(p) is not None or getattr(hf_quantizer, "_unsloth_weight_scales", None):
+        return False  # a GGUF weight scale is folded into the whole weight after the load
+    if pname in (module.__dict__.get("_unsloth_gguf_expert_types") or {}):
+        # Expert parallel loading reads its own expert range (gguf_packed._cut_expert_rows).
+        return p.dim() == 3 and pname not in (module.__dict__.get("_unsloth_gguf_expert_cut") or {})
+    try:
+        from transformers.integrations.gguf.utils import GgufLinear
+    except Exception:
+        return False
+    if not isinstance(module, GgufLinear) or pname != "weight" or p.dim() != 2:
+        return False
+    # The output head stays whole after the load: the same test as convert_gguf_packed_model's.
+    return module is not model.get_output_embeddings() and not module_path.endswith("lm_head")
+
+
+def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
+    try:
+        from transformers import core_model_loading as loading
+    except Exception:
+        loading = None
+    set_param = getattr(loading, "set_param_for_module", None)
+    if not callable(set_param):
+        return original(cls, name, *args, **kwargs)
+    import threading
+
+    world, rank = mesh.size(), mesh.get_local_rank()
+    ranks = mesh.mesh.tolist()
+    counts = {"kept_bytes": 0, "loaded_bytes": 0, "whole_bytes": 0, "sharded_tensors": 0}
+    experts, scaled = [False], [False]
+    # The setter is process wide: cut only this load's model (this thread, this class, the first one set).
+    thread, owner = threading.get_ident(), []
+
+    def set_and_chunk(model, target_name, param_value, *rest, **more):
+        set_param(model, target_name, param_value, *rest, **more)
+        if threading.get_ident() != thread or not isinstance(model, cls):
+            return
+        if not owner:
+            owner.append(model)
+        if model is not owner[0]:
+            return
+        module_path, _, pname = target_name.rpartition(".")
+        try:
+            module = model.get_submodule(module_path) if module_path else model
+        except AttributeError:
+            return
+        p = module._parameters.get(pname)
+        if not isinstance(p, torch.Tensor) or p.is_meta:
+            return
+        nbytes = p.numel() * p.element_size()
+        counts["loaded_bytes"] += nbytes
+        quantizer = rest[1] if len(rest) > 1 else more.get("hf_quantizer")
+        scaled[0] = scaled[0] or bool(getattr(quantizer, "_unsloth_weight_scales", None))
+        if not _gguf_chunk_target(model, module_path, module, pname, p, quantizer):
+            counts["whole_bytes"] += nbytes
+            return
+        start, stop = _chunk_rows(p.shape[0], world, rank)
+        with torch.no_grad():
+            local = p.data[start:stop].clone()
+        new = nn.Parameter(local, requires_grad = False)
+        for attr, value in p.__dict__.items():
+            new.__dict__[attr] = value
+        setattr(
+            new,
+            _PRELOAD,
+            {
+                "shape": tuple(p.shape),
+                "ranks": ranks,
+                "world": world,
+                "rank": rank,
+                "rows": (start, stop),
+                "packed": False,
+            },
+        )
+        module._parameters[pname] = new
+        del p, param_value
+        experts[0] = experts[0] or new.dim() == 3
+        counts["kept_bytes"] += new.numel() * new.element_size()
+        counts["sharded_tensors"] += 1
+
+    loading.set_param_for_module = set_and_chunk
+    state["active"] = True
+    try:
+        with sharded_load_memory(world):
+            loaded = original(cls, name, *args, **kwargs)
+    finally:
+        loading.set_param_for_module = set_param
+        state["active"] = False
+    model = loaded[0] if isinstance(loaded, tuple) else loaded
+    live = {id(p) for p in model.parameters() if _preload(p) is not None}
+    if live:
+        # Only with chunks: begin_shard (which drops the guards) returns early on a model without any.
+        guards = [model.register_forward_pre_hook(_refuse_unsharded_forward, prepend = True)]
+        for module in model.modules():
+            if any(id(q) in live for q in module._parameters.values() if q is not None):
+                guards.append(module.register_forward_pre_hook(_refuse_unsharded_forward))
+        model.__dict__[_GUARD] = guards
+    model.__dict__[_STATS] = {"world": world, "rank": rank, "gguf_packed": True, **counts}
+    if live and world > 1:
+        _guard_dora_init()
+    if live and experts[0]:
+        _guard_expert_lora_shape()
+    if scaled[0] and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
+        print(
+            "Unsloth: this GGUF has weight scales, which are folded into whole weights after the load, so native "
+            "FSDP2 loads it in full on every rank (and shards it afterwards)."
+        )
+    if live and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
+        whole = counts["loaded_bytes"]
+        print(
+            f"Unsloth: native FSDP2 loads the packed GGUF blocks sharded: each rank keeps "
+            f"{counts['kept_bytes'] / 2**30:.2f} GiB of its {counts['sharded_tensors']} block chunks plus "
+            f"{counts['whole_bytes'] / 2**30:.2f} GiB of whole tensors, not the whole "
+            f"{whole / 2**30:.2f} GiB model."
+        )
+    state["models"].append(model)
+    return loaded
+
+
 def _default_load_mesh():
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized()):
-        from .fsdp2_native import _ensure_process_group, _local_cuda_index
+        from .fsdp2_native import (
+            _ensure_process_group,
+            _local_cuda_index,
+            _refuse_gloo_gpu_on_windows_rocm,
+        )
 
         index = _local_cuda_index() if torch.cuda.is_available() else None
         if torch.cuda.is_available() and index is None:
             index = torch.cuda.current_device()
         device = torch.device("cuda", index) if index is not None else torch.device("cpu")
+        _refuse_gloo_gpu_on_windows_rocm(device)
         _ensure_process_group(device, None, None)  # sets this rank's CUDA device first
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -283,7 +825,8 @@ def _auto_sharded_load():
 def sharded_load_env(loader):
     """Decorator for Unsloth's top-level from_pretrained: under UNSLOTH_FSDP2_SHARDED_LOAD=1 (+ native FSDP2)
     the outermost call runs inside fsdp2_sharded_loading; under native FSDP2 alone, a checkpoint larger than
-    the GPU does. Quantizing on load (load_in_4bit of a 16-bit checkpoint, 8-bit) is refused there."""
+    the GPU does (for a bitsandbytes 4-bit quantize-on-load: whose 4-bit load does not fit). 8-bit quantizing on
+    load is refused there."""
 
     @functools.wraps(loader)
     def wrapper(*args, **kwargs):
@@ -369,12 +912,43 @@ def _tag_modules_to_save_copies(model):
                     q.__dict__[_PRELOAD] = info
 
 
+def _tag_decompressed_chunks(model):
+    """Tag the row params a decompression leaves on a row-chunked module as their full tensors' rows."""
+    for module in model.modules():
+        chunk = module.__dict__.get(_CT_CHUNK)
+        if chunk is None:
+            continue
+        start, stop = chunk["rows"]
+        full = getattr(module, "out_features", None)
+        for name, q in module._parameters.items():
+            if q is None or _preload(q) is not None or q.dim() == 0:
+                continue
+            if q.shape[0] == full or q.numel() == 1:
+                continue
+            if name in _CT_ROW_PARAMS and q.shape[0] == stop - start:
+                q.__dict__[_PRELOAD] = {
+                    "shape": (full,) + tuple(q.shape[1:]),
+                    "ranks": chunk["ranks"],
+                    "world": chunk["world"],
+                    "rank": chunk["rank"],
+                    "rows": (start, stop),
+                    "packed": False,
+                }
+                continue
+            raise RuntimeError(
+                f"Unsloth: native FSDP2 sharded loading holds this rank's rows of the compressed-tensors layer {type(module).__name__}, "
+                f"but its '{name}' {tuple(q.shape)} lost the row tag after the load; load this model in full "
+                "(UNSLOTH_FSDP2_SHARDED_LOAD_PREQUANTIZED=0 or no sharded loading)."
+            )
+
+
 def begin_shard(model, mesh, config):
     """Before shard_model's layout: check the preloaded chunks match `mesh`, drop the forward guards and
     replace every chunk by a meta Parameter of the full shape. Returns ({(id(module), name): (local, info)}
     (empty without preloaded chunks), config): FSDP2Config.ignored_params entries naming a chunk now name its
     placeholder (the caller's set is updated in place, a non-set copied), so gather_replicated keeps them whole."""
     _tag_modules_to_save_copies(model)
+    _tag_decompressed_chunks(model)
     slots = {}
     for module in model.modules():
         for name, p in module._parameters.items():
@@ -419,7 +993,7 @@ def begin_shard(model, mesh, config):
             # Bytes in the checkpoint; the load may already hold them as float storage (prepare_fsdp2_qlora).
             shape = (shape[0] // p.element_size(), 1)
         empty = torch.empty(shape, dtype = p.dtype, device = "meta")
-        if info.get("packed"):
+        if info.get("packed") or (type(p) is not nn.Parameter and isinstance(p, nn.Parameter)):
             # The packed 4-bit weight's full shape, still a Params4bit: the QLoRA wrap repacks it as float storage.
             meta = torch.Tensor._make_subclass(type(p), empty, p.requires_grad)
         else:
@@ -453,6 +1027,18 @@ def _as_storage(local, info, dtype):
     return local.contiguous().reshape(-1).view(torch.uint8).view(dtype).reshape(-1, 1)
 
 
+_BYTE_GATHER_DTYPES = tuple(
+    getattr(torch, n)
+    for n in (
+        "float8_e4m3fn",
+        "float8_e5m2",
+        "float8_e8m0fnu",
+        "float8_e4m3fnuz",
+        "float8_e5m2fnuz",
+    )
+    if hasattr(torch, n)
+)
+
 # Rows per all-gather slice of a replicated chunk: about this many bytes per rank.
 _GATHER_SLICE_BYTES = 64 << 20
 
@@ -465,8 +1051,7 @@ def _take_chunk(holder):
 
 
 def _release_cached(device):
-    """Return freed cached blocks to the driver, so the next whole-table allocation is not served next to them
-    (reserved memory would hold both)."""
+    """Free cached blocks so a whole-table allocation is not reserved next to them."""
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
@@ -498,6 +1083,13 @@ def _full_from_chunks(
         return _as_storage(full, info, dtype)
     handed_over = isinstance(local, list)
     local = _take_chunk(local)
+    if local.dtype in _BYTE_GATHER_DTYPES:
+        # float8 codes / scales (one byte each): gathered as uint8, no collective needs a float8 dtype.
+        out_dtype = local.dtype
+        raw = local.contiguous().view(torch.uint8)
+        del local
+        full = _full_from_chunks([raw] if handed_over else raw, info, mesh, torch.uint8, device)
+        return full.view(out_dtype) if dtype == out_dtype else full.view(out_dtype).to(dtype)
     rows, world = info["shape"][0], info["world"]
     size = math.ceil(rows / world)
     tail = tuple(info["shape"][1:])
@@ -562,7 +1154,9 @@ def gather_replicated(
                 with torch.no_grad():
                     full = _full_from_chunks(chunk, info, mesh, p.dtype, device)
                 del chunk
-                if info.get("packed"):
+                if info.get("packed") or (
+                    type(p) is not nn.Parameter and isinstance(p, nn.Parameter)
+                ):
                     new = torch.Tensor._make_subclass(type(p), full, p.requires_grad)
                 else:
                     new = nn.Parameter(full, requires_grad = p.requires_grad)

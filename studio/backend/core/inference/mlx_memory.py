@@ -150,15 +150,22 @@ def _indexed_shards(model_dir: str) -> list:
     ]
 
 
-def mlx_shard_files(model_dir: str, config: Optional[dict] = None) -> list:
+def mlx_shard_files(
+    model_dir: str,
+    config: Optional[dict] = None,
+    *,
+    vision: Optional[bool] = None,
+) -> list:
     """The shards the package that would load this model actually reads."""
     names = [
         (os.path.basename(path), path)
         for path in glob.glob(os.path.join(model_dir, "*.safetensors"))
     ]
-    if config is None:
-        return [path for _, path in names]
-    if _builds_on_mlx_vlm(config):
+    if vision is None:
+        if config is None:
+            return [path for _, path in names]
+        vision = _builds_on_mlx_vlm(config)
+    if vision:
         return _indexed_shards(model_dir) or [
             path for name, path in names if name != "consolidated.safetensors"
         ]
@@ -341,6 +348,34 @@ def _safetensors_header(shard: str) -> dict:
         return json.loads(handle.read(length))
 
 
+def mlx_saved_16bit_dtype(model_dir: str, *, vision: bool) -> Optional[str]:
+    try:
+        with open(os.path.join(model_dir, "config.json"), encoding = "utf-8") as handle:
+            config = json.load(handle)
+        text_config = config.get("text_config") or {}
+        if any(
+            section.get(key)
+            for section in (config, text_config)
+            for key in ("quantization", "quantization_config")
+        ):
+            return None
+        dtypes = {
+            meta["dtype"]
+            for shard in mlx_shard_files(model_dir, vision = vision)
+            for name, meta in _safetensors_header(shard).items()
+            if name != "__metadata__"
+        }
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+    # Loader recasts stray fp32 (norms, SSM state), so ignore them.
+    dtypes = dtypes & {"F16", "BF16"} if dtypes & {"F16", "BF16"} else dtypes
+    if len(dtypes) == 1:
+        (dtype,) = dtypes
+        if dtype in ("F16", "BF16"):
+            return _SAFETENSORS_DTYPES[dtype]
+    return None
+
+
 def _runtime_dtype():
     import mlx.core as mx
     chip = mx.device_info().get("device_name", "") or ""
@@ -461,11 +496,28 @@ def _unread_vision_bytes(model_dir: str, config: dict) -> int:
 def _builds_on_mlx_vlm(config: dict) -> bool:
     """Whether mlx-vlm builds the weights: on a vision route, or for a text model unsloth_zoo builds
     there because mlx-lm cannot; that one is still served as text."""
+    from core.inference.mlx_model_support import install_mlx_model_aliases
+
+    install_mlx_model_aliases()
     if _loads_as_vision(config):
         return True
     try:
         from unsloth_zoo.mlx.loader import _mlx_vlm_only_text_model
-        return bool(_mlx_vlm_only_text_model(config, config.get("model_type") or ""))
+        if _mlx_vlm_only_text_model(config, config.get("model_type") or ""):
+            return True
+    except Exception:
+        pass
+    # mlx-lm without qwen4_exp cannot build Qwen4 MoE, so its text load also runs on mlx-vlm.
+    try:
+        from core.inference.mlx_model_support import _lm_builds
+        from core.inference.mlx_qwen4_moe import QWEN4_MOE_MODEL_TYPES
+
+        if config.get("model_type") not in QWEN4_MOE_MODEL_TYPES or _lm_builds(config):
+            return False
+        from mlx_vlm.utils import get_model_and_args
+
+        get_model_and_args(config = dict(config))
+        return True
     except Exception:
         return False
 
@@ -550,6 +602,48 @@ def _whole_model(config: dict, dtype):
         model = model_class(args_class.from_dict(config))
     model.set_dtype(dtype)
     model.eval()
+    return _weightless(model)
+
+
+@functools.cache
+def _weightless_class(base: type) -> type:
+    return type(f"_Weightless{base.__name__}", (base,), {})
+
+
+def _weightless(model):
+    """``model`` with each floating matrix a zero-stride broadcast of one row (one matrix per stack), so a forward
+    that evaluates anyway (a Metal kernel's first-use ``.item()``) holds activations, not a random checkpoint copy
+    (Qwen4-35B: ~107 GB). Shapes, dtypes, ``nbytes`` and integer buffers are kept. Embeddings change class so exact-type
+    fast paths (the fused n-gram gather reads shards through ``memoryview``) fall back to MLX's strided gather."""
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten, tree_unflatten
+
+    for _, module in model.named_modules():
+        if type(module) is nn.Embedding:
+            module.__class__ = _weightless_class(nn.Embedding)
+    shared = {}
+
+    def stand_in(shape, dtype):
+        # A matrix of a stack (experts), whose gathered matmuls bind it without a contiguous copy; else a row.
+        # Not constant, so a first-use check comparing two kernels on it is not trivially equal.
+        block = tuple(shape[-2:] if len(shape) > 2 else shape[-1:])
+        if (block, dtype) not in shared:
+            size = 1
+            for width in block:
+                size *= width
+            shared[(block, dtype)] = ((mx.arange(size) % 7 - 3) * 0.01).astype(dtype).reshape(block)
+        return mx.broadcast_to(shared[(block, dtype)], shape)
+
+    stand_ins = [
+        (name, stand_in(value.shape, value.dtype))
+        for name, value in tree_flatten(model.parameters())
+        if isinstance(value, mx.array)
+        and value.ndim >= 2
+        and mx.issubdtype(value.dtype, mx.floating)
+    ]
+    if stand_ins:
+        model.update(tree_unflatten(stand_ins))
     return model
 
 
@@ -565,7 +659,7 @@ def _probe_models(config: dict, dtype):
             model = build()
             model.set_dtype(dtype)
             model.eval()
-            return model
+            return _weightless(model)
 
         return _build
 
@@ -935,10 +1029,13 @@ def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
     if not builtin and (_snapshot_config(path) or {}).get("model_file"):
         raise ValueError("this drafter carries its own model module")
     target = _whole_model(config, dtype)
-    built = (native_mtp_drafter if builtin else companion_drafter)(path, target, lazy = True)
-    if built is None:
-        raise ValueError("no MTP splitter knows this checkpoint")
-    near, far = (_entries(probe_drafter(target, built, length)) for length in _DRAFTER_PROBE)
+    # Weightless like the target's own probe: a forward that evaluates as it goes (the fused Qwen4 runtime
+    # commits its first layers eagerly) would otherwise materialize the random target weights in full.
+    with weightless_forward():
+        built = (native_mtp_drafter if builtin else companion_drafter)(path, target, lazy = True)
+        if built is None:
+            raise ValueError("no MTP splitter knows this checkpoint")
+        near, far = [_entries(probe_drafter(target, built, length)) for length in _DRAFTER_PROBE]
     if len(near) != len(far):
         raise ValueError("drafter cache probe returned no comparable entries")
     # A dflash or eagle3 prefill keeps every chunk's captured layers, then a concatenated copy.
@@ -1634,10 +1731,21 @@ def _sized(
             for tower, checkpoint in zip(facts["widths"], _config_widths(config))
         )
         chunk = prefill_chunk or loaded_chunk
-        drafted = (0, (), 0) if drafter is None else _drafter_sizing(config, dtype, drafter)
     except Exception as exc:
         logger.debug(
             "MLX estimate could not size %s (%s): %s", model_dir, config.get("model_type"), exc
+        )
+        return None
+    try:
+        drafted = (0, (), 0) if drafter is None else _drafter_sizing(config, dtype, drafter)
+    except Exception as exc:
+        # The load itself sized; say why its drafter goes unpriced, which auto otherwise reports as no reason.
+        logger.warning(
+            "MLX estimate could not price the drafter %s beside %s (%s): %s",
+            drafter[0],
+            model_dir,
+            config.get("model_type"),
+            exc,
         )
         return None
     return _MlxSizing(
