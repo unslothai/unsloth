@@ -32,7 +32,6 @@ export const FLAVOR_THEME_IDS = [
   "pina-paraiso",
 ] as const;
 
-// Listed under More themes right after Trick or Treat.
 export const HALLOWEEN_THEME_IDS = [
   "pumpkin",
   "black-cat",

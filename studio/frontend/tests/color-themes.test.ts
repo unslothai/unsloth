@@ -156,3 +156,12 @@ test("nine Halloween themes glow around the focused composer; Trick or Treat and
     assert.deepEqual([...ids].sort(), [...glowing].sort(), mode);
   }
 });
+
+test("Linux CPU painting swaps the Halloween focus glow for a 1px edge", () => {
+  const rule = indexCss.match(
+    /html\.tauri\.render-linux\.webkit-cpu-paint:not\(\[data-glass\], \[data-glass-clear\], \[data-composer-outline="on"\]\):where\(([^)]*)\)\s+:is\(\.chat-composer-surface, \.unsloth-composer-surface\):not\(\[data-wallpaper-ready\] \*\):focus-within \{\s*box-shadow: var\(--cpu-paint-composer-edge\);/,
+  );
+  assert.ok(rule);
+  const ids = [...rule[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids.sort(), HALLOWEEN_THEME_IDS.filter((id) => id !== "gothic").sort());
+});

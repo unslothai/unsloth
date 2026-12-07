@@ -1509,7 +1509,6 @@ html.client-mac {
 	--th-chart-5: #c79ae6;
 }
 
-/* Halloween themes. */
 :root[data-palette="pumpkin"]:not(.dark) {
 	--th-bg: #fff3e3;
 	--th-surface: #ffe7c9;
@@ -2476,6 +2475,10 @@ html.tauri.render-linux.webkit-cpu-paint:not([data-glass], [data-glass-clear], [
 html.tauri.render-linux.webkit-cpu-paint:not([data-glass], [data-glass-clear], [data-composer-outline="on"])[data-palette="neon-cyberpunk"]
 	:is(.chat-composer-surface, .unsloth-composer-surface):not([data-wallpaper-ready] *):focus-within {
 	box-shadow: var(--cpu-paint-focus-edge);
+}
+html.tauri.render-linux.webkit-cpu-paint:not([data-glass], [data-glass-clear], [data-composer-outline="on"]):where([data-palette="pumpkin"], [data-palette="bloody-valentine"], [data-palette="alien"], [data-palette="ghost-ship"], [data-palette="the-thing"], [data-palette="midnight-haunt"], [data-palette="black-cat"], [data-palette="hexberry"], [data-palette="candycorn"])
+	:is(.chat-composer-surface, .unsloth-composer-surface):not([data-wallpaper-ready] *):focus-within {
+	box-shadow: var(--cpu-paint-composer-edge);
 }
 /* A dialog's rounded overflow clip is re-applied to its scrolled content on every frame: square
    corners took Settings scroll from 28 to 41 fps on WebKitGTK 2.50.4. !important beats `rounded-*!`. */
