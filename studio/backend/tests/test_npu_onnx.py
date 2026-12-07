@@ -270,6 +270,7 @@ def test_onnx_rows_offer_no_image_input(npu):
     ]
     (model,) = npu._onnx_models(rows, None)
     assert model.labels == ("chat",) and not model.vision
+    assert _by_id(npu)["gemma3-4b-FLM"].vision
 
 
 def test_a_cancel_during_the_ryzenai_server_install_is_a_cancel(npu, monkeypatch):

@@ -1028,8 +1028,7 @@ class LemonadeNpuBackend:
             # A registered conversion is listed from the acting account's exports below.
             if local_q4nx.is_local_checkpoint(str(row.get("checkpoint") or "")):
                 continue
-            # ryzenai-server takes string message content only, so no image input.
-            labels = tuple(str(label) for label in row.get("labels") or () if label != "vision")
+            labels = tuple(str(label) for label in row.get("labels") or ())
             if "chat" not in labels or _EXCLUDED_LABELS.intersection(labels):
                 continue
             if str(row.get("checkpoint") or "").partition(":")[0].endswith(_GPU_FAMILY_SUFFIX):
