@@ -855,6 +855,93 @@ def test_activate_install_tree_preserves_symlink_to_resolved_target(
     assert not (linked_root / "old.txt").exists()
 
 
+def _mounted_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An install dir that behaves like a volume mounted at it: renaming the dir itself fails with EBUSY."""
+    install_dir = tmp_path / "llama.cpp"
+    install_dir.mkdir()
+    (install_dir / "old.txt").write_text("old install\n")
+    (install_dir / "build").mkdir()
+    (install_dir / "build" / "old-bin").write_text("old bin\n")
+    (install_dir / ".unsloth-studio-owned").touch()
+    staging_dir = create_install_staging_dir(install_dir)
+    (staging_dir / "new.txt").write_text("new install\n")
+    (staging_dir / "build").mkdir()
+    (staging_dir / "build" / "new-bin").write_text("new bin\n")
+
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", raising = False)
+    real_ismount = INSTALL_LLAMA_PREBUILT.os.path.ismount
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT.os.path,
+        "ismount",
+        lambda path: Path(path) == install_dir or real_ismount(path),
+    )
+    real_replace = INSTALL_LLAMA_PREBUILT.os.replace
+
+    def mount_replace(src, dst):
+        if Path(src) == install_dir or Path(dst) == install_dir:
+            raise OSError(errno.EBUSY, "Device or resource busy", str(src))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.os, "replace", mount_replace)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.time, "sleep", lambda *_args: None)
+    return install_dir, staging_dir
+
+
+def test_activate_install_tree_swaps_the_contents_of_a_mounted_install_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#21397: a volume mounted at the install dir cannot be renamed, so its contents are swapped."""
+    install_dir, staging_dir = _mounted_install(tmp_path, monkeypatch)
+    inode = install_dir.stat().st_ino
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "confirm_install_tree", lambda *_args: None)
+
+    activate_install_tree(staging_dir, install_dir, linux_host())
+
+    assert install_dir.stat().st_ino == inode
+    assert sorted(p.name for p in install_dir.iterdir()) == [
+        ".unsloth-studio-owned",
+        "build",
+        "new.txt",
+    ]
+    assert (install_dir / "build" / "new-bin").read_text() == "new bin\n"
+    assert not staging_dir.exists()
+    assert not (tmp_path / ".staging").exists()
+
+
+def test_activate_install_tree_restores_a_mounted_install_dir_after_activation_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    install_dir, staging_dir = _mounted_install(tmp_path, monkeypatch)
+    before = sorted(str(p.relative_to(install_dir)) for p in install_dir.rglob("*"))
+    monkeypatch.setattr(
+        INSTALL_LLAMA_PREBUILT,
+        "confirm_install_tree",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("activation confirm failed")),
+    )
+
+    with pytest.raises(PrebuiltFallback, match = "activation failed; restored previous install"):
+        activate_install_tree(staging_dir, install_dir, linux_host())
+
+    assert sorted(str(p.relative_to(install_dir)) for p in install_dir.rglob("*")) == before
+    assert (install_dir / "old.txt").read_text() == "old install\n"
+    assert not staging_dir.exists()
+
+
+def test_in_place_swap_override_turns_the_mount_detection_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    install_dir, _staging_dir = _mounted_install(tmp_path, monkeypatch)
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    monkeypatch.setenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", "0")
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    monkeypatch.setenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", "1")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(plain)
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE")
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(plain)
+
+
 def test_activate_install_tree_keeps_rollback_when_restore_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
