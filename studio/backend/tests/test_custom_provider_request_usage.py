@@ -250,5 +250,7 @@ def test_a_listed_window_reaches_the_meter_but_not_max_tokens(monkeypatch):
         listed = 1_000_000,
         context_overflow = "truncate_oldest",
     )
-    assert _window_frames(chunks) == [{"type": "context_usage", "context_window": 1_000_000}]
+    assert _window_frames(chunks) == [
+        {"type": "context_usage", "context_window": 1_000_000, "display_only": True}
+    ]
     assert all((b.get("max_tokens") or 0) < 100_000 for b in bodies)

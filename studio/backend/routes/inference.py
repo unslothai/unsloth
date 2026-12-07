@@ -33308,7 +33308,7 @@ async def _proxy_to_external_provider(
                 }
             )
 
-    _meter_window = None
+    _meter_window, _meter_display_only = None, False
     if (
         managed is None
         and _ui_events
@@ -33316,11 +33316,11 @@ async def _proxy_to_external_provider(
         and payload.context_overflow == "truncate_oldest"
         and provider_type in _SERVED_WINDOW_PROVIDERS
     ):
-        _meter_window = (
-            payload.context_window
-            or await client.served_context_window(model)
-            or await client.listed_context_window(model)
-        )
+        _meter_window = payload.context_window or await client.served_context_window(model)
+        if not _meter_window:
+            # Nothing compacts against a catalogue window, so the UI marks no trigger.
+            _meter_display_only = True
+            _meter_window = await client.listed_context_window(model)
 
     async def _tool_result_window() -> Optional[int]:
         served = await client.served_context_window(model)
@@ -33909,7 +33909,10 @@ async def _proxy_to_external_provider(
                     f"chatcmpl-{uuid.uuid4().hex}", model, _external_truncation
                 )
             if _meter_window:
-                yield f"data: {json.dumps({'type': 'context_usage', 'context_window': _meter_window})}\n\n"
+                _frame = {"type": "context_usage", "context_window": _meter_window}
+                if _meter_display_only:
+                    _frame["display_only"] = True
+                yield f"data: {json.dumps(_frame)}\n\n"
             async for line in gen:
                 if _is_openai_sse_done(line) and _managed_cut_short():
                     # intercept [DONE] before the monitor records a cut-short reply as complete.

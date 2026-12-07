@@ -7793,11 +7793,19 @@ export function createOpenAIStreamAdapter(
                     context_tokens?: unknown;
                     cached_tokens?: unknown;
                     context_window?: unknown;
+                    display_only?: unknown;
                   };
                 }
               )._contextUsage;
               if (liveContext !== undefined) {
-                const { prompt_tokens, completion_tokens, context_tokens, cached_tokens, context_window } =
+                const {
+                  prompt_tokens,
+                  completion_tokens,
+                  context_tokens,
+                  cached_tokens,
+                  context_window,
+                  display_only,
+                } =
                   liveContext ?? {};
                 if (
                   typeof context_window === "number" &&
@@ -7806,7 +7814,7 @@ export function createOpenAIStreamAdapter(
                 ) {
                   useChatRuntimeStore
                     .getState()
-                    .setExternalContextWindow(params.checkpoint, context_window);
+                    .setExternalContextWindow(params.checkpoint, context_window, display_only === true);
                 }
                 if (
                   typeof prompt_tokens === "number" &&

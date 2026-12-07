@@ -3372,7 +3372,7 @@ export function ChatPage({
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection || !activeExternalProviderType) return null;
     return (
-      reportedExternalWindow ||
+      reportedExternalWindow?.window ||
       (resolveModelCatalogEntry(activeExternalProviderType, selection.modelId)
         ?.contextLength ?? null)
     );
@@ -3380,7 +3380,8 @@ export function ChatPage({
   const cloudCompactAt =
     isExternalModel && autoCompactEnabled && activeExternalProviderType !== "openai_codex"
       ? cloudCompactionTrigger({
-          contextLength: cloudContextWindow,
+          // A display-only window is one the server never compacts against.
+          contextLength: reportedExternalWindow?.displayOnly ? null : cloudContextWindow,
           autoCompactTokens: activeExternalProvider?.autoCompactTokens,
           autoCompactPercent: autoCompactPercentForModel(
             activeExternalProvider,
