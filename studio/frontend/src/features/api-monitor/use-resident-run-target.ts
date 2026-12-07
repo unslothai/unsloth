@@ -113,7 +113,7 @@ export function useResidentRunTarget(
       id,
       ggufVariant: monitorVariant,
       checkpoint: residentCheckpoint,
-      served: loadedModels.map((entry) => entry.checkpoint ?? entry.id),
+      served: loadedModels,
     })
       ? resident
       : null;

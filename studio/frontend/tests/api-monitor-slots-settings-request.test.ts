@@ -241,14 +241,15 @@ test("a same-named file elsewhere is not the resident, and a repo id still match
   );
   // Chat's resident can be a kept slot: with two loaded files sharing the stem, neither is the monitor's.
   const a = { ...monitor, checkpoint: "/a/Qwen3-4B-Q4_K_M.gguf" };
-  assert.equal(residentMatchesMonitor(resident, { ...a, served: ["/a/Qwen3-4B-Q4_K_M.gguf"] }), true);
-  assert.equal(
-    residentMatchesMonitor(resident, {
-      ...a,
-      served: ["/b/Qwen3-4B-Q4_K_M.gguf", "/a/Qwen3-4B-Q4_K_M.gguf"],
-    }),
-    false,
-  );
+  const kept = { id: "Qwen3-4B-Q4_K_M", checkpoint: "/a/Qwen3-4B-Q4_K_M.gguf" };
+  assert.equal(residentMatchesMonitor(resident, { ...a, served: [kept] }), true);
+  for (const primary of [
+    { id: "Qwen3-4B-Q4_K_M", checkpoint: "/b/Qwen3-4B-Q4_K_M.gguf" },
+    // A primary advertised under the monitor's name, loaded from another file.
+    { id: "Qwen3-4B-Q4_K_M", checkpoint: "/lm/weights-Q4_K_M.gguf" },
+  ]) {
+    assert.equal(residentMatchesMonitor(resident, { ...a, served: [primary, kept] }), false);
+  }
   assert.equal(checkpointNamesMonitor("/b/other.gguf", monitor.id), false);
   assert.equal(checkpointNamesMonitor(null, monitor.id), false);
   const cache = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen3-4B-GGUF/snapshots/abc";
@@ -275,6 +276,8 @@ test("a file-picker load listed by its file name matches the monitor's stem", ()
   const monitor = { id: "gemma-3-270m-it-Q8_0", ggufVariant: "Q8_0", checkpoint: label };
   assert.equal(residentMatchesMonitor(resident, { ...monitor, checkpoint: null }, 1_000), false);
   assert.equal(residentMatchesMonitor(resident, monitor, 1_000), true);
+  const served = [{ id: label, checkpoint: label }];
+  assert.equal(residentMatchesMonitor(resident, { ...monitor, served }, 1_000), true);
   assert.equal(pickerTakesLiveSettings({ ...resident, nativePathExpiresAtMs: null }, "Q8_0"), true);
   // After a page reload /status restores only the file name, without a grant to load it again.
   assert.equal(residentMatchesMonitor({ ...resident, nativePathToken: null }, monitor, 1_000), false);

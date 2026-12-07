@@ -139,8 +139,8 @@ export function residentMatchesMonitor(
     ggufVariant: string | null;
     /** The server's resident checkpoint: the path Chat holds for a local load. */
     checkpoint?: string | null;
-    /** Every loaded checkpoint; the resident one can be a kept slot, so a shared public id names neither. */
-    served?: readonly string[];
+    /** Every loaded model; the resident one can be a kept slot, so a name two models share is ambiguous. */
+    served?: readonly { id: string; checkpoint?: string }[];
   },
   nowMs: number = Date.now(),
 ): boolean {
@@ -162,8 +162,11 @@ export function residentMatchesMonitor(
   return (
     isResident(monitor.id) ||
     (checkpointNamesMonitor(monitor.checkpoint, monitor.id) &&
-      (monitor.served ?? []).filter((served) => checkpointNamesMonitor(served, monitor.id))
-        .length <= 1 &&
+      (monitor.served ?? []).filter(
+        (served) =>
+          modelIdsMatch(served.id, monitor.id) ||
+          checkpointNamesMonitor(served.checkpoint ?? served.id, monitor.id),
+      ).length <= 1 &&
       isResident(monitor.checkpoint))
   );
 }
