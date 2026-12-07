@@ -67,6 +67,13 @@ table("a renamed item saves under a name every OS takes, with its file's extensi
   [["😀".repeat(100), "a.png"], `${"😀".repeat(49)}.png`],
 ]);
 
+test("an overlong extension still fits the download filename budget", () => {
+  const name = fileName(`report.${"字".repeat(120)}`);
+  assert.ok(new TextEncoder().encode(name).length <= 200);
+  assert.ok(name.startsWith("report."));
+  assert.doesNotMatch(name, /\uFFFD/);
+});
+
 test("an item's version changes with its size, as an attachment rewritten in place keeps its time", () => {
   const item = { id: "attachment:m:a", updatedAt: 5, sizeBytes: 10 };
   assert.notEqual(itemVersion(item), itemVersion({ ...item, sizeBytes: 11 }));
@@ -92,6 +99,16 @@ test("names in one download are made unique, ignoring case", () => {
     uniqueFileNames(["a.txt", "A.txt", "a.txt", "b", "b", "a (2).txt"]),
     ["a.txt", "A (2).txt", "a (3).txt", "b", "b (2)", "a (2) (2).txt"],
   );
+});
+
+test("archive-entry disambiguation reserves room for the counter and extension", () => {
+  const name = fileName("字".repeat(65), "a.txt");
+  const names = uniqueFileNames([name, name, name]);
+  assert.equal(names[0], name);
+  assert.ok(names[1]?.endsWith(" (2).txt"));
+  assert.ok(names[2]?.endsWith(" (3).txt"));
+  assert.ok(names.every((item) => new TextEncoder().encode(item).length <= 200));
+  assert.ok(names.every((item) => !item.includes("\uFFFD")));
 });
 
 table("a file the server types opaquely gets a type from its extension", libraryFileType, [
