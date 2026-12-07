@@ -559,3 +559,108 @@ def test_unsloth_routes_import_by_path(tmp_path, monkeypatch):
     body = client.post("/api/import/unsloth", json = {"path": str(other)}).json()
     assert (body["new_chats"], body["messages"]) == (2, 4)
     assert client.get("/api/import/unsloth/candidates").status_code == 200
+
+
+def _client():
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/import")
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    return TestClient(app)
+
+
+def test_a_reviewed_import_leaves_out_unchecked_projects_and_remembers_it(claude_home):
+    _cwd_session(claude_home, "-Users-me-app", "a", "/Users/me/app")
+    _cwd_session(claude_home, "-Users-me-api", "b", "/Users/me/api")
+    client = _client()
+    projects = client.get("/api/import/claude/projects").json()
+    assert sorted((p["key"], p["name"], p["chats"]) for p in projects) == [
+        ("-Users-me-api", "api", 1),
+        ("-Users-me-app", "app", 1),
+    ]
+
+    body = client.post("/api/import/claude", json = {"excluded": ["-Users-me-api"]}).json()
+    assert body["new_chats"] == 1
+    assert _thread(claude.SOURCE, "b") is None
+    _cwd_session(claude_home, "-Users-me-app", "c", "/Users/me/app")
+    assert client.post("/api/import/claude").json()["new_chats"] == 1
+    assert _thread(claude.SOURCE, "b") is None
+    overview = client.get("/api/import/overview").json()
+    assert overview["sources"]["claude"]["excluded"] == ["-Users-me-api"]
+    assert overview["sources"]["claude"]["lastImportedAt"] > 0
+
+
+def test_sync_reimports_only_sources_imported_before_and_only_when_on(
+    claude_home, codex_home, monkeypatch
+):
+    from core.external_import import sync
+
+    started = []
+    monkeypatch.setattr(sync, "start_sync_now", lambda: started.append(True))
+    _session(claude_home)
+    _rollout(codex_home, sid = "x")
+    client = _client()
+    client.post("/api/import/claude")
+
+    path = claude_home / "projects" / "-Users-me-app" / "s1.jsonl"
+    _append(path, [c_user("u9", "More", parent = "a1", ts = _ts(30))])
+    assert sync.sync_all() == {}  # off by default
+
+    assert client.put("/api/import/settings", json = {"autoSync": True}).json()["autoSync"] is True
+    assert started == [True]
+    results = sync.sync_all()
+    assert set(results) == {"claude"}  # Codex was never imported, so it is not synced
+    assert results["claude"].messages == 1
+    assert _thread(codex.SOURCE, "x") is None
+    client.put("/api/import/settings", json = {"autoSync": True})
+    assert started == [True]  # already on: no second kick
+
+
+def test_a_saved_selection_applies_to_the_next_import(claude_home):
+    _cwd_session(claude_home, "-Users-me-app", "a", "/Users/me/app")
+    _cwd_session(claude_home, "-Users-me-api", "b", "/Users/me/api")
+    client = _client()
+    saved = client.put("/api/import/claude/selection", json = {"excluded": ["-Users-me-app"]}).json()
+    assert saved["excluded"] == ["-Users-me-app"]
+    client.post("/api/import/claude")
+    assert _thread(claude.SOURCE, "a") is None and _thread(claude.SOURCE, "b") is not None
+
+
+def test_a_selection_saved_during_a_sync_survives_it(claude_home, monkeypatch):
+    from core import external_import
+    from core.external_import import sync
+
+    _cwd_session(claude_home, "-Users-me-app", "a", "/Users/me/app")
+    client = _client()
+    client.post("/api/import/claude")
+    real = external_import.run_import
+
+    def save_mid_import(*args, **kwargs):
+        client.put("/api/import/claude/selection", json = {"excluded": ["-Users-me-app"]})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sync, "run_import", save_mid_import)
+    sync.import_source("claude", automatic = True)
+    assert sync.source_states()["claude"]["excluded"] == ["-Users-me-app"]
+
+
+def test_sync_keeps_chats_deleted_by_clearing_history_deleted(claude_home, monkeypatch):
+    from core.external_import import sync
+
+    monkeypatch.setattr(sync, "start_sync_now", lambda: None)
+    _session(claude_home, sid = "s1")
+    client = _client()
+    client.post("/api/import/claude")
+    client.put("/api/import/settings", json = {"autoSync": True})
+    studio_db.delete_chat_threads([t["id"] for t in studio_db.list_chat_threads()])
+
+    assert sync.sync_all()["claude"].new_chats == 0
+    assert _thread(claude.SOURCE, "s1") is None
+    assert client.post("/api/import/claude").json()["new_chats"] == 1
+
+
+def test_the_review_lists_chats_in_the_managed_codex_home(codex_home):
+    from utils.paths import auth_root
+
+    _rollout(auth_root() / "agents" / "codex", sid = "launched")
+    projects = _client().get("/api/import/codex/projects").json()
+    assert sum(p["chats"] for p in projects) == 1

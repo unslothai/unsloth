@@ -18,6 +18,7 @@ export const SETTINGS_TABS = [
   "library",
   "knowledge",
   "data",
+  "import-export",
   "api-keys",
   "remote-lan",
   "agents",
