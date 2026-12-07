@@ -1515,9 +1515,10 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
             if existing is not None:
                 path, identity = working_folder
                 stable_identity = project_working_folder_stable_identity(path, identity)
-                if stable_identity != existing.get("workingFolderStableIdentity") or (
-                    stable_identity is None
-                    and existing.get("workingFolderIdentity") != f"{identity[0]}:{identity[1]}"
+                # Refresh device:inode too: the fallback for a failed stable probe compares against it.
+                if (
+                    stable_identity != existing.get("workingFolderStableIdentity")
+                    or existing.get("workingFolderIdentity") != f"{identity[0]}:{identity[1]}"
                 ):
                     existing = (
                         set_chat_project_working_folder(existing["id"], path, identity) or existing
