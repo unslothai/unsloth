@@ -25,14 +25,10 @@ waits longer than one shape (on an RTX 4090 the eager units of #21598 gave way a
 and never finished). Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
 made renders 2-7 wait 2.0-3.9 s each on A100-40 (FLUX.2 klein 4B INT8: 0.66x the reference UI over 13 renders).
 
-A race point whose short timings show no ``cut._QUICK_WIN`` win is timed sustained (~2 s: 0.5 s per candidate), and
-on an RTX 3090 that was every unit (FLUX.2 klein 4B: render 2 waited 3.8 s, renders 3-6 2.1-2.4 s each, for winners
-that then saved 20-60 ms of a 1.55 s render). Such a point is priced (``PRICE_ENV``): it starts in an idle spell (and
-gives way there), or once the renders run on Triton since it was priced would have saved its cost at its short-timing
-win (``_UnitStop.price``: credit = win x render seconds, at least ``_PRICE_FLOOR``). No render waits for it before
-then and each wait for it spends that credit (ski rental). A wait covers one whole unit, which can hold more than one
-point, so one wait can run past the credit (RTX 3090 FLUX.3 klein: 4.0 s on 2.4 s); the credit then goes negative and no
-render waits for a priced point again until the renders have paid that back, and the race still ends under any load.
+A point whose short timings show no ``cut._QUICK_WIN`` win is timed sustained (~2 s); on an RTX 3090 that was every
+unit, so renders waited 2-4 s each for 20-60 ms wins. Such a point is priced (``PRICE_ENV``, ``_UnitStop.price``): it
+runs in an idle spell, or once the renders since would have saved its cost (credit = win x render seconds), and each
+wait for it spends that credit (ski rental). A wait covers a whole unit, so credit can go negative; it is paid back first.
 
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
 timing check (``cut.time_us`` / ``cut.time_sustained_us`` / ``cut.time_round_us`` check about every 25-50 ms of GPU
@@ -564,8 +560,7 @@ def _first_wait_job() -> Optional[_Job]:
 
 
 def _has_work(job: _Job) -> bool:
-    """Caller holds ``_COND``: ``job`` has units queued or one running (a unit starts as soon as a render ends) that a
-    render may wait for: not a priced point the renders have not paid for yet (``_priced_out``)."""
+    """Caller holds ``_COND``: ``job`` has a unit queued or running that a render may wait for (not ``_priced_out``)."""
     if _STATE["job"] is job and _STATE["running"]:
         unit = _STATE["unit"]
         if unit is None or not _priced_out(job, unit):
@@ -580,8 +575,7 @@ def _priced_out(job: _Job, unit: Any) -> bool:
 
 
 def _paid(job: _Job) -> bool:
-    """Caller holds ``_COND``: a priced unit of ``job`` (queued or running) is paid for: a render waits for it as for
-    a paced unit, and never cuts it."""
+    """Caller holds ``_COND``: a priced unit of ``job`` is paid for, so a render waits for it as for a paced unit."""
     if not job.priced:
         return False
     units = list(job.units)
@@ -591,8 +585,7 @@ def _paid(job: _Job) -> bool:
 
 
 def _live_eager(job: _Job) -> bool:
-    """Caller holds ``_COND``: an eager job with something to run between renders (its finalizer, or a unit not
-    ``_priced_out``); one left with priced units only runs in idle spells, as an idle-only job."""
+    """Caller holds ``_COND``: an eager job with a finalizer or a unit not ``_priced_out`` to run between renders."""
     return job.eager and (not job.units or any(not _priced_out(job, u) for u in job.units))
 
 
