@@ -81,8 +81,17 @@ test("a card's name shows once: its readings sit under it with the VRAM row", ()
   assert.match(floatingMonitor, /const details = card \? telemetry\.get\(card\) : undefined;/);
 });
 
-test("every bar is one size and is named for assistive tech", () => {
+test("bars come in two sizes, GPU rows the thinner, and each is named for assistive tech", () => {
   const meter = readSrc("components/monitor-memory.tsx");
-  assert.match(meter, /aria-label=\{label\}\s+className="h-1\.5"/);
+  assert.match(meter, /aria-label=\{label\}\s+className=\{compact \? "h-1" : "h-1\.5"\}/);
   assert.doesNotMatch(floatingMonitor, /<Progress|className="h-1 /);
+  const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
+  assert.doesNotMatch(cpu ?? "", /compact/);
+  assert.match(floatingMonitor, /testId="floating-monitor-gpu-card"[\s\S]*?compact=\{true\}/);
+});
+
+test("past two cards each card is one row with its readings on a line, so eight fit a screen", () => {
+  assert.match(floatingMonitor, /const MAX_CARD_SECTIONS = 2;/);
+  assert.match(floatingMonitor, /const section = details !== undefined && vram\.rows\.length <= MAX_CARD_SECTIONS;/);
+  assert.match(floatingMonitor, /footer=\{!section && details && <TelemetryLine row=\{details\} \/>\}/);
 });

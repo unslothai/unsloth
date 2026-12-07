@@ -32,6 +32,7 @@ export function MeterRow({
   readout,
   percent,
   level = "ok",
+  compact = false,
   children,
   footer,
   testId,
@@ -42,12 +43,14 @@ export function MeterRow({
   /** null is an unknown reading and draws an empty track; leave it out for a row with no bar. */
   percent?: number | null;
   level?: UsageLevel;
+  /** A thinner bar and tighter rows: GPU rows, which can be many. */
+  compact?: boolean;
   children?: ReactNode;
   footer?: ReactNode;
   testId?: string;
 }) {
   return (
-    <div className="space-y-1.5" data-testid={testId}>
+    <div className={compact ? "space-y-1" : "space-y-1.5"} data-testid={testId}>
       <div className="flex items-baseline justify-between gap-3 text-ui-12 leading-4">
         <span className="min-w-0 truncate font-medium text-foreground" title={title}>
           {label}
@@ -65,7 +68,7 @@ export function MeterRow({
         <Progress
           value={Math.max(0, Math.min(100, percent ?? 0))}
           aria-label={label}
-          className="h-1.5"
+          className={compact ? "h-1" : "h-1.5"}
           indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
         />
       )}

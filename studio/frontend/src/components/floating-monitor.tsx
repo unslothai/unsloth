@@ -84,7 +84,7 @@ function MonitorSection({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-3 border-t border-border/60 pt-3" data-testid={testId}>
+    <div className="flex flex-col gap-2.5 border-t border-border/60 pt-3" data-testid={testId}>
       <div
         className="-mb-1 truncate text-ui-11 font-medium leading-4 text-muted-foreground"
         title={title}
@@ -106,6 +106,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
           label={t("settings.resources.liveMonitor.gpuLoad")}
           readout={`${Math.round(row.loadPct)}%`}
           percent={row.loadPct}
+          compact={true}
         />
       )}
       {row.temperatureC !== null && (
@@ -114,6 +115,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
           readout={formatTemperature(row.temperatureC)}
           percent={row.temperatureC}
           level={temperatureLevel(row.temperatureC)}
+          compact={true}
         />
       )}
       {row.powerDrawW !== null && (
@@ -124,11 +126,52 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
             row.powerPct !== null ? row.powerLimitW : null,
           )}
           percent={row.powerPct ?? undefined}
+          compact={true}
         />
       )}
     </>
   );
 }
+
+const TELEMETRY_LINE_TEXT = {
+  ok: undefined,
+  warm: "text-amber-600 dark:text-amber-400",
+  hot: "text-[#df4530] dark:text-[#ef5b40]",
+} as const;
+
+// Past MAX_CARD_SECTIONS cards a bar per reading no longer fits a screen: one line of figures per card.
+function TelemetryLine({ row }: { row: GpuTelemetryRow }) {
+  const t = useT();
+  const parts = [
+    row.loadPct !== null && {
+      key: "load",
+      title: t("settings.resources.liveMonitor.gpuLoad"),
+      text: `${Math.round(row.loadPct)}%`,
+    },
+    row.temperatureC !== null && {
+      key: "temperature",
+      title: t("settings.resources.liveMonitor.temperature"),
+      text: formatTemperature(row.temperatureC),
+      className: TELEMETRY_LINE_TEXT[temperatureLevel(row.temperatureC)],
+    },
+    row.powerDrawW !== null && {
+      key: "power",
+      title: t("settings.resources.liveMonitor.power"),
+      text: formatPower(row.powerDrawW, null),
+    },
+  ].filter((part) => part !== false);
+  return (
+    <div className="flex gap-3 tabular-nums" data-testid="floating-monitor-gpu-details">
+      {parts.map((part) => (
+        <span key={part.key} title={part.title} className={part.className}>
+          {part.text}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+const MAX_CARD_SECTIONS = 2;
 
 const MonitorLoadedModels = lazy(() => import("./monitor-loaded-models"));
 
@@ -340,6 +383,7 @@ function FloatingMonitorPanel({
       readout={formatGiBUsage(vram.usedGb, vram.totalGb)}
       percent={vramSegments ? undefined : cardsUsedKnown ? cardsPercent : null}
       level={usageLevel(cardsPercent)}
+      compact={true}
       footer={
         !soloTelemetry &&
         cardLabel && (
@@ -364,28 +408,31 @@ function FloatingMonitorPanel({
     : vram.rows.map((row, position) => {
         const card = vram.cards[position];
         const details = card ? telemetry.get(card) : undefined;
+        const section = details !== undefined && vram.rows.length <= MAX_CARD_SECTIONS;
         const percent =
           row.usedGb !== null && row.totalGb > 0
             ? clampPercent((row.usedGb / row.totalGb) * 100)
             : null;
         return {
           key: row.key,
-          details,
+          details: section ? details : undefined,
           meter: (
             <MeterRow
               key={row.key}
               testId="floating-monitor-gpu-card"
               label={
-                details
+                section
                   ? t("settings.resources.liveMonitor.vram")
                   : card?.name
                     ? `${row.label} · ${row.name}`
                     : row.label
               }
-              title={details ? undefined : row.title}
+              title={section ? undefined : row.title}
               readout={formatGiBUsage(row.usedGb, row.totalGb)}
               percent={percent}
               level={usageLevel(percent ?? 0)}
+              compact={true}
+              footer={!section && details && <TelemetryLine row={details} />}
             />
           ),
         };
