@@ -5,14 +5,14 @@
 
 import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from auth.authentication import get_current_subject
 from auth.policy import OwnerOnly
-from core.external_import import run_import, sources
+from core.external_import import sources, sync
 from core.external_import import unsloth as unsloth_source
 from loggers import get_logger
 from utils.account_context import is_owner_context
@@ -48,6 +48,58 @@ class UnslothImportRequest(BaseModel):
     path: str
 
 
+class ImportRequest(BaseModel):
+    # Project keys to leave out (and keep leaving out on sync); None keeps the stored selection.
+    excluded: Optional[list[str]] = None
+
+
+class SourceProjectPreview(BaseModel):
+    key: str
+    name: str
+    chats: int
+
+
+class ImportSourceState(BaseModel):
+    lastImportedAt: Optional[int] = None
+    excluded: list[str] = []
+    path: Optional[str] = None
+
+
+class ImportOverview(BaseModel):
+    autoSync: bool = False
+    intervalMinutes: int = sync.SYNC_INTERVAL_SECONDS // 60
+    sources: dict[str, ImportSourceState] = {}
+
+
+class ImportSettings(BaseModel):
+    autoSync: bool
+
+
+@router.get("/overview", response_model = ImportOverview)
+def import_overview(current_subject: str = Depends(get_current_subject)):
+    if not is_owner_context():
+        return ImportOverview()
+    return ImportOverview(
+        autoSync = sync.auto_sync_enabled(),
+        sources = {key: ImportSourceState(**state) for key, state in sync.source_states().items()},
+    )
+
+
+@router.put(
+    "/settings",
+    response_model = ImportOverview,
+    dependencies = [Depends(get_current_subject), OwnerOnly],
+)
+def update_import_settings(
+    body: ImportSettings, current_subject: str = Depends(get_current_subject)
+):
+    was_on = sync.auto_sync_enabled()
+    sync.set_auto_sync(body.autoSync)
+    if body.autoSync and not was_on:
+        sync.start_sync_now()
+    return import_overview(current_subject)
+
+
 # Declared before "/{source}" so the literal path wins.
 @router.get("/unsloth/candidates", response_model = list[UnslothInstall])
 def unsloth_import_candidates(current_subject: str = Depends(get_current_subject)):
@@ -73,7 +125,7 @@ def unsloth_import(body: UnslothImportRequest, current_subject: str = Depends(ge
     if not body.path.strip() or not home.is_absolute():
         raise HTTPException(status_code = 400, detail = "Enter the full path to an Unsloth folder.")
     try:
-        summary = run_import(unsloth_source.SOURCE, home = home)
+        summary = sync.import_source("unsloth", home = home)
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
     except (OSError, sqlite3.DatabaseError) as exc:
@@ -100,15 +152,54 @@ def external_import_status(source: SourceKey, current_subject: str = Depends(get
     return ExternalImportStatus(available = bool(chats), chats = chats)
 
 
+@router.get(
+    "/{source}/projects",
+    response_model = list[SourceProjectPreview],
+    dependencies = [Depends(get_current_subject), OwnerOnly],
+)
+def external_import_projects(
+    source: SourceKey, current_subject: str = Depends(get_current_subject)
+):
+    try:
+        return sync.preview(source)
+    except OSError as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            f"Could not read {sources()[source].label}'s conversations.",
+            event = "external_import_preview_failed",
+            log = logger,
+        ) from exc
+
+
+@router.put(
+    "/{source}/selection",
+    response_model = ImportSourceState,
+    dependencies = [Depends(get_current_subject), OwnerOnly],
+)
+def update_import_selection(
+    source: SourceKey,
+    body: ImportRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """What sync brings in from this source; takes effect on the next import."""
+    sync.set_excluded(source, body.excluded or [])
+    return ImportSourceState(**sync.source_states().get(source, {}))
+
+
 # Authenticate first: until the bearer is resolved the request carries the default (owner) account.
 @router.post(
     "/{source}",
     response_model = ExternalImportResult,
     dependencies = [Depends(get_current_subject), OwnerOnly],
 )
-def external_import(source: SourceKey, current_subject: str = Depends(get_current_subject)):
+def external_import(
+    source: SourceKey,
+    body: Optional[ImportRequest] = None,
+    current_subject: str = Depends(get_current_subject),
+):
     try:
-        summary = run_import(sources()[source])
+        summary = sync.import_source(source, excluded = body.excluded if body else None)
     except OSError as exc:
         raise log_and_http_error(
             exc,
