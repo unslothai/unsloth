@@ -476,6 +476,7 @@ _GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
 _GGUF_LORA_LINEAR = re.compile(
     r"blk\.\d+\.(?:attn_(?:q|k|v|output)|ffn_(?:gate|up|down|gate_up)(?:_exps)?)\.weight$"
 )
+_GGUF_GATE_EXPS = re.compile(r"(blk\.\d+\.)ffn_gate_exps\.weight$")
 _GGUF_SIZES: dict = {}
 
 
@@ -625,6 +626,12 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                 sizes["lora_in_out"] += (int(dims[2]) if len(dims) == 3 else 1) * (
                     int(dims[0]) + int(dims[1])
                 )
+        # The loader concatenates ffn_gate_exps and ffn_up_exps into one gate_up_proj: one adapter input, not two.
+        for name in tensors:
+            gate = _GGUF_GATE_EXPS.match(name)
+            up = gate and f"{gate.group(1)}ffn_up_exps.weight"
+            if gate and len(dims_of.get(name, ())) == 3 and len(dims_of.get(up, ())) == 3:
+                sizes["lora_in_out"] -= int(dims_of[name][2]) * int(dims_of[name][0])
     except Exception:  # noqa: BLE001 -- unreadable header or unknown quant type: plan without a size
         sizes = None
     if sizes is not None and not sizes["elements"]:
@@ -647,7 +654,7 @@ def _zoo_training_reserve():
     try:
         from unsloth_zoo.block_swap import estimate_training_reserve_bytes
         from unsloth_zoo.device_map_planner import _lora_training_bytes
-    except Exception:  # noqa: BLE001 -- no zoo, or one that predates them: the run stays unpriced
+    except Exception:  # noqa: BLE001 -- no zoo, a torch-less server, or a zoo that predates them
         return None
     finally:
         if previous is None:
@@ -674,7 +681,16 @@ def _gguf_reserve_bytes(
     dims = (
         _parse_gguf_arch_uints(
             gguf_file,
-            frozenset({"embedding_length", "attention.head_count", "attention.key_length"}),
+            frozenset(
+                {
+                    "embedding_length",
+                    "attention.head_count",
+                    "attention.key_length",
+                    "hyper_connection.count",
+                    "hyper_connection.sinkhorn_iterations",
+                    "hyper_connection.low_rank",
+                }
+            ),
         )
         or {}
     )
@@ -686,6 +702,11 @@ def _gguf_reserve_bytes(
         vocab_size = sizes.get("vocab") or 0,
         num_attention_heads = dims.get("attention.head_count") or 0,
         head_dim = dims.get("attention.key_length"),
+        # As the packed loader builds them, so the zoo's residual_streams sees the hyper-connection streams.
+        hc_count = dims.get("hyper_connection.count"),
+        hc_mult = dims.get("hyper_connection.count"),
+        hc_sinkhorn_iters = dims.get("hyper_connection.sinkhorn_iterations"),
+        hc_lowrank = dims.get("hyper_connection.low_rank"),
     )
     extra = lora_bytes(lora_rank * sizes.get("lora_in_out", 0))
     try:
@@ -697,7 +718,7 @@ def _gguf_reserve_bytes(
 
 def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
     """Packed weights plus a LoRA step's reserve (unsloth_zoo's estimate_training_reserve_bytes, as
-    offload_layers = "auto" plans) and CUDA overhead; required_gb None when either cannot be read."""
+    offload_layers = "auto" plans) and CUDA overhead; required_gb None when the header cannot be read."""
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},  # FSDP2 keeps packed blocks replicated, so no sharded figure
@@ -720,7 +741,9 @@ def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
     facts["is_moe"] = sizes["is_moe"]
     reserve = _gguf_reserve_bytes(gguf_file, sizes, batch_size, max_seq_length)
     if reserve is None:
-        return facts
+        # No usable zoo here (a torch-less server): the config-less LoRA rule, 4% LoRA + 15% activations per 4 x 2048.
+        dense = sizes["elements"] * 2
+        reserve = dense * 0.04 + dense * 0.15 * (batch_size / 4) * (max_seq_length / 2048)
     from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
 
     facts["required_gb"] = round((sizes["held_bytes"] + reserve + CUDA_OVERHEAD_BYTES) / 1024**3, 2)

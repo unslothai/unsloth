@@ -272,3 +272,58 @@ def test_gguf_price_covers_the_measured_t4_run(
     reserve = need - (_QWEN3_1_7B["held_bytes"] + CUDA_OVERHEAD_BYTES) / GIB
     assert measured_step_gib <= reserve <= measured_step_gib * 2.0
     assert measured_peak_gib <= need
+
+
+def test_gguf_price_without_a_usable_zoo_keeps_the_config_less_rule(monkeypatch):
+    """A torch-less server cannot import the zoo: the run is still priced, as before the zoo reserve."""
+    from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
+
+    _gguf(monkeypatch, _QWEN3_1_7B, hidden = 2048, heads = 16, head_dim = 128)
+    monkeypatch.setattr(pp, "_zoo_training_reserve", lambda: None)
+    dense = _QWEN3_1_7B["elements"] * 2
+    reserve = dense * 0.04 + dense * 0.15 * (16 / 4)
+    expected = round((_QWEN3_1_7B["held_bytes"] + reserve + CUDA_OVERHEAD_BYTES) / GIB, 2)
+    assert pp.gguf_required_gb("/m/q.gguf", 16, 2048) == expected
+
+
+def test_gguf_price_counts_hyper_connection_streams(monkeypatch, zoo_reserve):
+    import utils.models.gguf_metadata as meta
+
+    _gguf(monkeypatch, _QWEN3_8B, hidden = 4096, heads = 32, head_dim = 128)
+    one = pp.gguf_required_gb("/m/q.gguf", 4, 32768)
+    parse = meta._parse_gguf_arch_uints
+    monkeypatch.setattr(
+        meta,
+        "_parse_gguf_arch_uints",
+        lambda path, wanted: {
+            **parse(path, wanted),
+            "hyper_connection.count": 4,
+            "hyper_connection.sinkhorn_iterations": 20,
+        },
+    )
+    assert pp.gguf_required_gb("/m/q.gguf", 4, 32768) > one
+
+
+def test_gguf_lora_count_fuses_expert_gate_and_up(tmp_path):
+    """The loader concatenates ffn_gate_exps and ffn_up_exps into gate_up_proj: one adapter input per expert."""
+    gguf = pytest.importorskip("gguf")
+    import numpy as np
+
+    hidden, inter, experts = 64, 32, 4
+    path = tmp_path / "moe.gguf"
+    writer = gguf.GGUFWriter(str(path), "qwen3moe")
+    writer.add_embedding_length(hidden)
+    for name, shape in (
+        ("token_embd.weight", (100, hidden)),
+        ("blk.0.ffn_gate_exps.weight", (experts, inter, hidden)),
+        ("blk.0.ffn_up_exps.weight", (experts, inter, hidden)),
+        ("blk.0.ffn_down_exps.weight", (experts, hidden, inter)),
+    ):
+        writer.add_tensor(name, np.zeros(shape, dtype = np.float16))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    sizes = pp.gguf_packed_sizes(str(path))
+    assert sizes["vocab"] == 100
+    assert sizes["lora_in_out"] == experts * ((hidden + 2 * inter) + (inter + hidden))
