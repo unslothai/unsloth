@@ -3020,6 +3020,27 @@ class TestLoopRePrompt:
 
         _shared_setup_4(exec_fn, loop)
 
+    @pytest.mark.parametrize(
+        "turn, prefilled",
+        [
+            ("<think>Let me check the docs. Is this option supported?</think>", False),
+            ("Let me check the docs. Is this option supported?", True),
+        ],
+    )
+    def test_reasoning_only_intent_ending_in_a_question_still_reprompts(self, turn, prefilled):
+        loop, exec_fn = _make_loop(
+            turns = [
+                [turn],
+                ['<tool_call>{"name":"web_search","arguments":{"query":"cats"}}</tool_call>'],
+                ["Here is the answer."],
+            ],
+            exec_results = ["result"],
+            nudge_tool_calls = True,
+            reasoning_prefilled = prefilled,
+        )
+
+        _shared_setup_4(exec_fn, loop)
+
     def test_prefilled_no_close_reasoning_intent_still_reprompts(self):
         loop, exec_fn = _make_loop(
             turns = [
@@ -3433,6 +3454,7 @@ class TestGGUFSafetensorsHealingParity:
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
+            assert shared_fn(asking, shown = False), f"missed a stall in reasoning: {asking!r}"
 
         # a question earlier in the turn is not the hand-off; the plan after it is the last word
         for plan in (

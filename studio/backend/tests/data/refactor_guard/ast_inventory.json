@@ -2297,7 +2297,7 @@
       "is_short_intent_without_action": {
         "decorators": [],
         "kind": "def",
-        "signature": "text: str"
+        "signature": "text: str, *, shown: bool=True"
       },
       "leading_bare_gemma_call_is_promotable": {
         "decorators": [],

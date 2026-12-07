@@ -198,12 +198,13 @@ NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 _ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
 
 
-def is_short_intent_without_action(text: str) -> bool:
+def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
     return (
         0 < len(stripped) < REPROMPT_MAX_CHARS
         # A nudge would answer the question for the user, and the model takes it as a yes (#21660).
-        and _ENDS_WITH_QUESTION.search(stripped) is None
+        # A question left in private reasoning reached no one, so that stall is still nudged.
+        and not (shown and _ENDS_WITH_QUESTION.search(stripped))
         and INTENT_SIGNAL.search(stripped) is not None
     )
 
