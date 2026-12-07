@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes' fused 4-bit matmul for small decode batches: on ROCm only for the measured gfx1151 (2 to 384 rows,
+"""bitsandbytes' fused 4-bit matmul for small decode batches: on ROCm only for the measured gfx1151 (2 to 512 rows,
 where bitsandbytes itself fuses), matched by arch name (ROCm reports gfx versions as capabilities), bf16 included,
 UNSLOTH_BNB_GEMM_4BIT=0 off."""
 
@@ -590,15 +590,15 @@ def _rocm_rule(
 
 
 @pytest.mark.parametrize("arch", ["gfx1151", "gfx1151:sramecc-:xnack-"])
-def test_gfx1151_rule_follows_bitsandbytes_up_to_384_rows(monkeypatch, arch):
-    # bitsandbytes 0.51 fuses there and wins up to 384 rows; 0.50 fuses only up to 8 and dequantizes slower than
+def test_gfx1151_rule_follows_bitsandbytes_up_to_512_rows(monkeypatch, arch):
+    # bitsandbytes 0.51 fuses there and wins up to its 512-row cap; 0.50 fuses only up to 8 and dequantizes slower than
     # Unsloth above that, so its own choice decides.
-    assert _rocm_rule(monkeypatch, arch) == (384, True, True)
-    assert U._BNB_GEMM_4BIT_MAX_ROWS >= 384
+    assert _rocm_rule(monkeypatch, arch) == (512, True, True)
+    assert U._BNB_GEMM_4BIT_MAX_ROWS >= 512
 
 
 def test_gfx1151_forced_fuses_every_shape(monkeypatch):
-    assert _rocm_rule(monkeypatch, "gfx1151", env = "1") == (384, True, False)
+    assert _rocm_rule(monkeypatch, "gfx1151", env = "1") == (512, True, False)
 
 
 @pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942:sramecc+:xnack-"])
@@ -623,8 +623,8 @@ def test_cuda_rules_unchanged_by_the_rocm_rule():
         (2, True, True),
         (16, True, True),
         (17, True, True),  # above the old 16-row limit
-        (384, True, True),
-        (385, True, False),  # above the measured crossover: never asked
+        (512, True, True),
+        (513, True, False),  # above bitsandbytes' own cap: never asked
         (17, False, False),  # bitsandbytes 0.50 would dequantize: Unsloth does
         (8, False, False),
     ],
@@ -643,7 +643,7 @@ def test_gfx1151_rows_and_bitsandbytes_choice(monkeypatch, rows, picks, ok):
         assert (
             bool(U._bnb_gemm_4bit_ok(_X(rows, 2560, torch.bfloat16), W, _state(9728, 2560))) is ok
         )
-    assert asked == ([rows] if rows <= 384 else [])
+    assert asked == ([rows] if rows <= 512 else [])
 
 
 def test_bitsandbytes_choice_honours_its_row_cap(monkeypatch):

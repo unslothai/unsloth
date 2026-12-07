@@ -1679,9 +1679,9 @@ def _gemv_rows_cap(device):
 
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
-# gfx1151 (ROCm): bitsandbytes 0.51 fuses 2 to 512 rows there and beats dequantize + GEMM up to 384 (Qwen3-4B / 8B
-# projections, bf16 and fp16; 2x+ to 64 rows, about even at 512); 0.50 fuses only up to 8 rows and dequantizes the rest
-# about 2x slower than Unsloth, so follow bitsandbytes' fused-or-dequantize choice there.
+# gfx1151 (ROCm): bitsandbytes 0.51 fuses 2 to 512 rows (its own cap) and beats dequantize + GEMM there (Qwen3-4B / 8B
+# projections, bf16 and fp16; 2x+ to 64 rows, 1.8x for 8B at 512, 4B bf16 5% slower at 512 only); 0.50 fuses only up
+# to 8 rows and dequantizes the rest about 2x slower than Unsloth, so follow bitsandbytes' choice there.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
 # fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
 # sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
@@ -1697,7 +1697,7 @@ _BNB_GEMM_4BIT_ARCH_RULES = {
 }
 _BNB_GEMM_4BIT_SM89_MAX_GBS = 400
 _BNB_GEMM_4BIT_ARCHS = set(_BNB_GEMM_4BIT_ARCH_RULES)
-_BNB_GEMM_4BIT_ROCM_RULE = (384, True, True)
+_BNB_GEMM_4BIT_ROCM_RULE = (512, True, True)
 # UNSLOTH_BNB_GEMM_4BIT=1 on any other arch.
 _BNB_GEMM_4BIT_OTHER_RULE = (16, True, False)
 _BNB_GEMM_4BIT_MAX_ROWS = max(

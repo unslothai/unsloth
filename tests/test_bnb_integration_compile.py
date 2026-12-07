@@ -127,7 +127,7 @@ def _dynamo_traces_params4bit():
 
 def _eager_rows_on_bnb(bsz):
     """Eager rows that may run bitsandbytes' fused matmul while compiled code dequantizes, so the two agree to
-    rounding only: each arch rule's rows (gfx1151 2-384)."""
+    rounding only: each arch rule's rows (gfx1151 2-512)."""
     device = torch.device(DEVICE)
     if not (
         2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
