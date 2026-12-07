@@ -4274,6 +4274,9 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
         or not weight.is_floating_point()
         or weight.dtype in _FP8_DTYPES
         or getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
+        # _weight stands a meta tensor in for packed NVFP4 (its uint8 codes live in weight_packed).
+        or _is_nvfp4_linear(base)
+        or weight.is_meta
     ):
         return "a quantized or already distributed lm_head"
     if base.bias is not None:

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 import os
 import re
 import sqlite3
@@ -406,3 +407,91 @@ def test_the_review_lists_chats_in_the_managed_codex_home(codex_home, client):
     from utils.paths import auth_root
     _rollout(auth_root() / "agents" / "codex", sid = "launched")
     assert sum(p["chats"] for p in client.get("/api/import/codex/projects").json()) == 1
+
+
+def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(
+    claude_home, codex_home, client
+):
+    from core import agents_md
+    from storage import mcp_servers_db
+
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_text("Always answer in haiku.\n")
+    files = {"command": "npx", "args": ["-y", "server-files", "/tmp"], "env": {"TOKEN": "x"}}
+    docs = {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer y"}}
+    servers = {"files": {"type": "stdio", **files}, "docs": {"type": "http", **docs}}
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    preview = client.get("/api/import/claude/setup").json()
+    assert preview["instructions"]["path"].endswith("CLAUDE.md")
+    assert preview["instructions"]["imported"] is False
+    found = {(s["name"], s["local"], s["added"]) for s in preview["mcpServers"]}
+    assert found == {("files", True, False), ("docs", False, False)}
+
+    def run():
+        request = {"chats": False, "instructions": True, "mcpServers": ["files", "docs"]}
+        body = client.post("/api/import/claude", json = request).json()
+        return body["new_chats"], body["instructions_added"], body["mcp_servers_added"]
+
+    assert run() == (0, True, 2)
+    assert "Always answer in haiku." in agents_md.read_memory()
+    servers = {s["display_name"]: s for s in mcp_servers_db.list_servers()}
+    assert servers["files"]["url"] == "npx -y server-files /tmp"
+    assert json.loads(servers["files"]["headers_json"]) == {"TOKEN": "x"}
+    assert not servers["files"]["is_enabled"] and not servers["docs"]["is_enabled"]
+    assert run() == (0, False, 0)
+    assert agents_md.read_memory().count("haiku") == 1
+    assert _thread(claude.SOURCE, "s1") is None
+    assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True
+
+    codex_home.mkdir(parents = True, exist_ok = True)
+    (codex_home / "AGENTS.md").write_text("Prefer small diffs.")
+    (codex_home / "config.toml").write_text(
+        '[mcp_servers.repl]\ncommand = "node"\nargs = ["repl.js"]\n\n'
+        '[mcp_servers.off]\ncommand = "x"\nenabled = false\n'
+    )
+    codex_setup = client.get("/api/import/codex/setup").json()
+    assert [s["name"] for s in codex_setup["mcpServers"]] == ["repl"]
+    client.post("/api/import/codex", json = {"chats": False, "instructions": True})
+    memory = agents_md.read_memory()
+    assert all(
+        t in memory for t in ("Always answer in haiku.", "## From Codex", "Prefer small diffs.")
+    )
+
+
+def test_setup_imports_without_tomllib(tmp_path):
+    import subprocess
+    import sys
+
+    (tmp_path / "config.toml").write_text('[mcp_servers.repl]\ncommand = "node"\n')
+    code = (
+        "import sys; sys.modules['tomllib'] = sys.modules['tomli'] = None\n"
+        "from core.external_import import setup\n"
+        "assert setup.tomllib is None and setup.MCP_READERS['codex']() == []\n"
+    )
+    env = {**os.environ, "CODEX_HOME": str(tmp_path)}
+    cwd = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-c", code], cwd = cwd, env = env, check = True)
+
+
+def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
+    from storage import mcp_servers_db
+
+    _session(claude_home)
+    servers = {
+        n: {"command": "npx", "args": ["srv"], "env": {"KEY": n}} for n in ("prod", "staging")
+    }
+    (claude_home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    request = {"chats": False, "mcpServers": ["prod", "staging"]}
+    assert client.post("/api/import/claude", json = request).json()["mcp_servers_added"] == 2
+    assert sorted(s["display_name"] for s in mcp_servers_db.list_servers()) == ["prod", "staging"]
+
+
+def test_crlf_instructions_import_once(claude_home, client):
+    from core import agents_md
+
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_bytes(b"Line one.\r\nLine two.\r\n")
+    for _ in range(2):
+        client.post("/api/import/claude", json = {"chats": False, "instructions": True})
+    assert agents_md.read_memory().count("Line one.") == 1
+    assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True

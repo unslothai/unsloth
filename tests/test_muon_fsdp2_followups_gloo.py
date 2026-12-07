@@ -98,17 +98,18 @@ def _worker(rank, world, port, out, case):
             params = shard(_weights(torch.bfloat16))
             opt = M.UnslothMuon(_groups(params), lr = lr, weight_decay = 0.0)
             result["covered"] = SR.enable_bf16_stochastic_rounding(opt, verbose = False)
-            stacks = []
+            stacks, replicas = [], []
             if case.get("stack_bytes"):
                 M._MAX_STACK_BYTES = case["stack_bytes"]
-                original = M.zeropower_via_newtonschulz
+            original = M.zeropower_via_newtonschulz
 
-                def recording(G, *args, **kwargs):
-                    if G.ndim == 3:
-                        stacks.append(G.size(0))
-                    return original(G, *args, **kwargs)
+            def recording(G, *args, **kwargs):
+                if G.ndim == 3:
+                    stacks.append(G.size(0))
+                    replicas.append(M._replica_ranks())
+                return original(G, *args, **kwargs)
 
-                M.zeropower_via_newtonschulz = recording
+            M.zeropower_via_newtonschulz = recording
             start = [w.float() for w in _weights(torch.bfloat16)]
             for step in range(steps):
                 grads = _grads(step)
@@ -126,6 +127,7 @@ def _worker(rank, world, port, out, case):
             ]
             result["full"] = full
             result["stacks"] = stacks
+            result["replicas"] = replicas
         elif name == "graph_ids":
             params = shard(_weights(torch.float32))
             opt = M.UnslothMuon(_groups(params), lr = 0.02)
@@ -245,6 +247,13 @@ def test_rounded_expert_stacks_keep_the_stack_byte_cap():
     assert len(results[0]["stacks"]) == 2 * 50
     for kept, shape in zip(results[0]["kept"], SHAPES):
         assert kept > 0.7, (shape, results[0]["kept"])
+
+
+def test_rounded_expert_stacks_follow_the_owner_rule():
+    fsdp2 = _launch(2, dict(name = "sr", steps = 2))
+    hsdp = _launch(4, dict(name = "sr", steps = 2, hsdp = True))
+    assert fsdp2[0]["replicas"] and not any(fsdp2[0]["replicas"]), fsdp2[0]["replicas"]
+    assert hsdp[0]["replicas"] and all(hsdp[0]["replicas"]), hsdp[0]["replicas"]
 
 
 def test_expert_stacks_keep_stable_local_tensors():

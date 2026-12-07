@@ -287,7 +287,11 @@ from ._utils import (
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from ._frozen_prefix import install_frozen_prefix_skip
-from .float8_training import enable_fp8_lora, restore_fp8_lora_for_inference
+from .float8_training import (
+    enable_fp8_lora,
+    fp8_checkpoint_before_peft,
+    restore_fp8_lora_for_inference,
+)
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._uma_safetensors import is_integrated_unified_memory_gpu
 from ._lora_fold_generate import lora_fold_generate as _lora_fold_generate
@@ -7047,6 +7051,7 @@ class FastBaseModel:
         from ._utils import block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
 
+        fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
         with (
             fast_lora_init() as fast,

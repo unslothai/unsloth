@@ -277,7 +277,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.importExport.keepInSync",
     "settings.chat.importChats",
     "settings.chat.exportHistory",
-    "settings.chat.exportConversations",
+    "settings.importExport.exportChoose",
     "settings.data.fineTuneExport",
   ],
   knowledge: [],

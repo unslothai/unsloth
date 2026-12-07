@@ -66,6 +66,8 @@ def _compile_ttgir(
     consts = {"D": dim, "ROWS": qr._ROWS, "G": max(1, dim // 128)}
     if "TREE" in kernel.arg_names:
         consts["TREE"] = qr.explicit_lane_tree() if tree is None else tree
+    if "RN" in kernel.arg_names:
+        consts["RN"] = qr.exact_rounding_ptx()
     sig = {}
     for name in kernel.arg_names:
         if name in consts:

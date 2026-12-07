@@ -760,7 +760,6 @@ export const hi = {
     copyFailed: "कमांड कॉपी नहीं हो सका",
     copiedRunIt: "कमांड कॉपी हो गया। इसे Unsloth चला रहे कंप्यूटर के टर्मिनल में चलाएँ, फिर उच्च पर स्विच करें।",
     ownerOnly: "इसे सिर्फ़ मालिक ही Unsloth चला रहे कंप्यूटर से इंस्टॉल कर सकता है।",
-    windowsNote: "हर रीस्टार्ट के बाद एक एडमिनिस्ट्रेटर चरण चाहिए। MXC अभी प्रीव्यू है, सुरक्षा सीमा नहीं।",
     running: "सेट अप हो रहा है। Unsloth चला रहे कंप्यूटर पर पासवर्ड या एडमिनिस्ट्रेटर संकेत को मंज़ूरी दें…",
     succeeded: "OS सैंडबॉक्स तैयार है। सैंडबॉक्स उच्च चालू है।",
     stillUnavailable: "सेटअप पूरा हो गया, लेकिन OS सैंडबॉक्स अभी भी अपनी जाँच में पास नहीं हुआ।",
@@ -3539,6 +3538,16 @@ export const hi = {
       sourceUpdated: "{source} से {count} नए संदेश जोड़े गए।",
       sourceUpToDate: "{source} वार्तालाप पहले से अद्यतित हैं।",
       importedSourcePartial: "कुछ {source} वार्तालाप इंपोर्ट नहीं हो सके।",
+      importFromUnsloth: "किसी दूसरे Unsloth से आयात करें",
+      importFromUnslothDescription:
+        "किसी दूसरे Unsloth इंस्टॉल से चैट और प्रोजेक्ट मिलाएँ, जैसे कोई पुराना इंस्टॉल या किसी दूसरे कंप्यूटर से ली गई कॉपी।",
+      importFromUnslothDialogDescription:
+        "चैट और प्रोजेक्ट आपके मौजूदा डेटा के साथ कॉपी किए जाते हैं। वही फ़ोल्डर दोबारा आयात करने पर केवल नई चीज़ें जुड़ती हैं।",
+      importFromUnslothFolder: "Unsloth फ़ोल्डर",
+      importFromUnslothFolderHint:
+        "वह फ़ोल्डर जिसमें studio.db है, आम तौर पर दूसरे इंस्टॉल के होम फ़ोल्डर में .unsloth/studio।",
+      importFromUnslothFound: "इस कंप्यूटर पर मिला",
+      importFromUnslothChatCount: "{count} चैट",
       clearHistory: "चैट इतिहास साफ़ करें",
       clearHistoryDescription: "इस डिवाइस से चैट इतिहास हटाएं।",
       clearAction: "साफ़ करें",
@@ -4281,6 +4290,7 @@ export const hi = {
       advancedSettings: "उन्नत सेटिंग्स",
       defaultAdvancedSettings: "डिफ़ॉल्ट",
       nonDefaultAdvancedSettings: "{count} गैर-डिफ़ॉल्ट",
+      ggufQuant: "GGUF क्वांटाइज़ेशन",
     },
     datasetPicker: {
       noun: "डेटासेट",
@@ -4613,6 +4623,8 @@ export const hi = {
       drafterDraftSteps: "ड्राफ्ट टोकन",
       maxSteps: "अधिकतम स्टेप्स",
       epochs: "एपॉक",
+      modelDefaultsReplacedEdits:
+        "{model} के लिए अनुशंसित सेटिंग्स लागू की गईं। बदला गया: {fields}।",
       useMaxSteps: "अधिकतम स्टेप्स का उपयोग करें",
       useEpochs: "एपॉक का उपयोग करें",
       stepGuidancePass: "लगभग {steps} स्टेप्स, {batch} के प्रभावी बैच पर आपकी {rows} पंक्तियों का एक पूरा पास है।",

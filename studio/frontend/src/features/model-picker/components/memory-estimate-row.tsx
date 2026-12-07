@@ -275,6 +275,7 @@ export function MemoryEstimateRow({
   reclaimableGpuBytes,
   expanded,
   onExpandedChange,
+  loaded = false,
 }: {
   estimate: MemoryEstimate | null;
   loading: boolean;
@@ -301,6 +302,7 @@ export function MemoryEstimateRow({
   reclaimableGpuBytes?: number;
   expanded: boolean;
   onExpandedChange: (next: boolean) => void;
+  loaded?: boolean;
 }) {
   const contentId = useId();
   if (!estimate?.available) {
@@ -317,7 +319,7 @@ export function MemoryEstimateRow({
           {(singleMemoryPool
             ? [isUnifiedMemory ? "Unified" : "Shared"]
             : gpuCapacityGb > 0
-              ? ["GPU", "Total"]
+              ? ["GPU", "GPU+RAM"]
               : ["RAM"]
           ).map((label) => (
             <div
@@ -416,7 +418,7 @@ export function MemoryEstimateRow({
         />
         {singleMemoryPool || cpuOnly ? null : (
           <MemoryFigure
-            label="Total"
+            label="GPU+RAM"
             bytes={estimate.totalBytes}
             bounded={bounded}
             tone={MEMORY_VALUE_TONE[totalFit]}
@@ -506,7 +508,7 @@ export function MemoryEstimateRow({
           </p>
         ) : null}
       </div>
-      {advisory && (
+      {advisory && !(loaded && advisory.tone === "muted") && (
         <p
           data-memory-advisory=""
           className={`mt-1.5 text-pretty text-ui-12 leading-relaxed ${advisory.tone === "warn" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}

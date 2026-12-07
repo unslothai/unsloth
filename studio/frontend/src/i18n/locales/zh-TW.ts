@@ -802,8 +802,6 @@ export const zhTW = {
     copiedRunIt:
       "已複製指令。請在執行 Unsloth 的電腦上於終端機中執行，然後切換到「高」。",
     ownerOnly: "只有擁有者能在執行 Unsloth 的電腦上安裝。",
-    windowsNote:
-      "每次重新啟動後都需要一個系統管理員步驟。MXC 為預覽版，並非安全邊界。",
     running: "正在設定。請在執行 Unsloth 的電腦上核准密碼或系統管理員權限要求…",
     succeeded: "作業系統沙箱已就緒。沙箱「高」已開啟。",
     stillUnavailable: "設定已完成，但作業系統沙箱仍未通過檢查。",
@@ -3629,6 +3627,13 @@ export const zhTW = {
       sourceUpdated: "已從 {source} 新增 {count} 則訊息。",
       sourceUpToDate: "{source} 對話已是最新狀態。",
       importedSourcePartial: "部分 {source} 對話無法匯入。",
+      importFromUnsloth: "從另一個 Unsloth 匯入",
+      importFromUnslothDescription: "合併來自另一個 Unsloth 安裝的聊天和專案,例如較舊的版本或從另一台電腦複製的副本。",
+      importFromUnslothDialogDescription: "聊天和專案會複製到你現有內容旁邊。再次匯入同一個資料夾只會加入新的內容。",
+      importFromUnslothFolder: "Unsloth 資料夾",
+      importFromUnslothFolderHint: "包含 studio.db 的資料夾,通常是另一個安裝的主資料夾中的 .unsloth/studio。",
+      importFromUnslothFound: "在這台電腦上找到",
+      importFromUnslothChatCount: "{count} 個聊天",
       clearHistory: "清除聊天記錄",
       clearHistoryDescription: "從此裝置刪除聊天記錄。",
       clearAction: "清除",
@@ -4365,6 +4370,7 @@ export const zhTW = {
       advancedSettings: "進階設定",
       defaultAdvancedSettings: "預設值",
       nonDefaultAdvancedSettings: "{count} 項非預設值",
+      ggufQuant: "GGUF 量化",
     },
     datasetPicker: {
       noun: "資料集",
@@ -4678,6 +4684,8 @@ export const zhTW = {
       drafterDraftSteps: "草稿 token 數",
       maxSteps: "最大步數",
       epochs: "週期數",
+      modelDefaultsReplacedEdits:
+        "已套用 {model} 的建議設定。已取代：{fields}。",
       useMaxSteps: "使用最大步數",
       useEpochs: "使用週期數",
       stepGuidancePass: "在有效批次 {batch} 下，約 {steps} 步可完整走過一次你的 {rows} 列資料。",
