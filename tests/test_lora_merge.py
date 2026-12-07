@@ -196,3 +196,17 @@ def test_fp32_bias_follows_the_dense_weight():
     merged = model.merge_and_unload().q_proj
     assert merged.bias.dtype == merged.weight.dtype
     merged(torch.randn(2, merged.in_features, dtype = torch.bfloat16))
+
+
+def test_stochastic_safe_merge_keeps_lora_bias_dtype(monkeypatch):
+    from peft import LoraConfig, get_peft_model
+
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "stochastic")
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(64, 32, bias = True)).to(torch.bfloat16)
+    model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["0"], lora_bias = True))
+    for p in model.parameters():
+        p.data = p.data.to(torch.bfloat16)
+    merged = model.merge_and_unload(safe_merge = True)[0]
+    assert merged.weight.dtype == merged.bias.dtype == torch.bfloat16
+    merged(torch.randn(2, 64, dtype = torch.bfloat16))

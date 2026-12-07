@@ -156,6 +156,8 @@ def patch_peft_lora_merge() -> bool:
                     else:
                         dtype = weight.dtype
                         weight.data = upcast
+        bias = base._parameters.get("bias") if weight is not None else None
+        bias_dtype = None if bias is None else bias.dtype
         try:
             out = original_merge(self, *args, **kwargs)
         except BaseException:
@@ -169,6 +171,9 @@ def patch_peft_lora_merge() -> bool:
                 weight.data = _round(weight.data, dtype, key)
         elif densified and base.weight.dtype == torch.float32:
             base.weight.data = base.weight.data.to(dtype)
+        if bias_dtype is not None and base.bias is not None and base.bias.dtype != bias_dtype:
+            # PEFT < 0.21 safe_merge casts a lora_bias merge to the (float32 upcast) weight dtype.
+            base.bias.data = base.bias.data.to(bias_dtype)
         if densified and not self.merged_adapters:
             _restore_fp8(base)
         return out
