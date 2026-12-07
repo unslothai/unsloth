@@ -373,3 +373,11 @@ test("the Remote section exposes a Restart action and labels a new URL after it"
   const apiSource = readSrc("features/settings/api/remote-access.ts");
   assert.match(apiSource, /requestRemoteAccess\("\/restart"/);
 });
+
+test("a Restart from the old remote URL stops polling once the URL moves", () => {
+  assert.match(
+    REMOTE_SECTION_SOURCE,
+    /originRetired = operation === "restart" && next\.url !== status\?\.url;/,
+  );
+  assert.match(REMOTE_SECTION_SOURCE, /setPollEnabled\(!originRetired\)/);
+});

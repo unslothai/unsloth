@@ -283,10 +283,15 @@ export function RemoteAccessSection() {
     mutationEpoch.current += 1;
     pollSuppressed.current = true;
     setBusy(operation);
+    let originRetired = false;
     try {
-      applyStatus(await request());
+      const next = await request();
+      applyStatus(next);
       if (pausePollingAfterSuccess) {
         selfStopDisconnectExpected.current = true;
+        // The old connector answers for a short grace after a restart, so a poll would
+        // clear the expected disconnect and then keep polling a dead origin.
+        originRetired = operation === "restart" && next.url !== status?.url;
       }
     } catch {
       // Polling resumes below and reconciles the visible state.
@@ -294,7 +299,7 @@ export function RemoteAccessSection() {
       setBusy(null);
       pollSuppressed.current = false;
       // A tunnel stop latches polling off; any later action means the origin is reachable.
-      setPollEnabled(true);
+      setPollEnabled(!originRetired);
       setPollRevision((revision) => revision + 1);
     }
   };
@@ -358,7 +363,7 @@ export function RemoteAccessSection() {
               size="sm"
               variant="outline"
               onClick={restart}
-              disabled={actionDisabled}
+              disabled={actionDisabled || Boolean(status?.blockReason)}
             >
               {busy === "restart" ? "Restarting…" : "Restart"}
             </Button>

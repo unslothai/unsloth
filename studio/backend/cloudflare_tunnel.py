@@ -1042,24 +1042,36 @@ def handoff_studio_tunnel(
 def _restore_displaced_tunnel(tunnel) -> None:
     global _active_tunnel
 
-    schedule = False
-    stop_now = False
+    restored = False
     with _active_lock:
-        if tunnel in _detached_tunnels:
-            _detached_tunnels.remove(tunnel)
-        if _shutdown_requested:
-            stop_now = True
-        elif _tunnel_state == "online" and _active_tunnel is not None and _tunnel_url:
-            schedule = True
-        else:
+        if tunnel not in _detached_tunnels:
+            # a Stop took it and stops it
+            return
+        _detached_tunnels.remove(tunnel)
+        url = getattr(tunnel, "url", None)
+        if (
+            _accepting_starts
+            and not _shutdown_requested
+            and _active_tunnel is None
+            and _tunnel_state in {"off", "error"}
+            and not _tunnels_pending_stop_snapshot()
+            and isinstance(url, str)
+            and url
+        ):
             _active_tunnel = tunnel
-            url = getattr(tunnel, "url", None)
-            if isinstance(url, str) and url:
+            if hasattr(tunnel, "_publish_if_running"):
+                restored = tunnel._publish_if_running(lambda: _set_online_locked(url))
+            else:
                 _set_online_locked(url)
-    if stop_now:
-        tunnel.stop()
-    elif schedule:
+                restored = True
+            if not restored:
+                _active_tunnel = None
+    if not restored:
         _schedule_handoff_close(tunnel)
+        return
+    # it may have exited while detached, when its exit callback ignored it
+    if hasattr(tunnel, "is_running") and not tunnel.is_running():
+        _active_tunnel_exited(tunnel)
 
 
 def _schedule_handoff_close(tunnel) -> None:

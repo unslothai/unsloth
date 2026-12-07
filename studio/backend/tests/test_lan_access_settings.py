@@ -64,15 +64,12 @@ def stored_settings(monkeypatch):
     )
     monkeypatch.setattr(studio_db, "upsert_app_settings", stored.update)
     # Tests call refresh_automatic_lan_access directly; do not start the poller mid-test.
-    monkeypatch.setattr(lan_settings, "_ensure_automatic_address_refresh", lambda app: None)
-    # A previous test's Stop leaves the poller latched off.
-    lan_settings._address_refresh_stop.clear()
-    lan_settings._automatic_refresh_generation = 0
-    lan_settings._automatic_refresh_token = None
-    lan_settings._address_refresh_thread = None
+    monkeypatch.setattr(lan_settings, "_ensure_address_poller_locked", lambda app: None)
+    lan_settings._address_poller_stop = None
     lan_settings._unbindable_addresses.clear()
     yield stored
-    lan_settings._stop_automatic_address_refresh()
+    with lan_settings._management_lock:
+        lan_settings._stop_address_poller_locked()
     lan_access.stop_lan_listener()
     lan_access.clear_lan_listener_error()
     # drain watchers are daemon threads that outlive the test; reset the shared counter
@@ -1928,7 +1925,7 @@ def test_automatic_refresh_restarts_only_when_a_new_address_appears(monkeypatch)
     )
     monkeypatch.setattr(
         lan_settings,
-        "restart_lan_access",
+        "_restart_lan_access_locked",
         lambda _app: restarts.append(True) or {"state": "online"},
     )
     # Nothing is listening on the new address; a real probe would only add a timeout.
@@ -1965,7 +1962,7 @@ def test_automatic_refresh_leaves_chosen_addresses_and_wildcard_launches_alone(
     )
     monkeypatch.setattr(
         lan_settings,
-        "restart_lan_access",
+        "_restart_lan_access_locked",
         lambda _app: restarts.append(True) or {"state": "online"},
     )
 
@@ -1998,7 +1995,7 @@ def test_automatic_refresh_leaves_a_healthy_listener_when_the_new_port_is_busy(m
     )
     monkeypatch.setattr(
         lan_settings,
-        "restart_lan_access",
+        "_restart_lan_access_locked",
         lambda _app: restarts.append(True) or {"state": "online"},
     )
     # The address showed up, but another process already owns this port there.
@@ -2031,7 +2028,7 @@ def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bin
     )
     monkeypatch.setattr(
         lan_settings,
-        "restart_lan_access",
+        "_restart_lan_access_locked",
         lambda _app: restarts.append(True) or {"state": "online"},
     )
     monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
@@ -2048,12 +2045,11 @@ def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bin
 
 
 def test_a_pending_automatic_refresh_cannot_undo_stop(monkeypatch):
-    """Stop that lands after a poll chose to restart must leave the listener off."""
+    """Stop that lands while a poll waits for the lock must leave the listener off."""
     app = _app()
     running = {"on": True}
     starts = []
-    entered = threading.Event()
-    real_restart = lan_settings.restart_lan_access
+    probed = threading.Event()
 
     def status(_app):
         online = running["on"]
@@ -2066,27 +2062,18 @@ def test_a_pending_automatic_refresh_cannot_undo_stop(monkeypatch):
             "error": None,
         }
 
-    def blocked_restart(target):
-        if threading.current_thread() is lan_settings._address_refresh_thread:
-            entered.set()
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and not lan_settings._address_refresh_stop.is_set():
-                time.sleep(0.01)
-        return real_restart(target)
+    def served(address, port):
+        probed.set()
+        return False
 
     monkeypatch.setattr(
         lan_access, "start_lan_listener", lambda *args, **kwargs: starts.append(True)
     )
     monkeypatch.setattr(
-        lan_access,
-        "stop_lan_listener",
-        lambda: running.__setitem__("on", False) or True,
+        lan_access, "stop_lan_listener", lambda: running.__setitem__("on", False) or True
     )
     monkeypatch.setattr(lan_settings, "lan_access_status", status)
-    # Without this, a restart that slips past Stop raises "server_not_running" before it
-    # reaches start_lan_listener, and the assertions below would pass for the wrong reason.
     monkeypatch.setattr(lan_settings, "_server_loop", lambda state: object())
-    monkeypatch.setattr(lan_settings, "restart_lan_access", blocked_restart)
     monkeypatch.setattr(
         lan_access,
         "detect_lan_addresses",
@@ -2102,21 +2089,46 @@ def test_a_pending_automatic_refresh_cannot_undo_stop(monkeypatch):
             "error": None,
         },
     )
-    monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
+    monkeypatch.setattr(lan_access, "_already_served", served)
 
-    def poll():
-        lan_settings._address_refresh_thread = threading.current_thread()
-        lan_settings.refresh_automatic_lan_access(app)
-
-    worker = threading.Thread(target = poll, name = "lan-access-address-refresh")
-    worker.start()
-    assert entered.wait(5), "refresh never reached restart"
-    stopped = lan_settings.stop_lan_access(app)
+    poller_stop = threading.Event()
+    lan_settings._address_poller_stop = poller_stop
+    result = {}
+    with lan_settings._management_lock:
+        worker = threading.Thread(
+            target = lambda: result.setdefault(
+                "ran", lan_settings.refresh_automatic_lan_access(app, poller_stop)
+            )
+        )
+        worker.start()
+        assert probed.wait(5), "refresh never probed the new address"
+        stopped = lan_settings.stop_lan_access(app)
     worker.join(5)
 
+    assert poller_stop.is_set()
+    assert result == {"ran": False}
     assert stopped["state"] == "off"
     assert starts == []
-    assert running["on"] is False
-    # A poll that runs after Stop must not treat the down listener as something to start.
     assert lan_settings.refresh_automatic_lan_access(app) is False
     assert starts == []
+
+
+def test_restart_refuses_a_blocked_listener_instead_of_stopping_it(monkeypatch):
+    app = _app()
+    stops = []
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {
+            "state": "online",
+            "can_start": False,
+            "can_stop": True,
+            "managed_by": "settings",
+            "block_reason": "admin_password_change_required",
+            "error": None,
+        },
+    )
+    monkeypatch.setattr(lan_access, "stop_lan_listener", lambda: stops.append(True) or True)
+    with pytest.raises(RuntimeError, match = "admin_password_change_required"):
+        lan_settings.restart_lan_access(app)
+    assert stops == []

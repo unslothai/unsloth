@@ -451,7 +451,7 @@ export function LanAccessSection() {
               size="sm"
               variant="outline"
               onClick={restart}
-              disabled={actionDisabled}
+              disabled={actionDisabled || Boolean(status?.blockReason)}
             >
               {busy === "restart" ? "Restarting…" : "Restart"}
             </Button>

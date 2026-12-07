@@ -391,6 +391,9 @@ def restart_remote_access(app_state) -> dict:
     )
 
     status = remote_access_status(app_state)
+    # can_stop ignores blocks so Stop always works; a restart would publish a new public URL
+    if status["block_reason"] is not None:
+        raise RuntimeError(status["block_reason"])
     if status["can_stop"] and status["state"] == "online" and status.get("url"):
         admission = capture_studio_tunnel_start_admission()
         if admission is None:
@@ -410,10 +413,12 @@ def restart_remote_access(app_state) -> dict:
         if url:
             logger.info("Secure link access via Cloudflare: %s", url)
             return remote_access_status(app_state)
-        # the old connector still carries this request: Stop would cut it off
+        # Never fall through to stop/start: the old connector may still carry this request,
+        # and a Stop or another restart that raced this one already decided the state.
         status = remote_access_status(app_state)
-        if status["state"] == "online":
+        if status["state"] in {"online", "error"}:
             raise RuntimeError(status["error"] or "cloudflared did not produce a URL")
+        return status
     if status["can_stop"]:
         stop_remote_access(app_state)
         _wait_until_remote_access(app_state, "off", "error")
