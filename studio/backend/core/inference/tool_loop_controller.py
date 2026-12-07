@@ -1485,7 +1485,7 @@ class ToolLoopController:
         return name
 
     def fill_empty_arguments(self, tool_calls: list) -> None:
-        """A finished name-only call (#21976) means `{}` when the tool requires nothing; #20468 did this for client tools."""
+        """Blank arguments become `{}` when the tool accepts an empty object (#21976)."""
         for call in tool_calls:
             function = call.get("function") if isinstance(call, Mapping) else None
             if not isinstance(function, dict):
@@ -1497,7 +1497,6 @@ class ToolLoopController:
                     function["arguments"] = "{}"
 
     def _call_schemas(self, tool_name: str) -> tuple[list, Any]:
-        """Declared schemas plus a deferred MCP tool's own spec (None when it is declared or unknown)."""
         extra_schema = None
         if (
             self._mcp_search
