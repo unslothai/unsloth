@@ -48,6 +48,8 @@ def _clean(monkeypatch):
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "0")
+    # the quota schedule these tests pin (an image load's eager race: test_diffusion_int8_cutlass_quick_race.py)
+    monkeypatch.setenv(cut.QUICK_RACE_ENV, "0")
     for d in _DICTS:
         d.clear()
     defer._reset_for_tests()
@@ -136,6 +138,15 @@ def _wait_state(*states, timeout = 10.0):
             return st
         time.sleep(0.01)
     raise AssertionError(f"deferred race stuck: {defer.status()}")
+
+
+def _idle_spell(monkeypatch):
+    before = defer.idle_seconds()
+    monkeypatch.setenv(defer.IDLE_ENV, "0")
+    with defer._COND:
+        defer._COND.notify_all()
+    _wait_state("done", "none")
+    monkeypatch.setenv(defer.IDLE_ENV, str(before))
 
 
 def _image_load(
@@ -235,6 +246,10 @@ def test_a_later_8192_row_call_races_the_16384_row_point_after_its_render(monkey
     assert table["ck|rows"] == {repr(_key()): [4224, 16384]}
     defer.render_end()
     defer.render_begin()
+    assert raced[2:] == []
+    defer.render_end()
+    _idle_spell(monkeypatch)
+    defer.render_begin()
     assert raced[2:] == [(64, 16384, False)]
     assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: 8, 16384: 2}
     assert g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
@@ -257,6 +272,7 @@ def test_the_16384_row_race_keeps_a_step_veto_made_while_it_waited(monkeypatch):
     a, w, xs, ws, bias = _call(16400)
     g8._huge_later(0, w, xs, ws, bias)
     defer.render_end()
+    _idle_spell(monkeypatch)
     defer.render_begin()
     assert raced[-1] == (64, 16384, False)
     assert g8._CUT_PLAN[0][_key()] == {512: None, 4224: None, 16384: 2}
@@ -1244,7 +1260,9 @@ def test_the_image_backend_hands_the_generation_cancel_to_the_wait(monkeypatch):
     from core.inference.diffusion import DiffusionBackend
 
     seen = []
-    monkeypatch.setattr(defer, "render_begin", lambda cancel = None: seen.append(cancel) or False)
+    monkeypatch.setattr(
+        defer, "render_begin", lambda cancel = None, key = None: seen.append(cancel) or False
+    )
     backend = object.__new__(DiffusionBackend)
     backend._lock = threading.RLock()
     backend._state = types.SimpleNamespace(cuda_graphs = (), bg_compile = None)
@@ -1253,7 +1271,7 @@ def test_the_image_backend_hands_the_generation_cancel_to_the_wait(monkeypatch):
         pass
     assert seen == [ev]
     src = __import__("inspect").getsource(DiffusionBackend.generate)
-    assert "self._int8_defer_render(cancel)" in src
+    assert "self._int8_defer_render(\n                cancel," in src
 
 
 def test_a_new_load_asks_again_for_a_16384_row_race_an_unload_dropped(monkeypatch):
@@ -1274,6 +1292,7 @@ def test_a_new_load_asks_again_for_a_16384_row_race_an_unload_dropped(monkeypatc
     defer.render_begin()
     g8._huge_later(0, w, xs, ws, bias)
     defer.render_end()
+    _idle_spell(monkeypatch)
     defer.render_begin()
     assert raced[2:] == [(64, 16384, False)] and g8._cutlass_tile(0, a, w, xs, ws, bias) == 2
     defer.render_end()

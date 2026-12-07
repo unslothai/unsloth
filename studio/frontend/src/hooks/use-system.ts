@@ -73,6 +73,8 @@ export interface SystemInfoResponse {
   checkpoint_quant_formats?: string[];
   /** Checkpoint kinds that load but run dequantized to 16-bit here ("fp8_rowwise"). Absent on older backends. */
   checkpoint_quant_dequant_only?: string[];
+  /** Full Finetuning can train in int8 here (NVIDIA 8.0+ and a Core with it). Absent on older backends. */
+  int8_full_finetuning?: boolean;
   /** Windows: an existing home older than the managed torch. Null or absent otherwise. */
   repair_recommendation?: RepairRecommendation | null;
   /** Whether group offload can stream torchao weights. Absent on older backends. */
@@ -99,6 +101,8 @@ export interface SystemInfoResponse {
     percent_used: number;
     process_used_mb: number;
     process_tree_used_mb?: number;
+    swap_total_gb?: number;
+    swap_used_gb?: number;
   };
   disk: {
     total_gb: number;

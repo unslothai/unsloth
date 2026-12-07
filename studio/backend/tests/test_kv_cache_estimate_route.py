@@ -99,6 +99,8 @@ def _call_route(
     swa_full: bool | None = None,
     no_mmproj_offload: bool | None = None,
     tensor_parallel: bool = False,
+    cache_type_kv: str | None = None,
+    caps: dict | None = None,
 ):
     """Drive the real handler with the quant already resolved to *path*."""
     monkeypatch.setattr(
@@ -112,14 +114,14 @@ def _call_route(
     monkeypatch.setattr(
         LlamaCppBackend,
         "probe_server_capabilities",
-        classmethod(lambda cls, *a, **k: {"mtp_token": mtp_token}),
+        classmethod(lambda cls, *a, **k: {"mtp_token": mtp_token, **(caps or {})}),
     )
     return asyncio.run(
         models_routes.get_kv_cache_estimate(
             repo_id = repo_id,
             quant = "Q4_K_M",
             n_ctx = n_ctx,
-            cache_type_kv = None,
+            cache_type_kv = cache_type_kv,
             n_parallel = n_parallel,
             speculative_type = speculative_type,
             spec_draft_n_max = spec_draft_n_max,
@@ -187,6 +189,41 @@ class TestMtpReserveFollowsTheLoader:
             speculative_type = "mtp",
         )
         assert out["spec_bytes"] and out["spec_bytes"] > 0
+
+    @pytest.mark.parametrize("confirmed", [True, False])
+    def test_the_draft_cache_follows_a_quantized_main_cache(self, monkeypatch, tmp_path, confirmed):
+        """Priced at the type the launch emits: mirrored only on a build with both draft cache flags."""
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", raising = False)
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
+        fields = dict(_PLAIN_GQA)
+        fields["nextn_predict_layers"] = 1
+        gguf = _write_gguf(tmp_path / "headed-Q4_K_M.gguf", fields)
+        caps = {"found": True}
+        if confirmed:
+            caps.update(spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = "-ctvd")
+        seen = []
+        real = LlamaCppBackend._estimate_mtp_overhead_bytes
+
+        def record(self, *args, **kwargs):
+            seen.append((kwargs.get("draft_cache_type_k"), kwargs.get("draft_cache_type_v")))
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(LlamaCppBackend, "_estimate_mtp_overhead_bytes", record)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: True)
+        )
+        out = _call_std_route(
+            monkeypatch,
+            path = gguf,
+            repo_id = "org/headed",
+            speculative_type = "mtp",
+            cache_type_kv = "q4_0",
+            caps = caps,
+        )
+        assert out["spec_bytes"]
+        assert seen and set(seen) == {("q4_0", "q4_0") if confirmed else (None, None)}, seen
 
     def test_ngram_costs_nothing(self, monkeypatch, tmp_path):
         """ngram drafts from generated text, so it holds no VRAM."""

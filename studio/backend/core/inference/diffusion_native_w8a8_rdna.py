@@ -59,7 +59,11 @@ def _tile_overrides(raw: Optional[str]) -> dict:
         return {}
 
 
-_CFG.update(_tile_overrides(os.environ.get(RDNA_TILES_ENV)))
+_OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
+_CFG.update(_OVERRIDES)
+_ROTQ_OVERRIDDEN = "rotq" in _OVERRIDES
+# 8 warps only from Triton 3.8: Triton 3.6 runs rotq 3-13% slower at 8 warps than at 4.
+_ROTQ_WARPS_FROM = ((3, 8), 8)
 # The per-row reduction tile is [BLOCK_M, ROWS_P2]; AMD WMMA layouts need both dims >= 16.
 _MIN_ROWS_P2 = 16
 
@@ -212,6 +216,27 @@ def _kernels() -> Optional[types.SimpleNamespace]:
     return types.SimpleNamespace(rotq_rows = rotq_rows, w8a8_mm = w8a8_mm, triton = triton)
 
 
+@lru_cache(maxsize = 1)
+def _triton_version() -> Optional[str]:
+    try:
+        import triton
+        return str(triton.__version__)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rotq_warps(version: Optional[str] = None) -> int:
+    """Warps for ``rotq_rows``; a speed knob only (same tile and K loop, bit-identical output)."""
+    if _ROTQ_OVERRIDDEN:
+        return int(_CFG["rotq"][2])
+    match = re.match(
+        r"(\d+)\.(\d+)", str(version if version is not None else _triton_version() or "")
+    )
+    if match and (int(match.group(1)), int(match.group(2))) >= _ROTQ_WARPS_FROM[0]:
+        return _ROTQ_WARPS_FROM[1]
+    return int(_CFG["rotq"][2])
+
+
 def _rotq_tile(k: int, group: int) -> Optional[tuple]:
     """(group width, groups per row, BLOCK_M, rows per program), or None if K does not fit."""
     g = int(group) if group else _QUANT_CHUNK
@@ -251,7 +276,8 @@ def _rotq_launch(x2: Any, group: int) -> tuple:
     if _STATE.get("broken"):
         return reference_rotq(x2, group)
     g, ng, bm, rows = tile
-    _, bk, warps, stages = _CFG["rotq"]
+    _, bk, _, stages = _CFG["rotq"]
+    warps = _rotq_warps()
     kern = _kernels()
     triton = kern.triton
     h = build_convrot_hadamard(g, device = x2.device, dtype = x2.dtype) if group else x2
@@ -540,6 +566,14 @@ def _probe(device: Any) -> Optional[str]:
     return None
 
 
+def _probe_oom(torch: Any, exc: BaseException) -> bool:
+    try:
+        from . import diffusion_rdna_int8_tile_race as race
+        return isinstance(exc, torch.cuda.OutOfMemoryError) or bool(race._is_oom(torch, exc))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def prepare(device: Any = None) -> bool:
     if rdna_triton_disabled():
         return False
@@ -574,6 +608,9 @@ def prepare(device: Any = None) -> bool:
                     why = _probe(key)
             except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
                 why = f"{type(exc).__name__}: {exc}"
+                if _probe_oom(torch, exc):
+                    # a full card is transient: the next call probes again
+                    return False
         devices[key] = why
         if why is None:
             ops = _ops()
