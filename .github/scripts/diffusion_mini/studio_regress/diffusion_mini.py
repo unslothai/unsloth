@@ -689,9 +689,11 @@ def compare_cell(family, cid, b, h, bdir, hdir, tier, tol) -> list:
             and br.get("r1", {}).get("sha") == br.get("r2", {}).get("sha"):
         flag("NONDET", "head r1 != r2 (same prompt and seed), base was deterministic")
     if "rb" in hr and "rb" in br and not hr["rb"].get("error") and not br["rb"].get("error"):
+        fb = br["rb"].get("files") or [None] * 2
+        fh_ = hr["rb"].get("files") or [None] * 2
+        if len(fh_) < len(fb):
+            flag("BATCH", f"batched request returned {len(fh_)} row(s) on head, {len(fb)} on base")
         for i, solo in ((0, "r1"), (1, "r3")):
-            fb = (br["rb"].get("files") or [None] * 2)
-            fh_ = (hr["rb"].get("files") or [None] * 2)
             if len(fb) <= i or len(fh_) <= i:
                 continue
             db = _maxdiff(_arr(bdir, family, cid, fb[i]), _arr(bdir, family, cid, br[solo]["files"][0]))
@@ -810,6 +812,11 @@ def compare_sides(before_dir, after_dir):
         if fr.get("rc") not in (0,) and (bfr or {}).get("rc") in (0,):
             flags.append({"family": fr["family"], "cell": "*", "flag": "ERROR",
                           "detail": f"head worker exit {fr.get('rc')} (base 0): see {fr['family']}.log"})
+        elif bfr and (fr.get("rc") != 0 or bfr.get("rc") != 0):
+            # a side did not complete: the cells it never ran were not compared
+            flags.append({"family": fr["family"], "cell": "*", "flag": "VOID_BUILD",
+                          "detail": f"worker exit head {fr.get('rc')}, base {bfr.get('rc')}: see {fr['family']}.log"})
+            void.append(fr["family"])
     # sig: which event (an IN_REQUEST of one kind on base does not hide another kind on head)
     babs = {(f["key"], f["flag"], f.get("sig", "")) for f in bd.get("absolute") or []}
     for f in hd.get("absolute") or []:
