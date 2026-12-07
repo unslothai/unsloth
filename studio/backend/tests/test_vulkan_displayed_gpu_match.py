@@ -48,6 +48,8 @@ def test_a_name_that_cannot_single_out_one_card_proves_nothing(monkeypatch):
     assert _marks([XTX], [XTX]) == [None]
     monkeypatch.setenv("DRI_PRIME", "1")
     assert _marks([XTX], [XTX]) == [True]
+    monkeypatch.setenv("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE", "0")
+    assert _marks([XTX], [XTX]) == [True]
     monkeypatch.setenv("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE", "1")
     assert _marks([XTX], [XTX]) == [None]
 

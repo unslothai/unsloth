@@ -7822,9 +7822,12 @@ def _vulkan_list_filtered() -> bool:
     of a displayed card's model: GGML_VK_VISIBLE_DEVICES, MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE,
     or a Mesa selector ending in "!" (DRI_PRIME, MESA_VK_DEVICE_SELECT), which keeps only the device
     it names. Without "!" Mesa only reorders."""
-    for name in ("GGML_VK_VISIBLE_DEVICES", "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"):
-        if str(os.environ.get(name) or "").strip():
-            return True
+    if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return True
+    # A Mesa boolean: "0", "n", "no", "f" and "false" leave every device exposed.
+    force = str(os.environ.get("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE") or "").strip().lower()
+    if force not in ("", "0", "n", "no", "f", "false"):
+        return True
     return any("!" in str(os.environ.get(name) or "") for name in ("DRI_PRIME", "MESA_VK_DEVICE_SELECT"))
 
 
