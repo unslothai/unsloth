@@ -1557,6 +1557,10 @@ if [ -n "$_studio_override" ]; then
     STUDIO_HOME="$(CDPATH= cd -P -- "$_studio_override" && pwd -P)" ||
         setup_fail 1 "Could not resolve $_studio_override_var=$_studio_override"
 else
+    if [ -z "${HOME:-}" ]; then
+        echo "ERROR: HOME is not set. Set HOME or UNSLOTH_STUDIO_HOME." >&2
+        setup_fail 1 "HOME is not set; set HOME or UNSLOTH_STUDIO_HOME"
+    fi
     STUDIO_HOME="$HOME/.unsloth/studio"
 fi
 
@@ -1819,7 +1823,8 @@ if [ -z "$STAGE_ROOT" ] && [ -x "$VENV_DIR/bin/python" ]; then
 fi
 
 _STUDIO_OWNED_MARKER=".unsloth-studio-owned"
-_LEGACY_STUDIO_HOME="$HOME/.unsloth/studio"
+# No HOME (a systemd unit without User=): no legacy home exists, so any STUDIO_HOME is custom.
+_LEGACY_STUDIO_HOME="${HOME:+$HOME/.unsloth/studio}"
 _studio_home_canon="$STUDIO_HOME"
 if [ -d "$_studio_home_canon" ]; then
     _studio_home_canon=$(CDPATH= cd -P -- "$_studio_home_canon" 2>/dev/null && pwd -P) \
@@ -1859,7 +1864,7 @@ _RUNTIME_ROOT_IS_CUSTOM="$_STUDIO_HOME_IS_CUSTOM"
 # Keyed on where runtimes land; staging excluded because STAGE_ROOT takes precedence.
 if [ -z "${STAGE_ROOT:-}" ] && [ -n "$_MASTER_ROOT" ]; then
     # Canonicalised like _MASTER_ROOT, or a symlinked $HOME reads as custom.
-    _rrc_legacy="$HOME/.unsloth"
+    _rrc_legacy="${HOME:+$HOME/.unsloth}"
     if [ -d "$_rrc_legacy" ]; then
         _rrc_canon=$(CDPATH= cd -P -- "$_rrc_legacy" 2>/dev/null && pwd -P) || _rrc_canon=""
         [ -z "$_rrc_canon" ] || _rrc_legacy="$_rrc_canon"
@@ -3013,7 +3018,7 @@ elif {
     # Only for astral's installer, which writes to ~/.local/bin. The pinned path already put its
     # own destination first, and prepending here would let a stale ~/.local/bin/uv shadow the
     # pinned uv we just verified, so the rest of setup would run the wrong one.
-    [ "$_SETUP_UV_PINNED_OK" = true ] || export PATH="$HOME/.local/bin:$PATH"
+    [ "$_SETUP_UV_PINNED_OK" = true ] || export PATH="${HOME:+$HOME/.local/bin:}$PATH"
     command -v uv &>/dev/null && USE_UV=true
 fi
 # No download (offline): the old uv on PATH still beats pip, as it did before the floor moved.
