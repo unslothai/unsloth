@@ -4955,6 +4955,11 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
+# Qwen3.8-Flash-Next (qwen4exp, not Qwen4) spilled onto the expert cache: q8_0 KV at the f16 Auto context
+# decoded 18% faster at depth 0 and no slower at 16K / 64K than f16 (RTX 4090, UD-Q2_K_XL), and it keeps
+# that context where f16 caps it for a larger micro-batch. "off" restores the f16 plans.
+_FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
+_FLASHNEXT_CACHE_KV_TYPE = "q8_0"
 
 
 def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
@@ -21149,6 +21154,21 @@ class LlamaCppBackend:
             ),
         )
 
+    def _flashnext_cache_kv_applies(self, model_path: Optional[str]) -> bool:
+        """A qwen4exp model outside the Qwen4 family (Qwen3.8-Flash-Next) whose spilled experts take the expert
+        cache (_moe_cache_all_moe, UNSLOTH_MOE_CACHE not off): it steps its Auto KV cache to q8_0."""
+        if _moe_switch(_FLASHNEXT_CACHE_KV_ENV) == "off" or _moe_switch(_MOE_CACHE_ENV) == "off":
+            return False
+        arch = getattr(self, "_architecture", None)
+        if arch is None:
+            try:
+                arch = (self._gguf_tensor_scan(model_path) or (None,))[0]
+            except Exception:
+                arch = None
+        if arch != _MOE_CACHE_ANY_SPILL_ARCH or self._is_qwen4_model(model_path):
+            return False
+        return self._moe_cache_all_moe(model_path)
+
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
         for the cache, else memory-mapped with it): Qwen4, gemma4 and, see _moe_cache_all_moe, any other MoE."""
@@ -29665,6 +29685,9 @@ class LlamaCppBackend:
                 # KV type the fit stepped to (None: unchanged); bound before the try for the except arm.
                 _kv_step_chosen: Optional[str] = None
                 _kv_step_base_types = (cache_type_kv, _scratch_cache_type_kv)
+                # Flash-Next stepped to q8_0 by _FLASHNEXT_CACHE_KV_ENV, its Auto context held at the f16 one.
+                _flashnext_kv_stepped = False
+                _flashnext_ctx_cap = 0
                 # Probed GPUs reporting total 0: a pool shared with host RAM (APU, iGPU, SoC).
                 _shared_pool_gpus: set[int] = set()
                 _metal_alongside_shortfall: Optional[tuple[int, int]] = None
@@ -32209,6 +32232,14 @@ class LlamaCppBackend:
                                                     _f(), _QWEN4_SPILL_CTX_CAP
                                                 )
                                             )
+                                        if _flashnext_ctx_cap:
+                                            # The q8_0 step keeps the f16 Auto context; the halved KV goes to the expert cache.
+                                            # Read live: the raise below lifts it to replay main's f16 decision.
+                                            _spilled_moe_ctx_at = lambda _f = _spilled_moe_ctx_at: (
+                                                min(_f(), _flashnext_ctx_cap)
+                                                if _flashnext_ctx_cap
+                                                else _f()
+                                            )
                                         _moe_ctx = _spilled_moe_ctx_at()
                                         if _moe_ctx > effective_ctx:
                                             if not quiet:
@@ -32427,8 +32458,31 @@ class LlamaCppBackend:
                                 )
                             ):
                                 _qwen4_cliff_cap = True
+                            if (
+                                _kv_step_chosen is None
+                                and not explicit_ctx
+                                and _kv_step_spilled.get(None)
+                                and _FLASHNEXT_CACHE_KV_TYPE in _kv_step_types
+                                and self._flashnext_cache_kv_applies(model_path)
+                            ):
+                                _flashnext_f16_ctx = dict(_kv_step_reaches).get("f16", 0)
+                                _flashnext_q8_ctx = _kv_step_reach(_FLASHNEXT_CACHE_KV_TYPE)
+                                if (
+                                    _flashnext_f16_ctx > 0
+                                    and _flashnext_q8_ctx >= _flashnext_f16_ctx
+                                ):
+                                    _kv_step_chosen = _FLASHNEXT_CACHE_KV_TYPE
+                                    _flashnext_kv_stepped = True
+                                    _flashnext_ctx_cap = _flashnext_f16_ctx
+                                    logger.info(
+                                        f"KV cache stepped to {_kv_step_chosen} (K and V) at the f16 Auto "
+                                        f"context {_flashnext_f16_ctx:,}: this model's experts spill to "
+                                        "the expert cache, which takes the VRAM the smaller KV cache "
+                                        f"frees ({_FLASHNEXT_CACHE_KV_ENV}=off keeps f16)."
+                                    )
                             if _kv_step_chosen is not None:
                                 cache_type_kv = _scratch_cache_type_kv = _kv_step_chosen
+                            if _kv_step_chosen is not None and not _flashnext_kv_stepped:
                                 _kv_step_why = ", ".join(
                                     f"{_t} plans {_c:,}" for _t, _c in _kv_step_reaches
                                 )
@@ -33827,36 +33881,6 @@ class LlamaCppBackend:
                         # Experts the larger compute buffer evicts are served by the expert cache, at
                         # about the same decode hit rate, so its residency loss is not a decode loss.
                         _cache_switch_now = _moe_switch(_MOE_CACHE_ENV)
-                        _cache_holds_experts = bool(
-                            _moe_ub_switch == "auto"
-                            and _share_after is not None
-                            and _share_before is not None
-                            and _cache_switch_now != "off"
-                            and self._moe_cache_auto_eligible(
-                                caps = server_caps,
-                                gpu_memory_mode = gpu_memory_mode,
-                                use_fit = use_fit,
-                                experts_on_host = _moe_experts_on_host,
-                                discrete_gpu = _moe_spill_discrete_gpu,
-                                gpu_indices = gpu_indices,
-                                detected_gpus = _detected_gpus,
-                                is_vulkan_backend = is_vulkan_backend,
-                                tensor_parallel = tensor_parallel,
-                                extra_args = extra_args,
-                                env = os.environ,
-                            )
-                            and _moe_cache_share_admits(
-                                _share_after,
-                                drafter = _mtp_will_engage,
-                                switch = _cache_switch_now,
-                                any_spill = self._moe_cache_on_any_spill(model_path),
-                            )
-                        )
-                        _cache_room_rule = bool(
-                            _cache_holds_experts
-                            and _moe_switch(_MOE_UB_CACHE_ROOM_ENV) != "off"
-                            and self._moe_cache_on_any_spill(model_path)
-                        )
 
                         def _room_keeps(after: Optional[float], ub: int) -> bool:
                             # Never takes a spilled MTP below its floor: MTP is worth more decode than the raise.
@@ -33873,32 +33897,73 @@ class LlamaCppBackend:
                                 and not _spill_mtp_below_floor(_share_before)
                             )
 
-                        _cache_serves_raise = bool(
-                            _cache_holds_experts
-                            and _full_fits
-                            and (
-                                _room_keeps(_share_after, _spill_n_ubatch)
-                                if _cache_room_rule
-                                else _share_after
-                                >= _MOE_SPILL_CACHE_MIN_KEPT_LEGACY * _share_before
+                        def _raise_gates() -> tuple[bool, bool, bool, bool]:
+                            """The expert-cache gates on the raise at the current shares (and KV type)."""
+                            holds = bool(
+                                _moe_ub_switch == "auto"
+                                and _share_after is not None
+                                and _share_before is not None
+                                and _cache_switch_now != "off"
+                                and self._moe_cache_auto_eligible(
+                                    caps = server_caps,
+                                    gpu_memory_mode = gpu_memory_mode,
+                                    use_fit = use_fit,
+                                    experts_on_host = _moe_experts_on_host,
+                                    discrete_gpu = _moe_spill_discrete_gpu,
+                                    gpu_indices = gpu_indices,
+                                    detected_gpus = _detected_gpus,
+                                    is_vulkan_backend = is_vulkan_backend,
+                                    tensor_parallel = tensor_parallel,
+                                    extra_args = extra_args,
+                                    env = os.environ,
+                                )
+                                and _moe_cache_share_admits(
+                                    _share_after,
+                                    drafter = _mtp_will_engage,
+                                    switch = _cache_switch_now,
+                                    any_spill = self._moe_cache_on_any_spill(model_path),
+                                )
                             )
-                        )
-                        _all_moe_raise_ok = bool(
-                            not _cache_serves_raise
-                            and _moe_ub_switch == "auto"
-                            and _full_fits
-                            and _share_after is not None
-                            and _share_before is not None
-                            and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT_LEGACY * _share_before
-                            and self._moe_cache_all_moe(model_path)
-                            and _moe_cache_share_admits(
-                                _share_after,
-                                drafter = _mtp_will_engage,
-                                switch = _cache_switch_now,
-                                all_moe = True,
-                                min_share = self._moe_cache_all_min_share(model_path),
+                            room = bool(
+                                holds
+                                and _moe_switch(_MOE_UB_CACHE_ROOM_ENV) != "off"
+                                and self._moe_cache_on_any_spill(model_path)
                             )
-                        )
+
+                            serves = bool(
+                                holds
+                                and _full_fits
+                                and (
+                                    _room_keeps(_share_after, _spill_n_ubatch)
+                                    if room
+                                    else _share_after
+                                    >= _MOE_SPILL_CACHE_MIN_KEPT_LEGACY * _share_before
+                                )
+                            )
+                            all_moe_ok = bool(
+                                not serves
+                                and _moe_ub_switch == "auto"
+                                and _full_fits
+                                and _share_after is not None
+                                and _share_before is not None
+                                and _share_after >= _MOE_SPILL_CACHE_MIN_KEPT_LEGACY * _share_before
+                                and self._moe_cache_all_moe(model_path)
+                                and _moe_cache_share_admits(
+                                    _share_after,
+                                    drafter = _mtp_will_engage,
+                                    switch = _cache_switch_now,
+                                    all_moe = True,
+                                    min_share = self._moe_cache_all_min_share(model_path),
+                                )
+                            )
+                            return holds, room, serves, all_moe_ok
+
+                        (
+                            _cache_holds_experts,
+                            _cache_room_rule,
+                            _cache_serves_raise,
+                            _all_moe_raise_ok,
+                        ) = _raise_gates()
                         _raise_rides_cache = _cache_serves_raise and not (
                             _moe_spill_raise_keeps_experts(
                                 _share_before, _share_after, switch = _moe_ub_switch
@@ -33995,8 +34060,9 @@ class LlamaCppBackend:
                             _spilled_ctx_floor
                             and effective_ctx > _spilled_ctx_floor
                             and _share_before is not None
-                            # A stepped KV cache paid for this context, so the raise may not take it back.
-                            and _kv_step_chosen is None
+                            # A stepped KV cache paid for this context, so the raise may not take it back;
+                            # the Flash-Next step kept the f16 context, so it is re-judged below.
+                            and (_kv_step_chosen is None or _flashnext_kv_stepped)
                             # The cache serves the experts: a context cap buys no decode back.
                             and not _cache_room_rule
                         ):
@@ -34082,6 +34148,55 @@ class LlamaCppBackend:
                                         return _k, _raised
                                 return searched, None
 
+                            if _flashnext_kv_stepped:
+                                # Decide as main does, at f16: a capped raise keeps main's f16 plan.
+                                cache_type_kv, _scratch_cache_type_kv = _kv_step_base_types
+                                _flashnext_kept_cap, _flashnext_ctx_cap = _flashnext_ctx_cap, 0
+                                _flashnext_q8_gates = (
+                                    _share_before,
+                                    _share_after,
+                                    _full_fits,
+                                    _all_moe_raise_ok,
+                                )
+                                _flashnext_at = (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                )
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _pre_raise
+                                _share_before = (
+                                    _moe_resident_share_now() if _moe_ub_switch == "auto" else None
+                                )
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _full_raise
+                                _share_after = (
+                                    _moe_resident_share_now()
+                                    if _moe_ub_switch == "auto" and _share_before is not None
+                                    else None
+                                )
+                                _full_fits = _raise_fits_now()
+                                # Main's later cache completion reads this gate at f16.
+                                _all_moe_raise_ok = _raise_gates()[3]
+                                (
+                                    n_batch,
+                                    n_ubatch,
+                                    _effective_ubatch,
+                                    _compute_buffer_pipeline,
+                                    _compute_buffer_tensor,
+                                ) = _flashnext_at
                             if _reasoning_spill_floor:
                                 _kept_ctx, _floor_tup = _floor_raise_plan(_searched_ctx)
                                 if (
@@ -34130,6 +34245,26 @@ class LlamaCppBackend:
                                     ) = _floor_tup
                             else:
                                 _kept_ctx = _largest_raise_ctx()
+                            if _flashnext_kv_stepped:
+                                if _kept_ctx is not None and _kept_ctx < _searched_ctx:
+                                    # The raise above, priced at q8_0, could not keep the context either: main's capped f16 plan.
+                                    _kv_step_chosen = None
+                                    _flashnext_kv_stepped = False
+                                    logger.info(
+                                        f"KV cache: keeping f16; q8_0 does not keep the Auto context "
+                                        f"{_searched_ctx:,} with a larger micro-batch either."
+                                    )
+                                else:
+                                    cache_type_kv = _scratch_cache_type_kv = (
+                                        _FLASHNEXT_CACHE_KV_TYPE
+                                    )
+                                    _flashnext_ctx_cap = _flashnext_kept_cap
+                                    (
+                                        _share_before,
+                                        _share_after,
+                                        _full_fits,
+                                        _all_moe_raise_ok,
+                                    ) = _flashnext_q8_gates
                             if _kept_ctx is not None and _kept_ctx >= _searched_ctx:
                                 effective_ctx = _kept_ctx
                                 logger.info(
