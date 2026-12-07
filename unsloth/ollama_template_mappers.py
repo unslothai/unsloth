@@ -18,9 +18,12 @@ __all__ = [
 ]
 
 
+# Ollama closes a triple-quoted value at the first line break after the delimiter.
+_OLLAMA_SYSTEM_CUT_RE = re.compile(r'"""\s*[\r\n]')
+
+
 def _format_ollama_system_line(system_message):
-    # Ollama closes a triple-quoted value at the first line break after the delimiter.
-    if re.search(r'"""\s*[\r\n]', system_message):
+    if _OLLAMA_SYSTEM_CUT_RE.search(system_message):
         raise ValueError(
             'Unsloth: The system message has a line ending in """, which an Ollama Modelfile cannot hold.'
         )

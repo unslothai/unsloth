@@ -3536,7 +3536,11 @@ extra_eos_tokens = None,
         if default_system_message is not None:
             full_system = _escape_jinja_literal(system_part.replace("{SYSTEM}", default_system_message))
             if "{SYSTEM}" in system_part:
-                modelfile += "\n" + _format_ollama_system_line(default_system_message)
+                try:
+                    modelfile += "\n" + _format_ollama_system_line(default_system_message)
+                except ValueError as error:
+                    # Only the Ollama export loses the message; training with the Jinja template still works.
+                    logger.warning(f"{error} The Ollama Modelfile will not include it.")
             partial_system += "{% else %}"\
                 "{{ '" + full_system + "' }}"\
                 "{% set loop_messages = messages %}"\
