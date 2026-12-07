@@ -1403,6 +1403,43 @@ def test_oversized_scalar_fields_are_rejected(isolated_skills, field):
     assert record["valid"] is False and "1024" in record["error"]
 
 
+def test_user_invocable_false_is_kept_and_the_agent_still_sees_the_skill(
+    isolated_skills, monkeypatch
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = "user-invocable: false")
+    _write_skill(home, "agents", "plain")
+    roots = (("agents", home / ".agents" / "skills"),)
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/skills")
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    client = TestClient(app)
+
+    response = client.get("/api/skills")
+    assert response.status_code == 200
+    records = {r["name"]: r for r in response.json()}
+    assert records["helper"]["valid"] is True and records["helper"]["user_invocable"] is False
+    assert records["plain"]["user_invocable"] is None
+    assert client.get("/api/skills/helper").json()["user_invocable"] is False
+    assert "- helper: " in skills.format_skill_catalog(skills.enabled_skills())
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [('"false"', False), ("' True '", True), ("0", None), ("[]", None), ('"maybe"', None)],
+)
+def test_user_invocable_reads_quoted_booleans_and_ignores_other_values(
+    isolated_skills, value, expected
+):
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "helper", frontmatter = f"user-invocable: {value}")
+
+    record = next(r for r in skills.list_skills(home = home) if r["name"] == "helper")
+
+    assert record["valid"] is True and record.get("user_invocable") is expected
+
+
 def test_update_skill_rewrites_the_manifest_and_keeps_the_rest_of_its_frontmatter(isolated_skills):
     home, _ = isolated_skills
     folder = _write_skill(

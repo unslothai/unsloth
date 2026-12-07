@@ -132,6 +132,10 @@ export const es419 = {
     removeFromMessage: "Quitar del mensaje",
   },
   browser: {
+    lanGrant: {
+      title: "¿Permitir este sitio de la red privada?",
+      description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
+    },
     drafts: {
       title: "¿Descartar una página con texto escrito?",
       description:
@@ -1550,7 +1554,7 @@ export const es419 = {
       personalization: "Personalización",
       voice: "Voz",
       connections: "Conexiones",
-      data: "Datos",
+      data: "Datos y archivo",
       knowledge: "Conocimiento",
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
@@ -3102,6 +3106,14 @@ export const es419 = {
           "Abre un panel pequeño cuando llega tráfico de la API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carga del procesador en todos los núcleos.",
+        ramHint: "Memoria del sistema en uso, del total.",
+        swapHint: "Memoria movida al disco porque faltó RAM. Un uso intenso hace más lentos los modelos.",
+        vramHint: "Memoria de la GPU en uso, del total.",
+        gpuLoadHint: "Qué tan ocupada está la GPU.",
+        temperatureHint: "Temperatura de la GPU. Una tarjeta demasiado caliente se vuelve más lenta.",
+        powerHint: "Potencia que consume la GPU, respecto a su límite.",
         disk: "Disco",
         modelsDisk: "Disco de modelos",
         vram: "VRAM",
@@ -3953,7 +3965,7 @@ export const es419 = {
           "Se eliminarán permanentemente {count} chats archivados y sus mensajes. Esta acción no se puede deshacer.",
         deleting: "Eliminando...",
       },
-      title: "Datos",
+      title: "Datos y archivo",
       backToData: "Volver a Datos",
       exportFailed: "No se pudieron exportar los chats",
       description:
@@ -5484,6 +5496,8 @@ export const es419 = {
     sectionBundled: "Incluidas",
     sectionBundledHint: "Vienen con Unsloth. Solo lectura.",
     linked: "Enlace",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. El modelo puede cargar esta skill, pero no aparece en el menú @.",
     discardTitle: "¿Descartar los cambios?",
     discardDescription:
       "Los cambios en {name} que no se hayan guardado se perderán.",
@@ -6331,7 +6345,8 @@ export const es419 = {
     monitor: {
       dragHandleLabel:
         "Mover el monitor en vivo. Las teclas de flecha lo desplazan un poco; con doble clic se restablece.",
-      resizeHint: "Arrastra un borde o una esquina para cambiar el ancho. Doble clic lo restablece.",
+      dragHint: "Arrastra para mover. Doble clic para restablecer la posición.",
+      resizeHint: "Arrastra un borde o una esquina para cambiar el tamaño. Doble clic lo restablece.",
       reconnecting: "Reconectando...",
     },
   },

@@ -42,7 +42,6 @@ def is_this_install(db: Path) -> bool:
 
 
 def candidates() -> list[Path]:
-    """Studio folders on this machine besides the running one, for the import dialog to offer."""
     roots = [Path.home() / ".unsloth" / "studio"]
     found = []
     for root in roots:
@@ -74,7 +73,6 @@ def list_projects(home: Path) -> list[SourceProject]:
         }
         recents = SourceProject(None, "", [])
         for row in conn.execute("SELECT id, project_id FROM chat_threads ORDER BY created_at, id"):
-            # One database holds every chat, so a chat is addressed as <database>/<id>.
             projects.get(row["project_id"], recents).sessions.append(db / row["id"])
     return [p for p in (recents, *projects.values()) if p.sessions]
 

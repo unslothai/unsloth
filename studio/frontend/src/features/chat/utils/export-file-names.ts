@@ -2,10 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 const MAX_NAME = 80;
-// Names Windows refuses for a file whatever its extension, so "CON.txt" is refused too.
+// Windows refuses these names with any extension too ("CON.txt").
 const RESERVED = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
 
-/** A title as one path segment every OS accepts. */
 export function safeFileName(title: string, fallback = "chat"): string {
   const cleaned = title
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what gets stripped.
@@ -22,7 +21,6 @@ export function safeFileName(title: string, fallback = "chat"): string {
     : cleaned;
 }
 
-/** Zip paths for per-chat exports: titled files, a folder per project, numbered on collision. */
 export function zipEntryPaths(
   chats: Array<{ id: string; title: string; folder?: string | null }>,
   ext: string,

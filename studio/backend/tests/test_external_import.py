@@ -5,6 +5,7 @@ import base64
 import dataclasses
 import gc
 import json
+import os
 import weakref
 from pathlib import Path
 
@@ -1375,6 +1376,112 @@ def test_codex_reads_archived_rollouts_once(codex_home):
         "rollout-2026-09-22T12-00-00-a.jsonl",
         "rollout-2026-09-22T12-00-00-b.jsonl",
     ]
+
+
+def test_codex_finds_chats_unsloth_start_persisted(client, codex_home):
+    from utils.paths import auth_root
+
+    managed = auth_root() / "agents" / "codex"
+    _rollout(codex_home, sid = "mine")
+    _rollout(managed, cwd = "/Users/me/other", sid = "launched")
+    _rollout(managed, sid = "mine")
+
+    assert client.get("/api/import/codex/status").json()["available"] is True
+    body = client.post("/api/import/codex").json()
+    assert (body["projects"], body["chats"], body["new_chats"]) == (2, 2, 2)
+    assert {t["id"] for t in studio_db.list_chat_threads()} == {
+        thread_id_for(codex.SOURCE, "mine"),
+        thread_id_for(codex.SOURCE, "launched"),
+    }
+    again = client.post("/api/import/codex").json()
+    assert (again["chats"], again["new_chats"], again["messages"]) == (2, 0, 0)
+
+
+def test_codex_home_pointing_at_the_managed_home_counts_once(client, monkeypatch):
+    from utils.paths import auth_root
+
+    managed = auth_root() / "agents" / "codex"
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(managed))
+    _rollout(managed, sid = "launched")
+
+    assert client.get("/api/import/codex/status").json() == {"available": True, "chats": 1}
+    assert client.post("/api/import/codex").json()["chats"] == 1
+
+
+def test_codex_without_a_managed_home_lists_only_the_default_home(codex_home):
+    _rollout(codex_home, sid = "mine")
+    listed = []
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listed.append(home) or codex.SOURCE.list_projects(home),
+    )
+
+    assert run_import(source).new_chats == 1
+    assert listed == [codex_home]
+
+
+def _longer_rollout(home, mtime):
+    path = _rollout(home, sid = "mine")
+    _append(
+        path,
+        [
+            x_line("event_msg", {"type": "user_message", "message": "One more"}),
+            x_line(
+                "response_item",
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "One more"}],
+                },
+            ),
+        ],
+    )
+    os.utime(path, (mtime, mtime))
+
+
+@pytest.mark.parametrize("newer", ["managed", "default"])
+def test_codex_thread_in_both_homes_imports_the_newer_copy(codex_home, newer):
+    from utils.paths import auth_root
+
+    homes = {"managed": auth_root() / "agents" / "codex", "default": codex_home}
+    older = homes["default" if newer == "managed" else "managed"]
+    os.utime(_rollout(older, sid = "mine"), (1_000_000, 1_000_000))
+    _longer_rollout(homes[newer], 2_000_000)
+
+    summary = run_import(codex.SOURCE)
+    assert (summary.chats, summary.new_chats) == (1, 1)
+    assert "One more" in json.dumps(_messages(codex.SOURCE, "mine"))
+
+
+def test_codex_dangling_rollout_in_one_home_does_not_stop_the_import(client, codex_home):
+    from utils.paths import auth_root
+
+    _rollout(codex_home, sid = "mine")
+    gone = _rollout(auth_root() / "agents" / "codex", sid = "gone")
+    link = gone.with_name(gone.name.replace("gone", "dangling"))
+    link.symlink_to(gone.with_name("missing.jsonl"))
+
+    body = client.post("/api/import/codex").json()
+    assert (body["chats"], body["new_chats"]) == (2, 2)
+    assert [w.split(":")[0] for w in body["warnings"]] == [link.name]
+
+
+def test_claude_session_in_two_project_folders_keeps_the_longer_history(claude_home):
+    _session(claude_home, slug = "-Users-me-a")
+    _session(
+        claude_home,
+        slug = "-Users-me-b",
+        records = [
+            c_user("u1", "Fix the header"),
+            c_asst("a1", [{"type": "text", "text": "Fixed it."}], parent = "u1"),
+            c_user("u2", "And the footer", parent = "a1", ts = "2026-08-01T10:00:02Z"),
+            c_asst(
+                "a2", [{"type": "text", "text": "Done."}], parent = "u2", ts = "2026-08-01T10:00:03Z"
+            ),
+        ],
+    )
+    run_import(claude.SOURCE)
+    assert len(_messages(claude.SOURCE, "s1")) == 4
 
 
 def _continuation(home, name, thread, base_thread, cut, text):

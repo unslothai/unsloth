@@ -298,6 +298,16 @@ const TABS: TabDef[] = [
     icon: PersonalizationIcon,
   },
   {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: ArrowDataTransferHorizontalIcon,
+  },
+  {
+    id: "data",
+    labelKey: "settings.tabs.data",
+    icon: DatabaseSettingIcon,
+  },
+  {
     id: "sandbox",
     labelKey: "settings.tabs.sandbox",
     icon: ShieldCogIcon,
@@ -348,16 +358,6 @@ const TABS: TabDef[] = [
     icon: EnergyRectangleIcon,
   },
   {
-    id: "data",
-    labelKey: "settings.tabs.data",
-    icon: DatabaseSettingIcon,
-  },
-  {
-    id: "import-export",
-    labelKey: "settings.tabs.importExport",
-    icon: ArrowDataTransferHorizontalIcon,
-  },
-  {
     id: "library",
     labelKey: "shell.navigation.library",
     icon: LibrariesIcon,
@@ -401,7 +401,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.dataAccess",
-    ids: ["sandbox", "accounts", "data", "import-export", "library", "knowledge"],
+    ids: ["import-export", "data", "sandbox", "accounts", "library", "knowledge"],
   },
   { headingKey: null, ids: ["debugging", "about"] },
 ];
