@@ -3458,7 +3458,6 @@ class TestGGUFSafetensorsHealingParity:
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
             assert shared_fn(asking, shown = False), f"missed a stall in reasoning: {asking!r}"
 
-        # a question earlier in the turn is not the hand-off; the plan after it is the last word
         for plan in (
             "Should I search? I'll search the web now.",
             "What does the doc say? Let me check.",
