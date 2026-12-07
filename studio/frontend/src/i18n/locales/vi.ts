@@ -5408,6 +5408,8 @@ export const vi = {
     sectionBundled: "Đi kèm",
     sectionBundledHint: "Được cung cấp cùng Unsloth. Chỉ đọc.",
     linked: "Liên kết",
+    agentOnly: "Chỉ dành cho tác tử",
+    agentOnlyHint: "user-invocable: false. Mô hình có thể tải kỹ năng này, nhưng kỹ năng không xuất hiện trong menu @.",
     discardTitle: "Hủy bỏ thay đổi?",
     discardDescription: "Các chỉnh sửa chưa lưu của {name} sẽ bị mất.",
     discard: "Hủy bỏ",

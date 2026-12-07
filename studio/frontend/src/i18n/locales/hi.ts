@@ -5083,6 +5083,8 @@ export const hi = {
     sectionBundled: "बंडल्ड",
     sectionBundledHint: "Unsloth के साथ आते हैं। केवल पढ़ने के लिए।",
     linked: "लिंक",
+    agentOnly: "केवल एजेंट",
+    agentOnlyHint: "user-invocable: false. मॉडल इस कौशल को लोड कर सकता है, लेकिन यह @ मेनू में नहीं दिखाया जाता।",
     discardTitle: "बदलाव छोड़ दें?",
     discardDescription: "{name} में बिना सहेजे बदलाव खो जाएँगे।",
     discard: "छोड़ें",

@@ -5409,6 +5409,8 @@ export const tr = {
     sectionBundled: "Yerleşik",
     sectionBundledHint: "Unsloth ile birlikte gelir. Salt okunur.",
     linked: "Bağlantı",
+    agentOnly: "Yalnızca ajan",
+    agentOnlyHint: "user-invocable: false. Model bu beceriyi yükleyebilir, ancak @ menüsünde sunulmaz.",
     discardTitle: "Değişiklikler atılsın mı?",
     discardDescription:
       "{name} becerisinde kaydedilmemiş düzenlemeler kaybolacak.",

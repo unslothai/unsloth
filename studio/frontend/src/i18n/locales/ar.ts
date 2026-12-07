@@ -5072,6 +5072,8 @@ export const ar = {
     sectionBundled: "مضمّنة",
     sectionBundledHint: "تأتي مع Unsloth. للقراءة فقط.",
     linked: "رابط",
+    agentOnly: "للوكيل فقط",
+    agentOnlyHint: "user-invocable: false. يمكن للنموذج تحميل هذه المهارة، لكنها لا تظهر في قائمة @.",
     discardTitle: "هل تريد تجاهل التغييرات؟",
     discardDescription: "ستُفقد التعديلات غير المحفوظة على {name}.",
     discard: "تجاهل",

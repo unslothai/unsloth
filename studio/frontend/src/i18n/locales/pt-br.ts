@@ -5101,6 +5101,8 @@ export const ptBR = {
     sectionBundled: "Incluídas",
     sectionBundledHint: "Vêm com o Unsloth. Somente leitura.",
     linked: "Link",
+    agentOnly: "Somente agente",
+    agentOnlyHint: "user-invocable: false. O modelo pode carregar esta habilidade, mas ela não aparece no menu @.",
     discardTitle: "Descartar as alterações?",
     discardDescription: "As alterações não salvas em {name} serão perdidas.",
     discard: "Descartar",

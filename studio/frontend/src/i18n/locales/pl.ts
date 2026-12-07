@@ -5461,6 +5461,8 @@ export const pl = {
     sectionBundled: "Dołączone",
     sectionBundledHint: "Dostarczane z Unsloth. Tylko do odczytu.",
     linked: "Link",
+    agentOnly: "Tylko dla agenta",
+    agentOnlyHint: "user-invocable: false. Model może wczytać tę umiejętność, ale nie jest ona dostępna w menu @.",
     discardTitle: "Odrzucić zmiany?",
     discardDescription: "Niezapisane zmiany w {name} zostaną utracone.",
     discard: "Odrzuć",

@@ -5156,6 +5156,8 @@ export const fr = {
     sectionBundled: "Intégrées",
     sectionBundledHint: "Livrées avec Unsloth. Lecture seule.",
     linked: "Lien",
+    agentOnly: "Agent uniquement",
+    agentOnlyHint: "user-invocable: false. Le modèle peut charger cette compétence, mais elle n’est pas proposée dans le menu @.",
     discardTitle: "Abandonner les modifications ?",
     discardDescription: "Les modifications non enregistrées de {name} seront perdues.",
     discard: "Abandonner",

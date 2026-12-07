@@ -5152,6 +5152,8 @@ export const he = {
     sectionBundled: "מובנות",
     sectionBundledHint: "מגיעות עם Unsloth. קריאה בלבד.",
     linked: "קישור",
+    agentOnly: "לסוכן בלבד",
+    agentOnlyHint: "user-invocable: false. המודל יכול לטעון את המיומנות הזו, אבל היא לא מוצעת בתפריט @.",
     discardTitle: "לבטל את השינויים?",
     discardDescription: "עריכות ב-{name} שלא נשמרו יאבדו.",
     discard: "ביטול שינויים",

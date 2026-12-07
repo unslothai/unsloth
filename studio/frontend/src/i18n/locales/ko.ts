@@ -5059,6 +5059,8 @@ export const ko = {
     sectionBundled: "기본 제공",
     sectionBundledHint: "Unsloth와 함께 제공됩니다. 읽기 전용입니다.",
     linked: "링크",
+    agentOnly: "에이전트 전용",
+    agentOnlyHint: "user-invocable: false. 모델은 이 스킬을 불러올 수 있지만 @ 메뉴에는 표시되지 않습니다.",
     discardTitle: "변경 사항을 버릴까요?",
     discardDescription: "{name}의 저장되지 않은 변경 사항이 사라집니다.",
     discard: "버리기",

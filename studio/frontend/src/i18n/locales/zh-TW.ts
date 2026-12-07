@@ -5140,6 +5140,8 @@ export const zhTW = {
     sectionBundled: "內建",
     sectionBundledHint: "隨 Unsloth 提供。唯讀。",
     linked: "連結",
+    agentOnly: "僅限代理",
+    agentOnlyHint: "user-invocable: false。模型可以載入此技能，但它不會出現在 @ 選單中。",
     discardTitle: "要捨棄變更嗎？",
     discardDescription: "{name} 未儲存的編輯內容將會遺失。",
     discard: "捨棄",
