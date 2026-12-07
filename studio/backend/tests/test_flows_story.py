@@ -124,6 +124,28 @@ def test_compile_authored_graph():
     assert walk_check(m) == [] and "c1" not in scenes
 
 
+def test_a_story_that_opens_on_a_choice_a_scene_returns_to_starts_there():
+    nodes = [
+        N("start", "story.start", 0, title = "Hub", mode = "fixed"),
+        N("end", "story.ending", 50, title = "Done", kind = "good", text = "Bye."),
+        N("hub", "story.choice", 100, prompt = "Where to?", choices = ["Forest", "Leave"]),
+        N("forest", "story.scene", 200, lines = "Narrator: Trees."),
+    ]
+    edges = [
+        F("start", "next", "hub"),
+        F("hub", "choice_1", "forest"),
+        F("hub", "choice_2", "end"),
+        F("forest", "next", "hub"),
+    ]
+    doc = {"id": "f", "name": "Hub", "nodes": nodes, "edges": edges, "baked": {}}
+    m, _ = compile_story_report(doc)
+    StoryManifest.model_validate(m)
+    scenes = {s["id"]: s for s in m["scenes"]}
+    assert m["start"] == "hub"
+    assert [c["goto"] for c in scenes["hub"]["choices"]] == ["forest", "end"]
+    assert [c["goto"] for c in scenes["forest"]["choices"]] == ["forest", "end"]
+
+
 def test_baked_generated_story_wins_and_entry_points():
     doc = authored_doc()
     gen = repair_generated(_raw_story(), seed = 1)

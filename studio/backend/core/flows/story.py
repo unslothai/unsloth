@@ -528,6 +528,9 @@ def compile_authored(doc: dict, node_outputs: dict, warnings: list[str]) -> Opti
             s["next"] = None
             nxt["_merged"] = True
     targeted = {t for s in scenes if not s.get("_merged") for t in _targets(s)}
+    if start_node:
+        # Start is a way in too, or a choice the story opens on is dropped once a scene loops back.
+        targeted.add(succ.get((start_node["id"], "next")))
     scenes = [
         s for s in scenes if not (s.get("_choice") and s.get("_merged") and s["id"] not in targeted)
     ]
