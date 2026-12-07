@@ -67,6 +67,20 @@ def _active_branch(entries: list[dict]) -> list[dict]:
     return branch[::-1]
 
 
+def _fork(entries: list[dict], branch: list[dict]) -> int:
+    """Index of the branch's deepest entry with a sibling: /tree appends a new branch in place,
+    so the ledger re-bases there (``inherited``) instead of reading the switch as no new turns."""
+    children: dict = {}
+    for entry in entries:
+        if entry.get("id"):
+            parent = entry.get("parentId")
+            children[parent] = children.get(parent, 0) + 1
+    for index in range(len(branch) - 1, -1, -1):
+        if children.get(branch[index].get("parentId"), 0) > 1:
+            return index
+    return -1
+
+
 def _parts(message: dict) -> list[dict]:
     content = message.get("content")
     if isinstance(content, str):
@@ -106,7 +120,12 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             name = str(entry.get("name") or "")  # an empty name clears it
     turns = []
     calls: dict[str, dict] = {}
-    for entry in _active_branch(entries):
+    branch = _active_branch(entries)
+    fork = _fork(entries, branch)
+    inherited = 0
+    for index, entry in enumerate(branch):
+        if index == fork:
+            inherited = sum(1 for turn in turns if turn[2])
         message = entry.get("message")
         if entry.get("type") != "message" or not isinstance(message, dict):
             continue
@@ -132,7 +151,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         parts = _parts(message)
         calls.update((p["toolCallId"], p) for p in parts if p["type"] == "tool-call")
         turns.append((str(entry.get("id") or len(turns)), role, parts, stamp))
-    return linear_transcript(
+    transcript = linear_transcript(
         "pi",
         session_id,
         thread_id,
@@ -142,6 +161,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = created,
         updated_ms = updated,
     )
+    if fork >= 0:
+        transcript.revision = str(branch[fork]["id"])
+        transcript.inherited = inherited
+    return transcript
 
 
 SOURCE = Source(

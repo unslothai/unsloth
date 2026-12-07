@@ -348,6 +348,46 @@ def test_pi_imports_the_active_branch(monkeypatch, tmp_path):
     assert _texts(rows) == ["Hi", "file", "New reply"]
 
 
+def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "PI_CODING_AGENT_DIR")
+    path = home / "sessions" / "--Users-me-app--" / "2026-08-01T10-00-00-000Z_s1.jsonl"
+
+    def msg(eid, parent, role, text):
+        return {
+            "type": "message",
+            "id": eid,
+            "parentId": parent,
+            "message": {"role": role, "content": [{"type": "text", "text": text}]},
+        }
+
+    entries = [
+        {"type": "session", "version": 3, "id": "s1", "cwd": "/Users/me/app"},
+        msg("e1", None, "user", "Hi"),
+        msg("e2", "e1", "assistant", "Old reply"),
+    ]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    # /tree back to "Hi": a same-length replacement branch, then a longer one.
+    entries.append(msg("e3", "e1", "assistant", "New reply"))
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    assert "New reply" in _texts(_chat(pi.SOURCE, "s1")[1])
+    entries += [msg("e4", "e3", "user", "More"), msg("e5", "e4", "assistant", "Done")]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    entries += [
+        msg("e6", "e2", "user", "Back"),
+        msg("e7", "e6", "assistant", "A"),
+        msg("e8", "e7", "user", "B"),
+    ]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    texts = _texts(_chat(pi.SOURCE, "s1")[1])
+    assert sorted(texts) == sorted(
+        ["Hi", "Old reply", "New reply", "More", "Done", "Back", "A", "B"]
+    )
+
+
 def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
     (home / "tmp" / "app").mkdir(parents = True)

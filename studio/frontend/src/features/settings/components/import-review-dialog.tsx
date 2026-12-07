@@ -237,8 +237,10 @@ export function ImportReviewDialog({
   }, [open, source, mode]);
 
   const listed = projects ?? [];
-  // Chat apps keep no folders: their chats are one Recents entry, so there is no project list.
+  // Chat apps keep no folders: their chats are one Recents entry, picked by the chats row on
+  // import; customize has no chats row, so it lists that entry alone.
   const folders = listed.filter((p) => p.key !== "");
+  const projectRows = mode === "customize" ? listed : folders;
   const chosen = listed.filter((p) => !excluded.has(p.key));
   const chosenChats = chosen.reduce((sum, p) => sum + p.chats, 0);
   const label = source ? EXTERNAL_IMPORT_LABELS[source] : "";
@@ -454,7 +456,7 @@ export function ImportReviewDialog({
                 ) : null}
               </ItemRow>
             ) : null}
-            {folders.length > 0 ? (
+            {projectRows.length > 0 ? (
               <ItemRow
                 icon={
                   <HugeiconsIcon
@@ -464,7 +466,7 @@ export function ImportReviewDialog({
                   />
                 }
                 title={t("settings.importExport.projects", {
-                  count: folders.length,
+                  count: folders.length || projectRows.length,
                 })}
                 detail={t("settings.importExport.projectsDetail")}
                 info={t("settings.importExport.projectsInfo")}
