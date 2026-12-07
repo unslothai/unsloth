@@ -1334,12 +1334,16 @@ Invoke-Expression $m.Value
 
 
 @pytest.mark.skipif(PWSH is None, reason = "needs pwsh")
-@pytest.mark.parametrize("no_torch", [True, False])
-def test_a_no_torch_install_makes_no_inductor_cache(tmp_path, no_torch):
+@pytest.mark.parametrize("no_torch,denied", [(True, False), (False, False), (False, True)])
+def test_a_no_torch_install_makes_no_inductor_cache(tmp_path, no_torch, denied):
     """Chat-only setup created C:\\tc, and failed where the account cannot (#21398)."""
     ps = SETUP_PS1.read_text(encoding = "utf-8")
     block = _slice(ps, "$TorchCacheDir = $null", "$PinnedTorchIndexUrl = Get-PinnedTorchIndexUrl")
     cache = tmp_path / "tc"
+    if denied:
+        # A file as parent makes CreateDirectory throw, as a denied drive root does.
+        (tmp_path / "blocker").write_text("")
+        cache = tmp_path / "blocker" / "tc"
     block = block.replace(r'"C:\tc"', _ps_quote(str(cache)))
     assert str(cache) in block, "the C:\\tc fallback moved"
     script = tmp_path / "no_torch_cache.ps1"
@@ -1366,7 +1370,7 @@ Write-Output ("ENV=" + $env:TORCHINDUCTOR_CACHE_DIR)
         text = True,
         check = False,
     ).stdout.split()
-    if no_torch:
+    if no_torch or denied:
         assert out == ["CREATED=False", "ENV="], out
     else:
         assert out == ["CREATED=True", f"ENV={cache}"], out
