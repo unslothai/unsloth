@@ -175,8 +175,7 @@ export function matchesRecommended(
   return format !== null && checkpointQuantFormats.includes(format);
 }
 
-/** A format this host runs: GGUF, an FP8 / NVFP4 checkpoint its GPUs run natively, or MLX where it serves
- *  MLX. An MLX upload named for its quant (UD-MLX-NVFP4) is still MLX weights, so only an MLX host runs it. */
+/** MLX weights named for their quant (UD-MLX-NVFP4) run only on an MLX host, never as an NVFP4 checkpoint. */
 export function runsRecommendedFormat(
   result: {
     id: string;

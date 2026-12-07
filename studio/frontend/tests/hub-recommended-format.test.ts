@@ -95,7 +95,6 @@ test("Recommended browsing lists checkpoints only from 10 likes", async () => {
     /\(!browsing \|\|[\s\S]{0,240}\(\(runnable && ownerOf\(result\.id\)\.toLowerCase\(\) === "unsloth"\) \|\|\s*hasRecommendedCheckpointLikes\(result\)\)\)\) &&\s*runnable/,
   );
   const page = await readSrcAsync("features/hub/hub-page.tsx");
-  // Trending Now: GGUFs keep the cross-tag check, other formats only where this host runs them.
   assert.match(
     page,
     /matchesFormat\(row\.result\.isGguf, "gguf"\)\s*\?[\s\S]{0,140}isDiffusionRow\(row\) \|\| hasRecommendedCheckpointLikes\(row\.result\)\s*:\s*runsRecommendedFormat\(/,
@@ -327,7 +326,6 @@ test("the chat picker's Discover All lists GGUF and MLX, and FP8 / NVFP4 with vL
     picker,
     /\(formatFilter !== "all" \|\|\s*Boolean\(hubQuery\) \|\|\s*r\.isGguf \|\|\s*isMlxId\(r\.id, hasMlxCardTag\(r\)\) \|\|\s*\(checkpointEngine &&\s*FP8_NVFP4\.has\(checkpointQuantFormat\(r\) \?\? ""\)\)\)/,
   );
-  // FP8 / NVFP4 join All only with vLLM or SGLang installed, read only while the picker is open.
   assert.match(picker, /const checkpointEngine = useCheckpointEngineInstalled\(open\);/);
   const engines = await readSrcAsync(
     "features/model-picker/hooks/use-vllm-available.ts",

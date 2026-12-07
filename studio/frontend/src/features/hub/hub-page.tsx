@@ -1318,7 +1318,6 @@ export function ModelsPage() {
             !isHiddenModelId(row.id) &&
             !isConfiguredHiddenModelId(hiddenEmbeddingModelIds, row.id),
         )
-        // GGUFs as before; another format only where this host runs it (MLX, native FP8 / NVFP4).
         .filter((row) =>
           matchesFormat(row.result.isGguf, "gguf")
             ? // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.

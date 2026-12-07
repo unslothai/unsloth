@@ -8,7 +8,6 @@ import { listEngines, vllmHostSupported } from "../api/engines";
 let available = false;
 // The engine's GPU platform ("cuda" / "rocm"), read with `available`: ROCm vLLM refuses some formats.
 let platform: string | null = null;
-// vLLM or SGLang installed on a host that runs it: what loads FP8 / NVFP4 checkpoints.
 let checkpointEngine = false;
 let started = false;
 let retries = 0;
@@ -100,8 +99,7 @@ export function useVllmPlatform(): string | null {
 
 const noSubscription = () => () => {};
 
-/** vLLM or SGLang is installed and runnable here. Reads the engines only while `enabled`, so a picker
- *  that is closed costs nothing. */
+/** Reads the engines only while `enabled`: a closed picker costs no request. */
 export function useCheckpointEngineInstalled(enabled = true): boolean {
   return useSyncExternalStore(
     enabled ? subscribe : noSubscription,

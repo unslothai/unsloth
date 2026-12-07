@@ -2050,8 +2050,7 @@ export function ComposerModelPicker({
                 quantFormats,
                 !hubQuery,
               ))) &&
-          // Browsing All lists GGUF and MLX, plus FP8 / NVFP4 once vLLM or SGLang is installed to load them;
-          // the Safetensors filter and a typed search reach the rest.
+          // All: GGUF and MLX, plus FP8 / NVFP4 with vLLM or SGLang installed; Safetensors and search reach the rest.
           (formatFilter !== "all" ||
             Boolean(hubQuery) ||
             r.isGguf ||
