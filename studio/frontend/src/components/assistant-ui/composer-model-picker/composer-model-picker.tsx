@@ -3386,7 +3386,6 @@ export function ComposerModelPicker({
       if (!mlx && list.length > 0) {
         noteListedFit(row.id, list);
       }
-      // Kept past the collapse: the collapsed row's tag and menu read the disk list.
       const deviceKey =
         row.kind === "hub" ? cachedGgufKeyOf(row.id) : undefined;
       if (deviceKey && !mlx) {
@@ -5412,7 +5411,6 @@ export function ComposerModelPicker({
       quantBudget,
     );
     const loadedQuants = loadedQuantsOf(row);
-    // Rows without a menu keep its slot, so the sizes line up.
     const reserveMenu = ordered.some((variant) =>
       quantMenuShown(row, variant, variant.downloaded === true, !offer.mlx),
     );

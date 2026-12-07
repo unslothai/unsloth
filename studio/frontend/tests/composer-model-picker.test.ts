@@ -2108,7 +2108,6 @@ test("a Discover or favorite row tags an update only when its menu can run it", 
     showsUpdateTag({ kind: "gguf", favoriteQuant: "Q4_K_M" }, [q4, q8]),
     true,
   );
-  // The repo row lists its quants, each with its own Update.
   assert.equal(showsUpdateTag({ kind: "gguf" }, [q4, q8]), true);
 });
 
@@ -2179,7 +2178,6 @@ test("Hub update flags found before the disk read survive its arrival", () => {
     /remote\?\.epoch === epoch\s*\?\s*withRemoteUpdates\(list, remote\.listed\)\s*:\s*list/,
   );
   assert.match(picker, /remoteUpdates\.current\.set\(key, \{/);
-  // A listing requested before an inventory change (an update finishing) is dropped.
   assert.match(
     picker,
     /offerAbort\.current = abort;\s*const epoch = quantsEpochRef\.current;/,

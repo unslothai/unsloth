@@ -721,7 +721,6 @@ export function showsUpdateTag(
     : onDisk.some((v) => v.update_available);
 }
 
-/** The installed copy an update writes to: the quant's own cache, else the repo row's. */
 export function quantUpdateCachePath(
   variant: { cache_ref?: string | null; cache_path?: string | null },
   repo: { cache_path?: string | null } | undefined,
@@ -731,7 +730,6 @@ export function quantUpdateCachePath(
   );
 }
 
-/** `onDisk` with the Hub listing's update flags; the same array when nothing changes. */
 export function withRemoteUpdates<T extends UpdatableQuant>(
   onDisk: T[],
   listed: readonly UpdatableQuant[],
