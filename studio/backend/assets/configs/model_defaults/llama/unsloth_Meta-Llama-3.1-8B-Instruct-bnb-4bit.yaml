@@ -3,7 +3,7 @@
 training:
   max_seq_length: 8192
   num_epochs: 0
-  learning_rate: 2e-4
+  learning_rate: 1e-3
   batch_size: 2
   gradient_accumulation_steps: 4
   warmup_steps: 5
@@ -14,7 +14,7 @@ training:
   packing: false
   train_on_completions: true
   gradient_checkpointing: "unsloth"
-  optim: "adamw_8bit"
+  optim: "muon"
   lr_scheduler_type: "linear"
 
 lora:

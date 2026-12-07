@@ -1859,8 +1859,18 @@ async def get_model_config(
                 is_decision, layout = True, "llm"
                 config_dict = load_llm_decision_defaults()
 
-            from utils.models.training_defaults import model_training_recommendations
+            from utils.models.training_defaults import (
+                model_training_recommendations,
+                non_text_fallback_defaults,
+            )
 
+            if config_dict == load_model_defaults("default"):
+                config_dict = non_text_fallback_defaults(
+                    config_dict,
+                    is_vision = is_vision,
+                    is_audio = audio_type is not None,
+                    is_embedding = is_embedding,
+                )
             config_dict = model_training_recommendations(
                 config_dict,
                 is_vision = is_vision,

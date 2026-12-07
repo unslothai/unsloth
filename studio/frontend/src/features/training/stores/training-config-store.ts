@@ -35,7 +35,10 @@ import {
 import { resolveDeletedLocalDatasetSelection } from "../lib/dataset-selection";
 import { requiresExplicitCachedDatasetSplit } from "../lib/dataset-split-policy";
 import { isMissingLocalDatasetCacheError } from "../lib/local-cache-errors";
-import { mapBackendModelConfigToTrainingPatch } from "../lib/model-defaults";
+import {
+  mapBackendModelConfigToTrainingPatch,
+  recipeDefaultsForPlatform,
+} from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
   type ModelDefaultsPatch,
@@ -464,8 +467,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               return;
             }
 
-            const modelDefaultsPatch = mapBackendModelConfigToTrainingPatch(
-              modelDetails.config,
+            const modelDefaultsPatch = recipeDefaultsForPlatform(
+              mapBackendModelConfigToTrainingPatch(modelDetails.config),
             );
 
             // A model-config LR is authoritative so async auto-select won't overwrite it.
@@ -778,7 +781,14 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                           method === "full" ? LR_DEFAULT_FULL : LR_DEFAULT_LORA,
                       }
                     : {};
+                // A changed method takes the rate a manual switch would: the recipe's adapter rate, not the
+                // full fine-tuning rate the draft held.
+                const transition =
+                  method !== get().trainingMethod
+                    ? buildTrainingMethodPatch(get(), method)
+                    : {};
                 set({
+                  ...transition,
                   trainingMethod: method,
                   ...lrPatch,
                   isLoadingModelDefaults: false,

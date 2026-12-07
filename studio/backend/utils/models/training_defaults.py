@@ -15,3 +15,19 @@ def model_training_recommendations(
             "train_on_completions": chat,
         },
     }
+
+
+# default.yaml is a text recipe on Muon. Muon lost to AdamW 8-bit on Whisper and on image training and was not
+# measured on other non-text models, so those keep the AdamW recipe when they have no recipe of their own.
+NON_TEXT_FALLBACK_TRAINING = {"optim": "adamw_8bit", "learning_rate": 2e-4}
+
+
+def non_text_fallback_defaults(
+    config: dict, *, is_vision: bool, is_audio: bool, is_embedding: bool
+) -> dict:
+    if not (is_vision or is_audio or is_embedding):
+        return config
+    return {
+        **config,
+        "training": {**(config.get("training") or {}), **NON_TEXT_FALLBACK_TRAINING},
+    }
