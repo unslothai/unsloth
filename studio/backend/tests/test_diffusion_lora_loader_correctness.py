@@ -577,3 +577,38 @@ def test_a_zero_alpha_loads_as_kohya_reads_it(tmp_path, family):
     for k, (a0, b0, s0) in loaded[0].items():
         a1, b1, s1 = loaded[1][k]
         assert torch.equal(a0, a1) and torch.equal(b0, b1) and s0 == s1
+
+
+@pytest.mark.parametrize("subset", ["musubi_rename", "diffusers_maps"])
+def test_qwen21_zero_alpha_loads_as_kohya_reads_it(tmp_path, subset):
+    """kohya / musubi alpha 0 means alpha = rank, not scale 0."""
+    pairs = _qwen21_pairs()
+    if subset == "diffusers_maps":
+        pairs = {k: v for k, v in pairs.items() if ".attn." in k}
+    loaded = []
+    for alpha in (0.0, float(RANK)):
+        state = _kohya_state(pairs, lambda s: "lora_unet_" + s.replace(".", "_"), alpha)
+        path = _save(tmp_path, state, f"lora_{int(alpha)}.safetensors")
+        pipe = qwen21()
+        lf.load_adapter(pipe, path, "x", "qwen-image-2.1")
+        loaded.append(_adapters(pipe))
+    assert len(loaded[1]) == len(pairs)
+    _assert_same(loaded[0], loaded[1])
+    assert all(s != 0 for _, _, s in loaded[0].values())
+
+
+def test_flux3_model_prefixed_bfl_file_attaches(tmp_path):
+    """``model.diffusion_model.`` keys are renamed since diffusers converts only ``diffusion_model.`` ones."""
+    pairs = {k: v for k, v in _flux3_adapter().items() if k.startswith("single_blocks.")}
+    state, ref = {}, {}
+    for stem, (a, b) in pairs.items():
+        for out, lead in ((state, "model.diffusion_model."), (ref, "diffusion_model.")):
+            out[f"{lead}{stem}.lora_A.weight"] = a
+            out[f"{lead}{stem}.lora_B.weight"] = b
+    path = _save(tmp_path, state)
+    want = flux3()
+    want.load_lora_weights(_save(tmp_path, ref, "ref.safetensors"), adapter_name = "x")
+    assert len(_adapters(want)) == len(pairs)
+    got = flux3()
+    lf.load_adapter(got, path, "x", FLUX3)
+    _assert_same(_adapters(got), _adapters(want))

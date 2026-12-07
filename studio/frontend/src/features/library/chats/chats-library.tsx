@@ -422,12 +422,12 @@ export function ChatsLibrary({
     return { projectChatCounts: byProject, sectionChatCounts: bySection };
   }, [items, sectionOf]);
   const visibleProjects = useMemo(() => {
-    const terms = searchTerms(query);
+    const terms = searchTerms(listQuery);
     const matched = projects.filter(
       (p) => (!embedded || favoriteProjects.has(p.id)) && matchesTerms(terms, p.name, p.instructions),
     );
     return sortProjects(matched, prefs.projectSort, stats, pinnedProjects, locale);
-  }, [projects, query, prefs.projectSort, stats, pinnedProjects, locale, embedded, favoriteProjects]);
+  }, [projects, listQuery, prefs.projectSort, stats, pinnedProjects, locale, embedded, favoriteProjects]);
 
   const projectIdSet = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
   const projectSectionOf = useMemo(
@@ -439,12 +439,12 @@ export function ChatsLibrary({
     [sections, items, sectionOf, projectSectionOf, projectIdSet],
   );
   const visibleSections = useMemo(() => {
-    const terms = searchTerms(query);
+    const terms = searchTerms(listQuery);
     const matched = sections.filter(
       (entry) => (!embedded || favoriteSections.has(entry.id)) && matchesTerms(terms, entry.name),
     );
     return sortSections(matched, prefs.sectionSort, sectionStatsById, locale);
-  }, [sections, query, prefs.sectionSort, sectionStatsById, locale, embedded, favoriteSections]);
+  }, [sections, listQuery, prefs.sectionSort, sectionStatsById, locale, embedded, favoriteSections]);
   const mixed = section === "all" && !embedded;
   const allEntries = useMemo(
     () =>
@@ -514,7 +514,7 @@ export function ChatsLibrary({
 
   const sectionProjects = useMemo(() => {
     if (!openSectionId) return [];
-    const terms = searchTerms(query);
+    const terms = searchTerms(listQuery);
     return sortProjects(
       projects.filter(
         (p) => projectSectionOf.get(p.id) === openSectionId && matchesTerms(terms, p.name, p.instructions),
@@ -524,7 +524,7 @@ export function ChatsLibrary({
       pinnedProjects,
       locale,
     );
-  }, [openSectionId, projects, projectSectionOf, query, prefs.projectSort, stats, pinnedProjects, locale]);
+  }, [openSectionId, projects, projectSectionOf, listQuery, prefs.projectSort, stats, pinnedProjects, locale]);
 
   const allModelFacets = useMemo(() => modelFacets(scoped, models), [scoped, models]);
   const facets = useMemo(
@@ -657,10 +657,9 @@ export function ChatsLibrary({
     setSelection(new Set());
     setChatsSection(ids, sectionId);
     if (sectionId) {
-      setPinned(
-        ids.filter((id) => pinned.has(id)),
-        false,
-      );
+      const unpinned = ids.filter((id) => pinned.has(id));
+      setPinned(unpinned, false);
+      useSidebarOrganizationStore.getState().recordUnpinFilings("chat", sectionId, unpinned);
       setSectionHidden(sectionId, false);
     }
     toast.success(
@@ -1142,7 +1141,7 @@ export function ChatsLibrary({
   function renderSections() {
     if (!loaded) return null;
     if (visibleSections.length === 0) {
-      return query.trim() ? (
+      return listQuery.trim() ? (
         <EmptyState
           icon={LayerIcon}
           title={t("library.empty.noMatchesTitle")}

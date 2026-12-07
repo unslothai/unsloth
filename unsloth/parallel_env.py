@@ -27,8 +27,9 @@ mesh["pp"], context parallel mesh["cp"], and data parallel gradients (FSDP2 shar
 flattened (dp, cp) mesh, because context parallel peers hold different tokens of the same rows. The data loader
 splits over dp only. Size-1 axes are left out of the mesh, so they create no process group.
 
-UNSLOTH_PARALLEL=auto (opt-in) picks DDP when the model and its training state fit on every GPU, else native
-FSDP2, once per process at the first from_pretrained (unsloth/parallel_auto.py).
+UNSLOTH_PARALLEL=auto (opt-in) picks DDP when the model and its training state fit on every GPU, DDP with
+offload_layers = "auto" when a LoRA load is at most half over on PCIe-linked GPUs, else native FSDP2, once
+per process at the first from_pretrained (unsloth/parallel_auto.py).
 
 Imports nothing heavy at module level: the flag is translated before transformers / accelerate read it.
 """
@@ -550,6 +551,11 @@ def parallelize(
     os.environ.update(resolved)
     os.environ[FLAG] = raw
     _SET_BY_PARALLELIZE[0] = raw
+    from .nccl_env import apply_ulysses_graph_register_env
+
+    if apply_ulysses_graph_register_env():
+        # Ours too: a later parallelize() without Ulysses undoes it like the layout variables.
+        _SET_BY_PARALLELIZE[1].setdefault("NCCL_GRAPH_REGISTER", None)
     _reinstall_after_import()
     return resolved
 

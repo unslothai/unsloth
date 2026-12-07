@@ -4,6 +4,7 @@
 same GGUF dequantized to dense (transformers' own load) bit for bit."""
 
 import contextlib
+import json
 import logging
 import os
 
@@ -182,6 +183,90 @@ def test_checkpoint_recompute_keeps_its_decoded_weight_for_dx(monkeypatch, permu
     monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", False)
     with zoo_gc._gradient_checkpoint_recompute_marker(None):
         assert gp._reuse_recompute_weight() is False
+
+
+@pytest.mark.parametrize("early_stop", (True, False))
+@pytest.mark.parametrize("permuted", (False, True))
+def test_torch_checkpoint_reuses_the_recompute_decode_on_cpu(monkeypatch, permuted, early_stop):
+    # Two decodes per step instead of three, grads equal to dense.
+    import torch.utils.checkpoint as torch_checkpoint
+
+    permutation = (
+        torch.randperm(256, generator = torch.Generator().manual_seed(1)) if permuted else None
+    )
+    module, dense = _pair("Q4_K", permutation = permutation)
+    ops = gp.gguf_ops()
+    calls = {"decode": 0, "dx": 0, "linear": 0}
+    real = {name: getattr(ops, name) for name in ("dequantize", "linear_backward_input", "linear")}
+
+    def counted(name, key):
+        def call(*args, **kwargs):
+            calls[key] += 1
+            return real[name](*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(ops, "dequantize", counted("dequantize", "decode"))
+    monkeypatch.setattr(ops, "linear_backward_input", counted("linear_backward_input", "dx"))
+    monkeypatch.setattr(ops, "linear", counted("linear", "linear"))
+
+    def run(x):
+        with torch_checkpoint.set_checkpoint_early_stop(early_stop):
+            y = torch_checkpoint.checkpoint(lambda t: module(t).sin(), x, use_reentrant = False)
+        assert gp._IN_TORCH_CHECKPOINT[0] is False
+        y.backward(torch.ones_like(y))
+        return x.grad
+
+    grads = {}
+    for reuse in (True, False):
+        monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", reuse)
+        for key in calls:
+            calls[key] = 0
+        x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
+        grads[reuse] = run(x)
+        assert gp._TORCH_CHECKPOINT_DEPTH[0] == 0
+        assert sum(calls.values()) == (2 if reuse else 3), calls
+    assert torch.equal(grads[True], grads[False])
+    x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
+    dense(x).sin().backward(torch.ones(3, 64))
+    assert torch.equal(grads[True], x.grad)
+
+    monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", True)
+    saved = []
+    x = torch.randn(3, 256).requires_grad_(True)
+    with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
+        y = module(x)
+    assert not any(t.is_floating_point() and tuple(t.shape) == (64, 256) for t in saved)
+    for key in calls:
+        calls[key] = 0
+    y.backward(torch.ones_like(y))
+    assert sum(calls.values()) == 1
+
+
+def test_torch_checkpoint_reuse_is_cpu_only(monkeypatch):
+    import types
+
+    import torch.utils.checkpoint as torch_checkpoint
+
+    module, _ = _pair("Q4_K")
+    assert gp._mirror_torch_checkpoint()
+    monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", True)
+    seen = {}
+
+    def body(t):
+        seen["cpu"] = gp._reuse_torch_checkpoint_weight(t)
+        seen["cuda"] = gp._reuse_torch_checkpoint_weight(
+            types.SimpleNamespace(device = torch.device("cuda"))
+        )
+        seen["meta"] = gp._reuse_torch_checkpoint_weight(
+            types.SimpleNamespace(device = torch.device("meta"))
+        )
+        return module(t)
+
+    x = torch.randn(2, 256, requires_grad = True)
+    torch_checkpoint.checkpoint(body, x, use_reentrant = False).sum().backward()
+    assert seen == {"cpu": True, "cuda": False, "meta": False}
+    assert gp._reuse_torch_checkpoint_weight(x) is False  # outside the checkpoint
 
 
 def test_kernel_shim_default_follows_the_zoo(monkeypatch):
@@ -427,6 +512,7 @@ def _write_llama_gguf(
     path,
     arch = "llama",
     rename = None,
+    rope_freqs = None,
 ):
     gguf = pytest.importorskip("gguf")
     writer = gguf.GGUFWriter(str(path), arch)
@@ -455,6 +541,8 @@ def _write_llama_gguf(
     writer.add_tensor(
         "output_norm.weight", (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32)
     )
+    if rope_freqs is not None:
+        writer.add_tensor("rope_freqs.weight", np.asarray(rope_freqs, dtype = np.float32))
     shapes = {
         "attn_q": (_HEADS * _HEAD_DIM, _HIDDEN),
         "attn_k": (_KV * _HEAD_DIM, _HIDDEN),
@@ -504,7 +592,13 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
         )
     census = packed._unsloth_gguf_packed_census
     assert census["packed_linear"] == 7 * _LAYERS
-    assert set(census["dequantized"]) == {"model.embed_tokens", "lm_head"}
+    from unsloth.models.gguf_packed_head import packed_output_head_enabled
+
+    if packed_output_head_enabled():
+        assert set(census["dequantized"]) == {"model.embed_tokens"}
+        assert census["packed_head"] == "lm_head"
+    else:
+        assert set(census["dequantized"]) == {"model.embed_tokens", "lm_head"}
     assert getattr(packed, "hf_quantizer", None) is None
     reference = dense.state_dict()
     for name, module in packed.named_modules():
@@ -539,6 +633,202 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
     assert grads[0].keys() == grads[1].keys() and len(grads[0]) == 2 * 7 * _LAYERS
     for key in grads[0]:
         torch.testing.assert_close(grads[0][key], grads[1][key], rtol = 1e-4, atol = 1e-5, msg = key)
+
+
+@pytest.mark.parametrize("dense", (False, True))
+@pytest.mark.parametrize("known", (True, False))
+def test_llama_rope_freqs_tensor_is_restored(tmp_path, dense, known):
+    # Llama 3.1+ GGUFs keep RoPE scaling only in rope_freqs.weight, which transformers drops.
+    _new_gguf_path()
+    from transformers import AutoModelForCausalLM, GgufConfig
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
+    if not known:
+        factors = torch.linspace(1.0, 3.0, base.numel())
+    assert float(factors.max()) > 1
+    _write_llama_gguf(tmp_path / "tiny.gguf", rope_freqs = factors.numpy())
+
+    @gp.gguf_packed_config_scope
+    def load(
+        model_name,
+        gguf_file = None,
+        gguf_packed = False,
+    ):
+        config = (
+            gp.gguf_packed_quantization_config() if gguf_packed else GgufConfig(dequantize = True)
+        )
+        with gp.gguf_packed_load() if gguf_packed else contextlib.nullcontext():
+            model = AutoModelForCausalLM.from_pretrained(
+                model_name, gguf_file = gguf_file, dtype = torch.float32, quantization_config = config
+            )
+        return model, None
+
+    model, _ = load(str(tmp_path), gguf_file = "tiny.gguf", gguf_packed = not dense)
+    rope = model.config.rope_parameters
+    if not known:
+        # Factors no config field describes are left alone: a cache rebuilt from the config would drop them.
+        assert rope["rope_type"] == "default"
+        torch.testing.assert_close(model.model.rotary_emb.inv_freq, base)
+        return
+    torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
+    assert rope["rope_type"] == "llama3"
+    # A model built from the saved config computes the same frequencies.
+    again = type(model.model.rotary_emb)(model.config)
+    torch.testing.assert_close(again.inv_freq, base / factors)
+    # Once per model: FastLanguageModel can hand the same load to FastModel's wrapper.
+    assert not gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf")
+
+
+def test_rope_freqs_are_read_from_the_subfolder_the_weights_came_from(tmp_path):
+    # `subfolder = "variant"`: the restore read the same-named file at the repository root.
+    _new_gguf_path()
+    from transformers import AutoModelForCausalLM, GgufConfig
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
+    (tmp_path / "variant").mkdir()
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    _write_llama_gguf(tmp_path / "variant" / "tiny.gguf", rope_freqs = factors.numpy())
+    model = AutoModelForCausalLM.from_pretrained(
+        tmp_path / "variant",
+        gguf_file = "tiny.gguf",
+        dtype = torch.float32,
+        quantization_config = GgufConfig(dequantize = True),
+    )
+    assert gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf", subfolder = "variant")
+    torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
+
+
+def test_rope_freqs_restore_ignores_the_default_device(tmp_path):
+    # With torch.set_default_device("cuda") the CPU factors were compared with CUDA references and raised.
+    _new_gguf_path()
+    from transformers import AutoModelForCausalLM, GgufConfig
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
+    _write_llama_gguf(tmp_path / "tiny.gguf", rope_freqs = factors.numpy())
+    model = AutoModelForCausalLM.from_pretrained(
+        tmp_path,
+        gguf_file = "tiny.gguf",
+        dtype = torch.float32,
+        quantization_config = GgufConfig(dequantize = True),
+    )
+    with torch.device("meta"):
+        assert gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf")
+    torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
+
+
+def test_unsloth_rotary_compiled_path_uses_the_restored_scaling(tmp_path):
+    # Unsloth's rotary embedding keeps a CPU inv_freq for compiled code: setting only the buffer left it unscaled.
+    _new_gguf_path()
+    from real_accelerator import has_real_cuda
+
+    if not has_real_cuda():
+        pytest.skip("Unsloth's rotary embedding places its cache on the current CUDA device")
+    llama = pytest.importorskip("unsloth.models.llama")
+    from transformers import LlamaConfig
+    from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding as Reference
+
+    theta, heads, hidden = 500000.0, 4, 4 * _HEAD_DIM
+    base = 1.0 / theta ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 32.0)
+    _write_llama_gguf(tmp_path / "tiny.gguf", rope_freqs = factors.numpy())
+    config = LlamaConfig(
+        hidden_size = hidden,
+        num_attention_heads = heads,
+        head_dim = _HEAD_DIM,
+        max_position_embeddings = 64,
+        rope_parameters = {"rope_type": "default", "rope_theta": theta},
+    )
+    model = nn.Module()
+    model.rotary_emb = llama.LlamaRotaryEmbedding(config = config)
+    model.config = config
+    assert gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf")
+    reference = dict(config.rope_parameters)
+    reference.update(rope_type = "llama3", factor = 32.0, low_freq_factor = 1.0, high_freq_factor = 4.0)
+    reference["original_max_position_embeddings"] = 8192
+    expected = Reference(
+        LlamaConfig(
+            hidden_size = hidden,
+            num_attention_heads = heads,
+            head_dim = _HEAD_DIM,
+            rope_parameters = reference,
+        )
+    )
+    x = torch.zeros(1, 1, _HEAD_DIM, device = "cuda")
+    positions = torch.arange(0, 6001, device = "cuda")[None]
+    want_cos, want_sin = expected.to("cuda")(x, positions)
+    cos, sin = model.rotary_emb._compiled_position_embeddings(x, positions)
+    torch.testing.assert_close(cos.float(), want_cos, atol = 1e-4, rtol = 0)
+    torch.testing.assert_close(sin.float(), want_sin, atol = 1e-4, rtol = 0)
+    torch.testing.assert_close(model.rotary_emb.inv_freq.float().cpu(), base / factors)
+
+
+def test_an_adapter_over_a_gguf_folder_without_config_reads_the_base_config_from_the_gguf(tmp_path):
+    # PEFT loads the adapter's base by its own path, which failed with "Unrecognized model" without config.json.
+    _new_gguf_path()
+    from transformers import AutoConfig
+
+    (tmp_path / "base").mkdir()
+    (tmp_path / "lora").mkdir()
+    _write_llama_gguf(tmp_path / "base" / "tiny.gguf")
+    (tmp_path / "lora" / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": str(tmp_path / "base"), "peft_type": "LORA"}),
+        encoding = "utf-8",
+    )
+    seen = []
+
+    @gp.gguf_packed_config_scope
+    def loader(model_name, **kwargs):
+        seen.append(AutoConfig.from_pretrained(str(tmp_path / "base")).model_type)
+
+    loader(str(tmp_path / "lora"), gguf_file = "tiny.gguf", gguf_packed = True)
+    assert seen == ["llama"]
+
+
+def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path):
+    # `from_pretrained(<adapter folder>, gguf_file = ...)`: the GGUF is in the adapter's base, not in that folder.
+    _new_gguf_path()
+    import types
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
+    (tmp_path / "base").mkdir()
+    (tmp_path / "lora").mkdir()
+    _write_llama_gguf(tmp_path / "base" / "tiny.gguf", rope_freqs = factors.numpy())
+    rotary = nn.Module()
+    rotary.register_buffer("inv_freq", base.clone())
+    model = nn.Module()
+    model.rotary_emb = rotary
+    model.config = types.SimpleNamespace(
+        model_type = "llama", rope_parameters = {"rope_type": "default", "rope_theta": 10000.0}
+    )
+    model.peft_config = {
+        "default": types.SimpleNamespace(base_model_name_or_path = str(tmp_path / "base"))
+    }
+    assert gp.restore_gguf_rope_freqs(model, str(tmp_path / "lora"), "tiny.gguf", revision = "v1")
+    torch.testing.assert_close(rotary.inv_freq, base / factors)
+    assert model.config.rope_parameters["rope_type"] == "llama3"
+
+
+def test_packed_load_names_its_architecture_in_the_merged_config(tmp_path):
+    # Without `architectures` the merged folder failed to convert: "Model llama is not supported".
+    _new_gguf_path()
+    from transformers import AutoModelForCausalLM
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    with gp.gguf_packed_load():
+        packed = AutoModelForCausalLM.from_pretrained(
+            tmp_path,
+            gguf_file = "tiny.gguf",
+            dtype = torch.float32,
+            quantization_config = gp.gguf_packed_quantization_config(),
+        )
+    assert packed.config.architectures == ["LlamaForCausalLM"]
+    folder = gp.write_gguf_dense_base(packed, str(tmp_path / "merged"))
+    with open(os.path.join(folder, "config.json"), encoding = "utf-8") as f:
+        assert json.load(f)["architectures"] == ["LlamaForCausalLM"]
 
 
 def test_dense_base_for_merges_round_trips(tmp_path):
@@ -1088,3 +1378,24 @@ def test_fused_split_is_row_slices_of_the_same_bytes():
     orphan = GgufHeader("x.gguf", "qwen35", tensors[:1], 0)
     with pytest.raises(NotImplementedError, match = "attn_qkv_gate"):
         gp._split_fused_gguf_tensors(orphan)
+
+
+@pytest.mark.parametrize("packed", [True, False])
+def test_gguf_only_folder_config_comes_from_the_gguf(tmp_path, packed):
+    from transformers import AutoConfig
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    seen = []
+
+    @gp.gguf_packed_config_scope
+    def loader(model_name, **kwargs):
+        seen.append(AutoConfig.from_pretrained(model_name).model_type)
+
+    kwargs = {"gguf_file": "tiny.gguf"}
+    if packed:
+        kwargs[gp.GGUF_PACKED_KWARG] = True
+    loader(str(tmp_path), **kwargs)
+    assert seen == ["llama"]
+    # After the load, the folder is a plain path again: the GGUF scope must not leak.
+    with pytest.raises(Exception):
+        AutoConfig.from_pretrained(str(tmp_path))

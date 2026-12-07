@@ -131,6 +131,10 @@ export const pl = {
     removeFromMessage: "Usuń z wiadomości",
   },
   browser: {
+    lanGrant: {
+      title: "Zezwolić na tę witrynę w sieci prywatnej?",
+      description: "Korzystanie z przeglądarki może odczytywać {origin} i wykonywać na niej działania w tej karcie. Dostęp kończy się po opuszczeniu witryny lub zamknięciu karty.",
+    },
     drafts: {
       title: "Zwolnić stronę z wpisanym tekstem?",
       description:
@@ -695,6 +699,12 @@ export const pl = {
         "Nie udało się wyczyścić danych witryn. Spróbuj ponownie.",
     },
   },
+  toolApproval: {
+    sandboxed: "Pozostaje w piaskownicy systemu. Widzi tylko: {paths}.",
+    sandboxedNoPaths: "Pozostaje w piaskownicy systemu. Wymienione ścieżki pozostają ukryte.",
+    readOnly: "{path} (tylko odczyt)",
+    writable: "{path} (zapis)",
+  },
   computerUse: {
     label: "Korzystanie z komputera",
     pill: "Komputer",
@@ -833,8 +843,6 @@ export const pl = {
       "Skopiowano polecenie. Uruchom je w terminalu na komputerze, na którym działa Unsloth, a następnie przełącz na poziom Wysoki.",
     ownerOnly:
       "Tylko właściciel może ją zainstalować na komputerze, na którym działa Unsloth.",
-    windowsNote:
-      "Po każdym ponownym uruchomieniu wymaga kroku administratora. MXC to wersja zapoznawcza, a nie granica bezpieczeństwa.",
     running:
       "Konfigurowanie. Zatwierdź prośbę o hasło lub uprawnienia administratora na komputerze, na którym działa Unsloth…",
     succeeded:
@@ -853,9 +861,9 @@ export const pl = {
     shareDraft: "Udostępniaj szkice między czatami",
     shareDraftDescription: "Używaj jednego szkicu w czatach i porównaniach. Domyślnie wyłączone; każdy czat zachowuje własny szkic.",
     title: "Pole wiadomości",
-    plainText: "Pole wiadomości z czystym tekstem",
-    plainTextDescription:
-      "Zachowuj kod, Markdown i linki jako zwykły tekst. Wyłącz, aby pokazywać sformatowany podgląd.",
+    draftPreview: "Sformatowany podgląd podczas pisania",
+    draftPreviewDescription:
+      "Pokazuje szkic nad polem wiadomości z wyrenderowanym Markdownem, kodem i tabelami. Wysyłana treść się nie zmienia.",
     richPaste: "Wklejanie sformatowanego tekstu",
     richPasteDescription: "Wkleja linki, tabele i formatowanie jako Markdown. {shortcut} wkleja zwykły tekst. Pełny edytor tekstu sformatowanego wkrótce.",
     showContext: "Użycie okna kontekstu",
@@ -1185,6 +1193,39 @@ export const pl = {
       actions: "Działania",
       chat: "Czat",
       searchChats: "Szukaj czatów...",
+      loadedModels: "Załadowane modele",
+      unloadModel: "Zwolnij",
+      unloadingModel: "Zwalnianie...",
+      unloadAllModels: "Zwolnij wszystkie załadowane modele ({count})",
+      unloadAllSuccess: "Zwolniono {count} modeli",
+      unloadAllPartial: "Zwolniono {succeeded} z {attempted} modeli",
+      unloadAllFailed: "Nie udało się zwolnić załadowanych modeli",
+      quickControls: "Szybkie sterowanie",
+      switchChatModel: "Zmień model czatu",
+      toggleMcp: "MCP",
+      manageMcpServers: "Zarządzaj serwerami MCP",
+      toggleSkills: "Umiejętności",
+      permissionModePrefix: "Uprawnienia:",
+      permissionAsk: "Pytaj o zgodę",
+      permissionAuto: "Zatwierdzaj za mnie",
+      permissionOff: "Uruchamiaj automatycznie",
+      permissionSwitched: "Tryb uprawnień ustawiono na {mode}",
+      mcpEnabledToast: "MCP włączone dla czatu",
+      mcpDisabledToast: "MCP wyłączone dla czatu",
+      skillsEnabledToast: "Umiejętności włączone",
+      skillsDisabledToast: "Umiejętności wyłączone",
+      statusOn: "Wł.",
+      statusOff: "Wył.",
+      statusActive: "Aktywny",
+      scheduledTasks: "Zaplanowane zadania",
+      runTaskNow: "Uruchom teraz",
+      taskRunning: "Trwa...",
+      taskPaused: "Wstrzymano",
+      taskTriggered: "Uruchomiono \"{name}\"",
+      newTemporaryChat: "Nowy czat tymczasowy",
+      toggleSidebar: "Przełącz pasek boczny",
+      findInPage: "Znajdź na stronie",
+      keyboardShortcuts: "Skróty klawiszowe",
     },
     search: {
       placeholder: "Szukaj",
@@ -1506,13 +1547,14 @@ export const pl = {
       sandbox: "Bezpieczeństwo",
       accounts: "Konta",
       general: "Ogólne",
-      profile: "Profil",
+      profile: "Konto",
       appearance: "Wygląd",
       resources: "System",
       chat: "Czat",
+      personalization: "Personalizacja",
       voice: "Głos",
       connections: "Połączenia",
-      data: "Dane",
+      data: "Dane i archiwum",
       knowledge: "Wiedza",
       apiKeys: "API",
       remoteLan: "Zdalnie i LAN",
@@ -1905,6 +1947,9 @@ export const pl = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Nie udało się wczytać zaufanych folderów.",
       trustedFoldersSaveError: "Nie udało się zapisać zaufanych folderów.",
+      trustedFoldersAdd: "Dodaj folder",
+      trustedFoldersChooseTitle: "Wybierz zaufany folder",
+      trustedFoldersInvalidPathError: "Nie można dodać folderów, których ścieżka zawiera znaki nowej linii lub spacje na początku albo na końcu.",
     },
     debugging: {
       description: "Czytaj dzienniki Unsloth bez opuszczania aplikacji.",
@@ -2607,18 +2652,6 @@ export const pl = {
         deviceGpu: "GPU",
         deviceLocked: "Ustawione przez {name}.",
         deviceSaveError: "Nie udało się zmienić urządzenia osadzeń",
-        offlineDocs: {
-          folderLabel: "Dokumentacja Unsloth offline",
-          folderDescription: "Zapisz pełną dokumentację Unsloth w folderze, aby działała bez internetu.",
-          folderHint: "Unsloth pobiera unsloth.ai/docs/llms-full.txt do tego folderu jako \"Unsloth Docs LLMs Full Text [Documentation] (date).md\", zastępując poprzednią kopię. Połącz folder z bazą wiedzy, aby przeszukiwać dokumentację w czacie offline. Folder jest zachowywany przy aktualizacjach.",
-          choose: "Wybierz",
-          autoUpdateLabel: "Aktualizuj dokumentację z każdym wydaniem",
-          autoUpdateDescription: "Pobiera nową kopię przy pierwszym uruchomieniu nowej wersji Unsloth.",
-          downloadNow: "Pobierz teraz",
-          downloading: "Pobieranie dokumentacji…",
-          notDownloaded: "Jeszcze nie pobrano",
-          lastUpdated: "Zaktualizowano {date} dla {release}",
-        },
       },
       storage: {
         sectionTitle: "Miejsce na dysku",
@@ -2679,7 +2712,7 @@ export const pl = {
       },
     },
     profile: {
-      title: "Profil",
+      title: "Konto",
       description: "Jak Twój profil wygląda w Unsloth.",
       changePicture: "Zmień zdjęcie profilowe",
       uploadPhoto: "Prześlij zdjęcie",
@@ -3062,6 +3095,14 @@ export const pl = {
         autoOpenDescription: "Otwiera mały panel, gdy pojawia się ruch API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Obciążenie procesora na wszystkich rdzeniach.",
+        ramHint: "Używana pamięć systemowa z całości.",
+        swapHint: "Pamięć przeniesiona na dysk z powodu braku RAM. Duże użycie spowalnia modele.",
+        vramHint: "Używana pamięć GPU z całości.",
+        gpuLoadHint: "Jak bardzo zajęte jest GPU.",
+        temperatureHint: "Temperatura GPU. Zbyt gorąca karta zwalnia.",
+        powerHint: "Moc pobierana przez GPU względem limitu.",
         disk: "Dysk",
         modelsDisk: "Dysk modeli",
         vram: "VRAM",
@@ -3260,6 +3301,16 @@ export const pl = {
           "Gdzie przechowywane są pobrane modele. Zmień, aby trzymać modele poza dyskiem systemowym. Dotyczy tylko nowych pobrań. Już posiadane modele pozostają na miejscu.",
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face modele folder katalog ścieżka lokalizacja pobieranie pamięć podręczna dysk przenieś",
+        projectsFolder: {
+          label: "Domyślna lokalizacja nowych projektów",
+          description: "Miejsce tworzenia obszarów roboczych nowych projektów. Istniejące projekty pozostaną w swoich lokalizacjach.",
+          chooseTitle: "Wybierz folder projektów",
+          chooseAction: "Użyj dla nowych projektów",
+          saved: "Zaktualizowano folder projektów",
+          loadError: "Nie udało się wczytać folderu projektów",
+          saveError: "Nie udało się zaktualizować folderu projektów",
+          keywords: "Folder projektów projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Tylko nowe pobrania",
         environmentManaged: "Zarządzane przez zmienną środowiskową {variable}.",
         locationFree: "Wolne: {free}",
@@ -3541,6 +3592,7 @@ export const pl = {
         chatWithFiles: "Czat z plikami (RAG)",
         mcp: "MCP",
         skills: "Umiejętności",
+        memory: "Pamięć",
         savedPrompts: "Zapisane prompty",
         compareChat: "Porównaj czat",
         exportChat: "Eksportuj czat",
@@ -3684,6 +3736,15 @@ export const pl = {
         loadError: "Nie udało się wczytać ustawień bieżącej daty",
         saveError: "Nie udało się zaktualizować ustawień bieżącej daty",
       },
+      globalSystemPrompt: {
+        label: "Globalny prompt systemowy",
+        description: "Wysyłany do każdego modelu przed promptem systemowym z ustawień uruchamiania.",
+        edit: "Otwórz edytor",
+        placeholder: "Na przykład: Odpowiadaj brytyjską angielszczyzną i krótko.",
+        dialogTitle: "Globalny prompt systemowy",
+        dialogDescription: "Dotyczy każdego czatu i modelu, przed własnym promptem systemowym modelu.",
+        helperText: "Zapis obowiązuje od następnej wiadomości w każdym czacie.",
+      },
       tools: {
         visibility: "Wywołania narzędzi",
         visibilityDescription:
@@ -3768,6 +3829,16 @@ export const pl = {
       sourceUpToDate: "Rozmowy z {source} są już aktualne.",
       importedSourcePartial:
         "Nie udało się zaimportować niektórych rozmów z {source}.",
+      importFromUnsloth: "Importuj z innej instalacji Unsloth",
+      importFromUnslothDescription:
+        "Scal czaty i projekty z innej instalacji Unsloth, na przykład starszej lub kopii z innego komputera.",
+      importFromUnslothDialogDescription:
+        "Czaty i projekty są kopiowane obok Twoich. Ponowny import tego samego folderu dodaje tylko to, co nowe.",
+      importFromUnslothFolder: "Folder Unsloth",
+      importFromUnslothFolderHint:
+        "Folder zawierający studio.db, zwykle .unsloth/studio w folderze domowym drugiej instalacji.",
+      importFromUnslothFound: "Znaleziono na tym komputerze",
+      importFromUnslothChatCount: "Czaty: {count}",
       clearHistory: "Wyczyść historię czatów",
       clearHistoryDescription: "Usuń historię czatów z tego urządzenia.",
       clearAction: "Wyczyść",
@@ -3892,7 +3963,7 @@ export const pl = {
           "Zarchiwizowane czaty ({count}) i ich wiadomości zostaną trwale usunięte. Tej operacji nie można cofnąć.",
         deleting: "Usuwanie...",
       },
-      title: "Dane",
+      title: "Dane i archiwum",
       backToData: "Wróć do Danych",
       exportFailed: "Nie udało się wyeksportować czatów",
       description:
@@ -4553,6 +4624,7 @@ export const pl = {
       advancedSettings: "Ustawienia zaawansowane",
       defaultAdvancedSettings: "Domyślne",
       nonDefaultAdvancedSettings: "Niedomyślne: {count}",
+      ggufQuant: "Kwantyzacja GGUF",
     },
     datasetPicker: {
       noun: "zbiory danych",
@@ -4608,7 +4680,10 @@ export const pl = {
       reasonTypeMismatch:
         "Ten model nie pasuje do typu trenowania wybranego w poprzednim kroku.",
       reasonEmptyId: "Wpisz identyfikator modelu lub ścieżkę modelu lokalnego.",
-      reasonGguf: "Modeli GGUF nie można używać do trenowania.",
+      reasonGguf:
+        "Trenować można tylko plik GGUF już pobrany na tym urządzeniu. Najpierw pobierz go w Czacie.",
+      reasonGgufNeedsLora:
+        "Trenowanie na GGUF trenuje LoRA na własnych wagach GGUF. Wybierz LoRA jako metodę trenowania.",
       reasonAdapter:
         "Wyników w postaci adapterów nie można używać jako bazowych modeli do trenowania.",
       reasonNotTrainable: "Tego modelu na urządzeniu nie można trenować.",
@@ -4897,6 +4972,8 @@ export const pl = {
       drafterDraftSteps: "Tokeny szkicu",
       maxSteps: "Maks. liczba kroków",
       epochs: "Epoki",
+      modelDefaultsReplacedEdits:
+        "Zastosowano zalecane ustawienia dla {model}. Zastąpiono: {fields}.",
       useMaxSteps: "Użyj maks. liczby kroków",
       useEpochs: "Użyj epok",
       stepGuidancePass: "Około {steps} kroków to jedno przejście przez Twoje {rows} wierszy przy efektywnym batchu {batch}.",
@@ -4944,7 +5021,7 @@ export const pl = {
       memory: "Pamięć",
       optimizer: "Optymalizator",
       optimizerTooltip:
-        "Algorytm optymalizacji. Warianty 8-bitowe zmniejszają zużycie pamięci. Wariant Fused jest zalecany dla modeli wizyjnych.",
+        "Algorytm optymalizacji. Warianty 8-bitowe zmniejszają zużycie pamięci. Wariant Fused jest zalecany dla modeli wizyjnych. Lion i AdEMAMix zwykle wymagają niższego współczynnika uczenia niż AdamW.",
       optimizerTooltipMlx:
         "Algorytm optymalizacji. Domyślny jest AdamW. Lion zużywa mniej pamięci, ale zwykle wymaga niższego współczynnika uczenia.",
       lrScheduler: "Harmonogram LR",
@@ -4953,10 +5030,18 @@ export const pl = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Liniowy",
@@ -4976,6 +5061,10 @@ export const pl = {
         "Liczba pełnych przejść przez zbiór danych. Ustaw 0, aby trenować według maks. liczby kroków.",
       saveSteps: "Kroki zapisu",
       saveStepsTooltip: "Zapisuj punkt kontrolny co N kroków. 0, aby wyłączyć.",
+      keepLatestCheckpoints: "Ogranicz liczbę punktów kontrolnych",
+      keepLatestCheckpointsTooltip:
+        "Zachowuje podaną liczbę najnowszych punktów kontrolnych i usuwa starsze. Wyłącz tę opcję, aby zachować wszystkie punkty.",
+      checkpointLimit: "Liczba punktów kontrolnych do zachowania",
       evalSteps: "Kroki ewaluacji",
       evalStepsTooltip:
         "Część łącznej liczby kroków trenowania między ewaluacjami (0-1). Ustaw 0, aby wyłączyć ewaluację. Np. 0,01 = ewaluacja co 1% kroków.",
@@ -4989,6 +5078,20 @@ export const pl = {
         "Przechowuj warstwy dekodera w systemowej pamięci RAM i przesyłaj każdą do GPU tuż przed jej uruchomieniem, aby model większy niż VRAM mógł trenować z LoRA. Tryb automatyczny odciąża tylko tyle warstw, ile trzeba, aby model się zmieścił; podana liczba odciąża dokładnie tyle warstw. Wymaga punktów kontrolnych gradientu.",
       offloadOff: "Wyłączone",
       offloadAuto: "Automatycznie",
+      ggufInt8Base: "Baza int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA na pliku GGUF: zamrożone wagi bazowe działają w int8, co przyspiesza trening. Na jednym GPU wagi GGUF trafiają podczas treningu do RAM systemu, więc GPU trzyma w ich miejsce około 1 bajta na wagę; przy kilku GPU lub zbyt małej ilości wolnego RAM zajmuje około 1 bajta dodatkowego VRAM na wagę. Auto włącza to tam, gdzie zmierzono przyspieszenie, a kopia mieści się w wolnym VRAM.",
+      ggufInt8On: "Wł.",
+      loraBasePrecision: "Precyzja bazy LoRA",
+      loraBasePrecisionTooltip: "Kwantyzuje zamrożone wagi bazowe podczas ładowania modelu 16-bitowego, zamiast 4-bitowego QLoRA. FP8 LoRA zachowuje bazę 16-bitową i wykonuje mnożenia macierzy w FP8 (NVIDIA L4 / RTX 40 lub nowsze). FP8 i FP8 block przechowują wagi w FP8 (H100 lub nowsze). NVFP4 i MXFP4 przechowują je w 4 bitach. Tylko LoRA; wyłącza QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Trening z uwzględnieniem kwantyzacji: symuluje ten format kwantyzacji podczas treningu, aby model pozostał dokładny po eksporcie w nim. Trenuje na bazie 16-bitowej, więc zużywa więcej VRAM niż QLoRA.",
+      fullFinetuningPrecision: "Precyzja pełnego dostrajania",
+      fullFinetuningPrecisionTooltip: "Tylko pełne dostrajanie. INT8 wykonuje większość mnożeń macierzy warstw liniowych w INT8 zamiast w 16 bitach; wagi, optymalizator i zapisany model pozostają 16-bitowe, a zużycie pamięci się nie zmienia. Zmierzono około 1,3x szybszy krok na RTX 3090 i RTX 5090, ze stratą ewaluacyjną w granicach około 0,2%; inne GPU nie zostały jeszcze zmierzone. Najbardziej przydatne na GPU bez FP8, takich jak RTX 30. Tylko NVIDIA; wyłącza QAT.",
+      precisionDefault: "Domyślne",
+      offloadOptimizerState: "Odciąż stan optymalizatora",
+      offloadOptimizerStateTooltip: "Przechowuje stan optymalizatora w pamięci RAM systemu i przesyła go na GPU w każdym kroku. Zwalnia większość VRAM optymalizatora, co pomaga głównie przy pełnym dostrajaniu. Zużywa więcej RAM systemu i nieco spowalnia każdy krok.",
+      asyncCheckpoint: "Zapisywanie punktów kontrolnych w tle",
+      asyncCheckpointTooltip: "Zapisuje punkty kontrolne w tle, gdy trening trwa dalej, więc każdy zapis wstrzymuje trening tylko na chwilę. Zużywa dodatkową pamięć RAM na kopię. Przebiegi FSDP2, tensor, pipeline i expert parallel zapisują normalnie i odrzucają to ustawienie.",
       offloadCount: "Liczba",
       offloadVramBudget: "Budżet VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5043,6 +5146,8 @@ export const pl = {
         learningRatePositive: "Wpisz współczynnik uczenia większy od zera.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        cptLoraTargetRequired:
+          "Wybierz co najmniej jeden moduł projekcji, na przykład q_proj. embed_tokens i lm_head trenują razem z LoRA, a nie samodzielnie.",
         decisionColumnsMissing:
           "Modele decyzyjne wymagają kolumn state, questions i gold (lub answers). Brakuje: {columns}.",
         decisionOwnerOnly:
@@ -5371,6 +5476,8 @@ export const pl = {
     sectionBundled: "Dołączone",
     sectionBundledHint: "Dostarczane z Unsloth. Tylko do odczytu.",
     linked: "Link",
+    agentOnly: "Tylko dla agenta",
+    agentOnlyHint: "user-invocable: false. Model może wczytać tę umiejętność, ale nie jest ona dostępna w menu @.",
     discardTitle: "Odrzucić zmiany?",
     discardDescription: "Niezapisane zmiany w {name} zostaną utracone.",
     discard: "Odrzuć",
@@ -5473,7 +5580,7 @@ export const pl = {
       auto: "Tłumacz podczas pisania",
       autoDescription: "Uruchamia się automatycznie po załadowaniu modelu.",
       saveHistory: "Zapisuj historię",
-      saveHistoryDescription: "Przechowywana tylko w tej przeglądarce.",
+      saveHistoryDescription: "Zapisywana w Unsloth i wspólna dla wszystkich Twoich urządzeń.",
       showPrompt: "Pokaż prompt",
       showPromptDescription: "Zobacz dokładne instrukcje wysyłane do modelu.",
       keepNames: "Zachowaj oryginalne nazwy",
@@ -5481,14 +5588,14 @@ export const pl = {
         "Pokazuj oryginalną pisownię po każdym imieniu, np. डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Nie zapisano w historii: pamięć przeglądarki jest pełna.",
+      notSaved: "Nie zapisano w historii.",
       title: "Historia",
       search: "Szukaj w historii",
       empty: "Tutaj pojawią się Twoje tłumaczenia.",
       noMatches: "Brak pasujących tłumaczeń.",
       clearAll: "Wyczyść wszystko",
       clearTitle: "Wyczyścić historię tłumaczeń?",
-      clearDescription: "Spowoduje to usunięcie wszystkich zapisanych tłumaczeń z tej przeglądarki.",
+      clearDescription: "Spowoduje to usunięcie wszystkich zapisanych tłumaczeń na wszystkich Twoich urządzeniach.",
       delete: "Usuń tłumaczenie",
       export: "Eksportuj",
       chatRecent: "Czat z ostatnimi tłumaczeniami",
@@ -5591,14 +5698,13 @@ export const pl = {
       projectNone: "Brak",
       model: "Model",
       modelLoaded: "Dowolny wczytany model",
-      modelOnDevice: "Na tym urządzeniu",
       modelNote:
         "Jeśli ten model nie jest wczytany w chwili uruchomienia zadania, Unsloth najpierw zapyta.",
       modelNoteAllowed:
         "Wczytuje ten model tylko wtedy, gdy nie korzystasz z Unsloth, a potem przywraca poprzedni stan.",
-      modelEmpty:
-        "Pobierz model w Centrum modeli lub dodaj połączenie, aby wybrać inny.",
       modelMissing: "{model} (brak na tym urządzeniu)",
+      modelIncompatible: "{model} (nie obsługuje wyjścia tekstowego)",
+      modelAdapter: "{model} to adapter. Wybierz model, z którym go scalono lub do którego go wyeksportowano.",
       allowLoad: "Przełączaj automatycznie podczas mojej nieobecności",
       allowLoadHint:
         "Gdy nadejdzie termin zadania, a Unsloth nie był używany przez 5 minut, zadanie wczytuje ten model bez pytania, wykonuje się, a następnie przełącza z powrotem na poprzedni model. Jeśli w tym czasie korzystasz z Unsloth lub trwa trenowanie, uruchomienie jest pomijane, a Twój model pozostaje nietknięty. Po wyłączeniu Unsloth pyta przed wczytaniem.",
@@ -6209,7 +6315,8 @@ export const pl = {
     monitor: {
       dragHandleLabel:
         "Przesuń monitor na żywo. Klawisze strzałek lekko go przesuwają, dwukrotne kliknięcie przywraca położenie.",
-      resizeHint: "Przeciągnij krawędź lub róg, aby zmienić szerokość. Dwuklik przywraca domyślną.",
+      dragHint: "Przeciągnij, aby przenieść. Dwuklik przywraca położenie.",
+      resizeHint: "Przeciągnij krawędź lub róg, aby zmienić rozmiar. Dwuklik przywraca domyślny.",
       reconnecting: "Ponowne łączenie...",
     },
   },

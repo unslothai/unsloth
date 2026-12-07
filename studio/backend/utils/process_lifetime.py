@@ -235,18 +235,40 @@ def _pdeathsig_preexec(owner_pid: Optional[int] = None) -> None:
         pass
 
 
+def _exit_when_creator_exits(parent) -> bool:
+    """Exit this worker when its creator's sentinel fires; covers os._exit / kill, which skip the atexit reap."""
+    sentinel = getattr(parent, "sentinel", None)
+    if sentinel is None:
+        return False
+
+    def _watch() -> None:
+        try:
+            from multiprocessing.connection import wait
+            wait([sentinel])
+        except Exception:
+            return
+        os._exit(1)
+
+    try:
+        threading.Thread(target = _watch, name = "unsloth-creator-watch", daemon = True).start()
+    except Exception:
+        return False
+    return True
+
+
 def bind_current_process_to_parent_lifetime() -> None:
-    """Bind the CURRENT process to its parent's death (Linux). For multiprocessing
-    children, which cannot take a preexec_fn, so the parent cannot set
-    PR_SET_PDEATHSIG for them -- the child must do it itself at startup."""
-    if not _is_linux():
-        return
+    """Bind the CURRENT process to its parent's death: PDEATHSIG on Linux, plus a sentinel watcher
+    on every OS (the only binding on macOS and on Windows outside Studio's Job Object)."""
     parent = None
     try:
         import multiprocessing
         parent = multiprocessing.parent_process()
     except Exception:
         pass
+    if parent is not None:
+        _exit_when_creator_exits(parent)
+    if not _is_linux():
+        return
     if parent is None:
         # Only arm PDEATHSIG: a getppid() == 1 test would kill a parent-is-pid-1 process.
         _pdeathsig_preexec(os.getppid())

@@ -94,6 +94,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     note_host_access,
+    sandbox_paths_for_card,
     wait_tool_decision,
 )
 
@@ -650,13 +651,16 @@ def run_safetensors_tool_loop(
         return _live_branch
 
     # Mirrors GGUF: full == bypass, unset -> auto, unknown -> ask, off keeps sandbox but never prompts; confirm_tool_calls=True alone is resolved to ask upstream.
+    from core.inference.context_window import compaction_receipt_field
+    from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
     from core.inference.tool_stream_exec import stream_tool_execution
-    from core.inference.tools import PythonCallAnalyses
+    from core.inference.tools import PythonCallAnalyses, StartedUrlRead
     from state.tool_policy import (
         account_tool_stream,
         needs_tool_confirmation,
         normalize_sandbox_level,
         normalize_tool_permissions,
+        require_tool_access,
         requires_os_isolation,
         runs_without_os_sandbox,
         tool_call_may_prompt,
@@ -866,7 +870,12 @@ def run_safetensors_tool_loop(
 
         # Conversation as the prompt renders it, so later appends are charged alone against the count.
         prompt_dense_tokens = _dense_message_tokens(conversation)
-        gen = _call_single_turn(single_turn, conversation, active_tools, tool_protocol_active)
+        gen = _call_single_turn(
+            single_turn,
+            tool_controller.messages_to_send(conversation),
+            active_tools,
+            tool_protocol_active,
+        )
         prev_cumulative = ""
 
         _gen_iter = iter(gen)
@@ -1459,6 +1468,66 @@ def run_safetensors_tool_loop(
         batch_mcp_images: list = []
         # Where this batch's results start, for the image turn\'s wording.
         batch_conversation_start = len(conversation)
+        _started_reads: dict = {}
+        # Fixed for the turn: the first executed call releases a forced choice mid-batch.
+        _forced_turn = not forced_resolved and forced_tool_name(tool_choice) is not None
+
+        def _start_following_reads(_call_index, _host, _key):
+            _hosts = {_host, *(_started[1] for _started in _started_reads.values())}
+            _keys = {_key, *(_started[0].key for _started in _started_reads.values())}
+            _next = max(_started_reads, default = _call_index) + 1
+            while _next < len(tool_calls) and len(_hosts) < _WEB_FETCH_CONCURRENCY:
+                _function = tool_calls[_next].get("function") or {}
+                # By raw name first: preparing an MCP call can load tools.
+                if str(_function.get("name") or "").strip() != "web_search":
+                    return
+                _spec = tool_controller.prepare_call(tool_calls[_next])
+                _next_host = _web_fetch_host(_spec.tool_name, _spec.arguments)
+                if (
+                    not _spec.should_execute
+                    or _next_host is None
+                    or _next_host in _hosts
+                    or _spec.key in _keys
+                    or compaction_receipt_field(_spec.arguments) is not None
+                ):
+                    return
+                _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
+                try:
+                    require_tool_access(disable_sandbox = _bypass)
+                except Exception:
+                    return
+                if needs_tool_confirmation(
+                    confirm_tool_calls = bool(confirm_tool_calls),
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                    name = _spec.tool_name,
+                    arguments = _spec.arguments,
+                    sandbox_level = sandbox_level,
+                    session_id = session_id,
+                    thread_id = thread_id,
+                ) or requires_os_isolation(
+                    confirm_tool_calls = bool(confirm_tool_calls),
+                    bypass_permissions = _bypass,
+                    permission_mode = _mode,
+                    name = _spec.tool_name,
+                    arguments = _spec.arguments,
+                    prompted = False,
+                    sandbox_level = sandbox_level,
+                ):
+                    return
+                _started_reads[_next] = (
+                    _spec,
+                    _next_host,
+                    StartedUrlRead(
+                        _spec.arguments["url"].strip(),
+                        None if tool_call_timeout >= 9999 else tool_call_timeout,
+                        cancel_event,
+                        website_policy,
+                    ),
+                )
+                _hosts.add(_next_host)
+                _keys.add(_spec.key)
+                _next += 1
 
         tool_controller.begin_batch()
         for _call_index, tc in enumerate(tool_calls or []):
@@ -1561,6 +1630,12 @@ def run_safetensors_tool_loop(
             start_event["awaiting_confirmation"] = needs_confirm
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if needs_confirm:
+                sandbox_paths = sandbox_paths_for_card(
+                    decision.tool_name, decision.arguments, session_id, sandbox_level
+                )
+                if sandbox_paths is not None:
+                    start_event["sandbox_paths"] = sandbox_paths
 
             try:
                 # A gated call has not started: say waiting, not "Running" (GGUF parity).
@@ -1635,6 +1710,25 @@ def run_safetensors_tool_loop(
             else:
                 # Worker thread so stdout/heartbeats stream; host paths only for an answered call.
                 _host_access_approved = _decision not in (None, "deny")
+                _started_spec, _, _started_read = _started_reads.pop(
+                    _call_index, (None, None, None)
+                )
+                if (
+                    _started_spec is None
+                    or _started_spec.key != decision.key
+                    or needs_confirm
+                    or strict_isolation
+                ):
+                    _started_read = None
+                _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
+                if (
+                    _read_host is not None
+                    and not _forced_turn
+                    and mcp_image is None
+                    and not (cancel_event is not None and cancel_event.is_set())
+                    and _accepts_kwarg(execute_tool, "started_read")
+                ):
+                    _start_following_reads(_call_index, _read_host, decision.key)
 
                 def _invoke_tool(
                     _output_callback,
@@ -1642,6 +1736,7 @@ def run_safetensors_tool_loop(
                     _approved = _host_access_approved,
                     _strict = strict_isolation,
                     _analyses = python_analyses,
+                    _read = _started_read,
                 ):
                     kwargs = dict(
                         cancel_event = cancel_event,
@@ -1731,6 +1826,8 @@ def run_safetensors_tool_loop(
                         kwargs["mcp_image"] = image_share["image"]
                     if _analyses is not None and _accepts_kwarg(execute_tool, "python_analyses"):
                         kwargs["python_analyses"] = _analyses
+                    if _read is not None:
+                        kwargs["started_read"] = _read
                     return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)
 
                 try:

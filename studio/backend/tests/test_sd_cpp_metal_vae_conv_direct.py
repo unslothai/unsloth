@@ -30,8 +30,8 @@ _HELP = (
     "  --diffusion-conv-direct   deprecated; use --conv-direct auto,diffusion=on,controlnet=on\n"
     "  --conv-direct             on|off|auto or diffusion/vae/controlnet assignments (default: auto)\n"
 )
-# First Unsloth prebuilt carrying ggml patches 0072 / 0073 (the fork's master at 9455ee1, no pinned PRs).
-GEMM_TAG = "master-982-0518b34-u9455ee1"
+# The pinned Unsloth prebuilt; it carries ggml patches 0072 / 0073 (first shipped at 9455ee1).
+GEMM_TAG = "master-982-0518b34-ucfeb012"
 SCALAR_TAG = "master-982-0518b34-u27b9ddc"
 UPSTREAM_TAG = "master-982-0518b34"
 _ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"

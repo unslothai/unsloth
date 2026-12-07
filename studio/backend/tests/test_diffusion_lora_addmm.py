@@ -50,7 +50,11 @@ def _stock(m, x):
 
 @pytest.fixture(autouse = True)
 def _installed(monkeypatch):
+    from peft.tuners.lora import layer as lora_layer
+
     monkeypatch.delenv(la.LORA_ADDMM_ENV, raising = False)
+    # install() patches the PEFT class for the process; undo it so later files in this worker get PEFT's forward.
+    monkeypatch.setattr(lora_layer.Linear, "forward", lora_layer.Linear.forward)
     assert la.install()
     la.CALLS[:] = [0, 0]
 
@@ -156,7 +160,7 @@ def test_install_idempotent():
 
 @pytest.mark.parametrize("scale_as_tensor", [False, True])
 def test_compiled_forward_compiles_once(scale_as_tensor):
-    # Both paths (epilogue, and PEFT for a tensor scale as baked loads pin) must not recompile on every call.
+    # Float and pinned (0-d tensor) scales must not recompile on every call.
     from torch._dynamo.testing import CompileCounter
 
     m = _model(adapters = ("a", "b"))
@@ -171,3 +175,173 @@ def test_compiled_forward_compiles_once(scale_as_tensor):
             torch.testing.assert_close(compiled(x), _stock(m, x))
     assert counter.frame_count == 1
     torch._dynamo.reset()
+
+
+def test_compiled_forward_reads_no_environment(monkeypatch):
+    # Make any traced env read graph-break on every torch (as on 2.4), so fullgraph proves none runs.
+    m = _model()
+    x = torch.randn(4, 64)
+    real = la.enabled
+
+    def env_reader():
+        if torch.compiler.is_compiling():
+            torch._dynamo.graph_break()
+        return real()
+
+    monkeypatch.setattr(la, "enabled", env_reader)
+    torch._dynamo.reset()
+    compiled = torch.compile(m, backend = "eager", fullgraph = True)
+    with torch.no_grad():
+        torch.testing.assert_close(compiled(x), _stock(m, x))
+    torch._dynamo.reset()
+    # the kill switch still applies to eager calls, and to graphs traced after it is set
+    monkeypatch.setenv(la.LORA_ADDMM_ENV, "0")
+    la.CALLS[:] = [0, 0]
+    with torch.no_grad():
+        m(x)
+    assert la.CALLS == [0, 1] and la._ENABLED == [False]
+
+
+def _fixed_base(base_cls, dtype):
+    from peft import LoraConfig, inject_adapter_in_model
+
+    m = torch.nn.Sequential(base_cls(4, 4))
+    cfg = LoraConfig(r = 2, lora_alpha = 2, lora_dropout = 0.0, target_modules = ["0"])
+    layer = inject_adapter_in_model(cfg, m)[0].eval().to(dtype)
+    with torch.no_grad():
+        layer.lora_A["default"].weight.fill_(0.125)
+        layer.lora_B["default"].weight.fill_(0.125)
+    return layer
+
+
+def test_autocast_to_another_dtype_keeps_the_base_output_dtype():
+    # a base pinned to bf16 under fp16 autocast: addmm would autocast the base output to fp16 and overflow 70000
+    class NoAutocastLinear(torch.nn.Linear):
+        def forward(self, x):
+            with torch.autocast(x.device.type, enabled = False):
+                return super().forward(x)
+
+    layer = _fixed_base(NoAutocastLinear, torch.bfloat16)
+    with torch.no_grad():
+        layer.base_layer.weight.zero_()
+        layer.base_layer.bias.fill_(70000)
+    x = torch.ones(2, 4, dtype = torch.bfloat16)
+    with torch.no_grad(), torch.autocast("cpu", dtype = torch.float16):
+        want = _stock(torch.nn.Sequential(layer), x)
+        got = layer(x)
+    assert want.dtype == torch.bfloat16 and torch.isfinite(want).all()
+    assert got.dtype == want.dtype and torch.isfinite(got).all()
+    torch.testing.assert_close(got, want)
+    assert la.CALLS[0] == 0
+
+
+def test_narrower_base_output_keeps_its_dtype():
+    # a base returning bf16 from fp32 input: PEFT's sum is cast back to bf16
+    class NarrowLinear(torch.nn.Linear):
+        def forward(self, x):
+            return super().forward(x).bfloat16()
+
+    layer = _fixed_base(NarrowLinear, torch.float32)
+    x = torch.ones(2, 4)
+    with torch.no_grad():
+        want = _stock(torch.nn.Sequential(layer), x)
+        got = layer(x)
+    assert want.dtype == torch.bfloat16 and got.dtype == torch.bfloat16
+    torch.testing.assert_close(got, want)
+
+
+def _pin(m):
+    # what diffusion._pin_baked_lora_scales does on a resident denoiser
+    m[0].scaling = {k: torch.tensor(float(v)) for k, v in m[0].scaling.items()}
+    return m
+
+
+@pytest.mark.parametrize("adapters", [("a",), ("a", "b")])
+def test_pinned_tensor_scales_take_the_epilogue(adapters):
+    m = _pin(_model(adapters = adapters))
+    x = torch.randn(3, 5, 64)
+    ref = _stock(m, x)
+    with torch.no_grad():
+        out = m(x)
+    assert la.CALLS == [1, 0]
+    torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-5)
+
+
+def test_pinned_scale_change_keeps_the_compiled_graph():
+    from torch._dynamo.testing import CompileCounter
+
+    m = _pin(_model())
+    x = torch.randn(4, 64)
+    torch._dynamo.reset()
+    counter = CompileCounter()
+    compiled = torch.compile(m, backend = counter)
+    with torch.no_grad():
+        for w in (1.0, 0.75, 0.5, 0.0, 0.85):
+            m[0].scaling["a"].fill_(2.0 * w)
+            torch.testing.assert_close(compiled(x), _stock(m, x), rtol = 1e-5, atol = 1e-5)
+    assert counter.frame_count == 1
+    torch._dynamo.reset()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_stacked_adapters_add_in_one_epilogue_pass(monkeypatch, pinned):
+    m = _model(dtype = torch.bfloat16, adapters = ("a", "b", "c"))
+    if pinned:
+        _pin(m)
+    x = torch.randn(6, 64, dtype = torch.bfloat16)
+    ref = _stock(m, x)
+    with torch.no_grad():
+        exact = m[0].base_layer(x).float()
+        for name in ("a", "b", "c"):
+            a = m[0].lora_A[name].weight.float()
+            b = m[0].lora_B[name].weight.float()
+            exact += (x.float() @ a.t()) @ b.t() * float(m[0].scaling[name])
+    calls = []
+    real = torch.addmm
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "addmm", counting)
+    with torch.no_grad():
+        out = m(x)
+    assert la.CALLS == [1, 0] and out.dtype == torch.bfloat16
+    assert len(calls) == 1
+    err = float((out.float() - exact).norm() / exact.norm())
+    peft_err = float((ref.float() - exact).norm() / exact.norm())
+    # bf16 intermediates, one rounding of the summed delta: no further from the fp32 sum than PEFT's per-adapter adds
+    assert err < 2**-8 and err <= peft_err, (err, peft_err)
+
+
+@pytest.mark.parametrize("case", ["vector", "meta", "grad", "int"])
+def test_other_tensor_scales_run_peft(case):
+    m = _model()
+    s = float(m[0].scaling["a"])
+    m[0].scaling["a"] = {
+        "vector": torch.tensor([s]),
+        "meta": torch.tensor(s, device = "meta"),
+        "grad": torch.tensor(s, requires_grad = True),
+        "int": torch.tensor(2),
+    }[case]
+    assert la._plain_adapters(m[0], torch.randn(4, 64)) is None
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_fp16_scale_does_not_overflow_the_rank_intermediate(pinned):
+    # x @ A^T fits fp16 and so does the scaled delta, but x @ A^T times the scale does not
+    m = _model(dtype = torch.float16, adapters = ("a", "b"))
+    with torch.no_grad():
+        for name in ("a", "b"):
+            m[0].lora_A[name].weight.fill_(0.5)
+            m[0].lora_B[name].weight.fill_(2**-10)
+            m[0].scaling[name] = 8.0
+    if pinned:
+        _pin(m)
+    x = torch.full((2, 64), 1500.0, dtype = torch.float16)
+    ref = _stock(m, x)
+    with torch.no_grad():
+        out = m(x)
+    assert la.CALLS == [1, 0]
+    assert torch.isfinite(ref).all() and torch.isfinite(out).all()
+    torch.testing.assert_close(out.float(), ref.float(), rtol = 2**-8, atol = 1.0)

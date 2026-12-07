@@ -20,6 +20,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
+from core.inference.message_content import with_attachments
 from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool
@@ -167,6 +168,16 @@ def _text_of(content, *, include_tool_calls: bool = False) -> str:
     return "" if content is None else str(content)
 
 
+def _dropped_answer_copy(message: dict) -> str:
+    """The thought of a reasoning-only reply whose answer copy was emptied for replay: what the user was shown."""
+    if message.get("role") != "assistant" or message.get("tool_calls"):
+        return ""
+    if message.get("content") not in ("", None):
+        return ""
+    reasoning = message.get("reasoning_content")
+    return reasoning if isinstance(reasoning, str) else ""
+
+
 def _probe_text(message: dict) -> str:
     """Matches render_turn's order: text after a tool call flushes the pending calls first."""
     chunks: list[str] = []
@@ -218,7 +229,7 @@ def _probe_text(message: dict) -> str:
             if value:
                 calls.append(str(value))
     flush()
-    return "\n".join(chunks)
+    return "\n".join(chunks) or _dropped_answer_copy(message)
 
 
 def _is_injected(message: dict) -> bool:
@@ -255,6 +266,8 @@ def _render_turn(group: list[dict]) -> tuple[str, str | None]:
             continue
         text = _text_of(message.get("content")).strip()
         calls = message.get("tool_calls") or []
+        if not text:
+            text = _dropped_answer_copy(message).strip()
         if calls:
             # Index bounded tool arguments, not names: the command run is searchable, as is assistant text.
             for call in calls:
@@ -819,6 +832,66 @@ def archive_turns(
         return _archive_turns(thread_id, evicted, live, branch, cancel_check)
 
 
+def _message_key(message: dict) -> str:
+    return json.dumps(message, sort_keys = True, default = str)
+
+
+def _evicted_groups(
+    evicted: list[dict],
+    branch: Optional[list[dict]],
+    superseded: Optional[list] = None,
+):
+    from core.inference.checkpoint import _RESTATED_RESULT
+    from core.inference.context_window import group_turns
+
+    branch = list(branch or ())
+    positions = {id(message): index for index, message in enumerate(branch)}
+
+    equal: Optional[dict[str, list[int]]] = None
+
+    def last_equal(message: dict, before: int) -> Optional[int]:
+        nonlocal equal
+        if equal is None:
+            equal = {}
+            for position, other in enumerate(branch):
+                equal.setdefault(_message_key(other), []).append(position)
+        found = equal.get(_message_key(message), [])
+        at = bisect.bisect_left(found, before)
+        return found[at - 1] if at else None
+
+    for group in group_turns(evicted):
+        # A recap's elided exchange: the reset that wrote it already archived the original turn.
+        if any(
+            message.get("role") == "tool" and message.get("content") == _RESTATED_RESULT
+            for message in group
+        ):
+            continue
+        # Adjacent only once tool exchanges are dropped; archive the branch's answer.
+        if (
+            len(group) == 2
+            and group[0].get("role") == "user"
+            and group[1].get("role") == "assistant"
+        ):
+            start, end = (positions.get(id(message)) for message in group)
+            if start is None or end is None or end == start + 1:
+                # A compaction recap restates a tool turn's request and answer in copies.
+                end = last_equal(group[1], len(branch) if start is None else start)
+                start = None if end is None else last_equal(group[0], end)
+                if start is not None and any(
+                    message.get("role") not in ("assistant", "tool")
+                    for message in branch[start + 1 : end]
+                ):
+                    start = None
+            if start is not None and end is not None and end > start + 1:
+                turn = group_turns(branch[start + 1 : end + 1])[-1]
+                if superseded is not None:
+                    superseded.append((turn, turn[:-1]))
+                yield group[:1]
+                yield turn
+                continue
+        yield group
+
+
 @_writes
 def _archive_turns(
     thread_id: str,
@@ -827,23 +900,67 @@ def _archive_turns(
     branch: Optional[list[dict]],
     cancel_check: Optional[Callable[[], bool]],
 ) -> int:
-    # Same grouper as the evictor so units match the window; lazy import avoids a cycle.
-    from core.inference.context_window import group_turns
-
     # Track the turn's span separately: _archivable may drop messages, and the branch check needs it.
+    superseded = []
     groups = [
         (archivable, len(group))
-        for group, archivable in ((group, _archivable(group)) for group in group_turns(evicted))
-        if archivable
+        for group in _evicted_groups(evicted, branch, superseded)
+        if (archivable := _archivable(group))
     ]
     if not groups:
         return 0
+    try:
+        return _archive_groups(thread_id, groups, live, branch, cancel_check)
+    finally:
+        if superseded:
+            _retire_superseded(thread_id, superseded, branch or live)
 
+
+def _digest_of(group: list[dict]) -> Optional[str]:
+    archivable = _archivable(group)
+    text = _render_turn(archivable)[0] if archivable else ""
+    return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest() if text else None
+
+
+def _retire_superseded(thread_id: str, superseded: list, branch) -> None:
+    conn = None
+    try:
+        # A retry sibling may share the tool exchanges and still need that copy.
+        if not _transcript_positions(thread_id, branch)[1]:
+            return
+        conn = rag_db.get_connection()
+        scope = store.conversation_archive_scope(thread_id)
+        for turn, prefix in superseded:
+            full, partial = _digest_of(turn), _digest_of(prefix)
+            if not full or not partial or full == partial:
+                continue
+            copies = store.documents_by_hash(conn, scope, partial)
+            if copies and store.documents_by_hash(conn, scope, full):
+                store.delete_document(conn, copies[-1]["id"], commit = False)
+        conn.commit()
+    except Exception:  # noqa: BLE001 -- tidying an archive is not worth a chat
+        logger.debug("conversation_archive.retire_superseded_failed", exc_info = True)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _archive_groups(
+    thread_id: str,
+    groups: list,
+    live: Optional[list[dict]],
+    branch: Optional[list[dict]],
+    cancel_check: Optional[Callable[[], bool]],
+) -> int:
     model = config.effective_embedding_model()
     scope = store.conversation_archive_scope(thread_id)
     # Conversation order from the persisted thread, not arrival order (`_transcript_positions`).
     positions, replace_clipped = _transcript_positions(thread_id, branch or live)
     live_positions = _live_positions(live)
+    seat_memo, live_memo = {}, {}
     written = 0
     # Only an embedder failure falls back to keyword copies; a failing store would refuse those too.
     dense_failed = False
@@ -872,8 +989,8 @@ def _archive_turns(
                 continue
             legacy_hash = legacy_hash if replace_clipped else None
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
-            seats = _occurrences(positions, group)
-            budget = _write_budget(positions, seats, live_positions, group)
+            seats = _occurrences(positions, group, seat_memo)
+            budget = _write_budget(positions, seats, live_positions, group, live_memo)
             if _archived_under(conn, scope, digest, expected_identity, occurrences = budget):
                 # Commit here: this path may return before the write lock, its only chance to converge.
                 # Bounded by the live-aware budget so no duplicate copy of in-prompt text takes a recall slot.
@@ -1153,6 +1270,7 @@ def _archive_turns_lexically(
     replace_clipped: bool,
 ) -> int:
     """Keyword-only copies of evicted turns, one per evicted occurrence (``_write_budget``); returns how many were written."""
+    seat_memo, live_memo = {}, {}
     written = 0
     conn = None
     try:
@@ -1165,8 +1283,8 @@ def _archive_turns_lexically(
                 continue
             legacy_hash = legacy_hash if replace_clipped else None
             digest = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
-            seats = _occurrences(positions, group)
-            budget = _write_budget(positions, seats, live_positions, group)
+            seats = _occurrences(positions, group, seat_memo)
+            budget = _write_budget(positions, seats, live_positions, group, live_memo)
             if len(store.documents_by_hash(conn, scope, digest)) >= budget:
                 # As the dense pre-check: re-seat, retire surplus copies after a rewind, widen the span.
                 _restamp(conn, scope, digest, seats[:budget], commit = True)
@@ -1620,35 +1738,12 @@ def _flushes_local_pair(part: dict) -> bool:
     return part.get("result") is not None
 
 
-def _with_attachments(message: dict):
-    """Content plus attachments, as `collectTextParts` (chat-adapter.ts) sends it; else the turn takes `_fallback_ordinal`."""
-    content = message.get("content")
-    attachments = message.get("attachments")
-    if not isinstance(attachments, list) or str(message.get("role") or "") == "assistant":
-        return content
-    attached = [
-        part
-        for attachment in attachments
-        if isinstance(attachment, dict)
-        and attachment.get("mcpToolOnly") is not True
-        and isinstance(attachment.get("content"), list)
-        for part in attachment["content"]
-        if isinstance(part, dict) and part.get("type") in ("text", "image")
-    ]
-    if not attached:
-        return content
-    if isinstance(content, list):
-        return [*content, *attached]
-    if isinstance(content, str) and content:
-        return [{"type": "text", "text": content}, *attached]
-    return attached
-
-
 def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict]:
     """Splits stored tool-call parts into wire form; pass sanitise_assistant=False for request messages."""
     wire: list[dict] = []
     for message in messages:
-        content = _with_attachments(message)
+        # Matched against stored rows, which keep the answer copy the request dropped.
+        content = _dropped_answer_copy(message) or with_attachments(message)
         parts = content if isinstance(content, list) else None
         # Drop reasoning parts: _probe_text would render them inline and the turn matches no seat.
         if parts is not None and any(
@@ -1790,16 +1885,22 @@ def _transcript_positions(thread_id: str, branch = None) -> tuple[Optional[list[
     return [[_seat_text(message) for message in group] for group in groups if group], single_chain
 
 
-def _occurrences(positions: Optional[list[list[str]]], group: list[dict]) -> list[int]:
-    """Matches the whole turn, not its first line, so turns that start alike do not share seats. Compared as a prefix, since the transcript lags the evicted group."""
+def _occurrences(
+    positions: Optional[list[list[str]]],
+    group: list[dict],
+    memo: Optional[dict] = None,
+) -> list[int]:
+    """Match the whole turn (not its first line) as a prefix, since the transcript lags the evicted group.
+    memo: caller-owned dict for ONE positions list."""
     if not positions or not group:
         return []
     texts = [_seat_text(message) for message in group]
     if not texts or not texts[0]:
         return []
     calls = [bool(message.get("tool_calls")) for message in group]
+    spaces: dict[int, list[int]] = {}
 
-    def _same(stored: str, live: str, is_call: bool) -> bool:
+    def _same(stored: str, live: str, is_call: bool, slot: int) -> bool:
         # Tool calls match as a substring, not equality; others exactly; one split is allowed.
         if not is_call:
             return stored == live
@@ -1814,7 +1915,9 @@ def _occurrences(positions: Optional[list[list[str]]], group: list[dict]) -> lis
         if len(stored) < len(live) - 1:
             return False
 
-        cuts = [index for index, char in enumerate(live) if char == " "]
+        cuts = spaces.get(slot)
+        if cuts is None:
+            cuts = spaces[slot] = [index for index, char in enumerate(live) if char == " "]
         if not cuts:
             return False
 
@@ -1849,14 +1952,30 @@ def _occurrences(positions: Optional[list[list[str]]], group: list[dict]) -> lis
 
         return False
 
+    candidates = range(len(positions))
+    # Non-call elements match exactly, so bucket by one; the trailing short position may still match.
+    exact = next((index for index, is_call in enumerate(calls) if not is_call), None)
+    if memo is not None and exact is not None:
+        buckets = memo.get(exact)
+        if buckets is None:
+            buckets = memo[exact] = {}
+            for index, position in enumerate(positions):
+                if len(position) > exact:
+                    buckets.setdefault(position[exact], []).append(index)
+        hits = buckets.get(texts[exact], [])
+        last = len(positions) - 1
+        candidates = hits if hits and hits[-1] == last else [*hits, last]
+
     return [
         index
-        for index, position in enumerate(positions)
+        for index in candidates
+        for position in (positions[index],)
         if position
         # Shorter positions may only match the trailing one, or an orphan user row takes a second seat. Longer ones are fine (>=, not ==).
         and (len(position) >= len(texts) or index == len(positions) - 1)
         and all(
-            _same(stored, live, is_call) for stored, live, is_call in zip(position, texts, calls)
+            _same(stored, live, is_call, slot)
+            for slot, (stored, live, is_call) in enumerate(zip(position, texts, calls))
         )
     ]
 
@@ -1921,13 +2040,14 @@ def _write_budget(
     seats: list[int],
     live_positions: Optional[list[list[str]]],
     group: Optional[list[dict]] = None,
+    live_memo: Optional[dict] = None,
 ) -> int:
     """Counts occurrences still in the live prompt, so a shown turn is not re-archived. Floors at 1 so a turn that cannot be told apart is still stored."""
     if not seats:
         return 1
     if not live_positions or not positions:
         return len(seats)
-    live = len(_occurrences(live_positions, group)) if group else 0
+    live = len(_occurrences(live_positions, group, live_memo)) if group else 0
     return max(len(seats) - live, 1)
 
 

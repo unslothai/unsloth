@@ -29,6 +29,7 @@ TABS = [
     "appearance",
     "resources",
     "chat",
+    "personalization",
     "voice",
     "connections",
     "library",

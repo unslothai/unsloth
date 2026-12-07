@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 import uuid
+from collections import OrderedDict
 
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline.backticks import backtick
@@ -109,6 +111,26 @@ def mentioned_skill_names(text: str) -> list[str]:
     return list(dict.fromkeys(match[1] for match in _TOKEN.finditer(text)))
 
 
+_NAMES_CACHE: OrderedDict[bytes, tuple[str, ...]] = OrderedDict()
+_NAMES_CACHE_MAX = 256
+_NAMES_LOCK = threading.Lock()
+
+
+def _cached_mentioned_skill_names(text: str) -> list[str]:
+    key = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+    with _NAMES_LOCK:
+        names = _NAMES_CACHE.get(key)
+        if names is not None:
+            _NAMES_CACHE.move_to_end(key)
+            return list(names)
+    names = tuple(mentioned_skill_names(text))
+    with _NAMES_LOCK:
+        _NAMES_CACHE[key] = names
+        while len(_NAMES_CACHE) > _NAMES_CACHE_MAX:
+            _NAMES_CACHE.popitem(last = False)
+    return list(names)
+
+
 def _text(message: dict) -> str:
     content = message.get("content")
     if isinstance(content, str):
@@ -158,7 +180,7 @@ def load_mentioned_skills(
     mention_turns = []
     for index, message in enumerate(messages):
         text = _text(message) if message.get("role") == "user" else ""
-        names = mentioned_skill_names(text) if "@" in text else []
+        names = _cached_mentioned_skill_names(text) if "@" in text else []
         if names:
             mention_turns.append((index, names))
     if not mention_turns:
@@ -182,7 +204,12 @@ def load_mentioned_skills(
         known = list_skills()
     except (SkillError, OSError):
         known = []
-    known_names = {s["name"] for s in known}
+    agent_only = {
+        s["name"]
+        for s in known
+        if s["valid"] and not s["shadowed"] and s.get("user_invocable") is False
+    }
+    known_names = {s["name"] for s in known} - agent_only
     loadable = {s["name"] for s in known if s["valid"] and not s["shadowed"] and s["enabled"]}
     request_permissions = normalize_tool_permissions(permission_mode, bypass_permissions)
     budget = (

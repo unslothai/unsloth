@@ -176,6 +176,13 @@ def _bodies(
     return chunks, summaries, chats
 
 
+def _client_stays(monkeypatch) -> None:
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+
+
 def _saved_thread(thread_id: str) -> str:
     studio_db.upsert_chat_thread(
         {"id": thread_id, "title": "t", "modelType": "base", "modelId": "a-model", "createdAt": 1}
@@ -246,6 +253,23 @@ def test_a_backlog_too_long_for_one_summary_call_is_folded_in_oldest_first():
     assert _SUMMARY not in summaries[0]["messages"][1]["content"]
     assert all(_SUMMARY in call["messages"][1]["content"] for call in summaries[1:])
     assert _SUMMARY in _system_text(sent)
+
+
+def test_a_backlog_beyond_the_call_limit_does_not_save_partial_coverage(monkeypatch):
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_MAX_CALLS", 1)
+    chunks, summaries, [sent] = _bodies(
+        _SummarisingHandler,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 6_000,
+        thread_id = _saved_thread("beyond-summary-call-limit"),
+    )
+    assert not summaries
+    assert "[Conversation summary]" not in _system_text(sent)
+    assert sent["messages"][-1]["content"] == "latest question"
+    [truncation] = _truncations(chunks)
+    assert truncation["summary_failed"] is True
+    assert not truncation.get("summarized")
+    assert not cloud_compaction._memory_summaries
 
 
 def test_a_chat_within_the_threshold_asks_for_no_summary():
@@ -420,7 +444,15 @@ def test_a_slow_decoder_gets_a_total_limit_sized_to_the_reply(monkeypatch):
     assert cloud_compaction.summary_total_timeout(4_096) == pytest.approx(4.096)
 
 
-def test_a_summary_that_never_ends_hits_the_total_limit_and_closes_the_stream(monkeypatch):
+@pytest.fixture(params = [False, True], ids = ["native", "py310"])
+def timeout_branch(request, monkeypatch):
+    if request.param:
+        monkeypatch.delattr(asyncio, "timeout_at", raising = False)
+
+
+def test_a_summary_that_never_ends_hits_the_total_limit_and_closes_the_stream(
+    monkeypatch, timeout_branch
+):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.5)
     closed = []
@@ -568,7 +600,8 @@ def _fork(thread_id: str, message_id: str) -> str:
     return fork_id
 
 
-def test_a_fork_of_a_compacted_chat_keeps_its_summary_with_auto_compact_off():
+def test_a_fork_of_a_compacted_chat_keeps_its_summary_with_auto_compact_off(monkeypatch):
+    _client_stays(monkeypatch)
     chat = _long_chat()
     ids = _saved_chat("thread-fork-compacted", chat)
     _, [_], _ = _bodies(
@@ -702,7 +735,7 @@ def test_a_cloud_summary_keeps_the_providers_thinking_default():
     assert "reasoning" not in summary_call and "reasoning_effort" not in summary_call
 
 
-def test_a_server_still_reading_the_prompt_is_waited_for(monkeypatch):
+def test_a_server_still_reading_the_prompt_is_waited_for(monkeypatch, timeout_branch):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.1)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 2.0)
 
@@ -769,7 +802,9 @@ def test_a_responses_connection_gets_the_widened_read_timeout_too(monkeypatch):
     assert seen and seen[0].read == 4_000.0
 
 
-def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(monkeypatch):
+def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(
+    monkeypatch, timeout_branch
+):
     monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_TIMEOUT_S", 0.3)
@@ -781,6 +816,24 @@ def test_a_long_prompt_read_under_keep_alives_does_not_count_against_the_total(m
         yield 'data: {"choices":[{"delta":{"content":"read"},"finish_reason":"stop"}]}'
 
     assert asyncio.run(cloud_compaction.collect_summary(stream())) == "read"
+
+
+def test_stop_is_not_lost_when_it_lands_on_a_completed_read(timeout_branch):
+    async def stream():
+        for _ in range(200):
+            await asyncio.sleep(0)
+            yield 'data: {"choices":[{"delta":{"content":"more "}}]}'
+
+    async def stop_after(ticks: int) -> None:
+        summary = asyncio.create_task(cloud_compaction.collect_summary(stream()))
+        for _ in range(ticks):
+            await asyncio.sleep(0)
+        summary.cancel()
+        await summary
+
+    for ticks in range(1, 16):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(stop_after(ticks))
 
 
 class _AnthropicAnswering(_AnthropicCompactingHandler):
@@ -1170,7 +1223,11 @@ def test_a_summarised_chat_recalls_the_exact_wording_the_newest_turn_asks_for(
     assert truncation["summarized"] is True and truncation["recalled_chunks"] > 0
 
 
-def test_a_reused_summary_still_recalls_for_the_newest_turn(rag_home, rag_conn, stub_embeddings):
+def test_a_reused_summary_still_recalls_for_the_newest_turn(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    # An archived thread runs the recall loop, which stops early on a client that reads as gone.
+    _client_stays(monkeypatch)
     thread = "thread-summary-recall-reuse"
     chat = _recall_chat(thread)
     _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
@@ -1212,8 +1269,9 @@ def test_a_summary_that_still_needs_trimming_recalls_the_summarised_wording(
 
 
 def test_a_saved_summary_trimmed_after_a_failed_one_recalls_the_summarised_wording(
-    rag_home, rag_conn, stub_embeddings
+    rag_home, rag_conn, stub_embeddings, monkeypatch
 ):
+    _client_stays(monkeypatch)
     thread = "thread-summary-trim-recall-after-failure"
     chat = _long_system_prompt_chat(thread)
     _bodies(_SummarisingHandler, messages = chat, thread_id = thread, **_SMALL_TRIGGER)
@@ -1250,14 +1308,27 @@ def test_turns_trimmed_after_a_summary_are_archived_before_the_summarised_backlo
     assert "4417" in str(sent["messages"][-1]["content"])
 
 
-# Every chat connection: native Anthropic and OpenAI have their own tests, the ChatGPT
-# subscription needs a saved login, Lemonade is a managed engine.
+# Every chat connection: native Anthropic and OpenAI have their own tests, Lemonade is a managed
+# engine. Subscription logins (an `auth_kind`: the ChatGPT and GitHub Copilot subscriptions) need a
+# saved login and route to a fixed host, so this proxy cannot point them at the fake server.
 _SUMMARISED_PROVIDERS = sorted(
     name
     for name, info in PROVIDER_REGISTRY.items()
     if not info.get("decisions_only")
-    and name not in {"anthropic", "openai", "openai_codex", "lemonade"}
+    and not info.get("auth_kind")
+    and name not in {"anthropic", "openai", "lemonade"}
 )
+
+
+def test_the_summarised_set_skips_only_subscription_logins_and_native_paths():
+    skipped = {name for name, info in PROVIDER_REGISTRY.items() if not info.get("decisions_only")}
+    skipped -= set(_SUMMARISED_PROVIDERS)
+    assert {"openai_codex", "github_copilot"} <= skipped
+    assert all(
+        PROVIDER_REGISTRY[name].get("auth_kind") or name in {"anthropic", "openai", "lemonade"}
+        for name in skipped
+    ), skipped
+    assert "openrouter" in _SUMMARISED_PROVIDERS and "custom" in _SUMMARISED_PROVIDERS
 
 
 @pytest.mark.parametrize("provider_type", _SUMMARISED_PROVIDERS)

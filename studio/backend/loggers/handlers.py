@@ -102,6 +102,7 @@ _EXCLUDED_SUFFIXES = (
 )
 # 2xx GET polls carry no signal and are dropped; media and /api/hub progress log structured events.
 _QUIET_SUCCESS_PATHS = {
+    "/api/settings/cors-origins",
     "/api/inference/load-progress",
     # Their route handlers publish structured phase and 10 percent milestones.
     "/api/inference/images/load-progress",
@@ -136,6 +137,7 @@ _QUIET_SUCCESS_PATHS = {
     "/api/settings/personalization",
     # Cross-device chat sync reads one revision number every 4s; a changed thread is then fetched and logged.
     "/api/chat/revision",
+    "/api/chat/sidebar-sections",
 }
 # After its first 2xx, chat list 401s are real failures, not the bootstrap race.
 _AUTH_REFRESH_PATH = "/api/auth/refresh"

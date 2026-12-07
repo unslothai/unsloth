@@ -273,6 +273,11 @@ def _exit_after_shutdown(resp_queue: Any) -> None:
         stop_worker_stderr_mirror()
     except Exception:
         pass
+    try:
+        from utils.gpu_exit_drain import drain_gpu_before_exit
+        drain_gpu_before_exit(0)
+    except Exception:
+        pass
     os._exit(0)
 
 
@@ -557,6 +562,9 @@ def _worker_reclaimable_gpu_gb(config: dict) -> dict[str, float] | None:
     if not resolved_gpu_ids or device_backend not in ("cuda", "xpu"):
         return None
     try:
+        if "torch" not in sys.modules:
+            # Never imported (an audio.cpp proxy), so no allocator owns memory here.
+            return {str(int(physical_id)): 0.0 for physical_id in resolved_gpu_ids}
         import torch
 
         device_module = torch.cuda if device_backend == "cuda" else torch.xpu
@@ -826,6 +834,12 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
             if config.get("audio_codec_path") is not None:
                 load_kwargs["audio_codec_path"] = config["audio_codec_path"]
             if getattr(backend, "device", None) == "mlx":
+                if (
+                    config.get("preserve_mlx_dtype")
+                    and not mc.is_lora
+                    and not getattr(mc, "audio_type", None)
+                ):
+                    load_kwargs["preserve_dtype"] = True
                 load_kwargs["parallel_mode"] = config.get("mlx_parallel_mode")
                 load_kwargs["distributed_group"] = config.get("_mlx_distributed_group")
                 load_kwargs["kv_quant"] = config.get("mlx_kv_quant")
@@ -998,6 +1012,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "accepts_multiple_images": _tpl_info.get("accepts_multiple_images"),
                         # The body a text render installs at generate time, when the model is mapped.
                         "mapped_template": _mapped_tpl,
+                        "renderer_reasoning": _tpl_info.get("renderer_reasoning"),
                     }
             except Exception as _tpl_exc:
                 logger.warning("chat_template_info forward failed: %s", _tpl_exc)
@@ -2275,7 +2290,13 @@ def run_inference_process(
 
     mark_log_record_continuations()
 
-    apply_gpu_ids(config.get("resolved_gpu_ids"), backend = config.get("device_backend"))
+    # audio.cpp workers only proxy to audiocpp_server: never import torch or transformers.
+    _audio_cpp_worker = bool(config.get("audio_cpp"))
+    apply_gpu_ids(
+        config.get("resolved_gpu_ids"),
+        backend = config.get("device_backend"),
+        rocm_build = config.get("device_is_rocm") if _audio_cpp_worker else None,
+    )
 
     model_name = config["model_name"]
 
@@ -2297,7 +2318,7 @@ def run_inference_process(
 
     _ensure_backend_on_path()
 
-    if is_apple_silicon():
+    if is_apple_silicon() and not _audio_cpp_worker:
         # Non-fatal: fall through with the installed version, but log the cause rather than swallow it.
         try:
             _activate_transformers_version(model_name, _config_hf_token(config))
@@ -2324,7 +2345,8 @@ def run_inference_process(
         hub_answers.enter_context(shared_hub_model_info())
         model_info_ahead = read_hub_model_info_ahead(model_name, _config_hf_token(config))
 
-    _hw.detect_hardware()
+    if not _audio_cpp_worker:
+        _hw.detect_hardware()
     if _hw.DEVICE != _hw.DeviceType.MLX or _native_audio_worker:
         hub_answers.close()
     if _hw.DEVICE == _hw.DeviceType.MLX and not _native_audio_worker:
@@ -2605,20 +2627,21 @@ def run_inference_process(
                     warmth.active()
         return
 
-    # Gate before the torchao stub; AMD Triton JIT also needs MSVC CRT headers (#7595).
-    if sys.platform == "win32":
-        from core._msvc_env import gate_torch_compile_on_windows
-        gate_torch_compile_on_windows(logger)
+    if not _audio_cpp_worker:
+        # Gate before the torchao stub; AMD Triton JIT also needs MSVC CRT headers (#7595).
+        if sys.platform == "win32":
+            from core._msvc_env import gate_torch_compile_on_windows
+            gate_torch_compile_on_windows(logger)
 
-    # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
-    from core._torchao_stub import install_torchao_windows_rocm_stub
+        # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
+        from core._torchao_stub import install_torchao_windows_rocm_stub
 
-    install_torchao_windows_rocm_stub()
+        install_torchao_windows_rocm_stub()
 
-    # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
-    from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+        # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
+        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
 
-    install_windows_rocm_wide_head_sdpa_guard(logger)
+        install_windows_rocm_wide_head_sdpa_guard(logger)
 
     # Resolve the base once before activation, gates and install; _lora_base is set only for a genuine adapter, never a full fine-tune's base.
     import json as _json
@@ -2651,7 +2674,8 @@ def run_inference_process(
         _base = _lora_base or _resolve_base_model(model_name)
 
         try:
-            _activate_transformers_version(_base, _hf_token)
+            if not _audio_cpp_worker:
+                _activate_transformers_version(_base, _hf_token)
         except Exception as exc:
             _send_response(
                 resp_queue,
@@ -2718,9 +2742,9 @@ def run_inference_process(
 
             from core.inference.inference import InferenceBackend
 
-        import transformers
-
-        logger.info("Subprocess loaded transformers %s", transformers.__version__)
+        if not _audio_cpp_worker:
+            import transformers
+            logger.info("Subprocess loaded transformers %s", transformers.__version__)
 
     except Exception as exc:
         _send_response(

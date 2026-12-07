@@ -145,6 +145,7 @@ import {
   translateLanguageLabel,
   translateLanguagesFor,
   translateSpeechTag,
+  translateTranscriptionTag,
   translatesLanguage,
 } from "./languages";
 import {
@@ -760,6 +761,7 @@ function OtherModelPicker({
         updatedAt: lora.updatedAt,
         source: lora.source,
         exportType: lora.exportType,
+        ggufBase: lora.ggufBase,
       })),
       ...chatLocalModelOptions(localRows),
     ],
@@ -1328,6 +1330,21 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
+  useEffect(() => {
+    const sync = () => {
+      if (document.visibilityState !== "visible") return;
+      const store = useTranslateStore.getState();
+      void store.syncModel();
+      void store.syncHistory();
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
   const gpu = useGpuInfo();
   const offeredModels = useMemo(
     () => offeredTranslateModels(gpu.checkpointQuantFormats),
@@ -1510,11 +1527,15 @@ export function TranslatePage() {
     const controller = new AbortController();
     audioAbort.current = controller;
     setReadingFile(file.name);
-    const before = useTranslateStore.getState().source;
+    const { source: before, prefs: importPrefs } = useTranslateStore.getState();
     // A video's transcript becomes subtitles when the model times its segments.
     const video = !isAudioAttachmentFile(file);
     try {
-      const text = await transcribeAudioFile(file, controller.signal, t, video);
+      const language =
+        importPrefs.from === AUTO_SOURCE
+          ? ""
+          : translateTranscriptionTag(importPrefs.from);
+      const text = await transcribeAudioFile(file, controller.signal, t, language, video);
       if (text && useTranslateStore.getState().source === before) {
         loadText(text, video ? file.name : null);
       }

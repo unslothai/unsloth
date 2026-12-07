@@ -21,6 +21,7 @@ import { getAuthSessionEpoch } from "@/features/auth";
 import { rangeBetween } from "@/features/chat";
 import { isMacPlatform, useSettingsDialogStore } from "@/features/settings";
 import { type TranslationKey, useT } from "@/i18n";
+import { createHaystackCache, haystackHasTerms, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import {
@@ -142,8 +143,10 @@ type NameDialogState =
   | { mode: "create"; parentId: string | null; thenMove?: LibraryTarget }
   | { mode: "rename"; target: LibraryTarget };
 
-function nameMatches(name: string, needle: string): boolean {
-  return !needle || name.toLowerCase().includes(needle);
+const nameHaystack = createHaystackCache((entry: { name: string }) => [entry.name]);
+
+function nameMatches(entry: { name: string }, terms: readonly string[]): boolean {
+  return terms.length === 0 || haystackHasTerms(nameHaystack(entry), terms);
 }
 
 const BAR_PILL =
@@ -343,7 +346,8 @@ function LibraryView({
     return map;
   }, [items, folders]);
 
-  const needle = query.trim().toLowerCase();
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const searching = terms.length > 0;
   const favoriteChats = useFavoriteChatMatches(query, tab === "favorites" && !folderId);
 
   const kindFilter = folderId ? undefined : KIND_TABS[tab];
@@ -367,16 +371,16 @@ function LibraryView({
     else if (kindFilter) pool = pool.filter(kindFilter);
     else if (tab === "folders") pool = [];
     pool = pool.filter(
-      (item) => nameMatches(item.name, needle) && matchesFilters(item, filters, !kindFilter),
+      (item) => nameMatches(item, terms) && matchesFilters(item, filters, !kindFilter),
     );
     if (tab === "suggested" && !folderId) {
       const activity = (item: LibraryItem) => activityBeforeVisit(item, openedBefore);
       const byActivity = [...pool].sort((a, b) => activity(b) - activity(a));
-      pool = needle || filtersActive(filters) ? byActivity : byActivity.slice(0, settings.suggestedLimit);
+      pool = searching || filtersActive(filters) ? byActivity : byActivity.slice(0, settings.suggestedLimit);
       if (sort.key === "modified") return sort.desc ? pool : pool.reverse();
     }
     return [...pool].sort(compareBySort(sort));
-  }, [items, folderId, tab, needle, filters, kindFilter, settings.suggestedLimit, sort, openedBefore]);
+  }, [items, folderId, tab, terms, searching, filters, kindFilter, settings.suggestedLimit, sort, openedBefore]);
 
   // Only grid cards can pause a clip: stop it once its card is gone or the list view replaces them.
   useEffect(() => {
@@ -389,9 +393,9 @@ function LibraryView({
     if (!showsFolders || (filtersActive(filters) && tab !== "folders")) return [];
     return folders
       .filter((folder) => folder.parentId === folderId)
-      .filter((folder) => nameMatches(folder.name, needle))
+      .filter((folder) => nameMatches(folder, terms))
       .sort(compareBySort(sort.key === "size" ? { key: "name", desc: false } : sort));
-  }, [folders, folderId, tab, needle, filters, sort]);
+  }, [folders, folderId, tab, terms, filters, sort]);
 
   // Folders then items, the order both views show them in: grid's masonry deals cards across
   // columns row by row, so this is also left to right, top to bottom there.
@@ -927,7 +931,7 @@ function LibraryView({
       );
     }
     const empty = visibleItems.length === 0 && visibleFolders.length === 0;
-    const narrowed = Boolean(needle) || filtersActive(filters);
+    const narrowed = searching || filtersActive(filters);
     if (favoriteChats > 0) return renderFavorites();
     if (empty && narrowed) {
       return (

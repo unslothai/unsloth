@@ -388,11 +388,14 @@ def test_static_buffers_keep_eager_strides(host, make):
     assert t.stride() in spec and False in spec
 
 
+@pytest.mark.parametrize("ring", [False, True])
 @pytest.mark.parametrize("past", [False, True])
-def test_sliding_window_roll_is_captured_without_host_copies(host, gemma3, monkeypatch, past):
+def test_sliding_window_roll_is_captured_without_host_copies(host, gemma3, monkeypatch, past, ring):
     # Past the window a second key is captured and validated (rolled rows restored), then replays;
     # the transformers index from torch.tensor(..., device=...) is a host-to-device copy capture
-    # refuses, so warm-up and recording use an outside index; recording copies no full-window rows
+    # refuses, so warm-up and recording use an outside index; recording copies no full-window rows.
+    # With the ring (default) a third key once the window lies past the prompt (_ring_update).
+    monkeypatch.setenv("UNSLOTH_DECODE_SLIDING_RING", "1" if ring else "0")
     taken = []
     snapshot = GG._snapshot
 
@@ -405,7 +408,7 @@ def test_sliding_window_roll_is_captured_without_host_copies(host, gemma3, monke
     monkeypatch.setattr(GG, "_snapshot", recorder)
     assert "sliding_attention" in gemma3.config.layer_types
     new = gemma3.config.sliding_window + (12 if past else -3)
-    keys = 1 + past
+    keys = 1 + past * (1 + ring)
     s = _both(gemma3, *_ids(gemma3, 2, length = 3, pad = 1), new)
     assert not s["refusals"], s
     assert s["captures"] == keys and s["validations"] == keys, s
@@ -572,6 +575,36 @@ def test_capture_setup_failure_runs_eagerly(host, llama, monkeypatch):
     monkeypatch.setattr(host, "pool", staticmethod(no_pool))
     s = _both(llama, *_ids(llama))
     assert s["replays"] == 0 and any("capture setup failed" in r for r in s["refusals"]), s
+
+
+def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, monkeypatch):
+    real = GG._buffer_like
+    fail = [True]
+
+    def buffer_like(leaf):
+        if fail[0]:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+        return real(leaf)
+
+    monkeypatch.setattr(GG, "_buffer_like", buffer_like)
+    ids, mask = _ids(llama)
+    s = _both(llama, ids, mask)
+    assert s["captures"] == 0 and s["refused_keys"] == 0, s
+    assert s["refusals"] == {"capture setup failed: out of memory": 9}, s
+    fail[0] = False
+    assert torch.equal(_generate(llama, ids, mask, False), _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8, s
+
+
+def test_other_capture_setup_failures_still_refuse_the_key(host, llama, monkeypatch):
+    def buffer_like(leaf):
+        raise RuntimeError("unsupported leaf")
+
+    monkeypatch.setattr(GG, "_buffer_like", buffer_like)
+    s = _both(llama, *_ids(llama))
+    assert s["captures"] == 0 and s["refused_keys"] == 1, s
+    assert s["refusals"] == {"capture setup failed: RuntimeError": 9}, s
 
 
 def test_fingerprint_invalidation(host, llama, monkeypatch):
@@ -1054,3 +1087,11 @@ def test_step_that_fills_the_window_is_never_captured(host, gemma3):
     assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 3, s
     state = gemma3.__dict__[GG._ATTR]
     assert all(all(key[2]) for key in state.validated), state.validated
+
+
+def test_replayable_allows_only_restartable_stopping_criteria():
+    recorder = types.SimpleNamespace(_unsloth_restartable = True)
+    assert GG.replayable({})
+    assert GG.replayable({"stopping_criteria": [recorder]})
+    assert not GG.replayable({"stopping_criteria": [recorder, object()]})
+    assert not GG.replayable({"stopping_criteria": [object()]})

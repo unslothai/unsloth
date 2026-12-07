@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import threading
@@ -597,6 +598,200 @@ def _int8_prefill_resolved(info: Optional[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+# LyCORIS LoKr tensors sit under the same module stem a LoRA's lora_B / lora_up does.
+_LOKR_SUFFIXES = (
+    "lokr_w1",
+    "lokr_w2",
+    "lokr_w1_a",
+    "lokr_w1_b",
+    "lokr_w2_a",
+    "lokr_w2_b",
+    "lokr_t2",
+)
+_LORA_UP_SUFFIXES = (
+    ".lora_B.weight",
+    ".lora_B.default.weight",
+    ".lora_up.weight",
+    ".lora_up.default.weight",
+    ".lora.up.weight",
+)
+
+
+def _adapter_keys(path: str) -> list[str]:
+    import struct
+    with open(path, "rb") as fh:
+        (n,) = struct.unpack("<Q", fh.read(8))
+        if n > 100_000_000:
+            raise ValueError(f"{Path(path).name}: implausible safetensors header")
+        header = json.loads(fh.read(n))
+    return [key for key in header if key != "__metadata__"]
+
+
+def adapter_has_lokr(path: str) -> bool:
+    return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in _adapter_keys(path))
+
+
+def _lycoris_names(stem: str) -> list[str]:
+    """Includes the lycoris__ spelling, which mflux's Flux mapping reads."""
+    if stem.startswith("lora_unet_"):
+        rest = stem[len("lora_unet_") :]
+    else:
+        rest = stem
+        for prefix in ("diffusion_model.", "transformer."):
+            if rest.startswith(prefix):
+                rest = rest[len(prefix) :]
+                break
+        rest = rest.replace(".", "_")
+    return ["lycoris_" + rest, "lycoris__" + rest]
+
+
+def with_lokr_patterns(targets: list[Any]) -> list[Any]:
+    """mflux's Z-Image mapping (0.22.0 / 0.24.0) names LoRA tensors only, so every LoKr layer fails as
+    "Missing required LoRA matrices". Fused attention.qkv targets get no LoKr: a Kronecker factor cannot be split."""
+    import dataclasses
+
+    out = []
+    for target in targets:
+        if (
+            target.up_transform is not None
+            or target.down_transform is not None
+            or target.possible_lokr_w1_patterns
+            or target.possible_lokr_w2_patterns
+        ):
+            out.append(target)
+            continue
+        stems: list[str] = []
+        for pattern in target.possible_up_patterns:
+            for suffix in _LORA_UP_SUFFIXES:
+                if not pattern.endswith(suffix):
+                    continue
+                stem = pattern[: -len(suffix)]
+                names = [stem, *_lycoris_names(stem)]
+                stems.extend(name for name in names if name not in stems)
+                break
+        if not stems:
+            out.append(target)
+            continue
+        alpha = list(target.possible_alpha_patterns)
+        alpha.extend(f"{stem}.alpha" for stem in stems if f"{stem}.alpha" not in alpha)
+        out.append(
+            dataclasses.replace(
+                target,
+                possible_alpha_patterns = alpha,
+                possible_lokr_w1_patterns = [f"{stem}.lokr_w1" for stem in stems],
+                possible_lokr_w2_patterns = [f"{stem}.lokr_w2" for stem in stems],
+            )
+        )
+    return out
+
+
+# Every tensor name mflux's loader derives from a lokr_w1 / lokr_w2 pattern (LoRALoader._lokr_factor_pattern_matches).
+_LOKR_FACTORS = {
+    "lokr_w1": ("lokr_w1", "lokr_w1_a", "lokr_w1_b"),
+    "lokr_w2": ("lokr_w2", "lokr_w2_a", "lokr_w2_b", "lokr_t2"),
+}
+_FUSED_QKV = re.compile(r"(?:^|[._])attention[._]qkv\.")
+
+
+def check_lokr_adapter(path: str, targets: list[Any]) -> None:
+    """Refuse a LoKr file mflux would only partly apply (it skips unnamed tensors with a warning)."""
+    name = Path(path).name
+    keys = _adapter_keys(path)
+    lokr = sorted(key for key in keys if key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES)
+    if not lokr:
+        return
+    dora = sorted(key for key in keys if key.endswith(".dora_scale"))
+    if dora:
+        # mflux folds the user scale and alpha / dim outside the DoRA norm, which LyCORIS applies inside it.
+        raise ValueError(
+            f"{name}: LoKr modules trained with DoRA (dora_scale) are not supported "
+            f"({len(dora)} tensors, e.g. {dora[0]})"
+        )
+    fused = [key for key in lokr if _FUSED_QKV.search(key)]
+    if fused:
+        raise ValueError(
+            f"{name}: a fused attention.qkv LoKr layer cannot be split into to_q / to_k / to_v "
+            f"({len(fused)} tensors, e.g. {fused[0]})"
+        )
+    alternatives = []
+    for target in targets:
+        for patterns, full in (
+            (target.possible_lokr_w1_patterns, "lokr_w1"),
+            (target.possible_lokr_w2_patterns, "lokr_w2"),
+        ):
+            for pattern in patterns:
+                if not pattern.endswith("." + full):
+                    alternatives.append(pattern)
+                    continue
+                base = pattern[: -len(full)]
+                alternatives.extend(base + factor for factor in _LOKR_FACTORS[full])
+    # mflux's _match_pattern fills {block} with a number from the key, without leading zeros.
+    regex = re.compile(
+        "|".join(
+            re.escape(p).replace(re.escape("{block}"), "(?:0|[1-9][0-9]*)")
+            for p in dict.fromkeys(alternatives)
+        )
+    )
+    unmatched = [key for key in lokr if not regex.fullmatch(key)]
+    if unmatched:
+        raise ValueError(
+            f"{name}: {len(unmatched)} LoKr tensors name no layer of this model "
+            f"(e.g. {unmatched[0]}); the rest would apply only part of the adapter"
+        )
+
+
+_LOKR_INIT_PARAMS = (
+    "linear",
+    "output_dims",
+    "input_dims",
+    "lokr_w1",
+    "lokr_w2",
+    "dora_scale",
+    "scale",
+)
+
+
+@contextmanager
+def exact_lokr_width(lokr_cls: type, quantized_cls: type):
+    """While attaching LoKr: size it on a QuantizedLinear as packed_cols * 32 // bits. mflux's own
+    ``from_linear`` uses packed_cols * (32 // bits), 3600 instead of 3840 for the 5-bit layers a Q4_K_M /
+    Q5_K_* GGUF builds, and then refuses the Kronecker product. Same result for 2 / 4 / 8 bits and dense."""
+    try:
+        params = tuple(inspect.signature(lokr_cls.__init__).parameters)[1:]
+    except (TypeError, ValueError):
+        params = ()
+    original = lokr_cls.__dict__.get("from_linear")
+    if params != _LOKR_INIT_PARAMS or not isinstance(original, staticmethod):
+        yield False  # another mflux layout: leave its own sizing alone
+        return
+
+    def from_linear(
+        linear,
+        lokr_w1,
+        lokr_w2,
+        dora_scale = None,
+        scale = 1.0,
+    ):
+        output_dims, input_dims = linear.weight.shape
+        if isinstance(linear, quantized_cls):
+            input_dims = input_dims * 32 // linear.bits
+        return lokr_cls(
+            linear = linear,
+            output_dims = output_dims,
+            input_dims = input_dims,
+            lokr_w1 = lokr_w1,
+            lokr_w2 = lokr_w2,
+            dora_scale = dora_scale,
+            scale = scale,
+        )
+
+    lokr_cls.from_linear = staticmethod(from_linear)
+    try:
+        yield True
+    finally:
+        lokr_cls.from_linear = original
+
+
 class MfluxRuntime:
     """The only code that imports mlx / mflux. Tests replace it with a fake (``backend.runtime_factory``)."""
 
@@ -684,14 +879,26 @@ class MfluxRuntime:
         self.strip_loras(model)
         if not loras:
             return
+        mapping = ZImageLoRAMapping.get_mapping()
+        lokr = any(adapter_has_lokr(path) for path, _scale in loras)
         try:
-            LoRALoader.load_and_apply_lora(
-                lora_mapping = ZImageLoRAMapping.get_mapping(),
-                transformer = model.transformer,
-                lora_paths = [path for path, _scale in loras],
-                lora_scales = [float(scale) for _path, scale in loras],
-                bake_lora = False,
-            )
+            with ExitStack() as stack:
+                if lokr:
+                    # Only for LoKr files, so a plain LoRA keeps mflux's stock mapping and sizing.
+                    import mlx.nn as nn
+                    from mflux.models.common.lora.layer.linear_lokr_layer import LoKrLinear
+
+                    mapping = with_lokr_patterns(mapping)
+                    for path, _scale in loras:
+                        check_lokr_adapter(path, mapping)
+                    stack.enter_context(exact_lokr_width(LoKrLinear, nn.QuantizedLinear))
+                LoRALoader.load_and_apply_lora(
+                    lora_mapping = mapping,
+                    transformer = model.transformer,
+                    lora_paths = [path for path, _scale in loras],
+                    lora_scales = [float(scale) for _path, scale in loras],
+                    bake_lora = False,
+                )
             mx.eval(model.transformer.parameters())
         except BaseException:
             self.strip_loras(model)
@@ -1251,6 +1458,7 @@ class MlxDiffusionBackend:
         allow_oversized_load: bool = False,
         # Accepted and ignored: MLX has no Studio INT8 attention kernel.
         int8_attention: Optional[str] = None,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
         **_ignored: Any,
     ) -> dict[str, Any]:
         if isinstance(hf_token, str):
@@ -1306,6 +1514,7 @@ class MlxDiffusionBackend:
                     _load_token = token,
                     _cancel_event = cancel_event,
                     explicit_base = bool((base_repo or "").strip()),
+                    on_load_ready = on_load_ready,
                 ),
                 daemon = True,
             )
@@ -1339,6 +1548,7 @@ class MlxDiffusionBackend:
         _load_token: int,
         _cancel_event: threading.Event,
         explicit_base: bool = True,
+        on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         timings: dict[str, Any] = {}
         model = state = displaced = None
@@ -1482,6 +1692,8 @@ class MlxDiffusionBackend:
                     superseded = False
                     self._state = state
                     self._loading = None
+                    if on_load_ready is not None:
+                        on_load_ready(fam)
             published = True
             if superseded:
                 del state, model

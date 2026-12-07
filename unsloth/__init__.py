@@ -25,6 +25,13 @@ del _install_metadata_cache
 
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
+# Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
+# stay committed for the next step instead of coming back as fresh zero-filled pages. UNSLOTH_CPU_HEAP_REUSE=0 opts out.
+from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_cpu_memory_committed
+
+_keep_freed_cpu_memory_committed()
+del _keep_freed_cpu_memory_committed
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -46,6 +53,20 @@ from .parallel_env import apply_parallel_env as _apply_parallel_env, parallelize
 
 _apply_parallel_env()
 del _apply_parallel_env
+
+# Before the first `import torch` (the NCCL version read below, the device binding): ROCm's libdrm reads
+# AMDGPU_ASIC_ID_TABLE_PATH when torch loads. _gpu_init calls it again; it keeps a value already set.
+from .import_fixes import configure_amdgpu_asic_id_table_path as _configure_amdgpu_ids
+
+_configure_amdgpu_ids()
+del _configure_amdgpu_ids
+
+# After the layout variables exist: Ulysses context parallelism on NCCL < 2.32.3 turns off graph buffer
+# registration before any process group starts (see unsloth/nccl_env.py).
+from .nccl_env import apply_ulysses_graph_register_env as _apply_ulysses_graph_register_env
+
+_apply_ulysses_graph_register_env()
+del _apply_ulysses_graph_register_env
 
 # UNSLOTH_FSDP2=1 under plain torchrun: export accelerate's FSDP2 launch env before transformers or
 # accelerate read it. A conflicting launch (DeepSpeed, FSDP_VERSION=1) raises here, on every rank.
@@ -1219,6 +1240,7 @@ if _IS_MLX:
         if (
             not getattr(args, "streaming", False)
             and not getattr(args, "preserve_dataset_order", False)
+            and not getattr(args, "group_by_length", False)
             and not getattr(args, "_unsloth_mlx_dataset_order_explicit", False)
             and not _mlx_dataset_order_edited(args)
         ):
@@ -1242,17 +1264,33 @@ if _IS_MLX:
             if max_grad_norm is None and max_grad_value is None and max_grad_leaf_norm is None:
                 args.max_grad_norm = 1.0
 
+    def _mlx_has_text_completions(args, dataset):
+        """True for plain string prompt / completion rows, which no chat template ends."""
+        # A one-shot iterator would lose the row read here.
+        if dataset is None or iter(dataset) is dataset:
+            return False
+        row = next(iter(dataset), None)
+        if not isinstance(row, dict) or not all(
+            isinstance(row.get(key), str) for key in ("prompt", "completion")
+        ):
+            return False
+        # Full-sequence loss renders a text or chat column first, and that already ends its turns.
+        other_text = (args.dataset_text_field, "text", "messages", "conversations")
+        return args.completion_only_loss is not False or not any(row.get(key) for key in other_text)
+
     def _apply_unsloth_trainer_mlx_defaults(
         args,
         model = None,
         max_seq_length_explicit = False,
+        train_dataset = None,
     ):
         _default_mlx_dataset_order(args)
 
         if isinstance(args, UnslothTrainingArguments) and not getattr(
             args, "_unsloth_mlx_append_eos_explicit", False
         ):
-            args.append_eos = False
+            # Templated text already ends its turns; plain completions need the EOS TRL appends.
+            args.append_eos = _mlx_has_text_completions(args, train_dataset)
 
         _default_mlx_grad_clip(args)
 
@@ -1618,11 +1656,12 @@ if _IS_MLX:
         def _unsloth_mlx_coerce_args(self, args, overrides):
             return _coerce_mlx_training_args(args, overrides)
 
-        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit):
+        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit, train_dataset):
             return _apply_unsloth_trainer_mlx_defaults(
                 args,
                 model = model,
                 max_seq_length_explicit = max_seq_length_explicit,
+                train_dataset = train_dataset,
             )
 
         def __init__(self, *args, **kwargs):
@@ -1736,6 +1775,10 @@ if _IS_MLX:
                 trainer_kwargs["args"],
                 trainer_kwargs.get("model"),
                 trainer_kwargs.get("max_seq_length") is not None,
+                # A formatting_func renders its own text.
+                None
+                if trainer_kwargs.get("formatting_func") is not None
+                else trainer_kwargs.get("train_dataset"),
             )
 
             super().__init__(**trainer_kwargs)
@@ -2049,7 +2092,7 @@ if _IS_MLX:
                 overrides = {**overrides, "max_grad_leaf_norm": 1.0}
             return _coerce_mlx_training_args(args, overrides, self._unsloth_mlx_config_class)
 
-        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit):
+        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit, train_dataset):
             # args may be the caller's config, which another trainer can reuse.
             args = _copy.copy(args)
             if not self._unsloth_mlx_keep_dataset_order:
@@ -2346,11 +2389,32 @@ else:
         del _sys_mod
         from ._cpu_init import *  # __all__ carries __version__
 
+    # UNSLOTH_OOM_SNAPSHOT=1 / <dir>: dump CUDA allocator history on out of memory.
+    if not _IS_CPU_BACKEND and __import__("os").environ.get("UNSLOTH_OOM_SNAPSHOT"):
+        try:
+            from .oom_snapshot import (
+                enable_oom_snapshot as _enable_oom_snapshot,
+                oom_snapshot_dir as _oom_dir,
+            )
+            if _oom_dir() is not None:
+                _enable_oom_snapshot()
+            del _enable_oom_snapshot, _oom_dir
+        except Exception:
+            pass
+
     # Both backends: the CPU path never runs _gpu_init.
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_converted_weights as _patch_resume_converted,
+        )
+        _patch_resume_converted()
+        del _patch_resume_converted
     except Exception:
         pass
     try:

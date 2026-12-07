@@ -3124,6 +3124,22 @@ def test_a_task_can_post_into_an_existing_chat(client):
     assert cleared["threadId"] is None
 
 
+def test_a_task_whose_chat_was_deleted_no_longer_shows_one(client):
+    make_chat()
+    make_chat("chat-2")
+    gone = create(client, threadId = "chat-1").json()
+    kept = create(client, threadId = "chat-2").json()
+    studio_db.delete_chat_threads(["chat-1"])
+
+    listed = {
+        task["id"]: task["threadId"] for task in client.get("/api/scheduled-tasks").json()["tasks"]
+    }
+    assert listed == {gone["id"]: None, kept["id"]: "chat-2"}
+    assert client.get(f"/api/scheduled-tasks/{gone['id']}").json()["threadId"] is None
+    renamed = client.patch(f"/api/scheduled-tasks/{gone['id']}", json = {"title": "Renamed"}).json()
+    assert renamed["threadId"] is None
+
+
 def test_a_run_answers_in_its_chat_after_the_last_message(monkeypatch):
     make_chat()
     task, run = claim_manual_run(threadId = "chat-1", archiveSuccessful = True)
@@ -3190,6 +3206,55 @@ def test_a_run_in_a_chat_keeps_that_chats_system_prompt(monkeypatch):
 
     assert producer.payload.messages[0].content == (
         "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_a_run_in_a_chat_reads_the_current_global_system_prompt_where_chat_does(monkeypatch):
+    from utils.device_sync_settings import update_client_preferences
+
+    make_chat()
+    _project_with("Be brief.")
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": {"systemPrompt": "Always answer in French."},
+        }
+    )
+    update_client_preferences(
+        {
+            "globalSystemPrompt": {
+                "systemPrompt": " Use UK English. Team {{team}}, {{ $date }}. ",
+                "systemVariables": '{"team": "Ops"}',
+            }
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T20:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "Asia/Tokyo"}, db.now_ms())
+    producer = FakeProducer(completion("Fait."))
+    task = make_task(threadId = "chat-1", projectId = "proj-1", timezone = "Asia/Tokyo")
+
+    generate(monkeypatch, producer, task = task)
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Use UK English. Team Ops, 2026-10-15.\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+    update_client_preferences(
+        {"globalSystemPrompt": {"systemPrompt": "Use metric units.", "systemVariables": ""}}
+    )
+    generate(monkeypatch, producer, task = task)
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Use metric units.\n\n"
         "Always answer in French.\n\n" + note
     )
 
@@ -3282,6 +3347,56 @@ def test_the_sweep_and_task_delete_leave_the_chat_itself(monkeypatch):
     assert studio_db.get_chat_thread("chat-1") is not None
 
 
+@pytest.mark.parametrize("empty_reply", [False, True])
+def test_a_run_keeps_the_trailing_user_text_as_history(monkeypatch, empty_reply):
+    messages = [
+        ("q1", None, "user", "Draft the schedule.", 10),
+        ("a1", "q1", "assistant", "Early draft.", 20),
+        ("q2", "a1", "user", "Use Wednesday instead.", 30),
+    ]
+    if empty_reply:
+        messages.append(("a2", "q2", "assistant", "", 40))
+    _chat_with("unanswered", messages)
+    task, run = claim_manual_run(threadId = "unanswered")
+    producer = FakeProducer(completion("Done."))
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    execute(task, run)
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:]] == [
+        ("user", "Draft the schedule."),
+        ("assistant", "Early draft."),
+        ("user", "Use Wednesday instead."),
+        ("assistant", "[No assistant reply was recorded for the preceding message.]"),
+        ("user", task["prompt"]),
+    ]
+    prompt_id, reply_id = db.message_ids_for_run(run["id"])
+    prompt = studio_db.get_chat_message("unanswered", prompt_id)
+    assert prompt["parentId"] == ("a2" if empty_reply else "q2")
+    assert prompt["content"] == [{"type": "text", "text": task["prompt"]}]
+    assert studio_db.get_chat_message("unanswered", reply_id)["parentId"] == prompt_id
+
+
+def test_oversized_unanswered_history_can_be_evicted_without_losing_the_task(monkeypatch):
+    from core.inference.context_window import truncate_oldest_messages
+
+    unanswered = "A pasted transcript. " * 4000
+    _chat_with("long-unanswered", [("q1", None, "user", unanswered, 10)])
+    task = make_task(threadId = "long-unanswered")
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = task)
+
+    request = producer.payload
+    assert request.context_overflow == "truncate_oldest"
+    messages = [message.model_dump() for message in request.messages]
+    fitted, dropped = truncate_oldest_messages(messages, 0.1)
+    assert dropped == 2
+    assert [(message["role"], message["content"]) for message in fitted] == [
+        ("system", messages[0]["content"]),
+        ("user", task["prompt"]),
+    ]
+
+
 def test_a_run_whose_chat_was_deleted_gets_a_chat_of_its_own(monkeypatch):
     make_chat()
     task, run = claim_manual_run(threadId = "chat-1")
@@ -3335,6 +3450,204 @@ def test_a_legacy_chat_without_parents_is_read_in_order(monkeypatch):
         "First answer.",
         "Second question.",
         "Second answer.",
+    ]
+
+
+@pytest.mark.parametrize("typed", ["Read the attached invoice.", ""])
+def test_a_run_reads_the_documents_attached_in_its_chat(monkeypatch, typed):
+    invoice = "[PDF: Invoice.pdf]\nInvoice INV-77. Recorded total is 812.37 EUR."
+    _chat_with("invoice", [("i2", "i1", "assistant", "I have read the invoice.", 20)])
+    studio_db.sync_chat_messages(
+        "invoice",
+        [
+            {
+                "id": "i1",
+                "threadId": "invoice",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": typed}] if typed else [],
+                "attachments": [
+                    {
+                        "id": "pdf-1",
+                        "type": "document",
+                        "name": "Invoice.pdf",
+                        "contentType": "application/pdf",
+                        "status": {"type": "complete"},
+                        "content": [{"type": "text", "text": invoice}],
+                    }
+                ],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "invoice"))
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:]] == [
+        ("user", f"{typed}\n{invoice}".strip()),
+        ("assistant", "I have read the invoice."),
+        ("user", "Write a haiku about mornings."),
+    ]
+
+
+def test_an_oversized_typed_turn_is_still_dropped_whole(monkeypatch):
+    long_text = "Ledger line. " * 4000
+    _chat_with(
+        "typed",
+        [
+            ("t1", None, "user", long_text, 10),
+            ("t2", "t1", "assistant", "Noted.", 20),
+            ("t3", "t2", "user", "Second question.", 30),
+            ("t4", "t3", "assistant", "Second answer.", 40),
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "typed"))
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:]] == [
+        ("user", "Second question."),
+        ("assistant", "Second answer."),
+        ("user", "Write a haiku about mornings."),
+    ]
+
+
+def test_an_oversized_attachment_keeps_the_typed_turn_and_its_reply(monkeypatch):
+    document = "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000
+    _chat_with("big", [("b2", "b1", "assistant", "I have read the notes.", 20)])
+    studio_db.sync_chat_messages(
+        "big",
+        [
+            {
+                "id": "b1",
+                "threadId": "big",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": "Sum the ledger."}],
+                "attachments": [{"id": "txt-1", "content": [{"type": "text", "text": document}]}],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "big"))
+
+    history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
+    assert [role for role, _ in history] == ["user", "assistant"]
+    assert history[0][1].startswith("Sum the ledger.\n[TXT: notes.txt]\nLedger line.")
+    assert history[0][1].endswith("Ledger line." + scheduler_module._ATTACHMENT_CUT_NOTE)
+    assert len(history[0][1]) + len(history[1][1]) <= scheduler_module._HISTORY_CHARS
+    assert history[1][1] == "I have read the notes."
+
+
+def test_an_oversized_attachment_keeps_a_correction_typed_after_a_stopped_reply(monkeypatch):
+    document = "[TXT: ledger.txt]\n" + "Ledger line.\n" * 4000
+    _chat_with(
+        "stopped",
+        [
+            ("s2", "s1", "assistant", "", 20),
+            ("s3", "s2", "user", "Only include December rows.", 30),
+            ("s4", "s3", "assistant", "Understood.", 40),
+        ],
+    )
+    studio_db.sync_chat_messages(
+        "stopped",
+        [
+            {
+                "id": "s1",
+                "threadId": "stopped",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": "Sum the ledger."}],
+                "attachments": [{"id": "txt-1", "content": [{"type": "text", "text": document}]}],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "stopped"))
+
+    history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
+    assert [role for role, _ in history] == ["user", "assistant"]
+    assert history[0][1].startswith(
+        "Sum the ledger.\n\nOnly include December rows.\n[TXT: ledger.txt]\nLedger line."
+    )
+    assert len(history[0][1]) + len(history[1][1]) <= scheduler_module._HISTORY_CHARS
+    assert history[1][1] == "Understood."
+
+
+@pytest.mark.parametrize(
+    "typed, document",
+    [
+        ("Sum the ledger.", "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000),
+        ("Ledger line. " * 4000, "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000),
+        ("Sum the ledger.", "Ledger line. " * 4000),
+    ],
+)
+def test_an_oversized_attachment_on_an_unanswered_turn_is_cut_to_the_budget(
+    monkeypatch, typed, document
+):
+    _chat_with("open", [])
+    studio_db.sync_chat_messages(
+        "open",
+        [
+            {
+                "id": "o1",
+                "threadId": "open",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": typed}],
+                "attachments": [{"id": "txt-1", "content": [{"type": "text", "text": document}]}],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "open"))
+
+    history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
+    assert [role for role, _ in history] == ["user", "assistant"]
+    if "\n" in document and len(typed) < scheduler_module._HISTORY_CHARS:
+        assert history[0][1].startswith(f"{typed}\n[TXT: notes.txt]\nLedger line.")
+        assert history[0][1].endswith("Ledger line." + scheduler_module._ATTACHMENT_CUT_NOTE)
+        assert 0 <= scheduler_module._HISTORY_CHARS - len(history[0][1]) < len("Ledger line.\n")
+    else:
+        assert history[0][1] == typed.strip() + scheduler_module._ATTACHMENT_CUT_NOTE
+
+
+def test_a_short_cut_attachment_leaves_room_for_older_turns(monkeypatch):
+    _chat_with(
+        "catalog",
+        [("c1", None, "user", "Use SKU 42.", 10), ("c2", "c1", "assistant", "Noted.", 20)],
+    )
+    studio_db.sync_chat_messages(
+        "catalog",
+        [
+            {
+                "id": "c3",
+                "threadId": "catalog",
+                "parentId": "c2",
+                "role": "user",
+                "content": [{"type": "text", "text": "Price it."}],
+                "attachments": [
+                    {"id": "json-1", "content": [{"type": "text", "text": "x" * 60000}]}
+                ],
+                "createdAt": 30,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "catalog"))
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:4]] == [
+        ("user", "Use SKU 42."),
+        ("assistant", "Noted."),
+        ("user", "Price it." + scheduler_module._ATTACHMENT_CUT_NOTE),
     ]
 
 

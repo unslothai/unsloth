@@ -28,6 +28,10 @@ def _core_from_this_checkout(monkeypatch):
 
     monkeypatch.setattr(pp, "_core_file", _core_file)
     monkeypatch.setattr(pp, "_CORE_MODULES", {})
+    # An unsloth_zoo before one-expert shards (2 experts per rank), whatever zoo is installed.
+    monkeypatch.setattr(pp, "_zoo_one_expert_shards", lambda: False, raising = False)
+    monkeypatch.delenv("UNSLOTH_EP_ONE_EXPERT_SHARD", raising = False)
+    monkeypatch.delenv("UNSLOTH_PARALLEL_AUTO_EP", raising = False)
     yield
 
 
@@ -116,10 +120,10 @@ def test_does_not_fit_sharded_is_legacy_layer_split():
     assert plan["gpu_ids"] is None
 
 
-def test_auto_never_picks_expert_parallel():
+def test_auto_prefers_ddp_and_needs_an_expert_size_for_expert_parallel():
     without = pp.plan({"parallel_mode": "auto"}, _host(2, ep = False), _model(need = 6.0, moe = True))
     assert without["mode"] == "ddp"
-    # Automatic never picks expert parallel; it stays an explicit choice that Core checks at load.
+    # A model that fits takes DDP; without an expert weight figure Automatic never picks expert parallel.
     with_ep = pp.plan({"parallel_mode": "auto"}, _host(2, ep = True), _model(need = 6.0, moe = True))
     assert with_ep["mode"] == "ddp" and with_ep["spec"] == "dp=2", with_ep
     big = pp.plan(
@@ -259,7 +263,6 @@ def test_custom_spec_checks_the_world():
 
 def test_single_process_features():
     for extra in (
-        {"offload_layers": "auto"},
         {"is_embedding": True},
         {"batch_members": True},
         {"is_dataset_audio": True},
@@ -498,7 +501,7 @@ def test_hunyuan_v1_moe_takes_ep_when_picked_and_auto_keeps_ddp():
     assert explicit["mode"] == "ep" and explicit["spec"] == "ep=2", explicit
     rows = {r["mode"]: r for r in explicit["modes"]}
     assert rows["ep"]["available"], rows["ep"]
-    # Automatic never picks expert parallel.
+    # Automatic takes DDP when the model fits.
     auto = pp.plan({"parallel_mode": "auto"}, host, model)
     assert auto["mode"] == "ddp" and auto["spec"] == "dp=2", auto
 
@@ -598,3 +601,48 @@ def test_the_cell_gate_is_left_to_the_load():
         {"parallel_mode": "custom", "parallel_spec": "cp=2,cp_backend=ulysses"}, _host(2), olmoe
     )
     assert plan["spec"] == "cp=2,cp_backend=ulysses"
+
+
+# Routed experts per MoE block of real checkpoints Studio can pick expert parallel for.
+_FAMILY_EXPERTS = {
+    "mixtral": 8,
+    "llama4": 16,
+    "gpt_oss": 32,
+    "qwen2_moe": 60,
+    "olmoe": 64,
+    "qwen3_moe": 128,
+    "deepseek_v3": 256,
+    "qwen3_next": 512,
+}
+
+
+@pytest.mark.parametrize("family", sorted(_FAMILY_EXPERTS))
+@pytest.mark.parametrize("world", [2, 4, 8])
+def test_ep_mode_picks_an_ep_dividing_the_experts_with_two_per_rank(family, world):
+    E = _FAMILY_EXPERTS[family]
+    valid = [d for d in range(2, world + 1) if world % d == 0 and E % d == 0 and E // d >= 2]
+    want = max(valid) if valid else world
+    assert pp._ep_size(world, E) == want
+    host = _host(world, ep = True, gpus = [_t4(i) for i in range(world)])
+    model = {**_model(need = 6.0, moe = True, family = family), "num_experts": E}
+    plan = pp.plan({"parallel_mode": "ep"}, host, model)
+    assert plan["mode"] == "ep" and plan["spec"] == f"ep={want}", plan
+    assert plan["world_size"] == world, plan
+    replicas = [n for n in plan["notes"] if "replicas" in n]
+    assert bool(replicas) == (want < world), plan["notes"]
+
+
+def test_ep_mode_mixtral_on_8_gpus_is_ep4_x_2_replicas():
+    host = _host(8, ep = True, gpus = [_t4(i) for i in range(8)])
+    model = {**_model(need = 6.0, moe = True, family = "mixtral"), "num_experts": 8}
+    plan = pp.plan({"parallel_mode": "ep"}, host, model)
+    assert plan["spec"] == "ep=4", plan
+    assert any("over 4 GPUs (2 experts each) x 2 replicas" in n for n in plan["notes"]), plan[
+        "notes"
+    ]
+
+
+def test_ep_mode_without_an_expert_count_keeps_the_whole_world():
+    assert pp._ep_size(8, None) == 8 and pp._ep_size(4, 3) == 4 and pp._ep_size(2, True) == 2
+    plan = pp.plan({"parallel_mode": "ep"}, _host(2, ep = True), _model(need = 6.0, moe = True))
+    assert plan["spec"] == "ep=2", plan

@@ -376,8 +376,8 @@ def get_visible_gpu_utilization(
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
     try:
-        # .max, not .current: an idle GPU downshifts its link (a T4 reads Gen1 at rest).
-        extended_fields = query_fields + ",memory.free,pcie.link.width.max,pcie.link.gen.max"
+        # Use max link gen, not current: the current gen downshifts at idle.
+        extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
             result = gpu_query.run_nvidia_smi(
                 [
@@ -598,9 +598,8 @@ def has_nvidia_driver() -> bool:
 _CHECKPOINT_QUANT_MIN_CAPABILITY = (("fp8", (8, 9)), ("nvfp4", (10, 0)))
 
 
-def get_checkpoint_quant_formats() -> list[str]:
-    """Prequantized checkpoint formats every NVIDIA card runs natively (Hub Recommended filter).
-    A load may land on any card, so the least capable one answers; an unreadable card counts as none."""
+def _min_compute_capability() -> Optional[tuple[int, int]]:
+    """Compute capability of the least capable NVIDIA card; None when unreadable or there is none."""
     try:
         result = gpu_query.run_nvidia_smi(
             [_nvidia_smi_executable(), "--query-gpu=compute_cap", "--format=csv,noheader"],
@@ -613,9 +612,9 @@ def get_checkpoint_quant_formats() -> list[str]:
             **_windows_hidden_subprocess_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return None
     if result.returncode != 0:
-        return []
+        return None
     capabilities: list[tuple[int, int]] = []
     for line in result.stdout.strip().splitlines():
         cap = line.strip()
@@ -625,12 +624,31 @@ def get_checkpoint_quant_formats() -> list[str]:
             continue
         major, _, minor = cap.partition(".")
         if not (major.isdigit() and minor.isdigit()):
-            return []
+            return None
         capabilities.append((int(major), int(minor)))
     if not capabilities:
+        return None
+    return min(capabilities)
+
+
+def get_checkpoint_quant_formats() -> list[str]:
+    """Prequantized checkpoint formats every NVIDIA card runs natively (Hub Recommended filter).
+    A load may land on any card, so the least capable one answers; an unreadable card counts as none."""
+    floor = _min_compute_capability()
+    if floor is None:
         return []
-    floor = min(capabilities)
     return [fmt for fmt, needed in _CHECKPOINT_QUANT_MIN_CAPABILITY if floor >= needed]
+
+
+# Core's int8 training layers take 16-bit weights; below 8.0 (no bfloat16) a full finetune upcasts them
+# to float32, so nothing would convert.
+_INT8_FULL_FINETUNING_MIN_CAPABILITY = (8, 0)
+
+
+def int8_full_finetuning_hardware() -> bool:
+    """Whether every NVIDIA card here can run float8_training = 'int8' (compute capability 8.0+)."""
+    floor = _min_compute_capability()
+    return floor is not None and floor >= _INT8_FULL_FINETUNING_MIN_CAPABILITY
 
 
 def _fp8_rowwise_gemm_runs() -> bool:
@@ -834,6 +852,63 @@ for ordinal in range(count.value):
     bus_id = bus.value.decode() if lib.cuDeviceGetPCIBusId(bus, 64, dev) == 0 and bus.value else "-"
     print(bus_id, integrated.value, total.value, name.value.decode(errors = "replace"))
 """
+
+
+# Read in a child: this process must never hold a CUDA context.
+_CUDA_FREE_MIB_SCRIPT = r"""
+import ctypes, sys
+try:
+    lib = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
+except OSError:
+    sys.exit(2)
+if lib.cuInit(0) != 0:
+    sys.exit(3)
+count = ctypes.c_int(0)
+if lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
+    sys.exit(4)
+mem_info = lib.cuMemGetInfo_v2
+mem_info.argtypes = [ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+for ordinal in range(count.value):
+    dev, ctx = ctypes.c_int(0), ctypes.c_void_p()
+    free, total = ctypes.c_size_t(0), ctypes.c_size_t(0)
+    if (
+        lib.cuDeviceGet(ctypes.byref(dev), ordinal) != 0
+        or lib.cuDevicePrimaryCtxRetain(ctypes.byref(ctx), dev) != 0
+    ):
+        print("ERR")
+        continue
+    ok = lib.cuCtxSetCurrent(ctx) == 0 and mem_info(ctypes.byref(free), ctypes.byref(total)) == 0
+    lib.cuDevicePrimaryCtxRelease(dev)
+    print(free.value // (1024 * 1024) if ok else "ERR")
+"""
+
+
+def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
+    """CUDA's own free MiB per ordinal (None: no answer), read now in a driver-API child; None if unread.
+    Uncached: free memory moves, so only call it where one launch needs the live figure."""
+    import sys
+
+    from utils.child_stdio import utf8_child_env
+
+    try:
+        child = subprocess.run(
+            [sys.executable, "-c", _CUDA_FREE_MIB_SCRIPT],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 15,
+            env = utf8_child_env(child_env_without_native_path_secret()),
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if child.returncode != 0:
+        return None
+    lines = [line.strip() for line in child.stdout.strip().splitlines()]
+    if not all(line == "ERR" or line.isdigit() for line in lines):
+        return None
+    return [None if line == "ERR" else int(line) for line in lines]
 
 
 _CUDA_DEVICE_INFO_RETRY_S = 60.0

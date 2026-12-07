@@ -156,6 +156,10 @@ export function setActiveBranchReader(reader: ActiveBranchReader | null): void {
   readActiveBranch = reader;
 }
 
+export function readActiveBranchNow(): readonly ThreadMessage[] | null {
+  return readActiveBranch?.() ?? null;
+}
+
 export function currentContextUsageReasoningKey(
   state = useChatRuntimeStore.getState(),
 ): string | undefined {
@@ -172,10 +176,12 @@ export function currentContextUsageReasoningKey(
 export function currentContextUsageSettingsKey(
   state: ReturnType<typeof useChatRuntimeStore.getState>,
   browserTools: string,
+  globalSystemPromptKey: string,
 ): string {
   return JSON.stringify([
     state.params.systemPrompt,
     state.params.systemVariables,
+    globalSystemPromptKey,
     state.params.maxTokens,
     state.loadedChatTemplateOverride,
     state.autoCompactEnabled,

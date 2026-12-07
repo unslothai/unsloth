@@ -16,6 +16,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 import multiprocessing as mp
 import queue
@@ -2300,6 +2301,7 @@ class InferenceOrchestrator:
         engine: str = "auto",
         engine_options = None,
         n_parallel: Optional[int] = None,
+        preserve_mlx_dtype: bool = False,
     ) -> bool:
         """Load a model for inference. Spawns a fresh subprocess per load for a clean interpreter
         (no stale unsloth patches, torch.compile caches, or getsource failures); only a smaller
@@ -2325,8 +2327,6 @@ class InferenceOrchestrator:
         from core.inference.llama_server_args import clamp_parallel_slots
 
         parallel_slots = clamp_parallel_slots(n_parallel)
-        from utils.transformers_version import needs_transformers_5
-
         from utils.hf_xet_fallback import DownloadStallError
 
         model_name = config.identifier
@@ -2344,12 +2344,11 @@ class InferenceOrchestrator:
                 raise RuntimeError("The audio runtime is being updated. Try again in a moment.")
 
         try:
-            needed_major = "5" if needs_transformers_5(model_name) else "4"
-
             sub_config = {
                 "model_name": model_name,
                 "max_seq_length": max_seq_length,
                 "load_in_4bit": load_in_4bit,
+                "preserve_mlx_dtype": preserve_mlx_dtype,
                 "hf_token": hf_token or "",
                 "gguf_variant": getattr(config, "gguf_variant", None),
                 "trust_remote_code": trust_remote_code,
@@ -2410,6 +2409,11 @@ class InferenceOrchestrator:
             sub_config["gpu_selection"] = gpu_selection
             # Parent-detected backend for the worker's apply_gpu_ids().
             sub_config["device_backend"] = get_device().value
+            if sub_config["device_backend"] == "cuda":
+                import utils.hardware.hardware as _hardware
+
+                # Same build check apply_gpu_ids() makes; lets a torch-free worker skip it.
+                sub_config["device_is_rocm"] = bool(_hardware.IS_ROCM)
 
             if load_cancel_event is not None and load_cancel_event.is_set():
                 self.loading_models.discard(model_name)
@@ -2508,11 +2512,11 @@ class InferenceOrchestrator:
                     self.active_model_name = None
                     self.models.clear()
                     return False
+                # The worker resolves and logs its transformers tier; a parent guess here
+                # read "4.x" for the default tier, which can be 5.x.
                 logger.info(
-                    "Spawning fresh inference subprocess for '%s' "
-                    "(transformers %s.x, attempt %d/3%s)",
+                    "Spawning fresh inference subprocess for '%s' (attempt %d/3%s)",
                     model_name,
-                    needed_major,
                     attempt + 1,
                     ", xet disabled" if disable_xet else "",
                 )
@@ -2898,6 +2902,9 @@ class InferenceOrchestrator:
                     or not managed.alive()
                 ):
                     raise RuntimeError("Model load cancelled")
+                if getattr(managed, "server", None) is not None:
+                    from core.inference.managed_engine import served_template_options
+                    options = served_template_options(options, managed.served_template, model)
                 self.models[model] = {
                     "engine": engine,
                     "engine_parallelism": (options or {}).get("parallelism", "tensor"),
@@ -2924,6 +2931,7 @@ class InferenceOrchestrator:
                     "tensor_parallel": len(gpu_ids or [0]) > 1
                     and (options or {}).get("parallelism", "tensor") == "tensor",
                     "supports_tools": bool((options or {}).get("tool_parser")),
+                    "engine_tool_parser": (options or {}).get("tool_parser"),
                     "reasoning_flags": (options or {}).get("reasoning_flags"),
                 }
                 self.active_model_name = model
@@ -3260,7 +3268,7 @@ class InferenceOrchestrator:
         context_length = int(model_info.get("context_length") or 0)
         if (
             context_overflow != "truncate_oldest"
-            or not (model_info.get("is_mlx") or model_info.get("engine") in ("vllm", "sglang"))
+            or not (model_info.get("is_mlx") or is_managed_engine(model_info.get("engine")))
             or context_length <= 1
         ):
             return unchanged
@@ -3288,8 +3296,7 @@ class InferenceOrchestrator:
                 _keeps_compaction_boundary,
                 _memory_tool_withheld,
                 _records_boundary,
-                _sticky_compaction_manual,
-                _sticky_compaction_state,
+                _sticky_compaction_details,
             )
 
             if messages_without_unpriced_media(conversation) is not conversation:
@@ -3357,8 +3364,8 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
-            sticky, sticky_is_checkpoint = (
-                _sticky_compaction_state(
+            sticky, sticky_is_checkpoint, sticky_manual = (
+                _sticky_compaction_details(
                     thread_id,
                     request_branch,
                     context_policy = context_policy,
@@ -3366,18 +3373,7 @@ class InferenceOrchestrator:
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 if replay_boundary
-                else (0, False)
-            )
-            sticky_manual = (
-                sticky > 0
-                and sticky_is_checkpoint
-                and _sticky_compaction_manual(
-                    thread_id,
-                    request_branch,
-                    context_policy = context_policy,
-                    can_reset = can_reset,
-                    compaction_headroom_ratio = compaction_headroom_ratio,
-                )
+                else (0, False, False)
             )
             fit_kwargs = dict(
                 max_tokens = fit_max_tokens,
@@ -3390,6 +3386,7 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
+                checkpoint_source = request_branch,
                 force_reset = force_reset,
                 **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
             )

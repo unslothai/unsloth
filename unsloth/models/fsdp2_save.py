@@ -72,6 +72,49 @@ def _fsdp_module_class():
         return None
 
 
+def _class_before_fully_shard(obj):
+    """The class fully_shard replaced with its synthesized FSDP<Class>, else None."""
+    FSDPModule = _fsdp_module_class()
+    if FSDPModule is None or not isinstance(obj, FSDPModule):
+        return None
+    for cls in type(obj).__mro__[1:]:
+        if cls is FSDPModule or issubclass(cls, FSDPModule):
+            continue
+        if not cls.__module__.startswith("torch."):
+            return cls
+    return None
+
+
+_CUSTOM_OBJECT_SAVE_FLAG = "_unsloth_fsdp2_original_class"
+
+
+def install_custom_object_save_unwrap():
+    """save_pretrained of a trust_remote_code model would record torch's FSDP<Class> in auto_map and copy torch's
+    sources: hand custom_object_save a stand-in of the original class. Idempotent."""
+    try:
+        import transformers.modeling_utils as mu
+    except Exception:
+        return False
+    current = mu.__dict__.get("custom_object_save")
+    if current is None or getattr(current, _CUSTOM_OBJECT_SAVE_FLAG, False):
+        return current is not None
+    import functools
+
+    @functools.wraps(current)
+    def custom_object_save(obj, *args, **kwargs):
+        cls = _class_before_fully_shard(obj)
+        if cls is not None:
+            # custom_object_save reads only __module__, __class__ and _auto_class
+            stand_in = object.__new__(cls)
+            stand_in.__dict__["_auto_class"] = getattr(obj, "_auto_class", None)
+            obj = stand_in
+        return current(obj, *args, **kwargs)
+
+    setattr(custom_object_save, _CUSTOM_OBJECT_SAVE_FLAG, True)
+    mu.custom_object_save = custom_object_save
+    return True
+
+
 def _dtensor_class():
     try:
         from torch.distributed.tensor import DTensor
@@ -438,9 +481,54 @@ def _writers_in_turn(
             )
 
 
+# fsdp2_qlora.ShardedAbsmax entries ({holder name: entry} in a module's __dict__) and holder suffix.
+_ABSMAX_KEY = "_unsloth_fsdp2_absmax"
+_ABSMAX_SUFFIX = "_unsloth_absmax"
+
+
+def _is_absmax_holder(name, param):
+    """A 4-bit weight's sharded absmax (fsdp2_qlora): saved through its QuantState, never itself."""
+    return getattr(param, _ABSMAX_KEY, None) is not None or name.rsplit(".", 1)[-1].endswith(
+        _ABSMAX_SUFFIX
+    )
+
+
+@contextlib.contextmanager
+def _full_absmax(
+    model,
+    enabled = True,
+    device = None,
+    keep = True,
+):
+    """Every rank: each QuantState whose absmax FSDP2 shards holds it whole for the duration, so
+    saves and loads see bitsandbytes' layout; scales a load rewrote go back into the shards.
+    `device` stages them (a CPU-offloaded export); `keep = False` (a rank that writes nothing) only
+    takes part in the gathers."""
+    entries = []
+    if enabled and isinstance(model, torch.nn.Module):
+        seen = set()
+        for module in model.modules():
+            for entry in (module.__dict__.get(_ABSMAX_KEY) or {}).values():
+                if id(entry) not in seen and entry.is_sharded():
+                    seen.add(id(entry))
+                    entries.append(entry)
+    done = []
+    try:
+        for entry in entries:
+            entry.materialize(device = device, keep = keep)
+            done.append(entry)
+        yield len(done)
+    finally:
+        for entry in reversed(done):
+            entry.release()
+
+
 def _gather_full(param, DTensor):
     """Full tensor on all ranks; packed 4-bit bytes travel as uint8 so NaN patterns survive."""
     local = param.to_local()
+    if type(local).__name__ == "ShardableFloat8Tensor":
+        from .fsdp2_float8 import gather_full_float8
+        return gather_full_float8(param, DTensor)
     mesh_type = param.device_mesh.device_type
     if local.device.type == "cpu" and mesh_type != "cpu":
         # CPUOffloadPolicy keeps shards on the host; NCCL can only gather device tensors.
@@ -494,10 +582,42 @@ def _restage_4bit(weight, device):
     return moved
 
 
+# Must match fsdp2_qlora.PACKED_ORIGIN.
+_PACKED_ORIGIN = "_unsloth_fsdp2_packed_origin"
+
+
+def _rebuild_packed(param, full):
+    origin = getattr(param, "__dict__", {}).get(_PACKED_ORIGIN)
+    if origin is None:
+        return None
+    cls, meta, owner = origin
+    new = torch.nn.Parameter(full, requires_grad = param.requires_grad)
+    for key, value in meta.items():
+        if isinstance(value, torch.Tensor) and value.device != full.device:
+            value = value.to(full.device)
+        try:
+            setattr(new, key, value)
+        except Exception:
+            pass
+    if cls is not torch.nn.Parameter and issubclass(cls, torch.nn.Parameter):
+        try:
+            new.__class__ = cls
+        except TypeError:
+            pass
+        if not hasattr(new, "module"):
+            try:
+                new.module = owner
+            except Exception:
+                pass
+    return new
+
+
 def _rebuild(param, full, module):
-    """A full parameter that looks like the one FSDP2 sharded (Params4bit keeps its QuantState)."""
     quant_state = getattr(param, "quant_state", None)
     if quant_state is None:
+        packed = _rebuild_packed(param, full)
+        if packed is not None:
+            return packed
         return torch.nn.Parameter(full, requires_grad = param.requires_grad)
     from bitsandbytes.nn import Params4bit
 
@@ -572,12 +692,23 @@ def fsdp2_gathered(
     seen = set()
     pushed = False
     failure = None
+    scales = contextlib.ExitStack()
     try:
+        # Sharded 4-bit absmax: whole in its QuantState while rank 0 writes (not for adapter-only
+        # saves); on the CPU when the packed weights go there, held by the writer only.
+        scales.enter_context(
+            _full_absmax(
+                model,
+                enabled = not trainable_only or include is not None,
+                device = "cpu" if offload_4bit and offload_to_cpu is True else None,
+                keep = writer,
+            )
+        )
         for name, param in model.named_parameters():
             if id(param) in seen:
                 continue
             seen.add(id(param))
-            if not isinstance(param, DTensor):
+            if not isinstance(param, DTensor) or _is_absmax_holder(name, param):
                 continue
             if (
                 trainable_only
@@ -626,6 +757,7 @@ def fsdp2_gathered(
             for module, name in owners[key]:
                 module._parameters[name] = old
         replaced.clear()
+        scales.close()
         if dist is not None:
             _wait_for_writer(dist, writer, writer_rank, failed = failure)
 
@@ -786,7 +918,7 @@ def _gathered_host_bytes(
     total = 0
     seen = set()
     for name, param in model.named_parameters():
-        if id(param) in seen or not isinstance(param, DTensor):
+        if id(param) in seen or not isinstance(param, DTensor) or _is_absmax_holder(name, param):
             continue
         seen.add(id(param))
         if trainable_only and not param.requires_grad and not (include and include(name, param)):
@@ -866,10 +998,87 @@ def _host_available_bytes():
     return available
 
 
-def _accelerator_convert_bytes(gathered):
+def _accelerator_convert_bytes(
+    gathered,
+    baked = 0,
+    extra = 0,
+):
     # The gathered weights stay alive while the convert allocates their quantized copies (int8 of
-    # 16-bit weights is half their size, int4 a quarter), so both must fit at once.
-    return gathered + gathered // 2
+    # 16-bit weights is half their size, int4 a quarter), so both must fit at once. Baked MoE QAT
+    # stacks are full-size 16-bit copies beside the kept originals (`_module_tree_kept`); `extra` is
+    # what the bake adds beyond the gathered weights (_qat_bake_extra_bytes).
+    baked = min(max(baked, 0), gathered)
+    return gathered + (gathered - baked) // 2 + baked + max(extra, 0)
+
+
+# Peak temporaries of one stack's bake per byte of the stack; stacks bake one at a time. Measured on
+# CUDA for bf16 stacks: int4 7.1x, fp8 5.5x, NVFP4 14.3x (MX fp4 7.1x on CPU).
+_QAT_BAKE_WORKSPACE = 8
+_QAT_BAKE_WORKSPACE_FP4 = 16
+
+
+def _qat_bake_workspace(quantizer):
+    name = type(quantizer).__name__
+    return _QAT_BAKE_WORKSPACE_FP4 if name.startswith(("NVFP4", "MX")) else _QAT_BAKE_WORKSPACE
+
+
+def _qat_bake_extra_bytes(model, host_offload = None):
+    """Bytes a torchao export's MoE QAT bake allocates beyond the gathered weights: baked copies of
+    replicated (not sharded, so not gathered) expert stacks, plus the largest stack's bake workspace.
+    With `host_offload` (the gather's `offload_to_cpu`), only what is allocated in host RAM: the bake
+    runs where each stack sits."""
+    try:
+        from .qat_expert_stacks import _HOOKS
+    except Exception:
+        return 0
+    replicated, workspace = 0, 0
+    seen = set()
+    for module in model.modules():
+        plan = module.__dict__.get(_HOOKS)
+        if not plan:
+            continue
+        for name, (quantizer, _) in plan.items():
+            param = module._parameters.get(name)
+            if param is None or id(param) in seen:
+                continue
+            seen.add(id(param))
+            sharded = _is_dtensor_param(param)
+            if host_offload is not None and not (
+                bool(host_offload) if sharded else param.device.type == "cpu"
+            ):
+                continue
+            size = param.numel() * param.element_size()
+            workspace = max(workspace, _qat_bake_workspace(quantizer) * size)
+            if not sharded:
+                replicated += size
+    return replicated + workspace
+
+
+def _is_dtensor_param(param):
+    DTensor = _dtensor_class()
+    return DTensor is not None and isinstance(param, DTensor)
+
+
+def _qat_baked_stack_bytes(model):
+    """Full (global) bytes of the MoE QAT expert stacks a torchao export bakes into copies."""
+    try:
+        from .qat_expert_stacks import _HOOKS
+    except Exception:
+        return 0
+    total = 0
+    seen = set()
+    for module in model.modules():
+        plan = module.__dict__.get(_HOOKS)
+        if not plan:
+            continue
+        for name in plan:
+            param = module._parameters.get(name)
+            # Only sharded parameters are gathered (`_gathered_host_bytes`).
+            if param is None or id(param) in seen or not _is_dtensor_param(param):
+                continue
+            seen.add(id(param))
+            total += param.numel() * param.element_size()
+    return total
 
 
 def gather_on_accelerator_if_it_fits(model):
@@ -903,7 +1112,9 @@ def gather_on_accelerator_if_it_fits(model):
     except Exception:
         return on_cpu
     need = _accelerator_convert_bytes(
-        _gathered_host_bytes(model, offload_to_cpu = True, offload_4bit = True)
+        _gathered_host_bytes(model, offload_to_cpu = True, offload_4bit = True),
+        _qat_baked_stack_bytes(model),
+        _qat_bake_extra_bytes(model),
     )
     if need + max(_GIB, total // 10) > free:
         if mesh_writer_rank(model) == (_dist().get_rank() if _dist() is not None else 0):
@@ -990,14 +1201,31 @@ def _module_tree_kept(model):
     each fake-quantized Linear), and the config's quantization_config, so the writer's model stays
     the sharded model the other ranks hold. The swapped-in modules only carried gathered weights."""
     saved = [(module, dict(module._modules)) for module in model.modules()]
+    # The export bakes MoE QAT expert stacks and empties their hook plans: the writer keeps fake quantizing them
+    # afterwards, as the other ranks do.
+    from . import qat_expert_stacks
+
+    qat_hooks = qat_expert_stacks._HOOKS
+    plans = [
+        (m, dict(m.__dict__[qat_hooks]), dict(m._parameters))
+        for m in model.modules()
+        if m.__dict__.get(qat_hooks)
+    ]
+    # ...and bakes them into copies, never into a parameter the writer keeps training (replicated / aliased stacks).
+    bake_scope = qat_expert_stacks.bake_out_of_place()
     config = getattr(model, "config", None)
     missing = object()
     quantization_config = (
         config.__dict__.get("quantization_config", missing) if config is not None else missing
     )
+    bake_scope.__enter__()
     try:
         yield
     finally:
+        bake_scope.__exit__(None, None, None)
+        for module, plan, params in plans:
+            module.__dict__[qat_hooks].update(plan)
+            module._parameters.update(params)
         for module, children in saved:
             current = module._modules
             if current.keys() != children.keys() or any(
@@ -1052,7 +1280,13 @@ def fsdp2_export_on_writer(
         what = "gathered weights"
         if converts_in_place:
             need, what = (
-                _accelerator_convert_bytes(need),
+                _accelerator_convert_bytes(
+                    need,
+                    _qat_baked_stack_bytes(model) if isinstance(model, torch.nn.Module) else 0,
+                    _qat_bake_extra_bytes(model, offload_to_cpu)
+                    if isinstance(model, torch.nn.Module)
+                    else 0,
+                ),
                 "gathered weights and their converted copy",
             )
         refusal = _host_ram_refusal(method, need, what)
@@ -1277,6 +1511,29 @@ def install_dcp_bnb_state_dict():
     def _wrap(fn, name):
         def _body(*args, **kwargs):
             adapter_only = _drops_frozen_weights(kwargs)
+            model = args[0] if args else kwargs.get("model")
+            # Sharded 4-bit absmax: whole while the QuantState entries are written or restored (model
+            # state only: optimizer-only calls never touch the QuantState).
+            needs_scales = not adapter_only and "optimizer" not in name
+            options = kwargs.get("options", None)
+            offload = bool(getattr(options, "cpu_offload", False))
+            # A full, CPU-offloaded state dict lands on rank 0 only: the others just take part.
+            keep = not (
+                name.startswith("get_")
+                and offload
+                and bool(getattr(options, "full_state_dict", False))
+                and _dist() is not None
+                and _dist().get_rank() != 0
+            )
+            with _full_absmax(
+                model,
+                enabled = needs_scales,
+                device = "cpu" if offload else None,
+                keep = keep,
+            ):
+                return _dcp_body(adapter_only, *args, **kwargs)
+
+        def _dcp_body(adapter_only, *args, **kwargs):
             full_4bit = not adapter_only and _has_sharded_4bit(args, kwargs)
             if not (adapter_only or full_4bit):
                 if name.startswith("set_") and _has_native_replicated_4bit(args, kwargs):

@@ -452,6 +452,158 @@ def fsdp2_full_params_for_generate(module):
             unit.reshard()
 
 
+def _output_head_plan(trainer, model, FSDPModule):
+    if not isinstance(model, FSDPModule):
+        # Replicated (GKD's teacher) unless it holds an FSDP1 wrapper (TRL's ref model) or a DTensor.
+        for module in model.modules():
+            if (
+                isinstance(module, FSDPModule)
+                or type(module).__name__ == "FullyShardedDataParallel"
+            ):
+                return None
+        if any(
+            hasattr(p, "to_local") or type(p).__name__ == "FlatParameter"
+            for p in model.parameters()
+        ):
+            return None
+        return []
+    if not hasattr(model, "unshard"):
+        return None
+    get_output = getattr(model, "get_output_embeddings", None)
+    try:
+        output = get_output() if callable(get_output) else None
+    except Exception:
+        output = None
+    if not isinstance(output, torch.nn.Module):
+        return None
+    owner = _fsdp_owner(output, _parents(model), FSDPModule)
+    if owner is None:
+        return None
+    # Only the trained model sees a backward; elsewhere no post-backward would reshard the head.
+    trained = [getattr(trainer, name, None) for name in ("model", "model_wrapped")]
+    if any(t is not None for t in trained) and not any(model is t for t in trained):
+        return None
+    units = [model] if owner is model else [model, owner]
+    # Unsharding before the root's first forward would let a later unit claim the root.
+    lazy_init = getattr(model._get_fsdp_state(), "_lazy_init", None)
+    if lazy_init is not None:
+        lazy_init()
+    groups = [group for unit in units for group in _param_groups(unit)]
+    if not groups or not all(hasattr(group, "post_forward_mesh_info") for group in groups):
+        return None
+    return units
+
+
+def _keep_head_gathered_past_hidden_forwards(model, plan):
+    """Keep the plan's units gathered past a hidden-states forward, which accelerate < 1.14 would reshard."""
+    groups = [group for unit in plan for group in _param_groups(unit)]
+    saved = []
+
+    def keep(module, args):
+        if saved or os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1":
+            return
+        for group in groups:
+            saved.append((group, group.post_forward_mesh_info))
+            group.post_forward_mesh_info = None
+
+    def restore(module, args, output):
+        while saved:
+            group, info = saved.pop()
+            group.post_forward_mesh_info = info
+
+    def carry_grad(module, args, output):
+        # Without a grad-requiring output, the root's post-backward never runs and the head stays gathered.
+        if (
+            not torch.is_grad_enabled()
+            or os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1"
+        ):
+            return None
+        get_output = getattr(module, "get_output_embeddings", None)
+        head = get_output() if callable(get_output) else None
+        if not isinstance(head, torch.nn.Module) or not any(
+            p.requires_grad for p in head.parameters()
+        ):
+            return None
+        if isinstance(output, torch.Tensor):
+            hidden = output
+        elif isinstance(output, dict):
+            hidden = output.get("logits")
+        elif isinstance(output, (tuple, list)) and output:
+            hidden = output[0]
+        else:
+            return None
+        if (
+            not isinstance(hidden, torch.Tensor)
+            or hidden.requires_grad
+            or not hidden.is_floating_point()
+        ):
+            return None
+        hidden = hidden.detach().requires_grad_(True)
+        if isinstance(output, torch.Tensor):
+            return hidden
+        if isinstance(output, dict):
+            output["logits"] = hidden
+            return output
+        return (
+            type(output)([hidden, *output[1:]])
+            if isinstance(output, list)
+            else (hidden, *output[1:])
+        )
+
+    model.register_forward_pre_hook(keep)
+    # Before FSDP's own post-forward, which registers the pre-backward hook on the outputs.
+    model.register_forward_hook(carry_grad, prepend = True)
+    model.register_forward_hook(restore, always_call = True)
+
+
+def fsdp2_gather_output_head(trainer, model):
+    """True when the chunked / fused lm_head losses may read ``model``'s output head directly this step.
+
+    Outside FSDP / DeepSpeed nothing is done. Under accelerate FSDP2 the root unit (and the unit owning the
+    output head, if accelerate split it off) is gathered now. An OOM must raise, not fall back on one rank."""
+    if getattr(trainer, "is_deepspeed_enabled", False):
+        return False
+    if not getattr(trainer, "is_fsdp_enabled", False):
+        return True
+    if os.environ.get("UNSLOTH_FSDP2_CHUNKED_HEAD", "1").strip().lower() in _FALSY:
+        return False
+    plugin = getattr(
+        getattr(getattr(trainer, "accelerator", None), "state", None), "fsdp_plugin", None
+    )
+    if getattr(plugin, "fsdp_version", 1) != 2:
+        return False
+    FSDPModule = _fsdp_module_class()
+    if FSDPModule is None or not isinstance(model, torch.nn.Module):
+        return False
+    sharded = isinstance(model, FSDPModule)
+    # fully_shard wraps the model in place, so a plan made before prepare is redone once it is sharded.
+    if (
+        "_unsloth_output_head_plan" not in model.__dict__
+        or model.__dict__.get("_unsloth_output_head_plan_sharded") != sharded
+    ):
+        try:
+            plan = _output_head_plan(trainer, model, FSDPModule)
+        except (torch.cuda.OutOfMemoryError, getattr(torch, "OutOfMemoryError", MemoryError)):
+            raise
+        except Exception:
+            plan = None
+        device = getattr(getattr(trainer, "accelerator", None), "device", None)
+        if device is None:
+            device = next((p.device for p in model.parameters()), torch.device("cpu"))
+        if not _all_ranks_agree(plan is not None, device):
+            plan = None
+        if plan:
+            _keep_head_gathered_past_hidden_forwards(model, plan)
+        model.__dict__["_unsloth_output_head_plan"] = plan
+        model.__dict__["_unsloth_output_head_plan_sharded"] = sharded
+    plan = model.__dict__["_unsloth_output_head_plan"]
+    if plan is None:
+        return False
+    for unit in plan:
+        unit.unshard()
+    return True
+
+
 def after_fsdp2_wrap(accelerator, model):
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not isinstance(model, FSDPModule):
@@ -502,8 +654,12 @@ def install_fsdp2_prepare_hook():
     def fsdp2_prepare_model(accelerator, model, *args, **kwargs):
         from .fsdp2_qlora import fsdp2_qlora_wrap
 
+        plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
+        # cpu_ram_efficient_loading reloads the state dict into meta-sharded parameters, which has no
+        # entry for an absmax holder: keep the absmax replicated there.
+        shard_absmax = not getattr(plugin, "cpu_ram_efficient_loading", False)
         # uint8 storage first: float-packed 4-bit weights would count as frozen 16-bit weights.
-        with fsdp2_qlora_wrap(model, original) as qlora:
+        with fsdp2_qlora_wrap(model, original, shard_absmax = shard_absmax) as qlora:
             fill_fsdp2_mixed_precision(accelerator)
             unify_trainable_dtypes(accelerator, model)
             unify_frozen_dtypes(accelerator, model)
@@ -512,6 +668,8 @@ def install_fsdp2_prepare_hook():
             note = "" if qlora["patched"] else f" FSDPParam was not patched: {qlora['reason']}."
             if qlora.get("reverted"):
                 note += f" {qlora['reverted']} float-packed weights kept as uint8, which this wrap preserves."
+            if qlora.get("absmax_sharded"):
+                note += f" absmax of {qlora['absmax_sharded']} sharded with them."
             _print_rank0(
                 f"Unsloth: FSDP2 QLoRA: {qlora['params4bit']} 4-bit weights packed as "
                 f"{'/'.join(qlora['storage'])} ({qlora['converted']} repacked from uint8).{note}"

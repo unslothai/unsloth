@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import string
+import time
 import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
@@ -47,7 +48,19 @@ _ATEM_END_OF_TURN = "<|eot|>"
 # <|eom|> ends a block, <|eot|> ends the whole turn; either terminates the block in hand.
 _ATEM_BLOCK_ENDS = (_ATEM_CLOSE, _ATEM_END_OF_TURN)
 _ATEM_BLOCK_END_MAX_LEN = max(len(marker) for marker in _ATEM_BLOCK_ENDS)
-_ATEM_TEMPLATE_OPENER = "<|start|>assistant to=self<|message|>"
+_ATEM_GENERATED_THOUGHT_OPENER = f"to={_ATEM_REASONING_RECIPIENT}<|message|>"
+_ATEM_TEMPLATE_OPENER = "<|start|>assistant " + _ATEM_GENERATED_THOUGHT_OPENER
+NATIVE_THOUGHT_PAIRS = (
+    (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
+    (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    (_INKLING_ROLE_OPEN + _INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    *(
+        (opener, closer)
+        for opener in (_ATEM_GENERATED_THOUGHT_OPENER, _ATEM_TEMPLATE_OPENER)
+        for closer in _ATEM_BLOCK_ENDS
+    ),
+)
+INLINE_THOUGHT_PAIRS = ((_THINK_OPEN, _THINK_CLOSE), ("[THINK]", "[/THINK]"), *NATIVE_THOUGHT_PAIRS)
 _ATEM_HEADER_PREFIXES = ("<|start|>assistant to=", "to=")
 # Generous, not a name cap: keeps the holdback below at least as long as any real header.
 _ATEM_RECIPIENT_MAX_LEN = 256
@@ -245,6 +258,51 @@ _DYNAMIC_ATTR_OPENER = re.compile(
 # tool_call_parser accepts the space and backslash-escaped DeepSeek spellings too.
 _FULLWIDTH_MARKER = re.compile("\\A<\uff5c([A-Za-z][A-Za-z\u2581_ \\\\]{0,39})\uff5c>\\Z")
 _ALIAS_SEPARATORS = "(?:\u2581|\\\\?_| )"
+
+
+def chat_template_tojson(
+    value,
+    ensure_ascii = False,
+    indent = None,
+    separators = None,
+    sort_keys = False,
+):
+    return json.dumps(
+        value,
+        ensure_ascii = ensure_ascii,
+        indent = indent,
+        separators = separators,
+        sort_keys = sort_keys,
+    )
+
+
+@functools.lru_cache(maxsize = 32)
+def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
+    from jinja2 import nodes
+    from jinja2.ext import Extension
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    class GenerationScope(Extension):
+        tags = {"generation"}
+
+        def parse(self, parser):
+            line = next(parser.stream).lineno
+            body = parser.parse_statements(("name:endgeneration",), drop_needle = True)
+            return nodes.Scope(body).set_lineno(line)
+
+    def raise_exception(message):
+        raise ValueError(message)
+
+    environment = ImmutableSandboxedEnvironment(
+        trim_blocks = trim_blocks,
+        lstrip_blocks = trim_blocks,
+        extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do", GenerationScope],
+    )
+    environment.filters["tojson"] = chat_template_tojson
+    environment.globals.update(
+        raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
+    )
+    return environment.from_string(template)
 
 
 @functools.lru_cache(maxsize = 1)
@@ -1222,6 +1280,57 @@ def _vocabulary_of(tokenizer) -> Optional[list]:
     return _tokenizer_strings(inner)
 
 
+_RENDERER_PROBE_TURN = ({"role": "user", "content": "hi"},)
+_RENDERER_PROBE_HISTORY = (
+    {"role": "user", "content": "hi"},
+    {"role": "assistant", "content": "a", "reasoning_content": "r"},
+    {"role": "user", "content": "again"},
+)
+
+
+def renderer_reasoning_flags(target) -> Optional[dict]:
+    """detect_reasoning_flags for a renderer with no template text, found by rendering since its
+    signature may be ``**kwargs``; None when enable_thinking changes nothing."""
+    from core.inference.llama_cpp import _REASONING_EFFORT_SCALE, detect_reasoning_flags
+
+    def render(messages = _RENDERER_PROBE_TURN, **kwargs):
+        try:
+            out = target.apply_chat_template(
+                [dict(m) for m in messages], tokenize = False, add_generation_prompt = True, **kwargs
+            )
+        except Exception:
+            return None
+        return out if isinstance(out, str) else None
+
+    on = render(enable_thinking = True)
+    off = render(enable_thinking = False)
+    if on is None or off is None or on == off:
+        return None
+    flags = dict(detect_reasoning_flags(None), supports_reasoning = True)
+    accepted = {
+        level: out
+        for level in _REASONING_EFFORT_SCALE
+        if level != "none"
+        and (out := render(enable_thinking = True, reasoning_effort = level)) is not None
+    }
+    # A renderer that accepts any string never told us which levels it supports.
+    checks_level = render(enable_thinking = True, reasoning_effort = "not-a-level") is None
+    if checks_level and len(set(accepted.values())) > 1:
+        flags["reasoning_style"] = "enable_thinking_effort"
+        flags["reasoning_effort_levels"] = list(accepted)
+        flags["reasoning_effort_default"] = next(
+            (level for level, out in accepted.items() if out == on), None
+        )
+    kept = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = True)
+    dropped = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = False)
+    if kept is not None and dropped is not None and kept != dropped:
+        flags["supports_preserve_thinking"] = True
+        flags["preserve_thinking_default"] = (
+            render(_RENDERER_PROBE_HISTORY, enable_thinking = True) == kept
+        )
+    return flags
+
+
 def mapped_chat_template(model_info: dict, active_model_name):
     """Resolved on a copy, since get_chat_template mutates the tokenizer and other requests render it."""
     if not isinstance(model_info, dict):
@@ -1251,6 +1360,74 @@ def mapped_chat_template(model_info: dict, active_model_name):
         return None  # unresolved, so retry next turn rather than pinning None
     model_info["mapped_chat_template"] = mapped
     return mapped
+
+
+_THOUGHT_PROBE_QUESTION = "Studio thought probe question."
+_THOUGHT_PROBE_RESULT = "Studio thought probe result."
+THOUGHT_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "thought_probe",
+        "description": "Studio thought probe.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+def drops_thinking_after_tool_result(render) -> bool:
+    """True when thinking changes the prompt, yet a reply after a tool result gets neither a thought
+    opener nor the reply opening a user message gets: the template opens no thought there.
+    ``render(messages, thinking, add_generation_prompt)`` returns the prompt or None; an
+    unanswerable render reads as False."""
+    question = [{"role": "user", "content": _THOUGHT_PROBE_QUESTION}]
+    after_tool = question + [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_thought_probe",
+                    "type": "function",
+                    "function": {"name": "thought_probe", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "name": "thought_probe",
+            "tool_call_id": "call_thought_probe",
+            "content": _THOUGHT_PROBE_RESULT,
+        },
+    ]
+
+    prompts = {
+        (marker, thinking): render(copy.deepcopy(messages), thinking, True)
+        for messages, marker in (
+            (question, _THOUGHT_PROBE_QUESTION),
+            (after_tool, _THOUGHT_PROBE_RESULT),
+        )
+        for thinking in (True, False)
+    }
+    bare = render(copy.deepcopy(question), True, False)
+    if not isinstance(bare, str) or not all(
+        isinstance(p, str) and marker in p for (marker, _), p in prompts.items()
+    ):
+        return False
+    question_on = prompts[_THOUGHT_PROBE_QUESTION, True]
+    # Thinking that changes nothing (always on, or absent) has nothing to lose.
+    if question_on == prompts[_THOUGHT_PROBE_QUESTION, False]:
+        return False
+    if not question_on.startswith(bare):
+        return False
+    opener = question_on[len(bare) :]
+
+    def _tail(thinking):
+        prompt = prompts[_THOUGHT_PROBE_RESULT, thinking]
+        return prompt[prompt.rindex(_THOUGHT_PROBE_RESULT) + len(_THOUGHT_PROBE_RESULT) :]
+
+    tool_on = _tail(True)
+    # Kept: a thought opened after the tool result, or the reply opened as after a question.
+    return tool_on == _tail(False) and not tool_on.endswith(opener)
 
 
 def _is_processor(obj) -> bool:
@@ -2789,6 +2966,67 @@ def alternating_turns(messages: list) -> list:
         elif turns or turn["role"] == "user":
             turns.append(turn)
     return turns
+
+
+def merge_user_content(
+    a: Any,
+    b: Any,
+    *,
+    join_text_seam: bool = False,
+) -> Any:
+    """Join two user ``content`` values: strings with a blank line, else as concatenated parts.
+    ``join_text_seam`` also joins text parts meeting at the seam, for templates that render parts bare."""
+    if isinstance(a, str) and isinstance(b, str):
+        if not a:
+            return b
+        if not b:
+            return a
+        return a + "\n\n" + b
+
+    def _parts(c: Any) -> list:
+        if c is None:
+            return []
+        if isinstance(c, str):
+            return [{"type": "text", "text": c}] if c else []
+        if isinstance(c, list):
+            return list(c)
+        return [{"type": "text", "text": str(c)}]
+
+    def _prose(part: Any) -> Any:
+        from core.inference.mcp_images import _is_image_turn_note
+        text = part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+        # A tool picture's note stays its own part: image trimming finds it by its prefix.
+        return (
+            text
+            if isinstance(text, str) and text.strip() and not _is_image_turn_note(text)
+            else None
+        )
+
+    head, tail = _parts(a), _parts(b)
+    if join_text_seam and head and tail and _prose(head[-1]) and _prose(tail[0]):
+        # Templates concatenate text parts bare, which would glue the two turns' words together.
+        seam = {**head[-1], "text": _prose(head[-1]) + "\n\n" + _prose(tail[0])}
+        return [*head[:-1], seam, *tail[1:]]
+    return head + tail
+
+
+def coalesce_consecutive_user_turns(
+    messages: list[dict], *, join_text_seam: bool = False
+) -> list[dict]:
+    """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
+    out: list[dict] = []
+    for m in messages:
+        if m.get("role") == "user" and out and out[-1].get("role") == "user":
+            prev = dict(out[-1])
+            prev["content"] = merge_user_content(
+                prev.get("content"), m.get("content"), join_text_seam = join_text_seam
+            )
+            if prev.get("name") != m.get("name"):
+                prev.pop("name", None)
+            out[-1] = prev
+            continue
+        out.append(m)
+    return out
 
 
 def messages_with_attached_image(

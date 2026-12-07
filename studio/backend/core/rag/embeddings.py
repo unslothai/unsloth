@@ -1514,6 +1514,34 @@ def encode_with_identity(
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)
 
 
+def media_embedding_possible(model_name: str | None = None) -> bool:
+    name = model_name or config.effective_embedding_model()
+    return _backend_choice(_raw_backend(), name, _forced_backends.get(name)) in _LLAMA_ALIASES
+
+
+def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
+    from .media import MediaEmbeddingUnsupported
+
+    name = model_name or config.effective_embedding_model()
+    if _backend_choice(_raw_backend(), name, _forced_backends.get(name)) not in _LLAMA_ALIASES:
+        raise MediaEmbeddingUnsupported()
+    backend = _get_backend(model_name)
+    if not _is_llama_backend(backend):
+        raise MediaEmbeddingUnsupported()
+    try:
+        vectors = backend.encode_media(images, model_name = model_name)
+    except RuntimeError:
+        # As encode(): an unload or device change retired this backend mid-document.
+        if not getattr(backend, "_closed", False):
+            raise
+        replacement = _get_backend(model_name)
+        if replacement is backend or not _is_llama_backend(replacement):
+            raise
+        backend = replacement
+        vectors = backend.encode_media(images, model_name = model_name)
+    return vectors, _identity(True, name, backend, backend.served_embedding_identity())
+
+
 def warm(model_name: str | None = None) -> None:
     """Eagerly load the embedder so the first real request isn't slow."""
     _get_backend(model_name).warm(model_name = model_name)

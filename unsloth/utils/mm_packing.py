@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Packed multimodal rows: docs collated alone, concatenated; position_ids confine images to own doc.
-mRoPE families (Qwen2-VL / 2.5-VL / 3-VL / 3.5) get [4, 1, T] position_ids: a per-document text plane (the
+mRoPE families (Qwen2-VL / 2.5-VL / 3-VL / 3.5 / 4) get [4, 1, T] position_ids: a per-document text plane (the
 packed mask and varlen boundaries) over the three mRoPE planes each document's get_rope_index gives alone."""
 
 from __future__ import annotations
@@ -21,8 +21,18 @@ __all__ = [
 ]
 
 # Vision towers attend per image (cu_seqlens from the grid), so only the text model needs document bounds.
+# Qwen4 (qwen4_exp / qwen4_moe): GDN and the PLE n-gram conv take the row's boundaries from the varlen patch.
 MROPE_PACKED_MULTIMODAL_MODEL_TYPES = frozenset(
-    {"qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe"}
+    {
+        "qwen2_vl",
+        "qwen2_5_vl",
+        "qwen3_vl",
+        "qwen3_vl_moe",
+        "qwen3_5",
+        "qwen3_5_moe",
+        "qwen4_exp",
+        "qwen4_moe",
+    }
 )
 _MROPE_ENV = (
     "UNSLOTH_VLM_MROPE_PACKING"  # "0" turns the mRoPE families off again (padding_free refused)
@@ -137,9 +147,10 @@ def pack_multimodal_documents(
         parts = [d[key] for d in docs if key in d and d[key] is not None]
         if not parts:
             continue
-        trailing = [max(p.shape[i] for p in parts) for i in range(1, parts[0].dim())]
+        # Rank check first: trailing maxima index every part by parts[0]'s rank.
         if any(p.dim() != parts[0].dim() for p in parts):
             raise ValueError(f"Unsloth: {key} rank differs between documents")
+        trailing = [max(p.shape[i] for p in parts) for i in range(1, parts[0].dim())]
         if rope_index is not None and any(list(p.shape[1:]) != trailing for p in parts):
             # mRoPE towers read flat patch rows by grid: padding a row would invent patches.
             raise ValueError(f"Unsloth: {key} rows differ in width between documents")
@@ -254,6 +265,34 @@ def _transformers_isolates_packed_documents() -> bool:
     return bool(getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", True))
 
 
+# The text row's boundaries: get_image_features forwards the model's **kwargs into the vision tower, which
+# attends per image from its own grid cu_seqlens and must not read the text row's.
+_TEXT_ROW_KWARGS = (
+    "packed_seq_lengths",
+    "cu_seq_lens_q",
+    "cu_seq_lens_k",
+    "max_length_q",
+    "max_length_k",
+    "seq_idx",
+)
+
+
+def _strip_text_row_kwargs_from_vision(model) -> None:
+    def pre_hook(module, args, kwargs):
+        if not any(key in kwargs for key in _TEXT_ROW_KWARGS):
+            return None
+        return args, {k: v for k, v in kwargs.items() if k not in _TEXT_ROW_KWARGS}
+
+    for module in getattr(model, "modules", lambda: [])():
+        visual = getattr(module, "visual", None)
+        if not isinstance(visual, torch.nn.Module) or getattr(
+            visual, "_unsloth_strips_text_row_kwargs", False
+        ):
+            continue
+        visual.register_forward_pre_hook(pre_hook, with_kwargs = True)
+        visual._unsloth_strips_text_row_kwargs = True
+
+
 def prepare_packed_multimodal_model(model) -> Optional[_DocumentRopeIndex]:
     """Refuses unsupported models; returns the per-document rope_index for mRoPE ones, else None."""
     types = _model_types(getattr(model, "config", None))
@@ -278,9 +317,10 @@ def prepare_packed_multimodal_model(model) -> Optional[_DocumentRopeIndex]:
                 "Unsloth: padding_free=True needs the model's get_rope_index for per-document mRoPE "
                 f"positions, and {type(model).__name__} has none. Set padding_free=False."
             )
+        _strip_text_row_kwargs_from_vision(model)
         from .packing import _iter_stateful_mixers, patch_hybrid_linear_attention_varlen
 
-        # Qwen3.5 linear-attention layers carry state across the row unless they run varlen.
+        # Qwen3.5 / Qwen4 linear-attention (and Qwen4 PLE) layers carry state across the row unless they run varlen.
         if isinstance(model, torch.nn.Module) and _iter_stateful_mixers(model):
             if not patch_hybrid_linear_attention_varlen(model):
                 raise ValueError(

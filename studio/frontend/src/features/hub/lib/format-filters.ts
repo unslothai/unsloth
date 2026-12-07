@@ -120,6 +120,7 @@ export function detectResultFormat(result: {
 const CHECKPOINT_QUANT_NAME: ReadonlyArray<readonly [string, RegExp]> = [
   ["nvfp4", /(?:^|[-_/.])nvfp4(?:[-_/.]|$)/i],
   ["fp8", /(?:^|[-_/.])fp8(?:[-_/.]|$)/i],
+  ["exl3", /(?:^|[-_/.])exl3(?:[-_/.]|$)/i],
 ];
 // A second quant token (an FP8 base re-quantized to GPTQ / IQ4 / MXFP4) means the repo is not an FP8 checkpoint.
 const OTHER_QUANT_NAME =
@@ -134,7 +135,7 @@ const OTHER_QUANT_METHOD = new Set([
   "bitsandbytes",
 ]);
 
-/** The prequantized checkpoint format ("fp8" / "nvfp4") a non-GGUF repo ships, from its name or
+/** The prequantized checkpoint format ("fp8" / "nvfp4" / "exl3") a non-GGUF repo ships, from its name or
  *  quant config, or null. */
 export function checkpointQuantFormat(result: {
   id: string;
@@ -147,7 +148,8 @@ export function checkpointQuantFormat(result: {
   for (const [format, pattern] of CHECKPOINT_QUANT_NAME) {
     if (pattern.test(result.id)) return format;
   }
-  return result.quantMethod?.toLowerCase() === "fp8" ? "fp8" : null;
+  const method = result.quantMethod?.toLowerCase();
+  return method === "fp8" || method === "exl3" ? method : null;
 }
 
 /** True for an FP8 checkpoint on a host whose torch build runs per-channel (row-wise scaled) FP8 only by
@@ -173,6 +175,44 @@ export function matchesRecommended(
   return format !== null && checkpointQuantFormats.includes(format);
 }
 
+/** MLX weights named for their quant (UD-MLX-NVFP4) run only on an MLX host, never as an NVFP4 checkpoint. */
+export function runsRecommendedFormat(
+  result: {
+    id: string;
+    isGguf: boolean;
+    quantMethod?: string;
+    tags?: readonly string[];
+    libraryName?: string | null;
+  },
+  checkpointQuantFormats: readonly string[],
+  runsMlx: boolean,
+  loadsCpuCheckpoints = false,
+): boolean {
+  if (!result.isGguf && isMlxId(result.id, hasMlxCardTag(result))) {
+    return runsMlx;
+  }
+  return (
+    matchesRecommended(result, checkpointQuantFormats) ||
+    (loadsCpuCheckpoints && !result.isGguf && loadsOnTorchCpu(result))
+  );
+}
+
+const BNB_NAME = /(?:^|[-_/.])bnb(?:[-_/.]|$)/i;
+
+export function loadsOnTorchCpu(result: {
+  id: string;
+  isGguf: boolean;
+  quantMethod?: string;
+}): boolean {
+  const method = result.quantMethod?.toLowerCase() ?? "";
+  if (BNB_NAME.test(result.id) || method === "bitsandbytes") return true;
+  return (
+    checkpointQuantFormat(result) === null &&
+    !OTHER_QUANT_NAME.test(result.id) &&
+    !OTHER_QUANT_METHOD.has(method)
+  );
+}
+
 /** Recommended for an image / video model: also full-precision checkpoints, since diffusers repos are the main way to run them. */
 export function matchesRecommendedDiffusion(
   result: { id: string; isGguf: boolean; quantMethod?: string },
@@ -184,8 +224,8 @@ export function matchesRecommendedDiffusion(
   );
 }
 
-// Recommended browsing lists every GGUF but only checkpoints with more than this many likes.
-export const MIN_RECOMMENDED_CHECKPOINT_LIKES = 30;
+// Unsloth's own non-GGUF uploads only; other publishers' are already ranked by trending.
+export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
 export function hasRecommendedCheckpointLikes(result: {
   id: string;
@@ -198,7 +238,11 @@ export function hasRecommendedCheckpointLikes(result: {
     isGgufLike(result.id) ||
     (result.isGguf &&
       !result.tags?.some((tag) => tag.toLowerCase() === "safetensors"));
-  return isGgufRepo || (result.likes ?? 0) > MIN_RECOMMENDED_CHECKPOINT_LIKES;
+  return (
+    isGgufRepo ||
+    !result.id.toLowerCase().startsWith("unsloth/") ||
+    (result.likes ?? 0) >= MIN_UNSLOTH_CHECKPOINT_LIKES
+  );
 }
 
 // Inference-only quant formats Unsloth cannot fine-tune. Matched on the repo

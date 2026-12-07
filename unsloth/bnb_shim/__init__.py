@@ -10,6 +10,9 @@ transformers', accelerate's and PEFT's availability and version checks pass and 
 bnb-4bit checkpoints load through their usual code paths. NF4 runs on Unsloth's Triton kernels.
 
 UNSLOTH_BNB_SHIM: unset / "auto" as above, "0" never, "1" always (even over a working install).
+UNSLOTH_BNB_SHIM_CACHE=0: probe an installed bitsandbytes every run instead of reusing an earlier run's
+"cannot load" verdict for the same install, torch, driver and GPUs (UNSLOTH_BNB_SHIM_CACHE_DIR, default
+~/.cache/unsloth/bnb_shim).
 Stdlib only at import: unsloth/__init__.py installs this before transformers is imported.
 """
 
@@ -24,7 +27,8 @@ __all__ = ["SHIM_VERSION", "install", "is_active", "is_shim", "refuse_int8", "vl
 SHIM_VERSION = "0.49.2"
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 _NAME = "bitsandbytes"
-_STATE = {"active": False, "reason": None}
+# unusable: the probe verdict for an installed bitsandbytes (None = not probed); probe: "import" or "disk".
+_STATE = {"active": False, "reason": None, "unusable": None, "probe": None}
 
 
 def _mode():
@@ -116,9 +120,218 @@ def _is_rocm_torch(torch):
     return "rocm" in version.lower()
 
 
+# Errors a later run may not repeat: never remembered as "unusable", in this process or on disk.
+_TRANSIENT_ERRORS = (
+    "out of memory",
+    "cuda_error_out_of_memory",
+    "busy or unavailable",
+    "temporarily unavailable",
+    "resource temporarily",
+    "timed out",
+    "interrupted",
+)
+_PROBE_CACHE_FORMAT = 1
+# Environment that picks which native library bitsandbytes loads.
+_PROBE_ENV = ("BNB_CUDA_VERSION", "BNB_ROCM_VERSION", "LD_LIBRARY_PATH", "CUDA_HOME", "ROCM_PATH")
+
+
+def _transient(error):
+    if isinstance(error, (MemoryError, TimeoutError, InterruptedError)):
+        return True
+    text = f"{type(error).__name__}: {error}".lower()
+    return "outofmemory" in text or any(t in text for t in _TRANSIENT_ERRORS)
+
+
+def _probe_cache_dir():
+    """Directory of the cross-process probe cache, or None (UNSLOTH_BNB_SHIM_CACHE=0)."""
+    if os.environ.get("UNSLOTH_BNB_SHIM_CACHE", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    root = os.environ.get("UNSLOTH_BNB_SHIM_CACHE_DIR")
+    if root:
+        return root
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "unsloth", "bnb_shim")
+
+
+def _mapped_libraries(prefix):
+    try:
+        with open("/proc/self/maps", encoding = "utf-8", errors = "replace") as handle:
+            paths = {line.split()[-1] for line in handle if prefix in line and "/" in line}
+    except OSError:
+        return []
+    return sorted(p for p in paths if os.path.basename(p).startswith(prefix))
+
+
+def _driver_identity(rocm):
+    """API version plus driver build, or None: an API version alone misses upgrades that keep it, so a stale
+    verdict would outlive the fix. torch has no driver API."""
+    import ctypes
+
+    mode = ctypes.DEFAULT_MODE
+    if rocm:
+        if os.name == "nt":
+            names = ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
+        else:
+            # Only the runtime torch mapped (RTLD_NOLOAD): a soname lookup can load a second copy and abort (#21763).
+            names = _mapped_libraries("libamdhip64.so")
+            mode = getattr(os, "RTLD_NOLOAD", 4) | getattr(os, "RTLD_LAZY", 1)
+        symbol, modules = (
+            "hipDriverGetVersion",
+            ("/sys/module/amdgpu/version", "/sys/module/amdgpu/srcversion"),
+        )
+    else:
+        names = ("nvcuda.dll",) if os.name == "nt" else ("libcuda.so.1", "libcuda.so")
+        symbol, modules = "cuDriverGetVersion", ("/proc/driver/nvidia/version",)
+    api = build = None
+    for name in names:
+        try:
+            library = ctypes.CDLL(name, mode = mode)
+            version = ctypes.c_int(0)
+            if getattr(library, symbol)(ctypes.byref(version)) != 0 or version.value <= 0:
+                continue
+            api = f"api{version.value}"
+            if os.name == "nt":
+                path = ctypes.create_unicode_buffer(32768)
+                if ctypes.windll.kernel32.GetModuleFileNameW(
+                    ctypes.c_void_p(library._handle), path, 32768
+                ):
+                    stat = os.stat(path.value)
+                    build = f"{path.value}:{stat.st_size}:{stat.st_mtime_ns}"
+            break
+        except Exception:
+            continue
+    for module in modules if os.name != "nt" else ():
+        try:
+            with open(module, encoding = "utf-8", errors = "replace") as handle:
+                build = handle.readline().strip() or None
+        except OSError:
+            continue
+        if build:
+            break
+    return f"{api}|{build}" if api and build else None
+
+
+def _probe_key(torch):
+    """What the probe's verdict depends on, or None (probe, and cache nothing): the installed bitsandbytes
+    (version, package directory, its files' mtimes), torch and its CUDA / HIP runtime, the driver, every
+    visible GPU's capability, and the environment that picks the native library."""
+    try:
+        import importlib.util
+
+        spec = importlib.util.find_spec(_NAME)
+        locations = list(getattr(spec, "submodule_search_locations", None) or []) if spec else []
+        if not locations:
+            return None
+        package = os.path.realpath(locations[0])
+        files = {}
+        with os.scandir(package) as entries:
+            for entry in entries:
+                # Not the directory's own mtime: __pycache__ appears in it on the first import of an install
+                # without compiled bytecode (uv's default), which would change the key after the first probe.
+                if entry.name != "__pycache__":
+                    files[entry.name] = entry.stat().st_mtime_ns
+        try:
+            version = importlib.metadata.version(_NAME)
+        except Exception:
+            version = None
+        # Without a driver identity a driver upgrade that fixes the native library would keep the old verdict.
+        driver = _driver_identity(_is_rocm_torch(torch))
+        if not driver:
+            return None
+        return {
+            "format": _PROBE_CACHE_FORMAT,
+            "bitsandbytes": version,
+            "package": package,
+            "files": sorted(files.items()),
+            "python": sys.version,
+            "torch": str(torch.__version__),
+            "cuda": torch.version.cuda,
+            # torch.__version__ above carries the +rocm tag; the guarded-file lint keeps hip reads in _is_rocm_torch.
+            "rocm": _is_rocm_torch(torch),
+            "driver": driver,
+            "capability": [
+                list(torch.cuda.get_device_capability(i)) for i in range(torch.cuda.device_count())
+            ],
+            "env": [[name, os.environ.get(name)] for name in _PROBE_ENV],
+        }
+    except Exception:
+        return None
+
+
+def _probe_cache_path(key):
+    import hashlib
+    import json
+
+    root = _probe_cache_dir()
+    if root is None or key is None:
+        return None
+    digest = hashlib.sha256(json.dumps(key, sort_keys = True).encode()).hexdigest()[:24]
+    return os.path.join(root, f"unusable-{digest}.json")
+
+
+def _probe_cache_read(key):
+    """True when an earlier process found this exact install unusable."""
+    import json
+
+    path = _probe_cache_path(key)
+    if path is None:
+        return False
+    try:
+        with open(path, encoding = "utf-8") as handle:
+            entry = json.load(handle)
+    except Exception:
+        return False
+    return entry.get("key") == json.loads(json.dumps(key)) and entry.get("unusable") is True
+
+
+def _probe_cache_write(key):
+    """Atomic: a reader sees the whole entry or none. Failures (read-only home, full disk) are ignored."""
+    import json
+    import tempfile
+
+    path = _probe_cache_path(key)
+    if path is None:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        fd, tmp = tempfile.mkstemp(prefix = ".unusable-", suffix = ".tmp", dir = os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w", encoding = "utf-8") as handle:
+                json.dump({"key": key, "unusable": True}, handle)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception:
+        pass
+
+
+def _probe_real(device_type):
+    """(unusable, deterministic) for the installed bitsandbytes on this GPU."""
+    try:
+        import bitsandbytes
+    except Exception as error:
+        return True, not _transient(error)
+    try:
+        from unsloth.bnb_availability import native_kernels_ready
+    except Exception:
+        return False, False
+    return not native_kernels_ready(bitsandbytes, device_type), True
+
+
 def _real_unusable():
     """Installed bitsandbytes that cannot run on this machine's CUDA / ROCm GPU: the import raises,
-    or its native library did not load (bitsandbytes >= 0.46 then imports with throwing stubs)."""
+    or its native library did not load (bitsandbytes >= 0.46 then imports with throwing stubs).
+
+    Probed once per process. An "unusable" verdict is also kept on disk (UNSLOTH_BNB_SHIM_CACHE=0 off),
+    keyed by everything it depends on (_probe_key), so later processes skip importing a broken
+    bitsandbytes (about a second). "Usable" is not stored: that process imports bitsandbytes anyway.
+    Out of memory and other transient errors are never remembered."""
+    if _STATE.get("unusable") is not None:
+        return _STATE["unusable"]
     try:
         import torch
         if not torch.cuda.is_available():
@@ -133,15 +346,18 @@ def _real_unusable():
         maybe_set_windows_rocm_bnb_version()
     except Exception:
         pass
-    try:
-        import bitsandbytes
-    except Exception:
+    key = _probe_key(torch) if _probe_cache_dir() is not None else None
+    if key is not None and _probe_cache_read(key):
+        _STATE["unusable"] = True
+        _STATE["probe"] = "disk"
         return True
-    try:
-        from unsloth.bnb_availability import native_kernels_ready
-        return not native_kernels_ready(bitsandbytes, device_type)
-    except Exception:
-        return False
+    unusable, deterministic = _probe_real(device_type)
+    if deterministic:
+        _STATE["unusable"] = unusable
+        _STATE["probe"] = "import"
+        if unusable and key is not None:
+            _probe_cache_write(key)
+    return unusable
 
 
 def _refresh_availability_caches():
@@ -204,6 +420,8 @@ def install():
         if not _real_unusable():
             return False
         reason = "its native library cannot load on this GPU"
+        if _STATE.get("probe") == "disk":
+            reason += ", remembered from an earlier run; UNSLOTH_BNB_SHIM_CACHE=0 checks again"
     elif mode == "force":
         reason = "UNSLOTH_BNB_SHIM=1"
     else:
@@ -220,8 +438,9 @@ def install():
     if os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
         print(
             f"Unsloth: bitsandbytes is unavailable ({reason}) - 4bit QLoRA uses Unsloth's own NF4 "
-            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW keep blockwise "
-            "8-bit state on Unsloth's Triton kernels, LLM.int8 is unsupported."
+            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW, Lion and "
+            "AdEMAMix keep blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 is "
+            "unsupported."
         )
     return True
 

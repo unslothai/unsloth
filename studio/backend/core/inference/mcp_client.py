@@ -20,6 +20,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -500,6 +501,68 @@ def probe_timeout(address: str, use_oauth: bool) -> float:
     return _STDIO_PROBE_TIMEOUT if is_stdio(address) else _HTTP_PROBE_TIMEOUT
 
 
+_STDIO_STDERR: contextvars.ContextVar[Optional[Any]] = contextvars.ContextVar(
+    "_STDIO_STDERR", default = None
+)
+_STDERR_TAIL_CHARS = 600
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+class StdioStderr:
+    tail = ""
+
+
+@contextmanager
+def capture_stdio_stderr(url: str, captured: StdioStderr):
+    try:
+        sink = tempfile.TemporaryFile() if is_stdio(url) else None
+    except OSError:
+        sink = None
+    if sink is None:
+        yield
+        return
+    token = _STDIO_STDERR.set(sink)
+    try:
+        yield
+    finally:
+        _STDIO_STDERR.reset(token)
+        text = ""
+        try:
+            sink.seek(0)
+            text = sink.read().decode("utf-8", "replace")
+            sink.close()
+            if text and sys.stderr is not None:
+                sys.stderr.write(text)
+        except (OSError, ValueError):
+            pass
+        from utils.native_path_leases import redact_native_paths
+
+        # Redact first: whitespace folding or truncation can split a registered path.
+        text = " ".join(_ANSI_ESCAPE.sub("", redact_native_paths(text)).split())
+        if len(text) > _STDERR_TAIL_CHARS:
+            text = "..." + text[-_STDERR_TAIL_CHARS:]
+        captured.tail = text
+
+
+def stdio_probe_error(url: str, detail: str, captured: StdioStderr) -> str:
+    if not is_stdio(url):
+        return detail
+    notes = [detail.rstrip(". ")]
+    if captured.tail:
+        notes.append(f"Server stderr: {captured.tail}")
+    try:
+        arguments = parse_stdio_command(url)[1:]
+    except ValueError:
+        arguments = []
+    padded = [str(i) for i, arg in enumerate(arguments, 1) if arg.strip() and arg != arg.strip()]
+    if padded:
+        notes.append(
+            f"Argument {', '.join(padded)} starts or ends with a space; "
+            "remove it unless the server expects it"
+        )
+    return ". ".join(notes)
+
+
 def parse_server_headers(server: dict) -> Optional[dict]:
     """Parsed headers_json; for stdio servers this dict is the process env, not HTTP headers."""
     raw = server.get("headers_json")
@@ -913,12 +976,14 @@ def _client(
         # keep_alive=False tears the subprocess down so a one-shot call leaves no orphan.
         env = _stdio_env(headers, parts[0])
         argv = _stdio_argv(parts, env)
+        sink = _STDIO_STDERR.get()
         return Client(
             StdioTransport(
                 command = argv[0],
                 args = argv[1:],
                 env = env,
                 keep_alive = False,
+                **({"log_file": sink} if sink is not None else {}),
             )
         )
 
@@ -2245,6 +2310,13 @@ def _lift_inline_images(text: str) -> tuple[str, list[tuple[str, str]]]:
         value = json.loads(text)
     except (ValueError, RecursionError):
         return text, []
+    lifted, found = _lift_inline_image_values(value)
+    if not found:
+        return text, []
+    return json.dumps(lifted, ensure_ascii = False), found
+
+
+def _lift_inline_image_values(value: Any) -> tuple[Any, list[tuple[str, str]]]:
     found: list[tuple[str, str]] = []
 
     def lift(node: Any) -> Any:
@@ -2258,10 +2330,39 @@ def _lift_inline_images(text: str) -> tuple[str, list[tuple[str, str]]]:
             return [lift(item) for item in node]
         return node
 
-    lifted = lift(value)
-    if not found:
-        return text, []
-    return json.dumps(lifted, ensure_ascii = False), found
+    return lift(value), found
+
+
+def _same_json_value(decoded: Any, value: Any) -> bool:
+    # Python == treats JSON booleans as 0/1, even inside lists.
+    return decoded == value and json.dumps(decoded, sort_keys = True, allow_nan = False) == json.dumps(
+        value, sort_keys = True, allow_nan = False
+    )
+
+
+def _mirrors_structured_result(text: str, structured: Any, wrapped: Any) -> bool:
+    if text == wrapped:
+        return True
+    if wrapped is _MIRRORED and not text.lstrip().startswith("{"):
+        return False
+    try:
+        decoded = json.loads(text)
+        return _same_json_value(decoded, structured) or _same_json_value(decoded, wrapped)
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
+def _mirrors_split_list(blocks: list[Any], values: list[Any]) -> bool:
+    texts = [text for block in blocks if (text := _block_text(block)) is not None]
+    if not values or len(texts) != len(values):
+        return False
+    try:
+        return all(
+            text == value or _same_json_value(json.loads(text), value)
+            for text, value in zip(texts, values)
+        )
+    except (TypeError, ValueError, RecursionError):
+        return False
 
 
 def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
@@ -2271,16 +2372,24 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
     unshown = []
     payloads = set()
     omitted = 0
-    has_text = False
+    structured = getattr(result, "structured_content", None)
+    # FastMCP wraps non-object results under "result".
+    wrapped = (
+        structured.get("result", _MIRRORED)
+        if isinstance(structured, dict) and len(structured) == 1
+        else _MIRRORED
+    )
     budget = MAX_IMAGE_PAYLOAD_CHARS
     lifted = []
-    for block in getattr(result, "content", None) or []:
+    blocks = getattr(result, "content", None) or []
+    for block in blocks:
         text = _block_text(block)
         if text:
+            if structured is not None and _mirrors_structured_result(text, structured, wrapped):
+                structured = None
             text, inline_images = _lift_inline_images(text)
             lifted.extend(inline_images)
             parts.append(text)
-            has_text = True
             seed.append((block, None))
             continue
         link = _block_link(block)
@@ -2306,21 +2415,28 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
             unshown.append(note)
             if data:
                 payloads.add(data)
+    if (
+        structured is not None
+        and isinstance(wrapped, list)
+        and _mirrors_split_list(blocks, wrapped)
+    ):
+        structured = None
+    payloads.update(data for data, _ in lifted)
+    # The filesystem server mirrors binary blocks in structured_content.
+    if structured is not None and payloads:
+        structured = _strip_payloads(structured, payloads)
+    if structured is not None and structured is not _MIRRORED:
+        structured, structured_images = _lift_inline_image_values(structured)
+        lifted.extend(structured_images)
+        parts.append(str(structured))
     # After the block images: the widget hands images out positionally to the image blocks in its seed.
     for data, mime in lifted:
-        payloads.add(data)
         if len(data) > budget:
             omitted += 1
             continue
         budget -= len(data)
         images.append({"data": data, "mimeType": mime})
     body = "\n".join(parts)
-    # the filesystem server mirrors binary blocks in structured_content; keep everything else
-    structured = None if has_text else getattr(result, "structured_content", None)
-    if structured is not None and payloads:
-        structured = _strip_payloads(structured, payloads)
-    if structured is not None and structured is not _MIRRORED:
-        body = f"{structured}\n{body}" if body else str(structured)
     if images or omitted or unshown:
         notes = []
         if images:

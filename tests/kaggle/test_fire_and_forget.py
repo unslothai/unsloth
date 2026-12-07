@@ -410,7 +410,7 @@ def test_a_failed_payload_reaches_github_as_a_failure():
         "verdict": None,
         "reason": "",
     }
-    verdict, reason = collect.verdict_of([{"passed": False, "payload": "gptoss"}], 1)
+    verdict, reason = collect.verdict_of([{"passed": False, "label": "gptoss"}], 1)
     record["verdict"], record["reason"] = verdict, reason
     status = collect.statuses_from([record])[0]
     assert status["state"] == "failure"
@@ -1649,3 +1649,30 @@ def test_every_gate_budget_covers_the_reaper_window():
         assert (
             budgets.pop() >= window
         ), f"{path.name}: a wedged kernel can bill {window:.2f}h before it is reaped"
+
+
+def _report_literals():
+    """Every dict literal with a "passed" key in the payload scripts: the reports the collector reads."""
+    import ast
+    for path in sorted((REPO_ROOT / "tests" / "kaggle" / "t4_smoke").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
+            if isinstance(node, ast.Dict):
+                keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
+                if "passed" in keys:
+                    yield f"{path.name}:{node.lineno}", keys
+
+
+def test_failing_payloads_are_named_by_the_key_every_report_carries():
+    """The status named every failure "?": payloads write "label", the collector read "payload"."""
+    reports = list(_report_literals())
+    assert reports, "no payload report literal found"
+    assert [where for where, keys in reports if "label" not in keys] == []
+    failing = [
+        {"label": "control", "model": "m", "passed": False},
+        {"label": "gptoss", "passed": False},
+    ]
+    _, collected = collect.verdict_of(failing + [{"label": "ok", "passed": True}], 3)
+    assert collected.endswith(
+        "2 of 3 payload(s) failed their assertions: control, gptoss"
+    ), collected
+    assert launch.failed_payload_names(failing) == "control, gptoss"

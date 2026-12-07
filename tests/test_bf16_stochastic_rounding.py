@@ -258,6 +258,63 @@ def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
     assert not opt.bf16_stochastic_round
 
 
+@pytest.mark.parametrize("optim", ["adamw_torch_8bit", "adamw_torch_4bit"])
+def test_hf_trainer_torchao_optim_rounds_stochastically(sr, optim, tmp_path):
+    # transformers 5 builds torchao with bf16_stochastic_round = strtobool("False"), an int 0, not a bool. The
+    # rounding still engages through a real Trainer, and an explicit optim_args opt-out is honoured.
+    pytest.importorskip("torchao.optim")
+    transformers = pytest.importorskip("transformers")
+
+    class Trainer(transformers.Trainer):
+        pass
+
+    sr.patch_trainer_bf16_stochastic_rounding(Trainer)
+    config = transformers.LlamaConfig(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        max_position_embeddings = 64,
+    )
+    ids = [[(k + i) % 128 for i in range(16)] for k in range(4)]
+    rows = [{"input_ids": x, "labels": x} for x in ids]
+
+    def run(optim_args):
+        torch.manual_seed(0)
+        model = transformers.LlamaForCausalLM(config).to(torch.bfloat16)
+        model._unsloth_full_finetuning = True  # what an Unsloth load stamps
+        trained = sum(1 for p in model.parameters() if p.requires_grad)
+        args = transformers.TrainingArguments(
+            output_dir = str(tmp_path / optim / str(optim_args)),
+            optim = optim,
+            optim_args = optim_args,
+            learning_rate = 1e-4,
+            max_steps = 2,
+            per_device_train_batch_size = 2,
+            use_cpu = True,
+            report_to = "none",
+            save_strategy = "no",
+            seed = 3,
+        )
+        trainer = Trainer(model = model, args = args, train_dataset = rows)
+        trainer.train()
+        opt = trainer.optimizer
+        while not type(opt).__module__.startswith("torchao.") and hasattr(opt, "optimizer"):
+            opt = opt.optimizer
+        assert type(opt).__module__.startswith("torchao."), type(opt)
+        return (
+            getattr(opt, "_unsloth_bf16_stochastic_rounding", 0),
+            bool(opt.bf16_stochastic_round),
+            trained,
+        )
+
+    covered, flag, trained = run(None)
+    assert covered == trained and flag, (covered, flag, trained)
+    assert run("bf16_stochastic_round=False")[:2] == (0, False)
+
+
 def test_noncontiguous_weights_are_left_to_the_optimizer(sr):
     p = torch.nn.Parameter(torch.randn(4, 4, dtype = torch.bfloat16).T)
     q = torch.nn.Parameter(torch.randn(4, 4, dtype = torch.bfloat16))

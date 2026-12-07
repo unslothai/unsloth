@@ -42,8 +42,9 @@ def _row_part(
 
 
 # M_GROUPS stays specialized: == 1 (every M <= 4) folds the row split (unspecialized 0.5-0.9% slower
-# on T4).
-@triton.jit
+# on T4). N_ROWS only masks the last group's rows: a runtime value, so a traced dynamic batch keeps
+# M_ROWS rows per program (one compiled kernel for every M).
+@triton.jit(do_not_specialize = ["N_ROWS"])
 def _gemv_nf4_kernel(
     X,
     W,
@@ -57,6 +58,7 @@ def _gemv_nf4_kernel(
     K,
     M_GROUPS,  # specialized on == 1 (see above)
     OUT_STRIDE,
+    N_ROWS,
     BLOCKSIZE: tl.constexpr,  # nf4 absmax block, per weight
     BLOCKSIZE2: tl.constexpr,  # nested absmax block, per weight
     NESTED: tl.constexpr,  # double quantized state
@@ -65,12 +67,14 @@ def _gemv_nf4_kernel(
     BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
     EVEN_K: tl.constexpr,  # K % BLOCK_K == 0, per weight
     LUT_MODE: tl.constexpr,  # codebook lookup, from BLOCK_K
-    M_ROWS: tl.constexpr,  # rows per program (1 to 4), unrolled accumulators
+    M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
 ):
     # FSDP-QLoRA packs the 4bit weight into float storage; it is bytes either way.
     W = W.to(tl.pointer_type(tl.uint8))
     # A tile is dequantized once for M_ROWS rows; its M_GROUPS row groups run adjacently.
     pid = tl.program_id(0)
+    # Rows of this program's group that exist: the last group of a non-multiple M is partial.
+    rows_left = N_ROWS - (pid % M_GROUPS) * M_ROWS
     X += (pid % M_GROUPS) * M_ROWS * K
     OUT += (pid % M_GROUPS) * M_ROWS * OUT_STRIDE
     pid = pid // M_GROUPS
@@ -90,6 +94,14 @@ def _gemv_nf4_kernel(
         acc2 = tl.zeros([BLOCK_N], dtype = tl.float32)
     if M_ROWS >= 4:
         acc3 = tl.zeros([BLOCK_N], dtype = tl.float32)
+    if M_ROWS >= 5:
+        acc4 = tl.zeros([BLOCK_N], dtype = tl.float32)
+    if M_ROWS >= 6:
+        acc5 = tl.zeros([BLOCK_N], dtype = tl.float32)
+    if M_ROWS >= 7:
+        acc6 = tl.zeros([BLOCK_N], dtype = tl.float32)
+    if M_ROWS >= 8:
+        acc7 = tl.zeros([BLOCK_N], dtype = tl.float32)
     if NESTED:
         offset = tl.load(OFFSET)
     for k0 in range(0, K, BLOCK_K):
@@ -105,11 +117,19 @@ def _gemv_nf4_kernel(
         xmask = (xk < K) | EVEN_K
         part = _row_part(w, X, xk, xmask, BLOCK_N, NB, BLOCKSIZE)
         if M_ROWS >= 2:
-            part1 = _row_part(w, X + K, xk, xmask, BLOCK_N, NB, BLOCKSIZE)
+            part1 = _row_part(w, X + K, xk, xmask & (rows_left > 1), BLOCK_N, NB, BLOCKSIZE)
         if M_ROWS >= 3:
-            part2 = _row_part(w, X + 2 * K, xk, xmask, BLOCK_N, NB, BLOCKSIZE)
+            part2 = _row_part(w, X + 2 * K, xk, xmask & (rows_left > 2), BLOCK_N, NB, BLOCKSIZE)
         if M_ROWS >= 4:
-            part3 = _row_part(w, X + 3 * K, xk, xmask, BLOCK_N, NB, BLOCKSIZE)
+            part3 = _row_part(w, X + 3 * K, xk, xmask & (rows_left > 3), BLOCK_N, NB, BLOCKSIZE)
+        if M_ROWS >= 5:
+            part4 = _row_part(w, X + 4 * K, xk, xmask & (rows_left > 4), BLOCK_N, NB, BLOCKSIZE)
+        if M_ROWS >= 6:
+            part5 = _row_part(w, X + 5 * K, xk, xmask & (rows_left > 5), BLOCK_N, NB, BLOCKSIZE)
+        if M_ROWS >= 7:
+            part6 = _row_part(w, X + 6 * K, xk, xmask & (rows_left > 6), BLOCK_N, NB, BLOCKSIZE)
+        if M_ROWS >= 8:
+            part7 = _row_part(w, X + 7 * K, xk, xmask & (rows_left > 7), BLOCK_N, NB, BLOCKSIZE)
         bmask = rmask[:, None] & (((k0 + nbs * BLOCKSIZE) < K) | EVEN_K)[None, :]
         blk = rows64[:, None] * blocks_per_row + (k0 // BLOCKSIZE + nbs)[None, :]
         if NESTED:
@@ -128,16 +148,46 @@ def _gemv_nf4_kernel(
             acc2 += tl.sum(part2 * a, axis = 1)
         if M_ROWS >= 4:
             acc3 += tl.sum(part3 * a, axis = 1)
+        if M_ROWS >= 5:
+            acc4 += tl.sum(part4 * a, axis = 1)
+        if M_ROWS >= 6:
+            acc5 += tl.sum(part5 * a, axis = 1)
+        if M_ROWS >= 7:
+            acc6 += tl.sum(part6 * a, axis = 1)
+        if M_ROWS >= 8:
+            acc7 += tl.sum(part7 * a, axis = 1)
     tl.store(OUT + rows, acc.to(OUT.dtype.element_ty), mask = rmask)
     if M_ROWS >= 2:
-        tl.store(OUT + OUT_STRIDE + rows, acc1.to(OUT.dtype.element_ty), mask = rmask)
+        tl.store(
+            OUT + OUT_STRIDE + rows, acc1.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 1)
+        )
     if M_ROWS >= 3:
-        tl.store(OUT + 2 * OUT_STRIDE + rows, acc2.to(OUT.dtype.element_ty), mask = rmask)
+        tl.store(
+            OUT + 2 * OUT_STRIDE + rows, acc2.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 2)
+        )
     if M_ROWS >= 4:
-        tl.store(OUT + 3 * OUT_STRIDE + rows, acc3.to(OUT.dtype.element_ty), mask = rmask)
+        tl.store(
+            OUT + 3 * OUT_STRIDE + rows, acc3.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 3)
+        )
+    if M_ROWS >= 5:
+        tl.store(
+            OUT + 4 * OUT_STRIDE + rows, acc4.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 4)
+        )
+    if M_ROWS >= 6:
+        tl.store(
+            OUT + 5 * OUT_STRIDE + rows, acc5.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 5)
+        )
+    if M_ROWS >= 7:
+        tl.store(
+            OUT + 6 * OUT_STRIDE + rows, acc6.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 6)
+        )
+    if M_ROWS >= 8:
+        tl.store(
+            OUT + 7 * OUT_STRIDE + rows, acc7.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 7)
+        )
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["N_ROWS"])
 def _gemv_nf4_words_kernel(
     X,
     W,
@@ -151,18 +201,21 @@ def _gemv_nf4_words_kernel(
     K,
     M_GROUPS,  # specialized on == 1 (see above)
     OUT_STRIDE,
+    N_ROWS,
     BLOCKSIZE: tl.constexpr,  # nf4 absmax block, per weight
     BLOCKSIZE2: tl.constexpr,  # nested absmax block, per weight
     NESTED: tl.constexpr,  # double quantized state
     USE_MUL_RN: tl.constexpr,  # libdevice mul_rn available (CUDA)
     BLOCK_N: tl.constexpr,  # output rows per program, 1 here
     BLOCK_K: tl.constexpr,  # K tile, from K and blocksize
-    M_ROWS: tl.constexpr,  # rows per program (1 to 4), unrolled accumulators
+    M_ROWS: tl.constexpr,  # rows per program (1 to 8), unrolled accumulators
 ):
     # _gemv_nf4_kernel reading int32 words of 8 nibbles; faster before Triton 3.7, slower on 3.7.
     W = W.to(tl.pointer_type(tl.int32))
     # A tile is dequantized once for M_ROWS rows; its M_GROUPS row groups run adjacently.
     pid = tl.program_id(0)
+    # Rows of this program's group that exist: the last group of a non-multiple M is partial.
+    rows_left = N_ROWS - (pid % M_GROUPS) * M_ROWS
     X += (pid % M_GROUPS) * M_ROWS * K
     OUT += (pid % M_GROUPS) * M_ROWS * OUT_STRIDE
     pid = pid // M_GROUPS
@@ -185,6 +238,14 @@ def _gemv_nf4_words_kernel(
         acc2 = tl.zeros([BLOCK_N], dtype = tl.float32)
     if M_ROWS >= 4:
         acc3 = tl.zeros([BLOCK_N], dtype = tl.float32)
+    if M_ROWS >= 5:
+        acc4 = tl.zeros([BLOCK_N], dtype = tl.float32)
+    if M_ROWS >= 6:
+        acc5 = tl.zeros([BLOCK_N], dtype = tl.float32)
+    if M_ROWS >= 7:
+        acc6 = tl.zeros([BLOCK_N], dtype = tl.float32)
+    if M_ROWS >= 8:
+        acc7 = tl.zeros([BLOCK_N], dtype = tl.float32)
     if NESTED:
         offset = tl.load(OFFSET)
     for k0 in range(0, K, BLOCK_K):
@@ -196,11 +257,19 @@ def _gemv_nf4_words_kernel(
         xmask = xk < K
         part = _row_part(v, X, xk, xmask, BLOCK_N, NB, BLOCKSIZE)
         if M_ROWS >= 2:
-            part1 = _row_part(v, X + K, xk, xmask, BLOCK_N, NB, BLOCKSIZE)
+            part1 = _row_part(v, X + K, xk, xmask & (rows_left > 1), BLOCK_N, NB, BLOCKSIZE)
         if M_ROWS >= 3:
-            part2 = _row_part(v, X + 2 * K, xk, xmask, BLOCK_N, NB, BLOCKSIZE)
+            part2 = _row_part(v, X + 2 * K, xk, xmask & (rows_left > 2), BLOCK_N, NB, BLOCKSIZE)
         if M_ROWS >= 4:
-            part3 = _row_part(v, X + 3 * K, xk, xmask, BLOCK_N, NB, BLOCKSIZE)
+            part3 = _row_part(v, X + 3 * K, xk, xmask & (rows_left > 3), BLOCK_N, NB, BLOCKSIZE)
+        if M_ROWS >= 5:
+            part4 = _row_part(v, X + 4 * K, xk, xmask & (rows_left > 4), BLOCK_N, NB, BLOCKSIZE)
+        if M_ROWS >= 6:
+            part5 = _row_part(v, X + 5 * K, xk, xmask & (rows_left > 5), BLOCK_N, NB, BLOCKSIZE)
+        if M_ROWS >= 7:
+            part6 = _row_part(v, X + 6 * K, xk, xmask & (rows_left > 6), BLOCK_N, NB, BLOCKSIZE)
+        if M_ROWS >= 8:
+            part7 = _row_part(v, X + 7 * K, xk, xmask & (rows_left > 7), BLOCK_N, NB, BLOCKSIZE)
         bmask = rmask[:, None] & ((k0 + nbs * BLOCKSIZE) < K)[None, :]
         blk = rows64[:, None] * blocks_per_row + (k0 // BLOCKSIZE + nbs)[None, :]
         if NESTED:
@@ -218,13 +287,43 @@ def _gemv_nf4_words_kernel(
             acc2 += tl.sum(part2 * a, axis = 1)
         if M_ROWS >= 4:
             acc3 += tl.sum(part3 * a, axis = 1)
+        if M_ROWS >= 5:
+            acc4 += tl.sum(part4 * a, axis = 1)
+        if M_ROWS >= 6:
+            acc5 += tl.sum(part5 * a, axis = 1)
+        if M_ROWS >= 7:
+            acc6 += tl.sum(part6 * a, axis = 1)
+        if M_ROWS >= 8:
+            acc7 += tl.sum(part7 * a, axis = 1)
     tl.store(OUT + rows, acc.to(OUT.dtype.element_ty), mask = rmask)
     if M_ROWS >= 2:
-        tl.store(OUT + OUT_STRIDE + rows, acc1.to(OUT.dtype.element_ty), mask = rmask)
+        tl.store(
+            OUT + OUT_STRIDE + rows, acc1.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 1)
+        )
     if M_ROWS >= 3:
-        tl.store(OUT + 2 * OUT_STRIDE + rows, acc2.to(OUT.dtype.element_ty), mask = rmask)
+        tl.store(
+            OUT + 2 * OUT_STRIDE + rows, acc2.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 2)
+        )
     if M_ROWS >= 4:
-        tl.store(OUT + 3 * OUT_STRIDE + rows, acc3.to(OUT.dtype.element_ty), mask = rmask)
+        tl.store(
+            OUT + 3 * OUT_STRIDE + rows, acc3.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 3)
+        )
+    if M_ROWS >= 5:
+        tl.store(
+            OUT + 4 * OUT_STRIDE + rows, acc4.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 4)
+        )
+    if M_ROWS >= 6:
+        tl.store(
+            OUT + 5 * OUT_STRIDE + rows, acc5.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 5)
+        )
+    if M_ROWS >= 7:
+        tl.store(
+            OUT + 6 * OUT_STRIDE + rows, acc6.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 6)
+        )
+    if M_ROWS >= 8:
+        tl.store(
+            OUT + 7 * OUT_STRIDE + rows, acc7.to(OUT.dtype.element_ty), mask = rmask & (rows_left > 7)
+        )
 
 
 _TRITON_VERSION = tuple(int(x) for x in triton.__version__.split(".")[:2])
@@ -244,7 +343,7 @@ def triton_gemv_eager(device = None):
     env = os.environ.get("UNSLOTH_TRITON_GEMV_EAGER")
     if env in ("0", "1"):
         return env == "1"
-    return torch.version.hip is None or _TRITON_VERSION >= _HIP_EAGER_MIN_TRITON
+    return not is_rocm_torch(torch) or _TRITON_VERSION >= _HIP_EAGER_MIN_TRITON
 
 
 def _word_aligned(W):
@@ -293,14 +392,34 @@ def _capability(index):
 _ROCM = is_rocm_torch(torch)
 
 
-def _rows_per_program(M):
+def _rows_per_program(M, max_rows = None):
     """Rows one program takes. Above 4 (UNSLOTH_GEMV_MAX_ROWS) the largest of 4, 3, 2 dividing M; on ROCm one
-    row per program above 4: gfx1151 (Triton 3.6) gets two 3-row groups of a 4096 x 14336 weight wrong."""
+    row per program above 4: gfx1151 (Triton 3.6) gets two 3-row groups of a 4096 x 14336 weight wrong.
+    max_rows (the bitsandbytes stand-in, CUDA only): programs of up to max_rows rows, the last group masked by
+    N_ROWS."""
+    if max_rows is not None and not _ROCM:
+        # The kernels unroll at most 8 rows per program.
+        return max(min(M, max_rows, 8), 1)
     if M <= 4:
         return max(M, 1)
     if _ROCM:
         return 1
     return next(r for r in (4, 3, 2, 1) if M % r == 0)
+
+
+@functools.lru_cache(maxsize = None)
+def _wide_rows_tile(N, K, blocksize, capability):
+    """(grid, BLOCK_N, BLOCK_K, num_warps) for programs of 5 to 8 rows on T4 (the bitsandbytes stand-in), or
+    None for the batch 1 tile. Colab T4 fp16, CUDA graph replay, 5 and 8 rows: 8 output rows and 2 warps per
+    program, with the widest K tile padding K by at most 1/8, ran 10% to 45% faster than the batch 1 tile on
+    Gemma-3-1B, Qwen3-0.6B and Llama-3.2-3B projections, except the 3072 x 8192 down projection (kept)."""
+    if capability != (7, 5) or K >= 8192:
+        return None
+    block_k = next(
+        (b for b in (1024, 512, 256) if b >= blocksize and -(-K // b) * b - K <= K // 8),
+        max(blocksize, 128),
+    )
+    return (-(-N // 8),), 8, block_k, 2
 
 
 def _launch(
@@ -318,6 +437,7 @@ def _launch(
     blocksize,
     blocksize2,
     plan = False,
+    max_rows = None,
 ):
     nested = code2 is not None
     # Under dynamic=True the weight sizes arrive as SymInts; specialize them (an unhashable SymInt
@@ -331,11 +451,16 @@ def _launch(
     kernel = kernels[1] if use_words else kernels[0]
     if isinstance(M, torch.SymInt):
         # A dynamic batch under torch.compile: a row-count constexpr would pin the graph to one M
-        # (mark_dynamic raised, dynamic=True compiled a graph per M). One row per program keeps M runtime.
-        m_rows = 1
+        # (mark_dynamic raised, dynamic=True compiled a graph per M). One row per program keeps M runtime;
+        # with max_rows (the stand-in), programs of max_rows rows, the last group masked by N_ROWS.
+        m_rows = 1 if max_rows is None or _ROCM else min(max_rows, 8)
     else:
-        m_rows = _rows_per_program(M)
-    m_groups = M // m_rows
+        m_rows = _rows_per_program(M, max_rows)
+    if max_rows is not None and m_rows > 4 and not use_words:
+        tile = _wide_rows_tile(N, K, blocksize, _capability(X.device.index))
+        if tile is not None:
+            grid, block_n, block_k, num_warps = tile
+    m_groups = (M + m_rows - 1) // m_rows
     args = (
         X,
         W,
@@ -349,6 +474,7 @@ def _launch(
         K,
         m_groups,
         out.stride(0) if M > 1 else 0,
+        M,
     )
     grid = (grid[0] * m_groups,)
     constexprs = dict(
@@ -540,6 +666,7 @@ def _gemv_nf4_rows_op(
     blocksize2: int,
     out_features: int,
     in_features: int,
+    max_rows: Optional[int] = None,
 ) -> torch.Tensor:
     out = torch.empty((X.shape[0], 1, out_features), dtype = X.dtype, device = X.device)
     return _launch(
@@ -559,17 +686,31 @@ def _gemv_nf4_rows_op(
         in_features,
         blocksize,
         blocksize2,
+        max_rows = max_rows,
     )
 
 
-def gemv_nf4_rows(X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, shape, out):
+def gemv_nf4_rows(
+    X,
+    W_u8,
+    absmax,
+    code2,
+    absmax2,
+    offset,
+    code,
+    blocksize,
+    blocksize2,
+    shape,
+    out,
+    max_rows = None,
+):
     """X (M, 1, K) contiguous -> out (M, 1, N), maybe strided. Each row sums as gemv_nf4 does, but fp fusion
     can contract a multi-row binary differently, so a few outputs can differ from gemv_nf4 by fp32 rounding."""
     N, K = int(shape[0]), int(shape[1])
     blocksize, blocksize2 = int(blocksize), int(blocksize2) if code2 is not None else 0
     if _is_compiling():
         result = _gemv_nf4_rows_op(
-            X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, N, K
+            X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, N, K, max_rows
         )
         out.copy_(result)
         return out
@@ -589,13 +730,24 @@ def gemv_nf4_rows(X, W_u8, absmax, code2, absmax2, offset, code, blocksize, bloc
         blocksize2,
     )
     if X.device.index == _current_device():
-        return _launch(*args)
+        return _launch(*args, max_rows = max_rows)
     with torch.cuda.device(X.device):
-        return _launch(*args)
+        return _launch(*args, max_rows = max_rows)
 
 
 def gemv_nf4_rows_planned(
-    X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, shape, out
+    X,
+    W_u8,
+    absmax,
+    code2,
+    absmax2,
+    offset,
+    code,
+    blocksize,
+    blocksize2,
+    shape,
+    out,
+    max_rows = None,
 ):
     """gemv_nf4_planned for gemv_nf4_rows."""
     return _launch(
@@ -613,4 +765,5 @@ def gemv_nf4_rows_planned(
         int(blocksize),
         int(blocksize2) if code2 is not None else 0,
         plan = True,
+        max_rows = max_rows,
     )

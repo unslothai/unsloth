@@ -19,9 +19,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(rel, name):
-    # By path: `import unsloth` needs a GPU, these modules only need torch.
+    # By path: `import unsloth` needs a GPU. One copy per process: each installs its own transformers hooks.
+    if name in sys.modules:
+        return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel))
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -59,7 +62,7 @@ def test_flags_resolve(l4, l8, fp8, want):
 
 
 @pytest.mark.parametrize(
-    "l4, l8", [("int4", False), ("4bit", False), (False, "int8"), (False, "yes")]
+    "l4, l8", [("int4", False), ("4bit", False), (False, "int4"), (False, "yes")]
 )
 def test_unknown_strings_raise_instead_of_enabling_bitsandbytes(l4, l8):
     with pytest.raises(ValueError):
@@ -208,7 +211,7 @@ def test_mxfp4_decodes_exactly_in_the_nvfp4_layout(spread):
     w[5, :32] = 0
     if spread == "wide":
         w[7, 32:64] *= 2.0**-30  # 30 octaves below the rest: past e4m3's power-of-two range
-    packed, scale, g = fq.mxfp4_quantize_weight(w)
+    packed, scale, g = fq.mxfp4_quantize_weight(w, "rtn")
     assert scale.dtype == (torch.float8_e4m3fn if spread == "narrow" else torch.bfloat16)
     assert scale.shape == (64, 16)
     assert torch.equal(_decode(packed, scale, g), _mx_reference(w))
@@ -263,8 +266,12 @@ def tiny_dense(tmp_path_factory):
 
 
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp4"])
-def test_linears_are_quantized_while_the_checkpoint_loads(cpu_hook, tiny_dense, fmt):
+def test_linears_are_quantized_while_the_checkpoint_loads(cpu_hook, tiny_dense, fmt, monkeypatch):
     from transformers import AutoModelForCausalLM
+
+    monkeypatch.setenv(
+        "UNSLOTH_MXFP4_WEIGHT_QUANT", "rtn"
+    )  # compared below against the OCP reference
 
     ref = AutoModelForCausalLM.from_pretrained(tiny_dense, dtype = torch.bfloat16)
     oq.onthefly_fp4_stats(reset = True)

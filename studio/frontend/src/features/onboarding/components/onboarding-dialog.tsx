@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { armPlusMenuHint } from "@/components/assistant-ui/plus-menu-hint";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,7 +22,7 @@ import { cn } from "@/lib/utils";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { saveOnboarding } from "../api";
 import {
@@ -121,6 +122,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
 
   const skipAll = useCallback(() => {
     void saveOnboarding([...ONBOARDING_PAGES], true).catch(() => {});
+    armPlusMenuHint();
     close();
   }, [close]);
 
@@ -138,6 +140,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
         return true;
       });
     } else {
+      armPlusMenuHint();
       whenReady(() => triggerShortcut("openModelPicker"));
     }
   }, [close, navigate, page, pages, record, tour]);
@@ -176,10 +179,10 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     }
   }, []);
 
-  const step =
-    page === "welcome" ? (
+  const renderStep = (id: OnboardingPageId) =>
+    id === "welcome" ? (
       <WelcomeStep onSubmit={next} />
-    ) : page === "look" ? (
+    ) : id === "look" ? (
       <LookStep />
     ) : (
       <DoneStep device={device} tour={tour} onTourChange={setTour} />
@@ -263,6 +266,8 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
           </DialogClose>
         </div>
         <div className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 py-12 [mask-image:linear-gradient(to_bottom,transparent,black_calc(2.5rem*var(--ui-space-scale,1)),black_calc(100%-2.5rem*var(--ui-space-scale,1)),transparent)] sm:px-14">
+          {/* One grid cell for every step: the card keeps the tallest step's height. */}
+          <div className="mx-auto my-auto grid w-full max-w-[calc(33rem*var(--ui-space-scale,1))]">
           <AnimatePresence
             mode="wait"
             initial={false}
@@ -271,7 +276,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
           >
             <motion.div
               key={page}
-              className="mx-auto my-auto flex w-full max-w-[calc(33rem*var(--ui-space-scale,1))] flex-col"
+              className="col-start-1 row-start-1 flex flex-col justify-center"
               custom={direction}
               variants={{
                 enter: (d: number) => ({
@@ -296,9 +301,24 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
                 opacity: { duration: 0.3 },
               }}
             >
-              {step}
+              {renderStep(page)}
             </motion.div>
           </AnimatePresence>
+          {/* After the live step, so its ids win getElementById; inert keeps autofocus and readers off.
+              Own LayoutGroup id: a copy sharing the live step's layoutIds would take over its animations. */}
+          <LayoutGroup id="onboarding-sizer">
+            {pages.map((id) => (
+              <div
+                key={id}
+                aria-hidden={true}
+                inert={true}
+                className="pointer-events-none invisible col-start-1 row-start-1 flex flex-col"
+              >
+                {renderStep(id)}
+              </div>
+            ))}
+          </LayoutGroup>
+          </div>
         </div>
         <div className="relative flex shrink-0 items-center justify-between gap-3 px-6 pt-1 pb-6 sm:px-8 sm:pb-6">
           <ProgressDots pages={pages} page={page} onPick={goTo} />

@@ -164,11 +164,11 @@ function ChatFileRow({ file, onJump }: { file: ChatFile; onJump: () => void }) {
       }
     });
   return (
-    <li className="flex items-center gap-1 rounded-md hover:bg-accent">
+    <li className="flex items-center gap-1 rounded-full hover:bg-accent">
       <button
         type="button"
         onClick={file.messageId ? onJump : save}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left focus-visible:bg-accent focus-visible:outline-none"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-full min-h-8 px-3 py-1.5 text-left focus-visible:bg-accent focus-visible:outline-none"
         title={file.messageId ? t("chatFiles.showInChat") : undefined}
       >
         <HugeiconsIcon
@@ -181,7 +181,7 @@ function ChatFileRow({ file, onJump }: { file: ChatFile; onJump: () => void }) {
       <button
         type="button"
         onClick={save}
-        className="mr-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground focus-visible:bg-background focus-visible:text-foreground focus-visible:outline-none"
+        className="mr-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:bg-background focus-visible:text-foreground focus-visible:outline-none"
         aria-label={t("chatFiles.download", { name: file.name })}
       >
         <HugeiconsIcon icon={Download01Icon} className="size-4" />
@@ -202,7 +202,7 @@ function ChatFileSection({
   if (files.length === 0) return null;
   return (
     <>
-      <p className="px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground">
+      <p className="px-3 pt-1 pb-1 not-first:mt-3 text-xs font-medium text-muted-foreground">
         {label}
       </p>
       <ul>

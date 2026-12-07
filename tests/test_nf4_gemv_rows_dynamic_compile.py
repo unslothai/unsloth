@@ -4,7 +4,8 @@
 """Compiled multi-row NF4 GEMV with a dynamic decode batch. The rows-per-program count is a Triton constexpr
 picked from the batch size; under torch.compile with a symbolic batch that pinned the graph to one batch size,
 so mark_dynamic raised ConstraintViolationError and dynamic=True compiled a graph per batch size. A symbolic
-batch now launches one row per program (the batch stays a runtime argument); a static one keeps the
+batch now launches one row per program (the batch stays a runtime argument; callers passing max_rows, the
+bitsandbytes stand-in, get programs of that many rows with the last group masked); a static one keeps the
 dequantize-once tile."""
 
 import pytest

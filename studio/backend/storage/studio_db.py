@@ -7,6 +7,9 @@ Like auth/storage.py (module-level functions, raw sqlite3, per-function connecti
 and PRAGMA foreign_keys = ON for CASCADE deletes.
 """
 
+from __future__ import annotations
+
+
 import base64
 import binascii
 import hashlib
@@ -41,6 +44,7 @@ from utils.paths import (
 from utils.paths.external_media import is_linux_run_media_path, is_local_filesystem_root
 from utils.paths import path_utils as _path_utils
 from utils.paths.path_utils import macos_volume_ignores_case
+from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import (
     contains_sensitive_path_component as _shared_contains_sensitive_path_component,
@@ -150,11 +154,19 @@ def _project_slug(name: str) -> str:
     return slug[:48] or "project"
 
 
-def _default_project_root(project: dict) -> str:
+def _create_default_project_workspace(project: dict) -> str:
+    from utils.project_workspace_settings import get_projects_home_status
+
     project_id = str(project["id"])
     suffix = re.sub(r"[^A-Za-z0-9_-]+", "-", project_id)[:8].strip("-_") or "project"
     folder_name = f"{_project_slug(str(project.get('name') or 'Project'))}-{suffix}"
-    return str(project_workspaces_root() / folder_name)
+    # Resolve the path and its source together. Re-reading settings to validate
+    # the path can miss an unavailable custom folder after a concurrent reset.
+    status = get_projects_home_status() if is_owner_context() else None
+    root = Path(status["projects_home"]) if status else project_workspaces_root()
+    return _ensure_project_workspace(
+        str(root / folder_name), create_parents = not (status and status["is_custom"])
+    )
 
 
 class ProjectWorkspaceError(OSError):
@@ -169,12 +181,49 @@ class ProjectWorkspaceError(OSError):
         self.path = path
 
 
-def _ensure_project_workspace(root_path: str) -> str:
+class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
+    """An existing workspace is unavailable; opening it must not recreate its files."""
+
+    def __str__(self) -> str:
+        return (
+            f"The project folder {self.path} is unavailable. Reconnect its drive if it is offline, "
+            "or restore this folder if it was moved or deleted, then try again."
+        )
+
+
+def require_project_directory(path: str | Path) -> None:
+    """Check an existing project directory without recreating missing/offline storage."""
+    try:
+        if not stat.S_ISDIR(os.stat(path).st_mode):
+            raise NotADirectoryError(str(path))
+    except OSError as exc:
+        raise ProjectWorkspaceUnavailableError(str(path), exc) from exc
+
+
+def _existing_project_workspace(root_path: str) -> str:
+    root = Path(root_path).expanduser()
+    # A disconnected drive can leave an empty mount point behind. Require the
+    # workspace and its sandbox without creating either directory.
+    for path in (root, *(root / name for name in _PROJECT_WORKSPACE_SUBDIRS)):
+        require_project_directory(path)
+    return root_path
+
+
+def _ensure_project_workspace(root_path: str, *, create_parents: bool = True) -> str:
     root = Path(root_path).expanduser()
     try:
-        root_resolved = ensure_dir(root).resolve()
+        if create_parents:
+            ensure_dir(root)
+        else:
+            # A saved custom parent may disappear after selection (e.g. a
+            # detached drive). Neither mkdir may recreate that parent.
+            root.mkdir(exist_ok = True)
+        root_resolved = root.resolve()
         for subdir in _PROJECT_WORKSPACE_SUBDIRS:
-            ensure_dir(root_resolved / subdir)
+            if create_parents:
+                ensure_dir(root_resolved / subdir)
+            else:
+                (root_resolved / subdir).mkdir(exist_ok = True)
     except OSError as exc:
         raise ProjectWorkspaceError(str(root), exc) from exc
     return str(root_resolved)
@@ -480,6 +529,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder TEXT")
     if "working_folder_identity" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder_identity TEXT")
+    if "working_folder_stable_identity" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder_stable_identity TEXT")
+    # Off by default: a chosen folder runs its tools on the host unless the owner opts back into the OS sandbox.
+    if "sandbox_working_folder" not in chat_project_cols:
+        conn.execute(
+            "ALTER TABLE chat_projects ADD COLUMN sandbox_working_folder INTEGER NOT NULL DEFAULT 0"
+        )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_projects_archived_updated_at ON chat_projects(archived, updated_at)"
     )
@@ -805,6 +861,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Sidebar IDs (incl. comparison pair IDs), so no foreign key to one thread row.
     conn.execute("CREATE TABLE IF NOT EXISTS chat_pin_tombstones (id TEXT NOT NULL PRIMARY KEY)")
     conn.execute("CREATE TABLE IF NOT EXISTS chat_pin_deletions (id TEXT NOT NULL PRIMARY KEY)")
+    conn.execute("CREATE TABLE IF NOT EXISTS sidebar_section_edits (id TEXT NOT NULL PRIMARY KEY)")
     conn.execute("CREATE TABLE IF NOT EXISTS chat_pin_operations (id TEXT NOT NULL PRIMARY KEY)")
     conn.execute(
         """
@@ -1206,6 +1263,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             assistant_message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
             request_hash TEXT NOT NULL,
             request_json TEXT NOT NULL,
+            anthropic_workspace_applied TEXT,
             worker_token TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN (
                 'queued', 'running', 'cancelling', 'cancelled', 'completed', 'failed'
@@ -1226,6 +1284,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     }
     if "worker_token" not in chat_generation_run_cols:
         conn.execute("ALTER TABLE chat_generation_runs ADD COLUMN worker_token TEXT")
+    if "anthropic_workspace_applied" not in chat_generation_run_cols:
+        conn.execute("ALTER TABLE chat_generation_runs ADD COLUMN anthropic_workspace_applied TEXT")
     conn.execute(
         """UPDATE chat_generation_runs SET worker_token=lower(hex(randomblob(16)))
            WHERE worker_token IS NULL"""
@@ -2291,6 +2351,8 @@ def _chat_thread_from_row(row: sqlite3.Row, include_settings: bool = True) -> di
 def _chat_project_from_row(row: sqlite3.Row) -> dict:
     data = dict(row)
     root_path = data.get("root_path")
+    identity = data.get("working_folder_identity")
+    anchor, _, stable_identity = (data.get("working_folder_stable_identity") or "").partition("|")
     return {
         "id": data["id"],
         "name": data["name"],
@@ -2299,7 +2361,9 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "rootPath": root_path or None,
         "sandboxPath": os.path.join(root_path, "sandbox") if root_path else None,
         "workingFolder": data.get("working_folder") or None,
-        "workingFolderIdentity": data.get("working_folder_identity") or None,
+        "workingFolderIdentity": identity or None,
+        "workingFolderStableIdentity": stable_identity if anchor == identity else None,
+        "sandboxWorkingFolder": bool(data.get("sandbox_working_folder")),
         "archived": bool(data["archived"]),
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
@@ -3495,14 +3559,24 @@ class ProjectWorkingFolderConflictError(ValueError):
     pass
 
 
+def _working_folder_identities(path: str, device_inode: tuple[int, int]) -> tuple[str, str | None]:
+    identity = f"{device_inode[0]}:{device_inode[1]}"
+    stable_identity = project_working_folder_stable_identity(path, device_inode)
+    # A selection saved by an older build changes the anchor and retires the stable identity.
+    return identity, f"{identity}|{stable_identity}" if stable_identity else None
+
+
 def upsert_chat_project(
     project: dict, *, working_folder: Optional[tuple[str, tuple[int, int]]] = None
 ) -> dict:
     existing = get_chat_project(project["id"])
     root_path = existing.get("rootPath") if existing else None
-    if not root_path:
-        root_path = _default_project_root(project)
-    root_path = _ensure_project_workspace(root_path)
+    # Reimports update database metadata even when the recorded workspace is offline.
+    # Callers that need its files validate availability with ensure_chat_project_workspace.
+    root_path = root_path or _create_default_project_workspace(project)
+    if working_folder is not None:
+        path, identity = working_folder
+        folder_identity, stable_identity = _working_folder_identities(path, identity)
     conn = get_connection()
     try:
         if working_folder is not None:
@@ -3539,10 +3613,10 @@ def upsert_chat_project(
             ),
         )
         if working_folder is not None:
-            path, (device, inode) = working_folder
             conn.execute(
-                "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ? WHERE id = ?",
-                (path, f"{device}:{inode}", project["id"]),
+                "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
+                "working_folder_stable_identity = ? WHERE id = ?",
+                (path, folder_identity, stable_identity, project["id"]),
             )
         conn.commit()
         saved = get_chat_project(project["id"]) or project
@@ -3558,6 +3632,10 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         "instructions": ("instructions", patch.get("instructions")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
         "archived": ("archived", 1 if patch.get("archived") else 0),
+        "sandboxWorkingFolder": (
+            "sandbox_working_folder",
+            1 if patch.get("sandboxWorkingFolder") else 0,
+        ),
         "createdAt": ("created_at", patch.get("createdAt")),
         "updatedAt": ("updated_at", patch.get("updatedAt")),
     }
@@ -3589,14 +3667,18 @@ def set_chat_project_working_folder(
     identity: Optional[tuple[int, int]] = None,
 ) -> Optional[dict]:
     """The managed workspace is kept, so switching back finds its files."""
+    folder_identity, stable_identity = (
+        _working_folder_identities(path, identity) if path and identity else (None, None)
+    )
     conn = get_connection()
     try:
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
-            "updated_at = ? WHERE id = ?",
+            "working_folder_stable_identity = ?, updated_at = ? WHERE id = ?",
             (
                 path or None,
-                f"{identity[0]}:{identity[1]}" if path and identity else None,
+                folder_identity,
+                stable_identity,
                 int(time.time() * 1000),
                 id,
             ),
@@ -3634,14 +3716,45 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
         return "missing", None
     if not stat.S_ISDIR(st.st_mode):
         return "replaced", None
-    identity = (project or {}).get("workingFolderIdentity")
-    if identity and identity != f"{st.st_dev}:{st.st_ino}":
-        return "replaced", None
     real = os.path.realpath(path)
-    # Reached through a new ancestor link, the same inode sits somewhere else: not the folder picked.
+    # An ancestor symlink can redirect to the original inode at an unapproved path.
     if os.path.normcase(real) != os.path.normcase(path):
         return "replaced", None
+    identity = (project or {}).get("workingFolderIdentity")
+    stable_identity = (project or {}).get("workingFolderStableIdentity")
+    # A failed probe falls back to the device:inode check rather than rejecting the folder.
+    current = stable_identity and project_working_folder_stable_identity(
+        path, (st.st_dev, st.st_ino)
+    )
+    if current:
+        if current != stable_identity:
+            return "replaced", None
+    elif identity and identity != f"{st.st_dev}:{st.st_ino}":
+        return "replaced", None
+    elif identity and not stable_identity:
+        _backfill_stable_identity(project, path, (st.st_dev, st.st_ino))
     return "ok", real
+
+
+def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
+    """Folders picked before the stable identity existed gain it while device:inode still matches."""
+    identity, stable_identity = _working_folder_identities(path, device_inode)
+    if not stable_identity or not project.get("id"):
+        return
+    try:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "UPDATE chat_projects SET working_folder_stable_identity = ? "
+                "WHERE id = ? AND working_folder = ? AND working_folder_identity = ?",
+                (stable_identity, project["id"], path, identity),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        # Best effort: the next check retries, and the legacy identity still guards the folder.
+        pass
 
 
 def available_project_working_folder(project: Optional[dict]) -> Optional[str]:
@@ -3663,8 +3776,14 @@ def ensure_chat_project_workspace(id: str) -> Optional[dict]:
     project = get_chat_project(id)
     if project is None:
         return None
-    root_path = project.get("rootPath") or _default_project_root(project)
-    root_path = _ensure_project_workspace(root_path)
+    if available_project_working_folder(project):
+        return project
+    root_path = project.get("rootPath")
+    root_path = (
+        _existing_project_workspace(root_path)
+        if root_path
+        else _create_default_project_workspace(project)
+    )
     # A concurrent delete can drop the row before mkdir; recheck. Only delete decides file removal.
     project = get_chat_project(id)
     if project is None:
@@ -3688,6 +3807,18 @@ def get_chat_project(id: str) -> Optional[dict]:
     try:
         row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (id,)).fetchone()
         return _chat_project_from_row(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+def list_chat_project_root_paths() -> list[str]:
+    """Nonempty workspace paths for the acting account, including archived projects."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT root_path FROM chat_projects WHERE root_path IS NOT NULL AND root_path != ''"
+        ).fetchall()
+        return [row["root_path"] for row in rows]
     finally:
         conn.close()
 
@@ -4689,6 +4820,21 @@ def upsert_chat_message(
             message["threadId"],
             [message["id"]],
         )
+        prior = None
+        saved_revision = 0
+        if message["role"] == "assistant" and not allow_research_update:
+            prior = conn.execute(
+                "SELECT * FROM chat_messages WHERE thread_id = ? AND id = ? AND role = 'assistant'",
+                (message["threadId"], message["id"]),
+            ).fetchone()
+            if prior is not None:
+                saved_revision = _chat_message_revision(_json_loads(prior["metadata_json"], {}))
+                if not allow_generation_edit and saved_revision > _chat_message_revision(
+                    message.get("metadata")
+                ):
+                    _probe_chat_revisions(conn, message["threadId"], end = True)
+                    conn.commit()
+                    return _chat_message_from_row(prior)
         deletions = _chat_attachment_deletions_for_messages(
             conn,
             message["threadId"],
@@ -4698,6 +4844,19 @@ def upsert_chat_message(
             message,
             *deletions.get(message["id"], (set(), 0)),
         )
+        if allow_generation_edit and prior is not None and saved_revision:
+            metadata = reconciled.get("metadata")
+            if saved_revision >= _chat_message_revision(metadata):
+                changed = not _equals_stored_json(
+                    reconciled.get("content", []), prior["content_json"]
+                )
+                reconciled = {
+                    **reconciled,
+                    "metadata": {
+                        **(metadata if isinstance(metadata, dict) else {}),
+                        "revision": saved_revision + int(changed),
+                    },
+                }
         content_json = json.dumps(reconciled.get("content", []))
         attachments_json = (
             json.dumps(reconciled.get("attachments"))
@@ -4923,14 +5082,6 @@ def sync_chat_messages(
                 and _safe_generation_assistant_update(conn, thread_id, m)
             )
         ]
-        # Repair research parents the prune deletes, walking the stored chain (dangling parent breaks import).
-        # Batch-written ids are excluded so an authorized reparent is not overwritten.
-        reseat_candidates = (managed_ids | unseen_ids) - pruned - {str(m["id"]) for m in messages}
-        reseat_parents = {
-            message_id: _surviving_parent_id(conn, thread_id, message_id, pruned)
-            for message_id, stored_parent in _parents_of(conn, thread_id, reseat_candidates).items()
-            if stored_parent is not None and stored_parent in pruned
-        }
         # Same repair for the fork divider anchor, walked before the delete.
         reseat_boundary = _fork_boundary_reseat(conn, thread_id, pruned)
         _raise_if_chat_message_thread_conflicts(
@@ -4949,18 +5100,21 @@ def sync_chat_messages(
         ]
         serialized_messages = [
             (
+                original,
                 m,
                 json.dumps(m.get("content", [])),
                 json.dumps(m.get("attachments")) if m.get("attachments") is not None else None,
             )
-            for m in reconciled_messages
+            for original, m in zip(messages, reconciled_messages)
         ]
         # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )
         changed_rows = []
-        for m, content_json, attachments_json in serialized_messages:
+        accepted_ids = set()
+        for original, m, content_json, attachments_json in serialized_messages:
+            message_id = m["id"]
             values = (
                 m.get("parentId"),
                 m["role"],
@@ -4969,11 +5123,34 @@ def sync_chat_messages(
                 json.dumps(m.get("metadata")) if m.get("metadata") is not None else None,
                 int(m["createdAt"]),
             )
-            if current_rows.get(m["id"]) == values:
+            prior = current_rows.get(message_id)
+            if prior == values:
+                accepted_ids.add(message_id)
                 continue
+            if (
+                prior is not None
+                and prior[1] == "assistant"
+                and (original is not m or prior[4] != values[4])
+                and _chat_message_revision(_json_loads(prior[4], {}))
+                > _chat_message_revision(original.get("metadata"))
+            ):
+                continue
+            accepted_ids.add(message_id)
             # Later duplicates compare against what this batch wrote, as the upsert would.
-            current_rows[m["id"]] = values
-            changed_rows.append((m["id"], values))
+            current_rows[message_id] = values
+            changed_rows.append((message_id, values))
+        reseat_candidates = (managed_ids | unseen_ids | requested_ids) - pruned - accepted_ids
+        reseat_parents = (
+            {
+                message_id: _surviving_parent_id(conn, thread_id, message_id, pruned)
+                for message_id, stored_parent in _parents_of(
+                    conn, thread_id, reseat_candidates
+                ).items()
+                if stored_parent in pruned
+            }
+            if pruned
+            else {}
+        )
         conn.executemany(
             """
             INSERT INTO chat_messages

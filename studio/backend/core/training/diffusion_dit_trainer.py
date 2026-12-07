@@ -83,6 +83,7 @@ from core.training.diffusion_train_common import (
     bucket_groups,
     discover_image_caption_pairs,
     dit_fp16_dense_reason,
+    dit_fp16_compile_ok,
     dit_fp16_fallback,
     has_functional_torchao,
     flow_bf16_trainable,
@@ -4605,13 +4606,14 @@ def _train_dit(
     # LoRA EMA shadows ONLY the trainable adapter params; initialised after the precision conversions so it tracks the final fp32 objects.
     ema = LoRAEMA(transformer, decay = cfg.ema_decay) if getattr(cfg, "ema_decay", 0.0) else None
 
-    # nf4 compile break-even on remaining steps; fp32 islands unmeasured under regional compile
-    if fp16_amp:
+    # fp16 compile measured only on the nf4 base (T4, FLUX.2 klein); the fp16 W8A8 int8 base stays eager.
+    fp16_compile = fp16_amp and base_precision == "nf4" and dit_fp16_compile_ok(spec.family)
+    if fp16_amp and not fp16_compile:
         _warn_fp16_compile_declined(cfg, on_event)
     compiled = (
         False
         # The torchao weight-only int8 fallback cannot trace in training, whatever the W8A8 setting asked for.
-        if fp16_amp or (base_precision == "int8" and not w8a8_on)
+        if (fp16_amp and not fp16_compile) or (base_precision == "int8" and not w8a8_on)
         else _maybe_compile_transformer(
             transformer,
             cfg,
@@ -5258,7 +5260,16 @@ def _train_dit(
                 _emit(on_event, "warning", message = f"EMA adapter save failed: {exc}")
         if not stopped:
             # A completed run must not leave its own checkpoint for a later resume to roll back to.
-            retire_own_checkpoints(out_dir, preexisting_checkpoints, resumed_here = resumed_here)
+            try:
+                retire_own_checkpoints(
+                    out_dir,
+                    preexisting_checkpoints,
+                    resumed_here = resumed_here,
+                    keep_completed = cfg.save_total_limit == 0,
+                )
+            except OSError as exc:
+                # The adapter is already saved; a failed archive move must not fail the run.
+                _emit(on_event, "warning", message = f"Could not archive checkpoints: {exc}")
         elif not resumed_here:
             # A partial save on a fresh retrain is a LOWER step than leftovers, which would outrank it.
             discard_preexisting_checkpoints(out_dir, preexisting_checkpoints)
@@ -5318,8 +5329,8 @@ def _plan_after_first_step(
 
 
 FP16_COMPILE_DECLINED = (
-    "torch.compile is not used on the fp16 path (GPUs without bf16); compile_transformer='on' is "
-    "ignored and this run trains eager."
+    "torch.compile is not used on this GPU's fp16 path (GPUs without bf16) for this model; "
+    "compile_transformer='on' is ignored and this run trains eager."
 )
 
 

@@ -12,6 +12,19 @@ from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
 PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
+    "github_copilot": {
+        "display_name": "GitHub Copilot subscription",
+        "base_url": "https://github.com",
+        "default_models": [],
+        "supports_streaming": True,
+        "supports_vision": False,
+        "supports_tool_calling": False,
+        "studio_tools": False,
+        "auth_kind": "github_oauth",
+        "base_url_editable": False,
+        "model_ids_editable": False,
+        "notes": "Personal Copilot subscription through the official SDK. Text chat only.",
+    },
     "openai_codex": {
         "display_name": "ChatGPT / Codex subscription",
         "base_url": "https://chatgpt.com/backend-api",
@@ -431,6 +444,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "model_id_limit": 15,
     },
     "vllm": {
+        "heals_text_tool_calls": True,
         "display_name": "vLLM",
         # User-supplied via provider_base_url; falls back to the payload base_url when the entry has none.
         "base_url": "",
@@ -448,6 +462,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hidden": True,
     },
     "custom": {
+        "heals_text_tool_calls": True,
         "display_name": "Custom",
         # User-supplied via provider_base_url.
         "base_url": "",
@@ -468,6 +483,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hidden": True,
     },
     "ollama": {
+        "heals_text_tool_calls": True,
         "display_name": "Ollama",
         "base_url": "http://localhost:11434/v1",
         "default_models": [],
@@ -487,6 +503,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hidden": True,
     },
     "llama_cpp": {
+        "heals_text_tool_calls": True,
         "display_name": "llama.cpp",
         "base_url": "http://localhost:9931/v1",
         "default_models": [],
@@ -505,6 +522,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hidden": True,
     },
     "lemonade": {
+        "heals_text_tool_calls": True,
         "display_name": "AMD NPU (FastFlowLM)",
         "base_url": "",
         "default_models": [],
@@ -617,6 +635,13 @@ def provider_runs_local_tools(provider_type: str | None) -> bool:
         return False
     info = PROVIDER_REGISTRY.get(provider_type)
     return bool(info and info.get("studio_tools"))
+
+
+def provider_heals_text_tool_calls(provider_type: str | None) -> bool:
+    if not isinstance(provider_type, str):
+        return False
+    info = PROVIDER_REGISTRY.get(provider_type)
+    return bool(info and info.get("heals_text_tool_calls"))
 
 
 def provider_model_runs_local_tools(provider_type: str | None, model: str | None) -> bool:
@@ -1098,7 +1123,9 @@ def list_available_providers(
     for provider_type, info in PROVIDER_REGISTRY.items():
         if (info.get("hidden") and not include_hidden) or info.get("managed"):
             continue
-        if info.get("auth_kind") == "chatgpt_oauth" and not (include_hidden or include_oauth):
+        if info.get("auth_kind") in ("chatgpt_oauth", "github_oauth") and not (
+            include_hidden or include_oauth
+        ):
             continue
         result.append(
             {

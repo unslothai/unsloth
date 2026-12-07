@@ -368,9 +368,37 @@ def main(out_dir, zoo_dir):
         return lambda: setattr(mod, "_fits", real)
 
     def forward_abort(mod, engine, model):
-        real = engine._recorders_beyond_hidden_states
-        engine._recorders_beyond_hidden_states = lambda: True
-        return lambda: setattr(engine, "_recorders_beyond_hidden_states", real)
+        # A rank-local abort at the decoder-layer call (an engine hook every unsloth_zoo version has).
+        real = engine._Window.layer_call
+
+        def abort(window, layer, orig_call, args, kwargs):
+            if id(layer) in window.index:
+                window._abort("injected rank-local forward abort")
+            return real(window, layer, orig_call, args, kwargs)
+
+        engine._Window.layer_call = abort
+        return lambda: setattr(engine._Window, "layer_call", real)
+
+    def recoverable_abort(mod, engine, model):
+        # The first window on this rank rolls back for a reason the trainer retries (torch.compile would build a
+        # graph inside the window); later windows run.
+        real = engine._Window.layer_call
+        armed = [True]
+
+        def abort(window, layer, orig_call, args, kwargs):
+            if armed[0] and id(layer) in window.index:
+                armed[0] = False
+                window._abort(
+                    getattr(
+                        engine,
+                        "COMPILED_IN_WINDOW",
+                        "torch.compile built new graphs inside the window",
+                    )
+                )
+            return real(window, layer, orig_call, args, kwargs)
+
+        engine._Window.layer_call = abort
+        return lambda: setattr(engine._Window, "layer_call", real)
 
     def backward_oom(mod, engine, model):
         armed = [True]
@@ -413,6 +441,7 @@ def main(out_dir, zoo_dir):
     wrap_r = run("rank1_instance_wrapper", "1", rank1_wrapper = True)
     unfit_r = run("rank1_unfit", "1", inject = rank1(unfit))
     fwd_r = run("rank1_forward_abort", "1", inject = rank1(forward_abort))
+    rec_r = run("rank1_recoverable_abort", "1", inject = rank1(recoverable_abort))
     bwd_r = run("rank1_backward_oom", "1", inject = rank1(backward_oom))
 
     for name, r in (
@@ -424,6 +453,7 @@ def main(out_dir, zoo_dir):
         ("rank1_instance_wrapper", wrap_r),
         ("rank1_unfit", unfit_r),
         ("rank1_forward_abort", fwd_r),
+        ("rank1_recoverable_abort", rec_r),
         ("rank1_backward_oom", bwd_r),
     ):
         report[name] = {

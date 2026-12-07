@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import os
 import queue
 import sys
 import traceback
 import types
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -193,24 +196,88 @@ def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, reque
     """IDs, labels, full lengths and masking for pre-tokenized rows, as training prepares them: truncated by
     prepare_pretokenized_dataset, trained where the rows' own labels say, else masked from input_ids."""
     from datasets import Dataset
-    from utils.datasets.pretokenized import has_custom_labels, prepare_pretokenized_dataset
+    from utils.datasets.pretokenized import (
+        _checked_masks,
+        effective_labels,
+        has_custom_labels,
+        prepare_pretokenized_dataset,
+        resolve_completion_only_loss,
+    )
 
     # Lengths after masked padding is trimmed, so only a real max_seq_length cut reads as truncation.
     dataset = prepare_pretokenized_dataset(Dataset.from_list(rows), max_seq_length = None)
     full_lengths = [len(ids) for ids in dataset["input_ids"]]
     dataset = prepare_pretokenized_dataset(dataset, max_seq_length = max_length)
     input_ids = [list(ids) for ids in dataset["input_ids"]]
-    if has_custom_labels(dataset):
-        return (
-            input_ids,
-            [list(row) for row in dataset["labels"]],
-            full_lengths,
-            {"applied": False, "notes": []},
-        )
-    if request.get("train_on_completions"):
+    custom = has_custom_labels(dataset)
+    if not custom and request.get("train_on_completions"):
         labels, masking = _mask(tokenizer, model_name, {"input_ids": input_ids})
         return input_ids, labels, full_lengths, masking
+    completion_only = resolve_completion_only_loss(dataset, request.get("completion_only_loss"))
+    if custom or _checked_masks(dataset.column_names, completion_only):
+        labels = [effective_labels(row, completion_only) for row in dataset]
+        return input_ids, labels, full_lengths, {"applied": False, "notes": []}
     return input_ids, [None] * len(input_ids), full_lengths, {"applied": False, "notes": []}
+
+
+_FORMAT_MEMO_SIZE = 4
+_FORMAT_MEMO: OrderedDict = OrderedDict()
+# Every setting _format_rows reads; a missing one would serve stale memo hits.
+_FORMAT_KEYS = (
+    "model_name",
+    "raw_text",
+    "is_cpt",
+    "format_type",
+    "dataset_name",
+    "custom_format_mapping",
+)
+_PLAIN_SCALARS = (str, int, float, bool, type(None))
+
+
+def _plain(value) -> bool:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        kind = type(item)
+        if kind is dict:
+            if any(type(key) is not str for key in item):
+                return False
+            stack.extend(item.values())
+        elif kind is list:
+            stack.extend(item)
+        elif kind not in _PLAIN_SCALARS:
+            return False
+    return True
+
+
+def _format_memo_key(config: dict, rows: list) -> str | None:
+    from utils.datasets.format_detection import _is_file_name_column
+
+    settings = [config.get(name) for name in _FORMAT_KEYS]
+    if type(rows) is not list or not _plain(rows) or not _plain(settings):
+        return None
+    if any(type(row) is not dict for row in rows):
+        return None
+    if any(_is_file_name_column(column) for row in rows for column in row):
+        return None
+    payload = json.dumps([settings, rows], ensure_ascii = False, separators = (",", ":"))
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
+    key = _format_memo_key(config, rows)
+    hit = _FORMAT_MEMO.get(key) if key is not None else None
+    if hit is not None and hit[0] is tokenizer:
+        _FORMAT_MEMO.move_to_end(key)
+        return copy.deepcopy(hit[1])
+    # Copy the tokenizer: templates mutate it.
+    result = _format_rows(copy.deepcopy(tokenizer), config, rows)
+    if key is not None:
+        _FORMAT_MEMO[key] = (tokenizer, copy.deepcopy(result))
+        _FORMAT_MEMO.move_to_end(key)
+        while len(_FORMAT_MEMO) > _FORMAT_MEMO_SIZE:
+            _FORMAT_MEMO.popitem(last = False)
+    return result
 
 
 def _sample(texts: list, count: int, seed: int) -> list:
@@ -239,9 +306,9 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         )
         first_text = texts[0]
     else:
-        # Copy the tokenizer: templates mutate it; the pool decides raw-text and BOS rules.
-        texts, final_format, dataset_template = _format_rows(
-            copy.deepcopy(tokenizer), {**config, **request}, request["rows"]
+        # The pool decides raw-text and BOS rules.
+        texts, final_format, dataset_template = _format_pool(
+            tokenizer, {**config, **request}, request["rows"]
         )
         first_text = texts[0] if texts else None
         texts = _sample(texts, int(request.get("num_samples") or 3), request.get("seed") or 0)

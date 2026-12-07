@@ -51,6 +51,7 @@ import {
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
 } from "lucide-react";
@@ -79,6 +80,7 @@ import {
 } from "./model-catalog";
 
 import { ManagedEngineHint, isManagedEngineType } from "./managed-engine-hint";
+import { GitHubCopilotConnect } from "./github-copilot-connect";
 import { OpenAICodexConnect } from "./openai-codex-connect";
 import {
   type CodexSubscriptionModels,
@@ -108,10 +110,10 @@ import type { ExternalProviderConfig } from "./external-providers";
 import {
   CUSTOM_PROVIDER_PRESETS,
   allowsManualModelIdsWithCatalog,
+  buildExternalModelId,
   customProviderBaseUrlPlaceholder,
   customProviderDisplayName,
   customProviderModelIdsPlaceholder,
-  customPresetSkipsApiKeyField,
   customProviderApiKeyUrl,
   customProviderDefaultBaseUrl,
   connectionCheckNeedsModel,
@@ -141,6 +143,7 @@ import {
   supportsRemoteModelCatalog,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { clearDeletedProviderSelection } from "./stores/chat-runtime-store";
 import { useConnectionChecksStore } from "./stores/connection-checks-store";
 import {
   providerSavesInFlight,
@@ -173,6 +176,11 @@ import {
   type ProviderCompactionMode,
 } from "./utils/auto-compaction";
 import { SettingsSection } from "@/features/settings/components/settings-section";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+} from "@/lib/search-match";
 import {
   learnModelDisplayNames,
   providerModelDisplayName,
@@ -245,6 +253,30 @@ export function withSavedModelIds(catalog: string[], saved: string[]): string[] 
   return [...catalog, ...saved.filter((id) => !catalog.includes(id))];
 }
 
+/** Listed ids stay ticked; typed ids also stay in the manual box, so an endpoint that lists only loaded models cannot drop them. */
+export function splitSavedModelIds(
+  models: string[],
+  catalog: string[],
+  typed: string[],
+): { selected: string[]; manual: string[] } {
+  const listed = new Set(catalog);
+  const manual = new Set(typed);
+  return {
+    selected: models.filter((id) => listed.has(id)),
+    manual: models.filter((id) => !listed.has(id) || manual.has(id)),
+  };
+}
+
+/** A ticked id first, then a typed id the endpoint lists (loaded), then any typed id. */
+export function probeModelId(
+  selected: string[],
+  manualText: string,
+  catalog: string[],
+): string | null {
+  const typed = parseManualModelIds(manualText);
+  return selected[0] ?? typed.find((id) => catalog.includes(id)) ?? typed[0] ?? null;
+}
+
 function parseManualModelIds(text: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -255,6 +287,21 @@ function parseManualModelIds(text: string): string[] {
     out.push(id);
   }
   return out;
+}
+
+/** Unticking a listed id that was typed removes it from the manual box too, or it would stay enabled. */
+export function uncheckModelIds(
+  selected: string[],
+  manualText: string,
+  drop: ReadonlySet<string>,
+): { selected: string[]; manualText: string } {
+  const typed = parseManualModelIds(manualText);
+  return {
+    selected: selected.filter((id) => !drop.has(id)),
+    manualText: typed.some((id) => drop.has(id))
+      ? typed.filter((id) => !drop.has(id)).join("\n")
+      : manualText,
+  };
 }
 
 const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }> =
@@ -360,6 +407,7 @@ interface ChatProvidersSettingsProps {
   /** Open this connection's edit form on arrival; ignored until `providers` has the id. */
   openProviderId?: string | null;
   onOpenProviderConsumed?: () => void;
+  onClose?: () => void;
 }
 
 export { codexCapabilitiesWithPlanModels };
@@ -389,6 +437,7 @@ export function ChatProvidersSettings({
   onProvidersChange,
   openProviderId = null,
   onOpenProviderConsumed,
+  onClose,
 }: ChatProvidersSettingsProps) {
   const providersRef = useRef(providers);
   // Re-render when a listing learns model names.
@@ -399,6 +448,7 @@ export function ChatProvidersSettings({
   const autoLoadedCatalogRef = useRef<{ key: string } | null>(null);
   const [page, setPage] = useState<"list" | "form">("list");
   const t = useT();
+  const navigate = useNavigate();
   const [providerType, setProviderType] = useState<string>("");
   const [apiKey, setApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
@@ -482,9 +532,11 @@ export function ChatProvidersSettings({
     providerType,
     editingProviderId ? editingBackendProviderType : null,
   ) && !decisionsOnly;
-  // ChatGPT sign-in runs through the Codex route, which has no compaction of its own.
   const supportsAutoCompactTokens =
-    Boolean(providerType) && providerType !== "openai_codex" && !decisionsOnly;
+    Boolean(providerType) &&
+    providerType !== "openai_codex" &&
+    providerType !== "github_copilot" &&
+    !decisionsOnly;
   const autoCompactModels = useMemo(
     () => [...new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])],
     [selectedModelIds, manualModelIds],
@@ -582,13 +634,12 @@ export function ChatProvidersSettings({
   const selectedProviderContract = registryByType.get(
     toExternalBackendProviderType(providerType),
   );
-  const usesOAuth = selectedProviderContract?.auth_kind === "chatgpt_oauth";
-
-  const isCodexSubscription = usesOAuth;
+  const isCodexSubscription = selectedProviderContract?.auth_kind === "chatgpt_oauth";
+  const isCopilotSubscription = selectedProviderContract?.auth_kind === "github_oauth";
+  const usesOAuth = isCodexSubscription || isCopilotSubscription;
   const modelIdsEditable =
     selectedProviderContract?.model_ids_editable !== false;
-  const showApiKeyField =
-    !usesOAuth && !customPresetSkipsApiKeyField(providerType);
+  const showApiKeyField = !usesOAuth;
   const isCuratedModelList = useMemo(() => {
     return registryByType.get(providerType)?.model_list_mode === "curated";
   }, [registryByType, providerType]);
@@ -602,6 +653,14 @@ export function ChatProvidersSettings({
       ? "curated"
       : "remote";
   const remoteAllowsManual = allowsManualModelIdsWithCatalog(providerType);
+  const typedModelIds = useMemo(
+    () => (remoteAllowsManual ? parseManualModelIds(manualModelIds) : []),
+    [remoteAllowsManual, manualModelIds],
+  );
+  const checkedModelIds = useMemo(
+    () => [...new Set([...selectedModelIds, ...typedModelIds])],
+    [selectedModelIds, typedModelIds],
+  );
   const formModelCount =
     isManualModelList || remoteAllowsManual
       ? new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])
@@ -628,6 +687,10 @@ export function ChatProvidersSettings({
     ? allProviders.find((provider) => provider.id === editingProviderId)
     : undefined;
   const editingProviderHasSavedKey = Boolean(editingProvider?.hasApiKey);
+  const copilotModel = editingProvider?.models[0];
+  const copilotNeedsSignIn = isCopilotSubscription && editingProvider?.authStatus !== "connected";
+  const copilotChatEnabled = Boolean(copilotModel) && connectionsEnabled &&
+    providers.some((provider) => provider.id === editingProviderId);
   const showShareToggle =
     isAccountOwner &&
     !usesOAuth &&
@@ -642,6 +705,7 @@ export function ChatProvidersSettings({
       ? `New ${selectedProviderLabel}`
       : "New";
   const missingModelCatalogApiKey =
+    !usesOAuth &&
     !isCustomProvider &&
     !isCuratedModelList &&
     !hasPublicModelCatalog(providerType) &&
@@ -659,7 +723,8 @@ export function ChatProvidersSettings({
     mutatingProvider ||
     isManualModelList ||
     missingModelCatalogBaseUrl ||
-    missingModelCatalogApiKey;
+    missingModelCatalogApiKey ||
+    copilotNeedsSignIn;
   const loadModelsTitle =
     isManualModelList && isCustomProvider
       ? "This connection uses manual model IDs"
@@ -671,31 +736,34 @@ export function ChatProvidersSettings({
           ? "Enter a Base URL before loading models"
           : missingModelCatalogApiKey
             ? "Enter an API key before loading models"
-            : undefined;
+            : copilotNeedsSignIn
+              ? "Connect with GitHub before loading models"
+              : undefined;
   const [showOlderModels, setShowOlderModels] = useState(false);
   const catalogVersion = useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   const filteredAvailableModels = useMemo(() => {
-    const query = modelSearchQuery.trim().toLowerCase();
-    if (query) {
+    const terms = compactSearchTerms(modelSearchQuery);
+    if (terms.length > 0) {
       // A search reaches the folded older models too.
-      return availableModels.filter(
-        (model) =>
-          model.toLowerCase().includes(query) ||
-          providerModelDisplayName(providerType, model).toLowerCase().includes(query),
+      return availableModels.filter((model) =>
+        compactHaystackHasTerms(
+          compactSearchHaystack(model, providerModelDisplayName(providerType, model)),
+          terms,
+        ),
       );
     }
     if (showOlderModels) return availableModels;
-    const selected = new Set(selectedModelIds);
+    const selected = new Set(checkedModelIds);
     return availableModels.filter(
       (model) => selected.has(model) || !isOlderModel(providerType, model),
     );
-  }, [availableModels, modelSearchQuery, providerType, showOlderModels, selectedModelIds, catalogVersion]);
+  }, [availableModels, modelSearchQuery, providerType, showOlderModels, checkedModelIds, catalogVersion]);
   const olderModelCount = useMemo(() => {
-    const selected = new Set(selectedModelIds);
+    const selected = new Set(checkedModelIds);
     return availableModels.filter(
       (model) => !selected.has(model) && isOlderModel(providerType, model),
     ).length;
-  }, [availableModels, providerType, selectedModelIds, catalogVersion]);
+  }, [availableModels, providerType, checkedModelIds, catalogVersion]);
   const keyOptional = isCustomProvider && !isCloudPresetProviderType(providerType);
   const apiKeyUrl =
     customProviderApiKeyUrl(providerType) ?? selectedProviderContract?.api_key_url ?? null;
@@ -943,17 +1011,39 @@ export function ChatProvidersSettings({
     setPage("form");
   }
 
+  async function startCopilotChat() {
+    if (!editingProviderId || !copilotModel || !copilotChatEnabled) return;
+    const newChat = crypto.randomUUID();
+    useExternalProvidersStore.getState().setChatModelRequest({
+      checkpoint: buildExternalModelId(editingProviderId, copilotModel),
+      newChat,
+    });
+    await navigate({ to: "/chat", search: { new: newChat } });
+    if (onClose) onClose();
+    else useSettingsDialogStore.getState().closeDialog();
+  }
+
   function closeForm() {
     resetForm();
     setPage("list");
   }
 
-  function toggleModel(modelId: string) {
-    setSelectedModelIds((prev) =>
-      prev.includes(modelId)
-        ? prev.filter((id) => id !== modelId)
-        : [...prev, modelId],
+  function uncheckModels(drop: ReadonlySet<string>) {
+    const next = uncheckModelIds(
+      selectedModelIds,
+      remoteAllowsManual ? manualModelIds : "",
+      drop,
     );
+    setSelectedModelIds(next.selected);
+    if (remoteAllowsManual) setManualModelIds(next.manualText);
+  }
+
+  function toggleModel(modelId: string) {
+    if (checkedModelIds.includes(modelId)) {
+      uncheckModels(new Set([modelId]));
+    } else {
+      setSelectedModelIds((prev) => [...prev, modelId]);
+    }
   }
 
   function selectAllModels() {
@@ -963,8 +1053,7 @@ export function ChatProvidersSettings({
   }
 
   function clearModelSelection() {
-    const visible = new Set(filteredAvailableModels);
-    setSelectedModelIds((prev) => prev.filter((id) => !visible.has(id)));
+    uncheckModels(new Set(filteredAvailableModels));
   }
 
   function parseBaseUrlForProvider(
@@ -1047,6 +1136,10 @@ export function ChatProvidersSettings({
       if (applied) setModelsLoading(false);
       return null;
     }
+    if (copilotNeedsSignIn) {
+      toast.info("Sign in with GitHub first.");
+      return null;
+    }
     if (isCuratedModelList) {
       toast.info(
         "This connection has a very large model catalog. Use the suggestions and add model IDs manually — full list is not fetched.",
@@ -1063,6 +1156,7 @@ export function ChatProvidersSettings({
       return null;
     }
     if (
+      !usesOAuth &&
       editingProvider?.hasApiKey &&
       !apiKey.trim() &&
       baseUrlDraft.trim() !== editingProvider.baseUrl
@@ -1107,7 +1201,6 @@ export function ChatProvidersSettings({
       }
       const models = await listProviderModels({
         providerType: backendProviderType,
-
         providerId: editingProviderId,
         apiKey: silent ? "" : typedKey,
         baseUrl,
@@ -1171,7 +1264,7 @@ export function ChatProvidersSettings({
         setFormCheck({
           state: "ok",
           message: [
-            sendsKey ? "Key accepted" : "Connected",
+            sendsKey && !usesOAuth ? "Key accepted" : "Connected",
             count,
             ticked.length > 0 ? `${ticked.length} suggested ticked` : "",
           ]
@@ -1261,7 +1354,7 @@ export function ChatProvidersSettings({
             providerType,
             parseBaseUrlForProvider(baseUrlDraft, isCustomProvider, providerType),
           )
-            ? (selectedModelIds[0] ?? parseManualModelIds(manualModelIds)[0] ?? null)
+            ? probeModelId(selectedModelIds, manualModelIds, availableModels)
             : null,
       });
       if (request !== formCheckRequestRef.current) return;
@@ -1288,7 +1381,7 @@ export function ChatProvidersSettings({
     const backendProviderType = toExternalBackendProviderType(providerType);
     const entry = registryByType.get(backendProviderType);
     if (entry?.auth_kind !== "chatgpt_oauth") {
-      throw new Error("This connection does not support ChatGPT authorization.");
+      throw new Error("This connection does not support subscription authorization.");
     }
 
     setMutatingProvider(true);
@@ -1344,6 +1437,7 @@ export function ChatProvidersSettings({
     if (
       !keyOptional &&
       selectedRegistryEntry?.auth_kind !== "chatgpt_oauth" &&
+      selectedRegistryEntry?.auth_kind !== "github_oauth" &&
       !apiKey.trim()
     ) {
       toast.error("API key is required.");
@@ -1367,6 +1461,9 @@ export function ChatProvidersSettings({
         ]
       : [...selectedModelIds],
     );
+    const manualModelsToSave = remoteAllowsManual
+      ? manualIds.filter((id) => modelsToSave.includes(id))
+      : [];
     if (manualOnly) {
       if (modelsToSave.length === 0) {
         toast.error("Add at least one model ID.");
@@ -1408,6 +1505,7 @@ export function ChatProvidersSettings({
         baseUrl,
         apiType: providerType === LEGACY_CUSTOM_PROVIDER_TYPE ? apiType : undefined,
         models: modelsToSave,
+        manualModels: manualModelsToSave,
         availableModels: manualOnly
           ? []
           : pruneProviderModelIds(providerType, availableModels),
@@ -1444,6 +1542,7 @@ export function ChatProvidersSettings({
         baseUrl: created.base_url ?? "",
         ...connectionApiFields(created.api_type),
         models: modelsToSave,
+        manualModels: manualModelsToSave,
         availableModels: manualOnly
           ? []
           : pruneProviderModelIds(providerType, availableModels),
@@ -1524,7 +1623,7 @@ export function ChatProvidersSettings({
     const editingContract = registryByType.get(
       toExternalBackendProviderType(existing.providerType),
     );
-    const isEditingOAuthProvider = existing.authKind === "chatgpt_oauth";
+    const isEditingOAuthProvider = existing.authKind === "chatgpt_oauth" || existing.authKind === "github_oauth";
     if (
       (!isEditingCustomProvider || isCloudPresetProviderType(existing.providerType)) &&
       !isEditingOAuthProvider &&
@@ -1585,6 +1684,9 @@ export function ChatProvidersSettings({
     const availableModelsToSave = manualOnly
       ? []
       : pruneProviderModelIds(existing.providerType, availableModels);
+    const manualModelsToSave = remoteAllowsManual
+      ? manualIds.filter((id) => modelsToSave.includes(id))
+      : [];
     setMutatingProvider(true);
     providerSavesInFlight.add(editingProviderId);
     try {
@@ -1615,6 +1717,7 @@ export function ChatProvidersSettings({
         apiType: providerType === LEGACY_CUSTOM_PROVIDER_TYPE ? apiType : undefined,
         models: keepSavedModels ? undefined : modelsToSave,
         availableModels: keepSavedModels ? undefined : availableModelsToSave,
+        manualModels: keepSavedModels ? undefined : manualModelsToSave,
         maxOutputTokens,
         autoCompactPercent,
         autoCompactPercentByModel,
@@ -1658,6 +1761,7 @@ export function ChatProvidersSettings({
         availableModels: keepSavedModels
           ? (updated.available_models?.length ? updated.available_models : existing.availableModels)
           : availableModelsToSave,
+        manualModels: updated.manual_models ?? manualModelsToSave,
         maxOutputTokens: updated.max_output_tokens ?? undefined,
         autoCompactTokens: updated.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(updated.auto_compact_percent),
@@ -1895,9 +1999,11 @@ export function ChatProvidersSettings({
         ),
       ]);
       setAvailableModels(catalogModels);
-      const catalogSet = new Set(catalogModels);
-      const selected = provider.models.filter((model) => catalogSet.has(model));
-      const manual = provider.models.filter((model) => !catalogSet.has(model));
+      const { selected, manual } = splitSavedModelIds(
+        provider.models,
+        catalogModels,
+        provider.manualModels ?? [],
+      );
       setSelectedModelIds(selected);
       setManualModelIds(manual.join("\n"));
       modelFieldsAtOpenRef.current = JSON.stringify([selected, manual, catalogModels]);
@@ -1986,6 +2092,7 @@ export function ChatProvidersSettings({
       } else {
         onProvidersChange(store.providers.filter((provider) => provider.id !== providerId));
       }
+      clearDeletedProviderSelection(providerId);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
       toast.error(`Failed to delete connection: ${message}`);
@@ -2013,6 +2120,10 @@ export function ChatProvidersSettings({
       }
       return;
     }
+    if (provider.authKind === "github_oauth" && provider.authStatus !== "connected") {
+      if (interactive) await editProvider(provider);
+      return;
+    }
     const savedKey = provider.hasApiKey
       ? ""
       : getExternalProviderApiKey(provider.id).trim();
@@ -2036,7 +2147,6 @@ export function ChatProvidersSettings({
         providerType:
           toExternalBackendProviderType(provider.providerType) ??
           provider.providerType,
-
         providerId: provider.id,
         apiKey: savedKey,
         baseUrl: provider.baseUrl || null,
@@ -2103,7 +2213,7 @@ export function ChatProvidersSettings({
       panelKey={modelsPanelKey}
       models={filteredAvailableModels}
       totalCount={availableModels.length}
-      selectedIds={selectedModelIds}
+      selectedIds={checkedModelIds}
       query={modelSearchQuery}
       onQueryChange={setModelSearchQuery}
       olderCount={olderModelCount}
@@ -2608,6 +2718,7 @@ export function ChatProvidersSettings({
             </div>
           ) : null}
 
+          {!isCopilotSubscription && (
           <Collapsible
             open={advancedOpen}
             onOpenChange={setAdvancedOpen}
@@ -2861,8 +2972,68 @@ export function ChatProvidersSettings({
             </div>
             </CollapsibleContent>
           </Collapsible>
+          )}
 
+          {isCopilotSubscription ? (
+            <GitHubCopilotConnect
+              providerId={editingProviderId}
+              authStatus={editingProvider?.authStatus}
+              chatEnabled={copilotChatEnabled}
+              onStartChat={startCopilotChat}
+              onChanged={async (id, connected) => {
+                const request = ++codexCatalogRequestRef.current;
+                formCheckRequestRef.current += 1;
+                setFormCheck(null);
+                useConnectionChecksStore.getState().clearCheck(id);
+                setModelsLoading(true);
+                try {
+                  const synced = await syncExternalProvidersFromBackend(providersRef.current);
+                  providersRef.current = synced;
+                  onProvidersChange(synced);
+                  if (request !== codexCatalogRequestRef.current) return;
+                  if (!connected) {
+                    setAvailableModels([]);
+                    setSelectedModelIds([]);
+                    return;
+                  }
 
+                  setEditingProviderId(id);
+                  const disabled = useExternalProvidersStore
+                    .getState()
+                    .disabledProviders.find((provider) => provider.id === id);
+                  if (disabled) {
+                    setAvailableModels(
+                      withSavedModelIds(disabled.availableModels ?? [], disabled.models),
+                    );
+                    setSelectedModelIds(disabled.models);
+                    return;
+                  }
+                  const models = await listProviderModels({
+                    providerType: "github_copilot",
+                    providerId: id,
+                    apiKey: "",
+                  });
+                  if (request !== codexCatalogRequestRef.current) return;
+                  const ids = [...new Set(models.map((model) => model.id))];
+                  if (ids.length === 0) {
+                    throw new Error("GitHub Copilot returned no models for this account.");
+                  }
+                  const saved = providersRef.current.find((provider) => provider.id === id);
+                  const selected = saved?.models.filter((model) => ids.includes(model)) ?? [];
+                  const enabled = selected.length ? selected : [ids[0]];
+                  await updateProviderConfig(id, { models: enabled, availableModels: ids });
+                  const refreshed = await syncExternalProvidersFromBackend(providersRef.current);
+                  providersRef.current = refreshed;
+                  onProvidersChange(refreshed);
+                  if (request !== codexCatalogRequestRef.current) return;
+                  setAvailableModels(ids);
+                  setSelectedModelIds(enabled);
+                } finally {
+                  if (request === codexCatalogRequestRef.current) setModelsLoading(false);
+                }
+              }}
+            />
+          ) : null}
           {isCodexSubscription ? (
             <OpenAICodexConnect
               providerId={editingProviderId}
@@ -3101,7 +3272,8 @@ export function ChatProvidersSettings({
                   registryLoading ||
                   syncingProviders ||
                   modelsLoading ||
-                  mutatingProvider
+                  mutatingProvider ||
+                  copilotNeedsSignIn
                 }
                 onClick={() =>
                   editingProviderId
@@ -3136,6 +3308,7 @@ export function ChatProvidersSettings({
     ...providers.map((provider) => ({ provider, enabled: true })),
     ...disabledProviders.map((provider) => ({ provider, enabled: false })),
   ].sort((a, b) => byListOrder(a.provider, b.provider));
+  const connectionCount = listedProviders.length;
   const connectedTypes = new Set(
     allProviders.map((provider) => connectionPickerValue(provider.providerType)),
   );
@@ -3172,7 +3345,7 @@ export function ChatProvidersSettings({
       <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">
         <SettingsSection
           title="Your connections"
-          description={`${listedProviders.length} connections · ${totalModels} models`}
+          description={`${connectionCount} ${connectionCount === 1 ? "connection" : "connections"} · ${totalModels} ${totalModels === 1 ? "model" : "models"}`}
           action={
             providers.length > 0 ? (
               <Button
@@ -3343,6 +3516,7 @@ export function ChatProvidersDialog({
         <ChatProvidersSettings
           providers={providers}
           onProvidersChange={onProvidersChange}
+          onClose={() => onOpenChange(false)}
         />
       </DialogContent>
     </Dialog>

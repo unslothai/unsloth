@@ -357,14 +357,13 @@ def local_component_sizes(
 
 def manifest_entry_loaded(name: Any, spec: Any) -> bool:
     """Whether a ``model_index.json`` entry is a component the pipeline loads: a public name whose spec is a
-    ``[library, class]`` list with both set. The ONE predicate, shared with the loader's staging selection
-    (DiffusionBackend download plan), so sizing and loading cannot disagree about what is loaded."""
+    ``[library, class]`` or modular ``[library, class, {spec}]`` with string names; shared by sizing and loading."""
     return (
         not str(name).startswith("_")
         and isinstance(spec, (list, tuple))
         and len(spec) >= 2
-        and spec[0] is not None
-        and spec[1] is not None
+        and isinstance(spec[0], str)
+        and isinstance(spec[1], str)
     )
 
 

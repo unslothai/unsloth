@@ -17,6 +17,7 @@ from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests na
     build_convrot_hadamard,
     rotate_convrot_activation,
 )
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 # Not H3_COMPONENT_REPO: the VAEs moved to the GGUF mirror, the conditioner did not.
 H3_TE_QUANT_REPO = "unsloth/MiniMax-H3-FP8"
@@ -1282,7 +1283,11 @@ def keep_h3_te_resident(
     load-time host allocation. ``host_ram``: ``(total, available, commit)`` MiB. Returns MiB copied. Never raises."""
     try:
         target = getattr(text_encoder, "model", None)
-        if target is None or not h3_te_resident_enabled():
+        if target is None:
+            return 0
+        # the copy reads the rest itself; two readers would split the disk queue
+        prefetched = _stop_h3_te_prefetch(target)
+        if not h3_te_resident_enabled():
             return 0
         undo = _undo_list(target)  # marks the share as managed: later calls top it up
         copied_ids = {id(e[3]) for e in undo}
@@ -1319,7 +1324,7 @@ def keep_h3_te_resident(
             if nbytes <= budget:
                 chosen.append(entry)
                 budget -= nbytes
-        copied = _copy_host_tensors_(chosen, undo = undo)
+        copied = _copy_host_tensors_(chosen, undo = undo, release_mapped = prefetched)
         mib = copied >> 20
         if logger is not None:
             logger.info(
@@ -1397,13 +1402,21 @@ def yield_h3_te_resident(
         return 0
 
 
-def _copy_host_tensors_(entries: list, undo: Optional[list] = None) -> int:
+def _copy_host_tensors_(
+    entries: list,
+    undo: Optional[list] = None,
+    release_mapped: bool = False,
+) -> int:
     import torch
     from concurrent.futures import ThreadPoolExecutor
+
+    release = _mapped_page_release(_clean_file_mappings()) if release_mapped else None
 
     def _fresh(host: Any) -> Any:
         out = torch.empty_like(host, memory_format = torch.contiguous_format)
         out.copy_(host)  # releases the GIL: parallel page faults keep the disk queue full
+        if release is not None:
+            release(host)
         return out
 
     with torch.no_grad(), ThreadPoolExecutor(_H3_TE_COPY_THREADS) as pool:
@@ -1420,6 +1433,269 @@ def _copy_host_tensors_(entries: list, undo: Optional[list] = None) -> int:
                 undo.append((group, tensor, host, new))
             copied += new.numel() * new.element_size()
     return copied
+
+
+# Cold start: warm the page cache for the resident copy while the int8 races leave the disk idle.
+H3_TE_PREFETCH_ENV = "UNSLOTH_H3_TE_PREFETCH"
+_TE_PREFETCH_ATTR = "_unsloth_te_prefetch"
+# 64 MiB: fewer GIL hand-offs against the load thread's races (8 MiB slowed them ~10 s on L4)
+_TE_PREFETCH_CHUNK = 64 << 20
+_MADV_DONTNEED = 4
+
+
+def h3_te_prefetch_enabled() -> bool:
+    import os
+    return str(os.environ.get(H3_TE_PREFETCH_ENV, "")).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) -> list:
+    out = []
+    try:
+        # Decode like os.fsdecode, so a mapped path compares equal to the os.path string for the same file.
+        with open(maps_path, encoding = "utf-8", errors = "surrogateescape") as fh:
+            for line in fh:
+                parts = line.split(None, 5)
+                if len(parts) < 6 or not parts[5].startswith("/"):
+                    continue
+                if not writable and "w" in parts[1]:
+                    continue
+                lo, hi = parts[0].split("-")
+                out.append((int(lo, 16), int(hi, 16), int(parts[2], 16), parts[5].rstrip("\n")))
+    except (OSError, ValueError):
+        return []
+    out.sort()
+    return out
+
+
+def _clean_file_mappings(smaps_path: str = "/proc/self/smaps") -> list:
+    """Sorted (start, end, file offset, path) of read-only mappings and private writable with ``Anonymous`` 0 kB."""
+    out = []
+    cur = None
+    try:
+        with open(smaps_path, encoding = "utf-8", errors = "surrogateescape") as fh:
+            for line in fh:
+                head = line.split(None, 5)
+                if head and "-" in head[0] and not head[0].endswith(":"):
+                    cur = None
+                    if len(head) >= 6 and head[5].startswith("/"):
+                        lo, hi = head[0].split("-")
+                        cur = [
+                            int(lo, 16),
+                            int(hi, 16),
+                            int(head[2], 16),
+                            head[5].rstrip("\n"),
+                            head[1],
+                        ]
+                        if "w" not in head[1]:
+                            out.append(tuple(cur[:4]))
+                            cur = None
+                elif cur is not None and head and head[0] == "Anonymous:":
+                    if head[1] == "0" and cur[4].endswith("p"):
+                        out.append(tuple(cur[:4]))
+                    cur = None
+    except (OSError, ValueError, IndexError):
+        return []
+    out.sort()
+    return out
+
+
+def _host_file_ranges(hosts: list, mappings: list) -> list:
+    import bisect
+
+    starts = [m[0] for m in mappings]
+    out: list = []
+    for host in hosts:
+        try:
+            ptr = int(host.data_ptr())
+            nbytes = int(host.numel()) * int(host.element_size())
+        except Exception:  # noqa: BLE001
+            continue
+        i = bisect.bisect_right(starts, ptr) - 1
+        if nbytes <= 0 or i < 0:
+            continue
+        lo, hi, off, path = mappings[i]
+        if ptr + nbytes > hi:
+            continue
+        pos = off + (ptr - lo)
+        if out and out[-1][0] == path and out[-1][1] + out[-1][2] == pos:
+            out[-1] = (path, out[-1][1], out[-1][2] + nbytes)
+        else:
+            out.append((path, pos, nbytes))
+    return out
+
+
+class _TEPrefetch:
+    def __init__(
+        self,
+        ranges: list,
+        *,
+        after: Any = None,
+        budget: Optional[int] = None,
+        logger: Any = None,
+    ):
+        import threading
+
+        self.ranges = list(ranges)
+        self.after = after
+        self.budget = budget
+        self.logger = logger
+        self.read = 0
+        self.started_at: Optional[float] = None
+        self.seconds = 0.0
+        self.stopped = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target = self._run, name = "h3-te-prefetch", daemon = True)
+
+    def start(self) -> "_TEPrefetch":
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        import os
+        import time
+        try:
+            if self.after is not None:
+                self.after.join()
+            if self._stop.is_set():
+                return
+            self.started_at = time.monotonic()
+            buf = bytearray(_TE_PREFETCH_CHUNK)
+            view = memoryview(buf)
+            fds: dict = {}
+            try:
+                for path, offset, nbytes in self.ranges:
+                    fd = fds.get(path)
+                    if fd is None:
+                        fd = fds[path] = os.open(path, os.O_RDONLY)
+                    end = offset + nbytes
+                    pos = offset
+                    while pos < end:
+                        if self._stop.is_set() or (
+                            self.budget is not None and self.read >= self.budget
+                        ):
+                            return
+                        n = os.preadv(fd, [view[: min(_TE_PREFETCH_CHUNK, end - pos)]], pos)
+                        if n <= 0:
+                            break
+                        # A second read promotes the pages to the active LRU, so the denoiser's stale pages go first.
+                        os.preadv(fd, [view[:n]], pos)
+                        pos += n
+                        self.read += n
+            finally:
+                for fd in fds.values():
+                    os.close(fd)
+                self.seconds = time.monotonic() - self.started_at
+        except Exception as exc:  # noqa: BLE001 -- read-ahead only: the copy faults the pages itself
+            if self.logger is not None:
+                self.logger.warning("video.h3_te_prefetch: stopped: %s", exc)
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self.stopped = self._thread.is_alive()
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+        if self.logger is not None:
+            self.logger.info(
+                "video.h3_te_prefetch: %d MiB of the conditioner read ahead in %.1f s%s",
+                self.read >> 20,
+                self.seconds,
+                " (stopped by the resident copy)" if self.stopped else "",
+            )
+
+
+def start_h3_te_prefetch(
+    text_encoder: Any,
+    *,
+    after: Any = None,
+    logger: Any = None,
+) -> Optional[_TEPrefetch]:
+    """Read-ahead of the conditioner's mapped bytes in copy order, once ``after`` is joined. Never raises."""
+    try:
+        target = getattr(text_encoder, "model", None)
+        if target is None or not h3_te_prefetch_enabled() or not h3_te_resident_enabled():
+            return None
+        _stop_h3_te_prefetch(target)
+        ranges = _host_file_ranges(
+            [h for _g, _t, h in _streamed_host_tensors(target)], _file_mappings()
+        )
+        total = sum(r[2] for r in ranges)
+        if total <= 0:
+            return None
+        from .diffusion_small_host import encoder_resident_keep_mib, host_ram_mib
+
+        host_total, available = host_ram_mib()
+        if available is None:
+            return None
+        budget = min(total, max(0, available - encoder_resident_keep_mib(host_total)) << 20)
+        if budget < (_H3_TE_RESIDENT_MIN_MIB << 20):
+            return None
+        prefetch = _TEPrefetch(ranges, after = after, budget = budget, logger = logger)
+        setattr(target, _TE_PREFETCH_ATTR, prefetch)
+        prefetch.start()
+        if logger is not None:
+            logger.info(
+                "video.h3_te_prefetch: reading %d MiB of the conditioner into the page cache in the background "
+                "(%d mapped ranges, %d MiB available)",
+                budget >> 20,
+                len(ranges),
+                available,
+            )
+        return prefetch
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning("video.h3_te_prefetch: not started: %s", exc)
+        return None
+
+
+def _stop_h3_te_prefetch(target: Any) -> bool:
+    prefetch = getattr(target, _TE_PREFETCH_ATTR, None)
+    if prefetch is None:
+        return False
+    try:
+        delattr(target, _TE_PREFETCH_ATTR)
+    except Exception:  # noqa: BLE001
+        pass
+    prefetch.stop()
+    return True
+
+
+def _mapped_page_release(mappings: list) -> Any:
+    """MADV_DONTNEED a tensor's whole pages on a clean file mapping: without it the copy leaves ~4.5 GB in VmRSS."""
+    import bisect
+    import ctypes
+    import ctypes.util
+    import mmap as _mmap
+
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+        madvise = libc.madvise
+        madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        madvise.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return None
+    page = _mmap.PAGESIZE
+    starts = [m[0] for m in mappings]
+
+    def release(host: Any) -> None:
+        try:
+            ptr = int(host.data_ptr())
+            end = ptr + int(host.numel()) * int(host.element_size())
+            i = bisect.bisect_right(starts, ptr) - 1
+            if i < 0 or end > mappings[i][1]:
+                return  # not wholly on a clean file mapping: never zap anonymous or COW pages
+            lo = -(-ptr // page) * page
+            hi = end // page * page
+            if hi > lo:
+                madvise(lo, hi - lo, _MADV_DONTNEED)
+        except Exception:  # noqa: BLE001 -- accounting only
+            pass
+
+    return release
 
 
 # Once every denoiser block is resident, leftover budget keeps conditioner leaf groups on device in read order (48 GB:
@@ -1664,8 +1940,7 @@ def h3_te_read_capture_enabled() -> bool:
 
 def _is_compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

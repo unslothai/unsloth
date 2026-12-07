@@ -12,7 +12,7 @@ rotates with the per-head float32 cos / sin, and writes bf16 ``[B, S, H, D]``, t
 
 Engaged on every RoPE site (video / audio self-attention, audio-to-video and video-to-audio cross-attention with
 their separate q / k tables). The text cross-attention sites (norm, no RoPE) keep the stock chain. Off with
-``UNSLOTH_LTX25_QK_ROPE=0``; anything unsupported (interleaved RoPE, non-bf16, CPU / MPS / ROCm, no Triton, grad,
+``UNSLOTH_LTX25_QK_ROPE=0``; anything unsupported (interleaved RoPE, non-bf16, CPU / MPS, no Triton, grad,
 unexpected shapes, a diffusers processor whose ``__call__`` differs from the audited one) runs the stock math.
 ``STATS`` counts calls per path (``fused`` / ``stock``) at run time, inside compiled graphs too.
 """
@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .video_ltx25_stg_gates import ltxcore_gate_and_blend, stg_gates_enabled
 
 QK_ROPE_ENV = "UNSLOTH_LTX25_QK_ROPE"
 SPEED_OPTIM_KEY = "ltx2_fused_qk_rope"
@@ -52,6 +53,19 @@ _LTX2: Any = None  # diffusers' transformer_ltx2 module, bound by processor_clas
 # Filled on first use with diffusers' ``dispatch_attention_fn``; a module global so Studio's dispatch routers
 # (``install_dispatch_route``, sequence parallel) that rewrite module globals reach these processors too.
 dispatch_attention_fn: Any = None
+
+
+ROCM_ENV = "UNSLOTH_LTX25_QK_ROPE_ROCM"
+
+
+def rocm_refused(torch: Any) -> bool:
+    """ROCm is allowed by default: the kernel is plain Triton (no PTX / libdevice ``*_rn``)."""
+    return is_rocm_torch(torch) and (os.environ.get(ROCM_ENV) or "1").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def qk_rope_enabled() -> bool:
@@ -379,9 +393,10 @@ def supported(q: Any, k: Any, wq: Any, wk: Any, q_rope: Any, k_rope: Any, heads:
 
 
 def _triton_available() -> bool:
+    # a ``triton`` stub without ``jit`` (e.g. Windows ROCm) is not Triton
     try:
-        import triton  # noqa: F401
-        return True
+        import triton
+        return callable(getattr(triton, "jit", None))
     except Exception:  # noqa: BLE001
         return False
 
@@ -422,6 +437,21 @@ def _probe(device: Any, C: int, heads: int, table_dtype: Any, has_w: bool) -> bo
     return ok
 
 
+# Bump when the probe changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore(
+        "ltx25_qk_rope", ("video_ltx25_qk_rope.py",), extra = lambda: {"version": _PERSIST_VERSION}
+    )
+
+
+# Probe verdicts per card across processes (card, driver, torch, Triton, env and this file in the key).
+_STORE = _store()
+
+
 def verdict(q: Any, heads: int, table: Any, has_w: bool) -> Optional[bool]:
     """Probe cached per (device, C, heads, table dtype, weight); None while capturing a CUDA graph before it ran."""
     import torch
@@ -436,15 +466,21 @@ def verdict(q: Any, heads: int, table: Any, has_w: bool) -> Optional[bool]:
             return None
     with _LOCK:
         if key not in _VERDICTS:
-            try:
-                with torch.cuda.device(q.device):
-                    passed = _probe(
-                        q.device, int(q.shape[-1]), int(heads), table.dtype, bool(has_w)
-                    )
-            except torch.OutOfMemoryError:
-                raise
-            except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the stock math
-                passed = False
+            slot = f"{int(q.shape[-1])}:{int(heads)}:{str(table.dtype).replace('torch.', '')}:{int(bool(has_w))}"
+            passed = _STORE.get(index, slot)
+            if not isinstance(passed, bool):
+                try:
+                    with torch.cuda.device(q.device):
+                        passed = bool(
+                            _probe(q.device, int(q.shape[-1]), int(heads), table.dtype, bool(has_w))
+                        )
+                    _STORE.put(
+                        index, slot, passed
+                    )  # a finished probe only; an error below is never stored
+                except torch.OutOfMemoryError:
+                    raise
+                except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the stock math
+                    passed = False
             if not passed:
                 STATS["probe_failed"] += 1
             _VERDICTS[key] = passed
@@ -458,12 +494,14 @@ def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> t
     out = None
     if (
         q.is_cuda
-        and not is_rocm_torch(torch)
+        and not rocm_refused(torch)
         and _triton_available()
         and verdict(q, heads, q_cos, wq is not None)
     ):
         try:
-            out = _launch(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps)
+            # Triton launches on the current device; under a layer split q may live on another card.
+            with torch.cuda.device(q.device):
+                out = _launch(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps)
         except torch.OutOfMemoryError:
             raise
         except Exception:  # noqa: BLE001 -- a failed launch keeps the stock math
@@ -686,9 +724,11 @@ def processor_classes() -> dict:
     ):
 
         class FusedQKRopeLTX2PerturbedAttnProcessor(base):
-            """diffusers 0.42.1 ``LTX2PerturbedAttnProcessor.__call__`` with the norm / RoPE / unflatten fused."""
+            """diffusers 0.42.1 ``LTX2PerturbedAttnProcessor.__call__`` with the norm / RoPE / unflatten fused, and
+            ltx-core's STG gate order (``video_ltx25_stg_gates``) unless ``UNSLOTH_LTX25_STG_GATES=0``."""
 
             _unsloth_fused_qk_rope = True
+            _unsloth_ltxcore_stg = stg_gates_enabled()
 
             def __call__(
                 self,
@@ -738,12 +778,11 @@ def processor_classes() -> dict:
                     query, key = norm_rope_unflatten(
                         attn, query, key, query_rotary_emb, key_rotary_emb
                     )
-                    value = value.unflatten(2, (attn.heads, -1))
 
                     hidden_states = dispatch_attention_fn(
                         query,
                         key,
-                        value,
+                        value.unflatten(2, (attn.heads, -1)),
                         attn_mask = attention_mask,
                         dropout_p = 0.0,
                         is_causal = False,
@@ -753,11 +792,19 @@ def processor_classes() -> dict:
                     hidden_states = hidden_states.flatten(2, 3)
                     hidden_states = hidden_states.to(query.dtype)
 
-                    if perturbation_mask is not None:
-                        value = value.flatten(2, 3)
+                    if self._unsloth_ltxcore_stg:
+                        # ltx-core 1.6 order: gates on the attention output only, then the blend with ungated v
+                        hidden_states = ltxcore_gate_and_blend(
+                            attn,
+                            hidden_states,
+                            value,
+                            gate_logits if attn.to_gate_logits is not None else None,
+                            perturbation_mask,
+                        )
+                    elif perturbation_mask is not None:
                         hidden_states = torch.lerp(value, hidden_states, perturbation_mask)
 
-                if attn.to_gate_logits is not None:
+                if attn.to_gate_logits is not None and not self._unsloth_ltxcore_stg:
                     hidden_states = hidden_states.unflatten(2, (attn.heads, -1))
                     gates = 2.0 * torch.sigmoid(gate_logits)
                     hidden_states = hidden_states * gates.unsqueeze(-1)
@@ -778,13 +825,13 @@ def install_ltx2_fused_qk_rope(
 ) -> int:
     """Swap the stock processor of every split-RoPE ``LTX2Attention`` in the pipe's LTX-2.x DiTs for its fused
     subclass (instance attributes such as ``_attention_backend`` carried over). Returns processors swapped; 0 when
-    off, not LTX-2.x, off CUDA / on ROCm / without Triton, or on an unaudited diffusers processor."""
+    off, not LTX-2.x, off CUDA / without Triton, or on an unaudited diffusers processor."""
     if not qk_rope_enabled():
         return 0
     if require_cuda:
         try:
             import torch
-            if not torch.cuda.is_available() or is_rocm_torch(torch) or not _triton_available():
+            if not torch.cuda.is_available() or rocm_refused(torch) or not _triton_available():
                 return 0
         except Exception:  # noqa: BLE001
             return 0

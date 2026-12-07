@@ -282,6 +282,9 @@ def test_seeded_requests_join_only_where_the_path_is_neighbour_and_replay_exact(
     _verdicts(monkeypatch, {2: {"promoted": True, "neighbour_exact": False, "replay_exact": True}})
     assert engine.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
     _verdicts(monkeypatch, {2: {"promoted": True, "neighbour_exact": True, "replay_exact": True}})
+    assert engine.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
+    exact = {"promoted": True, "neighbour_exact": True, "b_exact": True, "rows_exact": True}
+    _verdicts(monkeypatch, {2: exact})
     assert engine.coalesce_seeded_ok(1024, 1024, 4.0, 1) is True
     _verdicts(monkeypatch, {})
     assert engine.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
@@ -1075,7 +1078,7 @@ def test_a_seeded_request_joins_only_when_every_size_it_could_render_at_is_exact
     """A streamed load (policy any) still admits the unmeasured sizes: one exact size 2 says nothing about 3-8."""
     from core.inference.image_request_batching import batch_max
 
-    exact = {"promoted": True, "neighbour_exact": True, "replay_exact": True}
+    exact = {"promoted": True, "neighbour_exact": True, "b_exact": True, "rows_exact": True}
     streamed = _engine(offload_policy = "sequential")
     _verdicts(monkeypatch, {2: exact})
     assert streamed.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
@@ -1205,7 +1208,7 @@ def test_the_race_records_the_layout_of_its_prompts(monkeypatch):
     assert report["sizes"]["2"]["layout"] == race.layout_token(("t5", 256))
 
 
-def test_an_out_of_memory_size_is_a_persisted_loss_and_the_race_goes_on(monkeypatch):
+def test_an_out_of_memory_size_is_a_reported_loss_not_persisted_and_the_race_goes_on(monkeypatch):
     stored = {}
     monkeypatch.setattr(
         race,
@@ -1236,7 +1239,7 @@ def test_an_out_of_memory_size_is_a_persisted_loss_and_the_race_goes_on(monkeypa
     )
     four = report["sizes"]["4"]
     assert four["promoted"] is False and "out of memory" in four["failed"]
-    assert stored[4]["promoted"] is False and 4 in dropped
+    assert 4 not in stored and four["persisted"] is False and 4 in dropped
     assert "2" in report["sizes"] and stored[2]["promoted"] is True
 
 

@@ -17,6 +17,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Optional
 
+from .diffusion_component_sizes import manifest_entry_loaded
+
 _PICKLE_WEIGHT_SUFFIXES = (".pt", ".pth", ".ckpt", ".bin", ".pkl", ".pickle")
 
 
@@ -153,14 +155,7 @@ def _manifest_components(root: Path) -> Optional[list]:
             return None
         if not isinstance(data, dict):
             return None
-        out = []
-        for key, value in data.items():
-            if key.startswith("_"):
-                continue
-            # classic manifests: [library, class]; modular ones: [library, class, {spec}] or nested specs
-            if isinstance(value, (list, tuple)) and value and value[0] is not None:
-                out.append((key, value[1] if len(value) > 1 else None))
-        return out
+        return [(key, value[1]) for key, value in data.items() if manifest_entry_loaded(key, value)]
     return None
 
 

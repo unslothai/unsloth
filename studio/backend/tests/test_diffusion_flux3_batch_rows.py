@@ -338,12 +338,26 @@ def test_klein_ships_a_g2c_pass_for_g4_only():
     g4 = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
     for path in ("eager", "graph"):
         assert quality.passes(quality.SHIPPED[(f3.FLUX3_KLEIN_FAMILY_NAME, g4, path)])
-    state = SimpleNamespace(family = SimpleNamespace(name = f3.FLUX3_KLEIN_FAMILY_NAME), device_name = g4)
+    # Measured on Low VRAM int8: the verdict admits that load only.
+    state = SimpleNamespace(
+        family = SimpleNamespace(name = f3.FLUX3_KLEIN_FAMILY_NAME),
+        device_name = g4,
+        transformer_quant = "int8",
+        memory_mode = "low_vram",
+    )
     won = {"promoted": True, "arm": "batched_eager", "path": "eager", "speedup_lb": 1.141}
     assert quality.gate(won, state) is won
-    other = SimpleNamespace(family = state.family, device_name = "NVIDIA A100-SXM4-40GB")
+    other = SimpleNamespace(
+        family = state.family,
+        device_name = "NVIDIA A100-SXM4-40GB",
+        transformer_quant = "int8",
+        memory_mode = "low_vram",
+    )
     assert quality.gate(won, other)["promoted"] is False
     base = SimpleNamespace(
-        family = SimpleNamespace(name = f3.FLUX3_KLEIN_BASE_FAMILY_NAME), device_name = g4
+        family = SimpleNamespace(name = f3.FLUX3_KLEIN_BASE_FAMILY_NAME),
+        device_name = g4,
+        transformer_quant = "int8",
+        memory_mode = "low_vram",
     )
     assert quality.gate(won, base)["promoted"] is False

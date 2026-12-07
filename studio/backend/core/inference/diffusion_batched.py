@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+import contextvars
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional
 
 # Upper bound per call, mirroring the route cap; longer lists are a client error, not an OOM.
 MAX_BATCH_IMAGES = 32
@@ -66,6 +68,26 @@ def chunk_jobs(jobs: list[tuple[str, int]], batch_size: int) -> list[list[tuple[
         return []
     per_forward = len(jobs) if batch_size <= 1 else min(int(batch_size), len(jobs))
     return [jobs[i : i + per_forward] for i in range(0, len(jobs), per_forward)]
+
+
+# Set where a batch is valid only at its admitted size: an OOM raises instead of halving inside generate().
+_OOM_SPLIT_BLOCKED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "unsloth_diffusion_oom_split_blocked", default = False
+)
+
+
+@contextmanager
+def no_oom_split() -> Iterator[None]:
+    """Within this scope generate() raises a batch's OOM rather than retrying it as smaller chunks."""
+    token = _OOM_SPLIT_BLOCKED.set(True)
+    try:
+        yield
+    finally:
+        _OOM_SPLIT_BLOCKED.reset(token)
+
+
+def oom_split_blocked() -> bool:
+    return _OOM_SPLIT_BLOCKED.get()
 
 
 def split_chunk(

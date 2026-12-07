@@ -118,6 +118,29 @@ def test_secure_discovery_failures_are_not_success(mention_client, failure):
     assert "Complete manifest sentinel" not in messages[0]["content"]
 
 
+@pytest.mark.parametrize("agent_only_wins", [True, False])
+def test_agent_only_skill_mention_is_plain_text(mention_client, monkeypatch, agent_only_wins):
+    _, _, path = mention_client
+    winner, shadowed = path.parent.parent / "first", path.parent.parent / "second"
+    for root, agent_only in ((winner, agent_only_wins), (shadowed, not agent_only_wins)):
+        (root / "helper").mkdir(parents = True)
+        (root / "helper" / "SKILL.md").write_text(
+            "---\nname: helper\ndescription: Helper.\n"
+            + ("user-invocable: false\n" if agent_only else "")
+            + f"---\nBody from {root.name}.\n"
+        )
+    monkeypatch.setattr(
+        skills, "_skill_roots", lambda home = None: (("agents", winner), ("claude", shadowed))
+    )
+
+    messages, events = _load("@helper")
+
+    if agent_only_wins:
+        assert events == [] and "Body from" not in messages[0]["content"]
+    else:
+        assert events[-1]["status"] == "loaded" and "Body from first." in messages[0]["content"]
+
+
 def test_complete_snapshot_larger_than_resource_page(mention_client):
     _, _, path = mention_client
     path.write_text(path.read_text() + "Instruction.\n" * 1000)
@@ -666,3 +689,51 @@ def test_local_withdrawn_tools_skip_preload(mention_client, extra):
     assert backend.requests, response.text
     assert manifest.read_text() not in json.dumps(backend.requests[0]["messages"])
     assert '"type": "skill_load"' not in response.text
+
+
+def test_mention_name_memo_matches_uncached_and_is_bounded(monkeypatch):
+    monkeypatch.setattr(mentions, "_NAMES_CACHE", type(mentions._NAMES_CACHE)())
+    monkeypatch.setattr(mentions, "_NAMES_CACHE_MAX", 3)
+    texts = [
+        "@skill-creator and `@hidden` then @another",
+        "```python\n@skill-creator\n```\n@another",
+        '"@quoted" @plain',
+        "no mention @ here",
+    ]
+    for text in texts * 2:
+        assert mentions._cached_mentioned_skill_names(text) == mentions.mentioned_skill_names(text)
+    assert len(mentions._NAMES_CACHE) == 3
+    first = mentions._cached_mentioned_skill_names(texts[0])
+    first.append("leaked")
+    assert mentions._cached_mentioned_skill_names(texts[0]) == ["skill-creator", "another"]
+
+
+def test_mention_name_memo_skips_reparse_on_later_turns(monkeypatch):
+    monkeypatch.setattr(mentions, "_NAMES_CACHE", type(mentions._NAMES_CACHE)())
+    calls = []
+    real = mentions.mentioned_skill_names
+    monkeypatch.setattr(
+        mentions, "mentioned_skill_names", lambda text: calls.append(text) or real(text)
+    )
+    text = "Pasted code\n" + "x = 1  # ping @someone\n" * 2000
+    assert mentions._cached_mentioned_skill_names(text) == ["someone"]
+    assert mentions._cached_mentioned_skill_names(text) == ["someone"]
+    assert mentions._cached_mentioned_skill_names(text + " @other") == ["someone", "other"]
+    assert len(calls) == 2
+
+
+def test_load_mentioned_skills_scans_each_history_text_once(mention_client, monkeypatch):
+    monkeypatch.setattr(mentions, "_NAMES_CACHE", type(mentions._NAMES_CACHE)())
+    calls = []
+    real = mentions.mentioned_skill_names
+    monkeypatch.setattr(
+        mentions, "mentioned_skill_names", lambda text: calls.append(text) or real(text)
+    )
+    history = [
+        {"role": "user", "content": "@skill-creator sum"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "thanks @nobody"},
+    ]
+    _load(messages = [dict(m) for m in history])
+    _load(messages = [dict(m) for m in history])
+    assert sorted(calls) == ["@skill-creator sum", "thanks @nobody"]

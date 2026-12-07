@@ -235,8 +235,8 @@ _BUILTIN_DATE_FORMATS = {
 
 _BUILTIN_DURATION_FORMATS = {46}  # [h]:mm:ss
 _BLANK_LINE_RUN = re.compile(r"\n\n\n+")
-# Classified as openpyxl does: quoted text and locale tags aside, any date or time token.
-_FORMAT_STRIP = re.compile(r'".*?"|\[(?!hh?\]|mm?\]|ss?\])[^\]]*\]')
+# Classified as openpyxl does: literals, quoted text and locale tags aside, any date or time token.
+_FORMAT_STRIP = re.compile(r'[\\_*].|".*?"|\[(?!hh?\]|mm?\]|ss?\])[^\]]*\]', re.I)
 _FORMAT_DURATION = re.compile(
     r"\[hh?\](:mm(:ss(\.0*)?)?)?|\[mm?\](:ss(\.0*)?)?|\[ss?\](\.0*)?", re.I
 )
@@ -248,15 +248,18 @@ def _format_kind(format_id: int, code: str) -> str | None:
         if format_id in _BUILTIN_DURATION_FORMATS:
             return "duration"
         return "date" if format_id in _BUILTIN_DATE_FORMATS else None
-    code = code.split(";")[0]
+    code = _FORMAT_STRIP.sub("", code).split(";")[0]
     if _FORMAT_DURATION.search(code):
         return "duration"
-    return "date" if re.search(r"(?<![_\\])[dmhysDMHYS]", _FORMAT_STRIP.sub("", code)) else None
+    return "date" if re.search(r"(?<![_\\])[dmhysDMHYS]", code) else None
 
 
 def _serial_text(serial: float, kind: str, date1904: bool) -> str:
     if kind == "duration":
-        seconds = round(serial * 86_400)
+        try:
+            seconds = round(serial * 86_400)
+        except OverflowError:
+            return _number(serial)
         hours, rest = divmod(abs(seconds), 3600)
         return f"{'-' if seconds < 0 else ''}{hours}:{rest // 60:02}:{rest % 60:02}"
     day, fraction = divmod(serial, 1)
@@ -647,7 +650,13 @@ def xlsx(path: str) -> list[Section]:
                         inline = c.find(_q("s", "is"))
                         value = _xlsx_text(inline) if inline is not None else ""
                     elif kind == "b":
-                        value = "TRUE" if raw == "1" else "FALSE"
+                        norm = raw.strip().lower()
+                        if norm in ("1", "true"):
+                            value = "TRUE"
+                        elif norm in ("0", "false"):
+                            value = "FALSE"
+                        else:
+                            value = ""
                     elif kind == "str":
                         value = _xlsx_unicode(_decode_xstring(raw))
                     elif kind == "e":
@@ -658,14 +667,19 @@ def xlsx(path: str) -> list[Section]:
                         except ValueError:
                             value = raw
                         else:
-                            style = int(c.get("s", "0") or 0)
+                            try:
+                                style = int(c.get("s", "0") or 0)
+                            except ValueError:
+                                style = -1
                             fmt, code = (
-                                style_formats[style] if style < len(style_formats) else (0, "")
+                                style_formats[style] if 0 <= style < len(style_formats) else (0, "")
                             )
                             value = cell_number(number, fmt, code)
-                    cells.extend([""] * (col - len(cells)))
-                    if col == len(cells):
+                    if col >= len(cells):
+                        cells.extend([""] * (col - len(cells)))
                         cells.append(value)
+                    else:
+                        cells[col] = value
                 line = _row(cells)
                 if line:
                     rows.append(line)
@@ -723,23 +737,40 @@ def _without_slide_number(root: ET.Element) -> ET.Element:
 def _chart_lines(root: ET.Element) -> list[str]:
     """Chart title and axis titles, then the cached data as rows of category and values."""
     lines = _drawing_lines(root)
-    names, series_categories, values = [], [], []
+    date_flag = root.find(_q("c", "date1904"))
+    date1904 = date_flag is not None and date_flag.get("val", "1") in ("1", "true")
+    names, series_categories, series_stored, values = [], [], [], []
     for series in root.iter(_q("c", "ser")):
         name = series.find(f"{_q('c', 'tx')}//{_q('c', 'v')}")
         names.append(name.text or "" if name is not None else "")
-        categories, points = {}, {}
+        categories, stored, points = {}, {}, {}
         # Scatter and bubble charts cache xVal/yVal instead of cat/val.
         for axes, store in ((("cat", "xVal"), categories), (("val", "yVal"), points)):
             for axis in axes:
+                kind = None
+                if store is categories:
+                    code = series.findtext(f"{_q('c', axis)}//{_q('c', 'formatCode')}", "")
+                    kind = _cell_plan(0, code)[0]
                 for point in series.iterfind(f"{_q('c', axis)}//{_q('c', 'pt')}"):
                     v = point.find(_q("c", "v"))
                     text = v.text or "" if v is not None else ""
                     idx = int(point.get("idx", "0") or 0)
+                    if store is categories:
+                        stored[idx] = " ".join(filter(None, (text, stored.get(idx))))
+                    if kind and text:
+                        try:
+                            serial = float(text)
+                        except ValueError:
+                            serial = math.nan
+                        if math.isfinite(serial):
+                            text = _serial_text(serial, kind, date1904)
                     # Multi-level categories repeat an idx once per c:lvl, innermost level first.
                     store[idx] = " ".join(filter(None, (text, store.get(idx))))
         series_categories.append(categories)
+        series_stored.append(stored)
         values.append(points)
-    if len({tuple(sorted(c.items())) for c in series_categories if c}) > 1:
+    # Compared as stored: formatting can map distinct X values to one label.
+    if len({tuple(sorted(c.items())) for c in series_stored if c}) > 1:
         # Each series has its own X values: one block per series.
         for name, categories, points in zip(names, series_categories, values):
             lines += [name] if name else []
@@ -748,7 +779,11 @@ def _chart_lines(root: ET.Element) -> list[str]:
                 if line:
                     lines.append(line)
         return lines
-    categories = next((c for c in series_categories if c), {})
+    # Prefer the labels of a series whose cache format rewrote them, whatever the series order.
+    categories = next(
+        (c for c, s in zip(series_categories, series_stored) if c != s),
+        next((c for c in series_categories if c), {}),
+    )
     if any(names) and len(names) > 1:
         lines.append(_row(["", *names]).lstrip(" |"))
     for idx in sorted(set(categories) | {i for points in values for i in points}):
@@ -1021,9 +1056,19 @@ def epub(path: str, html_text) -> list[Section]:
                     encrypted.add(posixpath.normpath(unquote(node.get("URI")).lstrip("/")))
         manifest = {item.get("id"): item for item in opf.iter(_q("opf", "item")) if item.get("id")}
         sections: list[Section] = []
+        # Manifest id -> first HTML item on its fallback chain; shared so each id is walked once.
+        resolved = {}
         for ref in opf.iter(_q("opf", "itemref")):
-            item = manifest.get(ref.get("idref"))
-            if item is None or "html" not in (item.get("media-type") or ""):
+            item_id, chain = ref.get("idref"), set()
+            while item_id in manifest and item_id not in resolved and item_id not in chain:
+                chain.add(item_id)
+                if "html" in (manifest[item_id].get("media-type") or ""):
+                    resolved[item_id] = manifest[item_id]
+                    break
+                item_id = manifest[item_id].get("fallback")
+            item = resolved.get(item_id)
+            resolved.update(dict.fromkeys(chain, item))
+            if item is None:
                 continue
             # The navigation document only repeats the chapter titles.
             if "nav" in (item.get("properties") or "").split():

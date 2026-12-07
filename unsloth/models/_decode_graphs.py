@@ -20,6 +20,7 @@ import math
 import os
 import sys
 import threading
+import weakref
 
 import torch
 
@@ -136,14 +137,52 @@ _DEFAULT_OK = _default_ok()
 _MEASURED_WEIGHTS = "_unsloth_decode_graph_measured_weights"
 
 
+def _triton_fma_below_sm80():
+    """Triton 3.3+ lowers tl.dot below sm80 to CUDA-core FMA; 3.2 (torch 2.6) still emits mma.sync on sm75."""
+    try:
+        import triton
+        major, minor = (int(x) for x in triton.__version__.split(".")[:2])
+    except Exception:
+        return True
+    return (major, minor) >= (3, 3)
+
+
+def _fma_gguf_experts(model):
+    """Packed GGUF experts on a GPU below sm80 with Triton 3.3+: captured, every grouped call takes the FMA tile
+    kernel (no host read of routed counts), far slower than eager dequant + GEMM. Rescanned per call (placement moves)."""
+    devices = set()
+    # unsloth_zoo's UNSLOTH_GGUF_PRE_SM80_FUSED=1 sends eager decode to the same fused grouped kernel too.
+    fused = os.environ.get("UNSLOTH_GGUF_PRE_SM80_FUSED", "0").strip().lower()
+    if fused not in ("0", "false", "no", "off"):
+        return False
+    try:
+        if not _triton_fma_below_sm80() or not any(
+            torch.cuda.get_device_capability(i)[0] < 8 for i in range(torch.cuda.device_count())
+        ):
+            return False
+        for param in model.parameters():
+            if (
+                getattr(param, "packed_format", None) == "gguf"
+                and param.dim() == 3
+                and param.is_cuda
+            ):
+                devices.add(param.device)
+        return any(torch.cuda.get_device_capability(device)[0] < 8 for device in devices)
+    except Exception:
+        return False
+
+
 def default_covers(model):
     """Whether graph decode chosen by the unset default was measured for this model. On ROCm (gfx1151) it was
     measured with 16-bit projection weights only, the ones the skinny decode linear takes: a 4-bit / 8-bit /
-    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. NVIDIA CUDA is unchanged."""
-    if ENABLED is not None or torch.version.hip is None:
+    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. On NVIDIA CUDA a packed GGUF MoE below
+    sm80 decodes eagerly too (_fma_gguf_experts)."""
+    if ENABLED is not None:
         return True
     if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") == "1":
         return True
+    if torch.version.hip is None:
+        return not _fma_gguf_experts(model)
     d = getattr(model, "__dict__", None)
     if d is None:
         return True
@@ -160,6 +199,11 @@ def _plain_16bit_projections(model):
         base = module
         while hasattr(base, "base_layer"):
             base = base.base_layer
+        # Packed / computed `weight` decodes the whole matrix per read into a plain 16-bit tensor: classify by class.
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
+            getattr(type(base), "weight", None), property
+        ):
+            return False
         weight = getattr(base, "weight", None)
         if (
             type(weight) not in (torch.Tensor, torch.nn.Parameter)
@@ -293,6 +337,37 @@ def _watch_cublas_workspaces():
 
 
 _watch_cublas_workspaces()
+
+
+# torch >= 2.12: destroying a graph frees its capture stream's cuBLAS workspaces (CUDAGraph::reset), which a
+# captured step reads by address. Live steps never share a stream, else dropping one breaks the other's replay.
+class StreamClaim:
+    """A captured step's capture stream ids (ids, not streams: a stream may hold its claim without a cycle)."""
+
+    __slots__ = ("ids", "__weakref__")
+
+    def __init__(self):
+        self.ids = []
+
+
+_CLAIMS = weakref.WeakSet()
+_CLAIM_LOCK = threading.Lock()
+# torch's stream pools: 32 per priority, round robin.
+_STREAM_POOL_TRIES = 64
+
+
+def capture_stream(claim, device = None):
+    """A stream no other live claim holds; high priority first (torch.cuda.graph() uses the default pool)."""
+    with _CLAIM_LOCK:
+        used = {i for other in list(_CLAIMS) for i in other.ids}
+        for priority in (-1, 0):
+            for _ in range(_STREAM_POOL_TRIES):
+                stream = torch.cuda.Stream(device = device, priority = priority)
+                if stream.cuda_stream not in used:
+                    claim.ids.append(stream.cuda_stream)
+                    _CLAIMS.add(claim)
+                    return stream
+    raise RuntimeError("Unsloth: every pooled CUDA stream is held by a live decode graph")
 
 
 # Need = CALIB_WORK x (KV + prefill work) + CALIB_GRAPH_KV x KV. Calibrated on Qwen3-4B QLoRA bs16 x 2048,
@@ -529,18 +604,22 @@ def generate_with_fallback(
     try:
         return attempt(False)
     except torch.cuda.OutOfMemoryError:
+        graphed = graphs and graphable(model)
         if (
-            not graphs
-            or not graphable(model)
+            # Eager: redone only to free int8 GGUF LoRA codes a training-time generate() or rollout kept.
+            not (graphed or _holds_gguf_int8_codes(model))
             or kwargs.get("streamer", None) is not None
             or kwargs.get("past_key_values", None) is not None
             # transformers 5.24 spells the caller cache cache=.
             or kwargs.get("cache", None) is not None
-            or kwargs.get("stopping_criteria", None)
+            or not all(
+                getattr(c, "_unsloth_restartable", False)
+                for c in (kwargs.get("stopping_criteria", None) or ())
+            )
             or kwargs.get("logits_processor", None)
         ):
             raise
-    if not _OOM_WARNED:
+    if graphed and not _OOM_WARNED:
         _OOM_WARNED = True
         import warnings
         warnings.warn(
@@ -549,10 +628,24 @@ def generate_with_fallback(
             stacklevel = 3,
         )
     release_for_training(model, force = True)
+    try:
+        # Int8 GGUF LoRA codes kept through a training-time generate() go too; for_training prepares them again.
+        from .gguf_packed import drop_gguf_int8_codes
+        drop_gguf_int8_codes(model, force = True)
+    except ImportError:
+        pass
     _empty_cache()
     EAGER_REDOS += 1
     with eager_scope():
         return attempt(True)
+
+
+def _holds_gguf_int8_codes(model):
+    try:
+        from .gguf_packed import holds_gguf_int8_codes
+    except ImportError:
+        return False
+    return holds_gguf_int8_codes(model)
 
 
 def keep_only(model, bsz = None):
@@ -1240,13 +1333,14 @@ def _static_inputs(state, bsz, device, dtype, hidden_size):
 class _Step:
     """One captured decode step: graph segments, and the eager attention cores between them."""
 
-    __slots__ = ("segments", "cores", "logits", "statics")
+    __slots__ = ("segments", "cores", "logits", "statics", "claim")
 
     def __init__(self, statics):
         self.segments = []
         self.cores = []
         self.logits = None
         self.statics = statics
+        self.claim = StreamClaim()
 
     def replay(self):
         segments, cores = self.segments, self.cores
@@ -1469,17 +1563,15 @@ def _capture(
     span = None,
 ):
     if state.stream is not None and state.stream.device.index != torch.cuda.current_device():
-        state.stream = None
         state.pool = None
     if state.pool is None:
         state.pool = torch.cuda.graph_pool_handle()
-    if state.stream is None:
-        state.stream = torch.cuda.Stream()
-    stream = state.stream
     st = _StepStatics(
         rope_len, s["slot"], span,
         s.get("keep") if span is not None else None, s.get("drop") if span is not None else None,
     )  # fmt: skip
+    step = _Step(st)
+    stream = state.stream = capture_stream(step.claim)
     st.kv_len = seq_len + 1
     if span is None:
         st.mask = mask_fn(model, attention_mask, s["ids"].shape[0], 1, s["like"], seq_len)
@@ -1487,7 +1579,6 @@ def _capture(
     # No autocast weight cache: a cast cached during capture would be freed into the graph's pool.
     no_cache = lambda: torch.autocast("cuda", dtype = dtype, enabled = enabled, cache_enabled = False)
     stream.wait_stream(torch.cuda.current_stream())
-    step = _Step(st)
     try:
         with torch.cuda.stream(stream), no_cache():
             # Warmup (JIT, workspaces, lazy RoPE / LoRA casts); its K / V write equals the replay's.
@@ -1497,10 +1588,8 @@ def _capture(
             def split(fn):
                 # The next segment reads the attention core's output address.
                 _end(step.segments[-1])
-                # Same address on two calls = persistent output buffer; else (SDPA) copy to a fixed one.
-                out = fn()
-                fixed = out if fn().data_ptr() == out.data_ptr() else torch.empty_like(out)
-                step.cores.append(fn if fixed is out else (lambda: fixed.copy_(fn())))
+                fixed, core = _bind_core(fn)
+                step.cores.append(core)
                 graph = torch.cuda.CUDAGraph()
                 step.segments.append(graph)
                 _begin(graph, state.pool)
@@ -1526,6 +1615,23 @@ def _capture(
         st.mask = None
 
 
+def _bind_core(fn):
+    """Same address twice = persistent; replays copy fresh outputs in (key omits KV length)."""
+    out = fn()
+    if fn().data_ptr() != out.data_ptr():
+        fixed = torch.empty_like(out)
+        return fixed, lambda: fixed.copy_(fn())
+    address = out.data_ptr()
+
+    def core():
+        result = fn()
+        if result.data_ptr() != address:
+            out.copy_(result)
+        return out
+
+    return out, core
+
+
 def _reset_rng_capture_flag(device):
     """torch marks the CUDA RNG as capturing in capture_begin and clears it only in a capture_end that
     succeeds, so a capture that fails in between leaves every later random op (sampling, dropout,
@@ -1540,7 +1646,7 @@ def _reset_rng_capture_flag(device):
         try:
             with torch.cuda.device(device):
                 x = torch.zeros(1, device = device)
-                stream = torch.cuda.Stream()
+                stream = capture_stream(StreamClaim())
                 stream.wait_stream(torch.cuda.current_stream())
                 graph = torch.cuda.CUDAGraph()
                 with torch.inference_mode(inference), torch.cuda.stream(stream):
