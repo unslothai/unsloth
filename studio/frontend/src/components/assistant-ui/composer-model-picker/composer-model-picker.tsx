@@ -2,6 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ModelMemoryBarFor } from "@/components/model-memory-bar";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
@@ -1684,6 +1694,7 @@ export function ComposerModelPicker({
   const [updateConflictKey, setUpdateConflictKey] = useState<string | null>(
     null,
   );
+  const [mlxWarning, setMlxWarning] = useState<Row | null>(null);
   const updateConflict = useDownloadManagerStore((state) =>
     updateConflictKey
       ? (state.conflicts[updateConflictKey]?.info ?? null)
@@ -2011,6 +2022,7 @@ export function ComposerModelPicker({
     (s) => chatOnlyKnown && !servesMlx && !s.isCpuTrainingHost(),
   );
   const checkpointEngine = useCheckpointEngineInstalled(open);
+  const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const recommended = useMemo<ModelOption[]>(() => {
     // The header picker's runtime gate; vLLM loads compressed-tensors checkpoints the gate refuses.
     const supported = (r: (typeof hubResults)[number]) =>
@@ -2022,10 +2034,17 @@ export function ComposerModelPicker({
         quantMethod: r.quantMethod,
         deviceType,
       }).status !== "unsupported";
+    // The MLX filter lists MLX repos even where MLX cannot run, so it is never empty; picking one warns first.
+    const mlxAnyway = (r: (typeof hubResults)[number]) =>
+      formatFilter === "mlx" &&
+      !servesMlx &&
+      !r.isGguf &&
+      isMlxId(r.id, hasMlxCardTag(r)) &&
+      matchesRecommendedBrowse(r, quantFormats, !hubQuery, true);
     const fromHub = hubResults
       .filter(
         (r) =>
-          (supported(r) ||
+          (((supported(r) ||
             (r.quantMethod?.toLowerCase() === "compressed-tensors" &&
               isCapableCheckpointQuant(
                 r.id,
@@ -2034,7 +2053,13 @@ export function ComposerModelPicker({
                 r.isGguf,
               ) &&
               supported({ ...r, quantMethod: undefined }))) &&
-          (matchesRecommendedBrowse(r, quantFormats, !hubQuery, servesMlx) ||
+          (matchesRecommendedBrowse(
+            r,
+            quantFormats,
+            !hubQuery,
+            servesMlx,
+            loadsCpuCheckpoints,
+          ) ||
             // The browse gates still apply.
             (discoverListsCheckpoints(
               isMac,
@@ -2049,7 +2074,8 @@ export function ComposerModelPicker({
                 { ...r, isGguf: true },
                 quantFormats,
                 !hubQuery,
-              ))) &&
+              )))) ||
+            mlxAnyway(r)) &&
           (formatFilter !== "all" ||
             Boolean(hubQuery) ||
             r.isGguf ||
@@ -2087,6 +2113,7 @@ export function ComposerModelPicker({
     servesMlx,
     chatOnlyKnown,
     checkpointEngine,
+    loadsCpuCheckpoints,
   ]);
   // Hub results marked MLX only by their card, which the ModelOption rows drop.
   const mlxTaggedHub = useMemo(
@@ -3547,6 +3574,10 @@ export function ComposerModelPicker({
 
   const pick = async (row: Row) => {
     if (!source) {
+      return;
+    }
+    if (row.format === "mlx" && !servesMlx) {
+      setMlxWarning(row);
       return;
     }
     const seq = supersede();
@@ -6273,6 +6304,48 @@ export function ComposerModelPicker({
       {connectedSettings && pageActive
         ? renderConnectedSettings(connectedSettings.row, connectedSettings.view)
         : null}
+      <AlertDialog
+        open={mlxWarning !== null}
+        onOpenChange={(next) => {
+          if (!next) setMlxWarning(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>This model needs a Mac</AlertDialogTitle>
+            <AlertDialogDescription>
+              {mlxWarning?.label} is an MLX model. MLX runs only on Macs with
+              Apple Silicon, so it can&apos;t load on this computer.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            {mlxWarning && !mlxWarning.onDevice ? (
+              <AlertDialogAction
+                onClick={() => {
+                  const repoId = mlxWarning.id;
+                  void downloadManager
+                    .requestStart({
+                      kind: "model",
+                      repoId,
+                      variant: null,
+                      expectedBytes: hubSizeOf(repoId) ?? 0,
+                    })
+                    .then((outcome) => {
+                      if (outcome === "busy") {
+                        toast.info("This model is already downloading");
+                      } else if (outcome === "error") {
+                        toast.error("Couldn't start the download");
+                      }
+                    });
+                }}
+              >
+                Download anyway
+              </AlertDialogAction>
+            ) : null}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <TransportConflictDialog
         conflict={updateConflict}
         onCancel={() => {

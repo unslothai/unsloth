@@ -17,8 +17,14 @@ export function matchesRecommendedBrowse(
   quantFormats: readonly string[],
   browsing = true,
   runsMlx = false,
+  loadsCpuCheckpoints = false,
 ): boolean {
-  const runnable = runsRecommendedFormat(result, quantFormats, runsMlx);
+  const runnable = runsRecommendedFormat(
+    result,
+    quantFormats,
+    runsMlx,
+    loadsCpuCheckpoints,
+  );
   return (
     (!browsing ||
       ((resolveOwnerProviderLogo(ownerOf(result.id), repoOf(result.id)) !==

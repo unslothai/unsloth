@@ -186,10 +186,32 @@ export function runsRecommendedFormat(
   },
   checkpointQuantFormats: readonly string[],
   runsMlx: boolean,
+  loadsCpuCheckpoints = false,
 ): boolean {
-  return !result.isGguf && isMlxId(result.id, hasMlxCardTag(result))
-    ? runsMlx
-    : matchesRecommended(result, checkpointQuantFormats);
+  if (!result.isGguf && isMlxId(result.id, hasMlxCardTag(result))) {
+    return runsMlx;
+  }
+  return (
+    matchesRecommended(result, checkpointQuantFormats) ||
+    (loadsCpuCheckpoints && !result.isGguf && loadsOnTorchCpu(result))
+  );
+}
+
+const BNB_NAME = /(?:^|[-_/.])bnb(?:[-_/.]|$)/i;
+
+/** A plain 16-bit checkpoint or a bitsandbytes quant: what PyTorch on a CPU loads. */
+export function loadsOnTorchCpu(result: {
+  id: string;
+  isGguf: boolean;
+  quantMethod?: string;
+}): boolean {
+  const method = result.quantMethod?.toLowerCase() ?? "";
+  if (BNB_NAME.test(result.id) || method === "bitsandbytes") return true;
+  return (
+    checkpointQuantFormat(result) === null &&
+    !OTHER_QUANT_NAME.test(result.id) &&
+    !OTHER_QUANT_METHOD.has(method)
+  );
 }
 
 /** Recommended for an image / video model: also full-precision checkpoints, since diffusers repos are the main way to run them. */
@@ -203,9 +225,8 @@ export function matchesRecommendedDiffusion(
   );
 }
 
-// Recommended browsing lists every GGUF but only checkpoints with more than this many likes.
-export const MIN_RECOMMENDED_CHECKPOINT_LIKES = 30;
-// Unsloth's own non-GGUF uploads need only this many: new MLX / FP8 / NVFP4 releases start with few likes.
+// Unsloth's own non-GGUF uploads need this many to be recommended; other publishers' are already
+// ranked by the listing's trending sort.
 export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
 export function hasRecommendedCheckpointLikes(result: {
@@ -219,12 +240,10 @@ export function hasRecommendedCheckpointLikes(result: {
     isGgufLike(result.id) ||
     (result.isGguf &&
       !result.tags?.some((tag) => tag.toLowerCase() === "safetensors"));
-  const likes = result.likes ?? 0;
   return (
     isGgufRepo ||
-    likes > MIN_RECOMMENDED_CHECKPOINT_LIKES ||
-    (result.id.toLowerCase().startsWith("unsloth/") &&
-      likes >= MIN_UNSLOTH_CHECKPOINT_LIKES)
+    !result.id.toLowerCase().startsWith("unsloth/") ||
+    (result.likes ?? 0) >= MIN_UNSLOTH_CHECKPOINT_LIKES
   );
 }
 

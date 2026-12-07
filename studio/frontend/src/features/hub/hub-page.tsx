@@ -201,12 +201,19 @@ function matchesDiscoverFormat(
   diffusion: boolean,
   quantFormats: readonly string[],
   runsMlx: boolean,
+  loadsCpuCheckpoints: boolean,
 ): boolean {
   if (format !== "recommended") {
     return matchesFormat(detectResultFormat(result), format);
   }
   if (diffusion) return matchesRecommendedDiffusion(result, quantFormats);
-  return matchesRecommendedBrowse(result, quantFormats, browsing, runsMlx);
+  return matchesRecommendedBrowse(
+    result,
+    quantFormats,
+    browsing,
+    runsMlx,
+    loadsCpuCheckpoints,
+  );
 }
 
 function withoutGgufTag(
@@ -451,6 +458,8 @@ export function ModelsPage() {
   const servesMlx = usePlatformStore((s) =>
     isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
   );
+  // CPU PyTorch installs load BF16 and bitsandbytes checkpoints.
+  const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const hubSearch = useSearch({ from: "/hub" });
   const urlModel = hubSearch.model ?? null;
   const preferredGgufFile = hubSearch.file ?? null;
@@ -1072,7 +1081,7 @@ export function ModelsPage() {
   // A GGUF-tagged channel query would never fetch the FP8 / NVFP4 rows Recommended admits here.
   const widenRecommendedChannel =
     effectiveDiscoverFormat === "recommended" &&
-    (checkpointQuantFormats.length > 0 || servesMlx);
+    (checkpointQuantFormats.length > 0 || servesMlx || loadsCpuCheckpoints);
   const listChannel = useMemo<HfModelSearchChannel | null>(() => {
     if (!liveListChannel) return null;
     return {
@@ -1099,8 +1108,15 @@ export function ModelsPage() {
         isDiffusionResult(result),
         quantFormats,
         servesMlx,
+        loadsCpuCheckpoints,
       );
-  }, [effectiveDiscoverFormat, searchBrowsing, quantFormatsKey, servesMlx]);
+  }, [
+    effectiveDiscoverFormat,
+    searchBrowsing,
+    quantFormatsKey,
+    servesMlx,
+    loadsCpuCheckpoints,
+  ]);
 
   const {
     results,
@@ -1267,6 +1283,7 @@ export function ModelsPage() {
           isDiffusionRow(row),
           isDiffusionRow(row) ? diffusionQuantFormats : checkpointQuantFormats,
           servesMlx,
+          loadsCpuCheckpoints,
         ) &&
         (deferredCapabilityFilters.length === 0 ||
           deferredCapabilityFilters.some(
@@ -1327,6 +1344,7 @@ export function ModelsPage() {
                   ? diffusionQuantFormats
                   : checkpointQuantFormats,
                 servesMlx,
+                loadsCpuCheckpoints,
               ),
         )
         // Same fit filter as the main Discover list, so the feed carousel honors the toggle too.
@@ -1341,6 +1359,7 @@ export function ModelsPage() {
       checkpointQuantFormats,
       diffusionQuantFormats,
       servesMlx,
+      loadsCpuCheckpoints,
       budgetFraction,
       rowFitsDevice,
       hubFeed.trending.results,

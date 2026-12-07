@@ -9,6 +9,7 @@ import {
   hasRecommendedCheckpointLikes,
   matchesFormat,
   matchesRecommended,
+  loadsOnTorchCpu,
   matchesRecommendedDiffusion,
   runsRecommendedFormat,
 } from "../src/features/hub/lib/format-filters.ts";
@@ -66,10 +67,9 @@ test("Recommended lists every GGUF and only the checkpoints this GPU runs native
   assert.equal(matchesRecommended(nvfp4, ["fp8", "nvfp4"]), true);
 });
 
-test("Recommended browsing lists checkpoints past 30 likes, Unsloth's from 10", async () => {
+test("Recommended browsing needs 10 likes on Unsloth's own checkpoints and none on others'", async () => {
   assert.equal(hasRecommendedCheckpointLikes({ ...gguf, likes: 0 }), true);
-  assert.equal(hasRecommendedCheckpointLikes({ ...fp8Dynamic, likes: 30 }), false);
-  assert.equal(hasRecommendedCheckpointLikes({ ...fp8Dynamic, likes: 31 }), true);
+  assert.equal(hasRecommendedCheckpointLikes({ ...fp8Dynamic, likes: 0 }), true);
   assert.equal(hasRecommendedCheckpointLikes(fp8), false);
   assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 9 }), false);
   assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 10 }), true);
@@ -144,7 +144,7 @@ test("the likes threshold only curates Recommended, and Recommended is the defau
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   assert.match(
     page,
-    /if \(format !== "recommended"\) \{\s*return matchesFormat\(detectResultFormat\(result\), format\);\s*\}\s*if \(diffusion\) return matchesRecommendedDiffusion\(result, quantFormats\);\s*return matchesRecommendedBrowse\(result, quantFormats, browsing, runsMlx\);/,
+    /if \(format !== "recommended"\) \{\s*return matchesFormat\(detectResultFormat\(result\), format\);\s*\}\s*if \(diffusion\) return matchesRecommendedDiffusion\(result, quantFormats\);\s*return matchesRecommendedBrowse\(\s*result,\s*quantFormats,\s*browsing,\s*runsMlx,\s*loadsCpuCheckpoints,?\s*\);/,
   );
   assert.match(
     await readSrcAsync("features/hub/lib/recommended-browse.ts"),
@@ -153,7 +153,7 @@ test("the likes threshold only curates Recommended, and Recommended is the defau
   // The search's skip test follows the formats' contents: a system poll's new array must not restart it.
   assert.match(
     page,
-    /const quantFormatsKey = checkpointQuantFormats\.join\(","\);[\s\S]{0,600}\[effectiveDiscoverFormat, searchBrowsing, quantFormatsKey, servesMlx\]/,
+    /const quantFormatsKey = checkpointQuantFormats\.join\(","\);[\s\S]{0,600}\[\s*effectiveDiscoverFormat,\s*searchBrowsing,\s*quantFormatsKey,\s*servesMlx,\s*loadsCpuCheckpoints,?\s*\]/,
   );
   assert.match(
     page,
@@ -222,7 +222,7 @@ test("a capable Recommended channel query drops the GGUF-only tag", async () => 
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   assert.match(
     page,
-    /effectiveDiscoverFormat === "recommended" &&\s*\(checkpointQuantFormats\.length > 0 \|\| servesMlx\)/,
+    /effectiveDiscoverFormat === "recommended" &&\s*\(checkpointQuantFormats\.length > 0 \|\| servesMlx \|\| loadsCpuCheckpoints\)/,
   );
   assert.match(
     page,
@@ -314,7 +314,7 @@ test("the Hub widens Recommended on an MLX host and passes it to the rule", asyn
   );
   assert.match(
     picker,
-    /matchesRecommendedBrowse\(r, quantFormats, !hubQuery, servesMlx\)/,
+    /matchesRecommendedBrowse\(\s*r,\s*quantFormats,\s*!hubQuery,\s*servesMlx,\s*loadsCpuCheckpoints,?\s*\)/,
   );
 });
 
@@ -335,4 +335,49 @@ test("the chat picker's Discover All lists GGUF and MLX, and FP8 / NVFP4 with vL
     /\(engine\.engine === "vllm" \|\| engine\.engine === "sglang"\) &&\s*engine\.installed &&\s*engine\.unsupported_reason === null/,
   );
   assert.match(engines, /enabled \? subscribe : noSubscription/);
+});
+
+test("a CPU PyTorch install is recommended BF16 and bitsandbytes checkpoints, nothing GPU-only", async () => {
+  const bf16 = { id: "unsloth/Qwen4-35B-A3B", isGguf: false };
+  const bnb = { id: "unsloth/Inkling-2-Mini-unsloth-bnb-4bit", isGguf: false };
+  const bnbByConfig = { id: "unsloth/some-model", isGguf: false, quantMethod: "bitsandbytes" };
+  assert.equal(loadsOnTorchCpu(bf16), true);
+  assert.equal(loadsOnTorchCpu(bnb), true);
+  assert.equal(loadsOnTorchCpu(bnbByConfig), true);
+  for (const id of [
+    "unsloth/Qwen3.6-27B-FP8",
+    "unsloth/Qwen3.6-27B-NVFP4",
+    "org/Llama-3-8B-GPTQ",
+    "org/Llama-3-8B-AWQ",
+    "org/gpt-oss-20b-MXFP4",
+  ]) {
+    assert.equal(loadsOnTorchCpu({ id, isGguf: false }), false, id);
+  }
+  assert.equal(runsRecommendedFormat(bf16, [], false), false);
+  assert.equal(runsRecommendedFormat(bf16, [], false, true), true);
+  assert.equal(runsRecommendedFormat(bnb, [], false, true), true);
+  // MLX stays MLX-only, even on a CPU PyTorch install.
+  const mlx = { id: "unsloth/Qwen3.6-27B-UD-MLX-4bit", isGguf: false };
+  assert.equal(runsRecommendedFormat(mlx, [], false, true), false);
+  const page = await readSrcAsync("features/hub/hub-page.tsx");
+  assert.match(
+    page,
+    /const loadsCpuCheckpoints = usePlatformStore\(\(s\) => s\.isCpuTrainingHost\(\)\);/,
+  );
+});
+
+test("the picker's MLX filter lists MLX where it cannot run, and picking one warns first", async () => {
+  const picker = await readSrcAsync(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /const mlxAnyway = \(r: [^=]*\) =>\s*formatFilter === "mlx" &&\s*!servesMlx &&\s*!r\.isGguf &&\s*isMlxId\(r\.id, hasMlxCardTag\(r\)\) &&\s*matchesRecommendedBrowse\(r, quantFormats, !hubQuery, true\);/,
+  );
+  assert.match(picker, /\)\)\)\) \|\|\s*mlxAnyway\(r\)\) &&/);
+  assert.match(
+    picker,
+    /const pick = async \(row: Row\) => \{\s*if \(!source\) \{\s*return;\s*\}\s*if \(row\.format === "mlx" && !servesMlx\) \{\s*setMlxWarning\(row\);\s*return;\s*\}/,
+  );
+  assert.match(picker, /<AlertDialogTitle>This model needs a Mac<\/AlertDialogTitle>/);
 });
