@@ -4063,6 +4063,32 @@ def test_a_tool_image_turn_is_not_taken_for_a_picture_only_request(into_nudge):
     assert fitted[-3:] == [shot, reply, notice]
 
 
+def test_a_refit_with_fewer_user_turns_than_the_branch_still_finds_the_request():
+    questions = [{"role": "user", "content": f"Question {index}."} for index in range(3)]
+    answer = {"role": "assistant", "content": "Answer 1."}
+    branch = [
+        questions[0],
+        {"role": "assistant", "content": "Answer 0."},
+        questions[1],
+        answer,
+        questions[2],
+    ]
+    request = {**questions[2]}
+    notices = [{"role": "user", "content": f"Notice {index}."} for index in range(2)]
+    # An earlier reset in the loop cut the first turn; the loop has since added its notices.
+    messages = [
+        questions[1],
+        answer,
+        request,
+        *_exchange(1, "ok"),
+        notices[0],
+        *_exchange(2, "ok"),
+        notices[1],
+    ]
+
+    assert checkpoint._followup_index(messages, branch) == 2
+
+
 def test_a_later_screenshot_does_not_move_the_saved_boundary():
     from core.inference import llama_cpp
     from core.inference.context_window import messages_with_priced_images

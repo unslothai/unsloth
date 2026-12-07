@@ -406,11 +406,11 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
     # MLX) equal image markers, and recall rewrites the request in place. A tool's pictures are
     # never a turn of the user's.
     real = [index for index in users if not is_synthetic_image_turn(messages[index])]
-    turns = sum(
+    user_turns = sum(
         message.get("role") == "user" and not is_synthetic_image_turn(message) for message in source
     )
-    if 0 < turns <= len(real) and matches(messages[real[turns - 1]]):
-        return real[turns - 1]
+    if 0 < user_turns <= len(real) and matches(messages[real[user_turns - 1]]):
+        return real[user_turns - 1]
     # Newest first: an earlier turn may say the same thing ("continue").
     return next((index for index in reversed(real) if matches(messages[index])), None)
 
