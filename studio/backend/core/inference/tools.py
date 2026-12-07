@@ -24640,11 +24640,13 @@ def _drain_process_output(
                 timed_out = False
             except subprocess.TimeoutExpired:
                 pass
-        elif handoff is not None and handoff.declined == "exited":
-            # It ended while the handoff was being decided: a finished call, not a timeout. The
-            # window has passed, so only the grace and busy caps below bound the rest of the read.
+        elif handoff is not None and not _still_running():
+            # Declined for any reason, but it ended while that was decided: a finished call, not
+            # a timeout. The window has passed, so only the grace and busy caps bound the read.
             timed_out = False
             timeout = None
+            # Not stopped, so no "not moved to the background" note either.
+            handoff.declined = "exited"
     if timed_out:
         _kill_process_tree(proc)
         # Also kill the pre-captured group in case the leader was reaped first.

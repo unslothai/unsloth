@@ -709,12 +709,21 @@ def test_labels_are_reserved_when_drawn_and_never_reused(monkeypatch):
 
 
 @posix_only
+@pytest.mark.parametrize("decision", ["moved", "cap", "room"])
 @pytest.mark.parametrize("code, expected", [(0, "finished"), (7, "Exit code 7:\nfinished")])
 def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(
-    thread_id, monkeypatch, code, expected
+    thread_id, monkeypatch, code, expected, decision
 ):
+    """Whatever the decision would have been, a process that already exited is a finished call."""
     from core.inference import tools
 
+    budget = None
+    if decision == "cap":
+        monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
+        holder, _ = _run("terminal", {"command": "echo hold; sleep 30"}, thread_id, timeout = 1)
+        _label(holder)
+    elif decision == "room":
+        budget = 24  # too small for even the smallest notice
     measure = tools._model_text_fits
 
     def slow_measure(text):
@@ -728,11 +737,12 @@ def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(
         thread_id,
         timeout = 1,
         session_id = thread_id,
+        result_budget_tokens = budget,
     )
     body, envelope = tools._split_ui_envelope(result)
     assert body.strip() == expected, result  # no timeout line, and the real exit code
     assert "report.txt" in envelope
-    assert tool_tasks.thread_tasks(thread_id) == []
+    assert sum(1 for t in tool_tasks.thread_tasks(thread_id) if "report.txt" in t.command) == 0
 
 
 @posix_only

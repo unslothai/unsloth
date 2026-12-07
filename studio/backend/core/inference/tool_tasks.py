@@ -230,9 +230,9 @@ class ToolTask:
 
     def try_handoff(self, still_running: Callable[[], bool]) -> bool:
         """Called by the executor's drain when its timeout passes. True: keep waiting, the call is now
-        a background task. False: the drain goes on as it always did; `declined` says why ("exited"
-        means the process ended meanwhile and its normal result follows). Stop, the notice's room,
-        the caps and the exit are all decided here, under the lock the caller's Stop also takes."""
+        a background task. False: the drain goes on as it always did, and returns the normal result
+        if the process ended meanwhile. Stop, the notice's room, the caps and the exit are all
+        decided here, under the lock the caller's Stop also takes."""
         from .tools import _model_text_fits
 
         with self.lock:
