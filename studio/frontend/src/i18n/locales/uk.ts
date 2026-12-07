@@ -131,6 +131,10 @@ export const uk = {
     removeFromMessage: "Вилучити з повідомлення",
   },
   browser: {
+    lanGrant: {
+      title: "Дозволити цей сайт у приватній мережі?",
+      description: "Використання браузера може читати {origin} і взаємодіяти з ним у цій вкладці. Доступ припиняється, коли ви залишаєте сайт або закриваєте вкладку.",
+    },
     drafts: {
       title: "Вивантажити сторінку з введеним текстом?",
       description:
@@ -693,6 +697,12 @@ export const uk = {
       clearDataFailed: "Не вдалося очистити дані сайтів. Спробуйте ще раз.",
     },
   },
+  toolApproval: {
+    sandboxed: "Залишається в пісочниці ОС. Бачить лише: {paths}.",
+    sandboxedNoPaths: "Залишається в пісочниці ОС. Названі шляхи лишаються прихованими.",
+    readOnly: "{path} (лише читання)",
+    writable: "{path} (запис)",
+  },
   computerUse: {
     label: "Використання комп'ютера",
     pill: "Комп'ютер",
@@ -833,8 +843,6 @@ export const uk = {
       "Команду скопійовано. Виконайте її в терміналі на комп’ютері, де працює Unsloth, а потім перейдіть на рівень «Високий».",
     ownerOnly:
       "Інсталювати його може лише власник, на комп’ютері, де працює Unsloth.",
-    windowsNote:
-      "Після кожного перезавантаження потрібна дія адміністратора. MXC — це попередня версія, а не межа безпеки.",
     running:
       "Налаштування. Підтвердьте запит пароля або прав адміністратора на комп’ютері, де працює Unsloth…",
     succeeded:
@@ -854,9 +862,9 @@ export const uk = {
     shareDraft: "Спільна чернетка для чатів",
     shareDraftDescription: "Використовувати одну чернетку в чатах і порівнянні. Типово вимкнено; кожен чат зберігає власну чернетку.",
     title: "Поле введення",
-    plainText: "Поле введення простого тексту",
-    plainTextDescription:
-      "Залишати код, Markdown і посилання звичайним текстом. Вимкніть, щоб показувати відформатований попередній перегляд.",
+    draftPreview: "Форматований попередній перегляд під час введення",
+    draftPreviewDescription:
+      "Показує чернетку над полем повідомлення з відображеним Markdown, кодом і таблицями. Надісланий текст не змінюється.",
     richPaste: "Вставлення форматованого тексту",
     richPasteDescription: "Вставляє посилання, таблиці й форматування як Markdown. {shortcut} вставляє звичайний текст. Повноцінний редактор форматованого тексту незабаром.",
     showContext: "Використання контекстного вікна",
@@ -1184,6 +1192,39 @@ export const uk = {
       actions: "Дії",
       chat: "Чат",
       searchChats: "Пошук у чатах...",
+      loadedModels: "Завантажені моделі",
+      unloadModel: "Вивантажити",
+      unloadingModel: "Вивантаження...",
+      unloadAllModels: "Вивантажити всі завантажені моделі ({count})",
+      unloadAllSuccess: "Вивантажено моделей: {count}",
+      unloadAllPartial: "Вивантажено {succeeded} із {attempted} моделей",
+      unloadAllFailed: "Не вдалося вивантажити завантажені моделі",
+      quickControls: "Швидке керування",
+      switchChatModel: "Змінити модель чату",
+      toggleMcp: "MCP",
+      manageMcpServers: "Керувати серверами MCP",
+      toggleSkills: "Навички",
+      permissionModePrefix: "Дозволи:",
+      permissionAsk: "Запитувати підтвердження",
+      permissionAuto: "Схвалювати автоматично",
+      permissionOff: "Виконувати автоматично",
+      permissionSwitched: "Режим дозволів змінено на {mode}",
+      mcpEnabledToast: "MCP увімкнено для чату",
+      mcpDisabledToast: "MCP вимкнено для чату",
+      skillsEnabledToast: "Навички увімкнено",
+      skillsDisabledToast: "Навички вимкнено",
+      statusOn: "Увімк",
+      statusOff: "Вимк",
+      statusActive: "Активно",
+      scheduledTasks: "Заплановані завдання",
+      runTaskNow: "Запустити зараз",
+      taskRunning: "Виконується...",
+      taskPaused: "Призупинено",
+      taskTriggered: "Запущено «{name}»",
+      newTemporaryChat: "Новий тимчасовий чат",
+      toggleSidebar: "Перемкнути бічну панель",
+      findInPage: "Знайти на сторінці",
+      keyboardShortcuts: "Гарячі клавіші",
     },
     search: {
       placeholder: "Пошук",
@@ -1504,13 +1545,14 @@ export const uk = {
       sandbox: "Безпека",
       accounts: "Облікові записи",
       general: "Загальні",
-      profile: "Профіль",
+      profile: "Обліковий запис",
       appearance: "Вигляд",
       resources: "Система",
       chat: "Чат",
+      personalization: "Персоналізація",
       voice: "Голос",
       connections: "Підключення",
-      data: "Дані",
+      data: "Дані та архів",
       knowledge: "Знання",
       apiKeys: "API",
       remoteLan: "Віддалений доступ і LAN",
@@ -1900,6 +1942,9 @@ export const uk = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Не вдалося завантажити довірені папки.",
       trustedFoldersSaveError: "Не вдалося зберегти довірені папки.",
+      trustedFoldersAdd: "Додати папку",
+      trustedFoldersChooseTitle: "Виберіть довірену папку",
+      trustedFoldersInvalidPathError: "Не можна додати папки, шлях до яких містить переноси рядків або пробіли на початку чи в кінці.",
     },
     debugging: {
       description: "Читайте журнали Unsloth, не виходячи із застосунку.",
@@ -2660,7 +2705,7 @@ export const uk = {
       },
     },
     profile: {
-      title: "Профіль",
+      title: "Обліковий запис",
       description: "Як ваш профіль відображається в Unsloth.",
       changePicture: "Змінити зображення профілю",
       uploadPhoto: "Вивантажити фото",
@@ -3042,6 +3087,14 @@ export const uk = {
           "Відкриває невелику панель, коли надходить трафік API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Підкачка",
+        cpuHint: "Навантаження процесора на всіх ядрах.",
+        ramHint: "Використана системна пам'ять із загальної.",
+        swapHint: "Пам'ять, перенесена на диск через нестачу ОЗП. Активне використання сповільнює моделі.",
+        vramHint: "Використана пам'ять GPU із загальної.",
+        gpuLoadHint: "Наскільки зайнятий GPU.",
+        temperatureHint: "Температура GPU. Занадто гаряча карта сповільнюється.",
+        powerHint: "Потужність, яку споживає GPU, відносно ліміту.",
         disk: "Диск",
         modelsDisk: "Диск моделей",
         vram: "VRAM",
@@ -3237,6 +3290,16 @@ export const uk = {
           "Де зберігаються завантажені моделі. Змініть розташування, щоб не тримати моделі на системному диску. Застосовується лише до нових завантажень. Наявні моделі залишаються на місці.",
         modelsFolderKeywords:
           "папка моделей каталог шлях розташування завантаження кеш сховище диск перемістити models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "Типове розташування для нових проєктів",
+          description: "Місце створення робочих папок нових проєктів. Наявні проєкти залишаться на своїх місцях.",
+          chooseTitle: "Вибрати папку проєктів",
+          chooseAction: "Використовувати для нових проєктів",
+          saved: "Папку проєктів оновлено",
+          loadError: "Не вдалося завантажити папку проєктів",
+          saveError: "Не вдалося оновити папку проєктів",
+          keywords: "Папка проєктів projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Лише нові завантаження",
         environmentManaged: "Керується змінною середовища {variable}.",
         locationFree: "Вільно: {free}",
@@ -3519,6 +3582,7 @@ export const uk = {
         chatWithFiles: "Чат із файлами (RAG)",
         mcp: "MCP",
         skills: "Навички",
+        memory: "Пам’ять",
         savedPrompts: "Збережені запити",
         compareChat: "Порівняльний чат",
         exportChat: "Експортувати чат",
@@ -3663,6 +3727,15 @@ export const uk = {
         loadError: "Не вдалося завантажити налаштування поточної дати",
         saveError: "Не вдалося оновити налаштування поточної дати",
       },
+      globalSystemPrompt: {
+        label: "Глобальний системний промпт",
+        description: "Надсилається кожній моделі перед системним промптом із параметрів запуску.",
+        edit: "Відкрити редактор",
+        placeholder: "Наприклад: Відповідай британською англійською й коротко.",
+        dialogTitle: "Глобальний системний промпт",
+        dialogDescription: "Застосовується до кожного чату й моделі перед власним системним промптом моделі.",
+        helperText: "Збережені зміни діють з наступного повідомлення в кожному чаті.",
+      },
       tools: {
         visibility: "Виклики інструментів",
         visibilityDescription:
@@ -3747,6 +3820,16 @@ export const uk = {
       sourceUpdated: "Нових повідомлень додано з {source}: {count}.",
       sourceUpToDate: "Розмови з {source} уже актуальні.",
       importedSourcePartial: "Деякі розмови з {source} не вдалося імпортувати.",
+      importFromUnsloth: "Імпорт з іншої інсталяції Unsloth",
+      importFromUnslothDescription:
+        "Об'єднайте чати та проєкти з іншої інсталяції Unsloth, наприклад старішої або копії з іншого комп'ютера.",
+      importFromUnslothDialogDescription:
+        "Чати та проєкти копіюються поруч із вашими. Повторний імпорт тієї самої папки додає лише нове.",
+      importFromUnslothFolder: "Папка Unsloth",
+      importFromUnslothFolderHint:
+        "Папка, що містить studio.db, зазвичай .unsloth/studio в домашній папці іншої інсталяції.",
+      importFromUnslothFound: "Знайдено на цьому комп'ютері",
+      importFromUnslothChatCount: "Чатів: {count}",
       clearHistory: "Очистити історію чатів",
       clearHistoryDescription: "Видалити історію чатів із цього пристрою.",
       clearAction: "Очистити",
@@ -3867,7 +3950,7 @@ export const uk = {
           "Архівні чати ({count}) і їхні повідомлення буде видалено назавжди. Цю дію не можна скасувати.",
         deleting: "Видалення...",
       },
-      title: "Дані",
+      title: "Дані та архів",
       backToData: "Назад до даних",
       exportFailed: "Не вдалося експортувати чати",
       description:
@@ -4526,6 +4609,7 @@ export const uk = {
       advancedSettings: "Розширені налаштування",
       defaultAdvancedSettings: "Стандартні",
       nonDefaultAdvancedSettings: "Змінено: {count}",
+      ggufQuant: "Квантування GGUF",
     },
     datasetPicker: {
       noun: "набори даних",
@@ -4583,7 +4667,10 @@ export const uk = {
         "Ця модель не відповідає типу навчання, вибраному на попередньому кроці.",
       reasonEmptyId:
         "Введіть ідентифікатор моделі або локальний шлях до моделі.",
-      reasonGguf: "Моделі GGUF не можна використовувати для навчання.",
+      reasonGguf:
+        "Навчати можна лише GGUF, уже завантажений на цей пристрій. Спершу завантажте його в чаті.",
+      reasonGgufNeedsLora:
+        "Навчання на GGUF навчає LoRA поверх власних ваг GGUF. Виберіть LoRA як метод навчання.",
       reasonAdapter:
         "Вихідні адаптери не можна використовувати як базові моделі для навчання.",
       reasonNotTrainable: "Цю модель на пристрої не можна навчати.",
@@ -4876,6 +4963,8 @@ export const uk = {
       drafterDraftSteps: "Чорнові токени",
       maxSteps: "Макс. кроків",
       epochs: "Епохи",
+      modelDefaultsReplacedEdits:
+        "Застосовано рекомендовані налаштування для {model}. Замінено: {fields}.",
       useMaxSteps: "Використовувати макс. кроків",
       useEpochs: "Використовувати епохи",
       stepGuidancePass: "Близько {steps} кроків це один прохід вашими {rows} рядками при ефективному батчі {batch}.",
@@ -4924,7 +5013,7 @@ export const uk = {
       memory: "Пам’ять",
       optimizer: "Оптимізатор",
       optimizerTooltip:
-        "Алгоритм оптимізації. 8-бітні варіанти зменшують використання пам’яті. Для мультимодальних моделей із зором рекомендовано Fused.",
+        "Алгоритм оптимізації. 8-бітні варіанти зменшують використання пам’яті. Для мультимодальних моделей із зором рекомендовано Fused. Lion і AdEMAMix зазвичай потребують нижчої швидкості навчання, ніж AdamW.",
       optimizerTooltipMlx:
         "Алгоритм оптимізації. За замовчуванням використовується AdamW. Lion використовує менше пам’яті, але зазвичай потребує нижчої швидкості навчання.",
       lrScheduler: "Планувальник LR",
@@ -4933,10 +5022,18 @@ export const uk = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Лінійний",
@@ -4957,6 +5054,10 @@ export const uk = {
       saveSteps: "Кроки збереження",
       saveStepsTooltip:
         "Зберігати контрольну точку кожні N кроків. 0 — вимкнути.",
+      keepLatestCheckpoints: "Обмежити кількість контрольних точок",
+      keepLatestCheckpointsTooltip:
+        "Зберігає вказану кількість останніх контрольних точок і видаляє старіші. Вимкніть, щоб зберегти всі контрольні точки.",
+      checkpointLimit: "Кількість контрольних точок для збереження",
       evalSteps: "Кроки оцінювання",
       evalStepsTooltip:
         "Частка від загальної кількості кроків навчання між оцінюваннями (0–1). Укажіть 0, щоб вимкнути оцінювання. Напр., 0.01 = оцінювати кожен 1% кроків.",
@@ -4971,6 +5072,20 @@ export const uk = {
         "Зберігати шари декодера в системній RAM і передавати кожен на GPU безпосередньо перед виконанням, щоб модель, більша за вашу VRAM, могла навчатися з LoRA. «Авто» переносить якомога менше шарів; кількість переносить рівно стільки шарів. Потрібні контрольні точки градієнта.",
       offloadOff: "Вимкнено",
       offloadAuto: "Авто",
+      ggufInt8Base: "База GGUF в int8",
+      ggufInt8BaseTooltip: "LoRA на файлі GGUF: заморожені базові ваги працюють в int8 для швидшого навчання. На одній GPU ваги GGUF на час навчання переносяться в системну RAM, і GPU тримає замість них приблизно 1 байт на вагу; на кількох GPU або коли вільної RAM замало, займає приблизно 1 байт додаткової VRAM на вагу. Auto вмикає це там, де виміряно прискорення і копія вміщується у вільну VRAM.",
+      ggufInt8On: "Увімк.",
+      loraBasePrecision: "Точність бази LoRA",
+      loraBasePrecisionTooltip: "Квантує заморожені базові ваги під час завантаження 16-бітної моделі замість 4-бітного QLoRA. FP8 LoRA зберігає 16-бітну базу й виконує множення матриць у FP8 (NVIDIA L4 / RTX 40 або новіші). FP8 і FP8 block зберігають ваги у FP8 (H100 або новіші). NVFP4 і MXFP4 зберігають їх у 4 бітах. Лише LoRA; вимикає QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Навчання з урахуванням квантування: імітує цей формат квантування під час навчання, щоб модель лишалася точною після експорту в ньому. Навчається на 16-бітній базі, тому використовує більше VRAM, ніж QLoRA.",
+      fullFinetuningPrecision: "Точність повного донавчання",
+      fullFinetuningPrecisionTooltip: "Лише для повного донавчання. INT8 виконує більшість матричних множень лінійних шарів у INT8 замість 16 біт; ваги, оптимізатор і збережена модель лишаються 16-бітними, використання пам'яті не змінюється. Виміряно: приблизно в 1,3 раза швидше за крок на RTX 3090 і RTX 5090, втрата на валідації в межах близько 0,2%; інші GPU ще не вимірювалися. Найкорисніше на GPU без FP8, наприклад RTX 30. Лише NVIDIA; вимикає QAT.",
+      precisionDefault: "За замовчуванням",
+      offloadOptimizerState: "Вивантажувати стан оптимізатора",
+      offloadOptimizerStateTooltip: "Зберігає стан оптимізатора в системній пам'яті та передає його на GPU на кожному кроці. Звільняє більшу частину відеопам'яті оптимізатора, що найбільше допомагає під час повного донавчання. Використовує більше системної пам'яті й трохи сповільнює кожен крок.",
+      asyncCheckpoint: "Зберігати чекпоінти у фоні",
+      asyncCheckpointTooltip: "Записує чекпоінти у фоні, поки навчання триває, тож кожне збереження лише ненадовго призупиняє навчання. Використовує додаткову системну пам'ять для копії. Запуски FSDP2, tensor, pipeline та expert parallel зберігають як зазвичай і відхиляють це налаштування.",
       offloadCount: "Кількість",
       offloadVramBudget: "Ліміт VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5026,6 +5141,8 @@ export const uk = {
         learningRatePositive: "Введіть швидкість навчання, більшу за нуль.",
         embeddingLearningRateRange:
           "Введіть швидкість навчання ембедингів, більшу за 0 і меншу за 1.",
+        cptLoraTargetRequired:
+          "Виберіть принаймні один проєкційний модуль, наприклад q_proj. embed_tokens і lm_head навчаються разом із LoRA, а не самостійно.",
         decisionColumnsMissing:
           "Моделям рішень потрібні стовпці state, questions і gold (або answers). Відсутні: {columns}.",
         decisionOwnerOnly: "Лише власник Unsloth може донавчати моделі рішень.",
@@ -5349,6 +5466,8 @@ export const uk = {
     sectionBundled: "Вбудовані",
     sectionBundledHint: "Постачаються з Unsloth. Лише читання.",
     linked: "Посилання",
+    agentOnly: "Лише для агента",
+    agentOnlyHint: "user-invocable: false. Модель може завантажити цю навичку, але вона не пропонується в меню @.",
     discardTitle: "Відхилити зміни?",
     discardDescription: "Незбережені зміни в {name} буде втрачено.",
     discard: "Відхилити",
@@ -5451,7 +5570,7 @@ export const uk = {
       auto: "Перекладати під час введення",
       autoDescription: "Запускається автоматично, коли модель завантажено.",
       saveHistory: "Зберігати історію",
-      saveHistoryDescription: "Зберігається лише в цьому браузері.",
+      saveHistoryDescription: "Зберігається в Unsloth і доступна на всіх ваших пристроях.",
       showPrompt: "Показувати промпт",
       showPromptDescription: "Переглянути точні інструкції, надіслані моделі.",
       keepNames: "Зберігати оригінальні імена",
@@ -5459,14 +5578,14 @@ export const uk = {
         "Показувати оригінальне написання після кожного імені, наприклад डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Не збережено в історію: сховище браузера заповнене.",
+      notSaved: "Не збережено в історію.",
       title: "Історія",
       search: "Пошук в історії",
       empty: "Ваші переклади з’являться тут.",
       noMatches: "Немає відповідних перекладів.",
       clearAll: "Очистити все",
       clearTitle: "Очистити історію перекладів?",
-      clearDescription: "Усі збережені переклади буде видалено з цього браузера.",
+      clearDescription: "Усі збережені переклади буде видалено на всіх ваших пристроях.",
       delete: "Видалити переклад",
       export: "Експортувати",
       chatRecent: "Обговорити останні переклади в чаті",
@@ -5568,15 +5687,13 @@ export const uk = {
       projectNone: "Немає",
       model: "Модель",
       modelLoaded: "Будь-яка завантажена модель",
-      modelOnDevice: "На цьому пристрої",
       modelNote:
         "Якщо під час запуску завдання цю модель не завантажено, Unsloth спершу запитає вас.",
       modelNoteAllowed:
         "Завантажує цю модель, лише коли ви не користуєтеся Unsloth, а потім повертає попередню.",
-      modelEmpty:
-        "Завантажте модель у Центрі моделей або додайте підключення, щоб вибрати іншу.",
       modelMissing: "{model} (немає на цьому пристрої)",
       modelIncompatible: "{model} (не підтримує текстовий вивід)",
+      modelAdapter: "{model} — це адаптер. Виберіть модель, у яку ви його об’єднали або експортували.",
       allowLoad: "Перемикати автоматично, коли мене немає",
       allowLoadHint:
         "Коли настає час завдання, а ви не користувалися Unsloth 5 хвилин, ця модель завантажується без запиту, завдання виконується, а потім повертається модель, яка була у вас. Якщо в цей час ви користуєтеся Unsloth або виконується навчання, запуск пропускається, а вашу модель не чіпають. Якщо вимкнено, Unsloth питає перед завантаженням.",
@@ -6190,7 +6307,8 @@ export const uk = {
     monitor: {
       dragHandleLabel:
         "Перемістити монітор реального часу. Клавіші зі стрілками зсувають його, подвійне клацання скидає положення.",
-      resizeHint: "Перетягніть край або кут, щоб змінити ширину. Подвійне клацання скидає її.",
+      dragHint: "Перетягніть, щоб перемістити. Подвійне клацання скидає положення.",
+      resizeHint: "Перетягніть край або кут, щоб змінити розмір. Подвійне клацання скидає його.",
       reconnecting: "Повторне підключення...",
     },
   },

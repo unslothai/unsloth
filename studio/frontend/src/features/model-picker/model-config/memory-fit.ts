@@ -239,8 +239,12 @@ export function resolveMemoryFit(
   capacity: MemoryFitCapacity,
 ): MemoryFitResult {
   const { singleMemoryPool } = capacity;
+  // An unplaced override may still put weights on a card, so a zero GPU figure proves nothing then.
   const cpuOnly =
-    !singleMemoryPool && estimate.gpuBytes === 0 && estimate.totalBytes > 0;
+    !singleMemoryPool &&
+    estimate.gpuBytes === 0 &&
+    estimate.totalBytes > 0 &&
+    !estimate.moeOffloadUnmodelled;
   const { gpuBytes, totalBytes, contextShrinks } = autoContextFigures(
     estimate,
     capacity,
@@ -279,10 +283,11 @@ export function resolveMemoryFit(
   const hostPressured =
     usableHostFit === "exceeds" || usableHostFit === "tight";
   const gpuFit = rawGpuFit === "fits" && gpuPressured ? "tight" : rawGpuFit;
-  // The host share must fit host RAM on its own; unused VRAM cannot hold it. Skipped for one pool.
-  const hostShareFit: MemoryFitVerdict = singleMemoryPool
-    ? "unknown"
-    : classifyMemoryFit(hostShareBytes, capacity.systemRamCapacityGb);
+  // The host share must fit host RAM on its own; unknown for one pool or an unplaced override.
+  const hostShareFit: MemoryFitVerdict =
+    singleMemoryPool || estimate.moeOffloadUnmodelled
+      ? "unknown"
+      : classifyMemoryFit(hostShareBytes, capacity.systemRamCapacityGb);
   const combinedFit = classifyMemoryFit(
     totalBytes,
     capacity.totalCapacityGb,
@@ -396,7 +401,7 @@ export function resolveMemoryAdvisory(
   if (estimate.moeOffloadUnmodelled && !verdicts.cpuOnly) {
     return {
       tone: "muted",
-      text: "Expert layers on the CPU are not reflected here. GPU usage may be lower.",
+      text: "A tensor override is not reflected here, so GPU usage may be higher or lower.",
     };
   }
   if (verdicts.cpuOnly) {
@@ -485,10 +490,10 @@ export function resolveMemoryAdvisory(
     return {
       tone: "muted",
       text: hasContextFloor(estimate)
-        ? `${estimate.perGpu?.length ? "Little" : "Fits this GPU, but little"} VRAM is free right now, so Auto may pick a shorter context${estimate.floorCanOffload ? " or run some layers on the CPU" : ""}. Free memory first.`
+        ? "Little VRAM is free right now. Free memory first."
         : estimate.perGpu?.length
           ? "Little VRAM is free across the selected GPUs. Free memory or try a shorter context."
-          : "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+          : "Little VRAM is free right now.",
     };
   }
   if (verdicts.contextShrinks) {

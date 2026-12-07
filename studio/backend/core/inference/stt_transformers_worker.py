@@ -491,6 +491,7 @@ class WhisperWorker:
         self.generation_config = SimpleNamespace(
             is_multilingual = response.get("is_multilingual"),
             supports_timestamps = response.get("supports_timestamps") is True,
+            is_mlx = runtime == "mlx",
         )
 
     def transcribe_window(

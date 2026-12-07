@@ -413,6 +413,72 @@ def test_approval_and_blocklist_read_cmd_control_flow(windows, monkeypatch, tmp_
     assert result.startswith("Blocked command(s) for safety: rmdir"), result
 
 
+def test_an_approved_host_path_cmd_stays_required(windows, monkeypatch, tmp_path):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    monkeypatch.setattr(tools, "_reaches_host_paths", lambda kind, text: True)
+    plan, _result = _exec(
+        monkeypatch, tmp_path, "type C:\\data\\notes.txt", host_access_approved = True
+    )
+    assert plan.requested_mode == "required"
+
+
+def test_an_approved_cmd_forced_required_is_flagged(windows, monkeypatch, tmp_path):
+    windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
+    monkeypatch.setattr(tools, "_reaches_host_paths", lambda kind, text: True)
+    seen = {}
+
+    def prepare(plan, **kw):
+        seen.update(kw)
+        raise os_sandbox.SandboxUnavailableError("stop here")
+
+    monkeypatch.setattr(tools, "_get_workdir", lambda _sid: str(tmp_path))
+    monkeypatch.setattr(tools, "_account_confinement", lambda: None)
+    monkeypatch.setattr(tools.subprocess, "CREATE_NO_WINDOW", 0, raising = False)
+    monkeypatch.setattr(tools, "_resolve_trusted_windows_git", lambda: ("", ""))
+    monkeypatch.setattr(tools, "_windows_bash_userland_dirs", lambda: [])
+    monkeypatch.setattr(tools, "_prepare_tool_launch", prepare)
+    tools._bash_exec("type C:\\data\\notes.txt", session_id = "s1", host_access_approved = True)
+    assert seen["forced_required"] is True and seen["host_access_approved"] is True
+
+
+@pytest.mark.parametrize(
+    "mode, forced, api_refused, expected",
+    [
+        ("required", True, False, ("C:\\data",)),
+        ("required", False, False, ()),
+        ("required", True, True, ()),
+    ],
+)
+def test_approved_grants_reach_a_forced_required_cmd_launch(
+    monkeypatch, tmp_path, mode, forced, api_refused, expected
+):
+    seen = {}
+    monkeypatch.setattr(tools, "_api_host_access_refused", lambda: api_refused)
+    monkeypatch.setattr(tools, "_approved_host_grants", lambda kind, text: (("C:\\data",), (), ()))
+
+    def prepare(plan):
+        seen["plan"] = plan
+        raise os_sandbox.SandboxUnavailableError("stop here")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", prepare)
+    plan = os_sandbox.ToolLaunchPlan(
+        argv = ("cmd", "/c", "type C:\\data\\notes.txt"),
+        workdir = str(tmp_path),
+        env = {},
+        requested_mode = mode,
+        execution_kind = "terminal",
+    )
+    with pytest.raises(os_sandbox.SandboxUnavailableError):
+        tools._prepare_tool_launch(
+            plan,
+            host_access_approved = True,
+            host_paths = ("terminal", "type C:\\data\\notes.txt"),
+            forced_required = forced,
+        )
+    assert seen["plan"].approved_read_paths == expected
+    assert seen["plan"].requested_mode == "required"
+
+
 def test_an_approval_that_stays_in_the_workdir_keeps_cmd_isolation_required(
     windows, monkeypatch, tmp_path
 ):
@@ -536,14 +602,13 @@ def test_a_download_whose_launch_has_no_egress_rules_keeps_the_block(
     assert result == "Blocked command(s) for safety: curl"
 
 
-def test_a_download_that_could_replay_on_the_host_keeps_the_block(windows, monkeypatch, tmp_path):
+def test_an_approved_download_runs_in_the_container(windows, monkeypatch, tmp_path):
     windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
     monkeypatch.setattr(tools, "_reaches_host_paths", lambda kind, text: True)
-    spawned, result = _launch(
+    spawned, _result = _launch(
         monkeypatch, tmp_path, "curl https://example.com", host_access_approved = True
     )
-    assert not spawned
-    assert result == "Blocked command(s) for safety: curl"
+    assert spawned
 
 
 def test_a_download_under_account_confinement_keeps_the_block(windows, monkeypatch, tmp_path):
@@ -560,7 +625,7 @@ def test_a_download_under_account_confinement_keeps_the_block(windows, monkeypat
 
 def test_a_download_in_a_chosen_project_folder_keeps_the_block(windows, monkeypatch, tmp_path):
     windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
-    monkeypatch.setattr(tools, "_is_user_project_folder", lambda _sid, _workdir: True)
+    monkeypatch.setattr(tools, "_chosen_project", lambda _sid, _workdir: {})
     spawned, result = _launch(monkeypatch, tmp_path, "curl https://example.com")
     assert not spawned
     assert result == "Blocked command(s) for safety: curl"

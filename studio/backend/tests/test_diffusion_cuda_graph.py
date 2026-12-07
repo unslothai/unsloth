@@ -1095,6 +1095,8 @@ def test_stats_and_describe_are_json_safe(stub_torch):
         "capture_error": None,
         "eager_ms": None,
         "replay_ms": None,
+        "compile_eager": 0,
+        "compile_verdicts": [],
     }
     assert json.loads(json.dumps(aggregate)) == aggregate
 
@@ -1370,6 +1372,31 @@ def test_live_status_names_a_branch_key_decline_not_a_non_tensor_argument(stub_t
     other = _armed(module)
     other(_t(), timestep = _t((1,)), return_dict = False)
     assert "1 declined: branch key unreadable (KeyError)" in cg.never_engaged((other,))
+
+
+def test_live_status_counts_mixed_branch_declines_under_their_own_reasons(stub_torch):
+    class Declined(RuntimeError):
+        graph_decline = "declined by Krea 2 prefix K/V attention (test)"
+
+    def unreadable():
+        raise KeyError("flag")
+
+    def declined():
+        raise Declined("plan (1, 98)")
+
+    module = _FakeDiT()
+    handle = _armed(module)
+    setattr(module, cg.GRAPH_KEY_EXTRA_ATTR, unreadable)
+    handle(_t(), timestep = _t((1,)), return_dict = False)
+    setattr(module, cg.GRAPH_KEY_EXTRA_ATTR, declined)
+    handle(_t(), timestep = _t((1,)), return_dict = False)
+    handle(_t(), timestep = _t((1,)), return_dict = False)
+    assert handle.stats["refused_branch"] == 3
+    assert cg.never_engaged((handle,)) == (
+        "armed, but all 3 denoiser call(s) so far ran eager "
+        "(1 declined: branch key unreadable (KeyError), "
+        "2 declined by Krea 2 prefix K/V attention (test))"
+    )
 
 
 def test_a_declined_call_that_fails_eager_raises_once_and_is_not_retried(stub_torch):

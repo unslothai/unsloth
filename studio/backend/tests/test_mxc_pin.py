@@ -13,6 +13,13 @@ import pytest
 
 from core.inference import mxc_runtime
 
+
+@pytest.fixture(autouse = True)
+def _no_npm_registry_env(monkeypatch):
+    for name in ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry"):
+        monkeypatch.delenv(name, raising = False)
+
+
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PRIMARY = mxc_runtime.PRIMARY_PIN
 _LEGACY = mxc_runtime.LEGACY_PIN

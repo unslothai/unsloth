@@ -56,6 +56,7 @@ from routes.provider_credentials import current_credential_write, require_ui_ses
 
 from storage import credential_secrets
 from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
+from core.inference.engine_specs import EngineChoice
 from core.rag.config import (
     default_gguf_repo,
     effective_gguf_repo_for_embedding_model,
@@ -72,6 +73,15 @@ from utils.device_sync_settings import (
     save_background_adjustments,
     save_background_image,
     update_client_preferences,
+)
+from utils.translate_history_settings import (
+    MAX_ENTRIES as MAX_TRANSLATE_HISTORY_ENTRIES,
+    MAX_TOTAL_CHARS as MAX_TRANSLATE_HISTORY_CHARS,
+    add_translate_history,
+    clear_translate_history,
+    get_translate_history,
+    import_translate_history,
+    remove_translate_history,
 )
 from utils.onboarding_settings import (
     account_has_history,
@@ -198,6 +208,7 @@ from utils.openai_auto_switch_settings import (
     set_model_override,
     set_openai_auto_switch,
 )
+from utils import cors_settings
 from utils.keyless_api_access import (
     access_exposure,
     get_keyless_api_access_settings,
@@ -260,6 +271,7 @@ from utils.embedding_model_settings import (
 )
 from utils.stt_device_settings import set_stt_device
 from utils.hf_cache_settings import cache_status, get_hf_cache_paths, set_hf_cache_home
+from utils.project_workspace_settings import get_projects_home_status, set_projects_home
 from utils.llama_cpp_path_settings import (
     MAX_CUSTOM_LLAMA_CPP_PATH_LENGTH,
     custom_llama_cpp_path_status,
@@ -1049,6 +1061,18 @@ class HuggingFaceCachePayload(BaseModel):
     cache_home: Optional[str] = Field(default = None, max_length = 4096)
 
 
+class ProjectsHomePayload(BaseModel):
+    projects_home: Optional[str] = Field(max_length = 4096)
+
+
+class ProjectsHomeResponse(BaseModel):
+    projects_home: str
+    source: Literal["default", "studio", "environment"]
+    editable: bool
+    is_custom: bool
+    environment_variable: Optional[str] = None
+
+
 class HuggingFaceCacheResponse(BaseModel):
     cache_home: str
     hub_cache: str
@@ -1177,7 +1201,7 @@ class ModelOverridePayload(BaseModel):
     model_id: str = Field(..., min_length = 1, max_length = MAX_MODEL_OVERRIDE_KEY_LEN)
     engine_parallelism: Optional[Literal["tensor", "pipeline", "data"]] = None
     engine_precision: Optional[Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"]] = None
-    engine: Optional[Literal["auto", "vllm", "sglang"]] = None
+    engine: Optional[EngineChoice] = None
     engine_kv_cache_dtype: Optional[Literal["auto", "fp8"]] = None
     engine_seed: Optional[int] = Field(default = None, ge = 0, le = 2**31 - 1)
     engine_gpu_memory_utilization: Optional[float] = Field(default = None, ge = 0.05, le = 0.99)
@@ -1553,6 +1577,26 @@ def get_hugging_face_cache(
     current_subject: str = Depends(get_current_subject),
 ) -> HuggingFaceCacheResponse:
     return _hugging_face_cache_response()
+
+
+@_owner_settings_router.get("/projects-home", response_model = ProjectsHomeResponse)
+def get_projects_home(current_subject: str = Depends(get_current_subject)) -> ProjectsHomeResponse:
+    return ProjectsHomeResponse(**get_projects_home_status())
+
+
+@_owner_settings_router.put("/projects-home", response_model = ProjectsHomeResponse)
+def update_projects_home(
+    payload: ProjectsHomePayload,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+) -> ProjectsHomeResponse:
+    require_ui_session(via_api_key)
+    try:
+        return ProjectsHomeResponse(**set_projects_home(payload.projects_home))
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
 
 @_owner_settings_router.put("/hugging-face-cache", response_model = HuggingFaceCacheResponse)
@@ -5013,6 +5057,80 @@ def update_keyless_api_access(
     return _keyless_api_access_response(request)
 
 
+class CorsBlockedOrigin(BaseModel):
+    origin: str
+    since: float
+    last_seen: float
+
+
+class CorsOriginsPayload(BaseModel):
+    add: list[StrictStr] = []
+    remove: list[StrictStr] = []
+    allow_loopback: Optional[StrictBool] = None
+
+
+class CorsOriginsResponse(BaseModel):
+    restricted: bool
+    origins: list[str]
+    allow_loopback: bool
+    env_origins: list[str]
+    env_allow_loopback: bool
+    blocked: list[CorsBlockedOrigin]
+
+
+def _require_ui_session_for_cors(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
+    if via_api_key:
+        raise HTTPException(
+            status_code = 403,
+            detail = "Allowed web origins can only be changed from the Unsloth UI.",
+        )
+
+
+def _cors_origins_response(request: Request) -> CorsOriginsResponse:
+    origins, allow_loopback = cors_settings.saved_settings()
+    return CorsOriginsResponse(
+        restricted = bool(getattr(request.app.state, "cors_restricted", False)),
+        origins = list(origins),
+        allow_loopback = allow_loopback,
+        env_origins = cors_settings.env_origins(),
+        env_allow_loopback = cors_settings.env_allow_loopback(),
+        blocked = [CorsBlockedOrigin(**item) for item in cors_settings.blocked_origins()],
+    )
+
+
+@_owner_settings_router.get("/cors-origins", response_model = CorsOriginsResponse)
+def get_cors_origins(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session_for_cors),
+) -> CorsOriginsResponse:
+    return _cors_origins_response(request)
+
+
+@_owner_settings_router.patch("/cors-origins", response_model = CorsOriginsResponse)
+def update_cors_origins(
+    request: Request,
+    payload: CorsOriginsPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session_for_cors),
+) -> CorsOriginsResponse:
+    try:
+        origins, allow_loopback = cors_settings.update_settings(
+            add = payload.add, remove = payload.remove, allow_loopback = payload.allow_loopback
+        )
+    except cors_settings.CorsSettingsUnavailable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code = 422, detail = str(exc))
+    logger.info(
+        "settings.cors_origins_updated subject=%s origins=%d allow_loopback=%s",
+        current_subject,
+        len(origins),
+        allow_loopback,
+    )
+    return _cors_origins_response(request)
+
+
 def _require_ui_session_for_mcp(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
     """MCP admits API keys, so a key (or a keyless caller) must not be the thing that opens it."""
     if via_api_key:
@@ -5576,6 +5694,29 @@ class MaterialPrefsPayload(BaseModel):
     scope: Optional[Literal["newChat", "chats", "all"]] = None
 
 
+class TranslateCustomModelPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    id: Annotated[str, Field(min_length = 1, max_length = 4096)]
+    name: Annotated[str, Field(max_length = 4096)]
+    variant: Optional[Annotated[str, Field(max_length = 256)]] = None
+    sizeBytes: Optional[int] = Field(None, ge = 0)
+
+
+class TranslatePrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    modelId: Annotated[str, Field(min_length = 1, max_length = 64)]
+    customModel: Optional[TranslateCustomModelPayload] = None
+
+
+class GlobalSystemPromptPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    systemPrompt: Optional[str] = None
+    systemVariables: Optional[str] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -5584,6 +5725,8 @@ class ClientPreferencesPayload(BaseModel):
     material: Optional[MaterialPrefsPayload] = None
     timeFormat: Optional[Literal["system", "12h", "24h"]] = None
     spellcheck: Optional[bool] = None
+    translate: Optional[TranslatePrefsPayload] = None
+    globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):
@@ -5608,8 +5751,13 @@ def get_client_preferences_settings(
 
 @_account_settings_router.put("/client-preferences", response_model = ClientPreferencesResponse)
 def update_client_preferences_settings(
-    payload: ClientPreferencesPayload, current_subject: str = Depends(get_current_subject)
+    payload: ClientPreferencesPayload,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> ClientPreferencesResponse:
+    # Chats and scheduled runs read this prompt: a remote key must not be able to plant it.
+    if payload.globalSystemPrompt is not None:
+        require_ui_session(via_api_key)
     changes = payload.model_dump(exclude_none = True)
     return _client_preferences_response(update_client_preferences(changes))
 
@@ -5735,6 +5883,88 @@ def delete_chat_background_settings(
     current_subject: str = Depends(get_current_subject),
 ) -> ChatBackgroundResponse:
     return _chat_background_response(clear_background())
+
+
+_TranslateText = Annotated[str, Field(max_length = MAX_TRANSLATE_HISTORY_CHARS)]
+_TranslateCode = Annotated[str, Field(max_length = 64)]
+
+
+class TranslateHistoryEntryPayload(BaseModel):
+    id: Annotated[str, Field(min_length = 1, max_length = 64)]
+    at: int = Field(ge = 0)
+    source: _TranslateText
+    output: _TranslateText
+    target: _TranslateCode
+    from_: Optional[_TranslateCode] = Field(None, alias = "from")
+    model: Optional[Annotated[str, Field(max_length = 512)]] = None
+    # The page's dedupe key: dropping it would keep every retranslation as a new row.
+    settings: Optional[_TranslateText] = None
+
+    model_config = ConfigDict(populate_by_name = True)
+
+
+class TranslateHistoryAddPayload(BaseModel):
+    entry: TranslateHistoryEntryPayload
+    removes: list[Annotated[str, Field(max_length = 64)]] = Field(
+        default_factory = list, max_length = MAX_TRANSLATE_HISTORY_ENTRIES
+    )
+
+
+class TranslateHistoryImportPayload(BaseModel):
+    entries: list[TranslateHistoryEntryPayload] = Field(max_length = MAX_TRANSLATE_HISTORY_ENTRIES)
+
+
+class TranslateHistoryResponse(BaseModel):
+    entries: list[TranslateHistoryEntryPayload]
+
+
+def _translate_history_response(entries: list[dict]) -> TranslateHistoryResponse:
+    return TranslateHistoryResponse.model_validate({"entries": entries})
+
+
+def _translate_history_entry(entry: TranslateHistoryEntryPayload) -> dict:
+    return entry.model_dump(by_alias = True)
+
+
+@_account_settings_router.get("/translate-history", response_model = TranslateHistoryResponse)
+def get_translate_history_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> TranslateHistoryResponse:
+    return _translate_history_response(get_translate_history())
+
+
+@_account_settings_router.post("/translate-history", response_model = TranslateHistoryResponse)
+def add_translate_history_settings(
+    payload: TranslateHistoryAddPayload, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(
+        add_translate_history(_translate_history_entry(payload.entry), payload.removes)
+    )
+
+
+@_account_settings_router.post("/translate-history/import", response_model = TranslateHistoryResponse)
+def import_translate_history_settings(
+    payload: TranslateHistoryImportPayload, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(
+        import_translate_history([_translate_history_entry(entry) for entry in payload.entries])
+    )
+
+
+@_account_settings_router.delete(
+    "/translate-history/{entry_id}", response_model = TranslateHistoryResponse
+)
+def delete_translate_history_entry_settings(
+    entry_id: str, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(remove_translate_history(entry_id))
+
+
+@_account_settings_router.delete("/translate-history", response_model = TranslateHistoryResponse)
+def clear_translate_history_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> TranslateHistoryResponse:
+    return _translate_history_response(clear_translate_history())
 
 
 # Backs Settings > Logs: the session log existed, but its path went only to an unseen console.

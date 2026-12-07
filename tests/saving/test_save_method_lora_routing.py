@@ -53,6 +53,8 @@ def _load(*names, **env):
         "PeftModel": type("PeftModel", (), {}),
         "_save_bare_params4bit_quant_state": lambda model: contextlib.nullcontext(),
         "_with_bare_params4bit_state_dict": lambda model, original, args, kwargs: (args, kwargs),
+        # FSDP2 adapter saves leave inference mode for DTensor params (#21419); no fixture is sharded.
+        "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
         **env,
     }
     for name in names:
@@ -206,6 +208,7 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_is_adapter_save_method",
     "_honours_safe_serialization",
     "_refuse_unsaveable_text_core",
+    "_assert_merge_has_adapter_layers",
     "_cast_state_dict_16bit",
     "_requests_float32",
     "_stamp_saved_config_float32",
@@ -214,6 +217,8 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_write_trained_gemma_rope",
     "_is_main_rank",
     "_merge_base_resolver",
+    # Inkling 2 merged_16bit routing; _gguf_packed_stub reports no fixture as packed.
+    "_inkling2_writer_saves",
 )
 _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
     {
@@ -423,6 +428,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
 
     save_model = _load(
         "unsloth_save_model",
+        "_inkling2_writer_saves",
         torch = types.SimpleNamespace(save = None),
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
@@ -518,6 +524,7 @@ def test_unsloth_save_model_guards_a_respelled_merged_4bit(spelling):
     """unsloth_save_model checked the guard before lowercasing, then merged into 4bit anyway."""
     save_model = _load(
         "unsloth_save_model",
+        "_inkling2_writer_saves",
         torch = types.SimpleNamespace(save = None),
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,

@@ -4,20 +4,24 @@
 """FLUX.3 Q / K prologue (float32 RMSNorm, RoPE, downcast) in one Triton kernel, bit-identical to the stock chain.
 
 The norm mirrors torch's CUDA ``_fused_rms_norm`` reduction order (fp16 / bf16 squares are exact in float32, so order
-alone fixes the sum); RoPE rounds each product and the sum to float32 (no FMA). Engaged per key only after a bitwise
-probe match and a timed win; anything else runs the stock lines. Off with ``UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE=0``.
+alone fixes the sum); Triton < 3.7's ``tl.sum`` takes another lane order, so there the lanes are paired explicitly. RoPE
+rounds each product and the sum to float32 (no FMA; inline PTX on NVIDIA). Engaged per key only after a bitwise probe match and a timed win;
+anything else runs the stock lines. Off with ``UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE=0``.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import threading
 import weakref
 from functools import lru_cache
 from typing import Any, Optional
 
+from .diffusion_flux2_rope import exact_rounding_ptx
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 QK_NORM_ROPE_ENV = "UNSLOTH_DIFFUSION_FLUX3_QK_NORM_ROPE"
 # registry switch; strided and ConvRot paths call the helper without the swap
@@ -38,6 +42,19 @@ def enabled() -> bool:
         (os.environ.get(env) or "1").strip().lower() not in off
         for env in (QK_NORM_ROPE_ENV, PATCH_ENV)
     )
+
+
+@lru_cache(maxsize = None)
+def explicit_lane_tree(version: Optional[str] = None) -> bool:
+    """True on Triton before 3.7 (torch 2.11 and older): its ``tl.sum`` over the 32 lane partials is not torch's order."""
+    if version is None:
+        try:
+            import triton
+            version = str(triton.__version__)
+        except Exception:  # noqa: BLE001 -- no Triton: the kernel never launches
+            return False
+    match = re.match(r"(\d+)\.(\d+)", version)
+    return bool(match) and (int(match.group(1)), int(match.group(2))) < (3, 7)
 
 
 def reference_rope(x: Any, cos: Any, sin: Any) -> Any:
@@ -72,6 +89,19 @@ def _kernel() -> Any:
     _div = libdevice.div_rn
     _add = libdevice.add_rn
 
+    # enable_fp_fusion=False is not enough: Triton 3.6's ptxas contracts the RoPE into FFMA on sm_120.
+    @triton.jit
+    def _mul_rn(a, b):
+        return tl.inline_asm_elementwise(
+            "mul.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+        )
+
+    @triton.jit
+    def _add_rn(a, b):
+        return tl.inline_asm_elementwise(
+            "add.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+        )
+
     @triton.jit(do_not_specialize = ["n_rows", "n_heads", "seq"])
     def _f3_qk_norm_rope(
         x_ptr,
@@ -91,6 +121,8 @@ def _kernel() -> Any:
         D: tl.constexpr,
         ROWS: tl.constexpr,
         G: tl.constexpr,  # warps of torch's row kernel that hold data: max(1, D // 128)
+        TREE: tl.constexpr,  # add the lane partials pair by pair (Triton < 3.7), not with tl.sum
+        RN: tl.constexpr,  # RoPE through inline mul.rn / add.rn (NVIDIA), plain ops on ROCm and the interpreter
     ):
         odt = out_ptr.dtype.element_ty
         pid = tl.program_id(0).to(tl.int64)
@@ -116,10 +148,27 @@ def _kernel() -> Any:
             for j in tl.static_range(4):
                 v = tl.load(vptr + j, mask = vmask, other = 0.0).to(tl.float32)
                 acc = acc + v * v
-            if g == 0:
-                total = tl.sum(acc, axis = 1)
+            if TREE:
+                # torch's warp shuffle tree: lane l adds lane l + 16, then l + 8, 4, 2, 1
+                lo, hi = tl.split(tl.permute(tl.reshape(acc, [ROWS, 2, 16]), [0, 2, 1]))
+                part = lo + hi
+                lo, hi = tl.split(tl.permute(tl.reshape(part, [ROWS, 2, 8]), [0, 2, 1]))
+                part = lo + hi
+                lo, hi = tl.split(tl.permute(tl.reshape(part, [ROWS, 2, 4]), [0, 2, 1]))
+                part = lo + hi
+                lo, hi = tl.split(tl.permute(tl.reshape(part, [ROWS, 2, 2]), [0, 2, 1]))
+                part = lo + hi
+                lo, hi = tl.split(tl.permute(tl.reshape(part, [ROWS, 2, 1]), [0, 2, 1]))
+                part = tl.reshape(lo + hi, [ROWS])
+                if g == 0:
+                    total = part
+                else:
+                    total = total + part
             else:
-                total = total + tl.sum(acc, axis = 1)
+                if g == 0:
+                    total = tl.sum(acc, axis = 1)
+                else:
+                    total = total + tl.sum(acc, axis = 1)
         rstd = _rsqrt(_add(_div(total, D * 1.0), eps))
         w = tl.load(w_ptr + cols).to(tl.float32)
         wp = tl.load(w_ptr + partner).to(tl.float32)
@@ -128,7 +177,12 @@ def _kernel() -> Any:
         c = tl.load(cos_ptr + s[:, None] * cos_stride + cols[None, :], mask = mask, other = 0.0)
         sn = tl.load(sin_ptr + s[:, None] * sin_stride + cols[None, :], mask = mask, other = 0.0)
         sign = tl.where((cols % 2) == 0, -1.0, 1.0)
-        y = xn * c.to(tl.float32) + (pn * sign[None, :]) * sn.to(tl.float32)
+        if RN:
+            y = _add_rn(
+                _mul_rn(xn, c.to(tl.float32)), _mul_rn(pn * sign[None, :], sn.to(tl.float32))
+            )
+        else:
+            y = xn * c.to(tl.float32) + (pn * sign[None, :]) * sn.to(tl.float32)
         tl.store(out_ptr + rows[:, None] * D + cols[None, :], y.to(odt), mask = mask)
 
     return _f3_qk_norm_rope
@@ -168,6 +222,8 @@ def launch(
             D = D,
             ROWS = _ROWS,
             G = max(1, D // 128),
+            TREE = explicit_lane_tree(),
+            RN = exact_rounding_ptx(),
             num_warps = _WARPS,
             enable_fp_fusion = False,
         )
@@ -385,9 +441,7 @@ def _fused_one(norm: Any, x: Any, rotary: Any, out_dtype: Any) -> Optional[Any]:
 def qk_norm_rope(
     attn: Any, query: Any, key: Any, value_dtype: Any, image_rotary_emb: Any, rope_fn: Any
 ) -> tuple:
-    import torch
-
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         if enabled() and image_rotary_emb is not None:
             q = _fused_one(attn.norm_q, query, image_rotary_emb, value_dtype)
             if q is not None:
@@ -561,6 +615,8 @@ __all__ = [
     "STATS",
     "enabled",
     "eligible",
+    "exact_rounding_ptx",
+    "explicit_lane_tree",
     "launch",
     "install_for_pipe",
     "is_qk_processor",

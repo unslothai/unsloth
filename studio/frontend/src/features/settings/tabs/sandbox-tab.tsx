@@ -24,8 +24,10 @@ import {
   usePermissionModeChoice,
   useSandboxCapability,
 } from "@/features/chat";
+import { FolderBrowser } from "@/features/model-picker";
 import { type TranslationKey, useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { FolderAddIcon } from "@/lib/folder-icons";
 import { ShieldIcon } from "@/lib/shield-cog-icon";
 import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
@@ -46,6 +48,7 @@ import {
 } from "../api/sandbox-isolation";
 import { isSettingsRouteAbsent } from "../api/settings-route-absent";
 import {
+  appendTrustedFolder,
   loadTrustedToolFolders,
   parseTrustedFolders,
   updateTrustedToolFolders,
@@ -1126,6 +1129,15 @@ function TrustedFoldersSection() {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -1134,6 +1146,7 @@ function TrustedFoldersSection() {
         if (!live) return;
         setSaved(folders);
         setDraft(folders.join("\n"));
+        setError(null);
       })
       .catch((loadError) => {
         if (!live || isSettingsRouteAbsent(loadError)) return;
@@ -1149,20 +1162,37 @@ function TrustedFoldersSection() {
   const unsaveable =
     saved === null || parseTrustedFolders(draft).join("\n") === saved.join("\n");
   const save = () => {
+    if (saving || unsaveable) return;
     setSaving(true);
     updateTrustedToolFolders(
       parseTrustedFolders(draft),
       t("settings.sandbox.trustedFoldersSaveError"),
     )
       .then((folders) => {
+        if (!mounted.current) return;
         setSaved(folders);
         setDraft(folders.join("\n"));
         setError(null);
       })
       .catch((saveError) => {
+        if (!mounted.current) return;
         setError(saveError instanceof Error ? saveError.message : String(saveError));
       })
-      .finally(() => setSaving(false));
+      .finally(() => {
+        if (mounted.current) setSaving(false);
+      });
+  };
+
+  const addFolder = (folder: string) => {
+    if (saving || saved === null) return;
+    const result = appendTrustedFolder(draft, folder);
+    if (result.rejected) {
+      setError(t("settings.sandbox.trustedFoldersInvalidPathError"));
+      return;
+    }
+    if (!result.added) return;
+    setDraft(result.draft);
+    if (error) setError(null);
   };
 
   return (
@@ -1170,26 +1200,73 @@ function TrustedFoldersSection() {
       <SettingsRow
         label={t("settings.sandbox.trustedFoldersLabel")}
         description={t("settings.sandbox.trustedFoldersDescription")}
-        wideControl={true}
-        below={
-          error ? <span className={cn(NOTE_CLASS, "text-destructive")}>{error}</span> : null
-        }
-      >
-        <div className="flex w-full max-w-[calc(26rem*var(--ui-space-scale,1))] flex-col items-end gap-2">
-          <Textarea
-            value={draft}
-            disabled={saving}
-            spellCheck={false}
-            aria-label={t("settings.sandbox.trustedFoldersLabel")}
-            placeholder={t("settings.sandbox.trustedFoldersPlaceholder")}
-            onChange={(event) => setDraft(event.target.value)}
-            className="font-mono text-xs"
-          />
-          <Button variant="outline" size="sm" disabled={saving || unsaveable} onClick={save}>
+        className="pb-2"
+      />
+      <div className="flex flex-col gap-2 pb-3">
+        <Textarea
+          value={draft}
+          disabled={saving || saved === null}
+          fieldSizing="fixed"
+          rows={3}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          aria-label={t("settings.sandbox.trustedFoldersLabel")}
+          placeholder={t("settings.sandbox.trustedFoldersPlaceholder")}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            if (error) setError(null);
+          }}
+          className="scroll-rounded max-h-[calc(240px*var(--ui-space-scale,1))] resize-y font-mono text-xs md:text-xs"
+          data-testid="trusted-folders-input"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving || saved === null}
+            onClick={() => setBrowserOpen(true)}
+            data-testid="trusted-folders-browse"
+          >
+            <HugeiconsIcon
+              icon={FolderAddIcon}
+              strokeWidth={1.75}
+              data-icon="inline-start"
+              className="size-3.5"
+            />
+            {t("settings.sandbox.trustedFoldersAdd")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving || unsaveable}
+            onClick={save}
+            data-testid="trusted-folders-save"
+          >
             {saving ? t("common.saving") : t("common.save")}
           </Button>
         </div>
-      </SettingsRow>
+        {error ? (
+          <p
+            role="alert"
+            className="break-words text-xs text-destructive"
+            data-testid="trusted-folders-error"
+          >
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <FolderBrowser
+        open={browserOpen}
+        onOpenChange={setBrowserOpen}
+        onSelect={addFolder}
+        title={t("settings.sandbox.trustedFoldersChooseTitle")}
+        confirmLabel={t("settings.sandbox.trustedFoldersAdd")}
+        showModelHints={false}
+        acceptUnbrowsable={true}
+      />
     </SettingsSection>
   );
 }

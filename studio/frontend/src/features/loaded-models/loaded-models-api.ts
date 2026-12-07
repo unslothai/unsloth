@@ -221,8 +221,14 @@ async function ejectServingRow(entry: LoadedModelEntry): Promise<EjectOutcome> {
     checkpoint,
   );
   if (!decision.proceed) return { status: "declined" };
-  const servedCheckpoints = async () =>
-    (await bounded(getInferenceStatus)).serving_checkpoints ?? [];
+  // Unloading a twin drops the quant from the survivor's name, so list both forms.
+  const servedCheckpoints = async () => {
+    const status = await bounded(getInferenceStatus);
+    return (status.serving_checkpoints ?? []).flatMap((name, i) => {
+      const quant = status.serving_quants?.[i];
+      return quant ? [name, `${name}:${quant}`] : [name];
+    });
+  };
   const { unloadedAliases, stillResident } = await ejectChatModel(checkpoint, {
     // Never the active model: that row has no servingCheckpoint.
     readResident: async () => null,

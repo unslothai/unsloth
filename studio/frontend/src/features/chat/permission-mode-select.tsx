@@ -3,7 +3,7 @@
 
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import type { ComponentType } from "react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -54,7 +54,9 @@ import {
   useSandboxSetupDialogStore,
 } from "./sandbox-setup-dialog";
 import {
+  loadDefaultPermissionMode,
   type PermissionMode,
+  settingsPermissionMode,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 
@@ -268,7 +270,7 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
           <span className="min-w-0">{t("settings.sandbox.levelPickerTitle")}</span>
           <DropdownMenuPrimitive.Item
             // my-0!: drops the menu item margin so it lines up with the question.
-            className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
+            className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground shadow-none! underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
             onSelect={() => openExternalLink(SANDBOX_DOCS_URL)}
           >
             {t("settings.sandbox.learnMore")}
@@ -407,8 +409,15 @@ export function useActivePermissionMode() {
 }
 
 export function usePermissionModeChoice() {
-  const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
-  const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
+  const { fullAccessAllowed } = useAccountPermissionMode();
+  const saved = useSyncExternalStore(
+    useChatRuntimeStore.subscribe,
+    loadDefaultPermissionMode,
+    loadDefaultPermissionMode,
+  );
+  const live = useChatRuntimeStore((s) => s.permissionMode);
+  const permissionMode = settingsPermissionMode(live, saved, fullAccessAllowed);
+  const setPermissionMode = useChatRuntimeStore((s) => s.setDefaultPermissionMode);
   const [confirmOpen, setConfirmOpen] = useState(false);
   return {
     permissionMode,
@@ -485,8 +494,9 @@ export function FullAccessConfirmContent({
         ))}
       </ul>
       <p className="text-pretty text-xs leading-relaxed text-muted-foreground">
-        Risks include data loss or exposure and prompt injection. You can turn this off
-        anytime.{" "}
+        Terminal commands use a chat-specific home directory. GitHub CLI commands
+        can use your existing login when you ask. Risks include data loss or
+        exposure and prompt injection. You can turn this off anytime.{" "}
         <button
           type="button"
           className="cursor-pointer text-foreground underline underline-offset-2"
@@ -623,7 +633,7 @@ export function PermissionModeComposerPill({
           className="composer-pill-btn composer-pill-permissions"
           data-pill-label={active.label}
           aria-label="Permission level for tool calls"
-          title={`${active.label}: ${active.description}`}
+          title="Change permissions"
         >
           <span className="composer-pill-glyph">
             <ActiveIcon className="size-[calc(15px*var(--ui-space-scale,1))]" strokeWidth={2} />

@@ -31,12 +31,14 @@ import {
 } from "@/features/settings/api/remote-access-state";
 import { isTauri } from "@/lib/api-base";
 import { cn } from "@/lib/utils";
-import { HomeWifiIcon, QrCode01Icon } from "@hugeicons/core-free-icons";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { SettingsRow } from "./settings-row";
+import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
 type RemoteAccessOperation = "start" | "stop" | "restart" | "auto";
@@ -72,7 +74,7 @@ function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
   const owner = status?.managedBy ? OWNER_LABEL[status.managedBy] : null;
   return (
     <output
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground"
       aria-live="polite"
     >
       <span
@@ -124,7 +126,7 @@ function StatusMessage({
   return (
     <p
       className={cn(
-        "border-t border-border/60 px-4 py-2.5 text-xs leading-snug",
+        "py-1.5 text-xs leading-snug",
         destructive ? "text-destructive" : "text-muted-foreground",
       )}
     >
@@ -145,7 +147,7 @@ function RemoteUrlPanel({
     return null;
   }
   return (
-    <div className="flex flex-col gap-1.5 border-t border-border/60 p-4">
+    <div className="flex flex-col gap-1.5 py-3">
       <div className="flex items-center justify-between gap-3">
         <span className="text-sm font-medium text-foreground">
           {highlight ? "New remote URL" : "Remote URL"}
@@ -341,32 +343,15 @@ export function RemoteAccessSection() {
           : "Start";
 
   return (
-    <section
-      data-settings-label="Remote access"
-      className="overflow-hidden rounded-xl border border-border/70"
+    <SettingsSection
+      title="Remote access"
+      badge={<AccessStatus status={status} />}
     >
-      <div className="flex items-start justify-between gap-4 bg-muted/30 p-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="flex size-8 shrink-0 items-center justify-center icon-disc">
-            <HugeiconsIcon
-              icon={HomeWifiIcon}
-              className="size-4 text-foreground"
-            />
-          </div>
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="settings-heading text-base font-semibold font-heading">
-                Remote access
-              </h2>
-              <AccessStatus status={status} />
-            </div>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Use Unsloth and its APIs from other devices over a secure,
-              temporary Cloudflare URL.
-            </p>
-          </div>
-        </div>
-        <div className="mt-[calc(var(--text-base)*0.372)] flex shrink-0 items-center gap-2">
+      <SettingsRow
+        label="Cloudflare URL"
+        description="Use Unsloth and its APIs from other devices over a secure, temporary Cloudflare URL."
+      >
+        <div className="flex shrink-0 items-center gap-2">
           {stopAction ? (
             <Button
               type="button"
@@ -382,13 +367,25 @@ export function RemoteAccessSection() {
             type="button"
             size="sm"
             variant={stopAction ? "outline" : "dark"}
+            className="gap-1.5"
             onClick={stopAction ? stop : start}
             disabled={actionDisabled}
           >
+            {stopAction ? (
+              <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+            ) : null}
             {actionLabel}
+            {stopAction ? null : (
+              <HugeiconsIcon
+                icon={ChevronRightStandardIcon}
+                strokeWidth={2}
+                // Trims the glyph's ~5px side bearing.
+                className="-mx-1 size-3.5"
+              />
+            )}
           </Button>
         </div>
-      </div>
+      </SettingsRow>
 
       <StatusMessage
         message={remoteAccessErrorMessage(status?.error)}
@@ -397,21 +394,19 @@ export function RemoteAccessSection() {
       <StatusMessage message={blockMessage} />
       <RemoteUrlPanel url={status?.url ?? null} highlight={highlightNewUrl} />
 
-      <div className="border-t border-border/60 px-4 py-1">
-        <RemotePasswordRow status={status} onDone={refreshStatus} />
+      <RemotePasswordRow status={status} onDone={refreshStatus} />
 
-        <SettingsRow
-          label="Start automatically"
-          description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
-        >
-          <Switch
-            checked={status?.autoStart ?? false}
-            disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
-            onCheckedChange={setAutoStart}
-            aria-label="Start automatically"
-          />
-        </SettingsRow>
-      </div>
-    </section>
+      <SettingsRow
+        label="Start automatically"
+        description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
+      >
+        <Switch
+          checked={status?.autoStart ?? false}
+          disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
+          onCheckedChange={setAutoStart}
+          aria-label="Start automatically"
+        />
+      </SettingsRow>
+    </SettingsSection>
   );
 }
