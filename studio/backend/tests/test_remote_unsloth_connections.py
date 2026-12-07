@@ -46,7 +46,6 @@ _FRAMES = [
 
 def _remote_handler(peer_handshake):
     class _Remote(Peer):
-        # Named apart from the attribute: a class body cannot read a name it assigns itself.
         handshake = peer_handshake
 
         def do_GET(self) -> None:  # noqa: N802
@@ -724,7 +723,6 @@ def test_an_api_key_in_the_query_string_gets_no_saved_key_pass(monkeypatch):
     key = ri.API_KEY_PREFIX + "abc"
     assert not ri._caller_may_use_saved_key(plain, key)
     assert ri._caller_may_use_saved_key(plain, "eyJhbGciOiJIUzI1NiJ9.session")
-    # Auth strips the bearer, so padding must not turn a key into a session.
     padded = ui_request(path, extra = {"authorization": "Bearer   " + key})
     assert not ri._caller_may_use_saved_key(padded, None)
     assert not ri._caller_may_use_saved_key(plain, None)

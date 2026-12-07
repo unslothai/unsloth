@@ -7178,7 +7178,6 @@ export function createOpenAIStreamAdapter(
               ...(providerSupportsPreserveThinking(externalProvider?.providerType)
                 ? { preserve_thinking: runtime.preserveThinking }
                 : {}),
-              // Stop posts this id; the relay must answer to it, or only the dropped fetch stops a remote run.
               ...(externalProvider?.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
                 ? { cancel_id: cancelId }
                 : {}),

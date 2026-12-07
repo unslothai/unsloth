@@ -347,7 +347,6 @@ export function rejectsAssistantPrefill(
   return providerType != null && PREFILL_REJECTING_PROVIDERS.has(providerType);
 }
 
-/** Mirrors `CONTINUATION_FLAG_PROVIDERS` in external_provider.py; these resume token-exactly. */
 const EXACT_RESUME_PROVIDERS = new Set(["vllm", "llama_cpp", "unsloth_studio"]);
 
 export function resumesExactly(providerType: string | undefined): boolean {

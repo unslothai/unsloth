@@ -175,7 +175,6 @@ def test_a_client_function_catalog_still_reaches_the_peer() -> None:
     _, chat, _ = _plain_chat(_REMOTE, tools = [fn])
     assert [t["function"]["name"] for t in chat["tools"]] == ["lookup"]
     assert "enabled_tools" not in chat
-    # An explicit false would let a peer launched with --enable-tools run its own loop instead.
     assert "enable_tools" not in chat
 
 

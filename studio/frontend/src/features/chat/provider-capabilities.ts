@@ -1449,7 +1449,6 @@ export function getExternalReasoningCapabilities(
     case "vllm":
     case "llama_cpp":
       return catalogCapabilities(normalizedProvider, normalizedModel, true) ?? withEnableThinkingStyle();
-    // The peer serves its models through llama.cpp and takes the same thinking controls.
     case REMOTE_UNSLOTH_PROVIDER_TYPE:
       return catalogCapabilities("llama_cpp", normalizedModel, true) ?? withEnableThinkingStyle();
     case "openai":

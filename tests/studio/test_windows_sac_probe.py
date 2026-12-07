@@ -1530,7 +1530,6 @@ def test_the_streamed_turns_opt_into_the_tool_control_frames(s, monkeypatch):
         REPO_ROOT / "studio" / "backend" / "core" / "inference" / "sse_control_frames.py"
     )
     assert 'UI_EVENTS_HEADER = "X-Unsloth-Events"' in control_frames
-    # One spelling only: a route-level re-alias let the two drift apart.
     assert "UI_STREAM_EVENTS_HEADER" not in backend
     chat_api = (
         REPO_ROOT / "studio" / "frontend" / "src" / "features" / "chat" / "api" / "chat-api.ts"

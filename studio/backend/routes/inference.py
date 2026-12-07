@@ -3957,7 +3957,6 @@ def _request_may_use_saved_provider_key(request: Any) -> bool:
 
 
 def _caller_may_use_saved_key(request: Any, query_token: Optional[str] = None) -> bool:
-    """Judged on the credential the route authenticated with, picked as its auth picks it."""
     from types import SimpleNamespace
 
     from utils.keyless_api_access import APPROVED_DUMMY_BEARERS
@@ -3968,7 +3967,6 @@ def _caller_may_use_saved_key(request: Any, query_token: Optional[str] = None) -
     if not credential or credential in APPROVED_DUMMY_BEARERS:
         return False
     if not credential.startswith(API_KEY_PREFIX):
-        # Auth accepted it and it is no API key, so it is a sign-in session.
         return True
     return _request_may_use_saved_provider_key(
         SimpleNamespace(headers = {"authorization": f"Bearer {credential}"})
@@ -24563,7 +24561,6 @@ async def confirm_tool_call(
     )
     if not matched:
         if full_access and request.approval_id in remote_unsloth._pending_approvals:
-            # The UI would save it as this chat's grant, and the next turn runs locally on it.
             raise HTTPException(
                 status_code = 403,
                 detail = "Full access cannot be granted to a remote Unsloth from this machine; "
@@ -24619,7 +24616,6 @@ async def tool_approval_status(
 async def _forward_remote_approval_call(
     approval_id, path: str, request, http_request
 ) -> Optional[dict]:
-    # The peer's saved key answers for it, so only callers allowed to use saved keys may forward.
     if not _caller_may_use_saved_key(http_request):
         return None
     try:
@@ -33147,7 +33143,6 @@ async def _proxy_to_external_provider(
         and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
         and studio_tool_loop
         and _ui_events
-        # Local files, memory or compaction keep a chat local: a chat never mixes the two.
         and not payload.rag_scope
         and not payload.sandbox_attachments
         and not _memory_tool_requested(payload)
@@ -33155,7 +33150,6 @@ async def _proxy_to_external_provider(
         and not payload.compact_context
         # The peer authenticates as the owner, so a managed account's tools would share its sandbox.
         and not (saved_provider_snapshot or {}).get("shared_by_owner")
-        # A peer refuses Full access and Sandbox Low from an API key unless its owner opted in.
         and not payload.bypass_permissions
         and payload.permission_mode != "full"
         and payload.sandbox_level != "low"
@@ -34116,11 +34110,9 @@ def _relay_to_remote_unsloth(
 ) -> StreamingResponse:
     body = remote_unsloth.relay_body(payload, model)
     offered = body.get("enabled_tools")
-    # The UI arms it by flag, not by name; the peer offers it on either.
     deep_research = (
         offered is None or "deep_research" in offered or bool(payload.deep_research_armed)
     )
-    # Stop also posts this to the peer, so a stream without one still gets an id to cancel by.
     remote_cancel_id = body.setdefault("cancel_id", uuid.uuid4().hex)
     from utils.current_date_prompt_settings import (
         CURRENT_DATE_TIMEZONE_HEADER,
@@ -34156,7 +34148,6 @@ def _relay_to_remote_unsloth(
         remote_unsloth.remember_approval(approval_id, account_id, base_url, headers)
 
     async def _stream():
-        # Closing the upstream request is the remote's Stop, so a local cancel only has to end this.
         gen = _stop_on_cancel(
             remote_unsloth.stream_remote_chat(
                 _external_http_client(), base_url, headers, body, client._stream_timeout
@@ -34179,7 +34170,6 @@ def _relay_to_remote_unsloth(
                         sent_done = True
             if not sent_done:
                 if not cancel_event.is_set():
-                    # A peer always ends with [DONE]; a clean close before it means the run died there.
                     error = {"error": {"message": _REMOTE_CUT_SHORT, "type": "upstream_error"}}
                     api_monitor.fail(monitor_id, _REMOTE_CUT_SHORT)
                     yield "data: " + json.dumps(error) + "\n\n"
@@ -35044,7 +35034,6 @@ def _external_cancel_event(request: Request) -> threading.Event:
 
 
 def _ui_stream_events_enabled(request: Optional[Request]) -> bool:
-    """Opt-in for UI control frames, which ride a header since they break strict OpenAI clients."""
     if request is None:
         return False
     # A compat route delegating to chat decides, since only it knows whether it relays them.
@@ -40684,7 +40673,6 @@ def _thread_has_saved_compaction(thread_id: Optional[str]) -> bool:
     from core.rag import conversation_archive
 
     try:
-        # The archive is written only by a local fit or /compact, never by a relayed turn.
         return bool(cloud_compaction.thread_has_summaries(str(thread_id))) or bool(
             conversation_archive.has_archive(str(thread_id))
         )
@@ -40697,7 +40685,6 @@ def _sandbox_has_user_files(session_id: Optional[str]) -> bool:
         return False
     from core.inference.tools import session_runs_in_user_folder
 
-    # A chosen project folder is where its files belong, even before the first one exists.
     if session_runs_in_user_folder(session_id):
         return True
     try:
@@ -41066,7 +41053,6 @@ async def create_sandbox_download_link(
     try:
         await run_in_threadpool(_sandbox_regular_file, session_id, filename)
     except HTTPException as exc:
-        # The file route fetches a remote run's files, so its links are issued too.
         if exc.status_code != 404 or not remote_unsloth.ran_remotely(
             session_id, current_account_id()
         ):
@@ -41152,7 +41138,6 @@ async def serve_sandbox_file(
     except HTTPException as exc:
         if exc.status_code != 404 or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
             raise
-        # A UI-issued download link stands for the UI; any other caller needs saved-key rights.
         if download_token is None and not _caller_may_use_saved_key(request, token):
             raise
 

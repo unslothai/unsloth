@@ -646,7 +646,6 @@ def get_base_url(provider_type: str) -> str | None:
 
 
 def provider_runs_local_tools(provider_type: str | None) -> bool:
-    """True when the provider carries tool schemas and results, which need not run here."""
     # isinstance: a list/dict from the body would raise TypeError (500 instead of 400).
     if not isinstance(provider_type, str):
         return False

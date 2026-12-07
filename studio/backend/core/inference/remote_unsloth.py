@@ -89,7 +89,6 @@ async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dic
         response = await _peer_request(http, "GET", handshake_url(base_url), headers = headers)
         runs = response.status_code == 200 and handshake_runs_tools(response.json())
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-        # Anything else is our bug; catching it here would hide it.
         runs = False
     for stale in [k for k, (at, _) in _probe_cache.items() if now - at >= _PROBE_TTL_S]:
         _probe_cache.pop(stale, None)
@@ -150,15 +149,12 @@ def relay_sse_line(
         on_approval(approval_id)
     wrapped = payload.get("_toolEvent")
     events = (payload, wrapped) if isinstance(wrapped, dict) else (payload,)
-    # Its handoff starts a run on this machine, so only a turn that offered the tool may make one.
     if not deep_research and any(e.get("tool_name") == "deep_research" for e in events):
         return ""
     changed = False
     for event in events:
-        # Browser actions drive this machine's tab, so none from a peer get through.
         if event.pop("browser_action", None) is not None:
             changed = True
-        # An MCP App view loads from this machine's MCP servers, which the peer's may not be.
         result = event.get("result")
         if isinstance(result, str) and MCP_UI_SENTINEL in result:
             event["result"] = _drop_mcp_ui(result)
@@ -237,7 +233,6 @@ async def forward_approval_call(
 async def cancel_remote_run(
     http: httpx.AsyncClient, base_url: str, headers: dict, cancel_id: str
 ) -> None:
-    """Best effort: a proxy or tunnel can keep the upstream open after this side closes it."""
     try:
         await _peer_request(
             http,
@@ -265,8 +260,6 @@ def cancel_remote_run_soon(
     task.add_done_callback(_cancel_tasks.discard)
 
 
-# account -> session_id -> {base URL: headers}; several peers per chat, so switching peers mid
-# chat leaves earlier files reachable, and per account so one account never evicts another's.
 _REMOTE_SESSIONS_MAX = 512
 _PEERS_PER_SESSION = 4
 _REMOTE_FILE_MAX_BYTES = 64 * 1024 * 1024
@@ -289,12 +282,10 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
     return session_id in _remote_sessions.get(account_id, {})
 
 
-# Marks a lookup from a peer, so two Studios relaying to each other never bounce a miss.
 PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
 
 
-# Every peer request goes through _peer_request or _peer_stream: follow_redirects=False keeps a
-# peer from redirecting our Authorization header to another host.
+# follow_redirects=False: a peer must not redirect our Authorization header to another host.
 def _peer_transport(headers: dict, json_body: Any, params: Optional[dict], timeout: Any) -> dict:
     kwargs: dict = {"headers": headers, "timeout": timeout, "follow_redirects": False}
     if json_body is not None:

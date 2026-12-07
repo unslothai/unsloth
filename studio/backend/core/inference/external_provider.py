@@ -2139,12 +2139,10 @@ class ExternalProviderClient:
         if peer_reports_generation:
             headers[UI_EVENTS_HEADER] = "1"
             if not tools:
-                # The header admits the peer's launcher tool default; tools reach it only through the
-                # relay. A peer launched with --enable-tools overrides the flag, not an empty allow-list.
+                # A peer launched with --enable-tools overrides the flag, not an empty allow-list.
                 body["enable_tools"] = False
                 body["enabled_tools"] = []
-            # With a tools catalog the flag stays unset: an explicit false lets --enable-tools run the
-            # peer's own loop instead of returning tool_calls, and the catalog already bars the default.
+            # With a catalog, leave the flag unset: an explicit false lets --enable-tools run the peer's loop.
             for field, value in (
                 ("enable_thinking", enable_thinking),
                 ("reasoning_effort", reasoning_effort),
