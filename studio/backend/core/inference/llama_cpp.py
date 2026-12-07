@@ -4970,9 +4970,7 @@ _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
-# Qwen3.8-Flash-Next (qwen4exp, not Qwen4) spilled onto the expert cache: q8_0 KV at the f16 Auto context
-# decoded 18% faster at depth 0 and no slower at 16K / 64K than f16 (RTX 4090, UD-Q2_K_XL), and it keeps
-# that context where f16 caps it for a larger micro-batch. "off" restores the f16 plans.
+# Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
 _FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
 _FLASHNEXT_CACHE_KV_TYPE = "q8_0"
 # unslothai/llama.cpp#501 (first shipped in b13029-mix-3d14997): CUDA sparse FA decode over a q8_0 KV
@@ -21280,8 +21278,6 @@ class LlamaCppBackend:
         )
 
     def _flashnext_cache_kv_applies(self, model_path: Optional[str]) -> bool:
-        """A qwen4exp model outside the Qwen4 family (Qwen3.8-Flash-Next) whose spilled experts take the expert
-        cache (_moe_cache_all_moe, UNSLOTH_MOE_CACHE not off): it steps its Auto KV cache to q8_0."""
         if _moe_switch(_FLASHNEXT_CACHE_KV_ENV) == "off" or _moe_switch(_MOE_CACHE_ENV) == "off":
             return False
         arch = getattr(self, "_architecture", None)
@@ -29810,7 +29806,6 @@ class LlamaCppBackend:
                 # KV type the fit stepped to (None: unchanged); bound before the try for the except arm.
                 _kv_step_chosen: Optional[str] = None
                 _kv_step_base_types = (cache_type_kv, _scratch_cache_type_kv)
-                # Flash-Next stepped to q8_0 by _FLASHNEXT_CACHE_KV_ENV, its Auto context held at the f16 one.
                 _flashnext_kv_stepped = False
                 _flashnext_ctx_cap = 0
                 # Probed GPUs reporting total 0: a pool shared with host RAM (APU, iGPU, SoC).
@@ -32371,8 +32366,7 @@ class LlamaCppBackend:
                                                 )
                                             )
                                         if _flashnext_ctx_cap:
-                                            # The q8_0 step keeps the f16 Auto context; the halved KV goes to the expert cache.
-                                            # Read live: the raise below lifts it to replay main's f16 decision.
+                                            # Read live, not bound: the raise below lifts the cap.
                                             _spilled_moe_ctx_at = lambda _f = _spilled_moe_ctx_at: (
                                                 min(_f(), _flashnext_ctx_cap)
                                                 if _flashnext_ctx_cap
@@ -34090,7 +34084,6 @@ class LlamaCppBackend:
                             )
 
                         def _raise_gates() -> tuple[bool, bool, bool, bool]:
-                            """The expert-cache gates on the raise at the current shares (and KV type)."""
                             holds = bool(
                                 _moe_ub_switch == "auto"
                                 and _share_after is not None
@@ -34252,8 +34245,7 @@ class LlamaCppBackend:
                             _spilled_ctx_floor
                             and effective_ctx > _spilled_ctx_floor
                             and _share_before is not None
-                            # A stepped KV cache paid for this context, so the raise may not take it back;
-                            # the Flash-Next step kept the f16 context, so it is re-judged below.
+                            # A stepped KV cache paid for this context; only a Flash-Next step is re-judged below.
                             and (_kv_step_chosen is None or _flashnext_kv_stepped)
                             # The cache serves the experts: a context cap buys no decode back.
                             and not _cache_room_rule
@@ -34380,7 +34372,6 @@ class LlamaCppBackend:
                                     else None
                                 )
                                 _full_fits = _raise_fits_now()
-                                # Main's later cache completion reads this gate at f16.
                                 _all_moe_raise_ok = _raise_gates()[3]
                                 (
                                     n_batch,
@@ -34439,7 +34430,6 @@ class LlamaCppBackend:
                                 _kept_ctx = _largest_raise_ctx()
                             if _flashnext_kv_stepped:
                                 if _kept_ctx is not None and _kept_ctx < _searched_ctx:
-                                    # The raise above, priced at q8_0, could not keep the context either: main's capped f16 plan.
                                     _kv_step_chosen = None
                                     _flashnext_kv_stepped = False
                                     logger.info(

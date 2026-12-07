@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen3.8-Flash-Next spilled onto the expert cache takes q8_0 KV at the f16 Auto context; Qwen4 keeps f16."""
-
 from __future__ import annotations
 
 import sys
@@ -72,7 +70,6 @@ def _named(
         ("qwen35moe", "unsloth/Qwen3.6-35B-A3B-GGUF", {}, False),
         ("qwen4exp", FLASH_NEXT, {"UNSLOTH_FLASHNEXT_CACHE_KV": "off"}, False),
         ("qwen4exp", FLASH_NEXT, {"UNSLOTH_MOE_CACHE": "off"}, False),
-        # No expert cache for it: the all-MoE cache gate is off.
         ("qwen4exp", FLASH_NEXT, {"UNSLOTH_MOE_CACHE_ALL": "off"}, False),
     ],
 )
