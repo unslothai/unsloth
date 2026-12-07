@@ -421,6 +421,31 @@ def test_confident_student_tail_matches_fp64(tmp_path, zoo_kernel, beta):
     assert _rel(got[1], oracle[1]) < 1e-4, (_rel(got[1], oracle[1]), _rel(want[1], oracle[1]))
 
 
+@pytest.mark.parametrize("k", [1, 2])
+def test_confident_teacher_tail_keeps_trl_floor(tmp_path, zoo_kernel, k):
+    # vLLM reports logprob 0.0 for a confident teacher token (or a support summing to 1 in fp32). The teacher's tail
+    # below 1e-7 is not in that data, so TRL floors it at 1e-7; a lower floor scales beta=1.0 reverse KL several fold.
+    import inspect
+
+    if "return_score_tail" not in inspect.signature(zoo_kernel).parameters:
+        pytest.skip(reason = "unsloth_zoo fused_linear_logprobs predates return_score_tail")
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, zoo_kernel)
+    case = _inputs(n = 40, k = 2, seed = 7)
+    ids = case["ids"][:, :k].clone()
+    ids[ids < 0] = 3
+    if k == 2:
+        ids[:, 1] = (ids[:, 0] + 1) % case["w"].shape[0]
+    t = torch.full(ids.shape, -math.log(k), dtype = torch.float64)
+    case.update(ids = ids, t = t, mask = torch.ones_like(ids, dtype = torch.bool))
+    kw = dict(beta = 1.0, tail = True)
+    want = _run(stock, case, torch.float32, **kw)
+    got = _run(head, case, torch.float32, **kw)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 1, "stock": 0}
+    assert _rel(got[0][0], want[0][0]) < 1e-4, (float(got[0][0]), float(want[0][0]))
+    assert _rel(got[1], want[1]) < 1e-4, _rel(got[1], want[1])
+
+
 def test_kill_switch_and_unsupported_inputs_run_trl_bitwise(tmp_path, zoo_kernel, monkeypatch):
     stock = _trl_copy(tmp_path, "fake_trl_stock")
     fused, head = _patched(tmp_path, zoo_kernel)

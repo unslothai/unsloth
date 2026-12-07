@@ -98,14 +98,16 @@ def _takes_tail(kernel):
 
 
 def _stable_tail(log_probs, mask):
-    # log(1 - sum p) without TRL's rounding of the sum to 1 (and its 1 - 1e-7 clamp) when the support holds ~all mass.
+    # log(1 - sum p) without TRL's rounding of the sum to 1 when one candidate holds ~all mass. Keeps TRL's
+    # 1 - 1e-7 clamp: a teacher logprob of 0.0 only bounds its tail by fp32 resolution, so a lower floor would
+    # change the objective (beta = 1.0 reverse KL several fold), not its precision.
     lp = torch.where(mask, log_probs, torch.full_like(log_probs, -math.inf))
     m, i = lp.max(dim = -1, keepdim = True)
     none = ~torch.isfinite(m)
     m = torch.where(none, torch.zeros_like(m), m)
     rest = torch.exp(lp - m).scatter(-1, i, 0.0).sum(dim = -1, keepdim = True)
-    total = -torch.expm1(m + torch.log1p(rest))
-    tail = torch.log(total.clamp_min(torch.finfo(total.dtype).tiny))
+    log_sum = torch.clamp(m + torch.log1p(rest), max = -1e-7)
+    tail = torch.log(-torch.expm1(log_sum))
     return torch.where(none, torch.zeros_like(tail), tail)
 
 
