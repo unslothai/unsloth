@@ -186,6 +186,7 @@ def _load(config: dict) -> tuple[Any, Any]:
     model.eval()
     model.requires_grad_(False)
     _truncate_dead_tail(tokenizer, model)
+    _widen_shared_table(model, dtype)
     if config.get("te_quant") == TE_QUANT_INT8_CONVROT:
         if config.get("_te_source") != "hosted":
             quantize_int8_convrot_(
@@ -427,6 +428,22 @@ def _widen_kept_tables(model: Any, kept: dict, dtype: Any) -> None:
             ):
                 continue
             param.data = param.data.to(dtype)
+
+
+def _widen_shared_table(model: Any, dtype: Any) -> None:
+    """A table left narrow (``_widen_kept_tables``) that another module still reads, the tied lm_head when the dead-tail
+    truncation is off or declined, widens to the load dtype after all: that head multiplies by the whole table."""
+    from core.inference.diffusion_te_embed_host import unwiden_rows, widens_rows
+
+    try:
+        emb = model.get_input_embeddings()
+    except Exception:  # noqa: BLE001 -- nothing was left narrow
+        return
+    if not widens_rows(emb):
+        return
+    weight = emb.weight
+    if any(p is weight for m in model.modules() if m is not emb for p in m._parameters.values()):
+        unwiden_rows(emb, dtype)
 
 
 def _decoder_layers(model: Any) -> Any:
@@ -1233,13 +1250,25 @@ def _memory_stats(device: str) -> dict:
     return stats
 
 
+def _compute_dtype(model: Any) -> Any:
+    """The encoder's compute dtype. ``model.dtype`` is its first floating parameter, the input embedding, which a
+    float32 load may leave at its stored bf16 while its rows widen (``_widen_kept_tables``)."""
+    from core.inference.diffusion_te_embed_host import WIDEN_ATTR
+
+    try:
+        widened = getattr(model.get_input_embeddings(), "__dict__", {}).get(WIDEN_ATTR)
+    except Exception:  # noqa: BLE001 -- no input embedding to ask
+        widened = None
+    return widened if widened is not None else model.dtype
+
+
 def _pack_hidden_states(model: Any, ids: Any, mask: Any) -> Any:
     """``LTX2Pipeline._get_gemma_prompt_embeds``: every hidden state stacked on a last axis, flattened. No KV cache:
     the encoder config sets ``use_cache``, which would build and hold a DynamicCache this single forward never reads."""
     import torch
 
     out = model(input_ids = ids, attention_mask = mask, output_hidden_states = True, use_cache = False)
-    return torch.stack(out.hidden_states, dim = -1).flatten(2, 3).to(dtype = model.dtype)
+    return torch.stack(out.hidden_states, dim = -1).flatten(2, 3).to(dtype = _compute_dtype(model))
 
 
 def compact_valid_rows(embeds: Any, mask: Any) -> Any:
@@ -1577,7 +1606,7 @@ def _forward_rows_streamed(
                 states[-1] = keep(last)
                 packed = torch.stack(states, dim = -1)
                 packed = packed.flatten(1, 2) if compact else packed.flatten(2, 3)
-                results[row] = (packed.to(dtype = model.dtype), mask.to("cpu"))
+                results[row] = (packed.to(dtype = _compute_dtype(model)), mask.to("cpu"))
         except BaseException as exc:  # noqa: BLE001 -- handed to the caller's thread
             error = exc
         finally:

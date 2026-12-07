@@ -339,3 +339,175 @@ def test_widen_rows_refuses_what_it_cannot_reproduce():
     assert not eh.widen_rows(wide, torch.float32)  # already float32
     assert eh.widen_rows(plain, torch.float32) and eh.widen_rows(plain, torch.float32)
     assert torch.equal(plain(torch.tensor([3, 1])), table[[3, 1]].to(torch.float32))
+
+
+@linux_only
+@pytest.mark.parametrize("head", ["tied", "dropped"])
+def test_a_tied_head_still_reading_the_table_widens_it(hosted, head):
+    """Dead-tail truncation off or declined keeps the tied lm_head, which multiplies by the whole table: it widens
+    after all (as before); once truncation dropped the head the table stays narrow."""
+    model, table = hosted()
+    emb = model.get_input_embeddings()
+    model.lm_head = torch.nn.Linear(WIDTH, VOCAB, bias = False)
+    if head == "tied":
+        model.lm_head.weight = emb.weight
+    else:
+        model.lm_head = torch.nn.Identity()
+    before = _forward(model, IDS)
+    worker._widen_shared_table(model, torch.float32)
+    if head == "tied":
+        assert not eh.widens_rows(emb) and "forward" not in emb.__dict__
+        assert emb.weight.dtype is torch.float32 and model.lm_head.weight is emb.weight
+        assert torch.equal(emb.weight, table.to(torch.float32))
+        hidden = _forward(model, IDS)[1]
+        with torch.inference_mode():
+            assert model.lm_head(hidden).dtype is torch.float32
+    else:
+        assert eh.widens_rows(emb) and emb.weight.dtype is torch.bfloat16
+    assert all(torch.equal(a, b) for a, b in zip(before, _forward(model, IDS)))
+
+
+def _tiny_gemma4_unified():
+    """transformers' own Gemma4UnifiedForConditionalGeneration, LTX-2.5's encoder config shrunk (tied head, scaled
+    embedding, sliding + full attention)."""
+    transformers = pytest.importorskip("transformers")
+    cls = getattr(transformers, "Gemma4UnifiedForConditionalGeneration", None)
+    if cls is None:
+        pytest.skip("transformers has no Gemma4UnifiedForConditionalGeneration")
+    text = dict(
+        hidden_size = WIDTH,
+        intermediate_size = 2 * WIDTH,
+        num_hidden_layers = 3,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        num_global_key_value_heads = 1,
+        head_dim = 128,
+        global_head_dim = 128,
+        vocab_size = VOCAB,
+        vocab_size_per_layer_input = VOCAB,
+        hidden_size_per_layer_input = 0,
+        sliding_window = 4,
+        layer_types = ["sliding_attention", "sliding_attention", "full_attention"],
+        attention_k_eq_v = True,
+        final_logit_softcapping = 30.0,
+        tie_word_embeddings = True,
+        pad_token_id = 0,
+        bos_token_id = 2,
+        eos_token_id = 1,
+    )
+    cfg = transformers.Gemma4UnifiedConfig(text_config = text, tie_word_embeddings = True)
+    return cls, cfg
+
+
+class _Tokenizer:
+    padding_side = "left"
+    pad_token = "<pad>"
+    eos_token = "<eos>"
+
+    def __call__(
+        self,
+        texts,
+        max_length = 8,
+        **_kw,
+    ):
+        rows = []
+        for t in texts:
+            ids = [2] + [3 + (ord(c) % (VOCAB - 3)) for c in t][: max_length - 1]
+            rows.append([0] * (max_length - len(ids)) + ids)
+        ids = torch.tensor(rows)
+        return SimpleNamespace(input_ids = ids, attention_mask = (ids != 0).long())
+
+
+@linux_only
+@pytest.mark.parametrize("truncate", ["on", "off"])
+def test_real_gemma4_unified_encoder_packs_bit_identical_float32(tmp_path, monkeypatch, truncate):
+    """The packed hidden states the worker returns: same bytes and float32 (``model.dtype`` reads the bf16 table)."""
+    import transformers
+    from accelerate import init_empty_weights
+
+    import core.inference.prequant_safetensors as ps
+    from core.inference.diffusion_te_truncate import TRUNCATE_ENV
+    from core.inference.video_ltx25 import LTX25_TE_HOSTED_FORMAT
+
+    cls, cfg = _tiny_gemma4_unified()
+    if truncate == "off":
+        monkeypatch.setenv(TRUNCATE_ENV, "0")
+    with init_empty_weights(include_buffers = False):
+        skeleton = cls(cfg)
+    names = dict(skeleton.state_dict())
+    projections = {
+        f"{prefix}.{name}"
+        for prefix, mod in skeleton.named_modules()
+        if ".layers." in prefix
+        for name in ("weight",)
+        if isinstance(mod, torch.nn.Linear)
+    }
+    torch.manual_seed(0)
+    state = {}
+    for key, meta in names.items():
+        if key == "lm_head.weight":
+            continue
+        if key in projections:
+            state[key] = torch.randint(-127, 128, tuple(meta.shape), dtype = torch.int8)
+            state[key + "_scale"] = torch.rand(meta.shape[0], 1) / 512
+        elif meta.is_floating_point():
+            state[key] = (torch.randn(tuple(meta.shape)) * 0.5).to(torch.bfloat16)
+    key = "model.language_model.embed_tokens.weight"
+    path = tmp_path / "embed.bin"
+    state[key].view(torch.int16).numpy().tofile(path)
+    state[key] = torch.from_file(
+        str(path), shared = False, size = VOCAB * WIDTH, dtype = torch.bfloat16
+    ).view(VOCAB, WIDTH)
+    ckpt = {
+        "format": LTX25_TE_HOSTED_FORMAT,
+        "metadata": {
+            "base_model_id": "org/base",
+            "scheme": "int8",
+            "quant": {"group_size": worker.CONVROT_GROUP, "linears": len(projections)},
+        },
+        "state_dict": state,
+    }
+    monkeypatch.setattr(
+        ps, "load_plain_prequant_safetensors", lambda path: dict(ckpt, state_dict = dict(state))
+    )
+    monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
+    monkeypatch.setattr(worker, "_hosted_path", lambda spec, common: "hosted.safetensors")
+    monkeypatch.setattr(
+        transformers.AutoConfig, "from_pretrained", classmethod(lambda c, *a, **k: cfg)
+    )
+    config = {
+        "repo": "org/pack",
+        "device": "cuda:0",
+        "resident": False,
+        "te_prequant": {"repo": "org/te", "filename": "te.safetensors", "base": "org/base"},
+    }
+
+    def build():
+        model = worker._load_hosted(dict(config), cls, torch.float32, {})
+        model.eval()
+        model.requires_grad_(False)
+        worker._truncate_dead_tail(_Tokenizer(), model)
+        worker._widen_shared_table(model, torch.float32)
+        return model
+
+    monkeypatch.delenv(eh.EMBED_HOST_ENV, raising = False)
+    model = build()
+    monkeypatch.setenv(eh.EMBED_HOST_ENV, "0")
+    ref = build()
+    monkeypatch.delenv(eh.EMBED_HOST_ENV)
+    emb = model.get_input_embeddings()
+    assert ref.get_input_embeddings().weight.dtype is torch.float32
+    if truncate == "on":
+        # the tied head is gone, so the table stays bf16 on its mapping and keep_on_host takes it
+        assert emb.weight.dtype is torch.bfloat16 and eh.widens_rows(emb)
+        assert model.dtype is torch.bfloat16 and worker._compute_dtype(model) is torch.float32
+        assert eh.keep_on_host(model) == VOCAB * WIDTH * 2 and eh.set_device(model, "cpu")
+    else:
+        # the tied head still reads the whole table: widened at load, as before
+        assert emb.weight.dtype is torch.float32 and not eh.widens_rows(emb)
+    inputs = _Tokenizer()(["a red fox in the snow", "hi"], max_length = 8)
+    with torch.inference_mode():
+        got = worker._pack_hidden_states(model, inputs.input_ids, inputs.attention_mask)
+        want = worker._pack_hidden_states(ref, inputs.input_ids, inputs.attention_mask)
+    assert got.dtype is torch.float32 and want.dtype is torch.float32
+    assert torch.equal(got, want)

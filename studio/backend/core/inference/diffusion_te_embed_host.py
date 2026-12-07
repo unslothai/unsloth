@@ -155,6 +155,16 @@ def widen_rows(emb: Any, compute_dtype: Any) -> bool:
         return False
 
 
+def unwiden_rows(emb: Any, dtype: Any) -> None:
+    """Undo ``widen_rows``: the table itself converts to ``dtype`` (a private copy) and the class forward is back."""
+    import torch
+
+    emb.__dict__.pop("forward", None)
+    emb.__dict__.pop(WIDEN_ATTR, None)
+    with torch.no_grad():
+        emb.weight.data = emb.weight.data.to(dtype)
+
+
 def set_device(model: Any, device: Any) -> bool:
     """Name the device the next encode computes on (rows are sent there); whether the host table is engaged."""
     try:
