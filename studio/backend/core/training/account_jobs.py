@@ -506,13 +506,11 @@ def account_is_retired() -> bool:
 
 
 def account_is_active(account: AccountContext) -> bool:
-    """Whether the account may still start work: active in auth and not retired in this process."""
     return any(entry.account_id == account.account_id for entry in job_accounts())
 
 
 @contextmanager
 def scheduled_training_fence(account: AccountContext):
-    """Mark one scheduled start so only its spawn path fences the account lifecycle."""
     token = _SCHEDULED_TRAINING_ACCOUNT.set(account)
     try:
         yield

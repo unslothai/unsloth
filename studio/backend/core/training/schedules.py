@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""When a scheduled training start runs, and the request saved for it."""
-
 from __future__ import annotations
 
 import re
@@ -17,11 +15,10 @@ _LOCAL_MINUTE = re.compile(r"^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$")
 
 
 class InvalidStartTime(ValueError):
-    """A start time or time zone that cannot produce a run time."""
+    pass
 
 
 def resolve_start_time(start_at: str, timezone: str, now_ms: int) -> int:
-    """The epoch ms a local wall-clock start runs at; raises InvalidStartTime."""
     if not _LOCAL_MINUTE.match(start_at):
         raise InvalidStartTime("Pick a valid start time.")
     try:
@@ -38,10 +35,8 @@ def resolve_start_time(start_at: str, timezone: str, now_ms: int) -> int:
 
 
 def request_payload(request: TrainingStartRequest) -> dict[str, Any]:
-    """The JSON stored encrypted for the due-time start."""
     return request.model_dump(mode = "json")
 
 
 def request_from_payload(payload: dict[str, Any]) -> TrainingStartRequest:
-    """Rebuild a stored start request; raises pydantic's ValidationError when it no longer validates."""
     return TrainingStartRequest.model_validate(payload)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Scheduled training starts: time resolution, the saved request, and the scheduler's claim."""
-
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -185,7 +183,6 @@ def test_cancelling_a_waiting_start_drops_its_request():
     assert was_pending
     assert cancelled["status"] == db.CANCELLED
     assert not payload_secret_exists(schedule["id"])
-    # A second cancel still finds the row, so the route can say it already ended.
     again, was_pending = db.cancel_pending(schedule["id"])
     assert not was_pending and again["status"] == db.CANCELLED
     assert db.cancel_pending("missing") == (None, False)
@@ -285,7 +282,6 @@ def test_create_list_and_cancel_over_http(client):
     created = response.json()
     assert created["status"] == "pending"
     assert created["modelName"] == "unsloth/Llama-3.2-1B-Instruct"
-    # Scheduling never stops the token preview; the run does that when it starts.
     assert client.prepare_calls == [(False, False)]
 
     listed = client.get("/api/train/schedules").json()
@@ -451,7 +447,6 @@ def test_deactivation_during_route_validation_misses_the_schedule(monkeypatch):
         nonlocal active
         fenced.append(scheduled_training_fence_account())
         active = False
-        # The spawn-time account fence refuses the start after validation has run.
         return SimpleNamespace(status = "error", job_id = "", message = "Failed to start training")
 
     monkeypatch.setattr(training_routes, "start_training", validating_start)

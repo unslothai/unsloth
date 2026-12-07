@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Starts a training run at the time the user scheduled it, while Studio is up."""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +24,6 @@ logger = get_logger(__name__)
 
 # Longest sleep: asyncio's clock stops while a computer sleeps, so a start due meanwhile runs at most this late.
 _POLL_SECONDS = 30.0
-# Floor after a pass that claimed nothing, so an unclaimable due start cannot spin the loop.
 _MIN_SLEEP_SECONDS = 1.0
 _STOP_GRACE_SECONDS = 5.0
 _SETTLE_ATTEMPTS = 3
@@ -38,10 +35,7 @@ _schedulers: "weakref.WeakSet[TrainingScheduleScheduler]" = weakref.WeakSet()
 
 
 def retire_account_training_schedules(account: AccountContext) -> None:
-    """The account is going away: its waiting start must not fire for a removed account.
-
-    The schedule row goes with the account's studio.db, which a retired account may no longer open,
-    so nothing is written here: job_accounts() already leaves the account out of every later pass."""
+    # job_accounts() already drops a retired account; the wake just re-polls.
     for scheduler in list(_schedulers):
         scheduler.wake()
 
@@ -60,8 +54,6 @@ def _inactive_account_result() -> tuple[str, Optional[str], Optional[str]]:
 
 
 class TrainingScheduleScheduler:
-    """One loop, one scheduled start at a time; the start itself runs the normal training route."""
-
     def __init__(self, app: Any) -> None:
         _schedulers.add(self)
         self.app = app
@@ -72,10 +64,8 @@ class TrainingScheduleScheduler:
         self._stopping = False
         self._last_account: Optional[str] = None
         self._due: Optional[int] = None
-        # Accounts whose previous process's claims have been settled by this one.
         self._reconciled: set[str] = set()
-        # Claims this process still owes a terminal write. Retried here, never released: a started
-        # run must not be able to start twice.
+        # Claims still owed a terminal write; retried, never released, so a run cannot start twice.
         self._pending_settlements: dict[
             str, tuple[AccountContext, str, Optional[str], Optional[str]]
         ] = {}
@@ -100,7 +90,6 @@ class TrainingScheduleScheduler:
             await asyncio.wait({task}, timeout = _STOP_GRACE_SECONDS)
 
     def wake(self) -> None:
-        """Re-check what is due now. Safe from any thread: sync routes run in a pool."""
         loop, event = self._loop, self._wake
         if loop is None or event is None or loop.is_closed():
             return
@@ -116,13 +105,11 @@ class TrainingScheduleScheduler:
                 claimed = await asyncio.to_thread(self._claim)
                 if claimed is not None:
                     account, schedule = claimed
-                    # Shutdown began after the claim: give it back, it runs at the next start.
                     if self._stopping:
                         await asyncio.to_thread(self._release, account, schedule)
                         return
                     await arun_as(account, self._execute(account, schedule))
                     continue
-                # Sleep until the next start is due; wake() cuts it short on any change.
                 delay = _POLL_SECONDS
                 if self._due is not None:
                     delay = min(delay, max(_MIN_SLEEP_SECONDS, (self._due - db.now_ms()) / 1000))
@@ -147,7 +134,6 @@ class TrainingScheduleScheduler:
         return accounts
 
     def _claim(self) -> Optional[tuple[AccountContext, dict]]:
-        """One pass, one read per account: claim the next due start, else note in ``_due`` when one is."""
         now = db.now_ms()
         self._due = None
         accounts = self._accounts()
@@ -157,7 +143,6 @@ class TrainingScheduleScheduler:
                 return None
             if account.account_id not in self._reconciled:
                 try:
-                    # A claim a previous process left behind never began; give it back before claiming.
                     run_as(account, db.reconcile_startup, now)
                     self._reconciled.add(account.account_id)
                 except Exception:
@@ -196,8 +181,7 @@ class TrainingScheduleScheduler:
                 status, job_id, error = db.FAILED, None, _error_text(exc)
             await self._settle(account, schedule_id, status, job_id = job_id, error = error)
         except asyncio.CancelledError:
-            # Studio stopping is not the run's failure: hand the occurrence to the next start unless
-            # the spawn had already got past the point where training is active.
+            # Shutdown is not a failure: release the claim unless the worker already spawned.
             if await asyncio.to_thread(self._training_active):
                 await self._settle(account, schedule_id, db.STARTED)
             else:
@@ -207,7 +191,6 @@ class TrainingScheduleScheduler:
     async def _start(
         self, account: AccountContext, schedule_id: str
     ) -> tuple[str, Optional[str], Optional[str]]:
-        """Run the saved request through the training route: the status, job id and error to record."""
         if await _account_inactive(account):
             return _inactive_account_result()
         payload = await asyncio.to_thread(db.get_payload, schedule_id)
@@ -305,7 +288,6 @@ class TrainingScheduleScheduler:
         for attempt in range(_SETTLE_ATTEMPTS):
             try:
                 await self._write_settlement(account, schedule_id, status, job_id, error)
-                # False means the row is already settled or released, so this process owes no more.
                 self._pending_settlements.pop(schedule_id, None)
                 return
             except Exception:

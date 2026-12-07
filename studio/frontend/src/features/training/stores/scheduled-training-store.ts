@@ -94,7 +94,6 @@ export const useScheduledTrainingStore = create<ScheduledTrainingState>()(
       try {
         await cancelTrainingSchedule(id);
         if (getAuthSessionEpoch() !== epoch) return;
-        // A list read that started before the cancel must not show the row as waiting again.
         refreshGeneration += 1;
         set((state) => ({
           schedules: state.schedules.map((schedule) =>
@@ -114,7 +113,6 @@ export const useScheduledTrainingStore = create<ScheduledTrainingState>()(
       set((state) => {
         if (!enabled) return { draftEnabled: false };
         const now = new Date();
-        // A draft left over from an earlier visit may already be in the past.
         const stale = `${state.draftDate}T${state.draftTime}` < localMinuteKey(now);
         const next = stale ? nextQuarterHour(now) : null;
         return {

@@ -294,7 +294,6 @@ export async function startFreshTrainingRun(): Promise<boolean> {
   }
 }
 
-/** Save this setup to start at `startAt`, a wall clock in `timezone`, instead of starting now. */
 export async function scheduleFreshTrainingRun(
   startAt: string,
   timezone: string,
@@ -329,7 +328,6 @@ function failFreshTrainingAttempt(
   );
 }
 
-/** Validates the setup, or cancels the attempt with the reason. */
 function freshTrainingConfigValid(attempt: FreshTrainingStartAttempt): boolean {
   const validation = validateTrainingConfig(
     attempt.config,
@@ -343,7 +341,6 @@ type PreparedFreshTrainingRun =
   | { ready: false }
   | { ready: true; token: string | null };
 
-/** The checks a fresh start makes, whether it starts now or at a later time. */
 async function preflightFreshTrainingRun(
   attempt: FreshTrainingStartAttempt,
 ): Promise<PreparedFreshTrainingRun> {
@@ -579,7 +576,6 @@ async function confirmSelectedModelRemoteCode(
   return approved || attempt.cancel();
 }
 
-/** The request the setup sends, once it still validates; null when the attempt ended instead. */
 function enterFreshTrainingTransport(
   attempt: FreshTrainingStartAttempt,
   hfToken: string | null,
@@ -647,7 +643,6 @@ async function submitScheduledTrainingRun(
     void schedules.refresh();
     throw error;
   }
-  // Nothing starts now, so the start lease is free again.
   attempt.cancel();
   toast.success(
     translate("studio.schedule.created", {

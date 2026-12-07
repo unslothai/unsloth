@@ -2772,8 +2772,7 @@ async def start_training(
     """
     from storage import training_schedules_db
 
-    # The scheduler claims its row to 'starting' before it calls this, so only a still-waiting
-    # schedule refuses a manual start.
+    # The scheduler claims its row before calling this, so only a still-waiting schedule blocks.
     if training_schedules_db.pending_schedule() is not None:
         raise HTTPException(
             status_code = 409,

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Wall-clock helpers shared by the scheduled-task dialog and scheduled training starts. */
-
 import { withTimeFormat } from "./time-format.ts";
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -50,7 +48,6 @@ export function localMinuteKey(date: Date): string {
   return `${localDateKey(date)}T${localClock(date)}`;
 }
 
-/** The next quarter hour, so a fresh start time is never already in the past. */
 export function nextQuarterHour(now: Date): { date: string; time: string } {
   const next = new Date(now);
   next.setSeconds(0, 0);
@@ -94,7 +91,6 @@ export function formatClock(time: string, locale: string): string {
   return dateFormat(locale, options).format(Date.UTC(2000, 0, 1, hour, minute));
 }
 
-/** A stored wall clock ("YYYY-MM-DDTHH:MM") in the locale's date and time. */
 export function formatLocalMinute(localMinute: string, locale: string): string {
   const [year, month, day, hour, minute] = localMinute.split(/[-T:]/).map(Number);
   const options = withTimeFormat(

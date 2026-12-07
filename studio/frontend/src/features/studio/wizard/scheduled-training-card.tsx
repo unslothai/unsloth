@@ -70,7 +70,6 @@ export function PendingScheduleCard({
   );
 }
 
-/** A scheduled start that ended without training: the row is the only record, so say what happened. */
 export function ScheduledTrainingProblemCard({
   schedule,
 }: {

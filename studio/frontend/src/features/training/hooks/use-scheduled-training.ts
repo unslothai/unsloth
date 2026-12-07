@@ -5,10 +5,8 @@ import { useEffect } from "react";
 import { isTrainingScheduleActive } from "../lib/scheduled-training";
 import { useScheduledTrainingStore } from "../stores/scheduled-training-store";
 
-// A waiting start only changes when it fires, is cancelled, or misses; none needs a fast poll.
 const REFRESH_MS = 30_000;
 
-/** Loads the account's scheduled start and keeps it current while one waits. */
 export function useScheduledTrainingLifecycle(): void {
   const refresh = useScheduledTrainingStore((state) => state.refresh);
   const hasActive = useScheduledTrainingStore((state) =>

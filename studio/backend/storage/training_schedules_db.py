@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-off scheduled training starts and their saved request, in the account's studio.db."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ from storage.studio_db import get_connection
 
 # A start still runs this long after its time; later it is missed rather than run at a surprise hour.
 START_GRACE_MS = 5 * 60 * 1000
-# Finished schedules kept so the UI can say what became of the last one.
 HISTORY_LIMIT = 5
 
 PENDING = "pending"
@@ -29,17 +26,15 @@ MISSED = "missed"
 _ACTIVE = "('pending', 'starting')"
 _TERMINAL = "('started', 'cancelled', 'failed', 'missed')"
 
-# The request is encrypted with the installation key, keyed by schedule id.
 PAYLOAD_KIND = "training_schedule_payload"
 
 
 class TrainingScheduleExists(Exception):
-    """The account already has a training start waiting or in flight."""
+    pass
 
 
 @contextmanager
 def _connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
-    """One connection: commits what the block wrote, rolls back on any exception."""
     conn = get_connection()
     try:
         if begin:
@@ -81,7 +76,6 @@ def _get(conn: sqlite3.Connection, schedule_id: str) -> Optional[dict]:
 
 
 def list_schedules() -> list[dict]:
-    """The waiting start first, then the newest finished ones."""
     with _connect("BEGIN") as conn:
         rows = conn.execute(
             "SELECT * FROM training_schedules ORDER BY"
@@ -107,7 +101,6 @@ def pending_schedule() -> Optional[dict]:
 
 
 def create_schedule(schedule: dict, payload: dict) -> dict:
-    """Store a start and its encrypted request; one waiting start per account."""
     credential_secrets.ensure_schema()
     with _connect("BEGIN IMMEDIATE") as conn:
         if (
@@ -145,7 +138,6 @@ def create_schedule(schedule: dict, payload: dict) -> dict:
 
 
 def get_payload(schedule_id: str) -> Optional[dict]:
-    """The saved start request, or None when it is missing or unreadable."""
     plaintext = credential_secrets.get_secret(PAYLOAD_KIND, schedule_id)
     if plaintext is None:
         return None
@@ -161,7 +153,6 @@ def _delete_payload(conn: sqlite3.Connection, schedule_id: str) -> None:
 
 
 def _trim(conn: sqlite3.Connection) -> None:
-    """Keep only the newest finished schedules, with any payload they somehow still hold."""
     rows = conn.execute(
         f"SELECT id FROM training_schedules WHERE status IN {_TERMINAL}"
         " AND rowid NOT IN ("
@@ -210,7 +201,6 @@ _UNCLAIM = "UPDATE training_schedules SET status = 'pending', claimed_at = NULL,
 
 
 def reconcile_startup(now: int) -> None:
-    """Settle what a previous Studio left behind: a claimed start never began, overdue ones are missed."""
     with _connect("BEGIN IMMEDIATE") as conn:
         conn.execute(f"{_UNCLAIM} WHERE status = 'starting'", (now,))
         _miss_overdue(conn, now)
@@ -224,10 +214,7 @@ def _next_pending(conn: sqlite3.Connection) -> Optional[int]:
 
 
 def poll(now: int) -> tuple[Optional[dict], Optional[int]]:
-    """One scheduler pass: claim the due start and say when the next one is due.
-
-    Reads first, so an idle pass never takes the writer lock. A row still 'starting' belongs to a
-    live claim of this process; reconcile_startup() settles the ones a previous process left."""
+    # Reads first so an idle pass never takes the writer lock; 'starting' rows are this process's live claims.
     with _connect() as conn:
         due = _next_pending(conn)
         if due is None or due > now:
@@ -249,7 +236,6 @@ def poll(now: int) -> tuple[Optional[dict], Optional[int]]:
 
 
 def release_claim(schedule_id: str) -> bool:
-    """Give a claimed start back; False when it is no longer this process's to release."""
     with _connect("BEGIN IMMEDIATE") as conn:
         cursor = conn.execute(
             f"{_UNCLAIM} WHERE id = ? AND status = 'starting'", (now_ms(), schedule_id)
@@ -264,7 +250,6 @@ def finish_claim(
     job_id: Optional[str] = None,
     error: Optional[str] = None,
 ) -> bool:
-    """Settle a claimed start; False when it was already settled or released."""
     if status not in (STARTED, FAILED, MISSED, CANCELLED):
         raise ValueError(f"not a terminal schedule status: {status}")
     with _connect("BEGIN IMMEDIATE") as conn:
@@ -276,7 +261,6 @@ def finish_claim(
 
 
 def cancel_pending(schedule_id: str) -> tuple[Optional[dict], bool]:
-    """Cancel a waiting start: the row (None when it does not exist) and whether it was still waiting."""
     with _connect("BEGIN IMMEDIATE") as conn:
         schedule = _get(conn, schedule_id)
         if schedule is None or schedule["status"] != PENDING:

@@ -433,7 +433,6 @@ export async function listTrainingSchedules(): Promise<TrainingScheduleList> {
 export async function createTrainingSchedule(
   input: TrainingScheduleInput,
 ): Promise<TrainingSchedule> {
-  // Admission runs when the start is scheduled, so this can take as long as a start.
   return runRequestWithTimeout(
     TRAINING_START_TIMEOUT_MS,
     "Training schedule request timed out",

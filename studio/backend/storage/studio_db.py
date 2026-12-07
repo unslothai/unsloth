@@ -1063,8 +1063,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_finished"
         " ON scheduled_task_runs(finished_at)"
     )
-    # A one-off training start. The request itself is encrypted in credential_secrets under
-    # training_schedules_db.PAYLOAD_KIND, so tokens never sit in this row.
+    # One-off training starts; the request (with tokens) is encrypted in credential_secrets.
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS training_schedules (

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Scheduled training starts: a saved training request that starts at a chosen local time."""
-
 from __future__ import annotations
 
 import uuid
@@ -27,7 +25,6 @@ TrainingScheduleStatus = Literal["pending", "starting", "started", "cancelled", 
 class TrainingScheduleCreate(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
-    # Wall clock in ``timezone``, as the date and time inputs give it.
     start_at: str = Field(..., max_length = 16)
     timezone: str = Field(..., min_length = 1, max_length = 64)
     request: TrainingStartRequest
@@ -49,12 +46,10 @@ class TrainingScheduleResponse(BaseModel):
 
 class TrainingScheduleList(BaseModel):
     schedules: list[TrainingScheduleResponse]
-    # Server clock, so clients time the next start from the same clock the scheduler uses.
     now: int
 
 
 def _require_ui_session(via_api_key: bool) -> None:
-    """A start may spend saved keys and load models: signed-in users only, never API keys."""
     if via_api_key:
         raise HTTPException(
             status_code = 403,
@@ -87,15 +82,14 @@ async def create_training_schedule(
     except InvalidStartTime as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
 
-    # Imported here: routes.training is the module that owns admission and it imports this router's package.
+    # Lazy: routes.training imports this package.
     from routes.training import _admit_training_request, _prepare_training_request
 
     start = payload.request.model_copy(deep = True)
     # A scheduled start is its own attempt; a stale client id would replay an earlier outcome.
     start.start_request_id = None
     try:
-        # The preview may keep running: nothing starts now. Admission still runs, so an untrainable
-        # configuration is refused when it is scheduled rather than a day later.
+        # Admission runs now so an untrainable config is refused at schedule time; the preview stays up.
         await _prepare_training_request(start, via_api_key, stop_token_preview = False)
         await _admit_training_request(start, current_subject, via_api_key)
     except HTTPException:
