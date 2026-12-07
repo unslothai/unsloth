@@ -7027,6 +7027,39 @@ def test_a_created_template_is_not_reported_as_the_model_default():
     assert backend.models["o"]["chat_template_info"]["template"] == "{{ live }}"
 
 
+def test_a_python_renderer_records_its_reasoning_controls():
+    from core.inference import mlx_inference
+
+    class _Renderer:
+        chat_template = None
+
+        def apply_chat_template(
+            self,
+            messages,
+            enable_thinking = None,
+            **kwargs,
+        ):
+            if kwargs.get("reasoning_effort") not in (None, "low", "high"):
+                raise ValueError("unsupported reasoning_effort")
+            return f"{enable_thinking}|{kwargs.get('reasoning_effort')}|{messages[-1]['content']}"
+
+    backend = mlx_inference.MLXInferenceBackend.__new__(mlx_inference.MLXInferenceBackend)
+    backend.models = {
+        "py": {"tokenizer": _Renderer(), "processor": None},
+        "jinja": {
+            "tokenizer": SimpleNamespace(chat_template = "{{ enable_thinking }}"),
+            "processor": None,
+        },
+    }
+    backend._populate_chat_template_info("py", None)
+    backend._populate_chat_template_info("jinja")
+
+    flags = backend.models["py"]["chat_template_info"]["renderer_reasoning"]
+    assert flags["reasoning_style"] == "enable_thinking_effort"
+    assert flags["reasoning_effort_levels"] == ["low", "high"]
+    assert backend.models["jinja"]["chat_template_info"]["renderer_reasoning"] is None
+
+
 def _marker_renderer(monkeypatch, marks_image):
     """Stand in for the real render: only marks_image=True reacts to an image part."""
 
@@ -9350,13 +9383,31 @@ def test_the_mlx_mcp_snapshot_is_taken_under_the_same_guard_the_gguf_count_uses(
     """The MCP handlers hold this guard across the row change and the schema-cache
     invalidation, so a snapshot outside it can pair a new row with a stale schema."""
     from routes import inference as route
+    import ast
     import inspect
 
-    body = inspect.getsource(route._mlx_count_chat_tokens)
-    assert "mcp_server_snapshot_guard" in body, "the MLX snapshot is unguarded"
-    guard = body.index("async with mcp_server_snapshot_guard():")
-    snapshot = body.index("asyncio.to_thread(cached_mcp_tools)")
-    assert guard < snapshot, "the guard must be held across the snapshot, not after it"
+    for fn in (route._mlx_count_chat_tokens, route.chat_count_tokens):
+        tree = ast.parse(inspect.getsource(fn))
+        (guard,) = (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncWith)
+            and any(
+                ast.unparse(item.context_expr) == "mcp_server_snapshot_guard()"
+                for item in node.items
+            )
+        )
+        (snapshot,) = (
+            call
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and ast.unparse(call.func) == "asyncio.to_thread"
+            and call.args
+            and ast.unparse(call.args[0]) == "cached_mcp_tools"
+        )
+        assert snapshot in ast.walk(
+            guard
+        ), "read scoped rows and the cached catalog under the same guard"
 
 
 @pytest.fixture(autouse = True)

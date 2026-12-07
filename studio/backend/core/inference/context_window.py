@@ -871,6 +871,70 @@ def clamp_compaction_headroom_ratio(value: Any) -> Optional[float]:
     return max(0.0, min(0.9, ratio))
 
 
+def _counted_overflow(
+    messages: list[dict],
+    target: int,
+    count_tokens: Callable[[list[dict]], int],
+    estimate_message: Callable[[dict], int],
+    protected_message_ids: Optional[set[int]] = None,
+) -> Optional[tuple[list[dict], int, int]]:
+    """(window, dropped, tokens) for a newest window counted over target, else None.
+
+    Older turns only add tokens, so this proves the whole history overflows without rendering it (#21257);
+    a real count, since chars per token is unbounded (whitespace tokens) and templates drop past reasoning.
+    """
+    if target <= 0:
+        return None
+    total = sum(estimate_message(m) for m in messages)
+    alive = {id(m) for m in messages}
+    span = target * 1.5
+    while span < total:
+        window, dropped = truncate_oldest_messages(
+            messages,
+            span / total,
+            protected_message_ids = protected_message_ids,
+            estimate_message = estimate_message,
+        )
+        if not dropped or not _renders_as_in_history(messages, window, alive):
+            return None
+        tokens = count_tokens(window)
+        # A filler turn the cut inserts is absent from the history; a whole prompt around one bounds its cost.
+        fillers = [m for m in window if id(m) not in alive]
+        proven = tokens - (
+            len(fillers) * count_tokens([{"role": "user", "content": "."}, fillers[0]])
+            if fillers
+            else 0
+        )
+        if proven > target:
+            return window, dropped, tokens
+        density = tokens / max(1, sum(estimate_message(m) for m in window))
+        span = max(span * 1.5, 1.25 * target / max(density, 1e-6))
+    return None
+
+
+def _renders_as_in_history(messages: list[dict], window: list[dict], alive: set[int]) -> bool:
+    """Whether every kept turn renders as in the whole history: the history's own tail, with only
+    system, developer, user or filler turns kept ahead of it. An older assistant or tool turn kept
+    without the reply after it can render more (GPT-OSS shows a call's analysis once its final is gone)."""
+    kept = 0
+    while (
+        kept < len(window)
+        and kept < len(messages)
+        and window[len(window) - 1 - kept] is messages[len(messages) - 1 - kept]
+    ):
+        kept += 1
+    return all(
+        id(m) not in alive or m.get("role") in ("system", "developer", "user")
+        for m in window[: len(window) - kept]
+    )
+
+
+def _calibrated_total(
+    total_estimate: int, window: list[dict], window_tokens: int, estimate_message
+) -> int:
+    return int(total_estimate * window_tokens / max(1, sum(estimate_message(m) for m in window)))
+
+
 def fit_rolling_context(
     messages: list[dict],
     *,
@@ -892,9 +956,20 @@ def fit_rolling_context(
 
     prompt_target = prompt_budget(context_length, max_tokens)
     fitted = list(messages)
-    initial_tokens = count_tokens(fitted)
-    current_tokens = initial_tokens
     dropped_total = 0
+    proof = _counted_overflow(
+        fitted, prompt_target, count_tokens, estimate_message, protected_message_ids
+    )
+    if proof is None:
+        initial_tokens = current_tokens = count_tokens(fitted)
+    else:
+        window, window_dropped, window_tokens = proof
+        initial_tokens = current_tokens = max(
+            prompt_target + 1,
+            _calibrated_total(
+                sum(estimate_message(m) for m in fitted), window, window_tokens, estimate_message
+            ),
+        )
 
     # Over budget: a saved boundary is branch-specific; rollback would evict a fitting chat.
     if sticky_dropped > 0 and initial_tokens > prompt_target:
@@ -919,6 +994,10 @@ def fit_rolling_context(
             "fits": current_tokens <= prompt_target,
         }
 
+    adopted = proof is not None and dropped_total == 0
+    if adopted:
+        fitted, dropped_total, current_tokens = window, window_dropped, window_tokens
+
     # Phase two: take a chunk out rather than skimming to the brim, so the boundary can stay put.
     trim_target = prompt_target
     # Keyed on the ratio, not `headroom`, which is zeroed for threadless and incognito requests that chose nothing.
@@ -933,25 +1012,54 @@ def fit_rolling_context(
         headroom = int(prompt_target * ratio) if keeps_boundary else 0
         trim_target = max(1, prompt_target - reserve_tokens - headroom)
 
-    if on_evict is not None and current_tokens > trim_target:
-        on_evict()
-    while current_tokens > trim_target:
-        keep_ratio = trim_target / max(1, current_tokens)
-        if min_bite:
-            keep_ratio = min(0.95, keep_ratio)
-        candidate, dropped = truncate_oldest_messages(
+    def _bite(total: int) -> tuple[list[dict], int]:
+        keep_ratio = trim_target / max(1, total)
+        return truncate_oldest_messages(
             fitted,
-            keep_ratio,
+            min(0.95, keep_ratio) if min_bite else keep_ratio,
             protected_message_ids = protected_message_ids,
             estimate_message = estimate_message,
         )
+
+    if on_evict is not None and current_tokens > trim_target:
+        on_evict()
+    while current_tokens > trim_target:
+        candidate, dropped = _bite(current_tokens)
         if dropped == 0:
             break
         fitted = candidate
         dropped_total += dropped
         current_tokens = count_tokens(fitted)
+    if adopted and current_tokens <= trim_target:
+        # Bites price turns by window density, which over-cuts a mixed history: refill the deepest cut that fits.
+        # Cuts snap to whole turns, so `upper` bounds the cut sizes not yet tried.
+        lo, upper = window_dropped, dropped_total
+        mid = upper - 1
+        while upper - lo > 1:
+            candidate, cut = truncate_oldest_messages(
+                messages,
+                1.0,
+                protected_message_ids = protected_message_ids,
+                min_dropped = mid,
+                estimate_message = estimate_message,
+            )
+            if cut < dropped_total:
+                tokens = count_tokens(candidate)
+                if tokens > trim_target:
+                    lo = cut
+                    mid = (lo + upper) // 2
+                    continue
+                fitted, dropped_total, current_tokens = candidate, cut, tokens
+            upper = mid
+            mid = (lo + upper) // 2
 
     if current_tokens > prompt_target:
+        if proof is not None:
+            # The rescue below keys on the real total; an extrapolated one can flip it.
+            over = _counted_overflow(
+                messages, context_length - 1, count_tokens, estimate_message, protected_message_ids
+            )
+            initial_tokens = max(initial_tokens, over[2]) if over else count_tokens(messages)
         # Stay strictly under n_ctx (llama-server refuses at it); one token over loses history and answer.
         reply_floor = min(
             max(1, context_length // _RESCUE_REPLY_FLOOR_DIVISOR),

@@ -290,14 +290,30 @@ class TestOsKillReturncode:
     """SIGKILL with no output names OOM; SIGTERM stays neutral; -11 keeps the generic fallback."""
 
     def test_sigkill_with_no_output_names_oom(self, monkeypatch):
+        import core.inference.llama_cpp as llama_cpp
+
         # Pin the platform: macOS SIGKILL wording differs (see TestMacOSLoaderFailures).
         monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: True)
         msg = _classify("", "/models/big-bf16.gguf", "local/big", -9)
         assert "signal 9" in msg
         assert "out of memory" in msg.lower()
         assert ".wslconfig" in msg
         assert "code signature" not in msg.lower()
         assert "GGUF file is valid" not in msg
+
+    def test_sigkill_on_native_linux_has_no_wsl_hint(self, monkeypatch):
+        # #21554: a native Linux OOM kill was told to edit .wslconfig.
+        import core.inference.llama_cpp as llama_cpp
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: False)
+        msg = _classify("", "/models/big-bf16.gguf", "local/big", -9)
+        assert "signal 9" in msg
+        assert "out of memory" in msg.lower()
+        assert "lower the context length" in msg
+        assert ".wslconfig" not in msg
+        assert "WSL" not in msg
 
     def test_sigterm_is_neutral_not_oom(self):
         msg = _classify("", "/models/big-bf16.gguf", "local/big", -15)

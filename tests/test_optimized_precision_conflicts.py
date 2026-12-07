@@ -160,6 +160,38 @@ def _closure(roots, defined):
     return [node for name, node in defined.items() if name in wanted]
 
 
+def _no_gguf_file_dense_switch(model_name, kwargs, **_):
+    assert not kwargs.get(
+        "gguf_file"
+    ), "a gguf_file case needs the real gguf_dense_load_goes_packed"
+    return False
+
+
+def _released_inkling2_repos():
+    """inkling2_default_load._INKLING2_RELEASED's keys, read from source: the module imports torch-backed helpers."""
+    path = Path(__file__).resolve().parents[1] / "unsloth/models/inkling2_default_load.py"
+    for node in ast.parse(path.read_text(encoding = "utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "_INKLING2_RELEASED"
+        ):
+            return set(ast.literal_eval(node.value))
+    raise AssertionError("_INKLING2_RELEASED moved out of inkling2_default_load.py")
+
+
+def _not_inkling2_default_load(
+    model_name,
+    load_in_4bit,
+    load_in_16bit = False,
+    **_,
+):
+    # #21689: the default precision pick changes only a released Inkling 2 repo; every other model keeps its flags.
+    key = str(model_name).strip().rstrip("/").lower()
+    assert key not in _released_inkling2_repos(), "an Inkling 2 case needs the real resolver"
+    return load_in_4bit, load_in_16bit
+
+
 @pytest.fixture
 def loader():
     path = Path(__file__).resolve().parents[1] / "unsloth/models/loader.py"
@@ -231,6 +263,11 @@ def loader():
         check_gguf_packed_request = _real_function(
             path.parent / "gguf_packed.py", "check_gguf_packed_request"
         ),
+        # #21593: the host-RAM switch to packed returns False without a gguf_file, and no case passes one.
+        gguf_dense_load_goes_packed = _no_gguf_file_dense_switch,
+        resolve_inkling2_default_load = _not_inkling2_default_load,
+        # Only a packed Inkling 2 pick re-pins the map, and the resolver above never picks.
+        inkling2_default_load_device_map = lambda device_map: device_map,
     )
     # #19947: from_pretrained imports its GGUF checks from unsloth/_gguf_load.py. That module needs only the stdlib,
     # so the fixture loads all of it (helpers added there later included) instead of stubbing one name at a time.

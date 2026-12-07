@@ -53,6 +53,12 @@ def _run(code: str, **env) -> str:
     return out.stdout
 
 
+@pytest.fixture(autouse = True)
+def _no_stored_verdicts(monkeypatch):
+    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
+
+
 @pytest.fixture
 def frq(monkeypatch):
     from core.inference import diffusion_fp8_row_quant as mod
