@@ -67,6 +67,7 @@ os.environ.setdefault("RAG_VEC_ANN_AUTO_INSTALL", "0")
 
 
 _TESTS_PACKAGE_BEFORE = pytest.StashKey[tuple]()
+_REPO_TESTS_INIT = os.path.realpath(os.path.join(os.path.dirname(__file__), "__init__.py"))
 
 
 def _tests_package_origin() -> str | None:
@@ -86,7 +87,13 @@ def pytest_runtest_teardown(item, nextitem):
     # children in the worker cannot import `tests.<file>`. Checked once monkeypatch has been undone.
     result = yield
     before, origin = item.stash.get(_TESTS_PACKAGE_BEFORE, (None, None))
-    if before is None or _tests_package_origin() == origin:
+    after = _tests_package_origin()
+    if (
+        before is None
+        or after == origin
+        or after is None
+        or os.path.realpath(after) == _REPO_TESTS_INIT
+    ):
         return result
     added = [p for p in sys.path if p not in before]
     sys.path[:] = [p for p in sys.path if p in before]
