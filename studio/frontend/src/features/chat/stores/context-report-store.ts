@@ -24,7 +24,6 @@ interface ContextReportRequest {
 
 export const useContextReportStore = create<{
   report: ContextReportRequest | null;
-  /** The last /context count. The header ring shows it while its token total still matches. */
   breakdown: ContextView | null;
   showContext: (threadKey: string, branch: string, checkpoint: string) => void;
   dismissContext: () => void;

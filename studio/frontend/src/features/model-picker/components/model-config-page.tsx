@@ -3806,8 +3806,7 @@ export function ModelConfigPage({
           hfToken: hfToken || null,
           nativePathToken,
           // The context Load sends, not the displayed one (which shows 32,768 before the header).
-          // On Auto, the loaded model's real context: the estimate would otherwise price the model's
-          // native window (1M tokens), which Auto never picks.
+          // On Auto, price the loaded model's real context, not its 1M native window Auto never picks.
           nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
           cacheTypeKv: runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf

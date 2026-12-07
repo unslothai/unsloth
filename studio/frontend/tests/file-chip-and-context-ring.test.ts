@@ -10,12 +10,9 @@ test("a created file opens in the Unsloth Browser on click and saves only from i
   const view = readSrc("components/assistant-ui/sandbox-files-view.tsx");
   assert.match(view, /filesOpenInBrowser\(\)/);
   assert.match(view, /openFileInBrowser\(\{/);
-  // A page opens as a chat canvas does (same frame and run rules), from its text.
   assert.match(view, /\.html\?\$\/i\.test\(file\.name\)\) \{\s*openHtmlInBrowser\(\{/);
-  // Two buttons: the chip opens, the icon saves.
   assert.match(view, /onClick=\{\(\) => void open\(\)\}[\s\S]*title=\{`Open \$\{file\.name\}`\}/);
   assert.match(view, /onClick=\{\(\) => void save\(\)\}[\s\S]*aria-label=\{`Save \$\{file\.name\}`\}/);
-  // The context menu's Open follows the click rather than saving.
   assert.match(view, /open: \(\) => void open\(\)/);
 });
 
@@ -66,7 +63,6 @@ test("/context works on a new chat and its counting stays cheap", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.doesNotMatch(thread, /context\.emptyChat/);
   const api = readSrc("features/chat/api/context-breakdown-refresh.ts");
-  // One count at a time, after the pointer rests, never while hidden or streaming, no retry loop.
   for (const guard of ["HOVER_INTENT_MS", "breakdownInFlight", "document.hidden", "failedFor === stateKey"]) {
     assert.ok(api.includes(guard), `missing ${guard}`);
   }
@@ -81,6 +77,5 @@ test("the training start overlay can be hidden without cancelling the run", () =
   assert.match(view, /onHide=\{/);
   const overlay = readSrc("features/studio/training-start-overlay.tsx");
   assert.match(overlay, /onClick=\{onHide\}/);
-  // Hiding never reaches the stop action.
   assert.doesNotMatch(overlay.slice(overlay.indexOf("onHide ?"), overlay.indexOf("onClick={onHide}")), /stopTrainingRun/);
 });

@@ -302,7 +302,6 @@ export function MemoryEstimateRow({
   reclaimableGpuBytes?: number;
   expanded: boolean;
   onExpandedChange: (next: boolean) => void;
-  /** This is the model that is loaded now: free-memory notes would only count its own VRAM. */
   loaded?: boolean;
 }) {
   const contentId = useId();
@@ -509,8 +508,7 @@ export function MemoryEstimateRow({
           </p>
         ) : null}
       </div>
-      {/* The free-memory notes compare against VRAM the loaded model itself occupies, so they say
-          nothing once it is loaded; real "exceeds" warnings still show. */}
+      {/* Muted free-memory notes count the loaded model's own VRAM; hide them. */}
       {advisory && !(loaded && advisory.tone === "muted") && (
         <p
           data-memory-advisory=""

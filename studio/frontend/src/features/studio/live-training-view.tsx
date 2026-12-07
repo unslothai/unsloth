@@ -170,7 +170,6 @@ export function LiveTrainingView(): ReactElement {
     runtime.phase === "configuring";
   const isWaitingForFirstStep =
     runtime.phase === "training" && !runtime.firstStepReceived;
-  // Hiding is per run, so the next run shows its start again.
   const overlayHidden = hiddenJobId !== null && hiddenJobId === runtime.jobId;
   const showOverlay =
     !overlayHidden &&

@@ -145,9 +145,7 @@ export const ContextUsageBar: FC<
     ringFirst?: boolean;
     /** Text width, never compacting: the ch widths assume the mono face. */
     fitContent?: boolean;
-    /** The /context split of the prompt (System, Tools, Messages, Free), shown in the hover. */
     breakdown?: ContextView | null;
-    /** Called when the details open, so the split can be counted on demand. */
     onOpen?: () => void;
   }
 > = ({ className, compactUnknownAsIcon = false, pinOnClick = false, hoverClassName, padX = 2.5, ringFirst = false, fitContent = false, breakdown = null, onOpen, ...input }) => {

@@ -807,7 +807,6 @@ test("the High popup names the missing OS sandbox and offers Install, Learn more
   const view = popup.render();
   assert.equal(view.title, "sandboxSetup.levelTitle");
   view.button("sandboxSetup.install");
-  // The manual steps (and their copy button) stay folded until asked for.
   assert.ok(view.texts.includes("sandboxSetup.manualToggle"));
   assert.ok(!view.texts.includes("sandboxSetup.stepAdmin"));
   assert.ok(!view.texts.includes("sandboxSetup.useAnyway"));
@@ -816,7 +815,6 @@ test("the High popup names the missing OS sandbox and offers Install, Learn more
   assert.deepEqual(popup.levels, ["low"]);
   assert.deepEqual(view.closes, [false]);
 
-  // The corner X closes it without choosing a level.
   const dismissed = popup.render();
   dismissed.button("sandboxSetup.close")();
   assert.deepEqual(dismissed.closes, [false]);
@@ -839,7 +837,6 @@ test("the High popup keeps the text short and folds the admin steps behind a tog
     assert.ok(!noElevation.texts.includes(step), `${step} is shown before the toggle is opened`);
   }
 
-  // Opened: the numbered steps, with the command in a box that carries its own copy button.
   const open = sandboxPopup(
     capability({ canRunSetup: false, setupAction: null, setupBlocked: "no_elevation" }),
     true,
@@ -857,7 +854,6 @@ test("the High popup keeps the text short and folds the admin steps behind a tog
   ).render();
   windows.button("sandboxSetup.windowsSetup");
   assert.ok(windows.texts.includes("sandboxSetup.limitsNote"));
-  // The click is the consent, so the only other text is that it will ask for administrator approval.
   assert.ok(windows.texts.includes("sandboxSetup.adminHint"));
   for (const gone of ["sandboxSetup.windowsNote", "sandboxSetup.consentNote", "settings.sandbox.optInLabel", "settings.sandbox.disclosure"]) {
     assert.ok(!windows.texts.includes(gone), `popup still shows ${gone}`);

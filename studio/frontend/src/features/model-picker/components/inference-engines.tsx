@@ -407,7 +407,6 @@ export function InferenceEnginePicker({
   ) {
     return null;
   }
-  // Engines are installed in Settings; with none installed and Default chosen there is nothing to pick.
   if (value === "auto" && !engines.some((engine) => engine.installed)) {
     return null;
   }

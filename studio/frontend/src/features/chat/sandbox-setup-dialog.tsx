@@ -164,7 +164,6 @@ function SandboxSetupContent({
     return () => window.clearTimeout(timer);
   }, [job, t, finish]);
 
-  // Pressing "Set up Windows sandbox" is the consent: the popup says what it allows.
   const view = sandboxSetupView({ capability, job, consent: true, loadFailed });
 
   const install = async () => {

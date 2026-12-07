@@ -203,7 +203,6 @@ async def llama_update_status(
 async def llama_update(
     current_subject: str = Depends(get_current_subject),
 ) -> LlamaUpdateActionResponse:
-    # The job thread restores the model it unloads on this loop.
     set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_update)
     return LlamaUpdateActionResponse(**action)

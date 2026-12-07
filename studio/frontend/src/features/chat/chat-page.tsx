@@ -5366,7 +5366,6 @@ export function ChatPage({
                 // Keyed like the adapter's run (resolvedThreadId || "__default"), local ids included.
                 liveThreadKey={activeThreadId ?? "__default"}
                 compactUnknownAsIcon={view.mode === "single"}
-                // A click keeps the details open until an outside click or Escape.
                 pinOnClick
                 used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
                 // A cloud model shows its catalogued window; null when the catalogue has none.
@@ -5390,7 +5389,6 @@ export function ChatPage({
                 parallelSlots={loadedParallelSlots}
                 contextBudget={loadedContextBudget}
                 estimated={contextUsage?.estimated}
-                // The last /context split, while it still describes the total the ring shows.
                 onOpen={() => void refreshContextBreakdown()}
                 breakdown={
                   contextBreakdown &&

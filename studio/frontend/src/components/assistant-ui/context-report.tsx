@@ -62,7 +62,6 @@ const ContextCard: FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
   }, []);
   useEffect(() => {
     let cancelled = false;
-    // The header ring may have counted this very state already: reuse it rather than count twice.
     const runtime = useChatRuntimeStore.getState();
     const reuse = useContextReportStore.getState().breakdown;
     const usage = runtime.contextUsage;

@@ -278,7 +278,6 @@ function ResourceRow({
 type TrainingStartOverlayProps = {
   message: string
   currentStep: number
-  /** Hides the overlay; the run is untouched. */
   onHide?: () => void
 }
 

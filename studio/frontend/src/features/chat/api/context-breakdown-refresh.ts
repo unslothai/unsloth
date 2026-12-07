@@ -8,15 +8,10 @@ import { branchSignature, readActiveBranchNow } from "../utils/refresh-context-u
 import { countContext } from "./context-breakdown";
 
 let breakdownInFlight = false;
-// The state a count last failed for; the same chat in the same state is not asked again.
 let failedFor: string | null = null;
 let hoverTimer: ReturnType<typeof setTimeout> | null = null;
 const HOVER_INTENT_MS = 250;
 
-/** Fills the header ring's System / Tools / Messages / Free split, the same count /context shows,
- *  without typing /context. Cheap by construction: it waits for the pointer to rest, runs one
- *  count at a time, skips a split that already matches the ring, a hidden tab and a streaming
- *  reply, and does not retry a chat that cannot be counted (images, audio) until it changes. */
 export function refreshContextBreakdown(): void {
   if (hoverTimer) clearTimeout(hoverTimer);
   hoverTimer = setTimeout(() => {
@@ -52,11 +47,9 @@ async function countBreakdownNow(): Promise<void> {
       () => readActiveBranchNow() ?? branch,
     );
     const view = counted && deriveContextView(counted, useChatRuntimeStore.getState().loadedContextLength);
-    // A null answer means the model or branch moved mid-count; the next look counts again.
     failedFor = null;
     if (view) useContextReportStore.getState().setBreakdown(view);
   } catch {
-    // Nothing countable (media, API model): the ring keeps its usual rows.
     failedFor = stateKey;
   } finally {
     breakdownInFlight = false;

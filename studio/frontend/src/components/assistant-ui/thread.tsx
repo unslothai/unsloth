@@ -6006,7 +6006,6 @@ const Composer: FC<{
         });
         return;
       }
-      // Works on a new chat too: the system prompt and tools are counted. Shown as a card in the thread.
       if (!overlay && !hasAttachments && isContextCommand(composerText)) {
         event.preventDefault();
         const runtime = useChatRuntimeStore.getState();

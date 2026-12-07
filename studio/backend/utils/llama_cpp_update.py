@@ -849,7 +849,7 @@ def _run_llama_phase(
         # The mtmd dictation sidecar serves Qwen3-ASR from this same llama-server out of this same tree, so a live one locks the exe on Windows and a concurrent load would start against a half-swapped install.
         model_was_active = _block_mtmd_sidecar(mtmd_guard) or model_was_active
         model_was_active = _block_prompt_upsampler(mtmd_guard) or model_was_active
-        # Restoring only follows when the whole job can: the server loop is known and the one model is restorable. Always set, so a stale snapshot from an earlier job never reloads.
+        # Always set, even to None, so a stale snapshot from an earlier job never reloads.
         if snapshot is not None and _reload_loop is None:
             snapshot = None
         _set_pending_reload(snapshot)
@@ -940,7 +940,6 @@ def _run_llama_phase(
             kept_existing = kept_existing,
             migration_applied = None if not migration_target else not migration_kept,
         )
-        # With an automatic restore queued the reload phase reports the outcome; the hint would contradict it.
         reload_hint = (
             " Reload your model to use it." if model_was_active and snapshot is None else ""
         )
@@ -1080,21 +1079,17 @@ _AUDIO_PHASE_WEIGHT = 0.3
 _RELOAD_PHASE_WEIGHT = 0.1
 _RELOAD_TIMEOUT_SECONDS = 1800
 
-# The model the llama phase unloaded so the install could be replaced, kept so the job can load it back with the same launch settings once the new build is in place. Set by _run_llama_phase, consumed by _run_reload_phase (or the failure path in _run_claimed_job).
 _reload_lock = threading.Lock()
 _pending_reload = None
-# The server's event loop, handed over by the update routes: the reload goes through the same async load path as an idle-unload restore and must run on that loop.
 _reload_loop = None
 
 
 def set_reload_loop(loop) -> None:
-    """Called by the update routes (which run on the server loop) so the job thread can schedule the reload there."""
     global _reload_loop
     _reload_loop = loop
 
 
 def _capture_reload_snapshot(backend):
-    """What it takes to put the primary GGUF model back after its server is stopped, or None when this model cannot be restored automatically (nothing loaded, other kept models, a remote or CPU-less grant)."""
     try:
         from core.inference import model_slots
         from core.inference.chat_media_swap import ChatSnapshot
@@ -1124,7 +1119,6 @@ def _capture_reload_snapshot(backend):
             launch = launch,
             model = getattr(backend, "model_identifier", None),
             context_length = getattr(backend, "_effective_context_length", None),
-            # A UI-picked model keeps its idle-unload exemption when it comes back.
             extra = {"user_loaded": bool(getattr(backend, "_loaded_by_user_action", False))},
         )
     except Exception as exc:
@@ -1150,7 +1144,6 @@ def _reload_snapshot_model(snap) -> str:
 
 
 def _reload_after_update(snap) -> Optional[str]:
-    """Load the model the update unloaded back with the same settings, on the new build. Returns None on success or the reason it could not be restored."""
     loop = _reload_loop
     if loop is None or loop.is_closed():
         return "the server loop is unavailable"
@@ -1172,7 +1165,7 @@ def _reload_after_update(snap) -> Optional[str]:
 
 
 def _run_reload_phase(set_progress) -> dict:
-    """Last phase of an update that unloaded the model: bring it back on the new build. A failed restore is not a failed update; it leaves the usual 'reload your model' message instead."""
+    """A failed restore is not a failed update: the message asks for a manual reload."""
     snap = _take_pending_reload()
     if snap is None:
         return {"skipped": True, "skip_reason": "no_model"}
@@ -1484,7 +1477,7 @@ def _finish_planning_refusal(reason: str, message: str) -> dict:
 
 
 def _restore_model_after_failed_job() -> None:
-    """A phase failed after the model was unloaded, so the reload phase never ran: put the model back (the previous install is normally still in place) and say so in the job message."""
+    """A phase failed after the model was unloaded: put it back (the previous install is normally still in place)."""
     snap = _take_pending_reload()
     if snap is None:
         return

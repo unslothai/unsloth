@@ -156,7 +156,6 @@ export function setActiveBranchReader(reader: ActiveBranchReader | null): void {
   readActiveBranch = reader;
 }
 
-/** The mounted chat's current branch, or null when none is mounted. */
 export function readActiveBranchNow(): readonly ThreadMessage[] | null {
   return readActiveBranch?.() ?? null;
 }

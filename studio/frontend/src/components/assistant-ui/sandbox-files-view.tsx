@@ -43,8 +43,6 @@ function SandboxFileRow({
     }
   }, [file.name, sessionId]);
 
-  // Clicking the file shows it in the Unsloth Browser (an .html page runs there, sandboxed); only the
-  // download icon saves it. With no browser panel to show it in, the click saves as before.
   const open = useCallback(async () => {
     if (!filesOpenInBrowser()) {
       await save();
@@ -53,7 +51,6 @@ function SandboxFileRow({
     try {
       const blob = await loadSandboxFile(sessionId, file.name);
       const shortName = file.name.slice(file.name.lastIndexOf("/") + 1);
-      // A page opens the way a chat canvas does (same frame, same run rules), from its text.
       if (/\.html?$/i.test(file.name)) {
         openHtmlInBrowser({
           key: `sandbox:${sessionId}:${file.name}`,
@@ -62,7 +59,6 @@ function SandboxFileRow({
         });
         return;
       }
-      // The backend serves every file as an opaque download, so the type comes from the name.
       const contentType = blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
       openFileInBrowser({
         blob,
