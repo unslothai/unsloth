@@ -78,7 +78,15 @@ Section
   WriteUninstaller "$EXEDIR\\un.exe"
 SectionEnd
 Section Uninstall
-  !insertmacro NSIS_HOOK_POSTUNINSTALL
+  ${{GetOptions}} $CMDLINE "/DUMP" $0
+  ${{If}} ${{Errors}}
+    !insertmacro NSIS_HOOK_POSTUNINSTALL
+  ${{Else}}
+    !insertmacro UNSLOTH_RESOLVE_HF_CACHE
+    FileOpen $1 "$EXEDIR\\resolved.txt" w
+    FileWrite $1 "$UnslothHfHub|$UnslothHfXet"
+    FileClose $1
+  ${{EndIf}}
 SectionEnd
 """
     (out / "harness.nsi").write_text(script, encoding = "utf-8")
@@ -185,6 +193,13 @@ def test_uninstall_does_not_expand_a_tilde_a_variable_introduced(harness, tmp_pa
     home, _ = _seed(tmp_path, tmp_path / "hf")
     _run(harness, "%HFX%", "/TICK", profile = str(tmp_path), HFX = "~\\hf")
     assert (home / "hub" / "models--a" / "f").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
+def test_uninstall_rejects_a_drive_relative_home(harness, tmp_path) -> None:
+    # huggingface_hub reads "X:" as X:'s current directory; "X:" + "\\hub" would be the drive root.
+    _run(harness, tmp_path.drive, "/DUMP")
+    assert (harness / "resolved.txt").read_text() == "|"
 
 
 def test_harness_compiles(harness) -> None:

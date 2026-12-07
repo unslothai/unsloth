@@ -44,6 +44,8 @@ Var DeleteHfCacheCheckboxState
     ${EndIf}
     StrCpy $0 "$0\huggingface"
   ${EndIf}
+  ; Before appending: "D:" plus "\hub" would turn a drive-relative home into the D:\ root.
+  !insertmacro UNSLOTH_NORMALIZE_PATH $0
   ReadEnvStr $UnslothHfHub HF_HUB_CACHE
   ${If} $UnslothHfHub == ""
     ReadEnvStr $UnslothHfHub HUGGINGFACE_HUB_CACHE
