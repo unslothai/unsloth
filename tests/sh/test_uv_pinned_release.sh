@@ -823,7 +823,7 @@ else
     bad "install.sh keeps the pinned uv destination ahead of ~/.local/bin"
 fi
 if grep -q '^    if \[ "\$_SETUP_UV_PINNED_OK" = true \]; then$' "$SETUP_SH" \
-   && grep -q '^        export PATH="\$HOME/.local/bin:\$PATH"$' "$SETUP_SH"; then
+   && grep -q '^        export PATH="\${HOME:+\$HOME/.local/bin:}\$PATH"$' "$SETUP_SH"; then
     ok "setup.sh does not prepend ~/.local/bin over a pinned destination"
 else
     bad "setup.sh does not prepend ~/.local/bin over a pinned destination"
