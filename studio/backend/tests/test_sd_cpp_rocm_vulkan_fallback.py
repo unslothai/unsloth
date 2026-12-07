@@ -145,8 +145,7 @@ def h3_amd_host(monkeypatch, tmp_path):
         monkeypatch.setattr(
             sd_cpp_engine.sys, "platform", "linux" if platform == "wsl" else platform
         )
-        # Linux ROCm H3 takes the mirror's Vulkan build; the ROCm ladder these tests pin is the one a host
-        # with that preference switched off (UNSLOTH_SD_CPP_H3_MIRROR_VULKAN=0) still climbs.
+        # Linux ROCm ladder tests need the mirror-Vulkan preference off unless h3_mirror opts in.
         if platform in ("linux", "wsl") and not h3_mirror:
             monkeypatch.setenv("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "0")
         monkeypatch.setattr(
@@ -3249,14 +3248,9 @@ def test_a_user_override_still_gets_the_rocm_build(
     assert host.ensured == ["rocm"], host.ensured
 
 
-# ── Linux ROCm: MiniMax-H3 takes the mirror's Vulkan build too ──
-# The pinned mirror release ships no Linux ROCm bundle either, so a ROCm request installs upstream's build, which
-# lacks the H3 patches and the adaptive token tiling a --max-vram cap needs (AMD gfx1151: capped H3 fails there).
-
-
+# Capped H3 fails on AMD gfx1151 with upstream's Linux ROCm build (no adaptive token tiling).
 @pytest.fixture
 def linux_rocm_host(monkeypatch):
-    """Linux x86_64 ROCm host with no override."""
     monkeypatch.setattr(sd_backend, "_on_windows", lambda: False)
     monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
@@ -3271,7 +3265,6 @@ def linux_rocm_host(monkeypatch):
 
 
 def test_the_pinned_mirror_release_has_linux_vulkan_but_no_linux_rocm():
-    """The premise of the Linux H3 preference: re-check it whenever DEFAULT_TAG moves."""
     inst = sd_backend._installer_module()
     names = list(inst.PINNED_RELEASE_ASSETS[inst.DEFAULT_TAG])
 
@@ -3285,7 +3278,6 @@ def test_the_pinned_mirror_release_has_linux_vulkan_but_no_linux_rocm():
 
 
 def test_linux_h3_rocm_asks_for_the_mirror_vulkan_build(linux_rocm_host):
-    """On main this answered rocm: upstream's ROCm build, without the H3 fixes or capped-VRAM token tiling."""
     assert sd_backend.h3_mirror_vulkan_preferred("rocm") is True
     assert sd_backend.h3_install_accelerator("rocm") == "vulkan"
 

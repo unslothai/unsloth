@@ -2431,9 +2431,7 @@ def mirror_vulkan_preferred(
 
 
 def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
-    """Whether a Windows or Linux ROCm request for MiniMax-H3 video takes the mirror's Vulkan build. The pinned
-    release ships no ROCm bundle, so ROCm means upstream's build, which lacks the H3 patches
-    (leejet/stable-diffusion.cpp#1861, #1862, #1863) and the adaptive token tiling a --max-vram cap needs."""
+    """ROCm uses the mirror's Vulkan build: upstream's lacks H3 patches (leejet/stable-diffusion.cpp#1861-1863)."""
     return mirror_vulkan_preferred(accelerator, card, systems = ("Windows", "Linux"))
 
 
