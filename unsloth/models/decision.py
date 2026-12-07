@@ -1367,16 +1367,23 @@ class DecisionTrainer(Trainer):
 
     def get_batch_samples(self, epoch_iterator, num_batches, device):
         batches, num_items = super().get_batch_samples(epoch_iterator, num_batches, device)
-        if self.ordinal_weight and len(batches) > 1:
-            masks = [batch["ordinal"] for batch in batches if batch.get("ordinal") is not None]
-            if masks:
-                # Trainer averages the microbatch losses. Use the same denominator for every
-                # microbatch so the score term averages over score rows across the whole step.
-                normalizer = sum(mask.sum() for mask in masks).clamp_min(1) / len(batches)
-                batches = [
-                    {**batch, "_unsloth_ordinal_normalizer": normalizer} for batch in batches
-                ]
-        return batches, num_items
+        world = self.accelerator.num_processes
+        if not getattr(self.args, "average_tokens_across_devices", True):
+            world = 1
+        if not (self.ordinal_weight and batches and (len(batches) > 1 or world > 1)):
+            return batches, num_items
+        # Trainer averages microbatch losses and DDP averages ranks: one shared denominator makes
+        # the score term a mean over every score row of the optimizer step (#21279).
+        count = torch.zeros((), dtype = torch.long, device = device)
+        for batch in batches:
+            if batch.get("ordinal") is not None:
+                count = count + batch["ordinal"].to(device).sum()
+        if world > 1:
+            count = self.accelerator.gather(count.reshape(1)).sum()
+        normalizer = count.clamp_min(1) / (len(batches) * world)
+        return [
+            {**batch, "_unsloth_ordinal_normalizer": normalizer} for batch in batches
+        ], num_items
 
     def compute_loss(
         self,

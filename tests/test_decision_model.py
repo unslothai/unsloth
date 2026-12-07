@@ -1433,6 +1433,24 @@ def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
         torch.testing.assert_close(weights, expected_weights, rtol = 1e-6, atol = 1e-7)
 
 
+@pytest.mark.parametrize("across_devices, expected", [(True, 5 / 4), (False, 2 / 2)])
+def test_ordinal_normalizer_counts_score_rows_on_every_rank(monkeypatch, across_devices, expected):
+    # This rank holds 2 score rows over 2 microbatches, the other rank 3.
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.ordinal_weight = 1.0
+    trainer.args = types.SimpleNamespace(average_tokens_across_devices = across_devices)
+    trainer.accelerator = types.SimpleNamespace(
+        num_processes = 2, gather = lambda t: torch.cat([t, torch.tensor([3])])
+    )
+    local = [{"ordinal": torch.tensor([True, True, False])}, {"ordinal": torch.tensor([False])}]
+    monkeypatch.setattr(
+        decision.Trainer, "get_batch_samples", lambda self, it, n, device: (local, None)
+    )
+    batches, _ = trainer.get_batch_samples(iter(()), 2, torch.device("cpu"))
+    for batch in batches:
+        assert batch["_unsloth_ordinal_normalizer"].item() == pytest.approx(expected)
+
+
 def test_decision_loss_recipe_terms():
     torch.manual_seed(0)
     logits = torch.randn(5, 4)
