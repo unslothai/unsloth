@@ -5097,6 +5097,25 @@ IN_PLACE_SWAP_ENV = "UNSLOTH_LLAMA_UPDATE_IN_PLACE"
 IN_PLACE_BACKUP_PREFIX = ".unsloth-old-"
 IN_PLACE_NEW_PREFIX = ".unsloth-new-"
 STUDIO_OWNED_MARKER = ".unsloth-studio-owned"
+MOUNTINFO_PATH = Path("/proc/self/mountinfo")
+_MOUNTINFO_ESCAPE_RE = re.compile(r"\\([0-7]{3})")
+
+
+def _listed_in_mountinfo(path: Path) -> bool:
+    """Whether Linux lists ``path`` as a mount point, as mountpoint(1) checks; catches a
+    same-filesystem bind mount, which ``os.path.ismount`` and ``st_dev`` both miss."""
+    try:
+        text = MOUNTINFO_PATH.read_text(encoding = "utf-8", errors = "surrogateescape")
+    except OSError:
+        return False
+    target = os.path.realpath(path)
+    for line in text.splitlines():
+        fields = line.split(" ")
+        if len(fields) > 4 and target == _MOUNTINFO_ESCAPE_RE.sub(
+            lambda m: chr(int(m.group(1), 8)), fields[4]
+        ):
+            return True
+    return False
 
 
 def install_dir_needs_in_place_swap(install_dir: Path) -> bool:
@@ -5109,7 +5128,7 @@ def install_dir_needs_in_place_swap(install_dir: Path) -> bool:
     if os.name == "nt":
         return False
     try:
-        if os.path.ismount(install_dir):
+        if os.path.ismount(install_dir) or _listed_in_mountinfo(install_dir):
             return True
         return install_dir.stat().st_dev != install_dir.parent.stat().st_dev
     except OSError:

@@ -942,6 +942,24 @@ def test_in_place_swap_override_turns_the_mount_detection_off(
     assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(plain)
 
 
+def test_in_place_swap_detects_a_same_filesystem_bind_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A same-filesystem bind mount keeps st_dev and fools os.path.ismount; mountinfo lists it."""
+    install_dir = tmp_path / "my dir" / "llama.cpp"
+    install_dir.mkdir(parents = True)
+    escaped = os.path.realpath(install_dir).replace(" ", "\\040")
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        f"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 /vol {escaped} rw - ext4 /dev/sda1 rw\n"
+    )
+    monkeypatch.delenv("UNSLOTH_LLAMA_UPDATE_IN_PLACE", raising = False)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "MOUNTINFO_PATH", mountinfo)
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT.os.path, "ismount", lambda _path: False)
+    assert INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir)
+    assert not INSTALL_LLAMA_PREBUILT.install_dir_needs_in_place_swap(install_dir.parent)
+
+
 def test_activate_install_tree_keeps_rollback_when_restore_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
