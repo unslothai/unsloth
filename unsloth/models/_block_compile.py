@@ -3975,11 +3975,14 @@ def _wrap(
             _warm_moe_configs(self, hidden_states)
         if _gdn_setup_pending(self):
             _prepare_gdn(self, hidden_states)
+        trial_kwargs = kwargs
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
             _precheck_band(self, hidden_states.shape[1], args, kwargs, hidden_states)
             _settle_mask_flags(self, kwargs)
+            # The trial re-enters this forward: give it the caller's mask, not the view built below.
+            trial_kwargs = kwargs
             kwargs = _global_interval_mask(self, hidden_states, kwargs)
             marked = (hidden_states, args, kwargs, _block_intervals(kwargs))
             _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
@@ -4028,7 +4031,7 @@ def _wrap(
                         hidden_states.detach().requires_grad_(),
                         *args,
                         _unsloth_skip_trial = not nonreentrant,
-                        **kwargs,
+                        **trial_kwargs,
                     )
                 finally:
                     _IN_TRIAL[0] = False
