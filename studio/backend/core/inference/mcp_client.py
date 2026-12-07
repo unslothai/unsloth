@@ -456,7 +456,6 @@ def _remote_pauses_local_mcp() -> bool:
         return True
     if tunnel_connector_active():
         from utils.remote_access_settings import remote_access_allows_mcp
-
         return not remote_access_allows_mcp()
     return False
 
@@ -470,9 +469,7 @@ def stdio_mcp_enabled() -> bool:
     from state.tool_policy import get_cli_tool_policy
     from utils.host_policy import loopback_default_active
 
-    if loopback_default_active() and (
-        _remote_pauses_local_mcp() or get_cli_tool_policy() is False
-    ):
+    if loopback_default_active() and (_remote_pauses_local_mcp() or get_cli_tool_policy() is False):
         return False
     return True
 

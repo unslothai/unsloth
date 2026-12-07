@@ -17,7 +17,11 @@ class _Store:
         self.data = {}
         self.reads = 0
 
-    def get(self, key, default = None):
+    def get(
+        self,
+        key,
+        default = None,
+    ):
         self.reads += 1
         return self.data.get(key, default)
 
