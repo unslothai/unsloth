@@ -16,9 +16,10 @@ const MAX_CHAT_IMPORT_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 const NATIVE_FILE_NAME_HEADER: &str = "x-unsloth-default-name";
 const NATIVE_FILE_SAVE_TOKEN_HEADER: &str = "x-unsloth-save-token";
 const MAX_NATIVE_FILE_SAVE_CHUNK_BYTES: usize = 8 * 1024 * 1024;
-const CHAT_IMPORT_EXTENSIONS: &[&str] = &["json", "jsonl", "ndjson", "csv", "md", "markdown"];
+const CHAT_IMPORT_EXTENSIONS: &[&str] =
+    &["json", "jsonl", "ndjson", "csv", "md", "markdown", "zip"];
 const CHAT_IMPORT_TYPE_ERROR: &str =
-    "Chat import must be a .json, .jsonl, .ndjson, .csv, or .md file.";
+    "Chat import must be a .json, .jsonl, .ndjson, .csv, .md, or .zip file.";
 const TRAINING_CONFIG_EXTENSIONS: &[&str] = &["yaml", "yml"];
 const LAST_SAVE_DIR_FILE: &str = "last-save-dir.txt";
 

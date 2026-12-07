@@ -42,6 +42,8 @@ import {
   studioBackupToConversations,
 } from "./studio-backup-import";
 import { parseConversationMarkdownDocument } from "./conversation-markdown-import";
+import { isChatImportName } from "./chat-import-names";
+import { serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -107,6 +109,7 @@ export function nativeImportSource(handle: {
     size: handle.size,
     // Fatal decoding: invalid UTF-8 is rejected rather than saved as U+FFFD.
     chunks: () => decodeTextChunks(nativeBytes(handle), true),
+    bytes: () => nativeBytes(handle),
   };
 }
 
@@ -670,9 +673,11 @@ function responsesToTurns(obj: Record<string, unknown>): unknown[] {
 }
 
 export function recordToConversation(
-  record: unknown,
+  input: unknown,
   fallbackTitle: string,
 ): ParsedConversation | null {
+  // ChatGPT and Claude data exports become the messages shape below.
+  const record = serviceExportToRecord(input) ?? input;
   if (isOpenWebUIRecord(record)) {
     return openWebUIRecordToConversation(record, fallbackTitle);
   }
@@ -837,6 +842,37 @@ export async function importConversationsFromSource(
   const report = () => options.onProgress?.({ ...progress });
   const saved = (conversation: { threadId: string; thread?: { pairId?: string } }) =>
     options.onSaved?.(conversation.thread?.pairId ?? conversation.threadId);
+
+  if (/\.zip$/i.test(source.name)) {
+    if (!source.bytes) throw new Error(`${source.name} cannot be read as an archive.`);
+    let found = false;
+    // Loaded on demand, so the unzipper stays out of the chat bundle.
+    const { zipEntries } = await import("./zip-entries");
+    for await (const entry of zipEntries(
+      source.bytes(),
+      (name) => isChatImportName(name) && !/\.zip$/i.test(name),
+    )) {
+      found = true;
+      const result = await importConversationsFromSource(
+        { name: entry.name, chunks: () => decodeTextChunks(entry.data) },
+        projectId,
+        {
+          onSaved: options.onSaved,
+          onProgress: ({ imported, failed }) =>
+            options.onProgress?.({ ...progress, imported: progress.imported + imported, failed: progress.failed + failed }),
+        },
+      );
+      progress.imported += result.imported;
+      progress.failed += result.failed;
+    }
+    if (!found) {
+      throw new Error(
+        `${source.name} has no chats in it. Use the zip from ChatGPT or Claude's Export data, or one exported from Unsloth.`,
+      );
+    }
+    report();
+    return { imported: progress.imported, failed: progress.failed };
+  }
 
   if (/\.(?:csv|md|markdown)$/i.test(source.name)) {
     const label = /\.csv$/i.test(source.name) ? "CSV" : "Markdown";

@@ -28,7 +28,7 @@ export type OtherImportSource = (typeof OTHER_IMPORT_SOURCES)[number];
 export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   cursor: "Cursor",
   claude: "Claude Code",
-  codex: "Codex",
+  codex: "OpenAI Codex",
   opencode: "OpenCode",
   dsh: "DeepSeek Harness",
   lmstudio: "LM Studio",

@@ -8,6 +8,7 @@ export const CHAT_IMPORT_EXTENSIONS = [
   "csv",
   "md",
   "markdown",
+  "zip",
 ] as const;
 
 export function isChatImportName(path: string): boolean {

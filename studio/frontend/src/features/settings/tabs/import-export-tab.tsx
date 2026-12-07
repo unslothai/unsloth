@@ -695,11 +695,6 @@ export function ImportExportTab() {
                         <span className="truncate">
                           {EXTERNAL_IMPORT_LABELS[source]}
                         </span>
-                        {!externalStatus[source] && (
-                          <span className="text-xs text-muted-foreground">
-                            {t("settings.importExport.notFoundShort")}
-                          </span>
-                        )}
                       </span>
                     </SelectItem>
                   ))}
