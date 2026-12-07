@@ -32,7 +32,6 @@ _IDEFICS3_TEMPLATE = """
 """
 
 
-# Mistral v0.3's rule: the system message is rendered only before a final user turn.
 _MISTRAL_V03_TEMPLATE = """
 {%- if messages[0]['role'] == 'system' %}
 {%- set system_message = messages[0]['content'] %}
@@ -51,7 +50,6 @@ _MISTRAL_V03_TEMPLATE = """
 {%- endfor %}
 """
 
-# A system-capable template that normalizes the system text instead of printing it verbatim.
 _NORMALIZED_SYSTEM_TEMPLATE = """
 {%- for message in messages %}
 {%- if message['role'] == 'system' %}
@@ -188,7 +186,6 @@ def test_native_alpaca_keeps_a_system_prompt_the_template_drops():
 
 
 def test_native_alpaca_keeps_a_dropped_system_prompt_the_instruction_repeats():
-    # The system text inside the instruction must not hide that the template dropped the system turn.
     dataset = Dataset.from_list(
         [
             {
@@ -231,7 +228,6 @@ def test_native_alpaca_keeps_a_system_turn_the_template_normalizes():
 
 
 class _NoSystemRoleTokenizer(_JinjaTokenizer):
-    # Gemma 2 raises on a system turn; count how often one is attempted.
     def __init__(self):
         super().__init__(_LLAMA3_TEMPLATE)
         self.system_renders = 0
@@ -265,7 +261,6 @@ def test_native_alpaca_probes_a_template_without_a_system_role_once():
         )
         system_renders.append(tokenizer.system_renders)
 
-    # Only the one-time probe tries a system turn; the rows go straight to the user turn.
     assert system_renders[0] > 0
     assert system_renders[1] == system_renders[0]
 

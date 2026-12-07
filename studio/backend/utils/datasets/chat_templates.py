@@ -757,7 +757,6 @@ def apply_chat_template_to_dataset(
                     return _render_messages(tokenizer, [message("system", system), *turns])
                 except Exception:
                     pass
-            # Templates without a system role carry explicit instructions in the user turn.
             turns[0] = message("user", system + "\n\n" + prompt)
             return _render_messages(tokenizer, turns)
 
