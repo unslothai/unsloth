@@ -5641,6 +5641,19 @@ _LLAMA_ARG_TRUE_OR_AUTO_VALUES = _LLAMA_ARG_TRUE_VALUES | _LLAMA_ARG_AUTO_VALUES
 _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES = _LLAMA_ARG_TRUE_OR_AUTO_VALUES | _LLAMA_ARG_FALSE_VALUES
 
 
+def _args_put_experts_on_cpu(argv: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    """--cpu-moe or --n-cpu-moe N > 0 (argv, else their LLAMA_ARG_* twins): routed experts stay in host RAM."""
+    argv = list(argv or ())
+    if _extra_args_set_any_flag(argv, {"--cpu-moe", "-cmoe"}):
+        return True
+    raw = _extra_args_device(argv, frozenset({"--n-cpu-moe", "-ncmoe"}))
+    if raw is None:
+        if env.get("LLAMA_ARG_CPU_MOE") in _LLAMA_ARG_TRUE_VALUES:
+            return True
+        raw = env.get("LLAMA_ARG_N_CPU_MOE")
+    return _is_positive_int(raw)
+
+
 def _extra_args_set_any_flag(extra_args: Optional[Iterable[str]], flags: Collection[str]) -> bool:
     if not extra_args:
         return False
@@ -6529,6 +6542,12 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
+# GPU depth with the 12-07 MTP head (RTX 5090: 298.6 vs 289.7 tok/s at 2; R9700 ROCm: 97.7 vs 92.4); the old head lost at 3 (256.8 vs 269.2).
+_QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 3
+# GPU families (_mtp_draft_gpu_backend) taking the 12-07 head's resident depth: discrete CUDA (Linux 5090 +3.1%,
+# Windows +3.7%) and ROCm (+5.7%). Metal (120.5 vs 120.6 tok/s) and the RTX Spark unified SoC (16K: 74.8 vs 79.1)
+# gained nothing at 3; Vulkan is unmeasured.
+_QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 
@@ -6574,13 +6593,81 @@ def _mtp_default_draft_n_max(
     has_gpu: bool,
     model_names: Iterable[Optional[str]] = (),
     header_names: Iterable[Optional[str]] = (),
+    *,
+    new_head: bool = False,
 ) -> int:
     """MTP draft depth when nothing names one: 2 on GPU, 3 on CPU, but Qwen4 drafts 2 everywhere. Measured on
     Qwen4, depth 2 beat 1 on Apple Silicon code (1.40x vs 1.33x) and datacenter GPU chat (216-219 vs 195-196
-    tok/s), while depths 3 and 4 were slower than 2 on every device tested."""
+    tok/s), while depths 3 and 4 were slower than 2 on every device tested. A Qwen4 file carrying the 12-07
+    head drafts 3 on GPU when new_head (_qwen4_new_mtp_head: the head and a discrete CUDA / ROCm GPU); CPU keeps 2."""
     if _is_qwen4_family(model_names, header_names):
+        if new_head and has_gpu:
+            return _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX
         return _QWEN4_MTP_DRAFT_N_MAX
     return 2 if has_gpu else 3
+
+
+# Qwen4's 12-07 MTP regraft kept the GGUF header byte-identical, so the head is told apart by one F32[128]
+# norm's bytes. "off" keeps the old depths, "on" assumes the new head, unset reads the file.
+_QWEN4_MTP_NEW_HEAD_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD"
+_QWEN4_MTP_HEAD_TENSOR = b"blk.40.indexer.k_norm.weight"
+_QWEN4_MTP_HEAD_SHAPE = (128,)
+# sha256 of that tensor in the 12-07 head (the 12-04 head hashes to c5c5166e08c3984b...).
+_QWEN4_NEW_MTP_HEAD_SHA256 = "871dd0254ed1662b16a25c1c3db349da073d8f11723a8dd15480397c016ade0b"
+
+
+@functools.lru_cache(maxsize = 64)
+def _qwen4_mtp_head_sha256(path: str, _size: int, _mtime_ns: int) -> Optional[str]:
+    """sha256 of the head's F32[128] norm in one GGUF, "" when the tensor is there in another type or shape,
+    None when it is absent. Cached per file identity: one header walk plus 512 bytes."""
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
+            return None
+        n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        alignment = 32  # GGUF's default when general.alignment is absent
+        for _ in range(n_kv):
+            key = f.read(struct.unpack("<Q", f.read(8))[0])
+            value_type = struct.unpack("<I", f.read(4))[0]
+            if key == b"general.alignment" and value_type == 4:
+                alignment = max(1, struct.unpack("<I", f.read(4))[0])
+                continue
+            LlamaCppBackend._gguf_skip_value(f, value_type)
+        hit = None
+        for _ in range(n_tensors):
+            name = f.read(struct.unpack("<Q", f.read(8))[0])
+            n_dims = struct.unpack("<I", f.read(4))[0]
+            dims = struct.unpack(f"<{n_dims}Q", f.read(8 * n_dims))
+            ggml_type, offset = struct.unpack("<IQ", f.read(12))
+            if name == _QWEN4_MTP_HEAD_TENSOR:
+                hit = (ggml_type, dims, offset)
+        if hit is None:
+            return None
+        if hit[0] != 0 or hit[1] != _QWEN4_MTP_HEAD_SHAPE:  # F32 in every published quant
+            return ""
+        f.seek(-(-f.tell() // alignment) * alignment + hit[2])
+        data = f.read(4 * _QWEN4_MTP_HEAD_SHAPE[0])
+        return hashlib.sha256(data).hexdigest() if len(data) == 4 * _QWEN4_MTP_HEAD_SHAPE[0] else ""
+
+
+def _qwen4_mtp_head_updated(path: Optional[str]) -> bool:
+    """True when the GGUF llama-server drafts from (every shard of a split) carries Qwen4's 12-07 MTP head;
+    an old, unknown, missing or unreadable head is False. _QWEN4_MTP_NEW_HEAD_ENV overrides."""
+    switch = _moe_switch(_QWEN4_MTP_NEW_HEAD_ENV)
+    if switch != "auto":
+        return switch == "on"
+    if not path:
+        return False
+    from core.inference.offload_layout import split_shard_paths
+
+    for shard in split_shard_paths(path) or [path]:
+        try:
+            st = os.stat(shard)
+            digest = _qwen4_mtp_head_sha256(shard, st.st_size, st.st_mtime_ns)
+        except Exception:  # noqa: BLE001 -- unreadable shard: not proven new
+            continue
+        if digest is not None:
+            return digest == _QWEN4_NEW_MTP_HEAD_SHA256
+    return False
 
 
 # Nemotron-H also zeroes head_count_kv on its MLP/MoE layers; its SSM layers have no FFN.
@@ -13369,6 +13456,40 @@ class LlamaCppBackend:
     def _ple_path_for(self, model_path: Optional[str]) -> Optional[str]:
         launch = getattr(self, "_launch_ple", None)
         return launch[1] if launch and model_path and launch[0] == model_path else None
+
+    def _qwen4_new_mtp_head(
+        self,
+        model_names: Iterable[Optional[str]],
+        model_path: Optional[str],
+        mtp_draft_path: Optional[str] = None,
+        *,
+        binary: Optional[str] = None,
+    ) -> bool:
+        """A Qwen4 whose MTP drafter (a separate drafter file, else the model's embedded head) is the 12-07 update,
+        drafting on a GPU family in _QWEN4_NEW_HEAD_DEEPER_BACKENDS."""
+        if not _is_qwen4_family(model_names, getattr(self, "_gguf_general_names", ())):
+            return False
+        drafter = (
+            mtp_draft_path if mtp_draft_path and not self._nextn_predict_layers else model_path
+        )
+        return _qwen4_mtp_head_updated(drafter) and (
+            self._mtp_draft_gpu_backend(binary) in _QWEN4_NEW_HEAD_DEEPER_BACKENDS
+        )
+
+    def _mtp_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
+        """GPU family a draft runs on: "metal", "vulkan", "sycl", "unified" (any visible integrated CUDA SoC or
+        AMD APU, as _discrete_gpu_for_expert_spill tells them apart), "rocm" or "cuda"."""
+        if _metal_capable_host():
+            return "metal"
+        if self._is_vulkan_backend(binary):
+            return "vulkan"
+        if self._is_sycl_only_backend(binary):
+            return "sycl"
+        if self._amd_apu_wants_unified_memory() or self._integrated_cuda_unified_memory():
+            return "unified"
+        if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
+            return "rocm"
+        return "cuda"
 
     def _gguf_files_read(self, model_path: str) -> list[str]:
         from core.inference.engram_tables import files_llama_reads
@@ -30529,7 +30650,17 @@ class LlamaCppBackend:
                             )
                     elif _mtp_eff_n_max is None:
                         _mtp_eff_n_max = spec_draft_n_max
+                    _mtp_new_head = False
                     if _mtp_eff_n_max is None:
+                        _mtp_new_head = _mtp_effective not in (
+                            "dspark",
+                            "dflash",
+                        ) and self._qwen4_new_mtp_head(
+                            (model_identifier, hf_repo, self._gguf_path),
+                            model_path,
+                            mtp_draft_path,
+                            binary = binary,
+                        )
                         # _detected_gpus, not gpus: manual empties gpus but still uses the GPU draft depth.
                         _mtp_eff_n_max = (
                             _dspark_default_draft_n_max(getattr(self, "_architecture", None))
@@ -30538,8 +30669,12 @@ class LlamaCppBackend:
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
                                 getattr(self, "_gguf_general_names", ()),
+                                new_head = _mtp_new_head,
                             )
                         )
+                    # A spill drafts main's default, never the Qwen4 new head's deeper one: 3 lost to 2 under
+                    # every spill measured (16 GB 75.7 vs 78.2, 3090 127.3 vs 130.6, 12 GB 57.4 vs 60.3 tok/s).
+                    _mtp_spill_n_max = _QWEN4_MTP_DRAFT_N_MAX if _mtp_new_head else _mtp_eff_n_max
                     # Size the drafter the launch loads: extras --model-draft (last wins), else Unsloth mtp_draft_path, else env. A wrong one under-reserves and OOMs.
                     _cli_draft_for_budget = _extra_args_mtp_draft_path(extra_args, env = {})
                     _studio_draft_for_budget = (
@@ -32321,6 +32456,8 @@ class LlamaCppBackend:
                                                 and _extra_n_max is None
                                             ):
                                                 _mtp_eff_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
+                                            else:
+                                                _mtp_eff_n_max = _mtp_spill_n_max
                                             mtp_overhead_fn = functools.partial(
                                                 mtp_overhead_fn,
                                                 _n = _mtp_eff_n_max,
@@ -32780,7 +32917,7 @@ class LlamaCppBackend:
                                             if _spec_canon == "auto"
                                             and spec_draft_n_max is None
                                             and _extra_n_max is None
-                                            else _mtp_eff_n_max
+                                            else _mtp_spill_n_max
                                         ),
                                         _scratch = _spill_scratch * 1024 * 1024,
                                     )
@@ -36843,8 +36980,20 @@ class LlamaCppBackend:
                     _spec_placement_extras, _spec_placement_env
                 ):
                     _spec_split_gpus = 1
+                _spec_args = [*cmd, *(_spec_placement_extras or [])]
                 spec_flags = self._build_speculative_flags(
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
+                    # Layers past the fit or routed experts on the CPU: the load spills to host RAM.
+                    spilled = bool(
+                        self._partially_offloads_layers(
+                            _spec_args,
+                            _spec_placement_env,
+                            fit_implies_partial = (
+                                gpu_memory_mode != "manual" and _placement_verdict_partial
+                            ),
+                        )
+                        or _args_put_experts_on_cpu(_spec_args, _spec_placement_env)
+                    ),
                     speculative_type = speculative_type,
                     spec_draft_n_max = spec_draft_n_max,
                     extra_args = extra_args,
@@ -41312,6 +41461,7 @@ class LlamaCppBackend:
         eagle3_draft_path: Optional[str] = None,
         mtp_trained: Optional[bool] = None,
         split_across_gpus: bool = False,
+        spilled: bool = False,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
         flags: List[str] = []
@@ -41445,6 +41595,32 @@ class LlamaCppBackend:
 
         # Depth a spilled Qwen4 drafts at when nothing names one; not recorded as a requested depth.
         spill_draft_n_max: Optional[int] = None
+        new_head_logged = False
+
+        def _qwen4_new_head() -> bool:
+            return self._spec_drafter_kind == "mtp" and self._qwen4_new_mtp_head(
+                (model_identifier, model_path),
+                model_path,
+                mtp_draft_path,
+                binary = binary,
+            )
+
+        def _note_new_head(n: int, old_n: int) -> int:
+            nonlocal new_head_logged
+            # Extras naming a depth override the emitted one (last wins): nothing to announce.
+            if (
+                n != old_n
+                and not new_head_logged
+                and _extra_args_spec_draft_n_max(extra_args) is None
+            ):
+                new_head_logged = True
+                logger.info(
+                    "Qwen4 MTP head is the 12-07 update: drafting %d tokens (%s=off keeps %d).",
+                    n,
+                    _QWEN4_MTP_NEW_HEAD_ENV,
+                    old_n,
+                )
+            return n
 
         def _resolved_draft_n_max() -> int:
             # Like DSpark, the sidecar borrows target token_embd/output, so llama.cpp cannot size its ~1.5 GB.
@@ -41464,10 +41640,14 @@ class LlamaCppBackend:
                 )
             ):
                 return _QWEN4_SPLIT_MTP_DRAFT_N_MAX
-            return _mtp_default_draft_n_max(
-                bool(gpus),
-                (model_identifier, model_path),
-                getattr(self, "_gguf_general_names", ()),
+            names = (model_identifier, model_path)
+            headers = getattr(self, "_gguf_general_names", ())
+            return _note_new_head(
+                # A spill keeps main's depth: 3 lost to 2 under every spill measured.
+                _mtp_default_draft_n_max(
+                    bool(gpus), names, headers, new_head = not spilled and _qwen4_new_head()
+                ),
+                _mtp_default_draft_n_max(bool(gpus), names, headers),
             )
 
         def _emit_dspark() -> None:

@@ -16250,6 +16250,7 @@ def _estimate_draft_n_max(
     extras: list[str],
     model_names: tuple = (),
     header_names: tuple = (),
+    new_head: bool = False,
 ) -> int:
     """A blank draft depth means the launch default, not zero (zero drops the rollback allocation); an explicit 0 is honored as a request to draft nothing."""
     from core.inference.llama_cpp import (
@@ -16273,7 +16274,7 @@ def _estimate_draft_n_max(
         gpus = LlamaCppBackend._effective_gpu_count() > 0
     except Exception:
         gpus = False
-    return _mtp_default_draft_n_max(gpus, model_names, header_names)
+    return _mtp_default_draft_n_max(gpus, model_names, header_names, new_head = new_head)
 
 
 def _embedded_mtp_engages(
@@ -16579,6 +16580,11 @@ def _gguf_memory_breakdown(
             extras = extras,
             model_names = (getattr(config, "identifier", None), gguf_path),
             header_names = getattr(probe, "_gguf_general_names", ()),
+            # The launch's Qwen4 12-07 head depth, read from the file that drafts.
+            new_head = drafter_kind == "mtp"
+            and probe._qwen4_new_mtp_head(
+                (getattr(config, "identifier", None), gguf_path), gguf_path, drafter_path
+            ),
         )
         keeps_target_ctx, target_rollback = _estimate_spec_mode_terms(
             drafter_kind,
