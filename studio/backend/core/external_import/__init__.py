@@ -582,12 +582,23 @@ def _drop_emptied_projects(project_ids: set[str]) -> None:
             studio_db.delete_chat_project(project_id)
 
 
-def run_import(source: Source, *, home: Optional[Path] = None) -> ImportSummary:
+def project_key(project: SourceProject) -> str:
+    """How the review list and the stored selection name a project; "" is Recents."""
+    return project.slug or ""
+
+
+def run_import(
+    source: Source,
+    *,
+    home: Optional[Path] = None,
+    exclude: frozenset[str] = frozenset(),
+    lift_tombstones: bool = True,
+) -> ImportSummary:
     summary = ImportSummary()
     now_ms = int(time.time() * 1000)
-    projects = source.projects(home)
+    projects = [p for p in source.projects(home) if project_key(p) not in exclude]
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.
-    if not studio_db.list_chat_threads():
+    if lift_tombstones and not studio_db.list_chat_threads():
         studio_db.lift_chat_thread_tombstones(
             thread_id_for(source, source.session_id(p))
             for project in projects
