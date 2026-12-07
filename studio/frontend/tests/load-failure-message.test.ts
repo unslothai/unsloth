@@ -50,7 +50,6 @@ test("only diagnostic block boundaries are stripped", () => {
   });
 });
 
-// Every error toast between the markers must outlive a window left in the background.
 function assertPersistentErrorToasts(file: string, start: string, end: string, count: number) {
   const src = readSrc(file);
   const from = src.indexOf(start);
