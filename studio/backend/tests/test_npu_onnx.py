@@ -134,6 +134,21 @@ def test_the_npu_stays_ready_while_ryzenai_server_installs(npu, monkeypatch):
     assert [(s["state"], s["ready"]) for s in seen] == [("installing_onnx", True)]
 
 
+def test_lemond_pulls_into_the_models_folder_set_after_startup(npu, tmp_path, monkeypatch):
+    from utils import hf_cache_settings
+
+    hub = tmp_path / "moved" / "hub"
+
+    class _Paths:
+        def child_env(self, base = None):
+            return {**(base or {}), "HF_HUB_CACHE": str(hub)}
+
+    monkeypatch.setattr(hf_cache_settings, "get_hf_cache_paths", lambda: _Paths())
+    npu.catalog()
+    seen = (npu.root / "cache" / "hf_hub_cache.txt").read_text(encoding = "utf-8")
+    assert seen == str(hub)
+
+
 def test_a_pinned_context_is_passed_and_held_to_a_reported_limit(npu):
     list(npu.download("Llama-3.2-1B-Instruct-NPU"))
     npu.load("Llama-3.2-1B-Instruct-NPU", 2048)

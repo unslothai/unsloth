@@ -142,6 +142,8 @@ def main() -> None:
     key = os.environ.get("LEMONADE_API_KEY", "")
     cache = Path(args.cache_dir)
     record = cache / "requests.jsonl"
+    cache.mkdir(parents = True, exist_ok = True)
+    (cache / "hf_hub_cache.txt").write_text(os.environ.get("HF_HUB_CACHE", ""), encoding = "utf-8")
     downloaded = set(json.loads(os.environ.get("FAKE_LEMOND_DOWNLOADED", "[]")))
     flm_rows = _flm_list_rows()
     downloaded.update(row["id"] for row in flm_rows if row.pop("installed"))
