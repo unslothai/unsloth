@@ -318,6 +318,9 @@ def test_gguf_lora_count_fuses_expert_gate_and_up(tmp_path):
         ("blk.0.ffn_gate_exps.weight", (experts, inter, hidden)),
         ("blk.0.ffn_up_exps.weight", (experts, inter, hidden)),
         ("blk.0.ffn_down_exps.weight", (experts, hidden, inter)),
+        ("blk.0.ffn_gate_shexp.weight", (inter, hidden)),
+        ("blk.0.ffn_up_shexp.weight", (inter, hidden)),
+        ("blk.0.ffn_down_shexp.weight", (hidden, inter)),
     ):
         writer.add_tensor(name, np.zeros(shape, dtype = np.float16))
     writer.write_header_to_file()
@@ -326,7 +329,10 @@ def test_gguf_lora_count_fuses_expert_gate_and_up(tmp_path):
     writer.close()
     sizes = pp.gguf_packed_sizes(str(path))
     assert sizes["vocab"] == 100
-    assert sizes["lora_in_out"] == experts * ((hidden + 2 * inter) + (inter + hidden))
+    # Shared expert gate / up / down stay separate projections the default LoRA targets wrap.
+    assert sizes["lora_in_out"] == experts * ((hidden + 2 * inter) + (inter + hidden)) + 3 * (
+        hidden + inter
+    )
 
 
 def test_gguf_price_follows_the_requested_lora_rank(sized_gguf):

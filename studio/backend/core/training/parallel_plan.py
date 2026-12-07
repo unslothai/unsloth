@@ -474,7 +474,7 @@ _GGUF_BLOCK = re.compile(r"blk\.\d+\.")
 _GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
 # The block linears Studio's default LoRA targets (q / k / v / o, gate / up / down), dense or expert stacks.
 _GGUF_LORA_LINEAR = re.compile(
-    r"blk\.\d+\.(?:attn_(?:q|k|v|output)|ffn_(?:gate|up|down|gate_up)(?:_exps)?)\.weight$"
+    r"blk\.\d+\.(?:attn_(?:q|k|v|output)|ffn_(?:gate|up|down|gate_up)(?:_exps|_shexp)?)\.weight$"
 )
 _GGUF_GATE_EXPS = re.compile(r"(blk\.\d+\.)ffn_gate_exps\.weight$")
 _GGUF_SIZES: dict = {}
