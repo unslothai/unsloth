@@ -19,16 +19,14 @@
   ${EndIf}
 !macroend
 
-; Downloaded models live in the Hugging Face cache, shared with other tools, so the
-; uninstaller keeps it unless the user ticks the confirm-page box.
+; The HF cache is shared with other tools: deleted only when the confirm-page box is ticked.
 Var UnslothHfHub
 Var UnslothHfXet
 Var UnslothHfFailed
 Var DeleteHfCacheCheckbox
 Var DeleteHfCacheCheckboxState
 
-; Resolved as huggingface_hub does. Xet follows HF_HOME, never HF_HUB_CACHE, and an explicit
-; HF_XET_CACHE is left empty so a user-chosen folder is never deleted.
+; Resolved as huggingface_hub does. An explicit HF_XET_CACHE is left empty: a user-chosen folder.
 !macro UNSLOTH_RESOLVE_HF_CACHE
   Push $0
   ReadEnvStr $0 HF_HOME
@@ -57,9 +55,7 @@ Var DeleteHfCacheCheckboxState
   Pop $0
 !macroend
 
-; NSIS drops "/" from paths it acts on, so C:\Data/Cache would act on C:\DataCache. A leading
-; "~" is the profile, as huggingface_hub reads it. Anything still relative is cleared, so it is
-; never resolved against the uninstaller's working directory.
+; NSIS drops "/" from paths (C:\Data/Cache acts on C:\DataCache). Relative paths are cleared.
 !macro UNSLOTH_NORMALIZE_PATH _P
   Push $1
   ExpandEnvStrings ${_P} ${_P}
@@ -123,7 +119,6 @@ FunctionEnd
 !macroend
 
 ; Only cache entries go, never the hub wholesale: HF_HUB_CACHE may name a folder holding more.
-; The login token under HF_HOME is not touched.
 !macro UNSLOTH_DELETE_HF_CACHE
   Push $0
   Push $1
@@ -140,13 +135,12 @@ FunctionEnd
       StrCpy $2 $1 8
       StrCpy $3 $1 10
       StrCpy $4 $1 9
-      ; One prefix per huggingface_hub repo type.
       ${If} $1 == ".locks"
       ${OrIf} $2 == "models--"
       ${OrIf} $2 == "spaces--"
       ${OrIf} $3 == "datasets--"
       ${OrIf} $4 == "kernels--"
-        ; Repo entries are folders; a matching file belongs to whoever shares this folder.
+        ; A matching file is not ours.
         ${If} ${FileExists} "$UnslothHfHub\$1\*"
           !insertmacro UNSLOTH_RMDIR_TRACKED "$UnslothHfHub\$1"
         ${EndIf}
