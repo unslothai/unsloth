@@ -80,7 +80,7 @@ test("saving waits for queued prompts, whose temporary tag would still discard t
 });
 
 test("the save covers the whole branch tree, not only the visible path", () => {
-  assert.match(button, /messages: aui\.thread\(\)\.export\(\)\.messages/);
+  assert.match(button, /save: \(\) => saveTemporaryChat\(aui\),/);
   assert.match(persistBody(), /parentId: parentId \?\? null,/);
 });
 
@@ -150,12 +150,76 @@ test("a thread that already has every saved original is not re-imported", () => 
   assert.equal(originals.withSavedAttachmentOriginals(exported, new Map()), null);
 });
 
-test("the save patches the current thread with what it saved, not the export it started from", () => {
-  assert.match(persistBody(), /return savedAttachmentOriginals\(records\);/);
-  const start = button.indexOf("save: async () => {");
-  const save = button.slice(start, button.indexOf("markdown: () =>", start));
-  assert.match(save, /const saved = await persistTemporaryThread\(/);
-  assert.match(save, /if \(aui\.threadListItem\(\)\.getState\(\)\.remoteId === threadId\) \{/);
-  assert.match(save, /withSavedAttachmentOriginals\(thread\.export\(\), saved\)/);
-  assert.ok(save.indexOf("thread.import(patched)") < save.indexOf("setIncognito(false)"));
+function saveWorld() {
+  let finishUpload!: (saved: Map<string, Map<string, Original>>) => void;
+  const persisted: { threadId: string; messages: unknown }[] = [];
+  const events: string[] = [];
+  const chats: Record<string, Exported> = {
+    "temp-1": {
+      headId: "u1",
+      messages: [{ parentId: null, message: { id: "u1", role: "user", attachments: [{ id: "doc", name: "r.docx", file: {} }] } }],
+    },
+    "temp-2": { headId: "v1", messages: [{ parentId: null, message: { id: "v1", role: "user" } }] },
+  };
+  let shown = "temp-1";
+  const aui = {
+    threadListItem: () => ({
+      getState: () => ({ remoteId: shown }),
+      generateTitle: () => events.push(`title ${shown}`),
+    }),
+    thread: () => ({
+      export: () => chats[shown]!,
+      import: (data: Exported) => {
+        events.push(`import ${shown}`);
+        chats[shown] = data;
+      },
+    }),
+  };
+  const { saveTemporaryChat } = loadWithStubs<{ saveTemporaryChat: (aui: unknown) => Promise<void> }>(
+    new URL("../src/features/chat/utils/save-temporary-chat.ts", import.meta.url),
+    {
+      "../attachment-originals": originals,
+      "../runtime-provider": {
+        persistTemporaryThread: (args: { threadId: string; messages: unknown }) => {
+          persisted.push(args);
+          return new Promise((resolve) => (finishUpload = resolve));
+        },
+      },
+      "../stores/chat-runtime-store": {
+        useChatRuntimeStore: { getState: () => ({ setIncognito: (on: boolean) => events.push(`incognito ${on} ${shown}`) }) },
+      },
+      "./chat-history-storage": { isThreadIncognito: (id: string) => id.startsWith("temp-") },
+    },
+  );
+  const saved = new Map([["u1", new Map([["doc", docx]])]]);
+  return {
+    chats,
+    events,
+    persisted,
+    save: () => saveTemporaryChat(aui),
+    show: (id: string) => (shown = id),
+    finish: () => finishUpload(saved),
+  };
+}
+
+test("a save gives the shown chat the uploaded originals, then leaves temporary mode and titles it", async () => {
+  const world = saveWorld();
+  const pending = world.save();
+  assert.equal(world.persisted[0]!.threadId, "temp-1");
+  assert.equal(world.persisted[0]!.messages, world.chats["temp-1"]!.messages, "the whole export is saved");
+  world.finish();
+  await pending;
+  assert.deepEqual(world.events, ["import temp-1", "incognito false temp-1", "title temp-1"]);
+  assert.deepEqual(world.chats["temp-1"]!.messages[0]!.message.attachments, [{ id: "doc", name: "r.docx", original: docx }]);
+});
+
+test("opening another temporary chat during the save leaves that chat untouched", async () => {
+  const world = saveWorld();
+  const second = world.chats["temp-2"];
+  const pending = world.save();
+  world.show("temp-2");
+  world.finish();
+  await pending;
+  assert.deepEqual(world.events, []);
+  assert.equal(world.chats["temp-2"], second);
 });

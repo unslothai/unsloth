@@ -814,6 +814,21 @@ def test_a_write_without_the_original_keeps_the_stored_one(tmp_path, monkeypatch
     assert Path(response.path).name == saved["original"]["sha256"]
 
 
+@pytest.mark.parametrize("seeded", [True, False])
+def test_a_later_duplicate_in_one_sync_keeps_the_original_an_earlier_one_sent(
+    tmp_path, monkeypatch, seeded
+):
+    without, saved = _docx_with_original(tmp_path, monkeypatch)
+    if seeded:
+        studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [saved])])
+    replaced = {**saved, "original": {"sha256": "b" * 64, "sizeBytes": 3}}
+    studio_db.sync_chat_messages(
+        "thread-1",
+        [_message("msg-1", attachments = [replaced]), _message("msg-1", attachments = [without])],
+    )
+    assert json.loads(_raw_attachments_json("msg-1"))[0]["original"] == replaced["original"]
+
+
 def test_a_resent_original_or_removed_attachment_is_not_restored(tmp_path, monkeypatch):
     without, saved = _docx_with_original(tmp_path, monkeypatch)
     studio_db.sync_chat_messages("thread-1", [_message("msg-1", attachments = [saved])])

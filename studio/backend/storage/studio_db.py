@@ -5228,37 +5228,31 @@ def sync_chat_messages(
             thread_id,
             [m["id"] for m in messages],
         )
-        # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
-        current_rows = _stored_chat_message_values(conn, thread_id, [m["id"] for m in messages])
         reconciled_messages = [
-            _keep_stored_attachment_originals(
-                _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0))),
-                current_rows[m["id"]][3] if m["id"] in current_rows else None,
-            )
+            _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
             for m in messages
         ]
-        serialized_messages = [
-            (
-                original,
-                m,
-                json.dumps(m.get("content", [])),
-                json.dumps(m.get("attachments")) if m.get("attachments") is not None else None,
-            )
-            for original, m in zip(messages, reconciled_messages)
-        ]
+        # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
+        current_rows = _stored_chat_message_values(
+            conn, thread_id, [m["id"] for m in reconciled_messages]
+        )
         changed_rows = []
         accepted_ids = set()
-        for original, m, content_json, attachments_json in serialized_messages:
+        for original, m in zip(messages, reconciled_messages):
             message_id = m["id"]
+            prior = current_rows.get(message_id)
+            # Against the latest accepted row, so a later duplicate keeps an original an earlier one sent.
+            attachments = _keep_stored_attachment_originals(m, prior[3] if prior else None).get(
+                "attachments"
+            )
             values = (
                 m.get("parentId"),
                 m["role"],
-                content_json,
-                attachments_json,
+                json.dumps(m.get("content", [])),
+                json.dumps(attachments) if attachments is not None else None,
                 json.dumps(m.get("metadata")) if m.get("metadata") is not None else None,
                 int(m["createdAt"]),
             )
-            prior = current_rows.get(message_id)
             if prior == values:
                 accepted_ids.add(message_id)
                 continue
