@@ -1888,8 +1888,8 @@ _ALTERNATIVE_LABELS = {
 
 def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) -> Optional[str]:
     """Why a replica would not split the unguided default request by tokens (diffusion_sequence_parallel), or None.
-    Only joint-sequence classes (FLUX.2) take a replica for it, and only when the default request's own size (image
-    plus text tokens, recorded at load) clears the threshold: an unknown size keeps the other layouts."""
+    Only joint-sequence classes (``sp.joint_sequence``) take a replica for it, and only when the default request's own
+    size (image plus text tokens, recorded at load) clears the threshold: an unknown size keeps the other layouts."""
     from . import diffusion_sequence_parallel as sp
 
     name = type(denoiser).__name__
@@ -1897,7 +1897,7 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
         return f"{sp.SP_ENV}=0"
     if sp.read_plan(type(denoiser)) is None:
         return f"{name} has no checked sequence-parallel plan"
-    if name not in sp.SP_JOINT_PREFIX:
+    if not sp.joint_sequence(name):
         return f"{name} takes a replica for guided steps only"
     # Speed optims run before placement: a compiled denoiser is already visible here, and every call refuses the split.
     from .diffusion_cfg_batch import compiled_denoiser, per_call_scaled
@@ -1920,7 +1920,7 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
 def _note_split_floor(denoiser: Any, selection: Any, partner: Any) -> str:
     from . import diffusion_sequence_parallel as sp
     try:
-        if type(denoiser).__name__ not in sp.SP_JOINT_PREFIX or sp.mode() == "off":
+        if not sp.joint_sequence(type(denoiser).__name__) or sp.mode() == "off":
             return ""
         if sp.read_plan(type(denoiser)) is None:
             return ""
@@ -5084,6 +5084,7 @@ class CfgParallelRouter:
         if self.sequence_split_off is not None:
             self.stats["sequence_split_skip"] = self.sequence_split_off
             return None
+        args, kwargs = sp.keyword_call(module, args, kwargs)
         why = sp.refusal(module, sp.call_tokens(module, latent, kwargs))
         if why is None and (args or _holds_opaque_tensors((args, kwargs))):
             why = "positional or opaque inputs"
