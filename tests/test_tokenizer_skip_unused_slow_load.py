@@ -76,6 +76,53 @@ def test_compared_path_still_loads_slow_tokenizer(same):
     assert result.kind == ("fast" if same else "converted")
 
 
+@pytest.mark.parametrize("local_only", [True, False], ids = ["local-only", "default"])
+@pytest.mark.parametrize(
+    "v5, fix_tokenizer, expected",
+    [(True, False, ["fast"]), (True, True, ["fast", "slow"]), (False, True, ["slow", "fast"])],
+    ids = ["fast-only", "fast-then-slow", "failed-slow-fallback"],
+)
+def test_non_gguf_load_respects_local_files_only(
+    monkeypatch, local_only, v5, fix_tokenizer, expected
+):
+    from unsloth.models import loader_utils
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.setattr(tu, "_TRANSFORMERS_V5", v5)
+    loads, revisions = [], []
+
+    def from_pretrained(name, **kwargs):
+        kind = "slow" if kwargs.get("use_fast") is False else "fast"
+        loads.append((kind, kwargs.get("local_files_only", False)))
+        if not v5 and kind == "slow":
+            raise OSError("slow tokenizer unavailable")
+        return _Tok(kind)
+
+    def resolve_revision(
+        name,
+        revision,
+        token,
+        local_files_only = False,
+        **kwargs,
+    ):
+        revisions.append(local_files_only)
+        return revision
+
+    with (
+        patch.object(tu, "AutoTokenizer", types.SimpleNamespace(from_pretrained = from_pretrained)),
+        patch.object(loader_utils, "_resolved_revision", resolve_revision),
+        patch.object(tu, "_apply_post_load_tokenizer_fixes", lambda tok, *a, **kw: tok),
+        patch.object(tu, "_repair_tokenizer_backend_from_json", lambda tok, **kw: tok),
+        patch.object(tu, "_fix_pad_token"),
+        patch.object(tu, "assert_same_tokenization", return_value = True),
+    ):
+        options = {"local_files_only": True} if local_only else {}
+        result = tu.load_correct_tokenizer("org/model", fix_tokenizer = fix_tokenizer, **options)
+
+    assert result.kind == "fast"
+    assert (revisions, loads) == ([local_only], [(kind, local_only) for kind in expected])
+
+
 class _V5Tok:
     bos_token = "<s>"
     all_special_tokens = ["<s>"]

@@ -1102,6 +1102,7 @@ def _load_correct_tokenizer(
     fix_tokenizer = True,
     revision = None,
     config = None,
+    local_files_only = False,
 ):
     if IS_COLAB_ENVIRONMENT:
         cache_dir = cache_dir
@@ -1119,12 +1120,13 @@ def _load_correct_tokenizer(
         padding_side = padding_side,
         token = token,
         trust_remote_code = trust_remote_code,
+        local_files_only = local_files_only,
     )
     from .models.loader_utils import _resolved_revision
 
     # Only the AutoTokenizer loads take it; the repairs and _mark_loaded_revision keep the plain ref.
     revision_for_transformers = _resolved_revision(
-        tokenizer_name, revision, token, cache_dir = cache_dir
+        tokenizer_name, revision, token, local_files_only = local_files_only, cache_dir = cache_dir
     )
     _name_lower = tokenizer_name.lower()
     # These return the fast tokenizer unread by the slow one, so skip the slow load; the post-load fixes repair the fast backend.
@@ -1278,6 +1280,7 @@ def load_correct_tokenizer(
             fix_tokenizer = fix_tokenizer,
             revision = revision,
             config = config,
+            local_files_only = local_files_only,
         )
 
     if fix_tokenizer:
