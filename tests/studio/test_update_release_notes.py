@@ -1541,6 +1541,9 @@ def test_backend_nests_list_markers_that_share_a_line(notes_module):
     assert notes_module._open_lists("- - item", empty, False).columns == (2, 4)
     assert notes_module._open_lists("1. - item", empty, False).columns == (3, 5)
     assert notes_module._open_lists("- 1.  item", empty, False).columns == (2, 6)
+    assert notes_module._open_lists("- -\tx", empty, False).columns == (2, 4)
+    body = "- -\tx\n\n        code\nWhat's Changed\n---\n\ngenerated"
+    assert notes_module.strip_release_body(body) == "- -\tx\n\n        code"
 
 
 # Lines the backend and frontend scanners once read differently; they must classify alike.
@@ -1569,6 +1572,9 @@ _PARITY_LIST_LINES = [
     "\t- tab",
     "\u0661. x",
     "- \u0661. x",
+    "- -\tx",
+    "-\tx",
+    "1.\t- x",
 ]
 
 

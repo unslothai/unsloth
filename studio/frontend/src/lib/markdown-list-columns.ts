@@ -49,8 +49,8 @@ export function hiddenStructure(line: string, marker = ""): string {
   return line.trim() ? `${indent}${HIDDEN_BLOCK}` : "";
 }
 
-export function indentWidth(line: string): number {
-  let width = 0;
+export function indentWidth(line: string, column = 0): number {
+  let width = column;
   for (const char of line) {
     if (char === " ") {
       width += 1;
@@ -60,7 +60,7 @@ export function indentWidth(line: string): number {
       break;
     }
   }
-  return width;
+  return width - column;
 }
 
 /** A quote marker always interrupts; a list item only with content, an ordered one only at 1. */
@@ -245,7 +245,7 @@ function sameLineListColumns(
 
   while (true) {
     const marker = item[1] ?? "";
-    const rawPadding = indentWidth(item[2] ?? "");
+    const rawPadding = indentWidth(item[2] ?? "", itemIndent + marker.length);
     const padding =
       rawPadding === 0 || rawPadding > MAX_ITEM_PADDING ? 1 : rawPadding;
     const contentColumn = itemIndent + marker.length + padding;

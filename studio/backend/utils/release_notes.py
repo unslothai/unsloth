@@ -876,9 +876,9 @@ def _hidden_structure(line: str, marker: str = "") -> str:
     return line[: len(line) - len(line.lstrip(" \t"))] + _HIDDEN_BLOCK
 
 
-def _indent_width(line: str) -> int:
-    """Columns of leading whitespace, counting a tab to the next stop of four."""
-    width = 0
+def _indent_width(line: str, column: int = 0) -> int:
+    """Columns of leading whitespace starting at `column`, counting a tab to the next stop of four."""
+    width = column
     for char in line:
         if char == " ":
             width += 1
@@ -886,7 +886,7 @@ def _indent_width(line: str) -> int:
             width += 4 - width % 4
         else:
             break
-    return width
+    return width - column
 
 
 def _strip_indent(line: str, columns: int) -> str:
@@ -1002,7 +1002,7 @@ def _open_lists(
     rest = line
     while True:
         marker = item.group("marker")
-        raw_padding = _indent_width(item.group("space"))
+        raw_padding = _indent_width(item.group("space"), item_indent + len(marker))
         # An empty or over-indented item still holds one column of content.
         padding = 1 if raw_padding == 0 or raw_padding > _MAX_ITEM_PADDING else raw_padding
         content_column = item_indent + len(marker) + padding
