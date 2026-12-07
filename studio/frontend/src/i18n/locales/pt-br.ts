@@ -131,6 +131,10 @@ export const ptBR = {
     removeFromMessage: "Remover da mensagem",
   },
   browser: {
+    lanGrant: {
+      title: "Permitir este site da rede privada?",
+      description: "O uso do navegador pode ler {origin} e interagir com ele nesta aba. O acesso termina quando você sai do site ou fecha a aba.",
+    },
     drafts: {
       title: "Descarregar uma página com texto inserido?",
       description: "Para manter o chat responsivo, apenas três páginas ocultas com texto inserido continuam em execução. Continuar descarregará {pages}, podendo perder texto não salvo. Cancelar volta à aba anterior.",

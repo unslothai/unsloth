@@ -131,6 +131,10 @@ export const vi = {
     removeFromMessage: "Xóa khỏi tin nhắn",
   },
   browser: {
+    lanGrant: {
+      title: "Cho phép trang web trong mạng riêng này?",
+      description: "Sử dụng trình duyệt có thể đọc và tương tác với {origin} trong thẻ này. Quyền truy cập kết thúc khi bạn rời trang web hoặc đóng thẻ.",
+    },
     drafts: {
       title: "Gỡ một trang có văn bản đã nhập?",
       description:

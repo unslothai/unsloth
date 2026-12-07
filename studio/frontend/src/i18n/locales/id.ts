@@ -131,6 +131,10 @@ export const id = {
     removeFromMessage: "Hapus dari pesan",
   },
   browser: {
+    lanGrant: {
+      title: "Izinkan situs jaringan pribadi ini?",
+      description: "Penggunaan browser dapat membaca dan berinteraksi dengan {origin} di tab ini. Akses berakhir saat Anda meninggalkan situs atau menutup tab.",
+    },
     drafts: {
       title: "Lepas halaman yang berisi teks yang dimasukkan?",
       description:

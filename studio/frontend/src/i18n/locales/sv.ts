@@ -129,6 +129,10 @@ export const sv = {
     removeFromMessage: "Ta bort från meddelandet",
   },
   browser: {
+    lanGrant: {
+      title: "Tillåta den här webbplatsen i det privata nätverket?",
+      description: "Webbläsaranvändning kan läsa och interagera med {origin} i den här fliken. Åtkomsten upphör när du lämnar webbplatsen eller stänger fliken.",
+    },
     drafts: {
       title: "Ladda ur en sida med inmatad text?",
       description: "För att hålla chatten responsiv fortsätter bara tre dolda sidor med inmatad text att köras. Om du fortsätter laddas {pages} ur och osparad text kan gå förlorad. Avbryt återgår till föregående flik.",

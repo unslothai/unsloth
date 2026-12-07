@@ -131,6 +131,10 @@ export const tr = {
     removeFromMessage: "Mesajdan kaldır",
   },
   browser: {
+    lanGrant: {
+      title: "Bu özel ağ sitesine izin verilsin mi?",
+      description: "Tarayıcı kullanımı bu sekmede {origin} adresini okuyabilir ve onunla etkileşime girebilir. Siteden ayrıldığınızda veya sekmeyi kapattığınızda erişim sona erer.",
+    },
     drafts: {
       title: "Metin girilmiş bir sayfa bellekten kaldırılsın mı?",
       description:

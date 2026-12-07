@@ -128,6 +128,10 @@ export const it = {
     removeFromMessage: "Rimuovi dal messaggio",
   },
   browser: {
+    lanGrant: {
+      title: "Consentire questo sito della rete privata?",
+      description: "L’uso del browser può leggere {origin} e interagire con esso in questa scheda. L’accesso termina quando lasci il sito o chiudi la scheda.",
+    },
     drafts: {
       title: "Scaricare una pagina con testo inserito?",
       description: "Per mantenere la chat reattiva, solo tre pagine nascoste con testo inserito restano in esecuzione. Continuando verrà scaricata {pages} e il testo non salvato potrebbe andare perso. Annulla torna alla scheda precedente.",

@@ -116,7 +116,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { fileNameFromUrl, hostOf, isLoopbackUrl, resolveAddress } from "./address";
+import { fileNameFromUrl, hostOf, isLoopbackUrl, isPrivateLanUrl, resolveAddress } from "./address";
 import { OtherSurfaceError, canPrintFrames, printPage, screenshotPage } from "./capture";
 import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
@@ -810,6 +810,17 @@ function AddressBar({
   const address = tabAddress(tab);
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
+  const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
+  // Typing a local address is what lets it open: never a link, a redirect or the agent.
+  function openTypedUrl(url: string) {
+    if (!tab) return;
+    const open = () => useBrowserStore.getState().navigate(tab.id, { url });
+    if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
+      void grantLocalOrigin(tab.id, url).then(open).catch((reason) => toast.error(String(reason)));
+    } else if (useNativeBrowser.getState().enabled && isLoopbackUrl(url)) {
+      void grantLocalOrigin(tab.id, url).then(open, open);
+    } else open();
+  }
   const shown = editing ? value : address;
 
   useEffect(() => {
@@ -829,10 +840,9 @@ function AddressBar({
         event.preventDefault();
         const url = resolveAddress(value, engine);
         if (!url || !tab) return;
-        const open = () => useBrowserStore.getState().navigate(tab.id, { url });
-        // Typing a local address is what lets it open: never a link, a redirect or the agent.
-        if (useNativeBrowser.getState().enabled && isLoopbackUrl(url)) void grantLocalOrigin(tab.id, url).then(open, open);
-        else open();
+        if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
+          setPendingLanUrl(url);
+        } else openTypedUrl(url);
         setEditing(false);
         inputRef.current?.blur();
       }}
@@ -884,6 +894,22 @@ function AddressBar({
         </div>
         {editing ? null : actions}
       </div>
+      <AlertDialog open={pendingLanUrl !== null} onOpenChange={(open) => { if (!open) setPendingLanUrl(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("browser.lanGrant.title")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("browser.lanGrant.description", { origin: pendingLanUrl ? new URL(pendingLanUrl).origin : "" })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("browser.clearData.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (pendingLanUrl) openTypedUrl(pendingLanUrl); }}>
+              {t("browser.agent.allow")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </form>
   );
 }

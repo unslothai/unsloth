@@ -131,6 +131,10 @@ export const fr = {
     removeFromMessage: "Retirer du message",
   },
   browser: {
+    lanGrant: {
+      title: "Autoriser ce site du réseau privé ?",
+      description: "L’utilisation du navigateur peut lire {origin} et interagir avec ce site dans cet onglet. L’accès prend fin lorsque vous quittez le site ou fermez l’onglet.",
+    },
     drafts: {
       title: "Décharger une page contenant du texte saisi ?",
       description: "Pour préserver la réactivité du chat, seules trois pages masquées contenant du texte saisi restent actives. Continuer déchargera {pages} et risque de perdre le texte non enregistré. Annuler revient à l’onglet précédent.",
