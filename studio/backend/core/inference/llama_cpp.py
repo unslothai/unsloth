@@ -48144,6 +48144,10 @@ class LlamaCppBackend:
                     yield _build_metadata_event(_iter_usage, _iter_timings, _iter_finish_reason)
                     return
 
+                # Only a finished turn: a stream cut inside the name could heal to a shorter tool.
+                if has_structured_tc and _iter_finish_reason in ("tool_calls", "stop"):
+                    tool_controller.fill_empty_arguments(tool_calls)
+
                 _over_cap: list = []
                 if tool_calls and not has_structured_tc and len(tool_calls) > 1:
                     _seen_keys: set = set()

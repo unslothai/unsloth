@@ -1367,7 +1367,11 @@ class AudioCppHeader:
 
     @property
     def is_audio_cpp(self) -> bool:
-        return (self.architecture or "").strip().lower() == AUDIO_CPP_ARCHITECTURE
+        architecture = (self.architecture or "").strip().lower()
+        if architecture == AUDIO_CPP_ARCHITECTURE:
+            return True
+        # Kokoro's multilingual Q8_0 writes its audiocpp.model_spec family as the architecture.
+        return bool(architecture) and architecture == (self.family or "").strip().lower()
 
 
 def parse_header(stream: BinaryIO) -> Optional[AudioCppHeader]:
