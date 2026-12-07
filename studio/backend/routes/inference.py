@@ -16681,6 +16681,18 @@ def _gguf_memory_breakdown(
             _resident = sum(
                 int(v) for k, v in (_lt_scan[1] or {}).items() if _is_per_layer_embedding(k)
             )
+            if engram_table_bytes is not None and _lt_backend._ple_path_for(gguf_path):
+                # The loaded table is not in the file sizes; price the delta off the bundled one.
+                from core.inference.offload_layout import split_shard_paths
+                try:
+                    _resident = sum(
+                        int(v)
+                        for p in split_shard_paths(gguf_path) or [gguf_path]
+                        for k, v in LlamaCppBackend._gguf_scan_tensor_bytes(p)[1].items()
+                        if _is_per_layer_embedding(k)
+                    )
+                except Exception:  # noqa: BLE001 -- unread header: the lazy answer
+                    _resident = 0
             lookup_table_bytes = min(main_bytes, max(lookup_table_bytes, _resident))
 
     if engram_table_bytes is not None:

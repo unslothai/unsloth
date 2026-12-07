@@ -809,6 +809,23 @@ class TestEstimate:
         assert alternate.weights_bytes == bundled.weights_bytes + resident_delta
         assert alternate.gpu_bytes == bundled.gpu_bytes
 
+    def test_a_loaded_engram_table_does_not_shift_the_selected_delta(
+        self, breakdown, tmp_path, monkeypatch
+    ):
+        options = {"llama_extra_args": ["--lazy-mode", "off"]}
+        bundled = breakdown(**options)
+        model = ri.get_llama_cpp_backend()
+        loaded = _write(
+            tmp_path / "engram" / "table-BF16.gguf",
+            _header("qwen4exp", [(PLE, [320, 320001536], IQ4_NL)], _ATTN),
+        )
+        model_path = str(tmp_path / "Qwen3.8-Flash-Next-UD-Q2_K_XL.gguf")
+        monkeypatch.setattr(model, "_launch_ple", (model_path, loaded), raising = False)
+        alternate = breakdown(engram_table_bytes = 3 * FLASH_NEXT_TABLE, **options)
+        assert alternate.lookup_table_bytes == 3 * FLASH_NEXT_TABLE
+        assert alternate.weights_bytes == bundled.weights_bytes + 2 * FLASH_NEXT_TABLE
+        assert alternate.gpu_bytes == bundled.gpu_bytes
+
     def test_lazy_mode_off_keeps_it_resident_but_still_off_the_gpu(self, breakdown):
         b = breakdown(llama_extra_args = ["-lzm", "off"])
         assert (b.lookup_table_bytes, b.lookup_table_on_disk) == (FLASH_NEXT_TABLE, False)
