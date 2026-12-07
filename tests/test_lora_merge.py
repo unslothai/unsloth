@@ -14,7 +14,10 @@ FP8Linear = pytest.importorskip("transformers.integrations.finegrained_fp8").FP8
 
 def _fp8_linear(out_f, in_f, block, bias, seed):
     g = torch.Generator().manual_seed(seed)
-    layer = FP8Linear(in_f, out_f, bias = bias, block_size = block)
+    import inspect
+
+    bias_kw = "bias" if "bias" in inspect.signature(FP8Linear.__init__).parameters else "has_bias"
+    layer = FP8Linear(in_f, out_f, block_size = block, **{bias_kw: bias})
     W = torch.randn(out_f, in_f, generator = g) * 0.05
     rows, cols = -(-out_f // block[0]), -(-in_f // block[1])
     scale = torch.empty(rows, cols)
