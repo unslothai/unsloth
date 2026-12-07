@@ -179,5 +179,13 @@ def test_uninstall_home_follows_userprofile(harness, tmp_path, hf_home, rel) -> 
     assert (home / "hub" / "other").exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
+def test_uninstall_does_not_expand_a_tilde_a_variable_introduced(harness, tmp_path) -> None:
+    # expanduser runs before expandvars, so %HFX% -> "~\\hf" stays relative for huggingface_hub.
+    home, _ = _seed(tmp_path, tmp_path / "hf")
+    _run(harness, "%HFX%", "/TICK", profile = str(tmp_path), HFX = "~\\hf")
+    assert (home / "hub" / "models--a" / "f").exists()
+
+
 def test_harness_compiles(harness) -> None:
     assert (harness / "harness.exe").is_file()

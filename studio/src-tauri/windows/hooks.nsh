@@ -62,11 +62,19 @@ Var DeleteHfCacheCheckboxState
   Pop $0
 !macroend
 
-; NSIS drops "/" from paths (C:\Data/Cache acts on C:\DataCache). Relative paths are cleared,
-; and so is any path ExpandEnvStrings cannot expand the way ntpath.expandvars does: "$NAME",
-; "%" after a quote (ntpath leaves quoted text literal), and "%" left after expansion ("%%").
+; Mirrors huggingface_hub's expandvars(expanduser(path)): "~" first, then variables. Paths
+; ExpandEnvStrings would read differently from ntpath.expandvars are cleared: "$NAME", "%" after
+; a quote (ntpath keeps quoted text literal) and "%" left after expansion ("%%"). So are relative
+; paths. NSIS drops "/" from paths (C:\Data/Cache acts on C:\DataCache), so it is converted.
 !macro UNSLOTH_NORMALIZE_PATH _P
   Push $1
+  StrCpy $1 ${_P} 2
+  ${If} ${_P} == "~"
+  ${OrIf} $1 == "~\"
+  ${OrIf} $1 == "~/"
+    StrCpy $1 ${_P} "" 1
+    StrCpy ${_P} "$UnslothHome$1"
+  ${EndIf}
   ${WordReplace} ${_P} "$$" "" "+" $1
   ${If} $1 != ${_P}
     StrCpy ${_P} ""
@@ -84,12 +92,6 @@ Var DeleteHfCacheCheckboxState
     StrCpy ${_P} ""
   ${EndIf}
   ${WordReplace} ${_P} "/" "\" "+" ${_P}
-  StrCpy $1 ${_P} 2
-  ${If} ${_P} == "~"
-  ${OrIf} $1 == "~\"
-    StrCpy $1 ${_P} "" 1
-    StrCpy ${_P} "$UnslothHome$1"
-  ${EndIf}
   StrCpy $1 ${_P} 2 1
   ${If} $1 != ":\"
     StrCpy $1 ${_P} 2
