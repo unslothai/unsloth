@@ -601,14 +601,7 @@ WORKER_CONTEXT_MIB = 768
 
 
 def _weights_mib(model: Any) -> int:
-    """What an onload moves to the card: a table kept on the host (``keep_on_host``) never goes."""
-    from core.inference.diffusion_te_embed_host import is_host_embedding
-
     total = 0
-    if callable(getattr(model, "modules", None)) and any(
-        is_host_embedding(m) for m in model.modules()
-    ):
-        return _tensors_mib([model])
     for tensor in list(model.parameters()) + list(model.buffers()):
         total += tensor.numel() * tensor.element_size()
     return total >> 20
@@ -708,14 +701,10 @@ def _stream_parts(model: Any) -> Optional[tuple[list, list, list]]:
 
 
 def _tensors_mib(modules: list, recurse: bool = True) -> int:
-    from core.inference.diffusion_te_embed_host import is_host_embedding
-
     seen: set = set()
     total = 0
     for module in modules:
         for sub in module.modules() if recurse else (module,):
-            if is_host_embedding(sub):
-                continue  # gathers on the host, as ``_Onload`` leaves it
             for table in _tensor_tables(sub):
                 for tensor in table.values():
                     if tensor is None or id(tensor) in seen:

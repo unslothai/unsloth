@@ -304,26 +304,13 @@ def test_every_other_load_is_unchanged(hosted, monkeypatch, case):
 
 
 @linux_only
-def test_sizers_leave_out_a_table_kept_on_the_host(hosted):
+def test_sizers_keep_counting_a_table_kept_on_the_host(hosted):
+    """Placement is unchanged: the planners count the table (at its stored bf16) whether or not it gathers on the host."""
     model, _ = hosted()
-    table_mib = (VOCAB * WIDTH * 2) / 2**20
-    before = worker._tensors_mib([model])
-    weights_before = (
-        sum(t.numel() * t.element_size() for t in [*model.parameters(), *model.buffers()]) >> 20
-    )
-    assert worker._weights_mib(model) == weights_before
+    every = sum(t.numel() * t.element_size() for t in [*model.parameters(), *model.buffers()]) >> 20
+    assert worker._weights_mib(model) == every and worker._tensors_mib([model]) == every
     assert eh.keep_on_host(model)
-    after_bytes = sum(
-        t.numel() * t.element_size()
-        for m in model.modules()
-        if not eh.is_host_embedding(m)
-        for t in [*m._parameters.values(), *m._buffers.values()]
-        if t is not None
-    )
-    assert worker._weights_mib(model) == after_bytes >> 20
-    assert worker._tensors_mib([model]) == after_bytes >> 20
-    assert before >= worker._tensors_mib([model])
-    assert table_mib > 0
+    assert worker._weights_mib(model) == every and worker._tensors_mib([model]) == every
 
 
 def test_widen_rows_refuses_what_it_cannot_reproduce():
