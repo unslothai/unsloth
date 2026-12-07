@@ -401,7 +401,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.dataAccess",
-    ids: ["sandbox", "accounts", "data", "import-export", "library", "knowledge"],
+    ids: ["import-export", "data", "sandbox", "accounts", "library", "knowledge"],
   },
   { headingKey: null, ids: ["debugging", "about"] },
 ];

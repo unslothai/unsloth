@@ -6,14 +6,16 @@ import { readFastApiError } from "@/lib/format-fastapi-error";
 
 // The tools most people bring chats from get their own rows; the rest share the Other apps picker.
 export const PRIMARY_IMPORT_SOURCES = ["claude", "codex", "cursor"] as const;
+// The first is the picker's default.
 export const OTHER_IMPORT_SOURCES = [
+  "gemini",
+  "hermes",
   "opencode",
   "dsh",
   "lmstudio",
   "ollama",
   "jan",
   "pi",
-  "gemini",
 ] as const;
 export const EXTERNAL_IMPORT_SOURCES = [
   ...PRIMARY_IMPORT_SOURCES,
@@ -34,6 +36,7 @@ export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   jan: "Jan",
   pi: "Pi",
   gemini: "Gemini CLI",
+  hermes: "Hermes Agent",
 };
 
 export type UnslothInstall = { path: string; chats: number };

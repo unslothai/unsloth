@@ -647,6 +647,7 @@ def sources() -> dict[str, Source]:
         cursor,
         dsh,
         gemini,
+        hermes,
         jan,
         lmstudio,
         ollama,
@@ -667,6 +668,7 @@ def sources() -> dict[str, Source]:
             jan.SOURCE,
             pi.SOURCE,
             gemini.SOURCE,
+            hermes.SOURCE,
             unsloth.SOURCE,
         )
     }

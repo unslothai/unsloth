@@ -75,19 +75,14 @@ function ItemRow({
 }) {
   const id = useId();
   return (
-    <div className={cn(!tile && "border-b border-border/60 last:border-b-0")}>
+    <div className={cn(!tile && "border-b border-border/50 last:border-b-0")}>
       <div
         className={cn(
-          "flex items-center gap-4 px-5 py-4",
-          tile && "py-2.5 pl-10",
+          "flex items-center gap-4 px-5 py-3",
+          tile && "py-2 pl-14",
         )}
       >
-        <span
-          className={cn(
-            "flex shrink-0 items-center justify-center text-foreground",
-            tile ? "size-12 rounded-xl bg-muted" : "size-6",
-          )}
-        >
+        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
           {icon}
         </span>
         <label htmlFor={id} className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -105,7 +100,7 @@ function ItemRow({
               onClick={onToggleExpanded}
               aria-expanded={expanded}
               aria-label={title}
-              className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="inline-flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <HugeiconsIcon
                 icon={ChevronDownStandardIcon}
@@ -126,7 +121,7 @@ function ItemRow({
                 >
                   <HugeiconsIcon
                     icon={InformationCircleIcon}
-                    className="size-5"
+                    className="size-4"
                   />
                 </button>
               </TooltipTrigger>
@@ -135,16 +130,13 @@ function ItemRow({
           ) : null}
           <Checkbox
             id={id}
-            className="size-5"
             checked={checked}
             disabled={disabled}
             onCheckedChange={(on) => onChecked(on === true)}
           />
         </div>
       </div>
-      {expanded && children ? (
-        <div className="border-t border-border/60 py-1">{children}</div>
-      ) : null}
+      {expanded && children ? <div className="pb-1.5">{children}</div> : null}
     </div>
   );
 }
@@ -319,11 +311,11 @@ export function ImportReviewDialog({
       }}
     >
       <DialogContent
-        className="max-w-xl gap-5 rounded-3xl p-7"
+        className="gap-5 p-7 sm:max-w-[calc(560px*var(--ui-space-scale,1))]"
         showCloseButton={!busy}
       >
         <DialogHeader>
-          <DialogTitle className="text-xl">
+          <DialogTitle>
             {mode === "import"
               ? t("settings.importExport.selectTitle")
               : t("settings.importExport.customizeTitle")}
@@ -361,12 +353,16 @@ export function ImportReviewDialog({
         ) : (
           <fieldset
             disabled={busy}
-            className="max-h-[60vh] min-w-0 overflow-y-auto rounded-2xl border border-border/60"
+            className="max-h-[60vh] min-w-0 overflow-y-auto rounded-xl bg-muted/50 py-1"
           >
             {mode === "import" && hasSetup ? (
               <ItemRow
                 icon={
-                  <HugeiconsIcon icon={Settings02Icon} className="size-6" />
+                  <HugeiconsIcon
+                    icon={Settings02Icon}
+                    strokeWidth={1.75}
+                    className="size-5"
+                  />
                 }
                 title={t("settings.importExport.toolsSetup")}
                 detail={[
@@ -390,7 +386,11 @@ export function ImportReviewDialog({
                   <ItemRow
                     tile={true}
                     icon={
-                      <HugeiconsIcon icon={File01Icon} className="size-5" />
+                      <HugeiconsIcon
+                        icon={File01Icon}
+                        strokeWidth={1.75}
+                        className="size-5"
+                      />
                     }
                     title={t("settings.importExport.instructions")}
                     detail={
@@ -410,7 +410,11 @@ export function ImportReviewDialog({
                   <ItemRow
                     tile={true}
                     icon={
-                      <HugeiconsIcon icon={McpServerIcon} className="size-5" />
+                      <HugeiconsIcon
+                        icon={McpServerIcon}
+                        strokeWidth={1.75}
+                        className="size-5"
+                      />
                     }
                     title={t("settings.importExport.mcpServers", {
                       count: setup.mcpServers.length,
@@ -426,7 +430,7 @@ export function ImportReviewDialog({
                     {setup.mcpServers.map((server) => (
                       <div
                         key={server.name}
-                        className="flex items-center gap-3 py-2 pr-5 pl-26 text-sm"
+                        className="flex items-center gap-3 py-1.5 pr-5 pl-23 text-sm"
                       >
                         <span className="min-w-0 flex-1">
                           <span className="block truncate">{server.name}</span>
@@ -437,7 +441,6 @@ export function ImportReviewDialog({
                           </span>
                         </span>
                         <Checkbox
-                          className="size-5"
                           aria-label={server.name}
                           checked={server.added || servers.has(server.name)}
                           disabled={server.added}
@@ -453,7 +456,13 @@ export function ImportReviewDialog({
             ) : null}
             {folders.length > 0 ? (
               <ItemRow
-                icon={<HugeiconsIcon icon={Folder01Icon} className="size-6" />}
+                icon={
+                  <HugeiconsIcon
+                    icon={Folder01Icon}
+                    strokeWidth={1.75}
+                    className="size-5"
+                  />
+                }
                 title={t("settings.importExport.projects", {
                   count: folders.length,
                 })}
@@ -473,7 +482,11 @@ export function ImportReviewDialog({
                     key={project.key}
                     tile={true}
                     icon={
-                      <HugeiconsIcon icon={Folder01Icon} className="size-5" />
+                      <HugeiconsIcon
+                        icon={Folder01Icon}
+                        strokeWidth={1.75}
+                        className="size-5"
+                      />
                     }
                     title={
                       project.key
@@ -496,7 +509,11 @@ export function ImportReviewDialog({
             {mode === "import" && listed.length > 0 ? (
               <ItemRow
                 icon={
-                  <HugeiconsIcon icon={Chatting01Icon} className="size-6" />
+                  <HugeiconsIcon
+                    icon={Chatting01Icon}
+                    strokeWidth={1.75}
+                    className="size-5"
+                  />
                 }
                 title={t("settings.importExport.chatSessions", {
                   count: chosenChats,
@@ -526,7 +543,8 @@ export function ImportReviewDialog({
           </Button>
           <Button
             type="button"
-            className="rounded-full bg-foreground px-5 text-background hover:opacity-90"
+            variant="dark"
+            className="rounded-full px-5"
             disabled={busy || loading || !importsAnything}
             onClick={() => void confirm()}
           >

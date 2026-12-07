@@ -135,6 +135,28 @@ def _json_servers(source: str, *relative: str) -> Callable[[], list[McpServer]]:
     return read
 
 
+def _hermes_servers() -> list[McpServer]:
+    import yaml
+
+    path = sources()["hermes"].home() / "config.yaml"
+    try:
+        if path.stat().st_size > _MAX_CONFIG_BYTES:
+            return []
+        config = yaml.safe_load(path.read_text(encoding = "utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return []
+    servers = config.get("mcp_servers") if isinstance(config, dict) else None
+    return _from_map(
+        {
+            k: v
+            for k, v in servers.items()
+            if isinstance(v, dict) and v.get("enabled", True) is not False and not v.get("disabled")
+        }
+        if isinstance(servers, dict)
+        else None
+    )
+
+
 MCP_READERS: dict[str, Callable[[], list[McpServer]]] = {
     "claude": _claude_servers,
     "codex": _codex_servers,
@@ -143,6 +165,7 @@ MCP_READERS: dict[str, Callable[[], list[McpServer]]] = {
     "lmstudio": _json_servers("lmstudio", "mcp.json"),
     "jan": _json_servers("jan", "mcp_config.json"),
     "opencode": _opencode_servers,
+    "hermes": _hermes_servers,
 }
 
 INSTRUCTION_FILES: dict[str, Callable[[], Path]] = {

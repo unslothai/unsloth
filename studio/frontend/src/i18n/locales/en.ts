@@ -1414,7 +1414,7 @@ export const en = {
     importExport: {
       title: "Import & export",
       description:
-        "Bring chats and projects from other AI apps into Unsloth, and take yours anywhere.",
+        "Bring chats and projects from other apps into Unsloth, and take yours anywhere.",
       syncSection: "Automatic sync",
       keepInSync: "Keep imports in sync",
       syncOn:
@@ -1428,7 +1428,7 @@ export const en = {
       customizeDescription:
         "Choose which projects keep coming in. New projects are included until you turn them off.",
       selectionSaved: "Saved what syncs from {source}.",
-      fromAppsSection: "Import from another AI app",
+      fromAppsSection: "Import from another app",
       fromAppsDescription: "Detected on this computer. Review what to bring in before importing.",
       lastImported: "Last imported {when}",
       reviewFirst: "Review available items before importing",

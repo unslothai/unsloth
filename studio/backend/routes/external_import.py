@@ -23,7 +23,17 @@ router = APIRouter()
 logger = get_logger(__name__)
 
 SourceKey = Literal[
-    "cursor", "claude", "codex", "opencode", "dsh", "lmstudio", "ollama", "jan", "pi", "gemini"
+    "cursor",
+    "claude",
+    "codex",
+    "opencode",
+    "dsh",
+    "lmstudio",
+    "ollama",
+    "jan",
+    "pi",
+    "gemini",
+    "hermes",
 ]
 
 

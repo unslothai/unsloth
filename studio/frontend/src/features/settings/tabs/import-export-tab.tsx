@@ -104,11 +104,16 @@ const SOURCE_ICONS: Record<
     compact: true,
   },
   dsh: { logo: "deepseek" },
-  lmstudio: { mark: "LM", color: "#4f46e5" },
+  lmstudio: {
+    icon: "lmstudio-light.svg",
+    darkIcon: "lmstudio-dark.svg",
+    compact: true,
+  },
   ollama: { logo: "ollama" },
-  jan: { mark: "J", color: "#0f172a" },
+  jan: { icon: "jan.png" },
   pi: { icon: "pi-light.svg", darkIcon: "pi-dark.svg", compact: true },
   gemini: { logo: "gemini" },
+  hermes: { icon: "hermes.png" },
 };
 
 function SourceLogo({ source }: { source: ExternalImportSource }) {
