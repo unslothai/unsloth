@@ -473,7 +473,7 @@ _GGUF_UNPACKED_TYPES = frozenset({0, 1, 30})
 _GGUF_BLOCK = re.compile(r"blk\.\d+\.")
 _GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
 _GGUF_LORA_LINEAR = re.compile(
-    r"blk\.\d+\.(?:attn_(?:q|k|v|output|q_a|q_b|kv|output_a|output_b|compressor_kv|compressor_gate)|ffn_(?:gate|up|down|gate_up)(?:_exps|_shexp)?)\.weight$"
+    r"blk\.\d+\.(?:attn_(?:q|k|v|output|q_a|q_b|kv|output_a|output_b|compressor_kv|compressor_gate|qkv|gate|qkv_gate)|ssm_out|ffn_(?:gate|up|down|gate_up)(?:_exps|_shexp)?)\.weight$"
 )
 _GGUF_GATE_EXPS = re.compile(r"(blk\.\d+\.)ffn_gate_exps\.weight$")
 _GGUF_SIZES: dict = {}
@@ -627,6 +627,9 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                 )
         # The loader concatenates ffn_gate_exps and ffn_up_exps into one gate_up_proj: one adapter input, not two.
         for name in tensors:
+            # The loader splits a fused attn_qkv_gate into in_proj_qkv and in_proj_z: two adapter inputs.
+            if name.endswith(".attn_qkv_gate.weight") and len(dims_of.get(name, ())) == 2:
+                sizes["lora_in_out"] += int(dims_of[name][0])
             gate = _GGUF_GATE_EXPS.match(name)
             up = gate and f"{gate.group(1)}ffn_up_exps.weight"
             if gate and len(dims_of.get(name, ())) == 3 and len(dims_of.get(up, ())) == 3:

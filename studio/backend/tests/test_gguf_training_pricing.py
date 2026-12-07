@@ -359,3 +359,28 @@ def test_gguf_lora_count_includes_deepseek41_attention_projections(tmp_path):
     writer.close()
     expected = sum(sum(shape) for name, shape in shapes.items() if name.startswith("blk.0.attn_"))
     assert pp.gguf_packed_sizes(str(path))["lora_in_out"] == expected
+
+
+def test_gguf_lora_count_includes_hybrid_linear_attention(tmp_path):
+    """Qwen3.5 linear attention: attn_qkv, attn_gate and ssm_out, and a fused attn_qkv_gate split in two."""
+    gguf = pytest.importorskip("gguf")
+    import numpy as np
+
+    hidden, qkv, z = 64, 96, 32
+    path = tmp_path / "q35.gguf"
+    writer = gguf.GGUFWriter(str(path), "qwen35")
+    for name, shape in (
+        ("token_embd.weight", (100, hidden)),
+        ("blk.0.attn_qkv.weight", (qkv, hidden)),
+        ("blk.0.attn_gate.weight", (z, hidden)),
+        ("blk.0.ssm_out.weight", (hidden, z)),
+        ("blk.1.attn_qkv_gate.weight", (qkv + z, hidden)),
+        ("blk.1.ssm_out.weight", (hidden, z)),
+    ):
+        writer.add_tensor(name, np.zeros(shape, dtype = np.float16))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    split = (hidden + qkv) + (hidden + z) + (z + hidden)
+    assert pp.gguf_packed_sizes(str(path))["lora_in_out"] == 2 * split
