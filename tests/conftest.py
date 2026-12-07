@@ -66,6 +66,39 @@ os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("RAG_VEC_ANN_AUTO_INSTALL", "0")
 
 
+_TESTS_PACKAGE_BEFORE = pytest.StashKey[tuple]()
+
+
+def _tests_package_origin() -> str | None:
+    import importlib.machinery
+    spec = importlib.machinery.PathFinder.find_spec("tests", list(sys.path))
+    return getattr(spec, "origin", None)
+
+
+@pytest.hookimpl(tryfirst = True)
+def pytest_runtest_setup(item):
+    item.stash[_TESTS_PACKAGE_BEFORE] = (list(sys.path), _tests_package_origin())
+
+
+@pytest.hookimpl(wrapper = True)
+def pytest_runtest_teardown(item, nextitem):
+    """A test that leaves a directory holding another `tests` package (studio/backend, which the CLI puts first
+    on sys.path) ahead of the repo root makes every later `spawn` child in its worker resolve `tests.<file>`
+    there and die with ModuleNotFoundError. Checked after every fixture (monkeypatch included) is torn down:
+    fail the leaking test and drop the entries it added."""
+    result = yield
+    before, origin = item.stash.get(_TESTS_PACKAGE_BEFORE, (None, None))
+    if before is None or _tests_package_origin() == origin:
+        return result
+    added = [p for p in sys.path if p not in before]
+    sys.path[:] = [p for p in sys.path if p in before]
+    pytest.fail(
+        f"test left {added} on sys.path, which shadows the repo's tests package for spawned children; "
+        "restore it (monkeypatch.setattr(sys, 'path', list(sys.path)) before the call that adds it)",
+        pytrace = False,
+    )
+
+
 @pytest.fixture(autouse = True)
 def _contain_installer_venv_root(tmp_path_factory, monkeypatch):
     """Imported in the body because tests/_shared is added to sys.path further down this file."""
