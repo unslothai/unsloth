@@ -3,7 +3,7 @@
 
 """MiniMax-H3-Image batched forward without per-row work: the q/k RMSNorm + RoPE kernel takes a ``B > 1`` batch in
 one launch (its own device check, keyed apart from the batch-1 verdict; per-row launches where it fails or is off),
-and the AdaLN index is repeated once per index tensor instead of four times per block.
+and the AdaLN index is repeated once per block instead of once per row op.
 
 On CPU the kernel runs under the Triton interpreter (its inline PTX and libdevice calls emulated in float32), so
 the pointer math is tested: one batched launch equals the per-row launches row for row. Bit identity of the real
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import types
 import sys
 import textwrap
 from pathlib import Path
@@ -139,9 +140,8 @@ _INTERP = textwrap.dedent(
                 assert grids == [2, 1, 1, 1], grids
                 rows = torch.cat(rows)
                 assert got.shape == x.shape and got.is_contiguous()
-                assert torch.equal(got, rows), (strided, norm, rounding)
-                xin = x if norm else torch.nn.functional.rms_norm(x, (128,), w, 1e-5)
-                want = Q.reference_qk_norm_rope(xin, w, cos, sin, 1e-5, rounding) if norm else (
+                assert torch.equal(got.view(torch.uint8), rows.view(torch.uint8)), (strided, norm, rounding)
+                want = Q.reference_qk_norm_rope(x, w, cos, sin, 1e-5, rounding) if norm else (
                     Q._reference_rope(x, cos, sin) if rounding == "eager" else Q._reference_rope_once(x, cos, sin)
                 )
                 # the emulation is not the device's rounding: close, and each row against its own input
@@ -278,7 +278,9 @@ def test_the_batch_check_is_cached_apart_from_the_batch_one_verdict(monkeypatch)
     monkeypatch.setattr(torch.cuda, "device", lambda d: __import__("contextlib").nullcontext())
     capturing = {"on": True}
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capturing["on"])
-    x, *_ = _batch()
+    real, *_ = _batch()
+    assert Q.batch_verdict(real, 96, "fused") is None  # a CPU tensor: never a cached GPU verdict
+    x = types.SimpleNamespace(device = torch.device("cuda", 0), dtype = real.dtype, shape = real.shape)
     assert Q.batch_verdict(x, 96, "fused") is None and calls == []
     capturing["on"] = False
     assert Q.batch_verdict(x, 96, "fused") is True
@@ -437,15 +439,20 @@ def test_the_race_verdict_key_names_per_row_q_k(monkeypatch):
 @pytest.mark.parametrize("rounding", [Q.ROUNDING_EAGER, Q.ROUNDING_ONCE])
 @pytest.mark.parametrize("strided", [True, False])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_one_batched_launch_is_bit_identical_to_the_per_row_launches(rounding, strided, dtype):
-    x, w, cos, sin = _batch("cuda", dtype, batch = 4, seq = 257, heads = 6, strided = strided)
+@pytest.mark.parametrize("dim", [64, 128, 256])
+def test_one_batched_launch_is_bit_identical_to_the_per_row_launches(rounding, strided, dtype, dim):
+    rot = dim * 3 // 4
+    x, w, cos, sin = _batch(
+        "cuda", dtype, batch = 4, seq = 257, heads = 6, dim = dim, rot = rot, strided = strided
+    )
     for form in Q.MODES:
         if form == "fused" and not Q._fused_row_path(x[:1], w):
             continue
         rows = torch.cat(
             [Q._run_form(form, x[i : i + 1], w, cos, sin, 1e-5, rounding) for i in range(4)]
         )
-        assert torch.equal(Q._run_form(form, x, w, cos, sin, 1e-5, rounding), rows), form
+        got = Q._run_form(form, x, w, cos, sin, 1e-5, rounding)
+        assert torch.equal(got.view(torch.uint8), rows.view(torch.uint8)), form
 
 
 @cuda
@@ -463,6 +470,5 @@ def test_a_strided_batch_engages_one_launch_and_matches_batch_one(monkeypatch, r
     got = Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5, rounding)
     assert launched == [3]
     for i in range(3):
-        assert torch.equal(
-            got[i : i + 1], Q.qk_norm_rope_impl(x[i : i + 1], w, cos, sin, 1e-5, rounding)
-        )
+        solo = Q.qk_norm_rope_impl(x[i : i + 1], w, cos, sin, 1e-5, rounding)
+        assert torch.equal(got[i : i + 1].contiguous().view(torch.uint8), solo.view(torch.uint8))

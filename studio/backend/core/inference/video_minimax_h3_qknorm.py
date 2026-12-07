@@ -521,7 +521,9 @@ def _batch_probe_inputs(device: Any, dtype: Any, dim: int, rot: int, seed: int) 
         if x.is_contiguous():
             xb = rows.to(dtype).to(device)
         else:
-            qkv = torch.zeros(3, seq, 3 * heads * dim)
+            qkv = torch.randn(
+                3, seq, 3 * heads * dim, generator = torch.Generator().manual_seed(seed)
+            )
             qkv[..., : heads * dim] = rows.flatten(-2)
             xb = qkv.to(dtype).to(device)[..., : heads * dim].unflatten(-1, (heads, dim))
         out.append((xb, w.to(dtype).to(device), cos.to(device), sin.to(device), eps))
@@ -570,6 +572,8 @@ def batch_verdict(
     only batch-1 launches. None while capturing a CUDA graph before it ran."""
     import torch
 
+    if getattr(x.device, "type", None) != "cuda":
+        return None
     index = x.device.index if x.device.index is not None else torch.cuda.current_device()
     key = (index, x.dtype, int(x.shape[-1]), int(rot), rounding, form)
     found = _BATCH_VERDICTS.get(key)

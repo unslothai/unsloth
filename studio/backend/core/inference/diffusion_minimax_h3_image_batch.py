@@ -293,7 +293,7 @@ def _batched_row_mod_block_forward(
     """``_row_mod_block_forward`` at any batch: batch 1 as is, else row ops over the flattened rows."""
     from . import video_minimax_h3_rowmod as rowmod
 
-    if int(hidden_states.shape[0]) == 1:
+    if int(hidden_states.shape[0]) == 1 or hidden_states.dim() != 3:
         return rowmod._row_mod_block_forward(
             self, hidden_states, temb, adaln_indices, rotary_emb, attention_mask
         )
