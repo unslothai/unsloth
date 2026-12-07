@@ -63,14 +63,26 @@ Var DeleteHfCacheCheckboxState
 !macroend
 
 ; NSIS drops "/" from paths (C:\Data/Cache acts on C:\DataCache). Relative paths are cleared,
-; and so is any "$": huggingface_hub expands $NAME / ${NAME}, which ExpandEnvStrings does not.
+; and so is any path ExpandEnvStrings cannot expand the way ntpath.expandvars does: "$NAME",
+; "%" after a quote (ntpath leaves quoted text literal), and "%" left after expansion ("%%").
 !macro UNSLOTH_NORMALIZE_PATH _P
   Push $1
   ${WordReplace} ${_P} "$$" "" "+" $1
   ${If} $1 != ${_P}
     StrCpy ${_P} ""
   ${EndIf}
+  ${WordReplace} ${_P} "%" "" "+" $1
+  ${If} $1 != ${_P}
+    ${WordReplace} ${_P} "'" "" "+" $1
+    ${If} $1 != ${_P}
+      StrCpy ${_P} ""
+    ${EndIf}
+  ${EndIf}
   ExpandEnvStrings ${_P} ${_P}
+  ${WordReplace} ${_P} "%" "" "+" $1
+  ${If} $1 != ${_P}
+    StrCpy ${_P} ""
+  ${EndIf}
   ${WordReplace} ${_P} "/" "\" "+" ${_P}
   StrCpy $1 ${_P} 2
   ${If} ${_P} == "~"

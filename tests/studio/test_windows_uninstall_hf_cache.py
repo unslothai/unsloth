@@ -92,6 +92,7 @@ def _run(
     hf_home: str | None,
     *flags: str,
     profile: str | None = None,
+    **extra: str,
 ) -> None:
     if not (harness / "un.exe").exists():
         subprocess.run([str(harness / "harness.exe"), "/S"], check = True)
@@ -109,6 +110,7 @@ def _run(
     }
     if hf_home is not None:
         env["HF_HOME"] = hf_home
+    env.update(extra)
     if profile is not None:
         env["USERPROFILE"] = profile
     subprocess.run([str(harness / "un.exe"), "/S", *flags, f"_?={harness}"], env = env, check = True)
@@ -152,11 +154,18 @@ def test_uninstall_removes_hf_cache_only_when_ticked(harness, tmp_path, flags, d
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
-def test_uninstall_skips_unexpanded_dollar_path(harness, tmp_path) -> None:
-    home, _ = _seed(tmp_path / "$USERNAME")
-    _run(harness, str(home), "/TICK")
-    assert (home / "hub" / "models--a" / "f").exists()
-    assert (home / "xet").exists()
+@pytest.mark.parametrize("name", ["$HFX", "o'c%HFX%", "%%HFX"])
+def test_uninstall_skips_paths_ntpath_expands_differently(harness, tmp_path, name) -> None:
+    # huggingface_hub would read these literally or differently from ExpandEnvStrings, so neither
+    # the literal folder nor the %-expanded one may be touched.
+    literal, _ = _seed(tmp_path / name)
+    seeded = [literal]
+    if "%HFX%" in name:
+        seeded.append(_seed(tmp_path / name.replace("%HFX%", "models"))[0])
+    _run(harness, str(literal), "/TICK", HFX = "models")
+    for home in seeded:
+        assert (home / "hub" / "models--a" / "f").exists(), home
+        assert (home / "xet").exists(), home
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
