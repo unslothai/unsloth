@@ -465,7 +465,7 @@ def test_one_batched_launch_is_bit_identical_to_the_per_row_launches(rounding, s
 def test_a_strided_batch_engages_one_launch_and_matches_batch_one(monkeypatch, rounding):
     x, w, cos, sin = _batch("cuda", torch.bfloat16, batch = 3, seq = 97, heads = 5)
     if Q._mode(x[:1], w, cos, rounding) is None:
-        pytest.skip("no exact kernel form on this device")
+        pytest.skip(reason = "the batch-1 device check found no exact kernel form on this GPU")
     Q._batch_mode(x, w, cos, rounding)  # the batch check's own launches, before counting
     launched = []
     real = Q._launch
