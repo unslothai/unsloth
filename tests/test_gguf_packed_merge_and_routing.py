@@ -317,6 +317,26 @@ def test_a_compiled_layer_on_untraced_zoo_kernels_is_never_measured_below_what_i
     assert "2 passed" in result.stdout
 
 
+@pytest.mark.parametrize("warm_at", (None, "start", "end"))
+def test_a_warm_dequant_cache_turns_the_planner_correction_off(warm_at, monkeypatch):
+    # A cached weight was allocated before the measurement (compiled recomputes count it regardless).
+    from unsloth.models import _utils
+    from unsloth.kernels import dequant_cache
+
+    model = nn.Module()
+    model.layers = nn.ModuleList([nn.Linear(2, 2)])
+    planner = _utils._AutoCheckpointSkip(model, model.layers, None, quiet = True)
+    state = {"allocated": 1000, "kept": 100, "cached": warm_at == "start"}
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: state["allocated"])
+    monkeypatch.setattr(gp, "recompute_kept_bytes", lambda device: state["kept"])
+    monkeypatch.setattr(dequant_cache, "cached_count", lambda: int(state["cached"]))
+    device = torch.device("cuda", 0)
+    planner.before = (0, state["allocated"], device, planner._recompute_kept_bytes(device))
+    state.update(allocated = 1700, kept = 600, cached = warm_at is not None)
+    planner._probe_hook(0, model.layers[0], (), None)
+    assert planner.layer_bytes == (200 if warm_at is None else 700)
+
+
 def _fake_zoo(calls):
     fake = types.ModuleType("unsloth_zoo.gguf_kernels")
     fake.COMPILE_TRACED_DEQUANTIZE = True

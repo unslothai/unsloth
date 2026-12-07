@@ -12708,9 +12708,14 @@ class _AutoCheckpointSkip:
     @staticmethod
     def _recompute_kept_bytes(device):
         # A packed GGUF Linear's recompute keeps its decoded weight for its backward; a kept layer never does.
+        # None with a warm dequant cache: a cached weight was allocated before the measurement, so subtract nothing.
         import sys
+
         kept = getattr(sys.modules.get("unsloth.models.gguf_packed"), "recompute_kept_bytes", None)
-        return 0 if kept is None else kept(device)
+        if kept is None:
+            return 0
+        cached = getattr(sys.modules.get("unsloth.kernels.dequant_cache"), "cached_count", None)
+        return None if cached is not None and cached() else kept(device)
 
     def _uncheck_probes(self, after):
         """A checkpointed layer called in grad mode outside backward: non-reentrant checkpointing (Unsloth's under
@@ -12744,8 +12749,11 @@ class _AutoCheckpointSkip:
         if self.before is None or self.before[0] != index or index in self.measured:
             return
         device = self.before[2]
-        allocated = torch.cuda.memory_allocated(device) - self.before[1]
-        cost = max(0, allocated - (self._recompute_kept_bytes(device) - self.before[3]))
+        cost = torch.cuda.memory_allocated(device) - self.before[1]
+        kept = self._recompute_kept_bytes(device)
+        if kept is not None and self.before[3] is not None:
+            cost -= kept - self.before[3]
+        cost = max(0, cost)
         self.measured.add(index)
         # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
