@@ -130,6 +130,10 @@ export const th = {
     removeFromMessage: "นำออกจากข้อความ",
   },
   browser: {
+    lanGrant: {
+      title: "อนุญาตเว็บไซต์ในเครือข่ายส่วนตัวนี้หรือไม่",
+      description: "การใช้เบราว์เซอร์สามารถอ่านและโต้ตอบกับ {origin} ในแท็บนี้ได้ การเข้าถึงจะสิ้นสุดเมื่อคุณออกจากเว็บไซต์หรือปิดแท็บ",
+    },
     drafts: {
       title: "ยกเลิกการโหลดหน้าที่มีข้อความที่ป้อนไว้หรือไม่",
       description:
@@ -801,8 +805,6 @@ export const th = {
     copiedRunIt:
       "คัดลอกคำสั่งแล้ว เรียกใช้คำสั่งในเทอร์มินัลบนคอมพิวเตอร์ที่รัน Unsloth แล้วเปลี่ยนเป็นระดับสูง",
     ownerOnly: "เฉพาะเจ้าของเท่านั้นที่ติดตั้งได้ จากคอมพิวเตอร์ที่รัน Unsloth",
-    windowsNote:
-      "ต้องมีขั้นตอนของผู้ดูแลระบบหลังการรีสตาร์ททุกครั้ง MXC เป็นรุ่นทดลอง ไม่ใช่ขอบเขตความปลอดภัย",
     running: "กำลังตั้งค่า อนุมัติคำขอรหัสผ่านหรือสิทธิ์ผู้ดูแลระบบบนคอมพิวเตอร์ที่รัน Unsloth…",
     succeeded: "แซนด์บ็อกซ์ของ OS พร้อมแล้ว เปิดแซนด์บ็อกซ์ระดับสูงแล้ว",
     stillUnavailable: "การตั้งค่าเสร็จสิ้นแล้ว แต่แซนด์บ็อกซ์ของ OS ยังไม่ผ่านการตรวจสอบ",
@@ -1478,7 +1480,7 @@ export const th = {
       personalization: "การปรับให้เป็นส่วนตัว",
       voice: "เสียงพูด",
       connections: "การเชื่อมต่อ",
-      data: "ข้อมูล",
+      data: "ข้อมูลและที่เก็บถาวร",
       knowledge: "ความรู้",
       apiKeys: "API",
       remoteLan: "ระยะไกลและ LAN",
@@ -2947,6 +2949,14 @@ export const th = {
         autoOpenDescription: "เปิดแผงขนาดเล็กเมื่อมีทราฟฟิก API เข้ามา",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "โหลดของโปรเซสเซอร์รวมทุกคอร์",
+        ramHint: "หน่วยความจำระบบที่ใช้อยู่จากทั้งหมด",
+        swapHint: "หน่วยความจำที่ย้ายไปดิสก์เพราะ RAM ไม่พอ หากใช้มากโมเดลจะช้าลง",
+        vramHint: "หน่วยความจำ GPU ที่ใช้อยู่จากทั้งหมด",
+        gpuLoadHint: "GPU ทำงานหนักแค่ไหน",
+        temperatureHint: "อุณหภูมิ GPU การ์ดจะช้าลงเมื่อร้อนเกินไป",
+        powerHint: "กำลังไฟที่ GPU ใช้เทียบกับขีดจำกัด",
         disk: "ดิสก์",
         modelsDisk: "ดิสก์โมเดล",
         vram: "VRAM",
@@ -3635,6 +3645,16 @@ export const th = {
       sourceUpdated: "เพิ่มข้อความใหม่ {count} ข้อความจาก {source} แล้ว",
       sourceUpToDate: "การสนทนาจาก {source} เป็นปัจจุบันอยู่แล้ว",
       importedSourcePartial: "ไม่สามารถนำเข้าการสนทนาบางรายการจาก {source} ได้",
+      importFromUnsloth: "นำเข้าจาก Unsloth อีกชุดหนึ่ง",
+      importFromUnslothDescription:
+        "รวมแชตและโปรเจกต์จาก Unsloth ที่ติดตั้งไว้อีกชุดหนึ่ง เช่น ชุดที่เก่ากว่าหรือสำเนาจากคอมพิวเตอร์เครื่องอื่น",
+      importFromUnslothDialogDescription:
+        "แชตและโปรเจกต์จะถูกคัดลอกเข้ามาไว้ร่วมกับของคุณ การนำเข้าโฟลเดอร์เดิมอีกครั้งจะเพิ่มเฉพาะสิ่งที่ใหม่เท่านั้น",
+      importFromUnslothFolder: "โฟลเดอร์ Unsloth",
+      importFromUnslothFolderHint:
+        "โฟลเดอร์ที่มี studio.db โดยปกติคือ .unsloth/studio ในโฟลเดอร์หลักของการติดตั้งอีกชุดหนึ่ง",
+      importFromUnslothFound: "พบในคอมพิวเตอร์เครื่องนี้",
+      importFromUnslothChatCount: "{count} แชต",
       clearHistory: "ล้างประวัติแชท",
       clearHistoryDescription: "ลบประวัติแชทออกจากอุปกรณ์นี้",
       clearAction: "ล้าง",
@@ -3750,7 +3770,7 @@ export const th = {
           "แชทที่เก็บถาวร {count} รายการและข้อความทั้งหมดจะถูกลบอย่างถาวร การดำเนินการนี้ไม่สามารถย้อนกลับได้",
         deleting: "กำลังลบ...",
       },
-      title: "ข้อมูล",
+      title: "ข้อมูลและที่เก็บถาวร",
       backToData: "กลับไปที่ข้อมูล",
       exportFailed: "ไม่สามารถส่งออกแชทได้",
       description: "จัดการประวัติแชทและไฟล์ที่อัปโหลดซึ่งจัดเก็บไว้บนอุปกรณ์นี้",
@@ -4380,6 +4400,7 @@ export const th = {
       advancedSettings: "การตั้งค่าขั้นสูง",
       defaultAdvancedSettings: "ค่าเริ่มต้น",
       nonDefaultAdvancedSettings: "ไม่ใช่ค่าเริ่มต้น {count} รายการ",
+      ggufQuant: "การควอนไทซ์ GGUF",
     },
     datasetPicker: {
       noun: "ชุดข้อมูล",
@@ -4700,6 +4721,8 @@ export const th = {
       drafterDraftSteps: "โทเค็นร่าง",
       maxSteps: "สเต็ปสูงสุด",
       epochs: "อีพ็อก",
+      modelDefaultsReplacedEdits:
+        "ใช้การตั้งค่าที่แนะนำสำหรับ {model} แล้ว แทนที่: {fields}",
       useMaxSteps: "ใช้สเต็ปสูงสุด",
       useEpochs: "ใช้อีพ็อก",
       stepGuidancePass: "ประมาณ {steps} สเต็ปคือการวนหนึ่งรอบผ่าน {rows} แถวของคุณ ที่ effective batch {batch}",
@@ -5175,6 +5198,8 @@ export const th = {
     sectionBundled: "มาพร้อมแอป",
     sectionBundledHint: "มาพร้อมกับ Unsloth อ่านอย่างเดียว",
     linked: "ลิงก์",
+    agentOnly: "เฉพาะเอเจนต์",
+    agentOnlyHint: "user-invocable: false โมเดลโหลดสกิลนี้ได้ แต่จะไม่แสดงในเมนู @",
     discardTitle: "ละทิ้งการเปลี่ยนแปลงหรือไม่",
     discardDescription: "การแก้ไข {name} ที่ยังไม่ได้บันทึกจะหายไป",
     discard: "ละทิ้ง",
@@ -5973,7 +5998,8 @@ export const th = {
     },
     monitor: {
       dragHandleLabel: "ย้ายตัวตรวจสอบแบบเรียลไทม์ ใช้ปุ่มลูกศรเพื่อขยับ ดับเบิลคลิกเพื่อรีเซ็ต",
-      resizeHint: "ลากขอบหรือมุมเพื่อเปลี่ยนความกว้าง ดับเบิลคลิกเพื่อรีเซ็ต",
+      dragHint: "ลากเพื่อย้าย ดับเบิลคลิกเพื่อรีเซ็ตตำแหน่ง",
+      resizeHint: "ลากขอบหรือมุมเพื่อเปลี่ยนขนาด ดับเบิลคลิกเพื่อรีเซ็ต",
       reconnecting: "กำลังเชื่อมต่อใหม่...",
     },
   },

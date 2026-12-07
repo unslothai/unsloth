@@ -128,6 +128,10 @@ export const it = {
     removeFromMessage: "Rimuovi dal messaggio",
   },
   browser: {
+    lanGrant: {
+      title: "Consentire questo sito della rete privata?",
+      description: "L’uso del browser può leggere {origin} e interagire con esso in questa scheda. L’accesso termina quando lasci il sito o chiudi la scheda.",
+    },
     drafts: {
       title: "Scaricare una pagina con testo inserito?",
       description: "Per mantenere la chat reattiva, solo tre pagine nascoste con testo inserito restano in esecuzione. Continuando verrà scaricata {pages} e il testo non salvato potrebbe andare perso. Annulla torna alla scheda precedente.",
@@ -753,7 +757,6 @@ export const it = {
     copyFailed: "Impossibile copiare il comando",
     copiedRunIt: "Comando copiato. Eseguilo in un terminale del computer dove gira Unsloth, poi passa ad Alto.",
     ownerOnly: "Solo il proprietario può installarla, dal computer su cui gira Unsloth.",
-    windowsNote: "Richiede un passaggio da amministratore dopo ogni riavvio. MXC è un'anteprima, non un confine di sicurezza.",
     running: "Configurazione in corso. Approva la richiesta di password o di amministratore sul computer su cui gira Unsloth…",
     succeeded: "La sandbox del sistema è pronta. Sandbox Alto è attivo.",
     stillUnavailable: "La configurazione è terminata, ma la sandbox del sistema non supera ancora la verifica.",
@@ -1286,7 +1289,7 @@ export const it = {
       personalization: "Personalizzazione",
       voice: "Voce",
       connections: "Connessioni",
-      data: "Dati",
+      data: "Dati e archivio",
       knowledge: "Conoscenza",
       apiKeys: "API",
       remoteLan: "Remoto e LAN",
@@ -2748,6 +2751,14 @@ export const it = {
           "Apre un piccolo pannello quando arriva traffico API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carico del processore su tutti i core.",
+        ramHint: "Memoria di sistema in uso, sul totale.",
+        swapHint: "Memoria spostata su disco perché la RAM non bastava. Un uso intenso rallenta i modelli.",
+        vramHint: "Memoria della GPU in uso, sul totale.",
+        gpuLoadHint: "Quanto è impegnata la GPU.",
+        temperatureHint: "Temperatura della GPU. Una scheda troppo calda rallenta.",
+        powerHint: "Potenza assorbita dalla GPU, rispetto al suo limite.",
         disk: "Disco",
         modelsDisk: "Disco dei modelli",
         vram: "VRAM",
@@ -3424,6 +3435,16 @@ export const it = {
       sourceUpdated: "Aggiunti {count} nuovi messaggi da {source}.",
       sourceUpToDate: "Le conversazioni di {source} sono già aggiornate.",
       importedSourcePartial: "Alcune conversazioni di {source} non sono state importate.",
+      importFromUnsloth: "Importa da un'altra installazione di Unsloth",
+      importFromUnslothDescription:
+        "Unisci chat e progetti da un'altra installazione di Unsloth, ad esempio una più vecchia o una copia da un altro computer.",
+      importFromUnslothDialogDescription:
+        "Chat e progetti vengono copiati accanto ai tuoi. Importando di nuovo la stessa cartella si aggiunge solo ciò che è nuovo.",
+      importFromUnslothFolder: "Cartella di Unsloth",
+      importFromUnslothFolderHint:
+        "La cartella che contiene studio.db, di solito .unsloth/studio nella cartella home dell'altra installazione.",
+      importFromUnslothFound: "Trovato su questo computer",
+      importFromUnslothChatCount: "{count} chat",
       clearHistory: "Cancella la cronologia delle chat",
       clearHistoryDescription:
         "Elimina la cronologia delle chat da questo dispositivo.",
@@ -3539,7 +3560,7 @@ export const it = {
         deleteArchivedWarning: "{count} chat archiviate e i relativi messaggi verranno eliminati definitivamente. Questa azione non può essere annullata.",
         deleting: "Eliminazione...",
       },
-      title: "Dati",
+      title: "Dati e archivio",
       backToData: "Torna a Dati",
       exportFailed: "Impossibile esportare le chat",
       description:
@@ -4305,6 +4326,7 @@ export const it = {
       advancedSettings: "Impostazioni avanzate",
       defaultAdvancedSettings: "Predefinite",
       nonDefaultAdvancedSettings: "{count} non predefinite",
+      ggufQuant: "Quantizzazione GGUF",
     },
     datasetPicker: {
       noun: "dataset",
@@ -4645,6 +4667,8 @@ export const it = {
       drafterDraftSteps: "Token di bozza",
       maxSteps: "Step massimi",
       epochs: "Epoche",
+      modelDefaultsReplacedEdits:
+        "Impostazioni consigliate applicate per {model}. Sostituito: {fields}.",
       useMaxSteps: "Usa gli step massimi",
       useEpochs: "Usa le epoche",
       stepGuidancePass: "Circa {steps} passi sono un passaggio sulle tue {rows} righe con un batch effettivo di {batch}.",
@@ -5132,6 +5156,8 @@ export const it = {
     sectionBundled: "Incluse",
     sectionBundledHint: "Fornite con Unsloth. Sola lettura.",
     linked: "Collegamento",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. Il modello può caricare questa competenza, ma non viene proposta nel menu @.",
     discardTitle: "Scartare le modifiche?",
     discardDescription: "Le modifiche non salvate a {name} andranno perse.",
     discard: "Scarta",
@@ -5913,7 +5939,8 @@ export const it = {
     monitor: {
       dragHandleLabel: "Sposta il monitor in tempo reale. I tasti freccia lo spostano leggermente, il doppio clic lo reimposta.",
       reconnecting: "Riconnessione...",
-      resizeHint: "Trascina un lato o un angolo per cambiare la larghezza. Doppio clic la ripristina.",
+      dragHint: "Trascina per spostare. Doppio clic per ripristinare la posizione.",
+      resizeHint: "Trascina un lato o un angolo per cambiare la dimensione. Doppio clic la ripristina.",
     },
   },
   projectsPage: {

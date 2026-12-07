@@ -553,7 +553,9 @@ def parallelize(
     _SET_BY_PARALLELIZE[0] = raw
     from .nccl_env import apply_ulysses_graph_register_env
 
-    apply_ulysses_graph_register_env()
+    if apply_ulysses_graph_register_env():
+        # Ours too: a later parallelize() without Ulysses undoes it like the layout variables.
+        _SET_BY_PARALLELIZE[1].setdefault("NCCL_GRAPH_REGISTER", None)
     _reinstall_after_import()
     return resolved
 

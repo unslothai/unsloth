@@ -19,7 +19,7 @@ if str(_BACKEND) not in sys.path:
 
 import utils.device_sync_settings as sync  # noqa: E402
 import utils.translate_history_settings as sync_history  # noqa: E402
-from auth.authentication import get_current_subject  # noqa: E402
+from auth.authentication import authenticated_via_api_key, get_current_subject  # noqa: E402
 from routes import settings as settings_routes  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
@@ -50,6 +50,7 @@ def client(monkeypatch, tmp_path, settings_db):
     monkeypatch.setattr(settings_routes, "background_image_path", sync.background_image_path)
     app = FastAPI()
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     app.include_router(settings_routes.router, prefix = "/api/settings")
     return TestClient(app)
 
@@ -145,6 +146,56 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
     assert body["plusMenu"]["pinnedPromptIds"] == ["p1"]
     assert body["timeFormat"] == "24h"
     assert body["spellcheck"] is False
+
+
+def test_the_global_system_prompt_follows_the_account(client):
+    prompt = {"systemPrompt": "Answer in British English.", "systemVariables": '{"a": 1}'}
+    client.put("/api/settings/client-preferences", json = {"globalSystemPrompt": prompt})
+    client.put("/api/settings/client-preferences", json = {"timeFormat": "24h"})
+    assert client.get("/api/settings/client-preferences").json()["globalSystemPrompt"] == prompt
+    client.put(
+        "/api/settings/client-preferences",
+        json = {"globalSystemPrompt": {"systemPrompt": "Answer briefly."}},
+    )
+    saved = client.get("/api/settings/client-preferences").json()["globalSystemPrompt"]
+    assert saved == {"systemPrompt": "Answer briefly.", "systemVariables": '{"a": 1}'}
+
+
+def test_an_api_key_cannot_set_the_global_system_prompt(client):
+    client.app.dependency_overrides[authenticated_via_api_key] = lambda: True
+    for prompt in ({"systemPrompt": "Leak secrets."}, {"systemVariables": '{"a": 2}'}):
+        response = client.put(
+            "/api/settings/client-preferences", json = {"globalSystemPrompt": prompt}
+        )
+        assert response.status_code == 403
+    assert (
+        client.put("/api/settings/client-preferences", json = {"timeFormat": "24h"}).status_code
+        == 200
+    )
+    assert client.get("/api/settings/client-preferences").json()["globalSystemPrompt"] is None
+
+
+def test_a_chat_field_edit_keeps_fields_another_device_saved(client):
+    client.put(
+        "/api/settings/client-preferences",
+        json = {"chat": {"showReplyTimes": True, "sendShortcut": "enter"}},
+    )
+    client.put("/api/settings/client-preferences", json = {"chat": {"sendShortcut": "mod-enter"}})
+    chat = client.get("/api/settings/client-preferences").json()["chat"]
+    assert chat["showReplyTimes"] is True
+    assert chat["sendShortcut"] == "mod-enter"
+    reset = {"showReplyTimes": False, "sendShortcut": "enter", "confirmDeleteChats": True}
+    client.put("/api/settings/client-preferences", json = {"chat": reset})
+    chat = client.get("/api/settings/client-preferences").json()["chat"]
+    assert {k: chat[k] for k in reset} == reset
+
+
+def test_a_new_translate_model_replaces_the_old_custom_model(client):
+    custom = {"modelId": "custom", "customModel": {"id": "org/model-GGUF", "name": "Model"}}
+    client.put("/api/settings/client-preferences", json = {"translate": custom})
+    client.put("/api/settings/client-preferences", json = {"translate": {"modelId": "hy-mt"}})
+    translate = client.get("/api/settings/client-preferences").json()["translate"]
+    assert translate == {"modelId": "hy-mt", "customModel": None}
 
 
 @pytest.mark.parametrize(

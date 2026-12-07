@@ -131,6 +131,10 @@ export const uk = {
     removeFromMessage: "Вилучити з повідомлення",
   },
   browser: {
+    lanGrant: {
+      title: "Дозволити цей сайт у приватній мережі?",
+      description: "Використання браузера може читати {origin} і взаємодіяти з ним у цій вкладці. Доступ припиняється, коли ви залишаєте сайт або закриваєте вкладку.",
+    },
     drafts: {
       title: "Вивантажити сторінку з введеним текстом?",
       description:
@@ -839,8 +843,6 @@ export const uk = {
       "Команду скопійовано. Виконайте її в терміналі на комп’ютері, де працює Unsloth, а потім перейдіть на рівень «Високий».",
     ownerOnly:
       "Інсталювати його може лише власник, на комп’ютері, де працює Unsloth.",
-    windowsNote:
-      "Після кожного перезавантаження потрібна дія адміністратора. MXC — це попередня версія, а не межа безпеки.",
     running:
       "Налаштування. Підтвердьте запит пароля або прав адміністратора на комп’ютері, де працює Unsloth…",
     succeeded:
@@ -1550,7 +1552,7 @@ export const uk = {
       personalization: "Персоналізація",
       voice: "Голос",
       connections: "Підключення",
-      data: "Дані",
+      data: "Дані та архів",
       knowledge: "Знання",
       apiKeys: "API",
       remoteLan: "Віддалений доступ і LAN",
@@ -3085,6 +3087,14 @@ export const uk = {
           "Відкриває невелику панель, коли надходить трафік API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Підкачка",
+        cpuHint: "Навантаження процесора на всіх ядрах.",
+        ramHint: "Використана системна пам'ять із загальної.",
+        swapHint: "Пам'ять, перенесена на диск через нестачу ОЗП. Активне використання сповільнює моделі.",
+        vramHint: "Використана пам'ять GPU із загальної.",
+        gpuLoadHint: "Наскільки зайнятий GPU.",
+        temperatureHint: "Температура GPU. Занадто гаряча карта сповільнюється.",
+        powerHint: "Потужність, яку споживає GPU, відносно ліміту.",
         disk: "Диск",
         modelsDisk: "Диск моделей",
         vram: "VRAM",
@@ -3810,6 +3820,16 @@ export const uk = {
       sourceUpdated: "Нових повідомлень додано з {source}: {count}.",
       sourceUpToDate: "Розмови з {source} уже актуальні.",
       importedSourcePartial: "Деякі розмови з {source} не вдалося імпортувати.",
+      importFromUnsloth: "Імпорт з іншої інсталяції Unsloth",
+      importFromUnslothDescription:
+        "Об'єднайте чати та проєкти з іншої інсталяції Unsloth, наприклад старішої або копії з іншого комп'ютера.",
+      importFromUnslothDialogDescription:
+        "Чати та проєкти копіюються поруч із вашими. Повторний імпорт тієї самої папки додає лише нове.",
+      importFromUnslothFolder: "Папка Unsloth",
+      importFromUnslothFolderHint:
+        "Папка, що містить studio.db, зазвичай .unsloth/studio в домашній папці іншої інсталяції.",
+      importFromUnslothFound: "Знайдено на цьому комп'ютері",
+      importFromUnslothChatCount: "Чатів: {count}",
       clearHistory: "Очистити історію чатів",
       clearHistoryDescription: "Видалити історію чатів із цього пристрою.",
       clearAction: "Очистити",
@@ -3930,7 +3950,7 @@ export const uk = {
           "Архівні чати ({count}) і їхні повідомлення буде видалено назавжди. Цю дію не можна скасувати.",
         deleting: "Видалення...",
       },
-      title: "Дані",
+      title: "Дані та архів",
       backToData: "Назад до даних",
       exportFailed: "Не вдалося експортувати чати",
       description:
@@ -4589,6 +4609,7 @@ export const uk = {
       advancedSettings: "Розширені налаштування",
       defaultAdvancedSettings: "Стандартні",
       nonDefaultAdvancedSettings: "Змінено: {count}",
+      ggufQuant: "Квантування GGUF",
     },
     datasetPicker: {
       noun: "набори даних",
@@ -4942,6 +4963,8 @@ export const uk = {
       drafterDraftSteps: "Чорнові токени",
       maxSteps: "Макс. кроків",
       epochs: "Епохи",
+      modelDefaultsReplacedEdits:
+        "Застосовано рекомендовані налаштування для {model}. Замінено: {fields}.",
       useMaxSteps: "Використовувати макс. кроків",
       useEpochs: "Використовувати епохи",
       stepGuidancePass: "Близько {steps} кроків це один прохід вашими {rows} рядками при ефективному батчі {batch}.",
@@ -5443,6 +5466,8 @@ export const uk = {
     sectionBundled: "Вбудовані",
     sectionBundledHint: "Постачаються з Unsloth. Лише читання.",
     linked: "Посилання",
+    agentOnly: "Лише для агента",
+    agentOnlyHint: "user-invocable: false. Модель може завантажити цю навичку, але вона не пропонується в меню @.",
     discardTitle: "Відхилити зміни?",
     discardDescription: "Незбережені зміни в {name} буде втрачено.",
     discard: "Відхилити",
@@ -6282,7 +6307,8 @@ export const uk = {
     monitor: {
       dragHandleLabel:
         "Перемістити монітор реального часу. Клавіші зі стрілками зсувають його, подвійне клацання скидає положення.",
-      resizeHint: "Перетягніть край або кут, щоб змінити ширину. Подвійне клацання скидає її.",
+      dragHint: "Перетягніть, щоб перемістити. Подвійне клацання скидає положення.",
+      resizeHint: "Перетягніть край або кут, щоб змінити розмір. Подвійне клацання скидає його.",
       reconnecting: "Повторне підключення...",
     },
   },

@@ -131,6 +131,10 @@ export const cs = {
     removeFromMessage: "Odebrat ze zprávy",
   },
   browser: {
+    lanGrant: {
+      title: "Povolit tento web v soukromé síti?",
+      description: "Ovládání prohlížeče může v této kartě číst {origin} a pracovat s ním. Přístup skončí, když web opustíte nebo kartu zavřete.",
+    },
     drafts: {
       title: "Uvolnit stránku se zadaným textem?",
       description:
@@ -834,8 +838,6 @@ export const cs = {
       "Příkaz byl zkopírován. Spusťte ho v terminálu na počítači, na kterém běží Unsloth, a potom přepněte na úroveň Vysoká.",
     ownerOnly:
       "Nainstalovat ho může pouze vlastník, a to z počítače, na kterém běží Unsloth.",
-    windowsNote:
-      "Po každém restartu vyžaduje krok s oprávněním správce. MXC je jen ve verzi preview a nepředstavuje bezpečnostní hranici.",
     running:
       "Probíhá nastavení. Na počítači, na kterém běží Unsloth, potvrďte výzvu k zadání hesla nebo k udělení oprávnění správce…",
     succeeded:
@@ -1545,7 +1547,7 @@ export const cs = {
       personalization: "Přizpůsobení",
       voice: "Hlas",
       connections: "Připojení",
-      data: "Data",
+      data: "Data a archiv",
       knowledge: "Znalosti",
       apiKeys: "API",
       remoteLan: "Vzdálený přístup a LAN",
@@ -3076,6 +3078,14 @@ export const cs = {
         autoOpenDescription: "Když dorazí provoz API, otevře malý panel.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Vytížení procesoru napříč všemi jádry.",
+        ramHint: "Využitá systémová paměť z celkové.",
+        swapHint: "Paměť přesunutá na disk kvůli nedostatku RAM. Velké využití modely zpomaluje.",
+        vramHint: "Využitá paměť GPU z celkové.",
+        gpuLoadHint: "Jak moc je GPU vytížené.",
+        temperatureHint: "Teplota GPU. Příliš horká karta zpomalí.",
+        powerHint: "Příkon GPU vůči jeho limitu.",
         disk: "Disk",
         modelsDisk: "Disk s modely",
         vram: "VRAM",
@@ -3797,6 +3807,16 @@ export const cs = {
       sourceUpToDate: "Konverzace ze zdroje {source} jsou již aktuální.",
       importedSourcePartial:
         "Některé konverzace ze zdroje {source} se nepodařilo importovat.",
+      importFromUnsloth: "Importovat z jiné instalace Unsloth",
+      importFromUnslothDescription:
+        "Slučte chaty a projekty z jiné instalace Unsloth, například starší nebo kopie z jiného počítače.",
+      importFromUnslothDialogDescription:
+        "Chaty a projekty se zkopírují vedle vašich. Opakovaný import stejné složky přidá jen to, co je nové.",
+      importFromUnslothFolder: "Složka Unsloth",
+      importFromUnslothFolderHint:
+        "Složka obsahující studio.db, obvykle .unsloth/studio v domovské složce druhé instalace.",
+      importFromUnslothFound: "Nalezeno v tomto počítači",
+      importFromUnslothChatCount: "Chaty: {count}",
       clearHistory: "Vymazat historii chatů",
       clearHistoryDescription: "Smazat historii chatů z tohoto zařízení.",
       clearAction: "Vymazat",
@@ -3917,7 +3937,7 @@ export const cs = {
           "Archivované chaty ({count}) a jejich zprávy budou trvale smazány. Tuto akci nelze vrátit zpět.",
         deleting: "Mazání...",
       },
-      title: "Data",
+      title: "Data a archiv",
       backToData: "Zpět na Data",
       exportFailed: "Chaty se nepodařilo exportovat",
       description:
@@ -4573,6 +4593,7 @@ export const cs = {
       advancedSettings: "Pokročilá nastavení",
       defaultAdvancedSettings: "Výchozí",
       nonDefaultAdvancedSettings: "Nevýchozí: {count}",
+      ggufQuant: "Kvantizace GGUF",
     },
     datasetPicker: {
       noun: "datové sady",
@@ -4920,6 +4941,8 @@ export const cs = {
       drafterDraftSteps: "Návrhové tokeny",
       maxSteps: "Maximum kroků",
       epochs: "Epochy",
+      modelDefaultsReplacedEdits:
+        "Použito doporučené nastavení pro {model}. Nahrazeno: {fields}.",
       useMaxSteps: "Použít Maximum kroků",
       useEpochs: "Použít epochy",
       stepGuidancePass: "Přibližně {steps} kroků je jeden průchod vašimi {rows} řádky při efektivní dávce {batch}.",
@@ -5421,6 +5444,8 @@ export const cs = {
     sectionBundled: "Přibalené",
     sectionBundledHint: "Dodáváno s Unsloth. Jen pro čtení.",
     linked: "Odkaz",
+    agentOnly: "Jen pro agenta",
+    agentOnlyHint: "user-invocable: false. Model může tuto dovednost načíst, ale v nabídce @ se nenabízí.",
     discardTitle: "Zahodit změny?",
     discardDescription: "Neuložené úpravy dovednosti {name} budou ztraceny.",
     discard: "Zahodit",
@@ -6261,7 +6286,8 @@ export const cs = {
     monitor: {
       dragHandleLabel:
         "Přesunout živý monitor. Šipky ho posunou, dvojklik ho vrátí na výchozí místo.",
-      resizeHint: "Přetažením okraje nebo rohu změníte šířku. Dvojklik ji obnoví.",
+      dragHint: "Přetažením přesunete. Dvojklik obnoví pozici.",
+      resizeHint: "Přetažením okraje nebo rohu změníte velikost. Dvojklik ji obnoví.",
       reconnecting: "Opětovné připojování...",
     },
   },

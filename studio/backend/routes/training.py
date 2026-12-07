@@ -4216,7 +4216,7 @@ async def start_diffusion_training(
     # An API key with no token of its own must not reach the operator's saved HF login.
     config["allow_ambient"] = via_api_key is not True
     try:
-        from utils.paths import outputs_root, resolve_output_dir
+        from utils.paths import account_path, outputs_root, resolve_output_dir
 
         config["data_dir"] = str(_resolve_diffusion_data_dir(config["data_dir"]))
         # A name cleaning to nothing resolves to the outputs ROOT, where listings never see the adapter.
@@ -4232,11 +4232,18 @@ async def start_diffusion_training(
             )
         config["output_dir"] = str(out_dir)
         # Persistent cond cache gets the same containment; blank means the default cache, never the outputs root.
-        from core.training.diffusion_train_extras import cond_cache_is_off
+        from core.training.diffusion_train_extras import (
+            DEFAULT_COND_CACHE_SUBDIR,
+            cond_cache_is_off,
+        )
 
         cond_cache = str(config.get("cond_cache_dir") or "").strip()
         cond_cache_off = cond_cache_is_off(cond_cache)
-        if cond_cache_off:
+        # A resumed run sends back the default path it was given; treat that as unset.
+        if cond_cache_off or (
+            Path(cond_cache).is_absolute()
+            and Path(cond_cache).resolve() == account_path(DEFAULT_COND_CACHE_SUBDIR).resolve()
+        ):
             cond_cache = ""
         cond_cache_dir = resolve_output_dir(cond_cache) if cond_cache else None
         # A cache resolving to the trained-models dir falls back to the default, not one flat safetensors per latent there.

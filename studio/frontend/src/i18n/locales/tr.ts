@@ -131,6 +131,10 @@ export const tr = {
     removeFromMessage: "Mesajdan kaldır",
   },
   browser: {
+    lanGrant: {
+      title: "Bu özel ağ sitesine izin verilsin mi?",
+      description: "Tarayıcı kullanımı bu sekmede {origin} adresini okuyabilir ve onunla etkileşime girebilir. Siteden ayrıldığınızda veya sekmeyi kapattığınızda erişim sona erer.",
+    },
     drafts: {
       title: "Metin girilmiş bir sayfa bellekten kaldırılsın mı?",
       description:
@@ -833,8 +837,6 @@ export const tr = {
     copiedRunIt:
       "Komut kopyalandı. Unsloth'u çalıştıran bilgisayarda bir terminalde çalıştırın, ardından Yüksek'e geçin.",
     ownerOnly: "Yalnızca sahip, Unsloth'u çalıştıran bilgisayardan kurabilir.",
-    windowsNote:
-      "Her yeniden başlatmadan sonra bir yönetici adımı gerekir. MXC bir önizlemedir, güvenlik sınırı değildir.",
     running:
       "Kuruluyor. Unsloth'u çalıştıran bilgisayardaki parola veya yönetici izni isteğini onaylayın…",
     succeeded:
@@ -1538,7 +1540,7 @@ export const tr = {
       personalization: "Kişiselleştirme",
       voice: "Ses",
       connections: "Bağlantılar",
-      data: "Veriler",
+      data: "Veriler ve Arşiv",
       knowledge: "Bilgi",
       apiKeys: "API",
       remoteLan: "Uzak ve LAN",
@@ -3055,6 +3057,14 @@ export const tr = {
         autoOpenDescription: "API trafiği geldiğinde küçük bir panel açar.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Tüm çekirdeklerdeki işlemci yükü.",
+        ramHint: "Toplam içinden kullanılan sistem belleği.",
+        swapHint: "RAM yetmediği için diske taşınan bellek. Yoğun kullanım modelleri yavaşlatır.",
+        vramHint: "Toplam içinden kullanılan GPU belleği.",
+        gpuLoadHint: "GPU'nun ne kadar meşgul olduğu.",
+        temperatureHint: "GPU sıcaklığı. Fazla ısınan kart yavaşlar.",
+        powerHint: "GPU'nun sınırına göre çektiği güç.",
         disk: "Disk",
         modelsDisk: "Model diski",
         vram: "VRAM",
@@ -3780,6 +3790,16 @@ export const tr = {
       sourceUpdated: "{source} kaynağından {count} yeni mesaj eklendi.",
       sourceUpToDate: "{source} sohbetleri zaten güncel.",
       importedSourcePartial: "Bazı {source} sohbetleri içe aktarılamadı.",
+      importFromUnsloth: "Başka bir Unsloth kurulumundan içe aktar",
+      importFromUnslothDescription:
+        "Daha eski bir kurulum veya başka bir bilgisayardan alınmış bir kopya gibi başka bir Unsloth kurulumundaki sohbetleri ve projeleri birleştirin.",
+      importFromUnslothDialogDescription:
+        "Sohbetler ve projeler sizinkilerin yanına kopyalanır. Aynı klasörü yeniden içe aktarmak yalnızca yeni olanları ekler.",
+      importFromUnslothFolder: "Unsloth klasörü",
+      importFromUnslothFolderHint:
+        "studio.db dosyasını içeren klasör; genellikle diğer kurulumun ana klasöründeki .unsloth/studio.",
+      importFromUnslothFound: "Bu bilgisayarda bulundu",
+      importFromUnslothChatCount: "{count} sohbet",
       clearHistory: "Sohbet geçmişini temizle",
       clearHistoryDescription: "Sohbet geçmişini bu cihazdan silin.",
       clearAction: "Temizle",
@@ -3898,7 +3918,7 @@ export const tr = {
           "Arşivlenmiş {count} sohbet ve mesajları kalıcı olarak silinecek. Bu işlem geri alınamaz.",
         deleting: "Siliniyor...",
       },
-      title: "Veriler",
+      title: "Veriler ve Arşiv",
       backToData: "Verilere dön",
       exportFailed: "Sohbetler dışa aktarılamadı",
       description:
@@ -4554,6 +4574,7 @@ export const tr = {
       advancedSettings: "Gelişmiş ayarlar",
       defaultAdvancedSettings: "Varsayılanlar",
       nonDefaultAdvancedSettings: "{count} varsayılan dışı",
+      ggufQuant: "GGUF niceleme",
     },
     datasetPicker: {
       noun: "veri kümesi",
@@ -4900,6 +4921,8 @@ export const tr = {
       drafterDraftSteps: "Taslak tokenları",
       maxSteps: "Maksimum Adım",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "{model} için önerilen ayarlar uygulandı. Değiştirilen: {fields}.",
       useMaxSteps: "Maksimum Adım kullan",
       useEpochs: "Epoch kullan",
       stepGuidancePass: "Yaklaşık {steps} adım, {batch} etkin batch ile {rows} satırınız üzerinden bir geçiştir.",
@@ -5401,6 +5424,8 @@ export const tr = {
     sectionBundled: "Yerleşik",
     sectionBundledHint: "Unsloth ile birlikte gelir. Salt okunur.",
     linked: "Bağlantı",
+    agentOnly: "Yalnızca ajan",
+    agentOnlyHint: "user-invocable: false. Model bu beceriyi yükleyebilir, ancak @ menüsünde sunulmaz.",
     discardTitle: "Değişiklikler atılsın mı?",
     discardDescription:
       "{name} becerisinde kaydedilmemiş düzenlemeler kaybolacak.",
@@ -6235,7 +6260,8 @@ export const tr = {
     monitor: {
       dragHandleLabel:
         "Canlı izleyiciyi taşıyın. Ok tuşları onu kaydırır, çift tıklama sıfırlar.",
-      resizeHint: "Genişliği değiştirmek için bir kenarı veya köşeyi sürükleyin. Çift tıklama sıfırlar.",
+      dragHint: "Taşımak için sürükleyin. Konumu sıfırlamak için çift tıklayın.",
+      resizeHint: "Boyutu değiştirmek için bir kenarı veya köşeyi sürükleyin. Çift tıklama sıfırlar.",
       reconnecting: "Yeniden bağlanılıyor...",
     },
   },

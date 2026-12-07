@@ -132,6 +132,10 @@ export const es419 = {
     removeFromMessage: "Quitar del mensaje",
   },
   browser: {
+    lanGrant: {
+      title: "¿Permitir este sitio de la red privada?",
+      description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
+    },
     drafts: {
       title: "¿Descartar una página con texto escrito?",
       description:
@@ -838,8 +842,6 @@ export const es419 = {
       "Comando copiado. Ejecútalo en una terminal de la computadora donde se ejecuta Unsloth y luego cambia a Alto.",
     ownerOnly:
       "Solo el propietario puede instalarlo, desde la computadora donde se ejecuta Unsloth.",
-    windowsNote:
-      "Requiere un paso de administrador después de cada reinicio. MXC es una vista previa, no un límite de seguridad.",
     running:
       "Configurando. Aprueba la solicitud de contraseña o de permisos de administrador en la computadora donde se ejecuta Unsloth…",
     succeeded: "El sandbox del sistema está listo. Sandbox Alto está activado.",
@@ -1550,7 +1552,7 @@ export const es419 = {
       personalization: "Personalización",
       voice: "Voz",
       connections: "Conexiones",
-      data: "Datos",
+      data: "Datos y archivo",
       knowledge: "Conocimiento",
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
@@ -3102,6 +3104,14 @@ export const es419 = {
           "Abre un panel pequeño cuando llega tráfico de la API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carga del procesador en todos los núcleos.",
+        ramHint: "Memoria del sistema en uso, del total.",
+        swapHint: "Memoria movida al disco porque faltó RAM. Un uso intenso hace más lentos los modelos.",
+        vramHint: "Memoria de la GPU en uso, del total.",
+        gpuLoadHint: "Qué tan ocupada está la GPU.",
+        temperatureHint: "Temperatura de la GPU. Una tarjeta demasiado caliente se vuelve más lenta.",
+        powerHint: "Potencia que consume la GPU, respecto a su límite.",
         disk: "Disco",
         modelsDisk: "Disco de modelos",
         vram: "VRAM",
@@ -3830,6 +3840,16 @@ export const es419 = {
       sourceUpToDate: "Las conversaciones de {source} ya están actualizadas.",
       importedSourcePartial:
         "No se pudieron importar algunas conversaciones de {source}.",
+      importFromUnsloth: "Importar desde otra instalación de Unsloth",
+      importFromUnslothDescription:
+        "Combina chats y proyectos de otra instalación de Unsloth, como una más antigua o una copia de otra computadora.",
+      importFromUnslothDialogDescription:
+        "Los chats y proyectos se copian junto a los tuyos. Al importar de nuevo la misma carpeta solo se agrega lo nuevo.",
+      importFromUnslothFolder: "Carpeta de Unsloth",
+      importFromUnslothFolderHint:
+        "La carpeta que contiene studio.db, normalmente .unsloth/studio en la carpeta personal de la otra instalación.",
+      importFromUnslothFound: "Encontrado en esta computadora",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Borrar historial de chat",
       clearHistoryDescription:
         "Elimina el historial de chat de este dispositivo.",
@@ -3953,7 +3973,7 @@ export const es419 = {
           "Se eliminarán permanentemente {count} chats archivados y sus mensajes. Esta acción no se puede deshacer.",
         deleting: "Eliminando...",
       },
-      title: "Datos",
+      title: "Datos y archivo",
       backToData: "Volver a Datos",
       exportFailed: "No se pudieron exportar los chats",
       description:
@@ -4621,6 +4641,7 @@ export const es419 = {
       advancedSettings: "Configuración avanzada",
       defaultAdvancedSettings: "Valores predeterminados",
       nonDefaultAdvancedSettings: "{count} no predeterminados",
+      ggufQuant: "Cuantización GGUF",
     },
     datasetPicker: {
       noun: "conjuntos de datos",
@@ -4973,6 +4994,8 @@ export const es419 = {
       drafterDraftSteps: "Tokens de borrador",
       maxSteps: "Pasos máximos",
       epochs: "Épocas",
+      modelDefaultsReplacedEdits:
+        "Se aplicó la configuración recomendada para {model}. Se reemplazó: {fields}.",
       useMaxSteps: "Usar pasos máximos",
       useEpochs: "Usar épocas",
       stepGuidancePass: "Unos {steps} pasos son una pasada por tus {rows} filas con un lote efectivo de {batch}.",
@@ -5484,6 +5507,8 @@ export const es419 = {
     sectionBundled: "Incluidas",
     sectionBundledHint: "Vienen con Unsloth. Solo lectura.",
     linked: "Enlace",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. El modelo puede cargar esta skill, pero no aparece en el menú @.",
     discardTitle: "¿Descartar los cambios?",
     discardDescription:
       "Los cambios en {name} que no se hayan guardado se perderán.",
@@ -6331,7 +6356,8 @@ export const es419 = {
     monitor: {
       dragHandleLabel:
         "Mover el monitor en vivo. Las teclas de flecha lo desplazan un poco; con doble clic se restablece.",
-      resizeHint: "Arrastra un borde o una esquina para cambiar el ancho. Doble clic lo restablece.",
+      dragHint: "Arrastra para mover. Doble clic para restablecer la posición.",
+      resizeHint: "Arrastra un borde o una esquina para cambiar el tamaño. Doble clic lo restablece.",
       reconnecting: "Reconectando...",
     },
   },

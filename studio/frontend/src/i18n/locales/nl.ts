@@ -131,6 +131,10 @@ export const nl = {
     removeFromMessage: "Verwijderen uit bericht",
   },
   browser: {
+    lanGrant: {
+      title: "Deze site in het privénetwerk toestaan?",
+      description: "Browsergebruik kan {origin} in dit tabblad lezen en bedienen. De toegang stopt wanneer je de site verlaat of het tabblad sluit.",
+    },
     drafts: {
       title: "Pagina met ingevoerde tekst ontladen?",
       description:
@@ -840,8 +844,6 @@ export const nl = {
       "Opdracht gekopieerd. Voer deze uit in een terminal op de computer waarop Unsloth draait en schakel daarna over naar Hoog.",
     ownerOnly:
       "Alleen de eigenaar kan deze installeren, vanaf de computer waarop Unsloth draait.",
-    windowsNote:
-      "Vereist na elke herstart een stap als beheerder. MXC is een preview, geen beveiligingsgrens.",
     running:
       "Bezig met instellen. Sta het verzoek om je wachtwoord of beheerdersrechten toe op de computer waarop Unsloth draait…",
     succeeded: "De OS-sandbox is klaar. Sandbox Hoog is ingeschakeld.",
@@ -1557,7 +1559,7 @@ export const nl = {
       personalization: "Personalisatie",
       voice: "Spraak",
       connections: "Verbindingen",
-      data: "Gegevens",
+      data: "Gegevens & archief",
       knowledge: "Kennis",
       apiKeys: "API",
       remoteLan: "Extern en LAN",
@@ -3098,6 +3100,14 @@ export const nl = {
           "Opent een klein paneel wanneer er API-verkeer binnenkomt.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Processorbelasting over alle cores.",
+        ramHint: "Systeemgeheugen in gebruik, van het totaal.",
+        swapHint: "Geheugen dat naar schijf is verplaatst omdat het RAM vol raakte. Veel gebruik vertraagt modellen.",
+        vramHint: "GPU-geheugen in gebruik, van het totaal.",
+        gpuLoadHint: "Hoe druk de GPU is.",
+        temperatureHint: "GPU-temperatuur. Een te hete kaart wordt trager.",
+        powerHint: "Vermogen dat de GPU opneemt, ten opzichte van de limiet.",
         disk: "Schijf",
         modelsDisk: "Modellenschijf",
         vram: "VRAM",
@@ -3821,6 +3831,16 @@ export const nl = {
       sourceUpToDate: "{source}-gesprekken zijn al up-to-date.",
       importedSourcePartial:
         "Sommige {source}-gesprekken konden niet worden geïmporteerd.",
+      importFromUnsloth: "Importeren uit een andere Unsloth-installatie",
+      importFromUnslothDescription:
+        "Voeg chats en projecten samen uit een andere Unsloth-installatie, zoals een oudere of een kopie van een andere computer.",
+      importFromUnslothDialogDescription:
+        "Chats en projecten worden naast die van jou gekopieerd. Dezelfde map opnieuw importeren voegt alleen toe wat nieuw is.",
+      importFromUnslothFolder: "Unsloth-map",
+      importFromUnslothFolderHint:
+        "De map die studio.db bevat, meestal .unsloth/studio in de thuismap van de andere installatie.",
+      importFromUnslothFound: "Gevonden op deze computer",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Chatgeschiedenis wissen",
       clearHistoryDescription: "Chatgeschiedenis van dit apparaat verwijderen.",
       clearAction: "Wissen",
@@ -3943,7 +3963,7 @@ export const nl = {
           "Hiermee worden {count} gearchiveerde chats en hun berichten definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
         deleting: "Verwijderen...",
       },
-      title: "Gegevens",
+      title: "Gegevens & archief",
       backToData: "Terug naar Gegevens",
       exportFailed: "Kan chats niet exporteren",
       description:
@@ -4603,6 +4623,7 @@ export const nl = {
       advancedSettings: "Geavanceerde instellingen",
       defaultAdvancedSettings: "Standaard",
       nonDefaultAdvancedSettings: "{count} niet-standaard",
+      ggufQuant: "GGUF-kwantisatie",
     },
     datasetPicker: {
       noun: "datasets",
@@ -4951,6 +4972,8 @@ export const nl = {
       drafterDraftSteps: "Draft-tokens",
       maxSteps: "Max. stappen",
       epochs: "Epochs",
+      modelDefaultsReplacedEdits:
+        "Aanbevolen instellingen voor {model} toegepast. Vervangen: {fields}.",
       useMaxSteps: "Max. stappen gebruiken",
       useEpochs: "Epochs gebruiken",
       stepGuidancePass: "Ongeveer {steps} stappen is één doorgang over je {rows} rijen bij een effectieve batch van {batch}.",
@@ -5452,6 +5475,8 @@ export const nl = {
     sectionBundled: "Meegeleverd",
     sectionBundledHint: "Meegeleverd met Unsloth. Alleen-lezen.",
     linked: "Link",
+    agentOnly: "Alleen agent",
+    agentOnlyHint: "user-invocable: false. Het model kan deze skill laden, maar hij wordt niet aangeboden in het @-menu.",
     discardTitle: "Wijzigingen negeren?",
     discardDescription: "Niet-opgeslagen wijzigingen in {name} gaan verloren.",
     discard: "Negeren",
@@ -6294,7 +6319,8 @@ export const nl = {
     monitor: {
       dragHandleLabel:
         "De live monitor verplaatsen. Pijltoetsen verschuiven hem, dubbelklikken zet hem terug.",
-      resizeHint: "Sleep een zijkant of hoek om de breedte te wijzigen. Dubbelklik om te herstellen.",
+      dragHint: "Sleep om te verplaatsen. Dubbelklik om de positie te herstellen.",
+      resizeHint: "Sleep een zijkant of hoek om de grootte te wijzigen. Dubbelklik om te herstellen.",
       reconnecting: "Opnieuw verbinden...",
     },
   },

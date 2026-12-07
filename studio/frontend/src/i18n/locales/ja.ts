@@ -132,6 +132,10 @@ export const ja = {
     removeFromMessage: "メッセージから削除",
   },
   browser: {
+    lanGrant: {
+      title: "このプライベートネットワークのサイトを許可しますか？",
+      description: "ブラウザ操作はこのタブで {origin} を読み取り、操作できます。サイトを離れるかタブを閉じるとアクセスは終了します。",
+    },
     drafts: {
       title: "入力したテキストがあるページを終了しますか？",
       description: "チャットの応答性を保つため、入力したテキストがある非表示ページは3つまで実行を続けます。続行すると {pages} を終了し、未保存のテキストが失われる可能性があります。キャンセルすると前のタブに戻ります。",
@@ -757,7 +761,6 @@ export const ja = {
     copyFailed: "コマンドをコピーできませんでした",
     copiedRunIt: "コマンドをコピーしました。Unsloth を実行しているコンピューターのターミナルで実行してから、高 に切り替えてください。",
     ownerOnly: "インストールできるのは、Unsloth を実行しているコンピューター上の所有者だけです。",
-    windowsNote: "再起動のたびに管理者の操作が必要です。MXC はプレビューであり、セキュリティ境界ではありません。",
     running: "設定中です。Unsloth を実行しているコンピューターでパスワードまたは管理者の確認を承認してください…",
     succeeded: "OS サンドボックスの準備ができました。サンドボックスは高になりました。",
     stillUnavailable: "設定は完了しましたが、OS サンドボックスはまだチェックに合格していません。",
@@ -1417,7 +1420,7 @@ export const ja = {
       remoteLan: "リモートとLAN",
       about: "情報",
       voice: "音声",
-      data: "データ",
+      data: "データとアーカイブ",
       knowledge: "ナレッジ",
       agents: "エージェント",
       debugging: "ログ",
@@ -2824,6 +2827,14 @@ export const ja = {
           "API トラフィックを受信すると小さなパネルを開きます。",
         cpu: "CPU",
         ram: "RAM",
+        swap: "スワップ",
+        cpuHint: "全コアのプロセッサ負荷です。",
+        ramHint: "使用中のシステムメモリと合計です。",
+        swapHint: "RAM が不足してディスクに退避されたメモリです。多く使うとモデルが遅くなります。",
+        vramHint: "使用中の GPU メモリと合計です。",
+        gpuLoadHint: "GPU の稼働率です。",
+        temperatureHint: "GPU の温度です。高温になるとカードは遅くなります。",
+        powerHint: "GPU の消費電力と上限です。",
         disk: "ディスク",
         modelsDisk: "モデルディスク",
         vram: "VRAM",
@@ -3500,6 +3511,15 @@ export const ja = {
       sourceUpdated: "{source} から {count} 件の新しいメッセージを追加しました。",
       sourceUpToDate: "{source} の会話はすでに最新です。",
       importedSourcePartial: "一部の {source} の会話をインポートできませんでした。",
+      importFromUnsloth: "別の Unsloth からインポート",
+      importFromUnslothDescription: "古いインストールや別のコンピューターからのコピーなど、別の Unsloth のチャットとプロジェクトを統合します。",
+      importFromUnslothDialogDescription:
+        "チャットとプロジェクトは現在のものに追加でコピーされます。同じフォルダーを再度インポートしても、新しいものだけが追加されます。",
+      importFromUnslothFolder: "Unsloth フォルダー",
+      importFromUnslothFolderHint:
+        "studio.db が入っているフォルダーです。通常は、もう一方のインストールのホームフォルダーにある .unsloth/studio です。",
+      importFromUnslothFound: "このコンピューターで見つかりました",
+      importFromUnslothChatCount: "{count} 件のチャット",
       clearHistory: "チャット履歴を消去",
       clearHistoryDescription: "このデバイスからチャット履歴を削除します。",
       clearAction: "消去",
@@ -3605,7 +3625,7 @@ export const ja = {
         deleteArchivedWarning: "アーカイブ済みの {count} 件のチャットとそのメッセージは完全に削除されます。この操作は取り消せません。",
         deleting: "削除中...",
       },
-      title: "データ",
+      title: "データとアーカイブ",
       backToData: "データに戻る",
       exportFailed: "チャットをエクスポートできませんでした",
       description:
@@ -4226,6 +4246,7 @@ export const ja = {
       advancedSettings: "詳細設定",
       defaultAdvancedSettings: "デフォルト",
       nonDefaultAdvancedSettings: "デフォルト以外の設定: {count} 件",
+      ggufQuant: "GGUF の量子化",
     },
     datasetPicker: {
       noun: "データセット",
@@ -4553,6 +4574,8 @@ export const ja = {
       drafterDraftSteps: "ドラフトトークン数",
       maxSteps: "最大ステップ数",
       epochs: "エポック数",
+      modelDefaultsReplacedEdits:
+        "{model} の推奨設定を適用しました。置き換えた項目: {fields}。",
       useMaxSteps: "最大ステップ数を使用",
       useEpochs: "エポック数を使用",
       stepGuidancePass: "約 {steps} ステップで、実効バッチ {batch} のとき {rows} 行を 1 周します。",
@@ -5012,6 +5035,8 @@ export const ja = {
     sectionBundled: "同梱",
     sectionBundledHint: "Unsloth に同梱。読み取り専用です。",
     linked: "リンク",
+    agentOnly: "エージェント専用",
+    agentOnlyHint: "user-invocable: false。モデルはこのスキルを読み込めますが、@ メニューには表示されません。",
     discardTitle: "変更を破棄しますか？",
     discardDescription: "{name} の保存されていない変更は失われます。",
     discard: "破棄",
@@ -5793,7 +5818,8 @@ export const ja = {
     monitor: {
       dragHandleLabel: "ライブモニターを移動します。矢印キーで少しずつ動かせ、ダブルクリックで位置をリセットします。",
       reconnecting: "再接続中...",
-      resizeHint: "辺または角をドラッグして幅を変更します。ダブルクリックでリセットします。",
+      dragHint: "ドラッグして移動します。ダブルクリックで位置をリセットします。",
+      resizeHint: "辺または角をドラッグしてサイズを変更します。ダブルクリックでリセットします。",
     },
   },
   projectsPage: {

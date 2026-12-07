@@ -129,6 +129,10 @@ export const sv = {
     removeFromMessage: "Ta bort från meddelandet",
   },
   browser: {
+    lanGrant: {
+      title: "Tillåta den här webbplatsen i det privata nätverket?",
+      description: "Webbläsaranvändning kan läsa och interagera med {origin} i den här fliken. Åtkomsten upphör när du lämnar webbplatsen eller stänger fliken.",
+    },
     drafts: {
       title: "Ladda ur en sida med inmatad text?",
       description: "För att hålla chatten responsiv fortsätter bara tre dolda sidor med inmatad text att köras. Om du fortsätter laddas {pages} ur och osparad text kan gå förlorad. Avbryt återgår till föregående flik.",
@@ -794,8 +798,6 @@ export const sv = {
     copiedRunIt:
       "Kommandot kopierat. Kör det i en terminal på datorn som kör Unsloth och växla sedan till Hög.",
     ownerOnly: "Endast ägaren kan installera den, från datorn som kör Unsloth.",
-    windowsNote:
-      "Kräver ett administratörssteg efter varje omstart. MXC är en förhandsversion, inte en säkerhetsgräns.",
     running:
       "Konfigurerar. Godkänn lösenords- eller administratörsfrågan på datorn som kör Unsloth…",
     succeeded: "OS-sandlådan är klar. Sandlåda Hög är på.",
@@ -1487,7 +1489,7 @@ export const sv = {
       personalization: "Anpassning",
       voice: "Röst",
       connections: "Anslutningar",
-      data: "Data",
+      data: "Data & arkiv",
       knowledge: "Kunskap",
       apiKeys: "API",
       remoteLan: "Fjärråtkomst och LAN",
@@ -2969,6 +2971,14 @@ export const sv = {
         autoOpenDescription: "Öppnar en liten panel när API-trafik anländer.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Processorbelastning över alla kärnor.",
+        ramHint: "Systemminne som används, av totalt.",
+        swapHint: "Minne som flyttats till disk eftersom RAM tog slut. Hög användning gör modeller långsammare.",
+        vramHint: "GPU-minne som används, av totalt.",
+        gpuLoadHint: "Hur upptagen GPU:n är.",
+        temperatureHint: "GPU-temperatur. Ett för varmt kort blir långsammare.",
+        powerHint: "Effekt som GPU:n drar, jämfört med gränsen.",
         disk: "Disk",
         modelsDisk: "Modelldisk",
         vram: "VRAM",
@@ -3685,6 +3695,16 @@ export const sv = {
       sourceUpdated: "Lade till {count} nya meddelanden från {source}.",
       sourceUpToDate: "{source}-konversationerna är redan uppdaterade.",
       importedSourcePartial: "Vissa {source}-konversationer kunde inte importeras.",
+      importFromUnsloth: "Importera från en annan Unsloth-installation",
+      importFromUnslothDescription:
+        "Slå ihop chattar och projekt från en annan Unsloth-installation, till exempel en äldre eller en kopia från en annan dator.",
+      importFromUnslothDialogDescription:
+        "Chattar och projekt kopieras in bredvid dina egna. Om du importerar samma mapp igen läggs bara det som är nytt till.",
+      importFromUnslothFolder: "Unsloth-mapp",
+      importFromUnslothFolderHint:
+        "Mappen som innehåller studio.db, vanligtvis .unsloth/studio i den andra installationens hemmapp.",
+      importFromUnslothFound: "Hittades på den här datorn",
+      importFromUnslothChatCount: "{count} chattar",
       clearHistory: "Rensa chatthistorik",
       clearHistoryDescription: "Ta bort chatthistorik från denna enhet.",
       clearAction: "Rensa",
@@ -3803,7 +3823,7 @@ export const sv = {
           "{count} arkiverade chattar och deras meddelanden raderas permanent. Det går inte att ångra.",
         deleting: "Tar bort...",
       },
-      title: "Data",
+      title: "Data & arkiv",
       backToData: "Tillbaka till Data",
       exportFailed: "Det gick inte att exportera chattarna",
       description:
@@ -4445,6 +4465,7 @@ export const sv = {
       advancedSettings: "Avancerade inställningar",
       defaultAdvancedSettings: "Standardvärden",
       nonDefaultAdvancedSettings: "{count} ändrade från standard",
+      ggufQuant: "GGUF-kvantisering",
     },
     datasetPicker: {
       noun: "datauppsättningar",
@@ -4782,6 +4803,8 @@ export const sv = {
       drafterDraftSteps: "Utkasttokens",
       maxSteps: "Maxsteg",
       epochs: "Epoker",
+      modelDefaultsReplacedEdits:
+        "Rekommenderade inställningar för {model} har tillämpats. Ersatte: {fields}.",
       useMaxSteps: "Använd maxsteg",
       useEpochs: "Använd epoker",
       stepGuidancePass: "Ungefär {steps} steg är ett varv över dina {rows} rader med en effektiv batch på {batch}.",
@@ -5278,6 +5301,8 @@ export const sv = {
     sectionBundled: "Medföljande",
     sectionBundledHint: "Levereras med Unsloth. Skrivskyddade.",
     linked: "Länk",
+    agentOnly: "Endast agent",
+    agentOnlyHint: "user-invocable: false. Modellen kan läsa in den här färdigheten, men den visas inte i @-menyn.",
     discardTitle: "Ignorera ändringar?",
     discardDescription: "Osparade ändringar i {name} går förlorade.",
     discard: "Ignorera",
@@ -6087,7 +6112,8 @@ export const sv = {
     monitor: {
       dragHandleLabel: "Flytta liveövervakaren. Piltangenterna flyttar den lite i taget, dubbelklick återställer den.",
       reconnecting: "Återansluter …",
-      resizeHint: "Dra i en sida eller ett hörn för att ändra bredden. Dubbelklicka för att återställa den.",
+      dragHint: "Dra för att flytta. Dubbelklicka för att återställa positionen.",
+      resizeHint: "Dra i en sida eller ett hörn för att ändra storleken. Dubbelklicka för att återställa den.",
     },
   },
   projectsPage: {

@@ -51,7 +51,7 @@ def qwen4_catalog_build(model, gguf_file):
 class Strata(ServerEngine):
     id = "strata"
     name = "Strata"
-    version = "0.2.27"
+    version = "0.2.28"
     systems = ("Linux", "Windows")
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")

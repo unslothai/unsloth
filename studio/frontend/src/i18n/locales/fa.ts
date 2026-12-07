@@ -131,6 +131,10 @@ export const fa = {
     removeFromMessage: "برداشتن از پیام",
   },
   browser: {
+    lanGrant: {
+      title: "این سایت شبکهٔ خصوصی مجاز شود؟",
+      description: "استفاده از مرورگر می‌تواند {origin} را در این زبانه بخواند و با آن کار کند. دسترسی با ترک سایت یا بستن زبانه پایان می‌یابد.",
+    },
     drafts: {
       title: "صفحه‌ای با متن واردشده تخلیه شود؟",
       description:
@@ -832,8 +836,6 @@ export const fa = {
       "فرمان کپی شد. آن را در ترمینال رایانه‌ای که Unsloth را اجرا می‌کند اجرا کنید، سپس به «بالا» بروید.",
     ownerOnly:
       "فقط مالک می‌تواند آن را از رایانه‌ای که Unsloth را اجرا می‌کند نصب کند.",
-    windowsNote:
-      "پس از هر راه‌اندازی مجدد به یک مرحله با مجوز مدیر سیستم نیاز دارد. MXC یک پیش‌نمایش است، نه یک مرز امنیتی.",
     running:
       "در حال راه‌اندازی. درخواست گذرواژه یا مجوز مدیر سیستم را در رایانه‌ای که Unsloth را اجرا می‌کند تأیید کنید…",
     succeeded: "سندباکس سیستم‌عامل آماده است. سندباکس «بالا» فعال است.",
@@ -1533,7 +1535,7 @@ export const fa = {
       personalization: "شخصی‌سازی",
       voice: "صدا",
       connections: "اتصال‌ها",
-      data: "داده",
+      data: "داده‌ها و بایگانی",
       knowledge: "دانش",
       apiKeys: "API",
       remoteLan: "دسترسی از راه دور و LAN",
@@ -3048,6 +3050,14 @@ export const fa = {
         autoOpenDescription: "وقتی ترافیک API می‌رسد، یک پنل کوچک باز می‌شود.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "بار پردازنده روی همه هسته‌ها.",
+        ramHint: "حافظه سیستمِ در حال استفاده از کل.",
+        swapHint: "حافظه‌ای که به‌دلیل کمبود RAM به دیسک منتقل شده است. استفاده زیاد مدل‌ها را کند می‌کند.",
+        vramHint: "حافظه GPU در حال استفاده از کل.",
+        gpuLoadHint: "میزان مشغول بودن GPU.",
+        temperatureHint: "دمای GPU. کارت وقتی بیش از حد داغ شود کند می‌شود.",
+        powerHint: "توانی که GPU مصرف می‌کند، نسبت به حد آن.",
         disk: "دیسک",
         modelsDisk: "دیسک مدل‌ها",
         vram: "VRAM",
@@ -3765,6 +3775,16 @@ export const fa = {
       sourceUpdated: "{count} پیام جدید از {source} اضافه شد.",
       sourceUpToDate: "گفتگوهای {source} از قبل به‌روز هستند.",
       importedSourcePartial: "برخی از گفتگوهای {source} وارد نشدند.",
+      importFromUnsloth: "وارد کردن از یک نصب دیگر Unsloth",
+      importFromUnslothDescription:
+        "گفتگوها و پروژه‌های یک نصب دیگر Unsloth را ادغام کنید، مثلاً یک نصب قدیمی‌تر یا نسخه‌ای از رایانه‌ای دیگر.",
+      importFromUnslothDialogDescription:
+        "گفتگوها و پروژه‌ها در کنار موارد شما کپی می‌شوند. وارد کردن دوبارهٔ همان پوشه فقط موارد جدید را اضافه می‌کند.",
+      importFromUnslothFolder: "پوشهٔ Unsloth",
+      importFromUnslothFolderHint:
+        "پوشه‌ای که studio.db در آن است، معمولاً .unsloth/studio در پوشهٔ خانگی نصب دیگر.",
+      importFromUnslothFound: "در این رایانه پیدا شد",
+      importFromUnslothChatCount: "{count} گفتگو",
       clearHistory: "پاک کردن تاریخچهٔ گفتگو",
       clearHistoryDescription: "تاریخچهٔ گفتگو را از این دستگاه حذف کنید.",
       clearAction: "پاک کردن",
@@ -3886,7 +3906,7 @@ export const fa = {
           "{count} گفتگوی بایگانی‌شده و پیام‌های آن‌ها برای همیشه حذف می‌شوند. این کار قابل بازگشت نیست.",
         deleting: "در حال حذف...",
       },
-      title: "داده‌ها",
+      title: "داده‌ها و بایگانی",
       backToData: "بازگشت به داده‌ها",
       exportFailed: "خروجی گرفتن از گفتگوها ممکن نشد",
       description:
@@ -4542,6 +4562,7 @@ export const fa = {
       advancedSettings: "تنظیمات پیشرفته",
       defaultAdvancedSettings: "پیش‌فرض‌ها",
       nonDefaultAdvancedSettings: "{count} مورد غیرپیش‌فرض",
+      ggufQuant: "کوانتیزه‌سازی GGUF",
     },
     datasetPicker: {
       noun: "مجموعه‌داده‌ها",
@@ -4885,6 +4906,8 @@ export const fa = {
       drafterDraftSteps: "توکن‌های پیش‌نویس",
       maxSteps: "حداکثر گام‌ها",
       epochs: "دوره‌ها",
+      modelDefaultsReplacedEdits:
+        "تنظیمات پیشنهادی برای {model} اعمال شد. جایگزین شد: {fields}.",
       useMaxSteps: "استفاده از حداکثر گام‌ها",
       useEpochs: "استفاده از دوره‌ها",
       stepGuidancePass: "حدود {steps} گام یعنی یک دور روی {rows} ردیف شما با دستهٔ مؤثر {batch}.",
@@ -5376,6 +5399,8 @@ export const fa = {
     sectionBundled: "همراه برنامه",
     sectionBundledHint: "همراه Unsloth ارائه شده است. فقط‌خواندنی.",
     linked: "پیوند",
+    agentOnly: "فقط برای عامل",
+    agentOnlyHint: "user-invocable: false. مدل می\u200cتواند این مهارت را بارگذاری کند، اما در منوی @ نمایش داده نمی\u200cشود.",
     discardTitle: "تغییرات دور ریخته شود؟",
     discardDescription: "ویرایش‌های ذخیره‌نشدهٔ {name} از بین خواهند رفت.",
     discard: "دور ریختن",
@@ -6213,7 +6238,8 @@ export const fa = {
     monitor: {
       dragHandleLabel:
         "جابه‌جایی پایشگر زنده. کلیدهای جهت‌نما آن را کمی جابه‌جا می‌کنند و دوبار کلیک آن را بازنشانی می‌کند.",
-      resizeHint: "برای تغییر عرض، یک لبه یا گوشه را بکشید. دوبار کلیک آن را بازنشانی می‌کند.",
+      dragHint: "برای جابه‌جایی بکشید. برای بازنشانی موقعیت دوبار کلیک کنید.",
+      resizeHint: "برای تغییر اندازه، یک لبه یا گوشه را بکشید. دوبار کلیک آن را بازنشانی می‌کند.",
       reconnecting: "در حال اتصال دوباره...",
     },
   },

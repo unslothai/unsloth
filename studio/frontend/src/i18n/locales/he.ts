@@ -132,6 +132,10 @@ export const he = {
     removeFromMessage: "הסר מההודעה",
   },
   browser: {
+    lanGrant: {
+      title: "לאפשר את האתר הזה ברשת הפרטית?",
+      description: "שימוש בדפדפן יכול לקרוא את {origin} ולפעול בו בכרטיסייה הזו. הגישה מסתיימת כשיוצאים מהאתר או סוגרים את הכרטיסייה.",
+    },
     drafts: {
       title: "לפרוק דף עם טקסט שהוזן?",
       description: "כדי לשמור על תגובתיות הצ׳אט, רק שלושה דפים מוסתרים עם טקסט שהוזן ממשיכים לפעול. המשך יפרוק את {pages}, וטקסט שלא נשמר עלול ללכת לאיבוד. ביטול מחזיר לכרטיסייה הקודמת.",
@@ -786,8 +790,6 @@ export const he = {
     copiedRunIt:
       "הפקודה הועתקה. הרץ אותה בטרמינל במחשב שמריץ את Unsloth, ואז עבור לרמה גבוהה.",
     ownerOnly: "רק הבעלים יכול להתקין אותו, מהמחשב שבו פועל Unsloth.",
-    windowsNote:
-      "נדרש שלב מנהל מערכת לאחר כל הפעלה מחדש. MXC הוא תצוגה מקדימה ואינו גבול אבטחה.",
     running: "מגדיר. אשר את בקשת הסיסמה או המנהל במחשב שבו פועל Unsloth…",
     succeeded: "ארגז החול של מערכת ההפעלה מוכן. רמת ארגז החול הגבוהה מופעלת.",
     stillUnavailable:
@@ -1461,7 +1463,7 @@ export const he = {
       personalization: "התאמה אישית",
       voice: "קול",
       connections: "חיבורים",
-      data: "נתונים",
+      data: "נתונים וארכיון",
       knowledge: "ידע",
       apiKeys: "API",
       remoteLan: "שליטה מרחוק ורשת מקומית",
@@ -2898,6 +2900,14 @@ export const he = {
         autoOpenDescription: "פותח חלונית קטנה בעת הגעת תעבורת API.",
         cpu: "מעבד (CPU)",
         ram: "זיכרון (RAM)",
+        swap: "Swap",
+        cpuHint: "עומס המעבד בכל הליבות.",
+        ramHint: "זיכרון המערכת שבשימוש, מתוך הסך הכול.",
+        swapHint: "זיכרון שהועבר לדיסק כי ה-RAM לא הספיק. שימוש כבד מאט את המודלים.",
+        vramHint: "זיכרון ה-GPU שבשימוש, מתוך הסך הכול.",
+        gpuLoadHint: "עד כמה ה-GPU עסוק.",
+        temperatureHint: "טמפרטורת ה-GPU. כרטיס חם מדי מאט.",
+        powerHint: "ההספק שה-GPU צורך, ביחס למגבלה שלו.",
         disk: "דיסק",
         modelsDisk: "דיסק המודלים",
         vram: "זיכרון וידאו (VRAM)",
@@ -3600,6 +3610,16 @@ export const he = {
       sourceUpdated: "נוספו {count} הודעות חדשות מ-{source}.",
       sourceUpToDate: "השיחות מ-{source} כבר מעודכנות.",
       importedSourcePartial: "לא ניתן היה לייבא חלק מהשיחות מ-{source}.",
+      importFromUnsloth: "ייבוא מהתקנת Unsloth אחרת",
+      importFromUnslothDescription:
+        "מיזוג צ'אטים ופרויקטים מהתקנת Unsloth אחרת, למשל התקנה ישנה יותר או עותק ממחשב אחר.",
+      importFromUnslothDialogDescription:
+        "הצ'אטים והפרויקטים מועתקים לצד אלה שלך. ייבוא חוזר של אותה תיקייה מוסיף רק את מה שחדש.",
+      importFromUnslothFolder: "תיקיית Unsloth",
+      importFromUnslothFolderHint:
+        "התיקייה שמכילה את studio.db, בדרך כלל .unsloth/studio בתיקיית הבית של ההתקנה האחרת.",
+      importFromUnslothFound: "נמצא במחשב זה",
+      importFromUnslothChatCount: "{count} צ'אטים",
       clearHistory: "ניקוי היסטוריית צ'אט",
       clearHistoryDescription: "מחק את היסטוריית הצ'אט ממכשיר זה.",
       clearAction: "נקה",
@@ -3714,7 +3734,7 @@ export const he = {
           "{count} צ'אטים בארכיון וההודעות שלהם יימחקו לצמיתות. לא ניתן לבטל פעולה זו.",
         deleting: "מוחק...",
       },
-      title: "נתונים",
+      title: "נתונים וארכיון",
       backToData: "חזרה לנתונים",
       exportFailed: "לא ניתן לייצא צ'אטים",
       description: "נהל היסטוריית צ'אט וקבצים שהועלו המאוחסנים במכשיר זה.",
@@ -4338,6 +4358,7 @@ export const he = {
       advancedSettings: "הגדרות מתקדמות",
       defaultAdvancedSettings: "ברירות מחדל",
       nonDefaultAdvancedSettings: "{count} שאינם ברירת מחדל",
+      ggufQuant: "קוונטיזציה של GGUF",
     },
     datasetPicker: {
       noun: "מערכי נתונים",
@@ -4663,6 +4684,8 @@ export const he = {
       drafterDraftSteps: "טוקני טיוטה",
       maxSteps: "מקסימום צעדים (Max Steps)",
       epochs: "תקופות (Epochs)",
+      modelDefaultsReplacedEdits:
+        "ההגדרות המומלצות עבור {model} הוחלו. הוחלפו: {fields}.",
       useMaxSteps: "השתמש ב-Max Steps",
       useEpochs: "השתמש ב-Epochs",
       stepGuidancePass: "כ-{steps} צעדים הם מעבר אחד על {rows} השורות שלך באצווה אפקטיבית של {batch}.",
@@ -5144,6 +5167,8 @@ export const he = {
     sectionBundled: "מובנות",
     sectionBundledHint: "מגיעות עם Unsloth. קריאה בלבד.",
     linked: "קישור",
+    agentOnly: "לסוכן בלבד",
+    agentOnlyHint: "user-invocable: false. המודל יכול לטעון את המיומנות הזו, אבל היא לא מוצעת בתפריט @.",
     discardTitle: "לבטל את השינויים?",
     discardDescription: "עריכות ב-{name} שלא נשמרו יאבדו.",
     discard: "ביטול שינויים",
@@ -5942,7 +5967,8 @@ export const he = {
     monitor: {
       dragHandleLabel: "הזז את מסך הניטור החי. מקשי החיצים מזיזים אותו מעט, ולחיצה כפולה מאפסת אותו.",
       reconnecting: "מתחבר מחדש...",
-      resizeHint: "גררו צד או פינה כדי לשנות את הרוחב. לחיצה כפולה מאפסת אותו.",
+      dragHint: "גררו כדי להזיז. לחיצה כפולה מאפסת את המיקום.",
+      resizeHint: "גררו צד או פינה כדי לשנות את הגודל. לחיצה כפולה מאפסת אותו.",
     },
   },
   projectsPage: {
