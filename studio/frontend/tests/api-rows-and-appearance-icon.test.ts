@@ -51,7 +51,7 @@ test("served-model facts hug their content with one gap, icons sized from their 
   assert.match(chip, /fitContent \? "gap-1\.5" : "w-\(--full\) gap-2"/);
 });
 
-test("the API screen swaps the Settings pointer for a Multiple models toggle", () => {
+test("the API screen swaps the Settings pointer for a Load multiple models toggle", () => {
   const page = readSrc("features/api-monitor/api-monitor-page.tsx");
   assert.doesNotMatch(page, /Enable loading multiple models in/);
   assert.match(page, /<MultiModelPanel \/>/);

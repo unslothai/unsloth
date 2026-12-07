@@ -93,7 +93,7 @@ export function MultiModelPanel(): ReactElement | null {
     <CompactRowsContext.Provider value={true}>
       <div className="flex flex-col">
         <SettingsRow
-          label="Multiple models"
+          label="Load multiple models"
           hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
           below={
             error ? (
@@ -107,7 +107,7 @@ export function MultiModelPanel(): ReactElement | null {
             checked={on}
             disabled={busy}
             onCheckedChange={(next) => void toggle(next)}
-            aria-label="Multiple models"
+            aria-label="Load multiple models"
           />
         </SettingsRow>
         {on ? <ModelAutoSwitchSection compact={true} /> : null}
