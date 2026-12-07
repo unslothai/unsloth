@@ -1564,7 +1564,6 @@ class UnslothTrainer:
     ) -> bool:
         """Load model for training (supports both text and vision models)"""
         # Offloading streams frozen base weights, so it has nothing to do in a full finetune.
-        # Unset means Auto where Auto can run (it swaps nothing when the model fits); an explicit 0 stays off.
         if offload_layers is None:
             offload_layers = default_offload_layers(
                 full_finetuning = full_finetuning,

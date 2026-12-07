@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unset offload_layers is Auto where Auto can run (it swaps nothing when the model fits) and 0
-elsewhere; an explicit 0 or a count is never overridden."""
-
 from pathlib import Path
 
 import pytest
@@ -75,7 +72,6 @@ def test_the_request_leaves_offload_unset_and_still_takes_an_explicit_choice():
     assert TrainingStartRequest(**base).offload_layers is None
     assert TrainingStartRequest(**base, offload_layers = 0).offload_layers == 0
     assert TrainingStartRequest(**base, offload_layers = "auto").offload_layers == "auto"
-    # An unset value is not a request for offload, so it never trips the checkpointing rule.
     unchecked = {**base, "gradient_checkpointing": "none"}
     TrainingStartRequest(**unchecked)
     with pytest.raises(ValueError):
@@ -134,5 +130,4 @@ def test_only_one_discrete_nvidia_card_counts_as_supported(
     )
     monkeypatch.setattr(torch.version, "hip", hip)
     assert nvidia_single_gpu_supports_offload() is expected
-    # The caller's own selection wins over what torch counts.
     assert nvidia_single_gpu_supports_offload(gpu_count = 2) is False

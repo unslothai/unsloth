@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unset offload_layers: Auto where Auto can run (it swaps nothing when the model fits), else 0.
-Off, a run that does not fit is not refused: Windows spills it into system RAM and steps crawl."""
+"""Unset is Auto where possible: an Off run that does not fit is not refused; on Windows it spills to RAM and crawls."""
 
 from typing import Any, Optional, Union
 
@@ -17,7 +16,6 @@ def checkpointing_is_off(value: Any) -> bool:
 
 
 def nvidia_single_gpu_supports_offload(gpu_count: Optional[int] = None) -> bool:
-    """One discrete NVIDIA card; ROCm, XPU, MLX, CPU, multi-GPU and unified memory swap differently."""
     try:
         import torch
 
@@ -40,7 +38,6 @@ def default_offload_layers(
     gpu_ids: Optional[list] = None,
     hardware_supported: Optional[bool] = None,
 ) -> OffloadLayers:
-    """ "auto" when this load can swap layers, else 0."""
     if full_finetuning or is_dataset_audio or checkpointing_is_off(use_gradient_checkpointing):
         return 0
     if gpu_ids is not None and len(gpu_ids) > 1:

@@ -5240,8 +5240,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     finally:
         _uninstall_metadata_scan_cache(metadata_scan_cache)
 
-    # Unset means Auto where Auto can run (it swaps nothing when the model fits); resolved here so the
-    # diffusion check below, the VRAM budget and the loader all see the one value.
+    # Resolved here so the diffusion check, the VRAM budget and the loader all see one value.
     if config.get("offload_layers") is None:
         from core.training.offload_default import default_offload_layers
         _plain_text_run = not (

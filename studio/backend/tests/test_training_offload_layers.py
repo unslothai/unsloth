@@ -31,7 +31,6 @@ def _request(**kwargs) -> TrainingStartRequest:
 
 
 def test_offload_fields_default_to_unset():
-    # Unset, not 0: the worker resolves it to "auto" where Auto can run (core/training/offload_default.py).
     r = _request()
     assert r.offload_layers is None and r.offload_vram_gb is None and r.prefetch_depth == 2
 
@@ -85,7 +84,6 @@ def test_worker_config_carries_the_offload_fields():
         12.0,
         "auto",
     )
-    # Unset stays unset (None) so the worker can resolve it to "auto" where Auto runs; an explicit 0 stays 0.
     off = _build_training_worker_config({"model_name": "org/model"})
     assert (off["offload_layers"], off["offload_vram_gb"], off["prefetch_depth"]) == (None, None, 2)
     assert (
