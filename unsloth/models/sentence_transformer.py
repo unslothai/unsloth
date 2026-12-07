@@ -20,6 +20,7 @@ from .loader import (
 from .loader_utils import (
     DEFAULT_DEVICE_MAP,
     _PLANNED_DEVICE_MAPS,
+    _tokenizer_revision,
     _tokenizer_wants_local_only,
     is_distributed,
     requested_device_map,
@@ -275,18 +276,21 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
     """The padding side the tokenizer was saved with; its own source is tried before `model_name`, which can differ."""
     from transformers.models.auto.tokenization_auto import get_tokenizer_config
 
+    # FastModel's offline window has closed; a cache-only load must not reach the Hub.
+    hub_kwargs["local_files_only"] = _tokenizer_wants_local_only(text_tokenizer)
     sources = []
     source = getattr(text_tokenizer, "name_or_path", None)
     if isinstance(source, (str, os.PathLike)) and str(source) and str(source) != str(model_name):
-        sources.append((str(source), ""))
-    sources.append((model_name, subfolder))
-    # FastModel's offline window has closed; a cache-only load must not reach the Hub.
-    hub_kwargs["local_files_only"] = _tokenizer_wants_local_only(text_tokenizer)
-    for name, folder in sources:
+        # The ref FastModel loaded this tokenizer at, not the weights' revision.
+        sources.append(
+            (str(source), "", {**hub_kwargs, "revision": _tokenizer_revision(text_tokenizer)})
+        )
+    sources.append((model_name, subfolder, hub_kwargs))
+    for name, folder, kwargs in sources:
         try:
-            side = get_tokenizer_config(name, subfolder = folder, **hub_kwargs).get("padding_side")
+            side = get_tokenizer_config(name, subfolder = folder, **kwargs).get("padding_side")
             if side is None and getattr(text_tokenizer, "is_fast", False):
-                side = _tokenizer_json_padding_side(name, folder, **hub_kwargs)
+                side = _tokenizer_json_padding_side(name, folder, **kwargs)
         except Exception as exception:
             logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
             continue

@@ -136,7 +136,7 @@ def test_a_cache_only_tokenizer_reads_its_padding_side_offline(monkeypatch):
     seen = []
 
     def get_tokenizer_config(name, **kwargs):
-        seen.append(kwargs["local_files_only"])
+        seen.append((name, kwargs["local_files_only"], kwargs.get("revision")))
         return {"padding_side": "left"}
 
     monkeypatch.setattr(tokenization_auto, "get_tokenizer_config", get_tokenizer_config)
@@ -147,8 +147,35 @@ def test_a_cache_only_tokenizer_reads_its_padding_side_offline(monkeypatch):
         _unsloth_local_files_only = True
         init_kwargs = {}
 
-    assert _checkpoint_padding_side(Tokenizer(), "/local/weights", "") == "left"
-    assert seen == [True]
+    assert (
+        _checkpoint_padding_side(Tokenizer(), "/local/weights", "", revision = "weights-ref")
+        == "left"
+    )
+    assert seen == [("org/tokenizer", True, None)]
+
+
+def test_the_tokenizer_source_is_read_at_its_own_revision(monkeypatch):
+    from transformers.models.auto import tokenization_auto
+    from unsloth.models.loader_utils import _LOADED_REVISION_ATTR
+    from unsloth.models.sentence_transformer import _checkpoint_padding_side
+
+    seen = []
+
+    def get_tokenizer_config(name, **kwargs):
+        seen.append((name, kwargs.get("revision")))
+        return {}
+
+    monkeypatch.setattr(tokenization_auto, "get_tokenizer_config", get_tokenizer_config)
+
+    class Tokenizer:
+        name_or_path = "org/tokenizer"
+        padding_side = "left"
+        init_kwargs = {}
+
+    tokenizer = Tokenizer()
+    setattr(tokenizer, _LOADED_REVISION_ATTR, "tokenizer-ref")
+    assert _checkpoint_padding_side(tokenizer, "org/weights", "", revision = "weights-ref") == "left"
+    assert seen == [("org/tokenizer", "tokenizer-ref"), ("org/weights", "weights-ref")]
 
 
 def test_a_tokenizer_json_padding_direction_is_honoured(tmp_path):
