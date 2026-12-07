@@ -3420,14 +3420,21 @@ export function ChatPage({
   // Opening a chat that adopts its connected model keeps its restored pills, not fresh-pick defaults.
   const adoptedExternalCheckpointRef = useRef<string | null>(null);
   // Only a fresh pick takes model defaults; reloads and provider refreshes keep the chat's own values.
-  const pickedExternalCheckpointRef = useRef<string | null>(null);
+  const pickedExternalCheckpointRef = useRef<{ checkpoint: string; threadId: string | null } | null>(
+    null,
+  );
   useEffect(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     // Consumed only by its own checkpoint: an adoption can land before this effect runs for the previous one.
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
     if (adopted) adoptedExternalCheckpointRef.current = null;
-    const picked = pickedExternalCheckpointRef.current === inferenceCheckpoint;
-    if (picked) pickedExternalCheckpointRef.current = null;
+    // Held for every rerun of this pick (provider refresh, hydration); another chat or model ends it.
+    const pick = pickedExternalCheckpointRef.current;
+    const picked =
+      pick !== null &&
+      pick.checkpoint === inferenceCheckpoint &&
+      pick.threadId === useChatRuntimeStore.getState().activeThreadId;
+    if (pick !== null && !picked) pickedExternalCheckpointRef.current = null;
     const keepsChatValues = adopted || !picked;
     if (!selection) return;
     const provider = externalProvidersForChat.find(
@@ -4427,7 +4434,9 @@ export function ChatPage({
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
         pickedExternalCheckpointRef.current =
-          !meta?.adoptOnly && store.params.checkpoint !== value ? value : null;
+          !meta?.adoptOnly && store.params.checkpoint !== value
+            ? { checkpoint: value, threadId: store.activeThreadId }
+            : null;
         const adoptedThinking = meta?.adoptOnly
           ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
           : store.reasoningEnabled;

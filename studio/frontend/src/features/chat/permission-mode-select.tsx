@@ -415,7 +415,12 @@ export function usePermissionModeChoice() {
     loadDefaultPermissionMode,
     loadDefaultPermissionMode,
   );
-  const live = useChatRuntimeStore((s) => s.permissionMode);
+  // A chat's or draft's own Full access is not the installation's; an unsaved session-wide one is.
+  const live = useChatRuntimeStore((s) =>
+    s.permissionMode === "full" && (s.chatFullAccessPreviousMode !== null || s.chatFullAccessDraft)
+      ? saved
+      : s.permissionMode,
+  );
   const permissionMode = settingsPermissionMode(live, saved, fullAccessAllowed);
   const setPermissionMode = useChatRuntimeStore((s) => s.setDefaultPermissionMode);
   const [confirmOpen, setConfirmOpen] = useState(false);

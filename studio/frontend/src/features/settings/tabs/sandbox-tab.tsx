@@ -20,7 +20,6 @@ import {
   SANDBOX_DOCS_URL,
   sandboxSwitchState,
   startSandboxSetup,
-  useActivePermissionMode,
   useChatRuntimeStore,
   usePermissionModeChoice,
   useSandboxCapability,
@@ -417,7 +416,7 @@ function PermissionsSection() {
 
 function SandboxLevelSection() {
   const t = useT();
-  const activePermission = useActivePermissionMode();
+  const defaultPermission = usePermissionModeChoice().permissionMode;
   // The installation default, not the open chat's own level.
   const sandboxLevel = useSyncExternalStore(
     useChatRuntimeStore.subscribe,
@@ -428,7 +427,7 @@ function SandboxLevelSection() {
   const capability = useSandboxCapability(sandboxLevel === "high");
   const { checked, disabled } = sandboxSwitchState(
     sandboxLevel,
-    activePermission.value,
+    defaultPermission,
     capability,
   );
   const [setupOpen, setSetupOpen] = useState(false);
