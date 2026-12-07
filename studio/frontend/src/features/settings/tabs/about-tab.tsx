@@ -10,7 +10,7 @@ import { openOnboarding } from "@/features/onboarding/store";
 import { removeTrainingUnloadGuard } from "@/features/training";
 import { hardwareGpuMemoryGb } from "@/hooks/gpu-vram";
 import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
-import { useLlamaUpdateCheck } from "@/hooks/use-llama-update-check";
+import type { LlamaUpdateStatus } from "@/hooks/use-llama-update-check";
 import { useSystemInfo } from "@/hooks/use-system";
 import { type TranslationKey, useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
@@ -128,7 +128,9 @@ export function AboutTab() {
   const defaultShell = deviceType === "windows" ? "windows" : "unix";
   const hw = useHardwareInfo();
   const systemInfo = useSystemInfo();
-  const { status: llamaStatus } = useLlamaUpdateCheck({ passive: true });
+  const [llamaStatus, setLlamaStatus] = useState<LlamaUpdateStatus | null>(
+    null,
+  );
   const [npuStatus] = useNpuStatus();
   const runtimes = acceleratorRuntimes(hw);
   const updateSectionRef = useRef<HTMLDivElement | null>(null);
@@ -254,7 +256,7 @@ export function AboutTab() {
         versions={studioVersions}
       />
 
-      <EngineVersionsSection />
+      <EngineVersionsSection onStatusChange={setLlamaStatus} />
       <InferenceEnginesSection />
 
       <StandaloneEnvironmentSection />
