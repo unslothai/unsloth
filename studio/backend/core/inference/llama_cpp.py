@@ -1084,6 +1084,8 @@ _GPU_BUFFER_RE = re.compile(
     r"([0-9]+(?:\.[0-9]+)?)\s+MiB\b",
     re.IGNORECASE,
 )
+
+
 class _VulkanCardTypes(NamedTuple):
     """Vulkan ordinals a probe typed: discrete cards, and integrated GPUs (whose memory is host RAM)."""
 

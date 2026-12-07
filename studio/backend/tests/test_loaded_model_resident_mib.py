@@ -241,7 +241,6 @@ _VULKAN_LOAD = [
 
 def _types(discrete = (), integrated = ()):
     from core.inference.llama_cpp import _VulkanCardTypes
-
     return _VulkanCardTypes(frozenset(discrete), frozenset(integrated))
 
 
@@ -290,12 +289,20 @@ def test_one_untyped_card_makes_the_whole_measurement_unknown(monkeypatch):
     with patch("psutil.Process", return_value = fake):
         status = _run_status(monkeypatch, loaded)
     # Unknown pool, so every display path (Vulkan-only too) leaves the VRAM bar unsplit.
-    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (2441, None, None)
+    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (
+        2441,
+        None,
+        None,
+    )
     # Typed, the same log is complete: the iGPU's buffers are host RAM, not missing VRAM.
     backend._vulkan_footprint_cache = None
     backend._vulkan_child_card_types = _types(discrete = {0}, integrated = {1})
     status = _run_status(monkeypatch, loaded)
-    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (1024, True, {0: 1024})
+    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (
+        1024,
+        True,
+        {0: 1024},
+    )
 
 
 _TYPED_ROWS = [
@@ -308,7 +315,6 @@ _TYPED_ROWS = [
 
 def test_card_types_need_a_read_device_type():
     from core.inference import llama_cpp
-
     with llama_cpp._load_probe_memo_scope():
         llama_cpp._load_probe_memo_put("vulkan", "/bin/llama-server", _TYPED_ROWS)
         assert LlamaCppBackend._vulkan_card_types("/bin/llama-server") == _types({0}, {1})
@@ -320,7 +326,6 @@ def test_card_types_need_a_read_device_type():
 
 def test_a_failed_probe_in_this_load_classifies_nothing(monkeypatch, tmp_path):
     from core.inference import llama_cpp
-
     binary = str(tmp_path / "llama-server")
     with llama_cpp._load_probe_memo_scope():
         llama_cpp._load_probe_memo_put("vulkan", binary, _TYPED_ROWS)

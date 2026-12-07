@@ -7763,9 +7763,7 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
     }
 
 
-def mark_displayed_vulkan_devices(
-    gpu_info: Dict[str, Any], inference_info: Dict[str, Any]
-) -> None:
+def mark_displayed_vulkan_devices(gpu_info: Dict[str, Any], inference_info: Dict[str, Any]) -> None:
     """Sets ``is_displayed_gpu`` on each Vulkan device of a separate inference inventory: True when it
     is proven to be one of ``gpu_info``'s cards reached through another API (CUDA or ROCm torch
     beside a Vulkan llama.cpp), False when proven not to be, None otherwise. Only real identifiers
