@@ -134,18 +134,20 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     data = data if isinstance(data, dict) else {}
     home = next((p.parent for p in path.parents if p.name == "conversations"), path.parent)
     turns = []
+    # Messages with several versions: the selection changes when the user picks another answer.
+    selections, first_choice = [], None
     for index, message in enumerate(data.get("messages") or []):
         versions = message.get("versions") if isinstance(message, dict) else None
         if not isinstance(versions, list) or not versions:
             continue
         chosen = message.get("currentlySelected")
-        version = (
-            versions[chosen]
-            if isinstance(chosen, int) and 0 <= chosen < len(versions)
-            else versions[0]
-        )
+        selected = chosen if isinstance(chosen, int) and 0 <= chosen < len(versions) else 0
+        version = versions[selected]
         if not isinstance(version, dict):
             continue
+        if len(versions) > 1:
+            selections.append(f"{index}.{selected}")
+            first_choice = len(turns) if first_choice is None else first_choice
         role = str(version.get("role") or "")
         parts = (
             _user_parts(home, version.get("content"))
@@ -154,10 +156,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             if version.get("type") == "multiStep"
             else _user_parts(home, version.get("content"))
         )
-        turns.append((str(index), role, parts, None))
+        # Another version is another message, so a switched answer joins as a branch.
+        turns.append((str(index) if selected == 0 else f"{index}.{selected}", role, parts, None))
     started = data.get("createdAt")
     last = data.get("userLastMessagedAt")
-    return linear_transcript(
+    transcript = linear_transcript(
         "lmstudio",
         session_id,
         thread_id,
@@ -167,6 +170,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = started if isinstance(started, int) else created,
         updated_ms = max(last if isinstance(last, int) else 0, updated),
     )
+    if selections:
+        transcript.revision = "v" + "_".join(selections)
+        transcript.inherited = sum(1 for turn in turns[:first_choice] if turn[2])
+    return transcript
 
 
 SOURCE = Source(

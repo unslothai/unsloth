@@ -136,6 +136,41 @@ def test_lmstudio_reads_the_selected_version_and_tool_steps(monkeypatch, tmp_pat
     assert _texts(rows) == ["Capital of France?", "Paris", "Paris."]
 
 
+def test_lmstudio_reimport_picks_up_a_switched_answer(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
+    path = home / "conversations" / "18.conversation.json"
+    path.parent.mkdir(parents = True)
+
+    def say(role, text):
+        return {"type": "singleStep", "role": role, "content": [{"type": "text", "text": text}]}
+
+    def write(selected, *more):
+        path.write_text(
+            json.dumps(
+                {
+                    "name": "Pick",
+                    "messages": [
+                        {"versions": [say("user", "Hi")], "currentlySelected": 0},
+                        {
+                            "versions": [say("assistant", "Old"), say("assistant", "New")],
+                            "currentlySelected": selected,
+                        },
+                        *more,
+                    ],
+                }
+            )
+        )
+
+    write(0)
+    run_import(lmstudio.SOURCE)
+    write(1)
+    run_import(lmstudio.SOURCE)
+    assert "New" in _texts(_chat(lmstudio.SOURCE, "18")[1])
+    write(1, {"versions": [say("user", "Thanks")], "currentlySelected": 0})
+    run_import(lmstudio.SOURCE)
+    assert {"Old", "New", "Thanks"} <= set(_texts(_chat(lmstudio.SOURCE, "18")[1]))
+
+
 def test_ollama_reads_the_desktop_database(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_OLLAMA_HOME")
     home.mkdir()
