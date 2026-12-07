@@ -59,8 +59,6 @@ def _hosted_convrot_file(fam: Any) -> Optional[str]:
 
 
 def rocm_image_hosted_int8_family_ok(fam: Any) -> bool:
-    """Whether ``fam`` names a hosted int8 ConvRot file the native reader may take (ConvRot and the rotation on).
-    Card-free and probe-free, so callers ask it before any kernel probe. Never raises."""
     try:
         from .diffusion_native_quant import int8_rotation_group
         from .diffusion_transformer_quant import int8_convrot_enabled
@@ -70,7 +68,7 @@ def rocm_image_hosted_int8_family_ok(fam: Any) -> bool:
             and int8_convrot_enabled(getattr(fam, "name", None))
             and int(int8_rotation_group() or 0) > 0
         )
-    except Exception:  # noqa: BLE001 - unanswerable keeps the dense shards
+    except Exception:  # noqa: BLE001
         return False
 
 

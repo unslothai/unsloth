@@ -299,8 +299,6 @@ QWEN = ("Qwen/Qwen-Image", "qwen-image")
 def test_route_never_probes_the_eager_kernels_without_a_hosted_file(
     no_compiled_tier, pair, speed_mode
 ):
-    # Measured W8A8 families with no hosted int8 ConvRot file: the eager tier needs that file, so the load keeps its
-    # weight-only build whatever the kernel probe says; the probe must not run.
     assert RH._hosted_convrot_file(_fam(*pair)) is None
     assert tq.rdna_eager_w8a8_reason(_target(), pair[1]) == tq.RDNA_EAGER_W8A8_REASON
     no_compiled_tier["prepare"].clear()

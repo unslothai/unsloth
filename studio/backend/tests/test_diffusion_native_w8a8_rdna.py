@@ -247,8 +247,6 @@ def test_kill_switch_keeps_a_layer_off_the_rdna_kernels_after_a_card_passed(monk
 
 @pytest.fixture
 def shipped_rotq(monkeypatch):
-    """The shipped rotq tile with no override and no cached per-card warps, whatever UNSLOTH_NATIVE_INT8_RDNA_TILES
-    held when the module was imported (it is read once, at import)."""
     monkeypatch.delenv(rdna.RDNA_TILES_ENV, raising = False)
     monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", False)
     monkeypatch.setitem(rdna._CFG, "rotq", rdna._ROTQ_DEFAULT)
@@ -271,7 +269,6 @@ def shipped_rotq(monkeypatch):
     ],
 )
 def test_rotq_warps_follow_the_measured_triton_release(shipped_rotq, version, warps):
-    # 8 warps only where measured faster: Triton 3.8 on gfx1151; 3.6 and 3.9 run rotq slower at 8.
     assert rdna._rotq_warps(version, "gfx1151") == warps
 
 

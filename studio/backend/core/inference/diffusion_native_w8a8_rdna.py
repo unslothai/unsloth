@@ -63,8 +63,7 @@ _ROTQ_DEFAULT = _CFG["rotq"]
 _OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
 _CFG.update(_OVERRIDES)
 _ROTQ_OVERRIDDEN = "rotq" in _OVERRIDES
-# rotq warps per Triton (major, minor), only on the measured archs; any other release keeps the tile's 4. gfx1151,
-# 8 vs 4 warps: Triton 3.8 0.66-0.87x (its 4-warp build is the slow one), 3.6 0.98-1.15x, 3.9 1.09-1.17x.
+# rotq warps (8-warp / 4-warp time, gfx1151): Triton 3.8 0.66-0.87x, 3.6 0.98-1.15x, 3.9 1.09-1.17x; else the tile's 4.
 _ROTQ_WARPS_BY_TRITON = {(3, 8): 8}
 _ROTQ_WARPS_ARCHS = frozenset({"gfx1151"})
 _ROTQ_WARPS_BY_CARD: dict = {}
@@ -230,8 +229,6 @@ def _triton_version() -> Optional[str]:
 
 
 def _rotq_warps(version: Optional[str] = None, arch: Optional[str] = None) -> int:
-    """Warps for ``rotq_rows`` on a card of ``arch`` under Triton ``version`` (installed one when None); a speed knob
-    only (same tile and K loop, bit-identical output). An explicit UNSLOTH_NATIVE_INT8_RDNA_TILES rotq entry wins."""
     if _ROTQ_OVERRIDDEN:
         return int(_CFG["rotq"][2])
     match = re.match(
@@ -245,7 +242,6 @@ def _rotq_warps(version: Optional[str] = None, arch: Optional[str] = None) -> in
 
 
 def _rotq_warps_for(device: Any) -> int:
-    """``_rotq_warps`` for the card ``device`` is on, read once per card."""
     index = getattr(device, "index", None)
     warps = _ROTQ_WARPS_BY_CARD.get(index)
     if warps is None:
@@ -254,7 +250,7 @@ def _rotq_warps_for(device: Any) -> int:
 
             from .rocm_bf16 import _device_gfx_arch
             arch = _device_gfx_arch(torch, index)
-        except Exception:  # noqa: BLE001 - an unreadable arch keeps the tile's warps
+        except Exception:  # noqa: BLE001
             arch = ""
         warps = _ROTQ_WARPS_BY_CARD[index] = _rotq_warps(arch = arch)
     return warps
