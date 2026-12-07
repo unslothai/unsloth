@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Wire shapes of /api/subagents (studio/SUBAGENTS.md, "Record" and "TranscriptItem").
-
 export type SubagentStatus = "running" | "completed" | "failed" | "cancelled";
 
 export type SubagentToolStatus = "running" | "awaiting_approval" | "done";

@@ -7,10 +7,8 @@ import type { SubagentRecord } from "../types/subagents";
 import { mergeSubagentDetail, mergeSubagentList } from "../utils/subagents";
 
 export interface SubagentsState {
-  /** Summaries per parent thread, oldest first. Absent until that thread was polled once. */
   byThread: Record<string, readonly SubagentRecord[]>;
   detailById: Record<string, SubagentRecord>;
-  /** The thread whose panel is open; the panel closes by itself when the chat changes. */
   openThreadId: string | null;
   selectedId: string | null;
   /** Threads whose panel already opened by itself, so closing it is never undone. */
@@ -57,7 +55,6 @@ export const useSubagentsStore = create<SubagentsState>()((set) => ({
   openPanel: (threadId, subagentId) =>
     set((state) => ({
       openThreadId: threadId,
-      // A card asks for one subagent; otherwise the view the user left stays.
       selectedId: subagentId === undefined ? state.selectedId : subagentId,
     })),
   closePanel: () =>

@@ -3039,7 +3039,6 @@ type ChatRuntimeStore = {
   // backend reads per call: web_search returns images for inline model output.
   searchImages: boolean;
   mcpEnabledForChat: boolean;
-  /** Sends spawn_subagent in enabled_tools on external-provider tool turns. */
   subagentsEnabled: boolean;
   ragEnabled: boolean;
   /** The files panel's X: hides the panel while retrieval stays on; turning RAG on or picking a source shows it again. */

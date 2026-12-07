@@ -127,7 +127,6 @@ function ApprovalButtons({
 }: {
   sessionId: string | null;
   approvalId: string;
-  /** The chat that spawned the subagent: the one a Full Access grant belongs to. */
   threadId: string | null;
   subagentId: string;
   onResolved?: () => void;
@@ -657,7 +656,6 @@ function SubagentDetail({
         ) : (
           transcript.map((item, index) => (
             <TranscriptItemView
-              // The transcript only grows, so a position is a stable identity.
               key={
                 item.kind === "tool"
                   ? `tool-${item.toolCallId}`

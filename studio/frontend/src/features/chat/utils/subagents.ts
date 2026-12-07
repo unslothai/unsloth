@@ -8,7 +8,6 @@ export const SUBAGENT_TOOL_NAME = "spawn_subagent";
 export const SUBAGENT_LIST_POLL_ACTIVE_MS = 1500;
 export const SUBAGENT_LIST_POLL_IDLE_MS = 10_000;
 export const SUBAGENT_DETAIL_POLL_MS = 1000;
-/** An older backend answers 404 for the whole route; asking again on every poll only adds noise. */
 export const SUBAGENT_LIST_POLL_UNAVAILABLE_MS = 60_000;
 
 export function isSubagentRunning(
@@ -58,7 +57,6 @@ export function sameSubagentSummary(
   );
 }
 
-/** Sorted oldest first; unchanged rows keep their object, and `prev` is returned if nothing changed. */
 export function mergeSubagentList(
   prev: readonly SubagentRecord[] | undefined,
   next: readonly SubagentRecord[],
@@ -94,7 +92,6 @@ export function mergeSubagentDetail(
   return next;
 }
 
-/** Auto-opens on a thread's first subagent; never polled (`prevCount` undefined): only if one still runs. */
 export function shouldAutoOpenSubagentPanel(input: {
   prevCount: number | undefined;
   next: readonly Pick<SubagentRecord, "status">[];
@@ -156,7 +153,6 @@ export function summarizeSubagentArguments(
     : joined;
 }
 
-/** Tool cards know only the description, so a description shared by several subagents resolves to none. */
 export function subagentForDescription(
   records: readonly SubagentRecord[] | undefined,
   description: string,

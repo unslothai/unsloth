@@ -60,7 +60,6 @@ export function useSubagentsPolling(
           })
         ) {
           store.markAutoOpened(threadId);
-          // Never take the side pane from a page, run settings or research run the user opened.
           if (
             !useBrowserStore.getState().open &&
             !useResearchRunStore.getState().openRunId &&
@@ -94,7 +93,6 @@ export function useSubagentsPolling(
   }, [threadId]);
 }
 
-/** Full record of one subagent: polled while it runs, plus one final read once it stops. */
 export function useSubagentDetailPolling(
   subagentId: string | null,
   running: boolean,
@@ -139,7 +137,6 @@ export function useSubagentClock(active: boolean): number {
   useEffect(() => {
     if (!active) return;
     const tick = () => setNow(Date.now());
-    // Deferred, so a clock that was idle does not show its old reading for a whole second.
     const first = setTimeout(tick, 0);
     const timer = setInterval(tick, 1000);
     return () => {
@@ -150,7 +147,6 @@ export function useSubagentClock(active: boolean): number {
   return now;
 }
 
-/** The side pane holds one thing at a time, so this also closes run settings and the research panel. */
 export function openSubagentPanel(
   threadId: string,
   subagentId?: string | null,
