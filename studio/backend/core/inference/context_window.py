@@ -711,7 +711,7 @@ def compact_completed_tool_arguments(
     if not answered:
         return messages, 0
 
-    limit = len(messages) - int(protect_last or 0)
+    limit = max(0, len(messages) - int(protect_last or 0))
     replacements: dict[tuple[int, int], str] = {}
     savings: list[tuple[int, int, int]] = []
     for index, message in enumerate(messages[:limit]):
@@ -773,22 +773,30 @@ def compact_newest_tool_arguments(
     tokens_to_free: int,
     fits: Callable[[list[dict]], bool],
     protect_last: int = 0,
+    headroom_tokens: int = 0,
 ) -> tuple[list[dict], int]:
+    """Newest calls covering `tokens_to_free` plus `headroom_tokens`, else just `tokens_to_free`
+    (headroom is best effort), else every call."""
     every, every_count = compact_completed_tool_arguments(messages, protect_last = protect_last)
     if not every_count:
         return messages, 0
-    fewest, fewest_count = compact_completed_tool_arguments(
-        messages,
-        protect_last = protect_last,
-        free_chars = max(1, int(tokens_to_free)) * _ARG_CHARS_PER_TOKEN,
-    )
-    if fewest_count >= every_count:
-        return every, every_count
-    try:
-        enough = bool(fits(fewest))
-    except Exception:
-        enough = False
-    return (fewest, fewest_count) if enough else (every, every_count)
+    shortfall = max(1, int(tokens_to_free))
+    tried = set()
+    for wanted in (shortfall + max(0, int(headroom_tokens or 0)), shortfall):
+        if wanted in tried:
+            continue
+        tried.add(wanted)
+        fewest, fewest_count = compact_completed_tool_arguments(
+            messages, protect_last = protect_last, free_chars = wanted * _ARG_CHARS_PER_TOKEN
+        )
+        if fewest_count >= every_count:
+            continue
+        try:
+            if fits(fewest):
+                return fewest, fewest_count
+        except Exception:
+            pass
+    return every, every_count
 
 
 def first_changed_message(before: list[dict], after: list[dict]) -> Optional[int]:

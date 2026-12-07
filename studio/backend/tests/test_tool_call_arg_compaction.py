@@ -1011,6 +1011,45 @@ def test_no_recount_when_every_call_is_needed_anyway():
     assert compacted == 3
 
 
+def test_headroom_past_every_call_still_keeps_the_prefix_when_the_shortfall_fits():
+    messages = _three_completed_calls()
+    fitted, compacted = compact_newest_tool_arguments(
+        messages, tokens_to_free = 10, headroom_tokens = 10**9, fits = lambda _fitted: True
+    )
+    assert compacted == 1
+    assert first_changed_message(messages, fitted) == 5
+
+
+def test_headroom_is_taken_when_the_newest_calls_cover_it():
+    messages = _three_completed_calls()
+    one_call = len(messages[5]["tool_calls"][0]["function"]["arguments"]) // 4
+    fitted, compacted = compact_newest_tool_arguments(
+        messages, tokens_to_free = 10, headroom_tokens = one_call, fits = lambda _fitted: True
+    )
+    assert compacted == 2
+    assert first_changed_message(messages, fitted) == 3
+
+
+def test_headroom_that_does_not_fit_falls_back_to_the_shortfall_alone():
+    messages = _three_completed_calls()
+    one_call = len(messages[5]["tool_calls"][0]["function"]["arguments"]) // 4
+    fitted, compacted = compact_newest_tool_arguments(
+        messages,
+        tokens_to_free = 10,
+        headroom_tokens = one_call,
+        fits = lambda candidate: first_changed_message(messages, candidate) == 5,
+    )
+    assert compacted == 1
+
+
+def test_protect_last_beyond_the_thread_compacts_nothing():
+    messages = _three_completed_calls()
+    assert compact_completed_tool_arguments(messages, protect_last = len(messages) + 3) == (
+        messages,
+        0,
+    )
+
+
 def test_nothing_to_compact_is_left_untouched():
     messages = _thread("tiny")
     fitted, compacted = compact_newest_tool_arguments(

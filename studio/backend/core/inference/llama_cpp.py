@@ -44291,9 +44291,8 @@ class LlamaCppBackend:
                             _roomy, _n_roomy = compact_newest_tool_arguments(
                                 conversation,
                                 protect_last = 1,
-                                tokens_to_free = _prompt_now
-                                - _reply_target
-                                + _compaction_headroom_tokens(
+                                tokens_to_free = _prompt_now - _reply_target,
+                                headroom_tokens = _compaction_headroom_tokens(
                                     self._effective_context_length,
                                     _iteration_max_tokens,
                                     compaction_headroom_ratio,
@@ -45890,8 +45889,8 @@ class LlamaCppBackend:
                                         protect_last = 1,
                                         tokens_to_free = turn_overflow_tokens(
                                             self._effective_context_length, _turn_tokens
-                                        )
-                                        + _compaction_headroom_tokens(
+                                        ),
+                                        headroom_tokens = _compaction_headroom_tokens(
                                             self._effective_context_length,
                                             max_tokens,
                                             compaction_headroom_ratio,
@@ -46233,8 +46232,8 @@ class LlamaCppBackend:
                                                 self._effective_context_length,
                                                 _result_max_tokens,
                                                 0,
-                                            )
-                                            + _compaction_headroom_tokens(
+                                            ),
+                                            headroom_tokens = _compaction_headroom_tokens(
                                                 self._effective_context_length,
                                                 _result_max_tokens,
                                                 compaction_headroom_ratio,
