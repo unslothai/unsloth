@@ -188,3 +188,161 @@ def test_cache_sizing_is_untouched_for_a_dense_model(backend, monkeypatch):
         backend, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 14336, planned_mib = 13312
     )
     assert got == 13312
+
+
+# Linux ROCm (unsloth#21549): a memory-mapped expert spill is evicted and re-read from disk every token,
+# so the same rule applies there; CUDA, Vulkan, dense models and the switch keep the share cap.
+
+
+def _linux_build(
+    monkeypatch,
+    tmp_path,
+    libs,
+    *,
+    torch_rocm = False,
+    unified = (),
+):
+    monkeypatch.delenv("UNSLOTH_ROCM_MOE_PIN", raising = False)
+    monkeypatch.delenv(lc._WIN_MOE_PIN_ENV, raising = False)
+    monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "linux"))
+    for name in libs:
+        (tmp_path / name).write_bytes(b"")
+    binary = str(tmp_path / "llama-server")
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: binary))
+    monkeypatch.setattr(lc, "_llama_lib_dir", lambda b: tmp_path)
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: torch_rocm))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set(unified))
+    )
+
+
+_ROCM = ["libggml-base.so", "libggml-cpu.so", "libggml-hip.so"]
+_CUDA = ["libggml-base.so", "libggml-cpu.so", "libggml-cuda.so"]
+_VULKAN = ["libggml-base.so", "libggml-cpu.so", "libggml-vulkan.so"]
+
+
+@pytest.mark.parametrize(
+    "libs, torch_rocm, pins",
+    [
+        (_ROCM, False, True),
+        (_CUDA, False, False),
+        (_CUDA, True, False),  # a ROCm torch beside a CUDA build does not make it ROCm
+        (_VULKAN, False, False),
+        (_VULKAN, True, False),
+        (["libggml-base.so", "libggml-cpu.so"], False, False),
+    ],
+)
+def test_linux_the_build_decides(monkeypatch, tmp_path, libs, torch_rocm, pins):
+    _linux_build(monkeypatch, tmp_path, libs, torch_rocm = torch_rocm)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 256
+    assert b._rocm_moe_pin_ignores_share([(0, 30000)]) is pins
+    assert b._moe_pin_ignores_share([(0, 30000)]) is pins
+    # The Windows rule stays Windows-only.
+    assert not b._win_moe_pin_ignores_share()
+
+
+def test_linux_rocm_dense_keeps_the_share_cap(monkeypatch, tmp_path):
+    _linux_build(monkeypatch, tmp_path, _ROCM)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 0
+    assert not b._moe_pin_ignores_share([(0, 30000)])
+
+
+def test_linux_rocm_apu_keeps_the_share_cap(monkeypatch, tmp_path):
+    _linux_build(monkeypatch, tmp_path, _ROCM, unified = {0})
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 256
+    assert not b._moe_pin_ignores_share([(0, 30000)])
+    assert b._moe_pin_ignores_share([(1, 30000)])
+
+
+def test_rocm_rule_needs_linux(monkeypatch, tmp_path):
+    _linux_build(monkeypatch, tmp_path, _ROCM)
+    monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "darwin"))
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 256
+    assert not b._moe_pin_ignores_share([(0, 30000)])
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_rocm_switch_restores_the_share_cap(monkeypatch, tmp_path, value):
+    _linux_build(monkeypatch, tmp_path, _ROCM)
+    monkeypatch.setenv("UNSLOTH_ROCM_MOE_PIN", value)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 256
+    assert not b._moe_pin_ignores_share([(0, 30000)])
+
+
+def _linux_guarded(
+    monkeypatch,
+    tmp_path,
+    libs,
+    *,
+    n_experts,
+    avail_mib,
+    total_mib,
+    need_mib,
+    env = None,
+):
+    _linux_build(monkeypatch, tmp_path, libs)
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_ROCM_MOE_PIN", env)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = n_experts
+    return _guarded(b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, need_mib = need_mib)
+
+
+# (build, experts, total GiB, available GiB, pinned GiB) -> load mode none (True) or mmap (False).
+# 32 GiB host: the share cap is 16 GiB; the rule pins while max(6 GiB, 15%) = 6 GiB stays free.
+@pytest.mark.parametrize(
+    "libs, n_experts, total_gib, avail_gib, need_gib, pins",
+    [
+        (_ROCM, 256, 32, 28, 18, True),  # past the 50% share, 10 GiB left free
+        (_ROCM, 256, 32, 28, 23, False),  # would leave 5 GiB: keep mmap
+        (_ROCM, 256, 32, 20, 18, False),  # RAM-tight: keep mmap
+        (_ROCM, 256, 32, 28, 12, True),  # under the share: unchanged
+        (_ROCM, 256, 64, 60, 40, True),  # 15% of 64 GiB = 9.6 GiB floor
+        (_ROCM, 256, 64, 60, 52, False),
+        (_ROCM, 256, 16, 15, 9, False),  # a 16 GiB host keeps the share cap
+        (_ROCM, 0, 32, 28, 18, False),  # dense: share cap
+        (_CUDA, 256, 32, 28, 18, False),  # Linux CUDA: share cap
+        (_CUDA, 0, 32, 28, 18, False),
+        (_VULKAN, 256, 32, 28, 18, False),  # Vulkan: share cap
+        (_VULKAN, 0, 32, 28, 18, False),
+    ],
+)
+def test_linux_load_mode_matrix(
+    monkeypatch, tmp_path, libs, n_experts, total_gib, avail_gib, need_gib, pins
+):
+    got = _linux_guarded(
+        monkeypatch,
+        tmp_path,
+        libs,
+        n_experts = n_experts,
+        avail_mib = avail_gib * 1024,
+        total_mib = total_gib * 1024,
+        need_mib = need_gib * 1024,
+    )
+    assert got is pins
+
+
+def test_rocm_switch_keeps_mmap_for_the_spill(monkeypatch, tmp_path):
+    kw = dict(n_experts = 256, avail_mib = 28 * 1024, total_mib = 32 * 1024, need_mib = 18 * 1024)
+    assert _linux_guarded(monkeypatch, tmp_path, _ROCM, **kw)
+    assert not _linux_guarded(monkeypatch, tmp_path, _ROCM, env = "0", **kw)
+
+
+def test_rocm_prompt_cache_keeps_the_free_floor(monkeypatch, tmp_path):
+    _linux_build(monkeypatch, tmp_path, _ROCM)
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 256
+    got = _cache_cap(
+        b, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 14336, planned_mib = 13312
+    )
+    assert got == 30720 - 6144 - 14336 - lc._LLAMA_SERVER_HOST_MIB
+    monkeypatch.setenv("UNSLOTH_ROCM_MOE_PIN", "0")
+    got = _cache_cap(
+        b, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 14336, planned_mib = 13312
+    )
+    assert got == 13312

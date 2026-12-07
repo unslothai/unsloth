@@ -8873,6 +8873,10 @@ _WIN_MOE_PIN_ENV = "UNSLOTH_WIN_MOE_PIN"
 _WIN_MOE_PIN_FREE_MIB = 6 * 1024
 _WIN_MOE_PIN_FREE_FRAC = 0.15
 _WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
+# The same rule for a Linux ROCm build (discrete cards): a memory-mapped expert spill keeps the GPU-copied
+# pages mapped, so the host experts are evicted and re-read from disk every token (RX 9060 XT: 14 tok/s mmap
+# vs 50.9 pinned). "off" keeps the share cap.
+_ROCM_MOE_PIN_ENV = "UNSLOTH_ROCM_MOE_PIN"
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
@@ -19468,6 +19472,33 @@ class LlamaCppBackend:
             and LlamaCppBackend._sysmem_fallback_risk()
         )
 
+    def _rocm_moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
+        """Linux ROCm build, a MoE model, no APU among the cards and the switch not off."""
+        if not (
+            sys.platform.startswith("linux")
+            and (getattr(self, "_n_experts", None) or 0) > 1
+            and _moe_switch(_ROCM_MOE_PIN_ENV) != "off"
+        ):
+            return False
+        try:
+            # CUDA, Vulkan and SYCL builds keep the share cap (a ROCm torch beside them does not count).
+            backends = LlamaCppBackend._installed_ggml_backends()
+            if "hip" not in backends and backends & {"cuda", "vulkan", "sycl"}:
+                return False
+            if not LlamaCppBackend._llama_server_runs_on_rocm():
+                return False
+            ids = {row[0] for row in gpus or ()}
+            # An APU's VRAM is host RAM already: its loads stay with the unified-memory paths.
+            return not (ids and ids & set(LlamaCppBackend._rocm_unified_memory_gpu_ids()))
+        except Exception:  # noqa: BLE001 - an unknown build keeps the share cap
+            return False
+
+    def _moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
+        """A spilled MoE may pin past the share cap: Windows CUDA or Linux ROCm."""
+        return LlamaCppBackend._win_moe_pin_ignores_share(
+            self
+        ) or LlamaCppBackend._rocm_moe_pin_ignores_share(self, gpus)
+
     def _win_moe_pin_cache_cap(
         self, fit_kwargs: Mapping[str, Any], planned_mib: Optional[int], state_bytes: int
     ) -> Optional[int]:
@@ -19478,7 +19509,7 @@ class LlamaCppBackend:
             or not total
             or total <= _WIN_MOE_PIN_MIN_TOTAL_MIB
             or not list(fit_kwargs.get("gpus") or ())
-            or not LlamaCppBackend._win_moe_pin_ignores_share(self)
+            or not LlamaCppBackend._moe_pin_ignores_share(self, fit_kwargs.get("gpus") or ())
         ):
             return planned_mib
 
@@ -19537,7 +19568,9 @@ class LlamaCppBackend:
         total = self._host_memory_capacity_mib()
         if not total:
             return True
-        if total > _WIN_MOE_PIN_MIN_TOTAL_MIB and LlamaCppBackend._win_moe_pin_ignores_share(self):
+        if total > _WIN_MOE_PIN_MIN_TOTAL_MIB and LlamaCppBackend._moe_pin_ignores_share(
+            self, fit_kwargs.get("gpus") or ()
+        ):
             avail = fit_kwargs.get("avail_mib")
             if avail is None:
                 avail = self._available_system_memory_mib()
