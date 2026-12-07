@@ -4768,7 +4768,6 @@ class CfgParallelRouter:
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
-        # why this load's edit calls (reference tokens) are never split, set once one failed; text-to-image still splits
         self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
         # the last render ran one call per step (no guidance branches): a batch can split from its first step
@@ -5166,7 +5165,7 @@ class CfgParallelRouter:
         if edit and self.edit_split_off is not None:
             why = self.edit_split_off
         if edit and self.replica is None:
-            # an edit splits only on a replica already built: it never builds (or fails to build) one, as on main
+            # an edit splits only on a replica already built: it never builds one, as on main
             why = "an edit split needs the replica built"
         if why is None:
             why = sp.pair_refusal(self.primary, self.secondary, type(module).__name__)
@@ -5266,8 +5265,7 @@ class CfgParallelRouter:
         return out
 
     def _edit_split_failed(self, exc: BaseException) -> None:
-        """A failed edit split: later edits of this load run whole on the source, as on main. The replica and the
-        text-to-image split stay; an OOM only returns the split's cached blocks on both cards before the rerun."""
+        """A failed edit split: later edits run whole on the source; the replica and text-to-image split stay."""
         from . import diffusion_sequence_parallel as sp
         from .diffusion_batched import is_oom_error
 

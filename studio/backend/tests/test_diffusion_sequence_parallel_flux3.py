@@ -279,7 +279,7 @@ def _edit(
 ):
     g = torch.Generator().manual_seed(seed)
     ids = _ids(ref)[0]
-    ids[:, 0] = 10.0  # diffusers puts each reference on its own time axis
+    ids[:, 0] = 10.0
     return {
         "image_cond_hidden_states": torch.randn(1, ref, CH, generator = g),
         "image_cond_ids": ids[None] if batched_ids else ids,
@@ -287,7 +287,6 @@ def _edit(
 
 
 def _warm(model):
-    """Studio builds the replica at load; here a two-step text-to-image render builds it (an edit never does)."""
     _loop(model, steps = 2)
     assert model.forward.replica is not None
 
@@ -321,7 +320,6 @@ def test_the_edit_call_cuts_its_reference_tokens_and_ids_per_card():
             joined = torch.cat([h[key] for h in halves], dim = kw[key].dim() - 2)
             assert torch.equal(joined, kw[key]), key
             assert halves[0][key].shape[-2] == REF // 2
-        # each card's reference tokens keep their own RoPE rows
         ids0 = halves[0]["image_cond_ids"].reshape(-1, 4)
         assert torch.equal(ids0, kw["image_cond_ids"].reshape(-1, 4)[: REF // 2])
 
@@ -376,7 +374,6 @@ def test_a_joint_edit_call_rebuilds_text_image_reference_order():
         own = slice(r * heads // 2, (r + 1) * heads // 2)
         assert torch.equal(seen[r][0], one_card[:, :, own])
         assert torch.equal(outs[r], parts[r])
-    # a per-mode call of the same split takes no runs: plain rank 0 then rank 1 order
     seen, outs = _swap_both(
         parts, (t0, t1), sp.SP_JOINT_BLOCKS[F3], "mode_blocks.image_cond.0.attn", middle = (n0, n1)
     )
@@ -397,7 +394,6 @@ def test_an_edit_splits_by_tokens_and_matches_one_card_bit_for_bit(kind):
     assert router.stats["sequence_splits"] - splits == STEPS, router.stats
     assert len(built) == 1
     assert sp.STATS["failures"] == 0, sp.STATS["last_error"]
-    # per rank: (text, image and reference per-mode + joint blocks) x (q/k/v + output swap), plus the proj_out gather
     assert sp.STATS["swaps"] - swaps == STEPS * 2 * ((3 * LAYERS + SINGLE) * 2 + 1)
 
 
@@ -481,7 +477,6 @@ def test_an_edit_oom_reruns_whole_and_never_stops_the_text_to_image_split(monkey
     replica = router.replica
     splits = router.stats["sequence_splits"]
     if where == "replica_block":
-        # only the reference blocks run out of memory: a text-to-image call never reaches them
         target = replica.get_submodule("mode_blocks.image_cond.0")
         monkeypatch.setattr(target, "forward", _oom)
     else:
@@ -496,13 +491,11 @@ def test_an_edit_oom_reruns_whole_and_never_stops_the_text_to_image_split(monkey
     out = _loop(model, extra = extra)
     assert torch.equal(out, ref_edit)
     assert "OutOfMemoryError" in (router.edit_split_off or ""), router.edit_split_off
-    # the replica, its worker and the text-to-image split all stay
     assert router.replica is replica and router.disabled_reason is None
     assert router.sequence_split_off is None and router.stats["replica_failures"] == 0
     assert router.stats["sequence_splits"] == splits
     _assert_split_matches(_loop(model), ref_t2i)
     assert router.stats["sequence_splits"] == splits + STEPS
-    # later edits of this load run whole on the source without trying again
     assert torch.equal(_loop(model, extra = extra), ref_edit)
     assert router.stats["sequence_split_skip"] == router.edit_split_off
 
@@ -614,7 +607,6 @@ def test_a_fast_path_that_attends_without_the_swap_reruns_the_step_on_one_card(b
     failed = router.edit_split_off if edit else router.sequence_split_off
     assert f"attended without the swap in {block}.attn" in (failed or "")
     if edit:
-        # the failed edit leaves text-to-image splitting on the same replica
         assert router.sequence_split_off is None and router.replica is not None
         _assert_split_matches(_loop(model), _loop(bypassed()))
         assert router.stats["sequence_splits"] == splits + STEPS

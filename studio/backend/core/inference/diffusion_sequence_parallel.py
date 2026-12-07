@@ -5,8 +5,7 @@
 any row count; swaps match by module and call kind, not call order; plan mismatch or error keeps
 one card.
 FLUX.2 runs one joint text + image sequence: each card holds half the text and half the image tokens,
-and every self-attention rebuilds the one-card key order. A FLUX.3 edit adds the reference tokens as a
-third run: each card holds half of each run, and a joint call rebuilds text, image, reference order."""
+and every self-attention rebuilds the one-card key order."""
 
 from __future__ import annotations
 
@@ -77,7 +76,6 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("", "input", "img_ids", 1, 3),
         ("", "input", "txt_ids", 0, 2),
         ("", "input", "txt_ids", 1, 3),
-        # an edit's reference tokens (absent in text-to-image, then nothing is cut)
         ("", "input", "image_cond_hidden_states", 1, 3),
         ("", "input", "image_cond_ids", 0, 2),
         ("", "input", "image_cond_ids", 1, 3),
@@ -108,8 +106,7 @@ SP_JOINT_PREFIX: dict[str, str] = {
     "Flux2Transformer2DModel": "encoder_hidden_states",
     "Flux3Transformer2DModel": "encoder_hidden_states",
 }
-# Joint-sequence classes with an optional trailing run: (that run's input, the input whose tokens sit between the
-# prefix and it). When the trailing input is set, a joint self-attention rebuilds prefix, middle, trailing order.
+# Joint classes' optional trailing run: (its input, the input whose tokens sit between the prefix and it).
 SP_JOINT_TAIL: dict[str, tuple] = {
     "Flux3Transformer2DModel": ("image_cond_hidden_states", "hidden_states"),
 }
@@ -118,8 +115,7 @@ SP_JOINT_BLOCKS: dict[str, str] = {
     "Flux3Transformer2DModel": "single_transformer_blocks.",
     "ZImageTransformer2DModel": "layers.",
 }
-# Marked attention under these prefixes is exempt from the swap check unless the call sets the class's
-# SP_JOINT_TAIL input: a plain text-to-image call never runs it.
+# These prefixes skip the swap check unless the call sets its SP_JOINT_TAIL input (text-to-image never runs them).
 SP_SWAP_CHECKED: dict[str, tuple] = {
     "Flux3Transformer2DModel": ("mode_blocks.image_cond.",),
     "ZImageTransformer2DModel": ("siglip_refiner.",),
@@ -512,13 +508,11 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
         if int(value.shape[1]) % 2:
             return f"odd {key} token count ({int(value.shape[1])})"
     if len(keys) > 2:
-        # the reference ids are cut with its tokens: one row per token, in either diffusers layout
         ids = kwargs.get("image_cond_ids")
         n = int(kwargs[tail[0]].shape[1])
         if not torch.is_tensor(ids) or ids.dim() not in (2, 3) or int(ids.shape[-2]) != n:
             return f"image_cond_ids does not hold one row per {tail[0]} token"
-        # Only the measured edit splits: one reference of at most the image's tokens (a 1024 edit with one 1024
-        # reference on 2x T4: the replica card peaked 295 MiB over a text-to-image split, NVML 15.0 of 15.4 GB).
+        # Limit measured on 2x T4: a 1024 edit with one 1024 reference peaked 295 MiB over a text-to-image split.
         refs = reference_count(ids)
         if refs != 1:
             return f"an edit with {refs} references (only one-reference edits split)"
@@ -529,12 +523,10 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
 
 
 def tail_call(module: Any, kwargs: dict) -> bool:
-    """A joint call that sets its class's trailing run (a FLUX.3 edit's reference tokens)."""
     tail = SP_JOINT_TAIL.get(type(module).__name__)
     return tail is not None and kwargs.get(tail[0]) is not None
 
 
-# (id, weakref, count) of the last few id tensors read: a render passes the same ids every step, read once
 _REF_COUNTS: list = []
 
 
@@ -717,8 +709,6 @@ class _Store:
 
 
 class _Rank:
-    """``prefix`` / ``middle``: each card's leading runs of a joint call, (rank 0, rank 1) tokens; the rest trails."""
-
     __slots__ = ("store", "rank", "prefix", "joint", "middle")
 
     def __init__(
@@ -807,7 +797,6 @@ def _ulysses(
         a, b = (mine, theirs) if r == 0 else (theirs, mine)
         if not cuts:
             return torch.cat((a, b), dim = 1)
-        # one-card order: run by run, rank 0's part then rank 1's (text, then image, then the reference tokens)
         parts, at = [], [0, 0]
         for n0, n1 in cuts:
             parts += [a[:, at[0] : at[0] + n0], b[:, at[1] : at[1] + n1]]
@@ -1237,7 +1226,6 @@ def run(
             raise SequenceParallelError(f"rank {rank} never reached {', '.join(missing)}")
     skipped = SP_SWAP_CHECKED.get(type(module).__name__)
     if skipped is not None and any(middle):
-        # the call ran the attention a text-to-image call skips: it swaps too
         skipped = ()
     if skipped is not None:
         marked = {
