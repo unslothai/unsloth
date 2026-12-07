@@ -169,7 +169,11 @@ def test_with_nothing_to_unload_the_refusal_reads_the_cards_free_memory(monkeypa
         ("voxtral_tts", 3, 7.3, True),
         ("chatterbox", 3, 7.3, True),
         ("neutts", 3, 7.3, False),
+        # Measured ~7.55 GB at 3 GiB weights; still refuses an 8 GB card under desktop.
         ("vibevoice", 3, 7.3, False),
+        # #22049: Hub Q8_0 (~9.85 GiB) needs ~14.4 GB, not the old unbounded ~26 GB.
+        ("vibevoice", 10581659618 / (1024**3), 24.0, True),
+        ("vibevoice", 10581659618 / (1024**3), 14.0, False),
         # Families whose measured peak is above the generic formula are refused where it fit.
         ("voxcpm2", 2.75, 9.5, False),
         ("neutts", 2.75, 9.5, True),
