@@ -383,7 +383,20 @@ def _settings_tunnel_origin(app_state) -> tuple[int, str]:
     return port, origin_host
 
 
+# A second restart during a handoff would Stop the connector still carrying the first response.
+_restart_lock = threading.Lock()
+
+
 def restart_remote_access(app_state) -> dict:
+    if not _restart_lock.acquire(blocking = False):
+        raise RuntimeError("operation_in_progress")
+    try:
+        return _restart_remote_access(app_state)
+    finally:
+        _restart_lock.release()
+
+
+def _restart_remote_access(app_state) -> dict:
     from cloudflare_tunnel import (
         capture_studio_tunnel_start_admission,
         get_studio_tunnel_control_token,

@@ -1025,3 +1025,39 @@ def test_a_stop_that_claimed_a_retiring_connector_is_the_only_one_to_stop_it(
     cloudflare_tunnel.stop_studio_tunnel()
     time.sleep(0.6)
     assert calls == ["http://old"]
+
+
+def test_a_second_restart_during_a_handoff_is_refused(monkeypatch):
+    states = {
+        "current": "online",
+        "can_stop": True,
+        "can_start": False,
+        "url": "https://old.example.trycloudflare.com",
+    }
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow_handoff(*_a, **_k):
+        states.update(current = "starting", url = None)
+        entered.set()
+        release.wait(5)
+        states.update(current = "online", url = "https://new.example.trycloudflare.com")
+        return states["url"]
+
+    monkeypatch.setattr(remote_access, "remote_access_status", _status_from(states))
+    monkeypatch.setattr(cloudflare_tunnel, "handoff_studio_tunnel", slow_handoff)
+    monkeypatch.setattr(cloudflare_tunnel, "capture_studio_tunnel_start_admission", lambda: (1, 1))
+    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 1))
+    monkeypatch.setattr(remote_access, "stop_remote_access", lambda _state: calls.append("stop"))
+    monkeypatch.setattr(remote_access, "start_remote_access", lambda _state: calls.append("start"))
+    monkeypatch.setattr(
+        remote_access, "_settings_tunnel_origin", lambda _state: (8888, "127.0.0.1")
+    )
+    first = threading.Thread(target = remote_access.restart_remote_access, args = (_state(),))
+    first.start()
+    assert entered.wait(5)
+    with pytest.raises(RuntimeError, match = "operation_in_progress"):
+        remote_access.restart_remote_access(_state())
+    release.set()
+    first.join(5)
+    assert calls == []
