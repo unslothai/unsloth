@@ -15,7 +15,6 @@ export function formatMessageDate(
   },
 ): string {
   const date = new Date(createdAt);
-  // Calendar days in the zone the time is shown in.
   const day = displayDay(createdAt);
   const today = displayDay(now);
   const time = date.toLocaleTimeString(

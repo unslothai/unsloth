@@ -53,7 +53,6 @@ let checkedZone:
   | { stored: string | null; zone: string | undefined }
   | undefined;
 
-/** The zone times are shown in; undefined follows the browser. */
 export function getTimeZone(): string | undefined {
   let stored: string | null = null;
   try {
@@ -184,13 +183,10 @@ export function browserTimeZone(): string {
 
 export interface TimeZoneChoice {
   id: string;
-  /** "America/New York" */
   label: string;
-  /** "GMT-5" at `now`; empty when the runtime cannot name it. */
   offset: string;
 }
 
-/** Every zone the runtime lists, with UTC and `extra` (the browser's, the stored one) added if absent. */
 export function timeZoneChoices(
   extra: (string | undefined)[] = [],
   now: number = Date.now(),
@@ -221,7 +217,7 @@ export function timeZoneChoices(
 
 const dayParts = new Map<string, Intl.DateTimeFormat>();
 
-/** Local noon on the calendar day `ms` falls on in the chosen zone: for day math, not for display. */
+/** Local noon on `ms`'s calendar day in the chosen zone; day math only. */
 export function displayDay(ms: number): Date {
   const zone = getTimeZone();
   if (!(zone && Number.isFinite(ms))) {
