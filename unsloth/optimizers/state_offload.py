@@ -442,6 +442,26 @@ def _nbytes(tensor):
     return tensor.numel() * tensor.element_size()
 
 
+def _pinned_size(nbytes):
+    # torch's host allocator pins a power of two unless Unsloth Zoo enabled exact blocks (over its threshold).
+    if nbytes <= 0:
+        return 0
+    try:
+        from unsloth_zoo import gradient_checkpointing as _gc
+        if _gc._GC_PINNED_EXACT and nbytes > (_gc._GC_PINNED_EXACT_MB << 20):
+            return nbytes
+    except Exception:
+        pass
+    return 1 << (nbytes - 1).bit_length()
+
+
+def _pinned_nbytes(tensor):
+    inner = _inner_tensors(tensor)
+    if inner is not None:
+        return sum(_pinned_nbytes(t) for t in inner[0].values())
+    return _pinned_size(tensor.numel() * tensor.element_size())
+
+
 def _rebuilt(tensor, inner):
     return type(tensor).__tensor_unflatten__(inner[0], inner[1], tensor.size(), tensor.stride())
 
@@ -806,7 +826,7 @@ class _StateOffloader:
         failed = self.pageable.get(entry)
         if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
             pinned = None
-            if self.pin_memory and self._pin_allowed(entry, _nbytes(src)):
+            if self.pin_memory and self._pin_allowed(entry, _pinned_nbytes(src)):
                 _request_exact_pinned()
                 try:
                     pinned = _empty_host(src, pin_memory = True)
@@ -816,7 +836,7 @@ class _StateOffloader:
             if pinned is not None:
                 buffer = pinned
                 self.pageable.pop(entry, None)
-                self.pinned[entry] = _nbytes(pinned)
+                self.pinned[entry] = _pinned_nbytes(pinned)
             elif not fits:
                 buffer = _empty_host(src, pin_memory = False)
                 self.pinned.pop(entry, None)
@@ -1635,7 +1655,7 @@ class _StateOffloader:
 
     def _empty_host(self, entry, shape, dtype):
         buffer = None
-        nbytes = torch.Size(shape).numel() * dtype.itemsize
+        nbytes = _pinned_size(torch.Size(shape).numel() * dtype.itemsize)
         if self.pin_memory and self._pin_allowed(entry, nbytes):
             _request_exact_pinned()
             try:
@@ -1786,6 +1806,8 @@ class _StateOffloader:
                         if (views[-1], key) in self.buffers:
                             self.buffers[(p, key)] = self.buffers[(views[-1], key)]
                             self.offloaded[(p, key)] = self.offloaded[(views[-1], key)]
+                            if (views[-1], key) in self.pinned:
+                                self.pinned[(p, key)] = self.pinned[(views[-1], key)]
             elif not state.get(p):
                 for key in hosts:
                     self.buffers.pop((p, key), None)
@@ -1794,7 +1816,13 @@ class _StateOffloader:
             for v in views:
                 state.pop(v, None)
                 v.grad = None
-                for table in (self.buffers, self.offloaded, self.pageable, self.aliases):
+                for table in (
+                    self.buffers,
+                    self.offloaded,
+                    self.pageable,
+                    self.pinned,
+                    self.aliases,
+                ):
                     for entry in [e for e in table if e[0] is v]:
                         del table[entry]
         if first:

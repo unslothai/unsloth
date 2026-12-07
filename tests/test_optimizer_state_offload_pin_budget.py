@@ -4,6 +4,7 @@
 import importlib.util
 import os
 
+import pytest
 import torch
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -170,6 +171,7 @@ class _Trainer:
 
 
 def test_trainer_unpins_at_train_end(monkeypatch):
+    pytest.importorskip("transformers")
     module = _module()
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE", "1")
     params = [torch.nn.Parameter(torch.zeros(4))]
@@ -212,3 +214,49 @@ def test_layerwise_optimizers_share_one_budget(monkeypatch):
     buffers = [o._host_buffer(p, "exp_avg", torch.zeros(256)) for o, p in zip(owners, params)]
     assert [fake.is_pinned(b) for b in buffers] == [True, False, False]
     assert sum(budget.pinned.values()) == per
+
+
+def test_budget_charges_the_rounded_pinned_block(monkeypatch):
+    module = _module()
+    fake = _FakePin()
+    monkeypatch.setattr(torch, "empty", fake)
+    offloader, params = _offloader(module, 4, numel = 192)
+    # 768 B pins a 1 KiB block: a 3 KiB cap holds three buffers, not four.
+    monkeypatch.setattr(module, "_pin_budget_bytes", lambda: 3 * 1024)
+    buffers = [offloader._host_buffer(p, "exp_avg", torch.zeros(192)) for p in params]
+    assert [fake.is_pinned(b) for b in buffers] == [True, True, True, False]
+    assert sum(offloader.pinned.values()) == 3 * 1024
+    assert module._pinned_size(0) == 0 and module._pinned_size(1025) == 2048
+
+
+def _has_cuda():
+    try:
+        from real_accelerator import has_real_cuda
+    except Exception:
+        return torch.cuda.is_available()
+    return has_real_cuda()
+
+
+@pytest.mark.skipif(not _has_cuda(), reason = "needs CUDA")
+def test_tiled_ranges_leave_no_pin_records_and_release_everything():
+    module = _module()
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Embedding(8192, 512), torch.nn.Linear(512, 256)).cuda()
+    optimizer = torch.optim.AdamW(model.parameters(), lr = 1e-3, fused = True)
+    offloader = module.offload_optimizer_state(optimizer, chunk_bytes = 4 << 20)
+    for _ in range(3):
+        x = torch.randint(0, 8192, (8, 64), device = "cuda")
+        model(x).float().pow(2).mean().backward()
+        optimizer.step()
+        optimizer.zero_grad(set_to_none = True)
+    assert offloader.tiled_steps > 0
+    params = {id(p) for p in model.parameters()}
+    assert all(id(p) in params for p, _ in offloader.pinned)
+    assert offloader.release_pinned() > 0
+    pinned = [
+        t
+        for st in optimizer.state.values()
+        for t in st.values()
+        if torch.is_tensor(t) and t.device.type == "cpu" and t.is_pinned()
+    ]
+    assert pinned == [] and offloader.pinned == {}
