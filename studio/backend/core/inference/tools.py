@@ -2024,6 +2024,15 @@ def _join_escaped_newlines(text: str) -> str:
 
 
 def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str]:
+    posix = _shell_is_posix() if posix is None else posix
+    blocked = _scan_blocked_shell_words(command, posix = posix)
+    # The shell runs only python here; the inert body was screened as Python instead of as shell words.
+    if posix and blocked and _is_screened_python_heredoc(command):
+        return set()
+    return blocked
+
+
+def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[str]:
     """Matches blocked names only at command position, not as arguments; `posix` names the shell dialect."""
     blocked: set[str] = set()
 
@@ -2205,7 +2214,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
                 break
             _name, _sep, _value = nxt.partition("=")
             if _sep and _value:
-                blocked |= _find_blocked_commands(_value, posix = posix)
+                blocked |= _scan_blocked_shell_words(_value, posix = posix)
 
     # find -exec/-execdir and fd -x/-X/--exec/--exec-batch all invoke CMD directly.
     for i, tok in enumerate(tokens):
@@ -2371,13 +2380,13 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
                 continue  # skip Windows switches like /s, /q, /v:on
             prev_base = os.path.basename(prev).lower()
             if is_unix_c and prev_base in _SHELLS:
-                blocked |= _find_blocked_commands(tokens[i + 1], posix = posix)
+                blocked |= _scan_blocked_shell_words(tokens[i + 1], posix = posix)
             elif is_win_c and prev_base in _SHELLS_WIN:
                 # The cmd lexer keeps quote marks, so `"powershell` would match nothing.
                 payload = tokens[i + 1]
                 if len(payload) > 1 and payload[0] == '"' and payload[-1] == '"':
                     payload = payload[1:-1]
-                blocked |= _find_blocked_commands(payload, posix = posix)
+                blocked |= _scan_blocked_shell_words(payload, posix = posix)
                 # cmd runs a leading quoted path as the program (`cmd /c "C:\x y\pwsh.exe" -c ...`); `""prog" args"`
                 # loses its outer pair first. The posix lexer already handed that path over as one token.
                 if lexed_posix:
@@ -2400,7 +2409,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             j += 2 if _win_switch(tokens[j].lower()) in _START_SWITCHES_WITH_VALUE else 1
         # A quoted first argument is the window title, so the program is the next token.
         if j < len(tokens):
-            blocked |= _find_blocked_commands(tokens[j], posix = posix)
+            blocked |= _scan_blocked_shell_words(tokens[j], posix = posix)
             if not _is_start_title(tokens[j]):
                 blocked |= {_blocked_program_path(tokens[j], program_slot = True)} - {""}
         if j + 1 < len(tokens) and _is_start_title(tokens[j]):
@@ -2409,7 +2418,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             while k < len(tokens) and _win_switch(tokens[k].lower()) in _START_SWITCHES:
                 k += 2 if _win_switch(tokens[k].lower()) in _START_SWITCHES_WITH_VALUE else 1
             if k < len(tokens):
-                blocked |= _find_blocked_commands(tokens[k], posix = posix)
+                blocked |= _scan_blocked_shell_words(tokens[k], posix = posix)
                 blocked |= {_blocked_program_path(tokens[k], program_slot = True)} - {""}
 
     # sed `e COMMAND` runs a shell command; screen it like `bash -c`.
@@ -2453,7 +2462,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             for variant in _sed_program_variants(alternative, sed_vars or {}):
                 for payload in _sed_exec_payloads(variant):
                     if payload:
-                        blocked |= _find_blocked_commands(payload, posix = posix)
+                        blocked |= _scan_blocked_shell_words(payload, posix = posix)
 
     return blocked
 
@@ -7540,6 +7549,43 @@ def _python_reads_stdin_program(words: list) -> "bool | None":
     return True
 
 
+_QUOTED_PYTHON_STDIN = re.compile(
+    r"[ \t]*python(?:3(?:\.[0-9]+)?)?(?:[ \t]+-)?[ \t]*"
+    r"""<<(?P<strip_tabs>-?)[ \t]*(?P<quote>["'])(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)[ \t]*"""
+)
+
+
+def _python_heredoc_is_high_risk(body: list[str]) -> bool:
+    cookie = next(filter(None, map(_SOURCE_ENCODING_RE.match, body[:2])), None)
+    if cookie and cookie.group(1).lower().replace("_", "-") not in (
+        "utf-8",
+        "utf8",
+        "ascii",
+        "latin-1",
+    ):
+        return True
+    return _inline_python_is_high_risk("\n".join(body))
+
+
+def _is_screened_python_heredoc(command: str) -> bool:
+    if len(command) > _MAX_TERMINAL_SCAN_CHARS or "\r" in command or "\0" in command:
+        return False
+    header, _, rest = command.partition("\n")
+    match = _QUOTED_PYTHON_STDIN.fullmatch(header)
+    if not match:
+        return False
+    lines = rest.rstrip("\n").split("\n")
+    if match["strip_tabs"]:
+        lines = [line.lstrip("\t") for line in lines]
+    # Bash ends the body at the first terminator line and runs what follows as shell.
+    if lines[-1] != match["delimiter"] or match["delimiter"] in lines[:-1]:
+        return False
+    try:
+        return not _python_heredoc_is_high_risk(lines[:-1])
+    except (RecursionError, ValueError):
+        return False
+
+
 def _heredoc_feeds_risky_program(command: str, depth: int) -> bool:
     """Heredocs taken in shell order, each owned by its simple command: Python executing stdin gets
     the body screened. Other interpreters, a second stdin redirection, expansions in an unquoted
@@ -7666,18 +7712,9 @@ def _heredoc_feeds_risky_program(command: str, depth: int) -> bool:
                 return True
             if not reads:
                 continue
-            program = "\n".join(body)
-            cookie = next(filter(None, map(_SOURCE_ENCODING_RE.match, body[:2])), None)
-            if cookie and cookie.group(1).lower().replace("_", "-") not in (
-                "utf-8",
-                "utf8",
-                "ascii",
-                "latin-1",
-            ):
+            if not quoted and re.search(r"[$`]|\\[\\$`\n]", "\n".join(body) + "\n"):
                 return True
-            if not quoted and re.search(r"[$`]|\\[\\$`\n]", program + "\n"):
-                return True
-            if _inline_python_is_high_risk(program):
+            if _python_heredoc_is_high_risk(body):
                 return True
     return False
 
@@ -19782,10 +19819,10 @@ def _check_signal_escape_patterns(code: str):
         for arg in args_nodes:
             s = _extract_string_from_node(arg)
             if s is not None:
-                found |= _find_blocked_commands(s)
+                found |= _scan_blocked_shell_words(s)
             strs = _extract_strings_from_list(arg)
             for s in strs:
-                found |= _find_blocked_commands(s)
+                found |= _scan_blocked_shell_words(s)
         return found
 
     _STAR_EXPORTS = frozenset(
@@ -25103,7 +25140,7 @@ def _bash_exec(
             unescaped = command.replace("^", "")
             blocked = set().union(
                 *(
-                    _find_blocked_commands(text, posix = posix)
+                    _scan_blocked_shell_words(text, posix = posix)
                     for text in (command, unescaped, _cmd_reading(command))
                     for posix in (False, True)
                 )
