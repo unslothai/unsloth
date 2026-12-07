@@ -458,11 +458,52 @@ def pretuned_configs(
     return table.get((num_experts, hidden_dim, intermediate_dim))
 
 
-def _prune_with_shortlist(configs, kind: str, prune):
+# Tile dims each kernel statically asserts divide N / K (the forward masks N).
+_DIVIDED_DIMS = {"fwd": ("K",), "dX": ("N", "K"), "dW": ("N", "K")}
+_DIM_TILE = {"N": "BLOCK_SIZE_N", "K": "BLOCK_SIZE_K"}
+
+
+def _shortlist_fits(config: triton.Config, kind: str, kwargs: dict) -> bool:
+    for dim in _DIVIDED_DIMS[kind]:
+        size = kwargs.get(dim)
+        if isinstance(size, int) and size % config.kwargs[_DIM_TILE[dim]]:
+            return False
+    return True
+
+
+def _shortlist_dtypes_ok(kwargs: dict) -> bool:
+    # The shortlist was measured on 16-bit operands; float32 doubles the LDS of every tile.
+    for name in ("x_ptr", "w_ptr", "dY_ptr"):
+        t = kwargs.get(name)
+        if isinstance(t, torch.Tensor) and t.element_size() > 2:
+            return False
+    return True
+
+
+def pretuned_tiles_launch_as_measured() -> bool:
+    # Pretuned tiles were measured on Triton 3.6: a 4-stage 64x128x64 / 128x64x64 forward tile
+    # compiles to 40-56 KiB of LDS there, but to 72 KiB on Triton 3.8+, over gfx1151's 64 KiB.
+    try:
+        major, minor = (int(x) for x in triton.__version__.split(".")[:2])
+    except Exception:
+        return False
+    return (major, minor) < (3, 8)
+
+
+def _prune_with_shortlist(
+    configs,
+    kind: str,
+    prune,
+    kwargs = None,
+):
     shortlist = autotune_shortlist(kind)
-    if shortlist:
+    if shortlist and _shortlist_dtypes_ok(kwargs or {}):
         wanted = set(shortlist)
-        short = [config for config in configs if _config_tuple(config) in wanted]
+        short = [
+            config
+            for config in configs
+            if _config_tuple(config) in wanted and _shortlist_fits(config, kind, kwargs or {})
+        ]
         if short:
             pruned = prune(short)
             if pruned:
@@ -539,17 +580,20 @@ def _prune_kernel_configs_backward_dW(configs: list[triton.Config], args, **kwar
 
 def prune_kernel_configs_fwd(configs: list[triton.Config], args, **kwargs):
     return _prune_with_shortlist(
-        configs, "fwd", lambda short: _prune_kernel_configs_fwd(short, args, **kwargs)
+        configs, "fwd", lambda short: _prune_kernel_configs_fwd(short, args, **kwargs), kwargs
     )
 
 
 def prune_dX_configs(configs: List[triton.Config], args, **kwargs):
     return _prune_with_shortlist(
-        configs, "dX", lambda short: _prune_dX_configs(short, args, **kwargs)
+        configs, "dX", lambda short: _prune_dX_configs(short, args, **kwargs), kwargs
     )
 
 
 def prune_kernel_configs_backward_dW(configs: list[triton.Config], args, **kwargs):
     return _prune_with_shortlist(
-        configs, "dW", lambda short: _prune_kernel_configs_backward_dW(short, args, **kwargs)
+        configs,
+        "dW",
+        lambda short: _prune_kernel_configs_backward_dW(short, args, **kwargs),
+        kwargs,
     )
