@@ -215,7 +215,8 @@ def test_a_checked_batch_is_one_launch(monkeypatch, rounding, form):
 
 
 @pytest.mark.parametrize(
-    "case", ["verdict_failed", "env_off", "odd_batch_stride", "capturing", "launch_failed"]
+    "case",
+    ["verdict_failed", "env_off", "odd_batch_stride", "misaligned", "capturing", "launch_failed"],
 )
 def test_a_batch_keeps_the_per_row_launches(monkeypatch, case):
     launched = _record_launches(monkeypatch)
@@ -231,6 +232,12 @@ def test_a_batch_keeps_the_per_row_launches(monkeypatch, case):
     if case == "odd_batch_stride":
         x = torch.cat((x.reshape(3, -1), x.new_zeros(3, 1)), dim = 1)[:, :-1].view(x.shape)
         assert x.stride(0) % 16
+    if case == "misaligned":
+        # rows 16-byte strided but 2 bytes off: per row, F.rms_norm would see misaligned contiguous rows
+        flat = torch.zeros(x.numel() + 8, dtype = x.dtype)
+        flat[1 : 1 + x.numel()] = x.reshape(-1)
+        x = flat[1 : 1 + x.numel()].view(x.shape)
+        assert x.stride(0) % 16 == 0 and x.data_ptr() % 16
     if case == "launch_failed":
         real = Q._launch
 
@@ -286,7 +293,7 @@ def test_the_batch_check_is_cached_apart_from_the_batch_one_verdict(monkeypatch)
     assert Q._VERDICTS == {}
 
 
-@pytest.mark.parametrize("mismatch", [False, True])
+@pytest.mark.parametrize("mismatch", [None, "value", "signed_zero"])
 def test_the_batch_check_compares_one_launch_with_the_per_row_launches(monkeypatch, mismatch):
     seen = []
 
@@ -301,13 +308,18 @@ def test_the_batch_check_compares_one_launch_with_the_per_row_launches(monkeypat
     ):
         seen.append(int(x.shape[0]))
         out = Q.reference_qk_norm_rope(x, w, cos, sin, eps, rounding)
-        if mismatch and x.shape[0] > 1:
+        if mismatch == "value" and x.shape[0] > 1:
             out = out.clone()
             out[-1, -1, -1, -1] += 1
+        if mismatch == "signed_zero":
+            out = out.clone()  # torch.equal calls these equal; the bytes differ
+            out[-1, -1, -1, -1] = -0.0 if x.shape[0] > 1 else 0.0
         return out
 
     monkeypatch.setattr(Q, "_run_form", run_form)
-    assert Q._check_batch("cpu", torch.bfloat16, 128, 96, "rope", Q.ROUNDING_ONCE) is (not mismatch)
+    assert Q._check_batch("cpu", torch.bfloat16, 128, 96, "rope", Q.ROUNDING_ONCE) is (
+        mismatch is None
+    )
     assert 3 in seen and seen.count(1) >= 3
 
 
@@ -319,68 +331,103 @@ def test_batch_probes_hold_three_distinct_rows_strided_and_contiguous():
         assert not torch.equal(x[0], x[1]) and not torch.equal(x[0], x[2])
 
 
-# --- the AdaLN index, repeated once -------------------------------------------------------------------------------
+# --- the AdaLN index, repeated once per block ---------------------------------------------------------------------
 
 
-class _RowMod:
-    def __init__(self):
-        self.idx = []
-
-    def modulate(self, x, scale, shift, idx):
-        self.idx.append(idx)
-        return x * (1.0 + scale.index_select(0, idx)) + shift.index_select(0, idx)
-
-    def gated_residual(self, residual, gate, out, idx):
-        self.idx.append(idx)
-        return residual + gate.index_select(0, idx) * out
-
-
-def _block_inputs(
-    b = 3,
-    s = 11,
-    d = 8,
-):
-    g = torch.Generator().manual_seed(1)
-    x = torch.randn(b, s, d, generator = g)
-    tables = [torch.randn(4, d, generator = g) for _ in range(3)]
-    idx = torch.randint(0, 4, (s,), generator = g)
-    return x, tables, idx
-
-
-def test_the_adaln_index_is_repeated_once_per_index_tensor():
-    rm = _RowMod()
-    x, (scale, shift, gate), idx = _block_inputs()
-    for _ in range(4):  # four row ops per block, two blocks: one repeat
-        y = B.batched_modulate(rm, x, scale, shift, idx)
-        z = B.batched_gated_residual(rm, x, gate, y, idx)
-    assert torch.equal(y, x * (1.0 + scale[idx]) + shift[idx])
-    assert torch.equal(z, x + gate[idx] * y)
-    assert all(t is rm.idx[0] for t in rm.idx) and torch.equal(rm.idx[0], idx.repeat(3))
-    # a new step's index (a new tensor), another batch size or an in-place write: built again
-    B.batched_modulate(rm, x[:2], scale, shift, idx)
-    assert rm.idx[-1] is not rm.idx[0] and torch.equal(rm.idx[-1], idx.repeat(2))
-    idx[0] = (idx[0] + 1) % 4
-    B.batched_modulate(rm, x, scale, shift, idx)
-    assert torch.equal(rm.idx[-1], idx.repeat(3))
-    fresh = idx.clone()
-    B.batched_modulate(rm, x, scale, shift, fresh)
-    assert rm.idx[-1] is not rm.idx[-2]
-
-
-def test_batch_one_and_compiled_code_take_the_plain_index(monkeypatch):
+def test_the_block_repeats_the_adaln_index_once_for_its_four_row_ops(monkeypatch):
     from core.inference import video_minimax_h3_rowmod as rowmod
 
-    rm = _RowMod()
-    x, (scale, shift, gate), idx = _block_inputs(b = 1)
-    B.batched_modulate(rm, x, scale, shift, idx)
-    B.batched_gated_residual(rm, x, gate, x, idx)
-    assert rm.idx == [idx, idx] and not hasattr(idx, B._REPEATED)
-    monkeypatch.setattr(rowmod, "_tracing", lambda: True)
-    traced = _RowMod()
-    x, (scale, shift, gate), idx = _block_inputs()
-    B.batched_modulate(traced, x, scale, shift, idx)
-    B.batched_modulate(traced, x, scale, shift, idx)
-    assert traced.idx[0] is not traced.idx[1] and not hasattr(idx, B._REPEATED)
+    g = torch.Generator().manual_seed(1)
+    b, s, d = 3, 11, 8
+    tables = torch.randn(6, 4, d, generator = g)
+    idx = torch.randint(0, 4, (s,), generator = g)
+    x = torch.randn(b, s, d, generator = g)
+    seen = []
+    real_mod, real_gated = rowmod.modulate, rowmod.gated_residual
+    monkeypatch.setattr(
+        rowmod, "modulate", lambda x, sc, sh, i: seen.append(i) or real_mod(x, sc, sh, i)
+    )
+    monkeypatch.setattr(
+        rowmod, "gated_residual", lambda r, gt, o, i: seen.append(i) or real_gated(r, gt, o, i)
+    )
+    repeats = []
+    real_repeat = torch.Tensor.repeat
+
+    def counting_repeat(t, *sizes):
+        repeats.append(sizes)
+        return real_repeat(t, *sizes)
+
+    block = type(
+        "Block",
+        (),
+        {
+            "adaln_proj": lambda self, temb: tuple(tables),
+            "norm1": lambda self, h: h * 0.5,
+            "norm2": lambda self, h: h - 0.25,
+            "attn": lambda self, h, rot, mask: h * 3,
+            "ff": lambda self, h: h + 1,
+        },
+    )()
+    monkeypatch.setattr(torch.Tensor, "repeat", counting_repeat)
+    got = B._batched_row_mod_block_forward(block, x, None, idx, None)
+    monkeypatch.setattr(torch.Tensor, "repeat", real_repeat)
+    assert repeats == [(3,)] and len(seen) == 4 and all(t is seen[0] for t in seen)
+    assert torch.equal(seen[0], idx.repeat(3))
+    sh1, sc1, g1, sh2, sc2, g2 = (t[idx] for t in tables)
+    h = x + g1 * ((x * 0.5 * (1 + sc1) + sh1) * 3)
+    want = h + g2 * (((h - 0.25) * (1 + sc2) + sh2) + 1)
+    assert torch.equal(got, want)
+
+
+def test_the_row_helpers_repeat_on_their_own_without_a_block_index():
+    from core.inference import video_minimax_h3_rowmod as rowmod
+
+    g = torch.Generator().manual_seed(2)
+    x, out = torch.randn(3, 7, 16, generator = g), torch.randn(3, 7, 16, generator = g)
+    scale, shift, gate = (torch.randn(4, 16, generator = g) for _ in range(3))
+    idx = torch.randint(0, 4, (7,), generator = g)
+    assert torch.equal(
+        B.batched_modulate(rowmod, x, scale, shift, idx),
+        rowmod.reference_modulate(x, scale, shift, idx),
+    )
+    assert torch.equal(
+        B.batched_gated_residual(rowmod, x, gate, out, idx),
+        rowmod.reference_gated_residual(x, gate, out, idx),
+    )
+
+
+def test_inference_tensors_take_the_batched_block():
+    """Studio renders under torch.inference_mode: the index is an inference tensor (no version counter)."""
+    with torch.inference_mode():
+        idx = torch.tensor([0, 1, 1, 0])
+        x = torch.randn(2, 4, 8)
+        tables = torch.randn(6, 2, 8)
+        block = type(
+            "Block",
+            (),
+            {
+                "adaln_proj": lambda self, temb: tuple(tables),
+                "norm1": lambda self, h: h,
+                "norm2": lambda self, h: h,
+                "attn": lambda self, h, rot, mask: h,
+                "ff": lambda self, h: h,
+            },
+        )()
+        got = B._batched_row_mod_block_forward(block, x, None, idx, None)
+        sh1, sc1, g1, sh2, sc2, g2 = (t[idx] for t in tables)
+        h = x + g1 * (x * (1 + sc1) + sh1)
+        assert torch.equal(got, h + g2 * (h * (1 + sc2) + sh2))
+
+
+def test_the_race_verdict_key_names_per_row_q_k(monkeypatch):
+    import core.inference.diffusion_batch_race as race
+    from core.inference import diffusion_minimax_h3_image_batch_race as h3_race
+
+    monkeypatch.setattr(race, "load_key", lambda state: "load")
+    on = h3_race.verdict_key(None, 1024, 1024, 6, 4)
+    monkeypatch.setenv("UNSLOTH_H3_QK_ROPE_BATCHED", "0")
+    off = h3_race.verdict_key(None, 1024, 1024, 6, 4)
+    assert on == "load#1024x1024|s6#k4" and off != on
 
 
 # --- CUDA: the real kernel ----------------------------------------------------------------------------------------
@@ -403,12 +450,18 @@ def test_one_batched_launch_is_bit_identical_to_the_per_row_launches(rounding, s
 
 @cuda
 @pytest.mark.parametrize("rounding", [Q.ROUNDING_EAGER, Q.ROUNDING_ONCE])
-def test_a_strided_batch_engages_one_launch_and_matches_batch_one(rounding):
+def test_a_strided_batch_engages_one_launch_and_matches_batch_one(monkeypatch, rounding):
     x, w, cos, sin = _batch("cuda", torch.bfloat16, batch = 3, seq = 97, heads = 5)
     if Q._mode(x[:1], w, cos, rounding) is None:
         pytest.skip("no exact kernel form on this device")
+    Q._batch_mode(x, w, cos, rounding)  # the batch check's own launches, before counting
+    launched = []
+    real = Q._launch
+    monkeypatch.setattr(
+        Q, "_launch", lambda x, *a, **k: launched.append(int(x.shape[0])) or real(x, *a, **k)
+    )
     got = Q.qk_norm_rope_impl(x, w, cos, sin, 1e-5, rounding)
-    assert Q._batch_mode(x, w, cos, rounding) is not None
+    assert launched == [3]
     for i in range(3):
         assert torch.equal(
             got[i : i + 1], Q.qk_norm_rope_impl(x[i : i + 1], w, cos, sin, 1e-5, rounding)

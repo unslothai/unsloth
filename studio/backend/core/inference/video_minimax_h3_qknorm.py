@@ -544,7 +544,13 @@ def _check_batch(device: Any, dtype: Any, dim: int, rot: int, form: str, roundin
                         for i in range(x.shape[0])
                     ]
                 )
-                if not torch.equal(_run_form(form, x, w, cos, sin, eps, rounding), rows):
+                got = _run_form(form, x, w, cos, sin, eps, rounding)
+                # bytes, not values: torch.equal takes -0.0 for +0.0
+                if (
+                    got.shape != rows.shape
+                    or got.dtype != rows.dtype
+                    or not torch.equal(got.view(torch.uint8), rows.view(torch.uint8))
+                ):
                     return False
                 ran += 1
     except torch.OutOfMemoryError:
@@ -588,9 +594,10 @@ def _batch_mode(
     rounding: str = ROUNDING_EAGER,
 ) -> Optional[str]:
     """The form every row of a ``B > 1`` batch takes on its own, when one launch over the batch is proven to equal
-    those per-row launches; None keeps the per-row loop. A batch stride that is not a multiple of 16 elements could
-    give rows different alignments (so different forms): per row."""
-    if not qk_rope_batched_enabled() or x.dim() != 4 or x.stride(0) % 16:
+    those per-row launches; None keeps the per-row loop. Every row 16-byte aligned (base pointer and batch stride),
+    else per row: rows of different alignment can take different forms, and the ``rope`` form's ``F.rms_norm`` picks
+    its reduction by pointer alignment (a misaligned contiguous row would not reduce as the whole batch's copy does)."""
+    if not qk_rope_batched_enabled() or x.dim() != 4 or x.stride(0) % 16 or x.data_ptr() % 16:
         return None
     mode = _mode(x[:1], weight, cos, rounding)
     if mode is None:
