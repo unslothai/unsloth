@@ -194,8 +194,7 @@ REPROMPT_MAX_CHARS = 2000
 NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 
 
-# Closing on a question ("Green light? 🚦") hands the turn back to the user; emoji and markdown may trail it.
-# A "?" closed by a quote, backtick or bracket is a query the model is about to run ('Let me search "why 502?"').
+# A "?" closed by a quote, backtick or bracket is a query the model is about to run, not a question to the user.
 _ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
 
 

@@ -3418,12 +3418,10 @@ class TestGGUFSafetensorsHealingParity:
             assert not shared_fn(plain), f"helper wrongly fired on {plain!r}"
 
     def test_a_turn_closing_on_a_question_to_the_user_is_not_a_plan(self):
-        """#21660: the intent words are there, but the turn hands control back."""
         from core.inference.tool_call_parser import (
             INTENT_SIGNAL as shared_re,
             is_short_intent_without_action as shared_fn,
         )
-
         for asking in (
             "I'll add the labels to every stack. Want me to go ahead?",
             "I'll add the labels to every stack.\n\nGreen light? \U0001f6a6",
@@ -3441,7 +3439,6 @@ class TestGGUFSafetensorsHealingParity:
             "Should I search? I'll search the web now.",
             "What does the doc say? Let me check.",
             "Ready? Let me run the numbers.",
-            # the question is the query about to be run
             'Let me search for "how do I fix docker port binding?"',
             "I'll look up `why does nginx return 502?`",
             "I'll run the query (SELECT * FROM t WHERE x = ?)",

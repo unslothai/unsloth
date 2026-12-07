@@ -459,7 +459,6 @@ def test_an_intent_that_stopped_normally_is_still_nudged(executed):
 
 
 def test_an_intent_that_asks_the_user_for_a_go_ahead_is_not_nudged(executed):
-    """#21660: the hidden nudge would answer "Green light?" for the user."""
     transport = FakeTransport(
         [
             [

@@ -2872,12 +2872,6 @@ def test_clarification_request_is_not_nudged(monkeypatch):
 
 
 def test_a_turn_asking_the_user_to_approve_is_not_nudged(monkeypatch):
-    """#21660: the proposal says "I'll ..." and closes by asking for a go-ahead.
-
-    A nudge here is a hidden "call the tool now" message, which the model reads as
-    the user's yes and starts editing what it was only asked to review.
-    """
-
     proposal = (
         "I've read every stack. Here's what I'd change:\n\n"
         "1. **norish**: the healthcheck points at the wrong port.\n"
@@ -2907,7 +2901,6 @@ def test_a_turn_asking_the_user_to_approve_is_not_nudged(monkeypatch):
     )
 
     assert NUDGE_TOOL_CALLS_STATUS not in _status_texts(events)
-    # the read and the proposal only; a third request would be the nudged "go ahead"
     assert len(payloads) == 2
     assert len(executed) == 1
     content_texts = [event.get("text", "") for event in events if event.get("type") == "content"]
