@@ -4,7 +4,12 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-export const EXTERNAL_IMPORT_SOURCES = ["cursor", "claude", "codex"] as const;
+export const EXTERNAL_IMPORT_SOURCES = [
+  "cursor",
+  "claude",
+  "codex",
+  "opencode",
+] as const;
 
 export type ExternalImportSource = (typeof EXTERNAL_IMPORT_SOURCES)[number];
 
@@ -12,7 +17,10 @@ export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   cursor: "Cursor",
   claude: "Claude Code",
   codex: "Codex",
+  opencode: "OpenCode",
 };
+
+export type UnslothInstall = { path: string; chats: number };
 
 export type ExternalImportStatus = {
   available: boolean;
@@ -39,17 +47,37 @@ export function loadExternalImportStatus(
   return request(`/api/import/${source}/status`);
 }
 
-export async function importExternalChats(
-  source: ExternalImportSource,
-): Promise<ExternalImportResult> {
-  const result = await request<{
-    new_chats: number;
-    messages: number;
-    warnings: string[];
-  }>(`/api/import/${source}`, { method: "POST" });
+type ImportResponse = { new_chats: number; messages: number; warnings: string[] };
+
+function toResult(result: ImportResponse): ExternalImportResult {
   return {
     newChats: result.new_chats,
     messages: result.messages,
     warnings: result.warnings,
   };
+}
+
+export async function importExternalChats(
+  source: ExternalImportSource,
+): Promise<ExternalImportResult> {
+  return toResult(
+    await request<ImportResponse>(`/api/import/${source}`, { method: "POST" }),
+  );
+}
+
+/** Other Studio folders on the host besides the running one. */
+export function loadUnslothInstalls(): Promise<UnslothInstall[]> {
+  return request("/api/import/unsloth/candidates");
+}
+
+export async function importUnslothInstall(
+  path: string,
+): Promise<ExternalImportResult> {
+  return toResult(
+    await request<ImportResponse>("/api/import/unsloth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    }),
+  );
 }

@@ -89,7 +89,8 @@ import {
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "../utils/chat-history-storage";
-import { notifyChatHistoryUpdated } from "../api/chat-api";
+import { listChatProjects, notifyChatHistoryUpdated } from "../api/chat-api";
+import { zipEntryPaths } from "../utils/export-file-names";
 import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapter";
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
@@ -1047,6 +1048,33 @@ async function titledConversations(
   return conversations;
 }
 
+/** Titled zip paths, in a folder per project when the chats span more than one place. */
+async function zipPathsByChat(threadIds: string[], ext: string): Promise<Map<string, string>> {
+  const conversations = await titledConversations(threadIds);
+  const projectOf = new Map<string, string | null>();
+  for (const { id } of conversations) {
+    projectOf.set(id, (await getStoredChatThread(id))?.projectId ?? null);
+  }
+  const places = new Set(projectOf.values());
+  const names = new Map<string, string>();
+  if (places.size > 1) {
+    for (const project of await listChatProjects({ includeArchived: true }).catch(() => [])) {
+      names.set(project.id, project.name);
+    }
+  }
+  return zipEntryPaths(
+    conversations.map(({ id, title }) => {
+      const project = projectOf.get(id);
+      return {
+        id,
+        title,
+        folder: places.size > 1 && project ? (names.get(project) ?? project) : null,
+      };
+    }),
+    ext,
+  );
+}
+
 export async function exportBulkConversationsSeparate(
   threadIds: string[],
   format: ConvExportFormat,
@@ -1058,13 +1086,15 @@ export async function exportBulkConversationsSeparate(
   const ext = exportExt(format);
   const header = csvHeader(format);
   const files: Record<string, Uint8Array> = {};
+  const paths = await zipPathsByChat(threadIds, ext);
 
   for (const id of threadIds) {
+    const path = paths.get(id) ?? `${id}.${ext}`;
     if (format === "html" || format === "pdf") {
       const conversation = await loadConversationForHtml(id, format);
       const body = conversation ? buildConversationHtmlBody([conversation]) : "";
       if (!conversation || !body) continue;
-      files[`${id}.${ext}`] =
+      files[path] =
         format === "html"
           ? strToU8(buildConversationHtmlDocument(conversation.title, body))
           : await pdfBytes(conversation.title, body, conversation.model);
@@ -1073,7 +1103,7 @@ export async function exportBulkConversationsSeparate(
     const content = await buildThreadContent(id, format);
     if (!content) continue;
     const body = header ? csvDocument([header, content]) : ndjsonBody([content]);
-    files[`${id}.${ext}`] = strToU8(body);
+    files[path] = strToU8(body);
   }
 
   if (Object.keys(files).length === 0) { toast.info("No exportable content."); return; }

@@ -5,19 +5,24 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
 from core.external_import import (
+    NO_FOLDER,
     Source,
     SourceProject,
     Transcript,
     clean_text,
+    dashed,
     display_name,
     file_times_ms,
     first_user_text,
+    folder_name,
     iso_ms,
+    project_root,
     read_jsonl,
     stable_id,
     title_from,
@@ -28,22 +33,81 @@ from core.external_import import (
 _COMMAND = re.compile(r"<command-(?:name|message|args)>")
 _TYPED_COMMAND = re.compile(r"<command-(name|args)>(.*?)</command-\1>", re.DOTALL)
 _LOCAL_STDOUT = re.compile(r"</?local-command-stdout>")
-# Ledger revision: "" counted turns before typed commands and pasted images were imported.
-_REVISION = "commands"
+# The app's notes to the model, wrapped around or prepended to what the user typed.
+_INJECTED = re.compile(
+    r"<(system-reminder|local-command-caveat)>.*?</\1>|^\s*\[Request interrupted by user[^\]]*\]\s*$",
+    re.DOTALL | re.MULTILINE,
+)
+_BASH_INPUT = re.compile(r"<bash-input>(.*?)</bash-input>", re.DOTALL)
+_BASH_OUTPUT = re.compile(r"<bash-(?:stdout|stderr)>(.*?)</bash-(?:stdout|stderr)>", re.DOTALL)
+_TASK_NOTIFICATION = re.compile(r"^\s*<task-notification>")
+# Ledger revision: "" counted turns before typed commands and pasted images were imported;
+# "commands" before the app's injected notes, shell output and task notifications were dropped.
+_REVISION = "notes"
+NO_FOLDER_SLUG = "no-folder"
+
+
+def _session_cwd(path: Path) -> str:
+    """The folder a session ran in; a ``relocated`` record moves it. Byte checks spare parsing every line."""
+    cwd = relocated = ""
+    try:
+        with path.open("rb") as handle:
+            for line in handle:
+                if (not cwd and b'"cwd"' in line) or b'"relocatedCwd"' in line:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    if record.get("type") == "relocated" and record.get("relocatedCwd"):
+                        relocated = str(record["relocatedCwd"])
+                    elif not cwd and isinstance(record.get("cwd"), str):
+                        cwd = record["cwd"]
+    except OSError:
+        return ""
+    return relocated or cwd
 
 
 def list_projects(home: Path) -> list[SourceProject]:
     root = home / "projects"
     if not root.is_dir():
         return []
-    projects = []
+    projects: dict[str, SourceProject] = {}
     for entry in sorted(root.iterdir()):
         if not entry.is_dir() or entry.name.startswith("."):
             continue
-        sessions = sorted(p for p in entry.iterdir() if p.is_file() and p.suffix == ".jsonl")
-        if sessions:
-            projects.append(SourceProject(entry.name, display_name(entry.name), sessions))
-    return projects
+        for session in sorted(p for p in entry.iterdir() if p.is_file() and p.suffix == ".jsonl"):
+            cwd = _session_cwd(session)
+            folder = project_root(cwd) if cwd else ""
+            if folder is None:
+                slug, name = NO_FOLDER_SLUG, NO_FOLDER
+            elif folder and folder != cwd:
+                slug, name = dashed(folder), folder_name(folder)
+            else:
+                # The folder name stays the key, so projects made by earlier builds keep their id.
+                slug, name = entry.name, folder_name(cwd) if cwd else display_name(entry.name)
+            project = projects.get(slug)
+            if project is None:
+                legacy = display_name(slug) if slug != NO_FOLDER_SLUG else ""
+                project = projects[slug] = SourceProject(slug, name, [], legacy_name = legacy)
+            project.sessions.append(session)
+            if slug != entry.name:
+                project.moved_from[session] = entry.name
+    return list(projects.values())
+
+
+def count_sessions(home: Path) -> int:
+    root = home / "projects"
+    if not root.is_dir():
+        return 0
+    return sum(
+        1
+        for entry in root.iterdir()
+        if entry.is_dir() and not entry.name.startswith(".")
+        for p in entry.iterdir()
+        if p.suffix == ".jsonl" and p.is_file()
+    )
 
 
 def _user_text(text: str, expanded: bool) -> str:
@@ -53,6 +117,37 @@ def _user_text(text: str, expanded: bool) -> str:
             return ""
         return clean_text(" ".join(value.strip() for _, value in _TYPED_COMMAND.findall(text)))
     return clean_text(_LOCAL_STDOUT.split(text)[0])
+
+
+def _shell_turn(text: str) -> str:
+    """A ``!`` shell run as the user typed it, its output fenced; other text loses the app's notes."""
+    text = _INJECTED.sub("", text)
+    if typed := _BASH_INPUT.search(text):
+        output = "\n".join(o.strip() for o in _BASH_OUTPUT.findall(text) if o.strip())
+        return f"!{typed.group(1).strip()}" + (f"\n\n```\n{output}\n```" if output else "")
+    if _BASH_OUTPUT.search(text) and not _BASH_OUTPUT.sub("", text).strip():
+        output = "\n".join(o.strip() for o in _BASH_OUTPUT.findall(text) if o.strip())
+        return f"```\n{output}\n```" if output else ""
+    return clean_text(text)
+
+
+def _visible(parts: list[dict], record: dict) -> list[dict]:
+    """What the user saw: background-task notices are not turns, and injected notes are not prompts."""
+    if record.get("type") != "user":
+        return parts
+    origin = record.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+        return []
+    visible = []
+    for part in parts:
+        if part.get("type") == "text":
+            if _TASK_NOTIFICATION.match(part["text"]):
+                continue
+            part = {**part, "text": _shell_turn(part["text"])}
+            if not part["text"]:
+                continue
+        visible.append(part)
+    return visible
 
 
 def _image(block: dict) -> dict | None:
@@ -123,7 +218,17 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     waiting: dict[str, list[int]] = {}
     previous_node = None
     expanded = set()
+    # /rename wins over the generated title, which keeps being appended after a rename; an empty rename clears it.
+    custom_title = ai_title = ""
+    # Every title Claude gave the session: one an earlier import stored was not the user's own.
+    titles = set()
     for line in read_jsonl(path):
+        if line.get("type") == "custom-title":
+            custom_title = str(line.get("customTitle") or "").strip()
+            titles.add(title_from(custom_title, ""))
+        elif line.get("type") == "ai-title" and str(line.get("aiTitle") or "").strip():
+            ai_title = str(line["aiTitle"]).strip()
+            titles.add(title_from(ai_title, ""))
         parent_uuid = str(line.get("parentUuid") or "")
         parent_node = latest.get(parent_uuid)
         node = None
@@ -157,6 +262,9 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     open_calls: dict[str, dict] = {}
     messages: list[dict] = []
     legacy_ends = [0]
+    command_ends = [0]
+    # The first prompt as the "commands" reader titled it, before injected notes were dropped.
+    first_prompt = ""
     for index, (record, node, parent_node) in enumerate(records):
         if node is not None:
             parent_node = parents[node]
@@ -175,11 +283,17 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             active_reply = reply
             active_blocks = []
         message_id = stable_id("claude", session_id, uuid or f"index:{index}", length = 16)
-        parts, results, legacy = _parts(record, message_id, uuid in expanded)
+        kept, results, legacy = _parts(record, message_id, uuid in expanded)
         for call_id, result in results.items():
             if call_id in open_calls:
                 open_calls.pop(call_id)["result"] = result
+        if not first_prompt and record["type"] == "user":
+            first_prompt = next((p["text"] for p in kept if p["type"] == "text"), "")
+        parts = _visible(kept, record)
         if not parts:
+            # Older readers kept it: their turn counts still step past it.
+            legacy_ends += [len(messages)] * legacy
+            command_ends += [len(messages)] * bool(kept)
             continue
         open_calls.update((p["toolCallId"], p) for p in parts if p["type"] == "tool-call")
         # use the nearest imported ancestor so rewinds stay on their original branch.
@@ -202,29 +316,36 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         )
         if legacy:
             legacy_ends.append(len(messages))
+        command_ends.append(len(messages))
         if node is not None:
             imported[node] = message_id
             if reply:
                 active_blocks.append(node)
     if active_blocks:
         tail_of.update((block, active_blocks[-1]) for block in active_blocks)
+    fallback = title_from(first_user_text(messages), "Claude session")
     return Transcript(
         session_id = session_id,
         thread_id = thread_id,
-        title = title_from(first_user_text(messages), "Claude session"),
+        title = title_from(custom_title or ai_title, fallback),
         created_at_ms = messages[0]["createdAt"] if messages else file_created,
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
         revision = _REVISION,
-        earlier = {"": legacy_ends},
+        earlier = {"": legacy_ends, "commands": command_ends},
+        auto_titles = frozenset(
+            {fallback, title_from(first_prompt, "Claude session"), *titles} - {""}
+        ),
     )
 
 
 SOURCE = Source(
     key = "claude",
     label = "Claude",
-    home_env = "UNSLOTH_CLAUDE_HOME",
+    # CLAUDE_CONFIG_DIR is where Claude Code itself writes when the user moved it.
+    home_env = ("UNSLOTH_CLAUDE_HOME", "CLAUDE_CONFIG_DIR"),
     default_home = ".claude",
     list_projects = list_projects,
     read_transcript = read_transcript,
+    count_sessions = count_sessions,
 )

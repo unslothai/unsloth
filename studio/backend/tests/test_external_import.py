@@ -197,21 +197,21 @@ def isolated_project_workspaces(tmp_path, monkeypatch):
 @pytest.fixture
 def codex_home(tmp_path, monkeypatch):
     home = tmp_path / "codex"
-    monkeypatch.setenv(codex.SOURCE.home_env, str(home))
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def claude_home(tmp_path, monkeypatch):
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def cursor_home(tmp_path, monkeypatch):
     home = tmp_path / "cursor"
-    monkeypatch.setenv(cursor.SOURCE.home_env, str(home))
+    monkeypatch.setenv(cursor.SOURCE.home_env[0], str(home))
     return home
 
 
@@ -879,7 +879,7 @@ def test_codex_groups_by_cwd_and_skips_subagents(codex_home, monkeypatch):
     projects = {p.name: sorted(s.name for s in p.sessions) for p in codex.list_projects(codex_home)}
     assert projects == {
         "app": ["rollout-2026-09-22T12-00-00-a.jsonl", "rollout-2026-09-22T12-00-00-b.jsonl"],
-        "srv-api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
+        "/srv/api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
     }
 
 
