@@ -89,20 +89,35 @@ SectionEnd
     return out
 
 
-def _run(harness: Path, hf_home: str, *flags: str) -> None:
+def _run(
+    harness: Path,
+    hf_home: str | None,
+    *flags: str,
+    profile: Path | None = None,
+) -> None:
     if not (harness / "un.exe").exists():
         subprocess.run([str(harness / "harness.exe"), "/S"], check = True)
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_XET_CACHE", "XDG_CACHE_HOME")
+        if k
+        not in (
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "HUGGINGFACE_HUB_CACHE",
+            "HF_XET_CACHE",
+            "XDG_CACHE_HOME",
+        )
     }
-    env["HF_HOME"] = hf_home
+    if hf_home is not None:
+        env["HF_HOME"] = hf_home
+    if profile is not None:
+        env["USERPROFILE"] = str(profile)
     subprocess.run([str(harness / "un.exe"), "/S", *flags, f"_?={harness}"], env = env, check = True)
 
 
-def _seed(root: Path) -> tuple[Path, dict[str, bool]]:
-    home = root / "hf"
+def _seed(root: Path, home: Path | None = None) -> tuple[Path, dict[str, bool]]:
+    home = home or root / "hf"
     hub = home / "hub"
     outside = root / "outside"
     outside.mkdir(parents = True)
@@ -145,6 +160,16 @@ def test_uninstall_skips_unexpanded_dollar_path(harness, tmp_path) -> None:
     _run(harness, str(home), "/TICK")
     assert (home / "hub" / "models--a" / "f").exists()
     assert (home / "xet").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
+def test_uninstall_default_cache_follows_userprofile(harness, tmp_path) -> None:
+    # Path.home() reads USERPROFILE, not the known-folder profile NSIS calls $PROFILE.
+    home, _ = _seed(tmp_path, tmp_path / ".cache" / "huggingface")
+    _run(harness, None, "/TICK", profile = tmp_path)
+    assert not (home / "hub" / "models--a").exists()
+    assert not (home / "xet").exists()
+    assert (home / "hub" / "other").exists()
 
 
 def test_harness_compiles(harness) -> None:

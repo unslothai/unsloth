@@ -20,6 +20,7 @@
 !macroend
 
 ; The HF cache is shared with other tools: deleted only when the confirm-page box is ticked.
+Var UnslothHome
 Var UnslothHfHub
 Var UnslothHfXet
 Var UnslothHfFailed
@@ -29,11 +30,16 @@ Var DeleteHfCacheCheckboxState
 ; Resolved as huggingface_hub does. An explicit HF_XET_CACHE is left empty: a user-chosen folder.
 !macro UNSLOTH_RESOLVE_HF_CACHE
   Push $0
+  ; Python's "~" is USERPROFILE, which can differ from the known-folder $PROFILE.
+  ReadEnvStr $UnslothHome USERPROFILE
+  ${If} $UnslothHome == ""
+    StrCpy $UnslothHome $PROFILE
+  ${EndIf}
   ReadEnvStr $0 HF_HOME
   ${If} $0 == ""
     ReadEnvStr $0 XDG_CACHE_HOME
     ${If} $0 == ""
-      StrCpy $0 "$PROFILE\.cache"
+      StrCpy $0 "$UnslothHome\.cache"
     ${EndIf}
     StrCpy $0 "$0\huggingface"
   ${EndIf}
@@ -69,7 +75,7 @@ Var DeleteHfCacheCheckboxState
   ${If} ${_P} == "~"
   ${OrIf} $1 == "~\"
     StrCpy $1 ${_P} "" 1
-    StrCpy ${_P} "$PROFILE$1"
+    StrCpy ${_P} "$UnslothHome$1"
   ${EndIf}
   StrCpy $1 ${_P} 2 1
   ${If} $1 != ":\"
