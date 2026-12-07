@@ -58,7 +58,7 @@ def detect_quant_from_gguf(path: Path) -> Optional[str]:
         reader = gguf.GGUFReader(str(path))
         field = reader.get_field("general.file_type")
         if field is not None:
-            ftype = int(field.parts[field.data[0]])
+            ftype = int(field.parts[field.data[0]][0])
             name = gguf.LlamaFileType(ftype).name
             return name.replace("MOSTLY_", "").upper()
     except Exception:

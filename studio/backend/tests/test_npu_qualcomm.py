@@ -80,6 +80,9 @@ class _Key:
     def __exit__(self, *exc):
         return False
 
+    def Close(self):
+        pass
+
 
 def _fake_winreg(keys: dict[str, _Key]) -> types.ModuleType:
     module = types.ModuleType("winreg")
@@ -177,12 +180,28 @@ def test_with_geniex_the_host_stands_in_for_lemond(qualcomm_installer, monkeypat
 
 def test_off_windows_the_installer_never_probes_for_qualcomm(monkeypatch):
     monkeypatch.setattr(installer.sys, "platform", "linux")
-    monkeypatch.setitem(
-        sys.modules,
-        "backend.utils.hardware.npu",
-        types.SimpleNamespace(detect_amd_npu = lambda: pytest.fail("probed")),
-    )
+    monkeypatch.setitem(sys.modules, "winreg", None)
     assert installer._qualcomm_npu() is False
+
+
+def test_the_installer_finds_the_snapdragon_npu_without_studio_imports(monkeypatch):
+    monkeypatch.setattr(installer.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(_SNAPDRAGON))
+    assert installer._qualcomm_npu() is True
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg({}))
+    assert installer._qualcomm_npu() is False
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        '[{"name": "a"}]',
+        '[INFO] cache ok\n[{"name": "a"}]\n',
+        '[{"name": "a"}]\nwarning: driver 30.0 is old\n',
+    ],
+)
+def test_the_model_list_ignores_text_geniex_prints_around_it(output):
+    assert gh._json_rows(output) == [{"name": "a"}]
 
 
 @pytest.mark.parametrize(

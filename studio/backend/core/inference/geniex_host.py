@@ -142,6 +142,19 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _json_rows(output: str) -> Optional[list[dict[str, Any]]]:
+    """The JSON array in output; run() joins stdout and stderr, so skip text around it."""
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\[", output):
+        try:
+            value, _end = decoder.raw_decode(output, match.start())
+        except ValueError:
+            continue
+        if isinstance(value, list):
+            return [row for row in value if isinstance(row, dict)]
+    return None
+
+
 def _exports():
     try:
         import geniex_exports
@@ -216,15 +229,10 @@ class GenieX:
             ):
                 return list(self._cached_models_cache[1])
             code, output = self.run("list", "--format", "json", timeout = 60.0)
-            start = output.find("[")
-            if code or start < 0:
+            if code:
                 return []
-            try:
-                data = json.loads(output[start:])
-                rows = (
-                    [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
-                )
-            except ValueError:
+            rows = _json_rows(output)
+            if rows is None:
                 return []
             self._cached_models_cache = (time.monotonic(), rows)
             return list(rows)
@@ -785,7 +793,7 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             try:
                 assert proc.stdout is not None
                 while True:
-                    chunk = proc.stdout.read(256)
+                    chunk = proc.stdout.read1(256)
                     if not chunk:
                         break
                     buf.extend(chunk)

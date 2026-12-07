@@ -142,12 +142,16 @@ GENIEX_HOST = Path(_STUDIO_DIR) / "backend" / "core" / "inference" / "geniex_hos
 
 
 def _qualcomm_npu() -> bool:
+    """The Snapdragon NPU's ACPI node, read directly: this module also runs outside Studio."""
     if sys.platform != "win32":
         return False
     try:
-        from backend.utils.hardware.npu import detect_amd_npu
-        return detect_amd_npu().get("vendor") == "qualcomm"
-    except Exception:
+        import winreg
+        winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0D0A"
+        ).Close()
+        return True
+    except (ImportError, OSError):
         return False
 
 
