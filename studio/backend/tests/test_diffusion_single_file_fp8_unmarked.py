@@ -6,6 +6,7 @@ unit-scale fp8 layers on the image single-file route, mixed ones refused."""
 
 from __future__ import annotations
 
+import sys
 import types
 
 import pytest
@@ -393,6 +394,24 @@ def test_plain_fp8_resident_size_is_priced_at_the_stored_codes(tmp_path):
     assert kept is not None and widened is not None and kept < widened
 
 
+def _diffusers_importable(monkeypatch):
+    """The switch imports diffusers before asking for the family class (stubbed by these tests); CPU shards
+    without diffusers would otherwise answer "no class" for every family."""
+    try:
+        import diffusers  # noqa: F401
+    except ImportError:
+        monkeypatch.setitem(sys.modules, "diffusers", types.ModuleType("diffusers"))
+
+
+def test_plain_fp8_switch_keeps_the_generic_load_without_diffusers(monkeypatch):
+    from core.inference import diffusion as d
+
+    monkeypatch.setenv(cq.PLAIN_FP8_ENV, "1")
+    monkeypatch.setitem(sys.modules, "diffusers", None)
+    fam = types.SimpleNamespace(name = "x", transformer_class = "A", single_file_is_pipeline = False)
+    assert not d._single_file_plain_fp8_native(fam)
+
+
 def test_plain_fp8_route_is_only_where_the_generic_load_widens(monkeypatch):
     from core.inference import diffusion as d
 
@@ -410,6 +429,7 @@ def test_plain_fp8_route_is_only_where_the_generic_load_widens(monkeypatch):
         "B": _Without,
         "Krea2Transformer2DModel": Krea2Transformer2DModel,
     }
+    _diffusers_importable(monkeypatch)
     monkeypatch.setattr(d, "_family_model_class", lambda _diffusers, name: classes[name])
 
     def fam(cls = "A", **kw):
@@ -442,6 +462,7 @@ def test_plain_fp8_pricing_follows_the_switch(tmp_path, monkeypatch):
     class _WithSingleFile:
         from_single_file = classmethod(lambda cls, *a, **k: None)
 
+    _diffusers_importable(monkeypatch)
     monkeypatch.setattr(d, "_family_model_class", lambda _diffusers, name: _WithSingleFile)
     path, _tensors = _plain_file(tmp_path)
     fam = types.SimpleNamespace(name = "x", transformer_class = "A", single_file_is_pipeline = False)
