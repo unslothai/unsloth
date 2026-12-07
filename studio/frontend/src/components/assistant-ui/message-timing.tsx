@@ -248,7 +248,6 @@ export const MessageTiming: FC<{
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-muted-foreground">{t("generationStats.timing.promptSpeed")}</span>
                   <span className="font-mono tabular-nums">
-                    {approx}
                     {st.prompt_per_second.toFixed(1)} tok/s
                   </span>
                 </div>

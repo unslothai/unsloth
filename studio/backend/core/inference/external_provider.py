@@ -8541,6 +8541,7 @@ def _int_field(container: Any, field: str) -> Optional[int]:
 
 
 _MIN_RATE_WINDOW_S = 0.05
+_RAW_REASONING_SHARE = 0.5
 
 
 class _Span:
@@ -8576,8 +8577,14 @@ def _studio_timings(
     if completion is None:
         return None
     reasoning = _int_field(usage.get("completion_tokens_details"), "reasoning_tokens")
-    # Counted reasoning may be hidden or only summarized in the stream, so rate the answer alone.
     split = reasoning is not None and 0 < reasoning <= completion
+    if split and answer.chars and completion > reasoning:
+        # Reasoning streamed at about its counted length is the reasoning itself: rate the
+        # whole reply. A summary or hidden reasoning is far shorter: rate the answer alone.
+        streamed_reasoning = (
+            (streamed.chars - answer.chars) * (completion - reasoning) / answer.chars
+        )
+        split = streamed_reasoning < _RAW_REASONING_SHARE * reasoning
     span = answer if split else streamed
     tokens = completion - reasoning if split else completion
     # "studio": prompt_ms is time to first token, network included.
@@ -8601,12 +8608,9 @@ def _studio_timings(
         prompt_n = max(prompt - (cached or 0), 0)
         timings["prompt_n"] = prompt_n
         # Time to first token can span reasoning that never streamed, so it is not prompt time.
-        if split:
-            return timings
-        prompt_s = streamed.first - start
-        timings["prompt_ms"] = prompt_s * 1000.0
-        if prompt_n >= 1 and prompt_s > 0:
-            timings["prompt_per_second"] = prompt_n / prompt_s
+        # No prompt speed: queueing and network dominate a remote time to first token.
+        if not split:
+            timings["prompt_ms"] = (streamed.first - start) * 1000.0
     return timings
 
 

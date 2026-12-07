@@ -73,7 +73,8 @@ def test_usage_chunk_gets_studio_timings(clock):
     assert t["cache_n"] == 9
     assert t["prompt_n"] == 100
     assert t["prompt_ms"] == pytest.approx(500.0)
-    assert t["prompt_per_second"] == pytest.approx(200.0)
+    # Queueing and network dominate a remote time to first token, so there is no prompt speed.
+    assert "prompt_per_second" not in t
 
 
 def test_upstream_timings_are_never_overridden(clock):
@@ -160,7 +161,8 @@ def test_multi_token_chunks_rate_only_tokens_inside_the_window(clock):
 
 
 def _answer_only_rate(clock, reasoning_deltas: list[str]) -> dict:
-    # Reasoning at 1 s, then answer chunks at 2 s and 3 s; usage reports 13 of 28 tokens as reasoning.
+    # Reasoning at 1 s, then answer chunks at 2 s and 3 s; usage reports 1,300 of 1,315 tokens as
+    # reasoning, far more than the few characters streamed.
     clock.extend([0.0] + [1.0] * len(reasoning_deltas) + [2.0, 3.0])
     chunks = _run(
         reasoning_deltas
@@ -169,12 +171,34 @@ def _answer_only_rate(clock, reasoning_deltas: list[str]) -> dict:
             _delta(content = "cd"),
             _usage(
                 prompt_tokens = 40,
-                completion_tokens = 28,
-                completion_tokens_details = {"reasoning_tokens": 13},
+                completion_tokens = 1315,
+                completion_tokens_details = {"reasoning_tokens": 1300},
             ),
         ]
     )
     return chunks[-1]["timings"]
+
+
+def test_reasoning_streamed_in_full_is_rated_with_the_answer(clock):
+    # 80 reasoning tokens over two chunks, then 40 answer tokens: 40 tokens per chunk, 1 s apart.
+    clock.extend([0.0, 1.0, 2.0, 3.0])
+    chunks = _run(
+        [
+            _delta(reasoning_content = "r" * 160),
+            _delta(reasoning_content = "r" * 160),
+            _delta(content = "a" * 160),
+            _usage(
+                prompt_tokens = 40,
+                completion_tokens = 120,
+                completion_tokens_details = {"reasoning_tokens": 80},
+            ),
+        ]
+    )
+    t = chunks[-1]["timings"]
+    assert t["predicted_n"] == 120
+    assert t["predicted_ms"] == pytest.approx(2000.0)
+    assert t["predicted_per_second"] == pytest.approx(40.0)
+    assert t["prompt_ms"] == pytest.approx(1000.0)
 
 
 def test_reported_reasoning_is_rated_over_the_answer_alone(clock):

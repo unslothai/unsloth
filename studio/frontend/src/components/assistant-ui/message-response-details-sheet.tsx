@@ -514,7 +514,7 @@ const MessageResponseDetailsSheetContent: FC<{
             />
             <DetailRow
               label="Prompt speed"
-              value={withApprox(approx, formatRate(promptSpeed))}
+              value={formatRate(promptSpeed)}
               mono
             />
             <DetailRow
