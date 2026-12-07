@@ -545,7 +545,13 @@ def _new_phase_record(spec: dict) -> dict:
     }
 
 
-def run_chained_update(phases: list[dict], *, job: dict, job_lock: threading.Lock) -> None:
+def run_chained_update(
+    phases: list[dict],
+    *,
+    job: dict,
+    job_lock: threading.Lock,
+    on_failure: Optional[Callable[[], Optional[str]]] = None,
+) -> None:
     """Run update phases in order into one shared job dict (the worker of a combined llama+whisper apply). Each phase spec: ``name`` (breakdown key), ``weight`` (progress slice, normalized over runnable phases), ``run`` (callable(set_progress) -> result dict with to_tag/reload_required/message, raises on failure; None = skipped) and ``skip_reason`` / ``failure_message``. A failing phase aborts the chain: later phases are marked skipped (reason "aborted") and the job goes to error, keeping the reload_required and messages of already-succeeded phases so a partial success stays visible."""
     runnable = [p for p in phases if p.get("run") is not None]
     total_weight = sum(float(p.get("weight") or 1.0) for p in runnable) or 1.0
@@ -581,6 +587,8 @@ def run_chained_update(phases: list[dict], *, job: dict, job_lock: threading.Loc
             result = phase["run"](set_progress) or {}
         except Exception as exc:
             failure = phase.get("failure_message") or f"{name} update failed."
+            # Recovery runs before the terminal state: pollers stop and resync as soon as they see it.
+            note = on_failure() if on_failure is not None else None
             if phase.get("affects_job_reload", True):
                 reload_required = reload_required or bool(getattr(exc, "reload_required", False))
             with job_lock:
@@ -591,7 +599,7 @@ def run_chained_update(phases: list[dict], *, job: dict, job_lock: threading.Loc
                 # A partial success keeps its messages and reload_required so the caller sees the earlier phase did land.
                 job.update(
                     state = JOB_ERROR,
-                    message = " ".join(done_messages + [failure]),
+                    message = " ".join(done_messages + [failure] + ([note] if note else [])),
                     to_tag = primary_to_tag,
                     error = str(exc),
                     finished_at = utcnow(),

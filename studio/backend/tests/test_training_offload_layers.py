@@ -232,6 +232,15 @@ def test_a_fixed_count_on_several_gpus_waits_for_peft():
     assert _trainer(8, 2)._offload_load_kwargs("sequential")["offload_layers"] == 8
 
 
+def test_a_ddp_rank_loads_a_fixed_count_to_host_like_its_peers(monkeypatch):
+    # Rank 0 keeps the run's gpu_ids (an unsloth_balanced map) while the other ranks get "sequential"; Core pins
+    # either to the rank's own card, so every rank loads the same layers to host RAM.
+    from core.training import parallel_launch
+    monkeypatch.setattr(parallel_launch, "is_multi_process", lambda: True)
+    for device_map in ("unsloth_balanced", "balanced", "sequential"):
+        assert _trainer(8, 2)._offload_load_kwargs(device_map)["offload_layers"] == 8
+
+
 def test_every_offload_capable_load_path_passes_the_kwargs():
     import inspect
     from core.training import trainer

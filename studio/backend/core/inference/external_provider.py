@@ -104,9 +104,15 @@ _CATALOG_WINDOW_PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
 _SERVED_WINDOW_TTL_S = 60.0
 _SERVED_WINDOW_TIMEOUT_S = 5.0
 _GEMINI_MAX_MODEL_PAGES = 20
+# These reject thinkingLevel "minimal".
 _GEMINI_RESTRICTED_GENERATION = re.compile(
     r"^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
 )
+# Known to 400 "Penalty is not enabled for this model"; others learn it via _gemini_penalty_refused.
+_GEMINI_NO_PRESENCE_PENALTY = re.compile(
+    r"^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
+)
+_gemini_penalty_refused: set[str] = set()
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
@@ -1187,6 +1193,29 @@ async def _stream_post_with_compat_fallbacks(
             else:
                 yield response
                 return
+
+
+@contextlib.asynccontextmanager
+async def _gemini_stream_post(
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
+):
+    """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
+    async with http.stream("POST", url, json = body, **kwargs) as response:
+        gen_config = body.get("generationConfig") or {}
+        if response.status_code != 400 or "presencePenalty" not in gen_config:
+            yield response
+            return
+        error_text = (await response.aread()).decode("utf-8", errors = "replace")
+        if "Penalty is not enabled" not in error_text:
+            yield response
+            return
+    _gemini_penalty_refused.add(model_lc)
+    logger.info("Gemini refused presencePenalty for %s; retrying without it", model_lc)
+    retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
+    async with http.stream(
+        "POST", url, json = {**body, "generationConfig": retry_config}, **kwargs
+    ) as response:
+        yield response
 
 
 _OPENROUTER_CATALOG_TTL_S = 3600.0
@@ -4672,6 +4701,9 @@ class ExternalProviderClient:
 
         model_lc = model.lower()
         restricted_generation = bool(_GEMINI_RESTRICTED_GENERATION.match(model_lc))
+        omit_presence_penalty = (
+            bool(_GEMINI_NO_PRESENCE_PENALTY.match(model_lc)) or model_lc in _gemini_penalty_refused
+        )
         gen_config: dict[str, Any] = {}
         if temperature is not None:
             gen_config["temperature"] = temperature
@@ -4679,7 +4711,7 @@ class ExternalProviderClient:
             gen_config["topP"] = top_p
         if top_k is not None and top_k > 0:
             gen_config["topK"] = top_k
-        if presence_penalty and not restricted_generation:
+        if presence_penalty and not omit_presence_penalty:
             gen_config["presencePenalty"] = presence_penalty
         if max_tokens is not None:
             gen_config["maxOutputTokens"] = (
@@ -5137,10 +5169,11 @@ class ExternalProviderClient:
         last_code_exec_result_text: str = ""
 
         try:
-            async with _client().stream(
-                "POST",
+            async with _gemini_stream_post(
+                _client(),
                 url,
-                json = body,
+                body,
+                model_lc,
                 headers = self._auth_headers(),
                 timeout = self._stream_timeout,
             ) as response:
@@ -7753,6 +7786,25 @@ class ExternalProviderClient:
                 return _positive_int(entry.get("context_length"))
         return None
 
+    async def _read_lmstudio_loaded_window(self, model: str) -> Optional[int]:
+        response = await _client().get(
+            _native_server_path(self.base_url, "/api/v1/models"),
+            headers = self._auth_headers(),
+            timeout = _SERVED_WINDOW_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        body = response.json()
+        listed = body.get("models") if isinstance(body, dict) else None
+        for entry in listed if isinstance(listed, list) else []:
+            instances = entry.get("loaded_instances") if isinstance(entry, dict) else None
+            for instance in instances if isinstance(instances, list) else []:
+                if isinstance(instance, dict) and instance.get("id") == model:
+                    config = instance.get("config")
+                    return _positive_int(
+                        config.get("context_length") if isinstance(config, dict) else None
+                    )
+        return None
+
     async def load_ollama_window(self, model: str) -> Optional[int]:
         response = await _client().post(
             _native_server_path(self.base_url, "/api/generate"),
@@ -7780,6 +7832,8 @@ class ExternalProviderClient:
         if window is None and isinstance(parent, str) and parent in by_id:
             # vLLM and SGLang LoRA adapters use their base model's context window.
             window = _reported_window(by_id[parent])
+        if window is None and entry.get("owned_by") == "organization_owner":
+            return await self._read_lmstudio_loaded_window(model)
         if window is not None or entry.get("owned_by") != "llamacpp":
             return window
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.

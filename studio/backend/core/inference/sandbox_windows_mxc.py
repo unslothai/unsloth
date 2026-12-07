@@ -8,8 +8,10 @@ from dataclasses import replace
 import hashlib
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 from . import mxc_adapter, mxc_drive_alias, mxc_policy, mxc_probe, mxc_read_grants, mxc_runtime
 from .os_sandbox import (
@@ -157,7 +159,18 @@ def capability_snapshot(
 def prepare(plan, capability):
     lease, alias_limitations = _workdir_alias(plan)
     grant_lease = None
+    call_temp = None
     try:
+        if plan.private_temp_dir is not None:
+            # Fresh per call: the reused project scratch also serves unconfined calls, whose links would fail the scans.
+            call_temp = tempfile.mkdtemp(
+                prefix = "project-tool-", dir = os.path.dirname(plan.private_temp_dir)
+            )
+            plan = replace(
+                plan,
+                private_temp_dir = call_temp,
+                env = {**plan.env, "TEMP": call_temp, "TMP": call_temp, "TMPDIR": call_temp},
+            )
         # Before the request is built, so a revocation racing this launch either finishes first or waits.
         grant_lease, tried = mxc_read_grants.hold_before_build()
         request = (
@@ -171,6 +184,8 @@ def prepare(plan, capability):
             lease.release()
         if grant_lease is not None:
             grant_lease.release()
+        if call_temp is not None:
+            shutil.rmtree(call_temp, ignore_errors = True)
         raise SandboxBuildError(f"Windows MXC policy construction failed: {exc}") from exc
     launch_limitations = tuple(request.get("launchLimitations", ())) + alias_limitations
     record = _record(
@@ -205,6 +220,8 @@ def prepare(plan, capability):
         launch_limitations = launch_limitations,
         egress_proxy = "mxc-egress-rules" if request.get("egressRules") else None,
     )
+    if call_temp is not None:
+        prepared.cleanup_callbacks.append(lambda: shutil.rmtree(call_temp, ignore_errors = True))
     if grant_lease is not None:
         # Appended first so it runs last (LIFO): the grants outlive the workload that may use them.
         prepared.cleanup_callbacks.append(grant_lease.release)

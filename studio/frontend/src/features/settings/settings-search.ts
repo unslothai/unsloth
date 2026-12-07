@@ -270,10 +270,15 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.archivedAudio",
     "settings.data.uploadedFiles",
     "settings.library.dataStorage",
-    "settings.chat.exportHistory",
-    "settings.chat.exportConversations",
-    "settings.chat.importChats",
     "settings.chat.clearAllChats",
+  ],
+  "import-export": [
+    "settings.importExport.title",
+    "settings.importExport.keepInSync",
+    "settings.chat.importChats",
+    "settings.chat.exportHistory",
+    "settings.importExport.exportChoose",
+    "settings.data.fineTuneExport",
   ],
   knowledge: [],
   "api-keys": [
