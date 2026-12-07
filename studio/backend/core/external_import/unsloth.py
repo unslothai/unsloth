@@ -122,7 +122,12 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         ).fetchall()
     messages = []
     for row in rows:
-        message = studio_db._chat_message_from_row(row)
+        # A copy belongs to no run of this install, like a fork or a restored backup.
+        data = dict(row)
+        data["content_json"], data["metadata_json"] = studio_db._detach_research_message_json(
+            data["content_json"], data["metadata_json"]
+        )
+        message = studio_db._chat_message_from_row(data)
         messages.append(
             {
                 **message,
@@ -142,6 +147,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         ),
         messages = messages,
         thread = {k: thread[k] for k in ("modelType", "modelId", "modelGgufVariant", "archived")},
+        by_time = True,
     )
 
 

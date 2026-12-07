@@ -74,6 +74,8 @@ class Transcript:
     reread: frozenset[str] = frozenset()
     # {older revision: index after its n-th turn}; resuming at turns would re-send edited ones.
     earlier: dict[str, list[int]] = field(default_factory = dict)
+    # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
+    by_time: bool = False
 
 
 @dataclass(frozen = True)
@@ -343,7 +345,9 @@ def _pending_messages(
         # No rows and no mark = shell thread from an interrupted import.
         return [] if stored else list(transcript.messages)
     turns, revision = mark
-    if revision == transcript.revision:
+    if transcript.by_time:
+        pending = [m for m in transcript.messages if m["createdAt"] > turns]
+    elif revision == transcript.revision:
         pending = transcript.messages[turns:]
     elif revision in transcript.earlier:
         ends = transcript.earlier[revision]
@@ -459,7 +463,9 @@ def _import_session(
     mark = studio_db.ExternalImportMark(
         source = source.key,
         session_id = session_id,
-        turns = len(transcript.messages),
+        turns = max(m["createdAt"] for m in transcript.messages)
+        if transcript.by_time
+        else len(transcript.messages),
         revision = transcript.revision,
     )
     if pending:
