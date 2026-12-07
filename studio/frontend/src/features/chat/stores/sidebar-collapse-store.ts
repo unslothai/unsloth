@@ -9,8 +9,7 @@ interface SidebarCollapseState {
   setOpen: (key: string, open: boolean) => void;
 }
 
-// This is local UI state. The unsloth prefix lets the existing browser
-// account transition clear it when switching to another account.
+// The unsloth_ prefix makes the browser account transition clear it.
 export const useSidebarCollapseStore = create<SidebarCollapseState>()(
   persist(
     (set, get) => ({

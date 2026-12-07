@@ -2033,13 +2033,14 @@ export function AppSidebar() {
     setProjectPageLimit((count) => count + SIDEBAR_PAGE_SIZE);
   }, []);
   // Default expanded; the row toggles this. Show-more reveals chats past the limit.
-  const collapsedProjectIds = useMemo(
-    () => {
-      const prefix = projectOrderScope("");
-      return new Set(collapsedKeys.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)));
-    },
-    [collapsedKeys],
-  );
+  const collapsedProjectIds = useMemo(() => {
+    const prefix = projectOrderScope("");
+    return new Set(
+      collapsedKeys
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length)),
+    );
+  }, [collapsedKeys]);
   const [expandedChatProjectIds, setExpandedChatProjectIds] = useState<
     Set<string>
   >(() => new Set());

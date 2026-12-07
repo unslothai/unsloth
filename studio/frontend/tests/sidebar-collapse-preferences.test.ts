@@ -39,7 +39,6 @@ test("sidebar sections and folders retain independent collapse choices on reload
   );
   assert.deepEqual(reloaded.getState().collapsedKeys, ["recents", "project:demo", "section:demo"]);
 
-  // A cleared preference returns to the expanded default.
   reloaded.persist.clearStorage();
   await reloaded.persist.rehydrate();
   assert.deepEqual(reloaded.getState().collapsedKeys, []);
