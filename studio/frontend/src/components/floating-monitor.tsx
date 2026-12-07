@@ -258,7 +258,14 @@ function initialScale(): number {
     return clampMonitorScale(stored);
   }
   const width = readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth);
-  return width === null ? 1 : clampMonitorScale(width / MONITOR_RESIZE.defaultWidth());
+  if (width === null) {
+    return 1;
+  }
+  // Only the scale is kept from here on: the width follows it through CSS.
+  const scale = clampMonitorScale(width / MONITOR_RESIZE.defaultWidth());
+  storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scale);
+  storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth, null);
+  return scale;
 }
 
 interface FloatingMonitorPanelProps {
@@ -361,14 +368,18 @@ function FloatingMonitorPanel({
   }
 
   function endResize(event: PointerEvent<HTMLElement>) {
-    if (gestureRef.current) {
-      storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scaleRef.current);
-    }
+    const scaled = gestureRef.current !== null;
     gestureRef.current = null;
     if (scrollRef.current) {
       scrollRef.current.style.overflowY = "";
     }
     finishResize(event);
+    if (scaled) {
+      storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scaleRef.current);
+      // A stored pixel width is clamped on restore by limits that ignore the Interface scale,
+      // which would part it from the stored scale. The scaled w-64 gives the same width.
+      resetWidth();
+    }
   }
 
   function resetSize() {

@@ -91,7 +91,11 @@ test("every edge makes the card bigger or smaller: nothing stretches it", () => 
   assert.match(begin, /edges\.x !== 0\) \{/);
   assert.doesNotMatch(begin, /edges\.y/);
   assert.doesNotMatch(monitor, /edge: "n"|edge: "s"|minHeight: contentMinHeight/);
-  assert.match(monitor, /width === null \? 1 : clampMonitorScale\(width \/ MONITOR_RESIZE\.defaultWidth\(\)\)/);
+  assert.match(monitor, /const scale = clampMonitorScale\(width \/ MONITOR_RESIZE\.defaultWidth\(\)\);/);
+  assert.match(monitor, /storeNumber\(FLOATING_PANEL_POSITION_KEYS\.liveMonitorWidth, null\);/);
+  // Only the scale is stored: a pixel width restored under fixed limits would part from it.
+  const end = monitor.slice(monitor.indexOf("function endResize("), monitor.indexOf("function resetSize("));
+  assert.match(end, /finishResize\(event\);\s*if \(scaled\) \{[\s\S]*resetWidth\(\);/);
 });
 
 test("the node is scaled before the hook measures it, so no frame clips the content into a scrollbar", () => {
