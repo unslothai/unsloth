@@ -33835,8 +33835,13 @@ async def _proxy_to_external_provider(
                     stream = payload.stream,
                     **{**_provider_kwargs, **overrides},
                 )
-                # Managed FastFlowLM reports its own speeds or none at all.
-                if payload.stream and managed is None:
+                # Managed FastFlowLM reports its own speeds or none at all; Anthropic's usage
+                # cannot separate thinking from the reply, so its speed is not measurable.
+                if (
+                    payload.stream
+                    and managed is None
+                    and not getattr(client, "folds_unseen_reasoning", False)
+                ):
                     lines = with_studio_timings(lines)
                 if not _heal_names:
                     return lines

@@ -1769,6 +1769,11 @@ class ExternalProviderClient:
                 return True
         return info.get("openai_compatible", True)
 
+    @property
+    def folds_unseen_reasoning(self) -> bool:
+        """Anthropic Messages usage counts hidden or summarized thinking with no reasoning split."""
+        return not self._is_openai_compatible() and self.provider_type != "gemini"
+
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],

@@ -301,6 +301,61 @@ def test_chat_proxy_stream_carries_studio_timings(monkeypatch):
     assert timings["predicted_n"] == 2 and timings["prompt_n"] == 12
 
 
+def test_anthropic_proxy_stream_has_no_studio_timings(monkeypatch):
+    from types import SimpleNamespace
+
+    import routes.inference as inference_route
+    from core.inference.api_monitor import ApiMonitor
+    from core.inference.external_provider import ExternalProviderClient
+    from models.inference import ChatCompletionRequest
+
+    async def translated(self, **_kwargs):
+        for line in _PROVIDER_SSE.split("\n\n"):
+            if line:
+                yield line
+
+    monkeypatch.setattr(ExternalProviderClient, "stream_chat_completion", translated)
+
+    async def run():
+        monkeypatch.setattr(inference_route, "api_monitor", ApiMonitor(max_entries = 3))
+        payload = ChatCompletionRequest(
+            messages = [{"role": "user", "content": "hi"}],
+            stream = True,
+            provider_type = "anthropic",
+            external_model = "claude-sonnet-5-5",
+            stream_options = {"include_usage": True},
+        )
+
+        async def disconnected():
+            return False
+
+        request = SimpleNamespace(
+            headers = {},
+            state = SimpleNamespace(skip_api_monitor = False),
+            url = SimpleNamespace(path = "/v1/chat/completions"),
+            method = "POST",
+            is_disconnected = disconnected,
+        )
+        response = await inference_route._proxy_to_external_provider(payload, request)
+        return [part async for part in response.body_iterator]
+
+    body = asyncio.run(run())
+    assert any('"usage"' in (p.decode() if isinstance(p, bytes) else p) for p in body)
+    assert _usage_timings(body) == []
+
+
+def test_only_the_anthropic_adapter_folds_unseen_reasoning():
+    from core.inference.external_provider import ExternalProviderClient
+
+    def folds(provider_type, base_url):
+        client = ExternalProviderClient(provider_type = provider_type, base_url = base_url, api_key = "k")
+        return client.folds_unseen_reasoning
+
+    assert folds("anthropic", "https://api.anthropic.com/v1")
+    assert not folds("openai", "https://api.openai.com/v1")
+    assert not folds("gemini", "https://generativelanguage.googleapis.com/v1beta")
+
+
 def test_tool_transport_stream_carries_studio_timings(monkeypatch):
     import threading
 
