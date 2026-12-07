@@ -266,7 +266,6 @@ def test_embedding_run_csv_train_with_jsonl_eval_upload(run_embedding, tmp_path)
 def test_embedding_total_steps_counts_the_partial_accumulation_window(
     run_embedding, monkeypatch, batch_size, accumulation, epochs, expected
 ):
-    # transformers steps the optimizer on the last, partial window of each epoch too.
     seen = {}
     create_callback = worker._create_embedding_progress_callback
 
