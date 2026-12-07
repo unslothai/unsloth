@@ -7,6 +7,7 @@ QAT trained the row as zeros (scale 1). The export writes zeros with scale 1; ev
 from __future__ import annotations
 
 import importlib.util
+import os
 
 import pytest
 import torch
@@ -147,7 +148,7 @@ def test_the_portable_fp8_export_writes_no_nan(tmp_path, monkeypatch):
     """_unsloth_save_torchao (save_method "torchao_fp8" / "portable_fp8", Studio's portable FP8) reloads the merged
     copy with Float8WeightOnlyConfig, which runs the same Float8Tensor.from_hp."""
     import unsloth.save as save
-    from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
+    from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(0)
     config = LlamaConfig(
@@ -173,9 +174,15 @@ def test_the_portable_fp8_export_writes_no_nan(tmp_path, monkeypatch):
         model, str(tmp_path / "out"), tokenizer, kind = "fp8", suffix = "torchao-fp8"
     )
 
-    reloaded = AutoModelForCausalLM.from_pretrained(out, dtype = torch.bfloat16)
-    weight = reloaded.model.layers[0].mlp.down_proj.weight
-    deq = weight.dequantize() if hasattr(weight, "dequantize") else weight
+    # Read the written tensors: transformers 4.57.6 cannot reload torchao 0.18's flattened fp8 safetensors.
+    from safetensors.torch import load_file
+
+    state = load_file(os.path.join(out, "model.safetensors"))
+    prefix = "model.layers.0.mlp.down_proj."
+    down = [v for k, v in state.items() if k.startswith(prefix)]
+    qdata = next(v for v in down if v.dtype == torch.float8_e4m3fn)
+    scale = next(v for v in down if v.dtype == torch.float32)
+    deq = qdata.float() * scale.reshape(-1, 1)
     assert torch.isfinite(deq).all(), f"row 5: {deq[5, :4]}"
     assert (deq[5] == 0).all()
-    assert torch.isfinite(reloaded(torch.tensor([[1, 2, 3]])).logits).all()
+    assert (scale.flatten()[torch.arange(scale.numel()) != 5] > 0).all()
