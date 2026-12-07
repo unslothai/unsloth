@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon on fused projections (q / k / v, gate / up, MLA kv_a, expert gate_up stacks) runs Newton-Schulz per block:
-the fused weight must step exactly as its separate sub-matrices would (float64 oracle)."""
-
 import importlib.util
 import os
 import types
@@ -99,7 +96,7 @@ def test_one_step_matches_float64_oracle_per_block():
     grad = _grads(shape, 1, seed = 3)[0]
     fused = torch.nn.Parameter(start.clone())
     _run([fused], [[grad]], fused_blocks = {id(fused): spec}, nesterov = False, weight_decay = 0.0)
-    # First step, nesterov off: momentum = 0.05 * grad; NS is scale invariant.
+    # NS is scale-invariant, so step 1's momentum scaling drops out.
     for s in spec[1]:
         block = grad[s]
         lr = 0.02 * 0.2 * max(block.shape) ** 0.5

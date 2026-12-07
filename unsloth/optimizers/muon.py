@@ -967,7 +967,6 @@ def _row_blocks(sizes):
 
 
 def _fused_spec(module, attr, weight, config):
-    """(axis, index slices) of the independent matrices fused in one weight, or None."""
     shape = tuple(weight.shape)
     get = lambda key, default = None: getattr(config, key, None) or default
     if attr == "qkv_proj" and weight.ndim == 2 and "phi" in type(module).__name__.lower():
@@ -979,10 +978,9 @@ def _fused_spec(module, attr, weight, config):
         dim = getattr(module, "head_dim", None) or get("head_dim") or get("hidden_size", 0) // heads
         sizes = (heads * dim, kv * dim, kv * dim)
     elif attr == "kv_a_proj_with_mqa" and weight.ndim == 2:
-        # MLA: rows [compressed kv latent | shared rope key].
         sizes = (get("kv_lora_rank", 0), get("qk_rope_head_dim", 0))
     elif attr == "gate_up_proj" and weight.ndim == 2:
-        # Dense MLP: rows [gate | up] (chunk(2) of the output).
+        # Dense MLP: gate / up are contiguous halves (chunk(2)).
         if shape[0] % 2:
             return None
         sizes = (shape[0] // 2, shape[0] // 2)
@@ -1014,8 +1012,7 @@ _FUSED_ATTRS = ("qkv_proj", "gate_up_proj", "kv_a_proj_with_mqa")
 
 
 def fused_blocks_for(model):
-    """{id(weight): (axis, slices)} for fused projections (Phi-3 qkv_proj, gate_up_proj MLPs and expert stacks, MLA
-    kv_a_proj_with_mqa): Muon orthogonalizes each block on its own, as for the unfused model."""
+    """{id(weight): (axis, slices)} for fused projections, whose blocks Muon orthogonalizes separately."""
     root = getattr(model, "config", None)
     root = root.get_text_config() if hasattr(root, "get_text_config") else root
     blocks = {}
@@ -1094,7 +1091,6 @@ class UnslothMuon(torch.optim.Optimizer):
         self.distributed_ns = bool(distributed_ns)
         self.process_group = process_group
         self.momentum_8bit = bool(momentum_8bit)
-        # Fused projections: Newton-Schulz per block (q / k / v, gate / up); split_fused = False keeps whole.
         self.fused_blocks = dict(fused_blocks or {}) if split_fused else {}
         self._ns_replicated = {}
         muon_defaults = {
@@ -1528,8 +1524,7 @@ class UnslothMuon(torch.optim.Optimizer):
             self._ns_apply(c, self._ns_chunk(c, ns), apply)
 
     def _split_fused(self, params, grads, bufs, sr_steps):
-        """Fused weights become one view per block (weight, grad and momentum), so Newton-Schulz, the lr shape scale
-        and the update run per block. Weight views are cached: stable ids keep the CUDA graph and replica caches."""
+        """Per-block views of fused weights, cached so ids stay stable for CUDA graphs and replicas."""
         cache = self.__dict__.setdefault("_fused_views", {})
         out = ([], [], [], [], [])
         for p, g, buf in zip(params, grads, bufs):
@@ -1545,7 +1540,7 @@ class UnslothMuon(torch.optim.Optimizer):
                     )
                 views = hit[2]
                 if id(p) in sr_steps and not all(v.is_contiguous() for v in views):
-                    views = None  # stochastic rounding writes flat contiguous spans
+                    views = None  # stochastic rounding needs contiguous spans
             if views is None:
                 for row, t in zip(out, (p, g, buf, p, 0)):
                     row.append(t)
