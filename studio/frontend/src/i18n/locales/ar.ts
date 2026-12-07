@@ -131,6 +131,10 @@ export const ar = {
     removeFromMessage: "إزالة من الرسالة",
   },
   browser: {
+    lanGrant: {
+      title: "هل تسمح بموقع الشبكة الخاصة هذا؟",
+      description: "يمكن لاستخدام المتصفح قراءة {origin} والتفاعل معه في علامة التبويب هذه. ينتهي الوصول عند مغادرة الموقع أو إغلاق علامة التبويب.",
+    },
     drafts: {
       title: "إلغاء تحميل صفحة تحتوي على نص مُدخل؟",
       description: "للحفاظ على سرعة استجابة الدردشة، يستمر تشغيل ثلاث صفحات مخفية فقط تحتوي على نص مُدخل. ستؤدي المتابعة إلى إلغاء تحميل {pages}، وقد يُفقد النص غير المحفوظ. يعيدك الإلغاء إلى علامة التبويب السابقة.",
@@ -756,7 +760,6 @@ export const ar = {
     copyFailed: "تعذّر نسخ الأمر",
     copiedRunIt: "تم نسخ الأمر. شغّله في طرفية على الكمبيوتر الذي يشغّل Unsloth، ثم بدّل إلى عالٍ.",
     ownerOnly: "لا يمكن تثبيته إلا للمالك، من الكمبيوتر الذي يشغّل Unsloth.",
-    windowsNote: "يحتاج إلى خطوة مسؤول بعد كل إعادة تشغيل. MXC معاينة وليس حدًا أمنيًا.",
     running: "جارٍ الإعداد. وافق على طلب كلمة المرور أو المسؤول على الكمبيوتر الذي يشغّل Unsloth…",
     succeeded: "وضع حماية نظام التشغيل جاهز. تم تفعيل المستوى العالي.",
     stillUnavailable: "اكتمل الإعداد، لكن وضع حماية نظام التشغيل لا يجتاز الفحص بعد.",
@@ -1414,7 +1417,7 @@ export const ar = {
       apiKeys: "API",
       remoteLan: "الوصول عن بُعد والشبكة المحلية",
       about: "حول",
-      data: "البيانات",
+      data: "البيانات والأرشيف",
       knowledge: "المعرفة",
       agents: "الوكلاء",
       debugging: "السجلات",
@@ -2845,6 +2848,14 @@ export const ar = {
         autoOpenDescription: "يفتح لوحة صغيرة عند وصول حركة مرور إلى API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "حمل المعالج على جميع الأنوية.",
+        ramHint: "ذاكرة النظام المستخدمة من الإجمالي.",
+        swapHint: "ذاكرة نُقلت إلى القرص بسبب نقص الذاكرة. الاستخدام الكثيف يبطئ النماذج.",
+        vramHint: "ذاكرة بطاقة الرسوميات المستخدمة من الإجمالي.",
+        gpuLoadHint: "مدى انشغال بطاقة الرسوميات.",
+        temperatureHint: "حرارة بطاقة الرسوميات. تتباطأ البطاقة عند ارتفاع حرارتها.",
+        powerHint: "الطاقة التي تسحبها بطاقة الرسوميات من حدّها الأقصى.",
         disk: "القرص",
         modelsDisk: "قرص النماذج",
         vram: "VRAM",
@@ -3518,6 +3529,16 @@ export const ar = {
       sourceUpdated: "تمت إضافة {count} رسالة جديدة من {source}.",
       sourceUpToDate: "محادثات {source} محدَّثة بالفعل.",
       importedSourcePartial: "تعذّر استيراد بعض محادثات {source}.",
+      importFromUnsloth: "الاستيراد من تثبيت Unsloth آخر",
+      importFromUnslothDescription:
+        "ادمج المحادثات والمشاريع من تثبيت Unsloth آخر، مثل تثبيت أقدم أو نسخة من حاسوب آخر.",
+      importFromUnslothDialogDescription:
+        "تُنسخ المحادثات والمشاريع إلى جانب ما لديك. إعادة استيراد المجلد نفسه تضيف الجديد فقط.",
+      importFromUnslothFolder: "مجلد Unsloth",
+      importFromUnslothFolderHint:
+        "المجلد الذي يحتوي على studio.db، وعادةً يكون .unsloth/studio في المجلد الرئيسي للتثبيت الآخر.",
+      importFromUnslothFound: "عُثر عليه على هذا الحاسوب",
+      importFromUnslothChatCount: "{count} محادثة",
       clearHistory: "مسح سجل المحادثات",
       clearHistoryDescription: "حذف سجل المحادثات من هذا الجهاز.",
       clearAction: "مسح",
@@ -3632,7 +3653,7 @@ export const ar = {
         deleteArchivedWarning: "سيتم حذف المحادثات المؤرشفة ({count}) ورسائلها نهائيًا. لا يمكن التراجع عن هذا الإجراء.",
         deleting: "جارٍ الحذف...",
       },
-      title: "البيانات",
+      title: "البيانات والأرشيف",
       backToData: "العودة إلى البيانات",
       exportFailed: "تعذّر تصدير المحادثات",
       description:
@@ -4259,6 +4280,7 @@ export const ar = {
       advancedSettings: "الإعدادات المتقدمة",
       defaultAdvancedSettings: "الإعدادات الافتراضية",
       nonDefaultAdvancedSettings: "{count} غير افتراضي",
+      ggufQuant: "تكميم GGUF",
     },
     datasetPicker: {
       noun: "مجموعات البيانات",
@@ -4591,6 +4613,8 @@ export const ar = {
       drafterDraftSteps: "رموز المسودة",
       maxSteps: "الحد الأقصى للخطوات",
       epochs: "الحقب (Epochs)",
+      modelDefaultsReplacedEdits:
+        "تم تطبيق الإعدادات الموصى بها لـ {model}. تم استبدال: {fields}.",
       useMaxSteps: "استخدام الحد الأقصى للخطوات",
       useEpochs: "استخدام الحقب",
       stepGuidancePass: "حوالي {steps} خطوة تعني مرورًا واحدًا على صفوفك البالغة {rows} بدفعة فعلية قدرها {batch}.",
@@ -4699,6 +4723,8 @@ export const ar = {
       loraBasePrecisionTooltip: "يُكمّم أوزان القاعدة المجمّدة أثناء تحميل النموذج بدقة 16 بت، بدلاً من QLoRA بدقة 4 بت. يحتفظ FP8 LoRA بقاعدة 16 بت وينفّذ ضرب المصفوفات بدقة FP8 (NVIDIA L4 / RTX 40 أو أحدث). يخزّن FP8 وFP8 block الأوزان بدقة FP8 (H100 أو أحدث). يخزّنها NVFP4 وMXFP4 في 4 بت. لـ LoRA فقط؛ ويُوقف QAT.",
       qatScheme: "QAT",
       qatSchemeTooltip: "التدريب المراعي للتكميم: يحاكي صيغة التكميم هذه أثناء التدريب كي يبقى النموذج دقيقاً بعد تصديره بها. يتدرّب على قاعدة 16 بت، لذا يستهلك ذاكرة VRAM أكثر من QLoRA.",
+      fullFinetuningPrecision: "دقة الضبط الدقيق الكامل",
+      fullFinetuningPrecisionTooltip: "للضبط الدقيق الكامل فقط. يشغّل INT8 معظم عمليات ضرب المصفوفات في الطبقات الخطية بدقة INT8 بدلًا من 16 بت؛ وتبقى الأوزان والمحسِّن والنموذج المحفوظ بدقة 16 بت ولا يتغير استهلاك الذاكرة. قيس أسرع بنحو 1.3x لكل خطوة على RTX 3090 وRTX 5090 مع خسارة تقييم في حدود 0.2% تقريبًا؛ ولم تُقَس وحدات GPU الأخرى بعد. أكثر فائدة على وحدات GPU التي لا تدعم FP8 مثل RTX 30. NVIDIA فقط؛ يوقف QAT.",
       precisionDefault: "افتراضي",
       offloadOptimizerState: "نقل حالة المُحسِّن إلى الذاكرة",
       offloadOptimizerStateTooltip: "يحتفظ بحالة المُحسِّن في ذاكرة النظام وينقلها إلى وحدة GPU في كل خطوة. يحرر معظم ذاكرة VRAM التي يستخدمها المُحسِّن، وهو أكثر فائدة في الضبط الدقيق الكامل. يستخدم المزيد من ذاكرة النظام ويجعل كل خطوة أبطأ قليلاً.",
@@ -5081,6 +5107,8 @@ export const ar = {
     sectionBundled: "مضمّنة",
     sectionBundledHint: "تأتي مع Unsloth. للقراءة فقط.",
     linked: "رابط",
+    agentOnly: "للوكيل فقط",
+    agentOnlyHint: "user-invocable: false. يمكن للنموذج تحميل هذه المهارة، لكنها لا تظهر في قائمة @.",
     discardTitle: "هل تريد تجاهل التغييرات؟",
     discardDescription: "ستُفقد التعديلات غير المحفوظة على {name}.",
     discard: "تجاهل",
@@ -5862,7 +5890,8 @@ export const ar = {
     monitor: {
       dragHandleLabel: "انقل شاشة المراقبة المباشرة. مفاتيح الأسهم تحركها قليلًا، والنقر المزدوج يعيدها إلى مكانها.",
       reconnecting: "جارٍ إعادة الاتصال...",
-      resizeHint: "اسحب جانبًا أو زاوية لتغيير العرض. انقر نقرًا مزدوجًا لإعادته.",
+      dragHint: "اسحب للتحريك. انقر نقرًا مزدوجًا لإعادة الموضع.",
+      resizeHint: "اسحب جانبًا أو زاوية لتغيير الحجم. انقر نقرًا مزدوجًا لإعادته.",
     },
   },
   projectsPage: {

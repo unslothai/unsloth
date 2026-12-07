@@ -632,7 +632,8 @@ _SHAPES_NOTE = (
 
 _PACKED_STOCK_NOTE = (
     "Unsloth: packed / padding-free rows run each transformer block uncompiled; only unpacked "
-    "batches use the compiled blocks."
+    "batches use the compiled blocks. Without flash varlen (T4, V100), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
+    "compiles them too (faster on small models; can raise peak memory)."
 )
 
 
@@ -1044,6 +1045,32 @@ class _CloneGrad(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         return grad.clone()
+
+
+# The grad-mode view must carry these dim markings, or a later marked input fails a guard.
+_DIM_MARK_ATTRS = (
+    "_dynamo_dynamic_indices",
+    "_dynamo_weak_dynamic_indices",
+    "_dynamo_unbacked_indices",
+    "_dynamo_strict_unbacked_indices",
+    "_dynamo_static_indices",
+    "_dynamo_dynamic_range",
+    "_dynamo_hint_overrides",
+    "_dynamo_shape_ids",
+    "_dynamo_unbacked_bounds",
+    "_specialize_on",
+    "_has_dynamo_dim_marking",
+)
+
+
+def _clone_grad(x, clone = True):
+    # Always a view: Dynamo guards a view's base, so a plain input after a view recompiles.
+    out = _CloneGrad.apply(x) if clone else x.view_as(x)
+    for name in _DIM_MARK_ATTRS:
+        value = getattr(x, name, None)
+        if value is not None:
+            setattr(out, name, value.copy() if hasattr(value, "copy") else value)
+    return out
 
 
 def _clone_outputs(out):
@@ -2459,6 +2486,9 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         weight = named.get("weight", kwargs.get("weight"))
         bias = named.get("bias", kwargs.get("bias"))
         activation = named.get("activation", kwargs.get("activation"))
+        # Qwen4's PLE short conv shares this global and passes dilation = ngram_size; the fused op is dilation 1 only.
+        dilation = kwargs.get("dilation")
+        dilation = 1 if dilation is None else dilation
         if (
             _IN_BLOCK[0]
             and torch.compiler.is_compiling()
@@ -2467,17 +2497,22 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and weight is not None
             and weight.dim() == 2
             and activation in (None, "silu", "swish")
+            and type(dilation) is int
+            and dilation >= 1
             and all(kwargs.get(key) is None for key in ("seq_idx", "cu_seqlens", "initial_states"))
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
-            if conv_op_ready(hidden_states, weight, bias, activation):
+            if dilation == 1 and conv_op_ready(hidden_states, weight, bias, activation):
                 _count_at_trace(_count_conv_op)
                 return torch.ops.unsloth.gdn_causal_conv1d(
                     hidden_states.transpose(1, 2), weight, activation is not None
                 ).transpose(1, 2)
             _count_at_trace(_count_conv_torch)
-            out = depthwise_conv(hidden_states, weight)
+            if dilation == 1:
+                out = depthwise_conv(hidden_states, weight)
+            else:
+                out = depthwise_conv(hidden_states, weight, dilation)
             if bias is not None:
                 out = out + bias[:, None]
             if activation is not None:
@@ -3804,14 +3839,15 @@ def _wrap(
         _param_grads_out_of_pool(self)
         device = hidden_states.device.index
         if _pool_outputs_stay_valid(self, hidden_states):
-            if _input_grad_must_leave_pool(hidden_states):
-                # Leaf .grad outlives the generation; checkpoint backward recomputes first.
-                hidden_states = _CloneGrad.apply(hidden_states)
+            if hidden_states.requires_grad:
+                hidden_states = _clone_grad(
+                    hidden_states, clone = _input_grad_must_leave_pool(hidden_states)
+                )
             return _note_kept_backward(
                 _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
             )
         if hidden_states.requires_grad and torch.is_grad_enabled():
-            hidden_states = _CloneGrad.apply(hidden_states)
+            hidden_states = _clone_grad(hidden_states)
         return _clone_outputs(
             _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
         )

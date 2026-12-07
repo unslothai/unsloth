@@ -192,6 +192,7 @@ def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_m
 def _run_instructions(task: dict, now_ms: int) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
+    from utils.device_sync_settings import get_client_preferences
 
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
@@ -200,9 +201,18 @@ def _run_instructions(task: dict, now_ms: int) -> str:
     # Read as Chat does: a snapshot or prompt of the wrong type is absent.
     chat_settings = chat_settings if isinstance(chat_settings, dict) else {}
     chat_prompt = chat_settings.get("systemPrompt")
+    global_prompt = get_client_preferences().get("globalSystemPrompt")
+    global_prompt = global_prompt if isinstance(global_prompt, dict) else {}
+    global_text = global_prompt.get("systemPrompt")
     parts = [
         f"<agents_md>\n{agents_md}\n</agents_md>" if agents_md else "",
         f"<project_instructions>\n{instructions}\n</project_instructions>" if instructions else "",
+        _resolve_prompt_variables(
+            global_text if isinstance(global_text, str) else "",
+            global_prompt.get("systemVariables"),
+            task,
+            now_ms,
+        ).strip(),
         _resolve_prompt_variables(
             chat_prompt if isinstance(chat_prompt, str) else "",
             chat_settings.get("systemVariables"),

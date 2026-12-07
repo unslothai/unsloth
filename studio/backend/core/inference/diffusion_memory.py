@@ -1551,18 +1551,22 @@ def _cuda_memory(backend: str) -> tuple[Optional[int], Optional[int], str]:
     return _cuda_memory_reading(backend)[:3]
 
 
-def _cuda_memory_reading(backend: str) -> tuple[Optional[int], Optional[int], str, Optional[str]]:
+def _cuda_memory_reading(
+    backend: str, *, ordinal: Optional[int] = None
+) -> tuple[Optional[int], Optional[int], str, Optional[str]]:
     try:
         import torch
 
         # Not torch.cuda.mem_get_info: ROCm over-reports free memory on Linux and Windows.
         from utils.hardware import trusted_mem_get_info
 
-        free, total = trusted_mem_get_info()
+        free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
         kind = "discrete_vram"
         try:
             # Current device, not 0: mem_get_info reports the current one.
-            props = torch.cuda.get_device_properties(torch.cuda.current_device())
+            props = torch.cuda.get_device_properties(
+                torch.cuda.current_device() if ordinal is None else ordinal
+            )
             if bool(getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
                 kind = "unified_memory"  # e.g. Jetson / integrated SoC
         except Exception:
@@ -2278,12 +2282,12 @@ def _planner_reserve_mib(memory: DeviceMemory, base: int) -> int:
     )
 
 
-def _safe_device_budget_mib(memory: DeviceMemory) -> Optional[int]:
+def _safe_device_budget_mib(memory: DeviceMemory, *, free_adjustment_mib: int = 0) -> Optional[int]:
     """Free memory minus headroom for fragmentation and other tenants; None if free is unknown."""
     if memory.free_mib is None:
         return None
     base = memory.total_mib or memory.free_mib
-    return max(0, int(memory.free_mib) - _planner_reserve_mib(memory, base))
+    return max(0, int(memory.free_mib) + free_adjustment_mib - _planner_reserve_mib(memory, base))
 
 
 def _fast_device_budget_mib(memory: DeviceMemory) -> Optional[int]:

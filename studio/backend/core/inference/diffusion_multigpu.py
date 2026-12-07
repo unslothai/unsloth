@@ -1887,9 +1887,7 @@ _ALTERNATIVE_LABELS = {
 
 
 def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) -> Optional[str]:
-    """Why a replica would not split the unguided default request by tokens (diffusion_sequence_parallel), or None.
-    Only joint-sequence classes (FLUX.2) take a replica for it, and only when the default request's own size (image
-    plus text tokens, recorded at load) clears the threshold: an unknown size keeps the other layouts."""
+    """Why a replica would not split the unguided default request by tokens (diffusion_sequence_parallel), or None."""
     from . import diffusion_sequence_parallel as sp
 
     name = type(denoiser).__name__
@@ -1897,7 +1895,7 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
         return f"{sp.SP_ENV}=0"
     if sp.read_plan(type(denoiser)) is None:
         return f"{name} has no checked sequence-parallel plan"
-    if name not in sp.SP_JOINT_PREFIX:
+    if not sp.joint_sequence(name):
         return f"{name} takes a replica for guided steps only"
     # Speed optims run before placement: a compiled denoiser is already visible here, and every call refuses the split.
     from .diffusion_cfg_batch import compiled_denoiser, per_call_scaled
@@ -1920,7 +1918,7 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
 def _note_split_floor(denoiser: Any, selection: Any, partner: Any) -> str:
     from . import diffusion_sequence_parallel as sp
     try:
-        if type(denoiser).__name__ not in sp.SP_JOINT_PREFIX or sp.mode() == "off":
+        if not sp.joint_sequence(type(denoiser).__name__) or sp.mode() == "off":
             return ""
         if sp.read_plan(type(denoiser)) is None:
             return ""
@@ -4761,6 +4759,8 @@ class CfgParallelRouter:
             "replica_failures": 0,
             "batch_splits": 0,
             "batch_split_skip": None,
+            # paired rows (flux3_rows_pair_render) the cards could not split: each row ran alone on the source
+            "rows_alone_steps": 0,
             "sequence_splits": 0,
             "sequence_split_skip": None,
             "sequence_split_released": None,
@@ -4771,6 +4771,9 @@ class CfgParallelRouter:
         self._split_skip_logged: Optional[str] = None
         # the last render ran one call per step (no guidance branches): a batch can split from its first step
         self.last_render_single = False
+        # inside flux3_rows_pair_render: this call's two rows are two single renders, one per card from the first
+        # step, and never one batch of two on one card
+        self.rows_paired = False
         # source prefix-KV cache id -> (source cache, the tensors it held when copied, the replica's copy)
         self.kv_mirrors: dict[int, tuple[Any, list, Any]] = {}
         self.kv_declined: dict[int, tuple[Any, list]] = {}
@@ -4914,6 +4917,10 @@ class CfgParallelRouter:
             # Disabled: no branch state to keep. A render that must run eager while its compile is in flight, or the
             # background compile thread itself replaying recorded inputs: both branches stay on the source, which
             # keeps that render bit-identical to an eager one and leaves the router's per-render state untouched.
+            if self.rows_paired and self.disabled_reason is not None:
+                out = self._rows_one_by_one(_latent_arg(args, kwargs), args, kwargs)
+                if out is not None:
+                    return out
             self.stats["primary_calls"] += 1
             return self._primary(*args, **kwargs)
         latent = _latent_arg(args, kwargs)
@@ -4941,10 +4948,12 @@ class CfgParallelRouter:
         if (
             self.branch == 0
             and not self.cfg_seen
-            and (self.singles >= 1 or self.last_render_single)
+            and (self.singles >= 1 or self.last_render_single or self.rows_paired)
             and self.disabled_reason is None
         ):
             out = self._batch_split(latent, args, kwargs)
+            if out is None and self.rows_paired:
+                out = self._rows_one_by_one(latent, args, kwargs)
             if out is None:
                 out = self._sequence_split(latent, args, kwargs)
             if out is not None:
@@ -5067,6 +5076,67 @@ class CfgParallelRouter:
         self.stats["batch_splits"] += 1
         return joined if joins_all else _join_batch(first, second)
 
+    def _rows_one_by_one(self, latent: Any, args: tuple, kwargs: dict) -> Any:
+        """A paired call (:func:`flux3_rows_pair_render`) the cards did not split: each row runs alone on the source,
+        so each image is still its one-card render rather than a row of a batch of two. None = run it whole."""
+        torch = _torch()
+        n = latent.shape[0] if isinstance(latent, torch.Tensor) and latent.dim() >= 1 else 0
+        if n != 2 or _thread_compiling():
+            return None
+        try:
+            halves = [(_split_batch(args, n, h), _split_batch(kwargs, n, h)) for h in (0, 1)]
+        except TypeError:
+            return None
+        outs = []
+        for a, k in halves:
+            self._arm(a, k)
+            outs.append(self._primary(*a, **k))
+        _allowed, joins_all = _batch_split_kwargs(self.module_ref())
+        try:
+            joined = _join_outputs(*outs) if joins_all else _join_batch(*outs)
+        except TypeError:
+            return None
+        self.prev_latent = latent
+        self.branch = 0
+        self.stats["primary_calls"] += 1
+        self.stats["rows_alone_steps"] += 1
+        return joined
+
+    def rows_pair_refusal(self) -> Optional[str]:
+        """Why two rows of one call cannot run one per card (:meth:`_batch_split`) on this load, or None."""
+        module = self.module_ref()
+        if module is None:
+            return "denoiser gone"
+        if self.disabled_reason is not None:
+            return f"CFG-parallel disabled ({self.disabled_reason})"
+        allowed, _joins_all = _batch_split_kwargs(module)
+        if allowed is None:
+            return f"{type(module).__name__} has no batch split"
+        if _batch_split_disabled():
+            return f"{BATCH_SPLIT_ENV}=0"
+        if getattr(module, "_compiled_call_impl", None) is not None:
+            return "denoiser is compiled whole"
+        if self._split_scaled is None:
+            from .diffusion_cfg_batch import per_call_scaled
+            self._split_scaled = (per_call_scaled(module),)
+        if self._split_scaled[0] is not None:
+            return f"per-call activation scaling ({self._split_scaled[0]})"
+        flow_map = getattr(module, "target_timestep_embedder", None) is not None or bool(
+            getattr(getattr(module, "config", None), "flow_map", False)
+        )
+        if module.__dict__.get("_unsloth_cond_live") and not flow_map:
+            # the FLUX.3 conditioning cache passes its per-call states (unsloth_cond), which keep a call whole
+            return "the conditioning cache keeps calls whole"
+        if self.replica is None:
+            hooked = _hooks_present(module)
+            if hooked is not None:
+                return f"denoiser carries hooks ({hooked})"
+            need = replica_need_mib(module)
+            free, total = self._secondary_free_total_mib()
+            if free is not None and need + _replica_reserve_mib(free, total) > free:
+                return f"replica needs {need} MiB, {free} MiB free on {self.secondary}"
+        return None
+
     def _skip_split(self, reason: str) -> None:
         self.stats["batch_split_skip"] = reason
         return None
@@ -5084,6 +5154,7 @@ class CfgParallelRouter:
         if self.sequence_split_off is not None:
             self.stats["sequence_split_skip"] = self.sequence_split_off
             return None
+        args, kwargs = sp.keyword_call(module, args, kwargs)
         why = sp.refusal(module, sp.call_tokens(module, latent, kwargs))
         if why is None and (args or _holds_opaque_tensors((args, kwargs))):
             why = "positional or opaque inputs"
@@ -5790,6 +5861,22 @@ _DIT_BATCH_SPLIT_KWARGS = {
             "return_dict",
         }
     ),
+    # FLUX.3: ids (also the reference tokens') are [S, 4] and shared; a flow-map model's target_timestep is per sample.
+    # The Studio conditioning cache (unsloth_cond / unsloth_prefix) is not listed: a call carrying it stays whole.
+    "Flux3Transformer2DModel": frozenset(
+        {
+            "hidden_states",
+            "encoder_hidden_states",
+            "timestep",
+            "target_timestep",
+            "img_ids",
+            "txt_ids",
+            "image_cond_hidden_states",
+            "image_cond_ids",
+            "attention_kwargs",
+            "return_dict",
+        }
+    ),
     "Lumina2Transformer2DModel": frozenset(
         {
             "hidden_states",
@@ -5802,8 +5889,8 @@ _DIT_BATCH_SPLIT_KWARGS = {
 }
 # Every tensor input is per sample on dim 0 or unbatched (ids / masks); LTX-2 returns (video, audio), both joined.
 # Left out: HiDream (its llama states are layers x batch, batched on dim 1), MOSS-Image (positional inputs), Anima
-# (Studio's wrapper renders one image per call, so no batch reaches the denoiser), FLUX.3 /
-# Qwen-Image 2.1 (a per-branch prefix KV cache object), and an attention_kwargs that is not empty.
+# (Studio's wrapper renders one image per call, so no batch reaches the denoiser), Qwen-Image 2.1 (a per-branch
+# prefix KV cache object), and an attention_kwargs that is not empty.
 _DIT_BATCH_SPLIT_KWARGS_ALL = {
     "LTX2VideoTransformer3DModel": frozenset(
         {
@@ -5923,6 +6010,43 @@ def _join_outputs(
 
 def _batch_split_disabled() -> bool:
     return (os.environ.get(BATCH_SPLIT_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+# Kill switch for FLUX.3 rows two at a time on two cards (flux3_rows_pair_refusal): 0 keeps one image per call.
+FLUX3_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_PAIRS"
+
+
+def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
+    """Why a multi-image FLUX.3 request on this load cannot send its rows to the denoiser two at a time, one image per
+    card at batch 1 (the batch split), or None. One card, the kill switches, per-call activation scaling, a disabled
+    router or no room for the replica: each image keeps its own call (the token split)."""
+    if (os.environ.get(FLUX3_ROWS_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return f"{FLUX3_ROWS_PAIRS_ENV}=0"
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return "pipeline cannot be tracked"
+    if router is None:
+        return "CFG-parallel not armed"
+    return router.rows_pair_refusal()
+
+
+@contextlib.contextmanager
+def flux3_rows_pair_render(pipe: Any, paired: bool):
+    """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 pair), so the router splits
+    them one per card from the first step, and runs them one by one on the source if it cannot."""
+    try:
+        router = _CFG_ROUTERS.get(pipe) if (paired and pipe is not None) else None
+    except TypeError:
+        router = None
+    if router is None:
+        yield
+        return
+    router.rows_paired = True
+    try:
+        yield
+    finally:
+        router.rows_paired = False
 
 
 _CFG_ROUTERS: "weakref.WeakKeyDictionary[Any, CfgParallelRouter]" = weakref.WeakKeyDictionary()

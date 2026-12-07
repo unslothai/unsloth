@@ -9,6 +9,7 @@ from pathlib import Path as _Path
 import asyncio
 from dataclasses import asdict
 
+from contextvars import ContextVar
 from typing import Any, Optional
 
 os.environ["PYTHONWARNINGS"] = "ignore"
@@ -91,23 +92,32 @@ _system_gpu_probe_s = 0.0
 _CPU_PERCENT_MIN_WINDOW_S = 1.0
 _cpu_percent_lock = threading.Lock()
 _cpu_percent_reading: Optional[tuple[float, Optional[float]]] = None
+_cpu_times_sample: Optional[tuple[float, float]] = None
+
+
+def _cpu_busy_and_total() -> tuple[float, float]:
+    import psutil
+
+    times = psutil.cpu_times()
+    # Linux counts guest time inside user and nice.
+    total = sum(times) - getattr(times, "guest", 0.0) - getattr(times, "guest_nice", 0.0)
+    return total - times.idle - getattr(times, "iowait", 0.0), total
 
 
 def _prime_cpu_percent() -> None:
-    global _cpu_percent_reading
+    global _cpu_percent_reading, _cpu_times_sample
     try:
-        import psutil
-        psutil.cpu_percent(interval = None)
+        sample = _cpu_busy_and_total()
     except Exception:
         return
     with _cpu_percent_lock:
+        _cpu_times_sample = sample
         _cpu_percent_reading = (time.monotonic(), None)
 
 
 def _cpu_usage_percent() -> float:
-    """cpu_percent(None) measures since anyone's last call: sample at most once per window."""
-    global _cpu_percent_reading
-    import psutil
+    """Not psutil.cpu_percent(None): its baseline is per thread, so a pool worker's first call reads 0."""
+    global _cpu_percent_reading, _cpu_times_sample
 
     with _cpu_percent_lock:
         now = time.monotonic()
@@ -118,12 +128,33 @@ def _cpu_usage_percent() -> float:
             and now - reading[0] < _CPU_PERCENT_MIN_WINDOW_S
         ):
             return reading[1]
-        value = psutil.cpu_percent(interval = None)
+        busy, total = _cpu_busy_and_total()
+        previous = _cpu_times_sample
+        last = reading[1] if reading is not None and reading[1] is not None else 0.0
+        if previous is None or total <= previous[1]:
+            value = last
+        else:
+            share = (busy - previous[0]) / (total - previous[1]) * 100
+            value = round(max(0.0, min(100.0, share)), 1)
+        _cpu_times_sample = (busy, total)
         _cpu_percent_reading = (now, value)
         return value
 
 
 _prime_cpu_percent()
+
+
+def _swap_usage_gb() -> dict[str, float]:
+    try:
+        import psutil
+        swap = psutil.swap_memory()
+        return {
+            "swap_total_gb": round(swap.total / 1024**3, 2),
+            "swap_used_gb": round(swap.used / 1024**3, 2),
+        }
+    except Exception as e:
+        logger.debug(f"Failed to read swap usage: {e}")
+        return {}
 
 
 _PACKAGE_VERSIONS_TTL_S = 60.0
@@ -1124,6 +1155,10 @@ async def lifespan(app: FastAPI):
     sweep_slot_save_dir()
     app.state.idle_unload_task = asyncio.create_task(idle_unload_loop())
 
+    from core.external_import.sync import sync_loop as external_import_sync_loop
+
+    app.state.external_import_sync_task = asyncio.create_task(external_import_sync_loop())
+
     # Initialize RSA key pair for API key encryption (external providers).
     _install_key_pair()
 
@@ -1219,13 +1254,14 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
 
-    _idle_task = getattr(app.state, "idle_unload_task", None)
-    if _idle_task is not None:
-        _idle_task.cancel()
-        try:
-            await _idle_task
-        except asyncio.CancelledError:
-            pass
+    for _task_name in ("idle_unload_task", "external_import_sync_task"):
+        _idle_task = getattr(app.state, _task_name, None)
+        if _idle_task is not None:
+            _idle_task.cancel()
+            try:
+                await _idle_task
+            except asyncio.CancelledError:
+                pass
 
     from state import unattended_runs as _unattended_runs
 
@@ -2204,6 +2240,11 @@ from utils.host_policy import (
     cors_origin_regex_for_mode,
     cors_origins_for_mode,
 )  # noqa: E402
+from utils import cors_settings as _cors_settings  # noqa: E402
+from starlette.datastructures import Headers as _CorsHeaders  # noqa: E402
+
+
+_cors_request_host: ContextVar[Optional[str]] = ContextVar("cors_request_host", default = None)
 
 
 class RemoteAccessCORSMiddleware(CORSMiddleware):
@@ -2211,9 +2252,31 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
 
     def __init__(self, cors_app, *, remote_access_state, **kwargs):
         self.remote_access_state = remote_access_state
+        self._policy_load_lock = asyncio.Lock()
         super().__init__(cors_app, **kwargs)
 
-    def is_allowed_origin(self, origin: str) -> bool:
+    async def __call__(self, scope, receive, send):
+        token = None
+        if scope["type"] == "http":
+            headers = _CorsHeaders(scope = scope)
+            origin = headers.get("origin")
+            if (
+                origin
+                and _cors_settings.needs_policy_read()
+                and not self._allowed_at_launch_or_tunnel(origin)
+                and _cors_settings.normalize_origin(origin) is not None
+            ):
+                async with self._policy_load_lock:
+                    if _cors_settings.needs_policy_read():
+                        await asyncio.to_thread(_cors_settings.saved_settings)
+            token = _cors_request_host.set(headers.get("host"))
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if token is not None:
+                _cors_request_host.reset(token)
+
+    def _allowed_at_launch_or_tunnel(self, origin: str) -> bool:
         # The tunnel admits ONE origin; api-only stays locked to the Tauri app.
         published = getattr(self.remote_access_state, "cloudflare_url", None)
         if published:
@@ -2221,6 +2284,14 @@ class RemoteAccessCORSMiddleware(CORSMiddleware):
             if tunnel_origin is not None and tunnel_origin == _origin_of(origin):
                 return True
         return super().is_allowed_origin(origin)
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        if self._allowed_at_launch_or_tunnel(origin):
+            return True
+        if _cors_settings.origin_allowed(origin):
+            return True
+        _cors_settings.note_blocked(origin, request_host = _cors_request_host.get())
+        return False
 
 
 _cors_origins = cors_origins_for_mode(
@@ -2231,6 +2302,8 @@ _cors_origin_regex = cors_origin_regex_for_mode(
     api_only = os.environ.get("UNSLOTH_API_ONLY") == "1",
     secure = os.environ.get("UNSLOTH_SECURE") == "1",
 )
+
+app.state.cors_restricted = "*" not in _cors_origins
 
 app.add_middleware(
     RemoteAccessCORSMiddleware,
@@ -3152,6 +3225,24 @@ def _checkpoint_quant_formats() -> list[str]:
         return []
 
 
+def _int8_full_finetuning() -> bool:
+    """Whether Full Finetuning may offer full_finetuning_precision 'int8'. Torch-free: an NVIDIA (not ROCm)
+    backend, every card compute capability 8.0+, and a Core that ships the int8 training kernels."""
+    try:
+        from core.training.low_precision import core_has_int8_full_finetuning
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        from utils.hardware.nvidia import int8_full_finetuning_hardware
+
+        return (
+            _backend_label(get_device()) == "cuda"
+            and int8_full_finetuning_hardware()
+            and core_has_int8_full_finetuning()
+        )
+    except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        return False
+
+
 def _engine_checkpoint_formats() -> list[str]:
     """Checkpoint formats only a managed engine loads here (EXL3), so the Hub lists those models."""
     try:
@@ -3269,6 +3360,8 @@ def get_system_info(
     except Exception as e:
         logger.debug(f"Failed to read the cgroup memory limit: {e}")
 
+    swap_gb = _swap_usage_gb()
+
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
     cpu_freq_mhz = cpu_frequency_mhz()
 
@@ -3327,6 +3420,7 @@ def get_system_info(
             "percent_used": memory_percent,
             "process_used_mb": process_used_mb,
             "process_tree_used_mb": process_tree_used_mb,
+            **swap_gb,
         },
         "disk": {
             "total_gb": round(disk.total / 1e9, 2) if disk else 0,
@@ -3355,6 +3449,8 @@ def get_system_info(
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),
         # FP8 kinds this torch runs dequantized: fp8_rowwise without a row-wise or tensorwise fp8 GEMM. Additive key.
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
+        # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
+        "int8_full_finetuning": _int8_full_finetuning(),
         # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
     }

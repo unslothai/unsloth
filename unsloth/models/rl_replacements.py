@@ -4461,6 +4461,47 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 
 
+# TRL 0.26-1.14.0 tool regen: vLLM server keeps only prompts[::num_generations], so distinct histories need num_generations=1.
+_TOOL_REGEN_CALL = re.compile(
+    r"^(?P<call>(?P<indent>[ \t]*)(?:prompt_completion_tool_ids, )?post_tool_ids, post_tool_logprobs(?:, _)? = "
+    r"self\._generate_single_turn\(\n)"
+    r"(?P<args>.*?)(?P=indent)\)",
+    re.MULTILINE | re.DOTALL,
+)
+_TOOL_REGEN_SIGNATURE = re.compile(
+    r"^(?P<signature>[ \t]*def _generate_single_turn\(self, "
+    r"(?:prompts: list|prompt_ids, images, multimodal_fields(?:, has_tool_images=False)?))\):",
+    re.MULTILINE,
+)
+_TOOL_REGEN_DEFAULT = 'self.num_generations if mode == "train" else self.num_generations_eval'
+
+
+def grpo_trainer__tool_regen_one_per_sample(function_name, function):
+    if function_name == "_tool_call_loop" and "num_generations=1" not in function:
+        return _TOOL_REGEN_CALL.sub(
+            lambda m: (
+                f"{m.group('call')}{m.group('args').rstrip().removesuffix(',')},\n"
+                f"{m.group('indent')}    num_generations=1,\n{m.group('indent')})"
+            ),
+            function,
+            count = 1,
+        )
+    if function_name == "_generate_single_turn" and _TOOL_REGEN_DEFAULT in function:
+        function, changed = _TOOL_REGEN_SIGNATURE.subn(
+            r"\g<signature>, *, num_generations=None):", function, count = 1
+        )
+        if changed:
+            function = function.replace(
+                f"num_generations = {_TOOL_REGEN_DEFAULT}",
+                f"num_generations = ({_TOOL_REGEN_DEFAULT}) if num_generations is None else num_generations",
+                1,
+            )
+    return function
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tool_regen_one_per_sample)
+
+
 def _unsloth_vllm_gguf_packed(module):
     return getattr(module, "_unsloth_gguf_packed_linear", False) and isinstance(
         getattr(module, "_parameters", {}).get("weight_packed"), torch.Tensor
@@ -10005,6 +10046,14 @@ def _unsloth_global_module_hooks():
     )
 
 
+def _unsloth_fsdp2_own_hook(hook):
+    """FSDP2's pre / post forward hook on a head sharded as its own unit. The chunked losses gather that unit
+    first (``fsdp2_gather_output_head``) and the root's post-backward reduces its gradient, so it can be skipped."""
+    hook = getattr(hook, "func", hook)
+    module = getattr(hook, "__module__", None) or ""
+    return module.startswith(("torch.distributed.fsdp.", "torch.distributed._composable.fsdp."))
+
+
 def _unsloth_gkd_head_hooks(head):
     # TRL activation_offloading puts a pre / post forward pair on lm_head that only pauses offloading around
     # the logits; skipping both is safe and keeps the chunked JSD on, so only other hooks count.
@@ -10012,6 +10061,7 @@ def _unsloth_gkd_head_hooks(head):
     return bool(
         any(
             getattr(hook, "__module__", None) != "trl.models.activation_offloading"
+            and not _unsloth_fsdp2_own_hook(hook)
             for hook in forward
         )
         or head._backward_hooks
@@ -10033,7 +10083,13 @@ def _unsloth_gkd_dense_head(model):
         head = get_output_embeddings()
     except Exception:
         return None
-    if type(head) is not torch.nn.Linear:
+    head_bases = type(head).__bases__
+    # FSDP2 turns a head sharded as its own unit into FSDP<cls>(FSDPModule, cls); its weight is checked below.
+    if type(head) is not torch.nn.Linear and not (
+        len(head_bases) == 2
+        and head_bases[0].__name__ == "FSDPModule"
+        and head_bases[1] is torch.nn.Linear
+    ):
         return None
     # An lm_head that is not the output embeddings runs before them (ModernBERT decoder, RoBERTa-style heads).
     lm_head = getattr(model, "lm_head", None)
@@ -10250,8 +10306,6 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
     use_fused = _unsloth_fused_linear_jsd is not None
     if getattr(self, "use_liger_gkd_loss", False):
         return _unsloth_gkd_note_fallback(self, "use_liger_gkd_loss")
-    if getattr(self, "is_fsdp_enabled", False) or getattr(self, "is_deepspeed_enabled", False):
-        return _unsloth_gkd_note_fallback(self, "FSDP / DeepSpeed")
     jsd_kwargs = {}
     scaler = getattr(self.accelerator, "scaler", None)
     if scaler is not None and scaler.is_enabled() and not use_fused:
@@ -10276,6 +10330,16 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
         unwrapped_teacher = self.accelerator.unwrap_model(teacher_model)
     except Exception:
         return _unsloth_gkd_note_fallback(self, "unwrap_model")
+    if getattr(self, "is_fsdp_enabled", False) or getattr(self, "is_deepspeed_enabled", False):
+        # accelerate FSDP2: gather each root (and head unit) now; FSDP1 / DeepSpeed keep TRL's loss.
+        try:
+            from unsloth.models.fsdp2 import fsdp2_gather_output_head
+        except Exception:
+            fsdp2_gather_output_head = None
+        if fsdp2_gather_output_head is None or not all(
+            fsdp2_gather_output_head(self, m) for m in (model, teacher_model)
+        ):
+            return _unsloth_gkd_note_fallback(self, "FSDP / DeepSpeed")
     # UNSLOTH_FSDP2_SHARD_REF: a sharded teacher's head is a DTensor until its root is gathered.
     try:
         from unsloth.models.fsdp2_native import native_fsdp2_gather_frozen_root
@@ -10605,6 +10669,7 @@ for _gkd_item in (
     _unsloth_gkd_dense_head,
     _unsloth_gkd_head_hooks,
     _unsloth_global_module_hooks,
+    _unsloth_fsdp2_own_hook,
     _unsloth_gkd_logit_transforms,
     _unsloth_gkd_project,
     _unsloth_gkd_chunk_size,
@@ -10710,7 +10775,13 @@ def _unsloth_pref_chunked_head(self, model):
     if getattr(self, "label_pad_token_id", -100) != -100:
         return None
     if getattr(self, "is_fsdp_enabled", False) or getattr(self, "is_deepspeed_enabled", False):
-        return None
+        # accelerate FSDP2: gather the root (and head unit) now; FSDP1 / DeepSpeed keep TRL's loss.
+        try:
+            from unsloth.models.fsdp2 import fsdp2_gather_output_head
+        except Exception:
+            return None
+        if not fsdp2_gather_output_head(self, model):
+            return None
     try:
         unwrapped = self.accelerator.unwrap_model(model)
     except Exception:
@@ -10723,8 +10794,10 @@ def _unsloth_pref_chunked_head(self, model):
     if (
         hasattr(head, "_hf_hook")
         or "forward" in vars(head)
-        or head._forward_hooks
-        or head._forward_pre_hooks
+        or any(
+            not _unsloth_fsdp2_own_hook(hook)
+            for hook in (*head._forward_hooks.values(), *head._forward_pre_hooks.values())
+        )
         or head._backward_hooks
         or getattr(head, "_backward_pre_hooks", None)
         or _unsloth_global_module_hooks()
@@ -10963,6 +11036,7 @@ for _pref_trainer in ("orpo_trainer", "cpo_trainer"):
         _unsloth_pref_returns_hidden_states,
         _unsloth_gkd_dense_head,
         _unsloth_global_module_hooks,
+        _unsloth_fsdp2_own_hook,
         _unsloth_stock_logps_hook,
         _unsloth_pref_chunked_head,
         _unsloth_gkd_logit_transforms,
@@ -11033,7 +11107,13 @@ def _unsloth_dpo_chunked_head(
     ):
         reason = "use_weighting needs full-vocabulary log-probs"
     elif getattr(self, "is_fsdp_enabled", False) or getattr(self, "is_deepspeed_enabled", False):
-        reason = "FSDP / DeepSpeed"
+        # accelerate FSDP2: gather the root (and head unit) now; FSDP1 / DeepSpeed keep TRL's loss.
+        try:
+            from unsloth.models.fsdp2 import fsdp2_gather_output_head
+        except Exception:
+            fsdp2_gather_output_head = None
+        if fsdp2_gather_output_head is None or not fsdp2_gather_output_head(self, model):
+            reason = "FSDP / DeepSpeed"
     # Vision inputs are fine: the head sees final hidden states, trimmed to the labels' length like LLaVA logits.
     if reason is None:
         try:
@@ -11050,8 +11130,10 @@ def _unsloth_dpo_chunked_head(
         elif (
             hasattr(head, "_hf_hook")
             or "forward" in vars(head)
-            or head._forward_hooks
-            or head._forward_pre_hooks
+            or any(
+                not _unsloth_fsdp2_own_hook(hook)
+                for hook in (*head._forward_hooks.values(), *head._forward_pre_hooks.values())
+            )
             or head._backward_hooks
             or getattr(head, "_backward_pre_hooks", None)
             or _unsloth_global_module_hooks()
@@ -11165,10 +11247,8 @@ def _unsloth_dpo_hidden_logps(
     )
 
 
-def _unsloth_dpo_nll(chosen_logps, chosen_labels):
-    """``F.cross_entropy(chosen_logits, chosen_labels, ignore_index=0)`` from the per-token log-probs at the same
-    positions (TRL zeroes masked labels, so 0 is its ignore index)."""
-    keep = chosen_labels != 0
+def _unsloth_dpo_nll(chosen_logps, keep):
+    """Not legacy TRL's ``ignore_index=0``, which wrongly drops completion tokens with id 0."""
     return -(chosen_logps * keep).sum() / keep.sum()
 
 
@@ -11186,6 +11266,11 @@ _DPO_CF_WPO = re.compile(
 _DPO_CF_CE = re.compile(
     r"F\.cross_entropy\(\s*torch\.flatten\(chosen_logits, end_dim=1\),\s*"
     r"torch\.flatten\(chosen_labels, end_dim=1\),\s*ignore_index=0\s*\)"
+)
+_DPO_CF_LD = re.compile(
+    r"^(?P<indent>[ \t]*)completion_lengths = loss_mask\.sum\(dim=1\)\n.*?"
+    r"^(?P=indent)rear_logps = \(per_token_logps \* rear_mask\)\.sum\(dim=1\)\n",
+    re.MULTILINE | re.DOTALL,
 )
 
 
@@ -11235,19 +11320,46 @@ def dpo_trainer_chunked_logprobs(function_name, function):
     )
     indent = chosen[0].group("indent")
     chosen_logps_expr = re.sub(r"\blogits\b", "_unsloth_dpo_token_logps", expr)
+    chosen_mask_expr = re.sub(r"\blogits\b", "loss_mask", expr)
     new = _DPO_CF_CHOSEN.sub(
         lambda m: m.group(0)
+        + f"{indent}_unsloth_dpo_chosen_mask = {chosen_mask_expr}\n"
         + f"{indent}if _unsloth_dpo_hidden:\n"
         + f"{indent}    _unsloth_dpo_chosen_logps = {chosen_logps_expr}\n",
         new,
         count = 1,
     )
     new = _DPO_CF_CE.sub(
-        lambda m: "(\n"
-        "                _unsloth_dpo_nll(_unsloth_dpo_chosen_logps, chosen_labels)\n"
+        lambda m: "_unsloth_dpo_nll(\n"
+        "                _unsloth_dpo_chosen_logps\n"
         "                if _unsloth_dpo_hidden\n"
-        f"                else {m.group(0)}\n"
+        "                else -"
+        + m.group(0).replace("ignore_index=0", 'reduction="none"')
+        + ".view_as(chosen_labels),\n"
+        "                _unsloth_dpo_chosen_mask,\n"
         "            )",
+        new,
+        count = 1,
+    )
+    # LD positions count from the first completion token (TRL 1.x), not absolute position.
+    new = _DPO_CF_LD.sub(
+        lambda m: textwrap.indent(
+            'if getattr(self, "padding_free", False):\n'
+            "    _unsloth_ld_mask = loss_mask.new_zeros(attention_mask.shape)\n"
+            "    _unsloth_ld_mask[attention_mask.bool()] = torch.roll(loss_mask, shifts=1, dims=1)[0]\n"
+            "else:\n"
+            "    _unsloth_ld_mask = torch.roll(loss_mask, shifts=1, dims=1)\n"
+            "_unsloth_ld_mask = _unsloth_ld_mask[:, 1:]\n"
+            "_unsloth_ld_pos = _unsloth_ld_mask.cumsum(dim=1)\n"
+            "completion_lengths = _unsloth_ld_mask.sum(dim=1)\n"
+            "public_lengths = torch.minimum(completion_lengths[:num_examples], completion_lengths[num_examples:])\n"
+            "public_lengths = torch.cat([public_lengths, public_lengths], dim=0).unsqueeze(1)\n"
+            "front_mask = _unsloth_ld_mask & (_unsloth_ld_pos <= public_lengths)\n"
+            "rear_mask = _unsloth_ld_mask & (_unsloth_ld_pos > public_lengths)\n"
+            "front_logps = (per_token_logps[:, 1:] * front_mask).sum(dim=1)\n"
+            "rear_logps = (per_token_logps[:, 1:] * rear_mask).sum(dim=1)\n",
+            m.group("indent"),
+        ),
         new,
         count = 1,
     )
@@ -11576,6 +11688,7 @@ for _dpo_item in (
     _unsloth_pref_returns_hidden_states,
     _unsloth_gkd_dense_head,
     _unsloth_global_module_hooks,
+    _unsloth_fsdp2_own_hook,
     _unsloth_gkd_logit_transforms,
     _unsloth_pref_logit_transforms,
     _unsloth_stock_logps_hook,
@@ -11805,6 +11918,7 @@ for _kto_item in (
     _unsloth_pref_returns_hidden_states,
     _unsloth_gkd_dense_head,
     _unsloth_global_module_hooks,
+    _unsloth_fsdp2_own_hook,
     _unsloth_gkd_logit_transforms,
     _unsloth_pref_logit_transforms,
     _unsloth_stock_logps_hook,
@@ -12751,6 +12865,7 @@ for _odpo_trainer in ("bco_trainer", "online_dpo_trainer", "xpo_trainer", "nash_
         _unsloth_pref_returns_hidden_states,
         _unsloth_gkd_dense_head,
         _unsloth_global_module_hooks,
+        _unsloth_fsdp2_own_hook,
         _unsloth_gkd_logit_transforms,
         _unsloth_pref_logit_transforms,
         _unsloth_stock_logps_hook,

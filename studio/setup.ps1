@@ -8188,14 +8188,21 @@ if ($StageRoot) {
     }
 }
 # C:\tc is predictable and creatable by any account, so never publish it for the apostrophe case.
-if (-not $TorchCacheDir -and -not $TorchCacheUnparseable) {
+if (-not $TorchCacheDir -and -not $TorchCacheUnparseable -and -not $NoTorchMode) {
     $TorchCacheDir = "C:\tc"
 }
-if (-not $TorchCacheDir) {
+if (-not $TorchCacheDir -and -not $NoTorchMode) {
     substep "TORCHINDUCTOR_CACHE_DIR left unset: $candidate holds a character the C++ builders cannot paste into a command line, and the shared fallback is not account-private"
 }
-if ($TorchCacheDir) {
-    if (-not (Test-Path -LiteralPath $TorchCacheDir)) { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+if ($TorchCacheDir -and -not $NoTorchMode -and -not (Test-Path -LiteralPath $TorchCacheDir)) {
+    # Managed accounts may be denied the drive root: a missing cache dir must not fail setup.
+    try { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+    catch {
+        substep "TORCHINDUCTOR_CACHE_DIR left unset: could not create $TorchCacheDir ($($_.Exception.Message))"
+        $TorchCacheDir = $null
+    }
+}
+if ($TorchCacheDir -and -not $NoTorchMode) {
     $env:TORCHINDUCTOR_CACHE_DIR = $TorchCacheDir
     if (-not $StageRoot) {
         $_persistedTorchCache = [Environment]::GetEnvironmentVariable('TORCHINDUCTOR_CACHE_DIR', 'User')

@@ -345,6 +345,8 @@ METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
         "master-982-0518b34-uf22ff38",
         "master-982-0518b34-u0c69df2",
         "master-982-0518b34-ue027360",
+        "master-982-0518b34-udcf9aa9",
+        "master-982-0518b34-ucfeb012",
     }
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
@@ -376,6 +378,8 @@ VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
         "master-982-0518b34-uf22ff38",
         "master-982-0518b34-u0c69df2",
         "master-982-0518b34-ue027360",
+        "master-982-0518b34-udcf9aa9",
+        "master-982-0518b34-ucfeb012",
     }
 )
 
@@ -1135,7 +1139,9 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
 }
 # Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
 # Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
-VAE_ATTN_CHUNKED_TAGS = frozenset({"master-982-0518b34-ue027360"})
+VAE_ATTN_CHUNKED_TAGS = frozenset(
+    {"master-982-0518b34-ue027360", "master-982-0518b34-udcf9aa9", "master-982-0518b34-ucfeb012"}
+)
 _FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 _FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
@@ -1258,6 +1264,38 @@ def gpu_te_fits(free_mib: Optional[int], env: Optional[dict] = None) -> bool:
     if forced in ("0", "off", "false", "no") or free_mib is None:
         return False
     return int(free_mib) >= GPU_TE_MIN_FREE_MIB
+
+
+# Families whose offload-load encode measured faster on Metal (weights stay in host RAM); Z-Image did not.
+METAL_OFFLOAD_TE_FAMILIES = frozenset({"flux.2-klein", "qwen-image-2.1"})
+# About 2.8x the measured klein footprint rise.
+METAL_TE_SPARE_MIB = 2048
+
+
+def metal_te_fits(
+    family: Optional[str],
+    spare_mib: Optional[int],
+    vae_mib: Optional[int],
+    tile: Optional[int],
+    whole_tiles: Sequence[tuple[int, int]] = (),
+    env: Optional[dict] = None,
+) -> bool:
+    """True when a Metal offload load may encode on the GPU: a ``METAL_OFFLOAD_TE_FAMILIES`` family whose VAE decodes
+    on Metal (``tile``), with ``METAL_TE_SPARE_MIB`` of host RAM (``spare_mib``) left beside the VAE and its decode
+    buffer. ``UNSLOTH_SD_CPP_TE_GPU``: 0 / off keeps it on the CPU."""
+    forced = ((env if env is not None else os.environ).get(GPU_TE_ENV) or "").strip().lower()
+    name = (family or "").strip().lower()
+    if forced in ("0", "off", "false", "no") or spare_mib is None or not tile:
+        return False
+    if name not in METAL_OFFLOAD_TE_FAMILIES:
+        return False
+    whole = dict(whole_tiles)
+    if int(tile) in whole:
+        decode = int(whole[int(tile)] * GPU_WHOLE_VAE_MARGIN)
+    else:
+        decode = int(GPU_VAE_DECODE_MIB_PER_MPX * (int(tile) / 1024) ** 2)
+    left = int(spare_mib) - 2 * max(int(vae_mib or 0), 0) - decode
+    return left >= METAL_TE_SPARE_MIB
 
 
 def sd_cpp_vae_tile_size_in_pixels(binary: Optional[str]) -> bool:

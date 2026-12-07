@@ -1119,7 +1119,8 @@ _RACE_SOURCES = {
     "diffusion_triton_prefetch": ("_TRITON_PREFETCH_SALT",),
 }
 # Called by keyed code but deliberately unkeyed (call-closure test fails on any other): key builders, the library
-# loader (file hashed by bytes) and tile-probe persistence (keyed by diffusion_probe_cache's file fingerprint).
+# loader (file hashed by bytes), tile-probe persistence (keyed by diffusion_probe_cache's file fingerprint) and the hooks
+# that stop a race early (a stopped point stores nothing).
 _RACE_UNKEYED = {
     "diffusion_int8_gemm": (
         "_code",
@@ -1142,6 +1143,8 @@ _RACE_UNKEYED = {
         "_alloc_failures",
         "race_stop",
         "_race_check",
+        "race_price",
+        "_price_check",
         "RaceYield",
     ),
     "diffusion_triton_prefetch": (),
@@ -2754,7 +2757,9 @@ def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> A
     """1 = a tile won (graphs re-record), 0 = lost, False = a capture held it off or it gave way to a render (retried).
 
     Under ``defer.race_idle`` the race stops at its next timing check once a render begins (``defer.unit_stop``):
-    ``_cutlass_plan`` then publishes and stores nothing for the shape, and the shape is put back as it was queued."""
+    ``_cutlass_plan`` then publishes and stores nothing for the shape, and the shape is put back as it was queued. A
+    race point that would start its sustained timings when no render may wait for them (``defer.unit_stop().price``)
+    stops the same way, keeping the points it finished."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -2774,6 +2779,7 @@ def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> A
                 torch.cuda.device(index),
                 _empty_cache_outside_capture(),
                 cut.race_stop(stop),
+                cut.race_price(stop.price if stop is not None else None),
                 cut.quick_scope(),
             ):
                 plan = _cutlass_plan(

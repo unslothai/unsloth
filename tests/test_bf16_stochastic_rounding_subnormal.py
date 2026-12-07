@@ -14,6 +14,14 @@ import pytest
 from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
+
+
+def _default_device_to_restore():
+    """set_default_device(<cpu>) keeps a DeviceContext pushed: restore None when no default device was set."""
+    holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
+    return None if getattr(holder, "device_context", None) is None else torch.get_default_device()
+
+
 pytest.importorskip("triton")
 
 _PATH = os.path.join(
@@ -197,7 +205,7 @@ m, v = torch.zeros(grads.numel()), torch.zeros(grads.numel())
 # lr = 0 (a warmup step): the weight must come back unchanged.
 n = grads.numel()
 adamw_4bit._adamw32_sr_kernel[(1,)](
-    p, grads, m, v, n, 0.9, 0.999, 0.1, 0.001, 1e-8, 1.0, 0.0, 1.0 / 0.001**0.5, 1 << 40,
+    p, grads, m, v, n, 0.9, 0.999, 0.1, 0.001, 1e-8, 1.0, 0.0, 1.0 / 0.001**0.5, 1 << 40, 0,
     IS_BF16 = True, E = adamw_4bit._E32,
 )
 assert torch.isfinite(p.float()).all(), p.float().tolist()
@@ -318,7 +326,7 @@ def test_bnb_seed_probe_ignores_default_device_context(monkeypatch, context):
             assert not sr._tracing()
             assert vars(opt)["_unsloth_sr_seed_for"].active()
     else:
-        previous = torch.get_default_device()
+        previous = _default_device_to_restore()
         torch.set_default_device("meta")
         try:
             assert not sr._tracing()
@@ -372,7 +380,7 @@ def test_multi_tensor_chunk_table_stays_on_host_under_default_device(context):
         with torch.device("meta"):
             table = sr._chunk_table(holder, torch.device("cpu"), sizes)
     else:
-        previous = torch.get_default_device()
+        previous = _default_device_to_restore()
         torch.set_default_device("meta")
         try:
             table = sr._chunk_table(holder, torch.device("cpu"), sizes)

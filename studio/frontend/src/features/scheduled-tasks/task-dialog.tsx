@@ -243,6 +243,7 @@ export function TaskDialog({
   const [model, setModel] = useState<string | null>(task?.model ?? null);
   const [allowLoad, setAllowLoad] = useState(task?.allowModelLoad ?? false);
   const [archiveSuccessful, setArchiveSuccessful] = useState(task?.archiveSuccessful ?? false);
+  const newChatPerRun = task ? !task.threadId : !chat;
   const [webSearch, setWebSearch] = useState(task?.webSearch ?? false);
   const [mcpServerIds, setMcpServerIds] = useState(task?.mcpServerIds ?? []);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[] | "error" | null>(null);
@@ -285,7 +286,7 @@ export function TaskDialog({
     task === null
       ? initialProjectId !== null
       : task.notify !== "all" ||
-        task.archiveSuccessful ||
+        (newChatPerRun && task.archiveSuccessful) ||
         task.projectId !== null ||
         task.webSearch === true ||
         Boolean(task.mcpServerIds?.length),
@@ -673,15 +674,17 @@ export function TaskDialog({
                   </SelectContent>
                 </Select>
               </Row>
-              <Row id={`${ids}-archive`} label={t("scheduledTasks.form.archiveSuccessful")}>
-                <Switch
-                  id={`${ids}-archive`}
-                  checked={archiveSuccessful}
-                  onCheckedChange={setArchiveSuccessful}
-                  disabled={busy}
-                  className="mr-2"
-                />
-              </Row>
+              {newChatPerRun && (
+                <Row id={`${ids}-archive`} label={t("scheduledTasks.form.archiveSuccessful")}>
+                  <Switch
+                    id={`${ids}-archive`}
+                    checked={archiveSuccessful}
+                    onCheckedChange={setArchiveSuccessful}
+                    disabled={busy}
+                    className="mr-2"
+                  />
+                </Row>
+              )}
               <Row id={`${ids}-web-search`} label={t("scheduledTasks.form.webSearch")}>
                 <Switch
                   id={`${ids}-web-search`}
