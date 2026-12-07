@@ -107,6 +107,7 @@ const HELP_ROWS: &[Row] = &[
 const ID_PREFIX: &str = "app-menu:";
 
 /// Not an action row: main.rs reloads the window itself, so it works when the renderer is gone.
+/// No accelerator: a key equivalent would also fire from a focused browser panel page.
 #[cfg(target_os = "macos")]
 pub const RELOAD_WINDOW_MENU_ID: &str = "reload-window";
 
@@ -160,9 +161,8 @@ pub fn setup_app_menus(
         }
         append_rows(app, &submenu, rows, &mut actions)?;
         if title == "View" {
-            let reload = MenuItemBuilder::with_id(RELOAD_WINDOW_MENU_ID, "Reload Window")
-                .accelerator("CmdOrCtrl+Shift+R")
-                .build(app)?;
+            let reload =
+                MenuItemBuilder::with_id(RELOAD_WINDOW_MENU_ID, "Reload Window").build(app)?;
             submenu.append(&reload)?;
             submenu.append(&PredefinedMenuItem::separator(app)?)?;
         }

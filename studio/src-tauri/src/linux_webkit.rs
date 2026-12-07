@@ -59,10 +59,10 @@ const APPLIED_WORKAROUND: &str = "UNSLOTH_WEBKIT_RENDERER_WORKAROUND";
 const FORCE_SHARED_MEMORY_MIN_VERSION: (u32, u32) = (2, 44);
 // WebKit reads only the value "1": no monitor in the UI process, no handler in the web process.
 const DISABLE_MEMORY_PRESSURE_MONITOR: &str = "WEBKIT_DISABLE_MEMORY_PRESSURE_MONITOR";
-// Marks the variable above as ours, as APPLIED_WORKAROUND does for the renderer variables.
+// Marks DISABLE_MEMORY_PRESSURE_MONITOR as ours.
 const APPLIED_MEMORY_PRESSURE_WORKAROUND: &str = "UNSLOTH_WEBKIT_MEMORY_PRESSURE_WORKAROUND";
 // 2.54.0 added a VM-wide microtask call cache that outlives the compiled code WebKit deletes
-// under memory pressure; 2.55.1 clears it (WebKit 319570@main). 2.54.4 still lacks the fix.
+// under memory pressure; fixed in 2.55.1 (WebKit 319570@main).
 const STALE_MICROTASK_CACHE_VERSIONS: std::ops::Range<(u32, u32, u32)> = (2, 54, 0)..(2, 55, 1);
 // Proprietary and open nvidia modules publish this; nouveau does not and is unaffected.
 const NVIDIA_DRIVER_VERSION_PATH: &str = "/proc/driver/nvidia/version";
@@ -730,12 +730,9 @@ fn claim(variables: &'static [&'static str]) {
     std::env::set_var(APPLIED_WORKAROUND, variables.join(","));
 }
 
-/// What this launch does with WebKit's memory pressure monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryPressureMonitor {
-    /// Off for this launch: on these versions its response crashes the web process.
     Disabled,
-    /// The operator set the variable; their value stands.
     Operator,
     WebKitDefault,
 }
@@ -763,9 +760,7 @@ fn memory_pressure_monitor_plan(
     }
 }
 
-/// Must run before GTK initialization. Under memory pressure WebKit deletes all compiled
-/// JavaScript; on the affected versions the next async-generator resume (the chat stream) then
-/// aborts the web process.
+/// Must run before GTK initialization.
 pub fn configure_memory_pressure_monitor() -> MemoryPressureMonitor {
     let ours = std::env::var_os(APPLIED_MEMORY_PRESSURE_WORKAROUND).is_some();
     let operator_set = !ours && std::env::var_os(DISABLE_MEMORY_PRESSURE_MONITOR).is_some();
@@ -2951,6 +2946,7 @@ mod tests {
             );
         }
     }
+
     #[test]
     fn the_memory_pressure_monitor_is_off_only_on_the_affected_webkit() {
         for (version, expected) in [
@@ -2960,6 +2956,7 @@ mod tests {
             ((2, 54, 0), MemoryPressureMonitor::Disabled),
             (WEBKIT_2_54, MemoryPressureMonitor::Disabled),
             ((2, 54, 4), MemoryPressureMonitor::Disabled),
+            ((2, 55, 0), MemoryPressureMonitor::Disabled),
             ((2, 55, 1), MemoryPressureMonitor::WebKitDefault),
             ((2, 56, 0), MemoryPressureMonitor::WebKitDefault),
         ] {
@@ -2981,5 +2978,4 @@ mod tests {
             );
         }
     }
-
 }

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Reloads the main window when its renderer process dies. The backend and a loaded model live in
-//! other processes, so the reload brings the window back without touching them. WebKitGTK and
-//! WebView2 otherwise leave a blank window until the app restarts.
+//! Reloads the main window when its renderer process dies; the backend lives in another process
+//! and is left running. WebKitGTK and WebView2 otherwise leave the window blank.
 
 use log::{info, warn};
 use std::collections::VecDeque;
@@ -11,9 +10,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
-/// The manual reload chord, for the log line a user reads when the automatic reloads stop.
-const RELOAD_CHORD: &str = if cfg!(target_os = "macos") {
-    "Cmd+Shift+R"
+const MANUAL_RELOAD: &str = if cfg!(target_os = "macos") {
+    "View > Reload Window"
 } else {
     "Ctrl+Shift+R"
 };
@@ -28,7 +26,6 @@ enum Recovery {
     GiveUp,
 }
 
-/// When the automatic reloads inside `RELOAD_WINDOW` happened.
 #[derive(Default)]
 pub struct RendererRecovery(Mutex<VecDeque<Instant>>);
 
@@ -56,8 +53,7 @@ impl RendererRecovery {
     }
 }
 
-/// The main window's renderer process is gone; `detail` says how, for the log.
-pub fn renderer_terminated(app: &tauri::AppHandle, detail: &str) {
+fn renderer_terminated(app: &tauri::AppHandle, detail: &str) {
     let recovery = app
         .try_state::<RendererRecovery>()
         .map_or(Recovery::Reload, |state| state.note_crash(Instant::now()));
@@ -67,13 +63,13 @@ pub fn renderer_terminated(app: &tauri::AppHandle, detail: &str) {
             reload_main_window(app);
         }
         Recovery::GiveUp => warn!(
-            "Renderer process ended ({detail}) after {MAX_RELOADS} reloads in {}s; not reloading again. {RELOAD_CHORD} reloads the window",
+            "Renderer process ended ({detail}) after {MAX_RELOADS} reloads in {}s; not reloading again. {MANUAL_RELOAD} reloads the window",
             RELOAD_WINDOW.as_secs()
         ),
     }
 }
 
-/// Ctrl+Shift+R (Cmd+Shift+R on macOS). Handled outside the page, so it works with no renderer.
+/// Handled outside the page, so it works with no renderer.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn reload_requested(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<RendererRecovery>() {
@@ -85,20 +81,20 @@ pub fn reload_requested(app: &tauri::AppHandle) {
 
 fn reload_main_window(app: &tauri::AppHandle) {
     let app = app.clone();
-    // Callers are inside a WebView or GTK callback; reload from the event loop, not from there.
+    // Callers are inside WebView or GTK callbacks; reload outside them.
     tauri::async_runtime::spawn(async move {
-        let Some(window) = app.get_webview_window("main") else {
+        // Not get_webview_window: that is None while browser views are children of the window.
+        let Some(webview) = app.get_webview("main") else {
             warn!("Could not reload the main window: it no longer exists");
             return;
         };
-        if let Err(error) = window.reload() {
+        if let Err(error) = webview.reload() {
             warn!("Could not reload the main window: {error}");
         }
     });
 }
 
-/// Tauri's own handler is a bare reload of whichever webview died; this keeps that for browser
-/// pages and puts the main window under the reload limit.
+/// Replaces Tauri's unbounded reload: browser pages keep it, the main window gets the limit.
 #[cfg(target_os = "macos")]
 pub fn web_content_terminated(webview: &tauri::Webview) {
     if webview.label() == "main" {
@@ -109,7 +105,7 @@ pub fn web_content_terminated(webview: &tauri::Webview) {
 }
 
 /// `key` is the character the key produces. A layout with no Latin R falls back to the key's
-/// position (`hardware_r`); a Latin layout never does, or Dvorak's P would reload.
+/// position (`hardware_r`); an ASCII key never does, or Dvorak's P would reload.
 #[cfg(any(target_os = "linux", test))]
 fn is_reload_chord(
     key: Option<char>,
@@ -128,6 +124,8 @@ fn is_reload_chord(
 #[cfg(target_os = "linux")]
 pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::prelude::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use webkit2gtk::WebViewExt;
 
     // The X11/xkb keycode of the key labelled R on a US keyboard.
@@ -137,26 +135,36 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         std::io::Error::new(std::io::ErrorKind::NotFound, "main window not found")
     })?;
     let handle = app.handle().clone();
+    // Identity only, never dereferenced.
+    let main_view = Arc::new(AtomicUsize::new(0));
+    let main_view_set = main_view.clone();
     window.with_webview(move |webview| {
-        webview
-            .inner()
-            .connect_web_process_terminated(move |_, reason| {
-                renderer_terminated(&handle, &format!("WebKit web process: {reason:?}"));
-            });
+        let view = webview.inner();
+        main_view_set.store(view.as_ptr() as usize, Ordering::Relaxed);
+        view.connect_web_process_terminated(move |_, reason| {
+            renderer_terminated(&handle, &format!("WebKit web process: {reason:?}"));
+        });
     })?;
     let handle = app.handle().clone();
     // On the window, not the page: key events reach it first, and a dead renderer handles none.
     window
         .gtk_window()?
-        .connect_key_press_event(move |_, event| {
+        .connect_key_press_event(move |window, event| {
+            // Browser panel pages share this window and keep the chord.
+            let main = main_view.load(Ordering::Relaxed);
+            let other_view_focused = window.focused_widget().is_some_and(|focus| {
+                main != 0 && focus.is::<webkit2gtk::WebView>() && focus.as_ptr() as usize != main
+            });
             let state = event.state();
-            if is_reload_chord(
-                event.keyval().to_unicode(),
-                event.hardware_keycode() == HARDWARE_R,
-                state.contains(gdk::ModifierType::CONTROL_MASK),
-                state.contains(gdk::ModifierType::SHIFT_MASK),
-                state.contains(gdk::ModifierType::MOD1_MASK),
-            ) {
+            if !other_view_focused
+                && is_reload_chord(
+                    event.keyval().to_unicode(),
+                    event.hardware_keycode() == HARDWARE_R,
+                    state.contains(gdk::ModifierType::CONTROL_MASK),
+                    state.contains(gdk::ModifierType::SHIFT_MASK),
+                    state.contains(gdk::ModifierType::MOD1_MASK),
+                )
+            {
                 reload_requested(&handle);
                 return glib::Propagation::Stop;
             }
@@ -165,8 +173,7 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// WebView2 reloads on Ctrl+Shift+R by itself (setup_windows_browser_guards leaves that on); the
-/// key is only watched here so that a manual reload clears the reload limit as on Linux and macOS.
+/// WebView2 reloads on Ctrl+Shift+R itself; the key is watched only to clear the reload limit.
 #[cfg(windows)]
 pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -224,8 +231,7 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
             event_args.ProcessFailedKind(&mut kind)?;
-            // WebView2 recovers the GPU and utility processes itself; only a dead main-frame
-            // renderer leaves the page blank until a reload.
+            // WebView2 recovers the other process kinds itself.
             if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
                 renderer_terminated(&handle, "WebView2 render process exited");
             } else {
@@ -288,6 +294,8 @@ mod tests {
     fn only_ctrl_shift_r_is_the_reload_chord() {
         assert!(is_reload_chord(Some('R'), true, true, true, false));
         assert!(is_reload_chord(Some('r'), true, true, true, false));
+        // Dvorak: R is typed on another key.
+        assert!(is_reload_chord(Some('r'), false, true, true, false));
         // Ctrl+R, Shift+R and AltGr combinations stay with the page.
         assert!(!is_reload_chord(Some('r'), true, true, false, false));
         assert!(!is_reload_chord(Some('R'), true, false, true, false));
