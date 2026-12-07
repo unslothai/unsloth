@@ -131,6 +131,10 @@ export const cs = {
     removeFromMessage: "Odebrat ze zprávy",
   },
   browser: {
+    lanGrant: {
+      title: "Povolit tento web v soukromé síti?",
+      description: "Ovládání prohlížeče může v této kartě číst {origin} a pracovat s ním. Přístup skončí, když web opustíte nebo kartu zavřete.",
+    },
     drafts: {
       title: "Uvolnit stránku se zadaným textem?",
       description:
@@ -1545,7 +1549,7 @@ export const cs = {
       personalization: "Přizpůsobení",
       voice: "Hlas",
       connections: "Připojení",
-      data: "Data",
+      data: "Data a archiv",
       knowledge: "Znalosti",
       apiKeys: "API",
       remoteLan: "Vzdálený přístup a LAN",
@@ -3925,7 +3929,7 @@ export const cs = {
           "Archivované chaty ({count}) a jejich zprávy budou trvale smazány. Tuto akci nelze vrátit zpět.",
         deleting: "Mazání...",
       },
-      title: "Data",
+      title: "Data a archiv",
       backToData: "Zpět na Data",
       exportFailed: "Chaty se nepodařilo exportovat",
       description:
@@ -5429,6 +5433,8 @@ export const cs = {
     sectionBundled: "Přibalené",
     sectionBundledHint: "Dodáváno s Unsloth. Jen pro čtení.",
     linked: "Odkaz",
+    agentOnly: "Jen pro agenta",
+    agentOnlyHint: "user-invocable: false. Model může tuto dovednost načíst, ale v nabídce @ se nenabízí.",
     discardTitle: "Zahodit změny?",
     discardDescription: "Neuložené úpravy dovednosti {name} budou ztraceny.",
     discard: "Zahodit",

@@ -131,6 +131,10 @@ export const fr = {
     removeFromMessage: "Retirer du message",
   },
   browser: {
+    lanGrant: {
+      title: "Autoriser ce site du réseau privé ?",
+      description: "L’utilisation du navigateur peut lire {origin} et interagir avec ce site dans cet onglet. L’accès prend fin lorsque vous quittez le site ou fermez l’onglet.",
+    },
     drafts: {
       title: "Décharger une page contenant du texte saisi ?",
       description: "Pour préserver la réactivité du chat, seules trois pages masquées contenant du texte saisi restent actives. Continuer déchargera {pages} et risque de perdre le texte non enregistré. Annuler revient à l’onglet précédent.",
@@ -1419,7 +1423,7 @@ export const fr = {
       apiKeys: "API",
       remoteLan: "Accès distant et LAN",
       about: "À propos",
-      data: "Données",
+      data: "Données et archives",
       knowledge: "Connaissances",
       agents: "Agents",
       debugging: "Journaux",
@@ -3680,7 +3684,7 @@ export const fr = {
         deleteArchivedWarning: "{count} chats archivés et leurs messages seront définitivement supprimés. Cette action est irréversible.",
         deleting: "Suppression...",
       },
-      title: "Données",
+      title: "Données et archives",
       backToData: "Retour aux données",
       exportFailed: "Impossible d’exporter les chats",
       description:
@@ -5156,6 +5160,8 @@ export const fr = {
     sectionBundled: "Intégrées",
     sectionBundledHint: "Livrées avec Unsloth. Lecture seule.",
     linked: "Lien",
+    agentOnly: "Agent uniquement",
+    agentOnlyHint: "user-invocable: false. Le modèle peut charger cette compétence, mais elle n’est pas proposée dans le menu @.",
     discardTitle: "Abandonner les modifications ?",
     discardDescription: "Les modifications non enregistrées de {name} seront perdues.",
     discard: "Abandonner",

@@ -131,6 +131,10 @@ export const ko = {
     removeFromMessage: "메시지에서 제거",
   },
   browser: {
+    lanGrant: {
+      title: "이 사설 네트워크 사이트를 허용할까요?",
+      description: "브라우저 사용이 이 탭에서 {origin}을(를) 읽고 조작할 수 있습니다. 사이트를 떠나거나 탭을 닫으면 접근이 종료됩니다.",
+    },
     drafts: {
       title: "입력한 텍스트가 있는 페이지를 종료할까요?",
       description: "채팅의 응답성을 유지하기 위해 입력한 텍스트가 있는 숨겨진 페이지는 세 개까지만 계속 실행됩니다. 계속하면 {pages} 페이지가 종료되며 저장하지 않은 텍스트가 사라질 수 있습니다. 취소하면 이전 탭으로 돌아갑니다.",
@@ -1414,7 +1418,7 @@ export const ko = {
       apiKeys: "API",
       remoteLan: "원격 및 LAN",
       about: "정보",
-      data: "데이터",
+      data: "데이터 및 보관함",
       knowledge: "지식",
       agents: "에이전트",
       debugging: "로그",
@@ -3630,7 +3634,7 @@ export const ko = {
         deleteArchivedWarning: "보관된 채팅 {count}개와 메시지가 영구적으로 삭제됩니다. 이 작업은 취소할 수 없습니다.",
         deleting: "삭제 중...",
       },
-      title: "데이터",
+      title: "데이터 및 보관함",
       backToData: "데이터로 돌아가기",
       exportFailed: "채팅을 내보내지 못했습니다",
       description:
@@ -5059,6 +5063,8 @@ export const ko = {
     sectionBundled: "기본 제공",
     sectionBundledHint: "Unsloth와 함께 제공됩니다. 읽기 전용입니다.",
     linked: "링크",
+    agentOnly: "에이전트 전용",
+    agentOnlyHint: "user-invocable: false. 모델은 이 스킬을 불러올 수 있지만 @ 메뉴에는 표시되지 않습니다.",
     discardTitle: "변경 사항을 버릴까요?",
     discardDescription: "{name}의 저장되지 않은 변경 사항이 사라집니다.",
     discard: "버리기",

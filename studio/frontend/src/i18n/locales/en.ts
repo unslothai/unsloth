@@ -128,6 +128,10 @@ export const en = {
     removeFromMessage: "Remove from message",
   },
   browser: {
+    lanGrant: {
+      title: "Allow this private network site?",
+      description: "Browser use can read and interact with {origin} in this tab. Access ends when you leave the site or close the tab.",
+    },
     drafts: {
       title: "Unload a page with entered text?",
       description: "To keep the chat responsive, only three hidden pages with entered text stay running. Continuing will unload {pages}, which may lose unsaved text. Cancel returns to the previous tab.",
@@ -1411,6 +1415,40 @@ export const en = {
       connections: "Connections",
       dataAccess: "Data & access",
     },
+    importExport: {
+      title: "Import & export",
+      description:
+        "Bring chats and projects from other AI apps into Unsloth, and take yours anywhere.",
+      syncSection: "Automatic sync",
+      keepInSync: "Keep imports in sync",
+      syncOn:
+        "Checks the apps you imported from every {minutes} minutes and when Unsloth starts.",
+      syncPaused: "Sync paused. Your content selections are saved.",
+      syncSaveFailed: "Could not change automatic sync.",
+      contentToSync: "Content to sync",
+      contentAfterFirstImport: "Available after your first import",
+      customize: "Customize",
+      customizeTitle: "Content to sync",
+      customizeDescription:
+        "Choose which projects keep coming in. New projects are included until you turn them off.",
+      selectionSaved: "Saved what syncs from {source}.",
+      fromAppsSection: "Import from another AI app",
+      fromAppsDescription: "Detected on this computer. Review what to bring in before importing.",
+      lastImported: "Last imported {when}",
+      reviewFirst: "Review available items before importing",
+      reviewTitle: "Import from {source}",
+      reviewDescription:
+        "Pick the projects to bring in. Each becomes a project in Unsloth, and importing again only adds what is new.",
+      allProjects: "All projects",
+      recents: "Chats outside projects",
+      chatCount: "{count} chats",
+      nothingFound: "No {source} conversations found.",
+      importSelected: "Import {count} chats",
+      saveSelection: "Save",
+      unslothRow: "Another Unsloth install",
+      fromFileSection: "Import from a file",
+      exportSection: "Export",
+    },
     tabs: {
       sandbox: "Security",
       accounts: "Accounts",
@@ -1422,7 +1460,8 @@ export const en = {
       personalization: "Personalization",
       voice: "Voice",
       connections: "Connections",
-      data: "Data",
+      data: "Data & Archive",
+      importExport: "Import & export",
       knowledge: "Knowledge",
       apiKeys: "API",
       remoteLan: "Remote & LAN",
@@ -3550,6 +3589,16 @@ export const en = {
       sourceUpdated: "Added {count} new messages from {source}.",
       sourceUpToDate: "{source} conversations are already up to date.",
       importedSourcePartial: "Some {source} conversations could not be imported.",
+      importFromUnsloth: "Import from another Unsloth",
+      importFromUnslothDescription:
+        "Merge chats and projects from another Unsloth install, like an older one or a copy from another computer.",
+      importFromUnslothDialogDescription:
+        "Chats and projects are copied in alongside yours. Importing the same folder again only adds what is new.",
+      importFromUnslothFolder: "Unsloth folder",
+      importFromUnslothFolderHint:
+        "The folder that holds studio.db, usually .unsloth/studio in the other install's home folder.",
+      importFromUnslothFound: "Found on this computer",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Clear chat history",
       clearHistoryDescription: "Delete chat history from this device.",
       clearAction: "Clear",
@@ -3663,7 +3712,7 @@ export const en = {
         deleteArchivedWarning: "This permanently deletes {count} archived chats and their messages. This cannot be undone.",
         deleting: "Deleting...",
       },
-      title: "Data",
+      title: "Data & Archive",
       backToData: "Back to Data",
       exportFailed: "Could not export chats",
       description:
@@ -5091,6 +5140,8 @@ export const en = {
     sectionBundled: "Bundled",
     sectionBundledHint: "Shipped with Unsloth. Read-only.",
     linked: "Link",
+    agentOnly: "Agent-only",
+    agentOnlyHint: "user-invocable: false. The model can load this skill, but it is not offered in the @ menu.",
     discardTitle: "Discard changes?",
     discardDescription: "Edits to {name} that are not saved will be lost.",
     discard: "Discard",

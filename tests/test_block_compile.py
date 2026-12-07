@@ -2991,6 +2991,63 @@ def test_causal_depthwise_conv_matches_conv1d():
     torch.testing.assert_close(M._causal_depthwise_conv(x, w), want, rtol = 1e-5, atol = 1e-5)
 
 
+def test_causal_depthwise_conv_dilation_matches_conv1d():
+    M = _load("_gdn_op")
+    torch.manual_seed(0)
+    x, w = torch.randn(2, 6, 37), torch.randn(6, 4)
+    for dilation in (1, 2, 3):
+        pad = 3 * dilation
+        want = torch.nn.functional.conv1d(x, w[:, None], groups = 6, padding = pad, dilation = dilation)[
+            ..., :37
+        ]
+        torch.testing.assert_close(
+            M._causal_depthwise_conv(x, w, dilation), want, rtol = 1e-5, atol = 1e-5
+        )
+
+
+def test_causal_conv_adapter_keeps_dilation():
+    """Qwen4's PLE short conv calls the routed causal_conv1d_fn with dilation = ngram_size."""
+    M = _load()
+    G = _load("_gdn_op")
+
+    def reference(
+        hidden_states,
+        weight,
+        bias = None,
+        activation = None,
+        dilation = 1,
+        **kwargs,
+    ):
+        seq_len = hidden_states.shape[-1]
+        out = torch.nn.functional.conv1d(
+            hidden_states,
+            weight[:, None],
+            bias,
+            groups = hidden_states.shape[1],
+            padding = (weight.shape[-1] - 1) * dilation,
+            dilation = dilation,
+        )[..., :seq_len]
+        return torch.nn.functional.silu(out) if activation else out
+
+    fn = M._causal_conv1d_adapter(reference, G._causal_depthwise_conv)
+    torch.manual_seed(0)
+    x, w = torch.randn(2, 8, 29), torch.randn(8, 4)
+    M._IN_BLOCK[0] = M._FULL
+    try:
+        for dilation in (1, 3):
+            want = reference(x, w, None, activation = "silu", dilation = dilation)
+            got = torch.compile(
+                lambda: fn(x, w, None, activation = "silu", dilation = dilation),
+                backend = "eager",
+                fullgraph = True,
+            )()
+            torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-5)
+            torch._dynamo.reset()
+    finally:
+        M._IN_BLOCK[0] = M._OFF
+        torch._dynamo.reset()
+
+
 @pytest.mark.parametrize("call", ["positional", "x_keyword"])
 def test_causal_conv_adapter_takes_both_call_conventions(call):
     """transformers < 5.15 GatedDeltaNet calls self.causal_conv1d_fn(x = ..., weight = ..., ...): the adapter

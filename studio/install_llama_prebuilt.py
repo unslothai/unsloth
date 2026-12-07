@@ -9271,10 +9271,21 @@ def _listed_gpu_device_check(
     return "CUDA", _LISTED_CUDA_DEVICE_RE
 
 
+def _venv_cuda_runtime_dirs() -> list[str]:
+    """This env's pip CUDA dirs, globbed like the Linux launcher in llama_cpp.py."""
+    site_packages = os.path.join(glob.escape(sys.prefix), "lib", "python*", "site-packages")
+    patterns = [
+        os.path.join(site_packages, "nvidia", sub, "lib") for sub in ("cu*", "cudnn", "nvjitlink")
+    ]
+    patterns.append(os.path.join(site_packages, "torch", "lib"))
+    return dedupe_existing_dirs([path for pattern in patterns for path in glob.glob(pattern)])
+
+
 def _list_devices_env(
     server_path: Path, install_dir: Path, host: HostInfo, runtime_line: str | None
 ) -> dict[str, str]:
-    """binary_env plus, on Linux, the runtime-line's CUDA dirs: ldd never asks for the dlopened backend's libcudart."""
+    """ldd never sees the dlopened backend's libcudart, so order the CUDA dirs like the launcher
+    (pip before system CUDA, except on Jetson) to load the same copy llama-server will."""
     env = binary_env(server_path, install_dir, host, runtime_line = runtime_line)
     match = re.fullmatch(r"cuda(\d+)", runtime_line or "")
     if host.is_linux and match is not None:
@@ -9282,9 +9293,45 @@ def _list_devices_env(
         extra = linux_runtime_dirs_for_required_libraries(
             [f"libcudart.so.{major}", f"libcublas.so.{major}", f"libcublasLt.so.{major}"]
         )
+        bundle = dedupe_existing_dirs([str(server_path.parent), str(install_dir)])
         existing = [part for part in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if part]
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([*existing, *extra]))
+        venv = _venv_cuda_runtime_dirs()
+        rest = [*existing, *extra, *venv] if _is_tegra() else [*venv, *existing, *extra]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([*bundle, *rest]))
     return env
+
+
+_CUDA_BACKEND_LOAD_PROBE = """
+import ctypes, sys
+try:
+    ctypes.CDLL(sys.argv[1])
+except OSError as exc:
+    print(exc)
+    sys.exit(1)
+"""
+
+
+def cuda_backend_load_error(server_path: Path, env: dict[str, str]) -> str | None:
+    """Release ggml drops a backend that fails dlopen silently, so ask the loader for the reason."""
+    libraries = sorted(server_path.parent.glob("libggml-cuda.so*"))
+    if not libraries:
+        return None
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _CUDA_BACKEND_LOAD_PROBE, str(libraries[0])],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 60,
+            env = env,
+        )
+    except Exception:
+        return None
+    if result.returncode != 1:
+        return None
+    lines = (result.stdout or "").strip().splitlines()
+    return lines[-1].strip() if lines else None
 
 
 def bundle_lists_vulkan_device(
@@ -9393,9 +9440,15 @@ def validate_prebuilt_choice(
     if _gpu_listing is not None and not bundle_lists_vulkan_device(
         server_path, install_dir, host, _gpu_listing[1], runtime_line = choice.runtime_line
     ):
+        reason = None
+        if host.is_linux:
+            reason = cuda_backend_load_error(
+                server_path,
+                _list_devices_env(server_path, install_dir, host, choice.runtime_line),
+            )
         raise PrebuiltFallback(
             f"{choice.name} lists no {_gpu_listing[0]} GPU on this host "
-            "(its GPU backend did not load); trying the next bundle"
+            f"(its GPU backend did not load{': ' + reason if reason else ''}); trying the next bundle"
         )
     write_prebuilt_metadata(
         install_dir,

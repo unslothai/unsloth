@@ -131,6 +131,10 @@ export const tr = {
     removeFromMessage: "Mesajdan kaldır",
   },
   browser: {
+    lanGrant: {
+      title: "Bu özel ağ sitesine izin verilsin mi?",
+      description: "Tarayıcı kullanımı bu sekmede {origin} adresini okuyabilir ve onunla etkileşime girebilir. Siteden ayrıldığınızda veya sekmeyi kapattığınızda erişim sona erer.",
+    },
     drafts: {
       title: "Metin girilmiş bir sayfa bellekten kaldırılsın mı?",
       description:
@@ -1538,7 +1542,7 @@ export const tr = {
       personalization: "Kişiselleştirme",
       voice: "Ses",
       connections: "Bağlantılar",
-      data: "Veriler",
+      data: "Veriler ve Arşiv",
       knowledge: "Bilgi",
       apiKeys: "API",
       remoteLan: "Uzak ve LAN",
@@ -3906,7 +3910,7 @@ export const tr = {
           "Arşivlenmiş {count} sohbet ve mesajları kalıcı olarak silinecek. Bu işlem geri alınamaz.",
         deleting: "Siliniyor...",
       },
-      title: "Veriler",
+      title: "Veriler ve Arşiv",
       backToData: "Verilere dön",
       exportFailed: "Sohbetler dışa aktarılamadı",
       description:
@@ -5409,6 +5413,8 @@ export const tr = {
     sectionBundled: "Yerleşik",
     sectionBundledHint: "Unsloth ile birlikte gelir. Salt okunur.",
     linked: "Bağlantı",
+    agentOnly: "Yalnızca ajan",
+    agentOnlyHint: "user-invocable: false. Model bu beceriyi yükleyebilir, ancak @ menüsünde sunulmaz.",
     discardTitle: "Değişiklikler atılsın mı?",
     discardDescription:
       "{name} becerisinde kaydedilmemiş düzenlemeler kaybolacak.",

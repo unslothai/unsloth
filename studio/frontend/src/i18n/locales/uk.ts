@@ -131,6 +131,10 @@ export const uk = {
     removeFromMessage: "Вилучити з повідомлення",
   },
   browser: {
+    lanGrant: {
+      title: "Дозволити цей сайт у приватній мережі?",
+      description: "Використання браузера може читати {origin} і взаємодіяти з ним у цій вкладці. Доступ припиняється, коли ви залишаєте сайт або закриваєте вкладку.",
+    },
     drafts: {
       title: "Вивантажити сторінку з введеним текстом?",
       description:
@@ -1550,7 +1554,7 @@ export const uk = {
       personalization: "Персоналізація",
       voice: "Голос",
       connections: "Підключення",
-      data: "Дані",
+      data: "Дані та архів",
       knowledge: "Знання",
       apiKeys: "API",
       remoteLan: "Віддалений доступ і LAN",
@@ -3938,7 +3942,7 @@ export const uk = {
           "Архівні чати ({count}) і їхні повідомлення буде видалено назавжди. Цю дію не можна скасувати.",
         deleting: "Видалення...",
       },
-      title: "Дані",
+      title: "Дані та архів",
       backToData: "Назад до даних",
       exportFailed: "Не вдалося експортувати чати",
       description:
@@ -5451,6 +5455,8 @@ export const uk = {
     sectionBundled: "Вбудовані",
     sectionBundledHint: "Постачаються з Unsloth. Лише читання.",
     linked: "Посилання",
+    agentOnly: "Лише для агента",
+    agentOnlyHint: "user-invocable: false. Модель може завантажити цю навичку, але вона не пропонується в меню @.",
     discardTitle: "Відхилити зміни?",
     discardDescription: "Незбережені зміни в {name} буде втрачено.",
     discard: "Відхилити",

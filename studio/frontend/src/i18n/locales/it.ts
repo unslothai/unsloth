@@ -128,6 +128,10 @@ export const it = {
     removeFromMessage: "Rimuovi dal messaggio",
   },
   browser: {
+    lanGrant: {
+      title: "Consentire questo sito della rete privata?",
+      description: "L’uso del browser può leggere {origin} e interagire con esso in questa scheda. L’accesso termina quando lasci il sito o chiudi la scheda.",
+    },
     drafts: {
       title: "Scaricare una pagina con testo inserito?",
       description: "Per mantenere la chat reattiva, solo tre pagine nascoste con testo inserito restano in esecuzione. Continuando verrà scaricata {pages} e il testo non salvato potrebbe andare perso. Annulla torna alla scheda precedente.",
@@ -1286,7 +1290,7 @@ export const it = {
       personalization: "Personalizzazione",
       voice: "Voce",
       connections: "Connessioni",
-      data: "Dati",
+      data: "Dati e archivio",
       knowledge: "Conoscenza",
       apiKeys: "API",
       remoteLan: "Remoto e LAN",
@@ -3547,7 +3551,7 @@ export const it = {
         deleteArchivedWarning: "{count} chat archiviate e i relativi messaggi verranno eliminati definitivamente. Questa azione non può essere annullata.",
         deleting: "Eliminazione...",
       },
-      title: "Dati",
+      title: "Dati e archivio",
       backToData: "Torna a Dati",
       exportFailed: "Impossibile esportare le chat",
       description:
@@ -5140,6 +5144,8 @@ export const it = {
     sectionBundled: "Incluse",
     sectionBundledHint: "Fornite con Unsloth. Sola lettura.",
     linked: "Collegamento",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. Il modello può caricare questa competenza, ma non viene proposta nel menu @.",
     discardTitle: "Scartare le modifiche?",
     discardDescription: "Le modifiche non salvate a {name} andranno perse.",
     discard: "Scarta",

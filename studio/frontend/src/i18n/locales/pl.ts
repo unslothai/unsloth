@@ -131,6 +131,10 @@ export const pl = {
     removeFromMessage: "Usuń z wiadomości",
   },
   browser: {
+    lanGrant: {
+      title: "Zezwolić na tę witrynę w sieci prywatnej?",
+      description: "Korzystanie z przeglądarki może odczytywać {origin} i wykonywać na niej działania w tej karcie. Dostęp kończy się po opuszczeniu witryny lub zamknięciu karty.",
+    },
     drafts: {
       title: "Zwolnić stronę z wpisanym tekstem?",
       description:
@@ -1552,7 +1556,7 @@ export const pl = {
       personalization: "Personalizacja",
       voice: "Głos",
       connections: "Połączenia",
-      data: "Dane",
+      data: "Dane i archiwum",
       knowledge: "Wiedza",
       apiKeys: "API",
       remoteLan: "Zdalnie i LAN",
@@ -3951,7 +3955,7 @@ export const pl = {
           "Zarchiwizowane czaty ({count}) i ich wiadomości zostaną trwale usunięte. Tej operacji nie można cofnąć.",
         deleting: "Usuwanie...",
       },
-      title: "Dane",
+      title: "Dane i archiwum",
       backToData: "Wróć do Danych",
       exportFailed: "Nie udało się wyeksportować czatów",
       description:
@@ -5461,6 +5465,8 @@ export const pl = {
     sectionBundled: "Dołączone",
     sectionBundledHint: "Dostarczane z Unsloth. Tylko do odczytu.",
     linked: "Link",
+    agentOnly: "Tylko dla agenta",
+    agentOnlyHint: "user-invocable: false. Model może wczytać tę umiejętność, ale nie jest ona dostępna w menu @.",
     discardTitle: "Odrzucić zmiany?",
     discardDescription: "Niezapisane zmiany w {name} zostaną utracone.",
     discard: "Odrzuć",

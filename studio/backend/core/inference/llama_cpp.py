@@ -93,6 +93,12 @@ from core.inference.context_window import (
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
+from core.inference.marco_reasoning import (
+    MARCO_ANSWER_GRAMMAR,
+    is_marco_deepresearch,
+    repair_marco_reasoning_stream,
+    with_marco_answer_boundary,
+)
 from core.inference.engram_tables import (
     EngramTable,
     bundled_table,
@@ -111,7 +117,11 @@ from core.inference.lookup_tables import (
     is_per_layer_embedding as _is_per_layer_embedding,
     lazy_read_bytes as _lookup_lazy_read_bytes,
 )
-from core.inference.stream_errors import is_tool_parse_rejection, stream_error_from_chunk
+from core.inference.stream_errors import (
+    is_tool_parse_rejection,
+    stopping_word_from_chunk,
+    stream_error_from_chunk,
+)
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import (
     call_hub_with_anonymous_retry,
@@ -574,6 +584,7 @@ from utils import gguf_names as _gguf_names
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS as _SPEECH_GGUF_ARCHS,
     is_audio_cpp_gguf_architecture,
+    is_drafter_only_gguf_architecture,
     is_foreign_asr_gguf_architecture,
     is_speech_gguf_architecture,
 )
@@ -962,6 +973,13 @@ def _apply_seeded_llama_request(
     # Compared as uint32: the schemas also accept 4294967295, the same "pick at random".
     if (seed & 0xFFFFFFFF) != _LLAMA_RANDOM_SEED:
         payload["cache_prompt"] = False
+
+
+def _report_stopping_word(payload: dict) -> None:
+    if payload.get("stop"):
+        # OpenAI-style replies say only "stop"; llama-server's debug field names the matched string.
+        fields = payload.get("response_fields") or []
+        payload.update(verbose = True, response_fields = [*fields, "stopping_word"])
 
 
 _PARAVIRTUAL_DIFFUSION_NO_NGL_ERROR = (
@@ -23437,6 +23455,7 @@ class LlamaCppBackend:
         # Reset so stale flags do not carry over when switching models.
         self._context_length = None
         self._chat_template = None
+        self._gguf_name = None
         self._empty_chat_render_refused = False
         self._markup_tokens = []
         self._markup_profile = None
@@ -23497,6 +23516,7 @@ class LlamaCppBackend:
         self._gguf_general_names = ()
         self._gguf_type = None
         self._decision_type = None
+        self._base_model_name = None
         self._is_diffusion = False
         self._gguf_header_parsed = False
         self._gguf_split_index = None
@@ -23505,6 +23525,7 @@ class LlamaCppBackend:
             canvas_seen = False
             WANTED = {
                 "general.architecture",
+                "general.name",
                 "general.type",
                 "tokenizer.chat_template",
                 # Vocab size = tokens array length (no vocab_size key in many GGUFs).
@@ -23750,6 +23771,8 @@ class LlamaCppBackend:
             elif arch in _LOOP_VISIT_ARCHS:
                 self._count_loop_weight_layers()
 
+            self._base_model_name = (general.get("general.base_model.0.name") or "").strip() or None
+
             # Diffusion models skip the resolver: no SWA pattern, and it can raise for them.
             if (
                 self._sliding_window_pattern is None
@@ -23786,6 +23809,7 @@ class LlamaCppBackend:
             self._gguf_general_name = general.get("general.name") or general.get("general.basename")
             # Only a complete walk means _architecture None is 'declares none', not 'read stopped early'.
             self._gguf_header_parsed = kv_complete
+            self._gguf_name = general.get("general.name")
 
             # Many call sites re-read the header per request; only log the first read of a file.
             first_read = _note_gguf_metadata_read(gguf_path)
@@ -25494,8 +25518,23 @@ class LlamaCppBackend:
             logger.debug("Family probe failed for ambiguous image arch: %s", e)
             return True
 
+    _DRAFTER_ONLY_SPEC_TYPES = {"gemma4-assistant": ("Gemma 4 assistant", "draft-mtp")}
+
+    def _drafter_only_gguf_refusal(self, arch: str) -> str:
+        label, spec_type = self._DRAFTER_ONLY_SPEC_TYPES.get(
+            arch, (_DRAFTER_DISPLAY_LABELS.get(arch, arch), f"draft-{arch}")
+        )
+        target = getattr(self, "_base_model_name", None)
+        target_text = f"the model it drafts for ({target})" if target else "the model it drafts for"
+        return (
+            f"This file is a {label} speculative-decoding drafter. For chat, load {target_text}. "
+            f"The Studio owner can attach the drafter to that model with "
+            f'`--spec-type {spec_type} --model-draft "<path to this file>"` in the custom '
+            "llama.cpp arguments."
+        )
+
     def _non_chat_gguf_refusal(self, gguf_path: str) -> Optional[str]:
-        """Header-only refusal: adapter GGUFs, media architectures, or no architecture at all."""
+        """Check the GGUF header before loading it for chat."""
         # Metadata, not filenames: an adapter may declare a chat arch; a merged LoRA is a full model.
         # Checked before the walk gate: a type that was read is definitive even from a partial prefix.
         if getattr(self, "_gguf_type", None) == "adapter":
@@ -25516,6 +25555,8 @@ class LlamaCppBackend:
                 "API > Decision API."
             )
         arch = (self._architecture or "").strip().lower()
+        if is_drafter_only_gguf_architecture(arch):
+            return self._drafter_only_gguf_refusal(arch)
         # A media arch is KV 0 so a partial remote prefix can carry it; the walk still gates the no-arch fallback, since an incomplete read looks like none.
         if (
             arch not in self._DIFFUSION_ARCHES
@@ -44176,6 +44217,16 @@ class LlamaCppBackend:
 
     # ── Generation (proxy to llama-server) ────────────────────────
 
+    def _repair_marco_reasoning(self, payload: dict) -> bool:
+        if getattr(self, "_chat_template_override", None) or payload.get("continue_final_message"):
+            return False
+        kwargs = payload.get("chat_template_kwargs") or {}
+        if not kwargs.get("enable_thinking", getattr(self, "_reasoning_default", True)):
+            return False
+        return is_marco_deepresearch(getattr(self, "_gguf_name", None)) or is_marco_deepresearch(
+            getattr(self, "_model_identifier", None)
+        )
+
     @contextlib.contextmanager
     def _open_stream(self, url: str, payload: dict, cancel_event):
         """Polls cancel_event between short reads (Windows will not wake a blocked recv); re-reads the live read timeout per call; httpcore snapshots it at body start"""
@@ -45122,6 +45173,7 @@ class LlamaCppBackend:
         compact_context: bool = False,
         chat_template_kwargs: Optional[dict] = None,
         record_cut_thought: bool = True,
+        stream_answer: bool = False,
     ) -> Generator[Union[str, dict], None, None]:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
@@ -45184,6 +45236,17 @@ class LlamaCppBackend:
             # llama-server applies the template; it rejects both flags set true.
             payload["continue_final_message"] = True
             payload["add_generation_prompt"] = False
+        repair_marco = self._repair_marco_reasoning(payload)
+        # The boundary costs output tokens and can collide with caller-provided stops.
+        expect_marco_answer_boundary = (
+            repair_marco and stream_answer and not stop and (max_tokens is None or max_tokens >= 64)
+        )
+        if expect_marco_answer_boundary:
+            openai_messages = with_marco_answer_boundary(openai_messages)
+            payload["messages"] = neutralize_control_markup_in_messages(
+                openai_messages, None, self.markup_profile
+            )
+            payload["grammar"] = MARCO_ANSWER_GRAMMAR
         payload["max_tokens"] = (
             max_tokens
             if max_tokens is not None
@@ -45307,6 +45370,7 @@ class LlamaCppBackend:
             payload["thinking_budget_tokens"] = _budget
         if stop:
             payload["stop"] = stop
+            _report_stopping_word(payload)
         _apply_seeded_llama_request(payload, seed)
         payload["stream_options"] = {"include_usage": True}
 
@@ -45318,6 +45382,7 @@ class LlamaCppBackend:
         _metadata_usage = None
         _metadata_timings = None
         _metadata_finish_reason = None
+        _metadata_stop_sequence = None
 
         def _replay_on_replacement_server():
             context_overflow_ = retry_context_overflow
@@ -45362,6 +45427,7 @@ class LlamaCppBackend:
                 thinking_budget_tokens = thinking_budget_tokens,
                 compact_context = compact_context,
                 chat_template_kwargs = chat_template_kwargs,
+                stream_answer = stream_answer,
                 _allow_respawn_retry = False,
             )
 
@@ -45376,11 +45442,16 @@ class LlamaCppBackend:
                 answer_text = ""
                 reasoning_text = ""
                 _prov_entry = None
-                for raw_chunk in self._iter_text_cancellable(
+                chunks = self._iter_text_cancellable(
                     response,
                     cancel_event,
                     first_token_deadline = first_token_deadline,
-                ):
+                )
+                if repair_marco:
+                    chunks = repair_marco_reasoning_stream(
+                        chunks, expect_answer_boundary = expect_marco_answer_boundary
+                    )
+                for raw_chunk in chunks:
                     buffer += raw_chunk
                     while "\n" in buffer:
                         line, buffer = buffer.split("\n", 1)
@@ -45419,12 +45490,19 @@ class LlamaCppBackend:
                             if data.get("type") == "diffusion_frame":
                                 yield data
                                 continue
+                            if data.get("type") == "marco_reasoning_only":
+                                promote_reasoning_only = False
+                            if expect_marco_answer_boundary and data.get("type") == "marco_answer":
+                                if reasoning_provenance is not None:
+                                    reasoning_provenance["split"] = True
                             _chunk_timings = data.get("timings")
                             if _chunk_timings:
                                 _metadata_timings = _chunk_timings
                             _chunk_usage = data.get("usage")
                             if _chunk_usage:
                                 _metadata_usage = _chunk_usage
+                            if "__verbose" in data:
+                                _metadata_stop_sequence = stopping_word_from_chunk(data)
                             # Error chunks have no choices; raise so the failure is surfaced.
                             _stream_error = stream_error_from_chunk(data)
                             if _stream_error is not None:
@@ -45510,6 +45588,7 @@ class LlamaCppBackend:
                         "usage": _metadata_usage or {},
                         "timings": _metadata_timings,
                         "finish_reason": _metadata_finish_reason,
+                        "stop_sequence": _metadata_stop_sequence,
                     }
 
         except _LlamaStreamCancelled:
@@ -45784,6 +45863,7 @@ class LlamaCppBackend:
           {"type": "content", "text": "token"}            -- streamed content tokens (cumulative)
           {"type": "reasoning", "text": "token"}          -- streamed reasoning tokens (cumulative)
         """
+        _caller_promote_reasoning_only = promote_reasoning_only
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -45971,6 +46051,7 @@ class LlamaCppBackend:
         _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
+        _stop_sequence = None
         # GGUF buffers reasoning; emit server-side timing before answer text.
         _reasoning_started_at: Optional[float] = None
         _reasoning_summary_emitted = False
@@ -46120,6 +46201,7 @@ class LlamaCppBackend:
                 ),
                 "timings": _mt,
                 "finish_reason": finish_reason,
+                "stop_sequence": _stop_sequence,
             }
 
         def _flush_reasoning_and_buffer():
@@ -46767,6 +46849,7 @@ class LlamaCppBackend:
                 _continuation_max_tokens = None
             if stop:
                 payload["stop"] = stop
+                _report_stopping_word(payload)
             _apply_seeded_llama_request(payload, seed, reuse_prompt_cache = _prompt_sent)
             _prompt_sent = True
 
@@ -46963,13 +47046,19 @@ class LlamaCppBackend:
                     for truncation in _respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
-                    for raw_chunk in self._iter_tool_round_text(
+                    # A thoughts-only Marco round must not turn promotion off for later turns.
+                    if not payload.get("continue_final_message"):
+                        promote_reasoning_only = _caller_promote_reasoning_only
+                    chunks = self._iter_tool_round_text(
                         response,
                         payload,
                         cancel_event,
                         first_token_deadline,
                         on_respawn = _refit_iteration_after_respawn,
-                    ):
+                    )
+                    if self._repair_marco_reasoning(payload):
+                        chunks = repair_marco_reasoning_stream(chunks)
+                    for raw_chunk in chunks:
                         raw_buf += raw_chunk
                         while "\n" in raw_buf:
                             line, raw_buf = raw_buf.split("\n", 1)
@@ -47013,6 +47102,8 @@ class LlamaCppBackend:
                                 chunk_data = json.loads(line[5:])
                                 if not isinstance(chunk_data, dict):
                                     continue
+                                if chunk_data.get("type") == "marco_reasoning_only":
+                                    promote_reasoning_only = False
                                 if on_decode_slot is not None:
                                     slot = self.decode_slot_from_chunk(chunk_data)
                                     if slot is not None:
@@ -47025,6 +47116,8 @@ class LlamaCppBackend:
                                 _cu = chunk_data.get("usage")
                                 if _cu:
                                     _iter_usage = _cu
+                                if "__verbose" in chunk_data:
+                                    _stop_sequence = stopping_word_from_chunk(chunk_data)
 
                                 # Error chunks have no choices; don't drop them.
                                 _stream_error = stream_error_from_chunk(chunk_data)
@@ -48050,6 +48143,10 @@ class LlamaCppBackend:
                     }
                     yield _build_metadata_event(_iter_usage, _iter_timings, _iter_finish_reason)
                     return
+
+                # Only a finished turn: a stream cut inside the name could heal to a shorter tool.
+                if has_structured_tc and _iter_finish_reason in ("tool_calls", "stop"):
+                    tool_controller.fill_empty_arguments(tool_calls)
 
                 _over_cap: list = []
                 if tool_calls and not has_structured_tc and len(tool_calls) > 1:
@@ -49461,6 +49558,7 @@ class LlamaCppBackend:
         stream_payload["max_tokens"] = _final_max_tokens
         if stop:
             stream_payload["stop"] = stop
+            _report_stopping_word(stream_payload)
         _apply_seeded_llama_request(stream_payload, seed, reuse_prompt_cache = _prompt_sent)
         stream_payload["stream_options"] = {"include_usage": True}
 
@@ -49696,11 +49794,16 @@ class LlamaCppBackend:
                     for truncation in _final_respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     buffer = ""
-                    for raw_chunk in self._iter_text_cancellable(
+                    if not stream_payload.get("continue_final_message"):
+                        promote_reasoning_only = _caller_promote_reasoning_only
+                    chunks = self._iter_text_cancellable(
                         response,
                         cancel_event,
                         first_token_deadline = first_token_deadline,
-                    ):
+                    )
+                    if self._repair_marco_reasoning(stream_payload):
+                        chunks = repair_marco_reasoning_stream(chunks)
+                    for raw_chunk in chunks:
                         buffer += raw_chunk
                         while "\n" in buffer:
                             line, buffer = buffer.split("\n", 1)
@@ -49743,6 +49846,8 @@ class LlamaCppBackend:
                                 chunk_data = json.loads(line[5:])
                                 if not isinstance(chunk_data, dict):
                                     continue
+                                if chunk_data.get("type") == "marco_reasoning_only":
+                                    promote_reasoning_only = False
 
                                 _report_live_llama_timings(perf_callback, chunk_data)
                                 _chunk_timings = chunk_data.get("timings")
@@ -49751,6 +49856,8 @@ class LlamaCppBackend:
                                 _chunk_usage = chunk_data.get("usage")
                                 if _chunk_usage:
                                     _metadata_usage = _chunk_usage
+                                if "__verbose" in chunk_data:
+                                    _stop_sequence = stopping_word_from_chunk(chunk_data)
                                 # See the note on the first stream loop.
                                 _stream_error = stream_error_from_chunk(chunk_data)
                                 if _stream_error is not None:

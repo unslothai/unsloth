@@ -17,6 +17,9 @@ Adam(W) and AdamWBF16 weights with state over the chunk cap step in element rang
 disables). AdamWBF16 builds such a weight's first-step state on the host and keys each range's stochastic rounding
 by its element offset, so ranges match the whole-weight step bit for bit.
 
+Pinned state is capped at this local rank's share of free host RAM (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB overrides);
+state past the cap stays pageable. Train end unpins it (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_UNPIN_AT_END=0 keeps it).
+
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim steps): the step runs on device aliases of the
 pinned host state; between steps the state is plain host tensors, as without it. Anything it cannot alias uses the ring."""
 
@@ -70,6 +73,60 @@ try:
     from torch.distributed.tensor import DTensor
 except Exception:
     DTensor = None
+
+
+_GIB = 1 << 30
+_PIN_BUDGET_NOTICE = False
+
+
+def _local_world_size():
+    try:
+        return max(1, int(os.environ.get("LOCAL_WORLD_SIZE", "1")))
+    except ValueError:
+        return 1
+
+
+def _host_memory():
+    """(total, available) host RAM, cgroup and Windows commit aware through Unsloth Zoo when present."""
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+    except Exception:
+        import psutil
+        vm = psutil.virtual_memory()
+        return vm.total, vm.available
+    return host_memory_bytes()
+
+
+def _pin_budget_bytes():
+    value = os.environ.get(_ENV + "_PIN_GB", "").strip()
+    if value:
+        try:
+            return max(0, int(float(value) * _GIB))
+        except ValueError:
+            pass
+    try:
+        total, available = _host_memory()
+        total, available = int(total), int(available)
+    except Exception:
+        return None
+    reserve = max(min(4 * _GIB, total // 4), int(total * 0.15))
+    return max(0, available - reserve) // _local_world_size()
+
+
+class _PinBudget:
+    def __init__(self):
+        self.limit = None
+        self.read = False
+        self.pinned = {}
+
+
+def _unpin_at_end():
+    return os.environ.get(_ENV + "_UNPIN_AT_END", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
 
 
 def _chunk_bytes():
@@ -385,6 +442,26 @@ def _nbytes(tensor):
     return tensor.numel() * tensor.element_size()
 
 
+def _pinned_size(nbytes):
+    # torch's host allocator pins a power of two unless Unsloth Zoo enabled exact blocks (over its threshold).
+    if nbytes <= 0:
+        return 0
+    try:
+        from unsloth_zoo import gradient_checkpointing as _gc
+        if _gc._GC_PINNED_EXACT and nbytes > (_gc._GC_PINNED_EXACT_MB << 20):
+            return nbytes
+    except Exception:
+        pass
+    return 1 << (nbytes - 1).bit_length()
+
+
+def _pinned_nbytes(tensor):
+    inner = _inner_tensors(tensor)
+    if inner is not None:
+        return sum(_pinned_nbytes(t) for t in inner[0].values())
+    return _pinned_size(tensor.numel() * tensor.element_size())
+
+
 def _rebuilt(tensor, inner):
     return type(tensor).__tensor_unflatten__(inner[0], inner[1], tensor.size(), tensor.stride())
 
@@ -602,10 +679,14 @@ class _StateOffloader:
         optimizer,
         pin_memory = True,
         chunk_bytes = None,
+        pin_budget = None,
     ):
         self.optimizer = optimizer
         self.pin_memory = pin_memory
         self.pageable = {}  # (param, key) -> failed pin attempts
+        self.budget = pin_budget if pin_budget is not None else _PinBudget()
+        self.pinned = self.budget.pinned
+        self.unpinned_bytes = 0
         self.pin_failures = 0
         self.chunk_bytes = chunk_bytes if chunk_bytes is not None else _chunk_bytes()
         self.buffers = {}
@@ -721,6 +802,7 @@ class _StateOffloader:
             # Recycle a pinned buffer only after the non_blocking copy reading it.
             self.buffers.pop(entry, None)
             self.pageable.pop(entry, None)
+            self.pinned.pop(entry, None)
             self.aliases.pop(entry, None)
         self.resident_bytes = sum(
             _local_nbytes(t)
@@ -744,7 +826,7 @@ class _StateOffloader:
         failed = self.pageable.get(entry)
         if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
             pinned = None
-            if self.pin_memory:
+            if self.pin_memory and self._pin_allowed(entry, _pinned_nbytes(src)):
                 _request_exact_pinned()
                 try:
                     pinned = _empty_host(src, pin_memory = True)
@@ -754,11 +836,72 @@ class _StateOffloader:
             if pinned is not None:
                 buffer = pinned
                 self.pageable.pop(entry, None)
+                self.pinned[entry] = _pinned_nbytes(pinned)
             elif not fits:
                 buffer = _empty_host(src, pin_memory = False)
+                self.pinned.pop(entry, None)
             self.buffers[entry] = buffer
         _copy_into(buffer, src, non_blocking = self.pin_memory and entry not in self.pageable)
         return buffer
+
+    def _pin_allowed(self, entry, nbytes):
+        global _PIN_BUDGET_NOTICE
+        budget = self.budget
+        if not budget.read:
+            budget.read = True
+            budget.limit = _pin_budget_bytes()
+        if budget.limit is None:
+            return True
+        used = sum(self.pinned.values()) - self.pinned.get(entry, 0)
+        if used + nbytes <= budget.limit:
+            return True
+        self.pageable[entry] = _PIN_ATTEMPTS
+        if not _PIN_BUDGET_NOTICE:
+            _PIN_BUDGET_NOTICE = True
+            print(
+                f"Unsloth: offloaded optimizer state past {budget.limit / _GIB:.1f} GB (this rank's share of free "
+                "host RAM) stays in pageable memory so the OS can swap it; set "
+                f"{_ENV}_PIN_GB to change the cap."
+            )
+        return False
+
+    def release_pinned(self):
+        entries = {e for e in self.pinned if e in self.buffers and e in self.offloaded}
+        if not entries or self.inside:
+            return 0
+        # The last step's non_blocking copies into the pinned buffers must have landed.
+        for device in set(self.offloaded.values()) | self.pending:
+            if device.type != "cpu":
+                _synchronize(device)
+        self.pending = set()
+        released = sum(self.pinned[e] for e in entries)
+        for entry in entries:
+            self.buffers.pop(entry, None)
+        pin_memory, self.pin_memory = self.pin_memory, False
+        try:
+            self.offload(
+                device_of = lambda param, key, local: self.offloaded.get((param, key))
+                if (param, key) in entries
+                else None
+            )
+        finally:
+            self.pin_memory = pin_memory
+        for entry in entries:
+            self.pinned.pop(entry, None)
+            if entry in self.buffers:
+                self.pageable[entry] = 0
+        if not self.pinned:
+            self.budget.read = False  # the next run measures free RAM again
+        self.aliases.clear()  # zero-copy aliases point at the released blocks
+        self.offloaded_bytes = sum(_nbytes(b) for b in self.buffers.values())
+        self.unpinned_bytes += released
+        empty = getattr(torch._C, "_host_emptyCache", None)
+        if callable(empty):
+            try:
+                empty()
+            except Exception:
+                pass
+        return released
 
     def _pin_failed(self, entry):
         global _PIN_NOTICE
@@ -1512,14 +1655,17 @@ class _StateOffloader:
 
     def _empty_host(self, entry, shape, dtype):
         buffer = None
-        if self.pin_memory:
+        nbytes = _pinned_size(torch.Size(shape).numel() * dtype.itemsize)
+        if self.pin_memory and self._pin_allowed(entry, nbytes):
             _request_exact_pinned()
             try:
                 buffer = torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
+                self.pinned[entry] = nbytes
             except RuntimeError:
                 self._pin_failed(entry)
         if buffer is None:
             buffer = torch.empty(shape, dtype = dtype, device = "cpu")
+            self.pinned.pop(entry, None)
         return buffer
 
     def _tile_in(self, optimizer, tiles):
@@ -1660,14 +1806,23 @@ class _StateOffloader:
                         if (views[-1], key) in self.buffers:
                             self.buffers[(p, key)] = self.buffers[(views[-1], key)]
                             self.offloaded[(p, key)] = self.offloaded[(views[-1], key)]
+                            if (views[-1], key) in self.pinned:
+                                self.pinned[(p, key)] = self.pinned[(views[-1], key)]
             elif not state.get(p):
                 for key in hosts:
                     self.buffers.pop((p, key), None)
                     self.pageable.pop((p, key), None)
+                    self.pinned.pop((p, key), None)
             for v in views:
                 state.pop(v, None)
                 v.grad = None
-                for table in (self.buffers, self.offloaded, self.pageable, self.aliases):
+                for table in (
+                    self.buffers,
+                    self.offloaded,
+                    self.pageable,
+                    self.pinned,
+                    self.aliases,
+                ):
                     for entry in [e for e in table if e[0] is v]:
                         del table[entry]
         if first:
@@ -1723,6 +1878,7 @@ def offload_optimizer_state(
     optimizer,
     pin_memory = True,
     chunk_bytes = None,
+    _pin_budget = None,
 ):
     """Keep `optimizer`'s state on the host between steps. Idempotent; returns the offloader or None."""
     optimizer = _innermost(optimizer)
@@ -1732,7 +1888,8 @@ def offload_optimizer_state(
     layerwise = getattr(optimizer, "optimizer_dict", None)
     if isinstance(layerwise, dict):
         unique = {id(o): o for o in layerwise.values()}.values()
-        offloaders = [offload_optimizer_state(o, pin_memory, chunk_bytes) for o in unique]
+        budget = _PinBudget()
+        offloaders = [offload_optimizer_state(o, pin_memory, chunk_bytes, budget) for o in unique]
         offloaders = [o for o in offloaders if o is not None]
         return offloaders or None
     existing = getattr(optimizer, "_unsloth_state_offloader", None)
@@ -1746,7 +1903,9 @@ def offload_optimizer_state(
 
     # The fused 8-bit AdamW (flat_adamw8bit) runs stock under an offloader; drop its packed buffers.
     optimizer.__dict__.pop("_unsloth_flat_plans", None)
-    offloader = _StateOffloader(optimizer, pin_memory = pin_memory, chunk_bytes = chunk_bytes)
+    offloader = _StateOffloader(
+        optimizer, pin_memory = pin_memory, chunk_bytes = chunk_bytes, pin_budget = _pin_budget
+    )
     # Step hooks, not a step override: accelerate swaps the instance's step on each fp16 step.
     optimizer.register_step_pre_hook(offloader._pre_step)
     optimizer.register_step_post_hook(offloader._post_step)
@@ -1855,4 +2014,41 @@ def install_optimizer_state_offload(trainer):
 
     _create_scheduler_offload_state._unsloth_state_offload = True
     trainer.create_scheduler = _create_scheduler_offload_state
+    _add_unpin_callback(trainer)
     return True
+
+
+def _offloaders_of(optimizer):
+    optimizer = _innermost(optimizer)
+    layerwise = getattr(optimizer, "optimizer_dict", None)
+    if isinstance(layerwise, dict):
+        found = {id(o): o for o in layerwise.values()}.values()
+    else:
+        found = [optimizer]
+    out = [getattr(o, "_unsloth_state_offloader", None) for o in found]
+    return [o for o in out if o is not None]
+
+
+def release_pinned_optimizer_state(optimizer):
+    if optimizer is None:
+        return 0
+    return sum(o.release_pinned() for o in _offloaders_of(optimizer))
+
+
+def _add_unpin_callback(trainer):
+    add = getattr(trainer, "add_callback", None)
+    if not callable(add) or not _unpin_at_end():
+        return
+    try:
+        from transformers import TrainerCallback
+    except Exception:
+        return
+
+    class _UnpinOptimizerState(TrainerCallback):
+        def on_train_end(self, args, state, control, **kwargs):
+            try:
+                release_pinned_optimizer_state(getattr(trainer, "optimizer", None))
+            except Exception:
+                pass
+
+    add(_UnpinOptimizerState())

@@ -131,6 +131,10 @@ export const de = {
     removeFromMessage: "Aus Nachricht entfernen",
   },
   browser: {
+    lanGrant: {
+      title: "Diese Website im privaten Netzwerk erlauben?",
+      description: "Browsernutzung kann {origin} in diesem Tab lesen und bedienen. Der Zugriff endet, wenn du die Website verlässt oder den Tab schließt.",
+    },
     drafts: {
       title: "Seite mit eingegebenem Text entladen?",
       description: "Damit der Chat reaktionsschnell bleibt, laufen nur drei ausgeblendete Seiten mit eingegebenem Text weiter. Beim Fortfahren wird {pages} entladen. Nicht gespeicherter Text kann verloren gehen. Abbrechen kehrt zum vorherigen Tab zurück.",
@@ -1419,7 +1423,7 @@ export const de = {
       apiKeys: "API",
       remoteLan: "Remote & LAN",
       about: "Info",
-      data: "Daten",
+      data: "Daten & Archiv",
       knowledge: "Wissen",
       agents: "Agenten",
       debugging: "Protokolle",
@@ -3683,7 +3687,7 @@ export const de = {
         deleteArchivedWarning: "Dadurch werden {count} archivierte Chats und ihre Nachrichten endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.",
         deleting: "Wird gelöscht...",
       },
-      title: "Daten",
+      title: "Daten & Archiv",
       backToData: "Zurück zu Daten",
       exportFailed: "Chats konnten nicht exportiert werden",
       description:
@@ -5146,6 +5150,8 @@ export const de = {
     sectionBundled: "Mitgeliefert",
     sectionBundledHint: "Mit Unsloth ausgeliefert. Schreibgeschützt.",
     linked: "Verknüpfung",
+    agentOnly: "Nur für Agenten",
+    agentOnlyHint: "user-invocable: false. Das Modell kann diese Fähigkeit laden, sie wird aber nicht im @-Menü angeboten.",
     discardTitle: "Änderungen verwerfen?",
     discardDescription: "Nicht gespeicherte Änderungen an {name} gehen verloren.",
     discard: "Verwerfen",
