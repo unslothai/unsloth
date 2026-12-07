@@ -1275,7 +1275,7 @@ def plan_auto_fit(
     )
     step_temp = 0 if per_weight else states // 2
     if "muon" in label:
-        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options)
+        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options, world)
     # In backward: the batch of ready gradients being stepped (at most the largest weight's size) and the
     # gradient that arrived while it waited. A multi-tensor update without a one-pass kernel (torch foreach
     # AdamW on float32 weights, or with stochastic rounding off) also holds a moment-sized temporary over that
