@@ -133,3 +133,38 @@ def test_saving_keeps_the_restored_padding_side(tmp_path, merged_writer):
     else:
         tokenizer.save_pretrained(export)
     assert AutoTokenizer.from_pretrained(export).padding_side == "right"
+
+
+def test_a_cache_only_tokenizer_reads_its_padding_side_offline(monkeypatch):
+    from transformers.models.auto import tokenization_auto
+    from unsloth.models.sentence_transformer import _checkpoint_padding_side
+
+    seen = []
+
+    def get_tokenizer_config(name, **kwargs):
+        seen.append(kwargs["local_files_only"])
+        return {"padding_side": "left"}
+
+    monkeypatch.setattr(tokenization_auto, "get_tokenizer_config", get_tokenizer_config)
+
+    class Tokenizer:
+        name_or_path = "org/tokenizer"
+        padding_side = "left"
+        _unsloth_local_files_only = True
+        init_kwargs = {}
+
+    assert _checkpoint_padding_side(Tokenizer(), "/local/weights", "") == "left"
+    assert seen == [True]
+
+
+def test_the_stamp_skips_a_tokenizer_config_still_being_written(tmp_path):
+    from unsloth.models.sentence_transformer import _stamp_saved_padding_side
+
+    class Tokenizer:
+        padding_side = "right"
+
+    partial = '{"padding_side": "le'
+    (tmp_path / "tokenizer_config.json").write_text(partial, encoding = "utf-8")
+    _stamp_saved_padding_side(str(tmp_path), Tokenizer())
+    assert (tmp_path / "tokenizer_config.json").read_text(encoding = "utf-8") == partial
+    assert [p.name for p in tmp_path.iterdir()] == ["tokenizer_config.json"]

@@ -20,6 +20,7 @@ from .loader import (
 from .loader_utils import (
     DEFAULT_DEVICE_MAP,
     _PLANNED_DEVICE_MAPS,
+    _tokenizer_wants_local_only,
     is_distributed,
     requested_device_map,
     unmarked_device_map,
@@ -281,6 +282,8 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
     if isinstance(source, (str, os.PathLike)) and str(source) and str(source) != str(model_name):
         sources.append((str(source), ""))
     sources.append((model_name, subfolder))
+    # FastModel's offline window has closed by now; a cache-only load must not reach the Hub here.
+    hub_kwargs["local_files_only"] = _tokenizer_wants_local_only(text_tokenizer)
     for name, folder in sources:
         try:
             side = get_tokenizer_config(name, subfolder = folder, **hub_kwargs).get("padding_side")
@@ -294,18 +297,24 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
 
 def _stamp_saved_padding_side(save_directory, tokenizer):
     # The merged writer saves tokenizers left padded for generation; an encoder must reload on the side it ran with.
+    # Every FSDP2 rank runs this while rank 0 may still be writing: tolerate a partial read, replace atomically.
     side = getattr(getattr(tokenizer, "tokenizer", tokenizer), "padding_side", None)
     path = os.path.join(save_directory, "tokenizer_config.json")
-    if side not in ("left", "right") or not os.path.isfile(path):
+    if side not in ("left", "right"):
         return
-    with open(path, encoding = "utf-8") as file:
-        config = json.load(file)
-    if config.get("padding_side") == side:
+    try:
+        with open(path, encoding = "utf-8") as file:
+            config = json.load(file)
+    except (OSError, ValueError):
+        return
+    if not isinstance(config, dict) or config.get("padding_side") == side:
         return
     config["padding_side"] = side
-    with open(path, "w", encoding = "utf-8") as file:
+    temporary = f"{path}.{os.getpid()}.tmp"
+    with open(temporary, "w", encoding = "utf-8") as file:
         json.dump(config, file, indent = 2, ensure_ascii = False)
         file.write("\n")
+    os.replace(temporary, path)
 
 
 def _ensure_sentence_attention_masks(model):
