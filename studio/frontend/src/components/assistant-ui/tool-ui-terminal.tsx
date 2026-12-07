@@ -66,7 +66,6 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
   // The gate opens only once the call parsed, so pending approval means the command is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const isWriting = isWritingCommand && !awaitingApproval;
-  // A call still running at the time limit moved to the background: its card follows the task.
   const taskLabel = isRunning ? null : backgroundTaskLabel(output);
   const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const background = useBackgroundTask(threadId, taskLabel, BACKGROUND_TAIL_LINES);

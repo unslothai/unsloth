@@ -119,7 +119,6 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   // The gate opens only once the call parsed, so pending approval means the script is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const isWriting = isWritingCode && !awaitingApproval;
-  // A call still running at the time limit moved to the background: its card follows the task.
   const taskLabel = isRunning ? null : backgroundTaskLabel(output);
   const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const background = useBackgroundTask(threadId, taskLabel, BACKGROUND_TAIL_LINES);

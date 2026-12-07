@@ -135,7 +135,6 @@ class ToolTask:
     # Of the whole source: `command` is a preview, so a long script would not match itself.
     source_digest: str = ""
 
-    # -- output -----------------------------------------------------------------
     def tee(self, text: str) -> None:
         """Output sink handed to the executor: keeps the latest output and feeds the card while foreground."""
         if not text:
@@ -196,7 +195,6 @@ class ToolTask:
         kept.reverse()
         return kept, total
 
-    # -- state ------------------------------------------------------------------
     def running(self) -> bool:
         return not self.done.is_set()
 
@@ -267,8 +265,6 @@ class ToolTask:
             "tail": "\n".join(rows),
         }
 
-
-# -- registry --------------------------------------------------------------------
 
 _registry_lock = threading.Lock()
 _tasks: "dict[str, ToolTask]" = {}
@@ -424,9 +420,6 @@ def stop_all(by: str = "shutdown", wait_s: float = 5.0) -> int:
     return len(stopped)
 
 
-# -- running a call --------------------------------------------------------------
-
-
 def _command_preview(text: str) -> str:
     text = (text or "").strip()
     return text if len(text) <= 4000 else text[:4000] + " ..."
@@ -518,9 +511,6 @@ def run_backgroundable(
     return result
 
 
-# -- model-facing text --------------------------------------------------------------
-
-
 def format_duration(seconds: float) -> str:
     seconds = int(round(max(0.0, seconds)))
     if seconds < 60:
@@ -595,7 +585,6 @@ def handoff_text(task: ToolTask) -> str:
         text = f"{heading}\n{_defuse(chr(10).join(rows))}\n{status}"
         if _model_text_fits(text):
             return text
-        # Drop the older half and measure again.
         rows = rows[len(rows) // 2 :] if len(rows) > 1 else []
     if total == 0:
         no_output = f"No output yet.\n{status}"
