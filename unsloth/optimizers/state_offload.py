@@ -17,10 +17,8 @@ Adam(W) and AdamWBF16 weights with state over the chunk cap step in element rang
 disables). AdamWBF16 builds such a weight's first-step state on the host and keys each range's stochastic rounding
 by its element offset, so ranges match the whole-weight step bit for bit.
 
-Pinned state is capped at this local rank's share of free host RAM after a reserve of max(min(4 GiB, total / 4),
-15%) (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB = <GiB> overrides, 0 never pins); state past the cap stays pageable so
-the OS can still swap it. At train end the state moves to pageable memory and the pinned blocks go back to the OS
-(UNSLOTH_OFFLOAD_OPTIMIZER_STATE_UNPIN_AT_END=0 keeps them); a later step pins it again.
+Pinned state is capped at this local rank's share of free host RAM (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB overrides);
+state past the cap stays pageable. Train end unpins it (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_UNPIN_AT_END=0 keeps it).
 
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim steps): the step runs on device aliases of the
 pinned host state; between steps the state is plain host tensors, as without it. Anything it cannot alias uses the ring."""
@@ -100,8 +98,6 @@ def _host_memory():
 
 
 def _pin_budget_bytes():
-    """Most bytes of state this rank may pin, or None (no cap). Pinned pages cannot be swapped or reclaimed,
-    and every local rank pins its own copy, so each takes only its share of the free RAM after a reserve."""
     value = os.environ.get(_ENV + "_PIN_GB", "").strip()
     if value:
         try:
@@ -118,12 +114,10 @@ def _pin_budget_bytes():
 
 
 class _PinBudget:
-    """One cap shared by the offloaders of one optimizer (layer-wise optimizers hold one per weight)."""
-
     def __init__(self):
         self.limit = None
         self.read = False
-        self.pinned = {}  # (param, key) -> pinned bytes it holds
+        self.pinned = {}
 
 
 def _unpin_at_end():
@@ -831,7 +825,6 @@ class _StateOffloader:
         return buffer
 
     def _pin_allowed(self, entry, nbytes):
-        """Whether pinning `nbytes` more for `entry` stays within the host budget; past it the entry stays pageable."""
         global _PIN_BUDGET_NOTICE
         budget = self.budget
         if not budget.read:
@@ -842,7 +835,7 @@ class _StateOffloader:
         used = sum(self.pinned.values()) - self.pinned.get(entry, 0)
         if used + nbytes <= budget.limit:
             return True
-        self.pageable[entry] = _PIN_ATTEMPTS  # over the cap: no retries
+        self.pageable[entry] = _PIN_ATTEMPTS
         if not _PIN_BUDGET_NOTICE:
             _PIN_BUDGET_NOTICE = True
             print(
@@ -853,8 +846,6 @@ class _StateOffloader:
         return False
 
     def release_pinned(self):
-        """Move pinned state to pageable memory and return the pinned blocks to the OS (train end, before export).
-        The values are kept, so a later step pins the state again. Returns the bytes released."""
         entries = {e for e in self.pinned if e in self.buffers and e in self.offloaded}
         if not entries or self.inside:
             return 0
@@ -878,7 +869,7 @@ class _StateOffloader:
         for entry in entries:
             self.pinned.pop(entry, None)
             if entry in self.buffers:
-                self.pageable[entry] = 0  # pageable now; the next offload retries the pin
+                self.pageable[entry] = 0
         if not self.pinned:
             self.budget.read = False  # the next run measures free RAM again
         self.aliases.clear()  # zero-copy aliases point at the released blocks
@@ -2011,7 +2002,6 @@ def _offloaders_of(optimizer):
 
 
 def release_pinned_optimizer_state(optimizer):
-    """Bytes of pinned optimizer state moved to pageable memory (0 when none was pinned)."""
     if optimizer is None:
         return 0
     return sum(o.release_pinned() for o in _offloaders_of(optimizer))
@@ -2027,7 +2017,6 @@ def _add_unpin_callback(trainer):
         return
 
     class _UnpinOptimizerState(TrainerCallback):
-        # Pinned pages cannot be swapped: free them before export / merge needs the host RAM.
         def on_train_end(self, args, state, control, **kwargs):
             try:
                 release_pinned_optimizer_state(getattr(trainer, "optimizer", None))

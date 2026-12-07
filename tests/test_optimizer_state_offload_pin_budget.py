@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""State offload host pin budget (per local rank) and train-end unpinning; CPU only, pinning mocked."""
-
 import importlib.util
 import os
 
@@ -21,8 +19,6 @@ def _module():
 
 
 class _FakePin:
-    """torch.empty whose pin_memory=True allocations succeed (unpinned) and are recorded."""
-
     def __init__(self):
         self.real = torch.empty
         self.pinned = []
@@ -52,12 +48,11 @@ def test_budget_is_this_ranks_share_after_reserve(monkeypatch):
     module = _module()
     monkeypatch.delenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", raising = False)
     _host(module, monkeypatch, 32, 20)
-    reserve = int(32 * _GIB * 0.15)  # 4.8 GiB beats the 4 GiB floor
+    reserve = int(32 * _GIB * 0.15)
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "1")
     assert module._pin_budget_bytes() == 20 * _GIB - reserve
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "4")
     assert module._pin_budget_bytes() == (20 * _GIB - reserve) // 4
-    # A 16 GB host with 3 GB free has nothing to pin after its 4 GB reserve.
     _host(module, monkeypatch, 16, 3)
     assert module._pin_budget_bytes() == 0
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", "2")
@@ -91,7 +86,6 @@ def test_state_past_the_budget_stays_pageable(monkeypatch):
     monkeypatch.delenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", raising = False)
     offloader, params = _offloader(module, 4)
     per = 256 * 4
-    # Two ranks share 4 KiB of free RAM after the reserve: each may pin 2 KiB = two of its four buffers.
     monkeypatch.setattr(module, "_host_memory", lambda: (8 * per, 4 * per + 4 * _GIB))
     monkeypatch.setattr(
         module, "_pin_budget_bytes", lambda: (4 * per) // module._local_world_size()
@@ -104,7 +98,6 @@ def test_state_past_the_budget_stays_pageable(monkeypatch):
     assert sum(offloader.pinned.values()) == 2 * per
     for i, b in enumerate(buffers):
         assert torch.equal(b, torch.full((256,), float(i)))
-    # Over the cap is not a transient failure: later steps neither retry nor count pin failures.
     pins = len(fake.pinned)
     for step in range(3):
         for p in params:
@@ -151,7 +144,6 @@ def test_release_pinned_keeps_values_and_repins_on_next_step(monkeypatch):
     assert all(offloader.pageable[e] == 0 for e in pinned_before)
     assert offloader.release_pinned() == 0
 
-    # Training resumes: the next offload pins the state again with the stepped values.
     for p in params:
         state[p]["exp_avg"].add_(1)
     offloader.offload(device_of = lambda param, key, local: host)
@@ -191,7 +183,6 @@ def test_trainer_unpins_at_train_end(monkeypatch):
     (callback,) = trainer.callbacks
     callback.on_train_end(None, None, None)
     assert calls == [1]
-    # Installing again adds no second callback; the kill switch adds none.
     assert module.install_optimizer_state_offload(trainer) and len(trainer.callbacks) == 1
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_UNPIN_AT_END", "0")
     other = _Trainer(optimizer)
@@ -213,7 +204,6 @@ def test_layerwise_optimizers_share_one_budget(monkeypatch):
     meta = [torch.nn.Parameter(torch.zeros(256, device = "meta")) for _ in range(3)]
     offloaders = module.offload_optimizer_state(_LayerWise(meta))
     assert len(offloaders) == 3 and len({id(o.budget) for o in offloaders}) == 1
-    # One weight's state fits the cap; the other weights' optimizers see it as used.
     params = [torch.nn.Parameter(torch.zeros(256)) for _ in range(3)]
     budget = module._PinBudget()
     owners = [
