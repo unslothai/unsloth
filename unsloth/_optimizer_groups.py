@@ -5,11 +5,15 @@ from functools import wraps
 
 
 def _embedding_module_weight_ids(model):
+    # Only trained modules_to_save copies of embeddings: other nn.Embedding weights
+    # (position or vision embeddings under full finetuning) keep the base lr.
     from torch.nn import Embedding
     return {
         id(module.weight)
-        for module in model.modules()
-        if isinstance(module, Embedding) and module.weight is not None
+        for name, module in model.named_modules()
+        if isinstance(module, Embedding)
+        and module.weight is not None
+        and ".modules_to_save." in f".{name}."
     }
 
 
