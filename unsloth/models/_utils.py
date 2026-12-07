@@ -225,6 +225,10 @@ try:
     from unsloth_zoo.block_swap import host_offload_budget_bytes
 except ImportError:  # unsloth_zoo predates the host RAM budget
     host_offload_budget_bytes = None
+try:
+    from unsloth_zoo.block_swap_disk import disk_tier_reason
+except ImportError:  # no disk tier: host RAM is the only place swapped layers can go
+    disk_tier_reason = None
 from unsloth_zoo.gradient_checkpointing import (
     Unsloth_Offloaded_Gradient_Checkpointer,
     unsloth_offloaded_gradient_checkpoint,
@@ -13681,6 +13685,14 @@ def _auto_offload_host_bytes(model, layers, indices):
     return total
 
 
+def _reserve_is_measured():
+    """Older unsloth_zoo summed the loss and backward peaks, so its reserve ran high enough to refuse runs that fit."""
+    try:
+        return "flash_attention" in inspect.signature(estimate_training_reserve_bytes).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 class AutoOffloadDoesNotFit(RuntimeError):
     """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
 
@@ -13711,11 +13723,17 @@ def _auto_block_swap_indices(
             "Run `pip install --upgrade unsloth_zoo`."
         )
     layers = find_decoder_layers(model)
+    strict = strict and _reserve_is_measured()
     rows = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     with _gguf_planner_view(model):
         indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
-    if indices and host_offload_budget_bytes is not None:
+    # The disk tier serves what host RAM cannot hold.
+    if (
+        indices
+        and host_offload_budget_bytes is not None
+        and (disk_tier_reason is None or disk_tier_reason() is not None)
+    ):
         budget = host_offload_budget_bytes()
         need = _auto_offload_host_bytes(model, layers, indices)
         if budget is not None and need > budget:

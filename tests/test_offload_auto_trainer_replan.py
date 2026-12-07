@@ -4,7 +4,7 @@
 """offload_layers = "auto" re-planned at Trainer init for the real batch size; helpers extracted
 from _utils.py with ast, so no GPU or model is needed."""
 
-import ast, os, types, weakref
+import ast, inspect, os, types, weakref
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -23,6 +23,7 @@ NAMES = (
     "_auto_offload_host_bytes",
     "_auto_offload_too_big_message",
     "AutoOffloadDoesNotFit",
+    "_reserve_is_measured",
 )
 GIB = 2**30
 SRC = open(UTILS, encoding = "utf-8").read()
@@ -36,6 +37,8 @@ def _load(
     pick = None,
     left = 0,
     host_budget = None,
+    disk_tier = False,
+    measured = True,
 ):
     """`free`: bytes the card has; the fake reserve is `per_row` per batch row and every swapped
     layer frees 1 GiB, so the planner picks ceil((reserve - free) / 1 GiB) layers."""
@@ -71,10 +74,19 @@ def _load(
         seq_len,
         batch_size = 1,
         extra_bytes = 0,
+        flash_attention = None,
     ):
         state.estimates.append((seq_len, batch_size))
         state.extras.append(extra_bytes)
         return batch_size * per_row
+
+    def old_estimate(
+        config,
+        seq_len,
+        batch_size = 1,
+        extra_bytes = 0,
+    ):
+        return estimate(config, seq_len, batch_size, extra_bytes)
 
     def auto(layers, reserve, depth):
         if pick is not None:
@@ -141,8 +153,10 @@ def _load(
         "_new_block_swap": lambda layers, n, depth, placement: FakeSwap(
             layers, n, depth, placement
         ),
-        "estimate_training_reserve_bytes": estimate,
+        "estimate_training_reserve_bytes": estimate if measured else old_estimate,
         "host_offload_budget_bytes": None if host_budget is None else (lambda: host_budget),
+        "disk_tier_reason": lambda: None if disk_tier else "UNSLOTH_OFFLOAD_DISK=0",
+        "inspect": inspect,
         "usable_cuda_bytes": lambda device: state.free_by.get(device, state.free),
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
@@ -633,3 +647,20 @@ def test_host_ram_that_holds_the_plan_changes_nothing():
     ns, state = _load(free = 1 * GIB, pick = [5, 6, 7], host_budget = 64 * GIB)
     ns["install_block_swap"](_weighted_model(), "auto")
     assert state.swaps[-1].indices == [5, 6, 7]
+
+
+def test_host_ram_too_small_is_left_to_the_disk_tier():
+    ns, state = _load(free = 1 * GIB, pick = [5, 6, 7], host_budget = 2 * GIB, disk_tier = True)
+    model = _weighted_model()
+    ns["install_block_swap"](model, "auto")
+    assert state.swaps[-1].indices == [5, 6, 7]
+    model._unsloth_offload_layers_auto = 2
+    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 16))
+
+
+def test_older_zoo_reserve_only_warns_for_the_trainer(capsys):
+    ns, state = _load(free = 2 * GIB, pick = [5, 6, 7], left = 3 * GIB, measured = False)
+    model = _Model()
+    model._unsloth_offload_layers_auto = 2
+    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 32))
+    assert "still 3.00 GiB short" in capsys.readouterr().out
