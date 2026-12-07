@@ -47,24 +47,10 @@ function newMemoryDraft(): MemoryDraft {
   };
 }
 
-function memoryKey(
-  value: string,
-  taken: Record<string, unknown>,
-  fallback: string,
-) {
-  let base = "";
-  for (const word of value
-    .normalize("NFKD")
-    .toLowerCase()
-    .match(/[a-z0-9]+/g) ?? []) {
-    const next = base ? `${base}_${word}` : word;
-    if (next.length > 32) break;
-    base = next;
-  }
-  if (!/^[a-z]/.test(base)) base = fallback;
-  let key = base;
-  for (let n = 2; key in taken; n++) key = `${base}_${n}`;
-  return key;
+function memoryKey(taken: Record<string, unknown>) {
+  let n = 1;
+  while (`note_${n}` in taken) n++;
+  return `note_${n}`;
 }
 export function LearnedMemorySection() {
   const ref = useRef<HTMLDivElement>(null);
@@ -212,9 +198,7 @@ function MemoryEditor({
   }
   async function saveDraft() {
     const key =
-      draft.kind === "new" && memory
-        ? memoryKey(draft.value, memory.entries, draft.key)
-        : draft.key;
+      draft.kind === "new" && memory ? memoryKey(memory.entries) : draft.key;
     if (await save({ key, value: draft.value })) {
       setDraft(newMemoryDraft());
     }
