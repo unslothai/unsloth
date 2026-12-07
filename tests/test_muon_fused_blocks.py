@@ -192,9 +192,9 @@ def test_unknown_or_mismatched_layouts_stay_whole():
     codegen = type("CodeGenAttention", (torch.nn.Module,), {})()
     codegen.qkv_proj = torch.nn.Linear(16, 48, bias = False)  # mp_num interleaved layout
     mla = type("Attn", (torch.nn.Module,), {})()
-    mla.kv_a_proj_with_mqa = torch.nn.Linear(16, 20, bias = False)  # 8 + 4 != 20
+    mla.kv_a_proj_with_mqa = torch.nn.Linear(16, 20, bias = False)
     square = type("Experts", (torch.nn.Module,), {})()
-    square.gate_up_proj = torch.nn.Parameter(torch.zeros(2, 16, 16))  # 2I == H: ambiguous axis
+    square.gate_up_proj = torch.nn.Parameter(torch.zeros(2, 16, 16))
     root.layers = torch.nn.ModuleList([codegen, mla, square])
     assert M.fused_blocks_for(root) == {}
 

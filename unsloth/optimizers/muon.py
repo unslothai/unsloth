@@ -970,7 +970,6 @@ def _fused_spec(module, attr, weight, config):
     shape = tuple(weight.shape)
     get = lambda key, default = None: getattr(config, key, None) or default
     if attr == "qkv_proj" and weight.ndim == 2 and "phi" in type(module).__name__.lower():
-        # Phi-3 / Phi-4 attention: rows [q | k | v], heads contiguous.
         heads = get("num_attention_heads")
         if not heads:
             return None
@@ -980,12 +979,11 @@ def _fused_spec(module, attr, weight, config):
     elif attr == "kv_a_proj_with_mqa" and weight.ndim == 2:
         sizes = (get("kv_lora_rank", 0), get("qk_rope_head_dim", 0))
     elif attr == "gate_up_proj" and weight.ndim == 2:
-        # Dense MLP: gate / up are contiguous halves (chunk(2)).
         if shape[0] % 2:
             return None
         sizes = (shape[0] // 2, shape[0] // 2)
     elif attr == "gate_up_proj" and weight.ndim == 3:
-        # Expert stacks: [E, 2I, H], or [E, H, 2I] when transposed; gate / up concatenated or interleaved.
+        # Expert stacks: [E, 2I, H], or [E, H, 2I] if transposed; gate/up concatenated or interleaved.
         transposed = getattr(module, "is_transposed", None)
         if transposed is None:
             hidden = get("hidden_size")
@@ -1012,7 +1010,6 @@ _FUSED_ATTRS = ("qkv_proj", "gate_up_proj", "kv_a_proj_with_mqa")
 
 
 def fused_blocks_for(model):
-    """{id(weight): (axis, slices)} for fused projections, whose blocks Muon orthogonalizes separately."""
     root = getattr(model, "config", None)
     root = root.get_text_config() if hasattr(root, "get_text_config") else root
     blocks = {}
