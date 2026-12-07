@@ -195,6 +195,9 @@ RUN set -eux \
  && test ! -e "${UNSLOTH_STUDIO_HOME}/cache/uv" \
     # through bash: the exec bit is set further down, with the other bin scripts
  && bash /usr/local/bin/unsloth-studio-home \
+ && { "${UNSLOTH_STUDIO_HOME}/unsloth_studio/bin/python" -m compileall -q -j 4 --invalidation-mode checked-hash \
+        -x '/(tests|node_modules)/' "${UNSLOTH_STUDIO_APP}" \
+      || echo ">> compileall: bytecode precompilation was incomplete"; } \
  && "${UNSLOTH_STUDIO_HOME}/unsloth_studio/bin/python" -c "import os, sys, studio; print('Unsloth Studio venv', sys.prefix, 'imports studio from', studio.__file__); assert os.path.realpath(studio.__file__).startswith(os.path.realpath('${UNSLOTH_STUDIO_HOME}/src') + '/'), studio.__file__" \
  && ls -la "${UNSLOTH_STUDIO_HOME}"
 

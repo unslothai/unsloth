@@ -426,7 +426,7 @@ def test_explicit_modes_force_policy_regardless_of_budget():
             runtime_headroom_mib = 1000,
             requested_mode = MEMORY_MODE_LOW_VRAM,
         ).offload_policy
-        == OFFLOAD_MODEL
+        == OFFLOAD_GROUP
     )
 
 
@@ -545,11 +545,13 @@ def _plan(policy, *, tiling):
         device_memory = _discrete(80000) if policy == OFFLOAD_NONE else _discrete(4000, 8000),
         model_dense_mib = 1000 if policy == OFFLOAD_NONE else 40000,
         runtime_headroom_mib = 1000,
+        # Whole-module offload: the legacy cpu_offload flag (low_vram streams by default).
         requested_mode = {
             OFFLOAD_NONE: MEMORY_MODE_FAST,
             OFFLOAD_GROUP: MEMORY_MODE_BALANCED,
-            OFFLOAD_MODEL: MEMORY_MODE_LOW_VRAM,
+            OFFLOAD_MODEL: None,
         }[policy],
+        explicit_offload = policy == OFFLOAD_MODEL,
     )
 
 
@@ -2472,6 +2474,7 @@ def test_windows_and_wsl_never_pin_the_streamed_tiers(monkeypatch, stream_transf
     monkeypatch.delenv(mem.GROUP_OFFLOAD_PIN_ENV, raising = False)
     monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 1_000_000)
     monkeypatch.setattr(mem.sys, "platform", "win32")
+    monkeypatch.setenv(mem.WINDOWS_PIN_STREAMED_ENV, "0")
     seen = _stream_te_kwargs(
         monkeypatch, stream_text_encoders = True, stream_transformer = stream_transformer
     )
@@ -2533,6 +2536,9 @@ def test_pinned_memory_cap_detection(monkeypatch, tmp_path):
     import core.inference.diffusion_memory as mem
 
     monkeypatch.setattr(mem.sys, "platform", "win32")
+    monkeypatch.delenv(mem.WINDOWS_PIN_STREAMED_ENV, raising = False)
+    assert mem._pinned_memory_capped() is False
+    monkeypatch.setenv(mem.WINDOWS_PIN_STREAMED_ENV, "0")
     assert mem._pinned_memory_capped() is True
     monkeypatch.setattr(mem.sys, "platform", "linux")
     real_open = builtins.open

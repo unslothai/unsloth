@@ -21,6 +21,7 @@ _DENOISER_OFFLOAD_POLICIES = ("model", "sequential", "streaming")
 # priced as twice the largest block, at least 1 GiB, never above the plan's denoise headroom.
 _WORKING_SET_BLOCKS = 2
 _WORKING_SET_MIN_MIB = 1024
+FIT_DECLINE = "layer split does not fit the selected cards"
 _TE_ONLY_HEADROOM_MIB = (
     1024  # diffusion_multigpu.TEXT_ENCODER_HEADROOM_MIB: an encoder-only phase on a card
 )
@@ -372,7 +373,7 @@ def plan_layer_split(
         else "no cut of the blocks fits every card"
     )
     return None, (
-        f"layer split does not fit the selected cards ({need_total - te_mib} MiB of denoiser and VAE weights with "
+        f"{FIT_DECLINE} ({need_total - te_mib} MiB of denoiser and VAE weights with "
         f"the text encoders streamed, {shortfall_text} after the per-card reserves and "
         f"{max(denoise, decode, encode if te_mib else 0)} MiB "
         f"of activations on cuda:{primary})"
@@ -986,6 +987,20 @@ def refine_plan_for_layer_split(
             logger,
         )
         return plan
+    # denoiser blocks on a card below the primary (a mixed pair) must run their weights' kernels there (FP8 sm_89, ...)
+    from .diffusion_multigpu import placement_refusal
+
+    denoisers = tuple(layouts)
+    refused = {
+        int(o): why
+        for o in secondaries
+        if (why := placement_refusal(pipe, denoisers, int(selection.primary), int(o))) is not None
+    }
+    if refused:
+        secondaries = tuple(o for o in secondaries if int(o) not in refused)
+        if not secondaries:
+            _record_decline(pipe, "; ".join(refused.values()), logger)
+            return plan
     for o in secondaries:
         limit = secondary_limit_mib(int(o))
         if limit is not None:
@@ -1056,8 +1071,8 @@ def apply_layer_split_plan(
             pipe.to("cpu")
         _drop_stranded_fused_records(pipe)
         with contextlib.suppress(Exception):
-            import torch
-            torch.cuda.empty_cache()
+            from .diffusion_cuda_graph import empty_cache_synced
+            empty_cache_synced()
         _record_decline(pipe, f"placement failed ({exc})", None)
         return False
     with contextlib.suppress(TypeError):

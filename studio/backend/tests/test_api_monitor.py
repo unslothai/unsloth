@@ -225,6 +225,36 @@ def test_api_monitor_tracks_reply_usage_and_context():
     assert entry["duration_ms"] is not None
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_anthropic_monitor_counts_cache_reads_and_creation_in_context(monkeypatch, stream):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor, endpoint = "/v1/messages", context_length = 16_384)
+    usage = {
+        "input_tokens": 76,
+        "cache_read_input_tokens": 4130,
+        "cache_creation_input_tokens": 50,
+    }
+    if stream:
+        payloads = [
+            {"type": "message_start", "message": {"usage": usage}},
+            {"type": "message_delta", "usage": {"input_tokens": 76, "output_tokens": 114}},
+            {"type": "message_delta", "usage": {"output_tokens": 114}},
+            {"type": "message_delta", "usage": dict.fromkeys([*usage, "output_tokens"], 0)},
+        ]
+        for event in payloads:
+            inference_route._monitor_anthropic_sse_line(entry_id, "data: " + json.dumps(event))
+    else:
+        from fastapi.responses import JSONResponse
+        response = JSONResponse({"usage": {**usage, "output_tokens": 114}})
+        inference_route._monitor_anthropic_json_response(response, entry_id)
+    row = monitor.get(entry_id)
+    assert row["prompt_tokens"] == 4256
+    assert row["cached_prompt_tokens"] == 4130
+    assert row["total_tokens"] == 4370
+    assert row["context_usage"] == 4370 / 16_384
+
+
 def test_api_monitor_summary_omits_full_prompt_and_reply():
     monitor = ApiMonitor(max_entries = 3)
     entry_id = _start(monitor, model = "local-model", prompt = "p" * 500)
@@ -1628,3 +1658,108 @@ def test_progress_updates_advance_updated_at_on_a_frozen_clock(monkeypatch):
     seen.append(monitor.snapshot()[0]["updated_at"])
 
     assert seen[0] < seen[1] < seen[2]
+
+
+def test_mistral_reasoning_stream_reaches_the_client_and_the_monitor(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+
+    from core.inference import external_provider as ep
+    from models.inference import ChatCompletionRequest
+
+    thinking = [{"type": "thinking", "thinking": [{"type": "text", "text": "Multiply 17 by 23."}]}]
+    deltas = [
+        {"role": "assistant", "content": thinking},
+        {
+            "content": [
+                {"type": "thinking", "thinking": [{"type": "text", "text": ""}]},
+                {"type": "text", "text": "17 * 23"},
+            ]
+        },
+        {"content": " = 391"},
+    ]
+    chunks = [
+        {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas
+    ]
+    chunks.append({"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "stop"}]})
+    sse = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+
+    def handle(_request):
+        return httpx.Response(
+            200, headers = {"content-type": "text/event-stream"}, content = sse.encode()
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport = httpx.MockTransport(handle)) as client:
+            monkeypatch.setattr(ep, "_http_client", client)
+            monitor = ApiMonitor(max_entries = 3)
+            monkeypatch.setattr(inference_route, "api_monitor", monitor)
+            payload = ChatCompletionRequest(
+                messages = [{"role": "user", "content": "What is 17 * 23?"}],
+                stream = True,
+                provider_type = "mistral",
+                external_model = "mistral-medium-latest",
+            )
+
+            async def disconnected():
+                return False
+
+            request = SimpleNamespace(
+                headers = {},
+                state = SimpleNamespace(skip_api_monitor = False),
+                url = SimpleNamespace(path = "/v1/chat/completions"),
+                method = "POST",
+                is_disconnected = disconnected,
+            )
+            response = await inference_route._proxy_to_external_provider(payload, request)
+            body = [part async for part in response.body_iterator]
+            return body, monitor
+
+    body, monitor = asyncio.run(run())
+    sent = []
+    for part in body:
+        part = part.decode() if isinstance(part, bytes) else part
+        for line in part.splitlines():
+            if line.startswith("data: {"):
+                sent.append(json.loads(line[6:]))
+    assert not [chunk for chunk in sent if "error" in chunk]
+    contents = [
+        choice["delta"]["content"]
+        for chunk in sent
+        for choice in chunk.get("choices") or []
+        if choice.get("delta", {}).get("content")
+    ]
+    assert contents == [delta["content"] for delta in deltas]
+    row = monitor.snapshot()[0]
+    assert row["status"] == "completed"
+    assert row["reply"] == "17 * 23 = 391"
+
+
+def test_a_monitor_failure_does_not_abort_the_stream(monkeypatch):
+    monitor = ApiMonitor(max_entries = 3)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("monitor bug")
+
+    monkeypatch.setattr(monitor, "append_reply", boom)
+    line = "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "hi"}}]})
+
+    assert inference_route._monitor_openai_sse_line(entry_id, line) is None
+
+
+def test_mistral_thinking_part_starts_token_generation(monkeypatch):
+    monitor = ApiMonitor(max_entries = 3)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = _start(monitor)
+    thinking = [{"type": "thinking", "thinking": [{"type": "text", "text": "Hmm."}]}]
+    line = "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": thinking}}]})
+
+    inference_route._monitor_openai_sse_line(entry_id, line)
+
+    row = monitor.snapshot()[0]
+    assert row["running_phase"] == "token_generation"
+    assert row["reply"] == ""

@@ -11,6 +11,7 @@ import json
 import os
 import struct
 import sys
+import types
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,6 +205,18 @@ def test_header_reads_family_and_spec_past_embedded_data():
     assert acm.parse_header(io.BytesIO(b"not a gguf at all, just bytes...")) is None
 
 
+def test_a_header_whose_architecture_is_its_own_audio_cpp_family_is_audio_cpp():
+    # kokoro-82m-multilingual-q8_0.gguf writes its family as general.architecture (#21375).
+    own = acm.parse_header(io.BytesIO(_gguf_bytes(arch = "kokoro_tts", family = "kokoro_tts")))
+    assert own.is_audio_cpp and own.family == "kokoro_tts"
+    spec_only = _gguf_bytes(arch = "Kokoro_TTS", spec = {"family": "kokoro_tts"})
+    assert acm.parse_header(io.BytesIO(spec_only)).is_audio_cpp
+    # A family name alone, or a family key beside another model's architecture, is no audio.cpp GGUF.
+    assert not acm.parse_header(io.BytesIO(_gguf_bytes(arch = "kokoro_tts"))).is_audio_cpp
+    other = acm.parse_header(io.BytesIO(_gguf_bytes(arch = "llama", family = "kokoro_tts")))
+    assert not other.is_audio_cpp
+
+
 def test_quant_labels():
     assert acm.quant_label("kokoro-82m-q8_0.gguf") == "Q8_0"
     assert acm.quant_label("kitten-tts-mini-0.8-orig.gguf") == "orig"
@@ -224,6 +237,32 @@ def test_umbrella_folder_resolves_from_its_cached_header(hub):
     missing = acm.resolve(model.id, "Q2_K", network = False)
     assert "not found" in missing.unsupported and "Q8_0" in missing.unsupported
     assert acm.looks_like_audio_cpp(model.id)
+
+
+def test_kokoros_multilingual_file_alone_stays_downloaded(hub, monkeypatch):
+    # #21375: the only cached Kokoro file names kokoro_tts as its architecture; the row vanished.
+    name = "Kokoro-82M-GGUF/kokoro-82m-multilingual-q8_0.gguf"
+    header = _gguf_bytes(arch = "kokoro_tts", family = "kokoro_tts", spec = KOKORO_SPEC)
+    _put(_snapshot(hub), name, header)
+    row = f"{AUDIO_CPP_REPO}/Kokoro-82M-GGUF"
+    model = acm.resolve(row, network = False)
+    assert model is not None and model.unsupported is None
+    assert (model.family, model.task, model.files) == ("kokoro_tts", "tts", (name,))
+    assert [m.id for m in acm.downloaded_models("tts")] == [row]
+    # Online, the cached file is still read before the Hub's listing of all three.
+    listing = [
+        RepoFile("Kokoro-82M-GGUF/kokoro-82m-bf16.gguf", 211956384),
+        RepoFile(name, 932617696),
+        RepoFile("Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf", 189550976),
+    ]
+    monkeypatch.delenv("HF_HUB_OFFLINE")
+    monkeypatch.setattr(acm, "_hub_listing", lambda repo, folder, token: list(listing))
+    hub_header = acm.parse_header(io.BytesIO(_gguf_bytes(family = "kokoro_tts", spec = KOKORO_SPEC)))
+    monkeypatch.setattr(acm, "read_remote_header", lambda *a, **k: hub_header)
+    acm.forget()
+    online = acm.resolve(row, network = True)
+    assert online is not None and online.family == "kokoro_tts"
+    assert name in {f.path for v in online.variants for f in v.files}
 
 
 def test_options_come_from_the_spec_minus_what_studio_drives(hub):
@@ -447,6 +486,166 @@ def test_separation_families_resolve_runnable(hub, folder, family):
     assert acm.family_from_names([folder]) == family
 
 
+_ENHANCES = {"tasks": ["s2s"], "capabilities": {"s2s": ["audio_enhancement"]}}
+_CHUNK = {"name": "audio_chunk_duration_sec", "type": "float", "min": 0, "default": 0}
+
+
+@pytest.mark.parametrize(
+    "folder, family, goal, output",
+    [
+        ("Apollo-GGUF", "apollo", "restore", "restored"),
+        ("Sidon-GGUF", "sidon", "restore", "restored"),
+        ("UniverSR-GGUF", "universr", "restore", "restored"),
+        ("AudioSR-GGUF", "audiosr", "restore", "restored"),
+        ("voice-isolator-GGUF", "voice_isolator", "voice", "voice"),
+    ],
+)
+def test_speech_filters_run_s2s_on_separate_with_their_spec_options(
+    hub, monkeypatch, folder, family, goal, output
+):
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda name: True)
+    spec = {**_ENHANCES, "options": {"request": [_CHUNK]}}
+    header = _gguf_bytes(family = family, spec = spec)
+    _put(_snapshot(hub), f"{folder}/{folder.lower()}-f32.gguf", header)
+    model = acm.resolve(f"{AUDIO_CPP_REPO}/{folder}", network = False)
+    assert (model.task, model.server_task, model.unsupported) == ("sep", "s2s", None)
+    assert model.workflows == {"separate": acm.WorkflowBinding("s2s", "tasks", None, ("audio",))}
+    assert (model.separation.goal, model.separation.output) == (goal, output)
+    assert [o["name"] for o in acm.workflow_options(model, "separate")] == [
+        "audio_chunk_duration_sec"
+    ]
+    assert model.audio_type == "audiocpp_sep"
+
+
+@pytest.mark.parametrize(
+    "family",
+    ["voice_isolator", "sidon", "apollo", "audiosr", "universr", "mossformer2", "tf_gridnet"],
+)
+def test_separate_filters_need_a_runtime_that_knows_them(monkeypatch, family):
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda name: False)
+    policy = acm.family_policy(family, label = "M-GGUF")
+    assert policy.unsupported == "M-GGUF needs a newer audio runtime than the one installed."
+
+
+def test_the_stem_models_load_on_any_runtime(monkeypatch):
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda name: False)
+    for family in ("htdemucs", "htdemucs_6stems", "bs_roformer", "mel_band_roformer"):
+        assert acm.family_policy(family).unsupported is None, family
+
+
+def test_an_unlisted_s2s_family_runs_on_separate_only_when_it_enhances(monkeypatch):
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda name: True)
+    enhancer = acm.family_policy("new_restorer", _ENHANCES)
+    assert (enhancer.task, enhancer.default_server_task) == ("sep", "s2s")
+    assert (enhancer.separation.goal, enhancer.separation.output) == ("restore", "restored")
+    talker = acm.family_policy(
+        "new_talker", {"tasks": ["s2s"], "capabilities": {"s2s": ["speaker_reference"]}}
+    )
+    assert talker.unsupported == "Speech-to-speech models are not supported in Unsloth Studio yet."
+    # A spec that also speaks lands on its speech pages, not on Separate.
+    both = acm.family_policy("new_both", {**_ENHANCES, "tasks": ["tts", "s2s"]})
+    assert both.task == "tts"
+
+
+def test_prompted_and_conversational_s2s_models_say_why_they_are_refused():
+    assert "voice conversation model" in acm.family_policy("personaplex").unsupported
+    assert "needs a prompt" in acm.family_policy("sam_audio").unsupported
+
+
+def test_separation_options_follow_the_loaded_models_kind():
+    check = acm.separation_options
+    offered = [
+        {"name": "audio_chunk_duration_sec", "type": "float", "min": 0},
+        {"name": "sampler_mode", "type": "enum", "values": ["euler", "rk4"]},
+    ]
+    s2s = {"server_task": "s2s", "family": "apollo", "offered": offered}
+    assert check({}, **s2s, label = "Apollo") is None
+    assert check({"audio_chunk_duration_sec": 5.0}, **s2s, label = "Apollo") == {
+        "audio_chunk_duration_sec": 5.0
+    }
+    # What is recorded is what the run sends: values the backend would drop or clamp, never are.
+    assert check(
+        {"audio_chunk_duration_sec": -3, "sampler_mode": "nope"}, **s2s, label = "Apollo"
+    ) == {"audio_chunk_duration_sec": 0.0}
+    assert check({"sampler_mode": "nope"}, **s2s, label = "Apollo") is None
+    with pytest.raises(acm.SeparationOptionsError, match = "Unknown option 'num_overlap'"):
+        check({"num_overlap": 1}, **s2s, label = "Apollo")
+    sep = {"server_task": "sep", "offered": []}
+    overlap = check({"num_overlap": 1}, **sep, family = "bs_roformer", label = "R")
+    assert overlap == {"num_overlap": 1}
+    with pytest.raises(acm.SeparationOptionsError, match = "HTDemucs has no separation options"):
+        check({"num_overlap": 1}, **sep, family = "htdemucs", label = "HTDemucs")
+    with pytest.raises(acm.SeparationOptionsError, match = "from 1 to 8"):
+        check({"num_overlap": 9}, **sep, family = "bs_roformer", label = "R")
+
+
+def test_mossformer2_runs_the_task_of_the_file_it_serves(hub):
+    folder = "MossFormer2-GGUF"
+    snap = _snapshot(hub)
+    names = (
+        "mossformer2-ss-16k-f32.gguf",
+        "mossformer2-se-48k-f32.gguf",
+        "mossformer2-sr-48k-f16.gguf",
+    )
+    spec = {"tasks": ["sep", "s2s"], "options": {"request": [_CHUNK]}}
+    for name in names:
+        _put(snap, f"{folder}/{name}", _gguf_bytes(family = "mossformer2", spec = spec))
+    model = acm.resolve(f"{AUDIO_CPP_REPO}/{folder}", network = False)
+    by_file = {Path(v.primary).name: model.with_variant(v) for v in model.variants}
+    ss, se, sr = (by_file[name] for name in names)
+    assert (ss.server_task, ss.separation.goal, ss.separation.output, ss.options) == (
+        "sep",
+        "speakers",
+        None,
+        (),
+    )
+    assert (se.server_task, se.separation.goal, se.separation.output) == ("s2s", "voice", "voice")
+    assert (sr.server_task, sr.separation.goal, sr.separation.output) == (
+        "s2s",
+        "restore",
+        "restored",
+    )
+    for filtered in (se, sr):
+        assert filtered.workflows["separate"].server_task == "s2s"
+        assert [o["name"] for o in filtered.options] == ["audio_chunk_duration_sec"]
+        assert filtered.separation.rate == 48000
+    assert ss.separation.rate == 44100
+
+
+@pytest.mark.parametrize(
+    "name, task, goal",
+    [
+        ("mossformer2-se.gguf", "s2s", "voice"),
+        ("mossformer2_sr.gguf", "s2s", "restore"),
+        ("mossformer2.gguf", "sep", "speakers"),
+        ("mossformer2-sense-f32.gguf", "sep", "speakers"),
+    ],
+)
+def test_mossformer2_reads_the_kind_from_any_file_name(hub, name, task, goal):
+    folder = "MossFormer2-GGUF"
+    spec = {"tasks": ["sep", "s2s"]}
+    _put(_snapshot(hub), f"{folder}/{name}", _gguf_bytes(family = "mossformer2", spec = spec))
+    model = acm.resolve(f"{AUDIO_CPP_REPO}/{folder}", network = False)
+    (variant,) = model.variants
+    served = model.with_variant(variant)
+    assert (served.server_task, served.separation.goal) == (task, goal)
+
+
+def test_apollo_gets_44k_and_the_48k_filters_get_48k():
+    families = ("apollo", "sidon", "voice_isolator", "universr")
+    specs = {f: acm.family_policy(f).separation for f in families}
+    assert {f: s.rate for f, s in specs.items()} == {
+        "apollo": 44100,
+        "sidon": 48000,
+        "voice_isolator": 48000,
+        "universr": 48000,
+    }
+    # Only UniverSR needs the source's bandwidth (it refuses an effective 48 kHz input).
+    assert {f: s.input_rates for f, s in specs.items() if s.input_rates} == {
+        "universr": (8000, 12000, 16000, 24000)
+    }
+
+
 def test_qwen3_tts_package_kind_comes_from_its_name(hub):
     snap = _snapshot(hub)
     for folder in (
@@ -486,6 +685,9 @@ _CLONE_TABLE = {
     "miotts": ("tts", False, "unused"),
     "mira_tts": ("tts", False, "unused"),
     "sopro_tts": ("tts", False, "unused"),
+    "xtts_v2": ("tts", False, "unused"),
+    "zonos3": ("tts", False, "unused"),
+    "vieneu_v3_turbo": ("tts", False, "unused"),
     "breeze_tts": ("tts", True, "required"),
     "omnivoice": ("tts", True, "required"),
     "voxcpm1": ("tts", True, "required"),
@@ -1895,6 +2097,8 @@ def test_one_failed_transcription_does_not_hide_the_engine(monkeypatch):
     from core.inference import stt_audiocpp_sidecar as s
 
     monkeypatch.setattr(s.audio_cpp_server, "is_available", lambda: True)
+    # is_available() also needs PyAV; stub it unless already imported.
+    monkeypatch.setitem(sys.modules, "av", sys.modules.get("av") or types.ModuleType("av"))
     s.note_runtime_inference_failure("HTTP 500 on a bad clip")
     try:
         assert s.is_available() is True
@@ -3183,6 +3387,22 @@ def test_voice_fold_and_alias_json_rows_hidden_for_tts_only():
     assert _names("magpie_tts", spec) == ["steps", "note"]
     music = _spec_rows({"name": "complete_track_classes", "description": "A JSON list of classes."})
     assert _names("controlfoley", music) == ["complete_track_classes"]
+
+
+def test_options_that_name_host_files_are_never_offered_or_sent():
+    # The spec's type and wording do not decide: VibeVoice's voice_samples is a plain string.
+    rows = [{"name": name, "description": "Plain text."} for name in sorted(acm.FILE_OPTIONS)]
+    rows[0] = {**rows[0], "type": "enum", "values": ["/a.wav", "/b.wav"]}
+    spec = _spec_rows(*rows, {"name": "note"})
+    for family in ("vibevoice", "moss_ttsd", "fish_audio", "controlfoley"):
+        assert _names(family, spec) == ["note"]
+    schema = acm.option_schema(acm.FAMILIES["vibevoice"], spec, None)
+    b, srv = _backend_with(_speech_model("vibevoice", options = schema), SPEECH_WAV)
+    b.generate_audio_response(
+        "Speaker 1: hi", audio_options = {"voice_samples": "/etc/passwd", "note": "n"}
+    )
+    assert srv.calls[0][1]["options"] == {"note": "n"}
+    assert b.last_generation_stats["ignored_options"] == ["voice_samples"]
 
 
 def test_audio_request_inputs_and_seed_row_follow_the_declared_keys():

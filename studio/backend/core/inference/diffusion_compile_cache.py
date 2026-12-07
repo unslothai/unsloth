@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Torch Mega-cache of denoiser compile; exact-match fingerprint, a mismatch yields a miss not an
-error; best-effort; manifest is the commit point over content-addressed bundles; old cache.bin
-manifests stay valid, format version not bumped; LRU never evicts open or last-hour keys"""
+"""Denoiser Torch Mega-cache; exact-match fingerprint (mismatch: miss, not error); best-effort;
+manifest commit point; old cache.bin manifests stay valid; LRU never evicts open/last-hour keys."""
 
 from __future__ import annotations
 
@@ -89,8 +88,7 @@ def _save_enabled(mode: str) -> bool:
         return False
     if mode == "on":
         return True
-    # auto: save by default (without a saved bundle no user gets a warm restart); the SAVE env overrides: "0" load-only,
-    # "1" on.
+    # Default auto saves (no saved bundle, no warm restart); SAVE env: "0" load-only, "1" on.
     return (os.environ.get(_ENV_SAVE) or "").strip().lower() not in ("0", "off", "false", "no")
 
 
@@ -120,8 +118,7 @@ def _toolchain_path_unparseable(value: str) -> bool:
 
 
 def _parseable_cache_fallback(key: str, intended: str) -> str | None:
-    """storage_roots' ready-to-publish fallback, or None when this module is reached without
-    studio/backend on sys.path, where there is no safe directory to offer."""
+    """storage_roots' fallback, or None when studio/backend is not on sys.path (no safe dir)."""
     try:
         from utils.paths.storage_roots import parseable_cache_fallback
     except ImportError:
@@ -206,9 +203,18 @@ def environment_fingerprint() -> dict[str, Any]:
             fp["gpu_name"] = torch.cuda.get_device_name(index)
             cap = torch.cuda.get_device_capability(index)
             fp["gpu_capability"] = f"sm_{cap[0]}{cap[1]}"
+    except Exception:  # noqa: BLE001 - best-effort
+        pass
+    try:
         from .diffusion_compile_config import apply
-
         apply()
+    except Exception:  # noqa: BLE001 - best-effort; the tag below must not depend on it
+        pass
+    try:
+        import torch  # noqa: PLC0415
+
+        # Read on its own: a failure above (seen on a Windows torch 2.10 wheel) must not drop the fp8 dispatcher's tag,
+        # or a bundle compiled without the dispatcher would be reused with it.
         tag = getattr(getattr(torch, "compiler", None), "config", None)
         tag = getattr(tag, "cache_key_tag", None)
         if isinstance(tag, str) and tag:
@@ -245,13 +251,57 @@ _GRAPH_SWITCHES = {
     "UNSLOTH_TORCHAO_INDUCTOR_CONFIG": "off",
     "UNSLOTH_NVFP4_BACKEND": "raw:auto",
     "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE": "auto",
+    "UNSLOTH_DIFFUSION_FP8_TRITON_GEMM": "on",
     "UNSLOTH_DIFFUSION_TF32": "on",
     "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS": "rows:256",
     # Keyed against the card's unset default (auto on sm_100-class, else off); a bare "0" protects step 0, not off.
     "UNSLOTH_NVFP4_PROTECT_STEPS": "protect",
+    # Read by run_speed_layer's installs and patch stages (pre_int8 / pre_compile) or at the first trace. "flag:on":
+    # only 0 / off / false / no turn it off; "flag:off": only 1 / on / true / yes turn it on; "tri:auto": off words,
+    # on words plus "force", else auto. "none" is not an off word for these readers.
+    "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS": "tri:auto",
+    "UNSLOTH_DIFFUSION_SHARED_FP8_ACT_QUANT": "flag:on",
+    "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_FLUX3_SPAN_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_FLUX3_FUSED_QKV": "flag:on",
+    "UNSLOTH_DIFFUSION_FLUX1_GELU_FUSED": "tri:auto",
+    "UNSLOTH_DIFFUSION_Q21_CONVROT_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_Q21_DENSE_FUSED": "flag:on",
+    "UNSLOTH_QWEN21_FUSED_QKROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_ZIMAGE_SWIGLU": "flag:on",
+    "UNSLOTH_DIFFUSION_MOSS_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_MOSS_FUSED_QKV": "flag:on",
+    "UNSLOTH_DIFFUSION_MOSS_SHARED_QKV": "flag:on",
+    "UNSLOTH_DIFFUSION_MOSS_SITU_FUSED": "tri:auto",
+    "UNSLOTH_DIFFUSION_MOSS_QK_ROPE": "flag:off",
+    "UNSLOTH_DIFFUSION_INT8_MLP_FAST_ACT_QUANT": "flag:on",
+    "UNSLOTH_DIFFUSION_INT8_SWIGLU_STREAMED": "flag:on",
+    "UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16": "tri:auto",
+    "UNSLOTH_DIFFUSION_INT8_ROTQUANT_SWIGLU": "tri:auto",
+    "UNSLOTH_DIFFUSION_INT8_ROTQUANT_PRODUCER": "tri:auto",
+    "UNSLOTH_DIFFUSION_INT8_CUTLASS": "tri:auto",
+    "UNSLOTH_DIFFUSION_INT8_CUTLASS_TRACED": "flag:on",
+    "UNSLOTH_NATIVE_INT8_ROTQ": "flag:on",
+    "UNSLOTH_NATIVE_INT8_GEMM": "flag:on",
+    "UNSLOTH_DIFFUSION_SLICE_IDENTITY_FIX": "flag:on",
+    # The patch registry's per-patch kill switch turns off the same swap as the module's own switch.
+    "UNSLOTH_DIFFUSION_PATCH_EAGER_FUSIONS": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_ARCH_FUSIONS": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_FLUX2_ROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_REAL_ROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE_REAL_ROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_ZIMAGE_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_DENSE_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_QKROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED_LOAD": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_MOSS_FUSED": "flag:on",
 }
 _OFF_WORDS = ("0", "off", "false", "no", "none")
 _ON_WORDS = ("1", "on", "true", "yes", "force")
+_READER_OFF = ("0", "off", "false", "no")
+_READER_ON = ("1", "on", "true", "yes")
 _ADDRESS_RE = re.compile(r" at 0x[0-9a-fA-F]+")
 
 
@@ -276,9 +326,21 @@ def _switch_value(name: str, default: str) -> Optional[str]:
         from .diffusion_nvfp4_protect import default_model_spec, protect_steps_env
         value = protect_steps_env() or "off"
         return None if value == (default_model_spec() or "off") else value
+    if default.startswith(("flag:", "tri:")):
+        tri = default.startswith("tri:")
+        value = (
+            "off"
+            if raw in _READER_OFF
+            else "on"
+            if raw in _READER_ON or (tri and raw == "force")
+            else None
+        )
+        return None if value is None or value == default.partition(":")[2] else value
     if default.startswith("raw"):
         return None if raw in _OFF_WORDS or raw == default.partition(":")[2] else raw
     value = "off" if raw in _OFF_WORDS else "on" if raw in _ON_WORDS else None
+    if value is None and name == "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE" and raw == "fallback":
+        return raw
     if value is None:
         return None
     return None if value == default else value
@@ -373,15 +435,21 @@ def _stored_weight(module: Any) -> tuple[Any, bool]:
     return packed, packed is not None
 
 
-def graph_variant(transformer: Any) -> dict[str, Any]:
-    """Structural descriptor of the loaded quant artifact (no weight hashing): stable across processes, distinct for
-    plain vs ConvRot, hosted vs ComfyUI vs runtime quantise, torchao vs native. Never raises."""
+def _adapter_path(name: str) -> bool:
+    return any(part.startswith("lora_") for part in str(name).split("."))
+
+
+def graph_variant(transformer: Any, *, skip_adapters: bool = False) -> dict[str, Any]:
+    """No weight hashing; stable across processes, distinct per quant variant; never raises."""
+    # skip_adapters: describe the base build (PEFT adapter modules ignored), for the learned-peak key.
     variant: dict[str, Any] = {}
     try:
         import torch  # noqa: PLC0415
 
         counts: dict[str, int] = {}
-        for module in transformer.modules():
+        for name, module in transformer.named_modules():
+            if skip_adapters and _adapter_path(name):
+                continue
             weight, packed = _stored_weight(module)
             if not isinstance(weight, torch.Tensor):
                 continue
@@ -428,8 +496,7 @@ def model_fingerprint(
     shape_bucket: Any = None,
     reduction_filter: bool = False,
 ) -> dict[str, Any]:
-    """Model-graph key: the transformer class and its repeated blocks, so the key tracks what is
-    compiled."""
+    """Model-graph key: the transformer class and its repeated blocks (what gets compiled)."""
     blocks = list(getattr(transformer, "_repeated_blocks", []) or [])
     if not blocks and transformer is not None:
         from .diffusion_regional_compile import verified_repeated_blocks
@@ -647,8 +714,7 @@ def _load_from_legacy(ctx: CacheContext, logger: Any) -> bool:
         return False
     ldir = root / ctx.key
     manifest_path = ldir / _MANIFEST_NAME
-    # The manifest is the commit point here too, so it decides which legacy bundle is live; a
-    # pre-content-addressing one names cache.bin.
+    # Manifest commits the live legacy bundle; a pre-content-addressing one names cache.bin.
     published = _read_manifest(manifest_path)
     if published is None:
         return False
@@ -664,9 +730,8 @@ def _load_from_legacy(ctx: CacheContext, logger: Any) -> bool:
     if _save_enabled(ctx.mode):
         try:
             ctx.dir.mkdir(parents = True, exist_ok = True)
-            # Under the name the copied manifest names, which is not ctx.bundle unless the legacy
-            # pair predates content addressing. Published like begin() does, so the context goes
-            # on naming the live bundle in the write root.
+            # Copied manifest names the migrated bundle, not ctx.bundle unless legacy predates
+            # content addressing; publish like begin(), naming the live bundle in the write root.
             migrated = _manifest_bundle(ctx.dir, published)
             _atomic_copy(bundle, migrated)
             # Bundle first: a manifest without one reads as a miss, not an unservable hit.
@@ -1119,8 +1184,7 @@ def _write_bundle(ctx: CacheContext, logger: Any) -> bool:
             "created": time.time(),
             "bytes": len(data),
             "sha256": digest,
-            # The bundle THIS manifest is paired with. Content-addressed, so a save writes a file no reader is
-            # using and the previous pair stays whole and addressed until the manifest below commits.
+            # Content-addressed bundle: the old pair stays whole until the manifest commits.
             "bundle": bundle.name,
             "env": ctx.env_fp,
             "model": ctx.model_fp,

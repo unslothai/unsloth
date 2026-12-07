@@ -60,13 +60,17 @@ export function mmprojLoadNotice(
   };
 }
 
-/** Covers both fallbacks: a CPU-fallback replay can set both, and neither may be dropped. */
+/** Covers both fallbacks: a CPU-fallback replay can set both, and neither may be dropped.
+ *  `placementNote` is information for a load that is otherwise fine, so it never makes the notice a warning. */
 export function loadFallbackNotice(
   baseTitle: string,
   cpuFallbackReason: CpuFallbackReason | null | undefined,
   mmprojFallbackReason: MmprojFallbackReason | null | undefined,
   offloadNotice?: { titleSuffix: string; description: string } | null,
+  placementNote?: string | null,
 ): { title: string; description: string | undefined; degraded: boolean } {
+  // A CPU projector still takes images, only slower, so the toast does not warn.
+  if (mmprojFallbackReason === "cpu_offload") mmprojFallbackReason = null;
   const textOnly = isTextOnlyMmprojFallback(mmprojFallbackReason);
   const offload = cpuFallbackReason ? null : (offloadNotice ?? null);
 
@@ -79,8 +83,6 @@ export function loadFallbackNotice(
     suffix = textOnly
       ? `${offload.titleSuffix}, without vision`
       : offload.titleSuffix;
-  } else if (mmprojFallbackReason === "cpu_offload") {
-    suffix = " with vision on CPU";
   } else if (textOnly) {
     suffix = " without vision";
   }
@@ -91,6 +93,8 @@ export function loadFallbackNotice(
   }
   if (offload) {
     parts.push(offload.description);
+  } else if (!cpuFallbackReason && placementNote) {
+    parts.push(placementNote);
   }
   if (mmprojFallbackReason) {
     parts.push(mmprojFallbackMessage(mmprojFallbackReason));

@@ -33,7 +33,14 @@ from test_diffusion_backend import (  # noqa: E402,F401
 from test_mlx_diffusion_backend import _load as _load_mlx, env  # noqa: E402,F401
 from test_sd_cpp_backend import _loaded_backend as _loaded_sd_cpp_backend  # noqa: E402
 
-_TIPPED = {"flux.1-kontext", "qwen-image-edit", "qwen-image-2.1", "ideogram-4", "moss-image"}
+_TIPPED = {
+    "flux.1-kontext",
+    "qwen-image-edit",
+    "qwen-image-2.1",
+    "ideogram-4",
+    "moss-image",
+    "minimax-h3-image",
+}
 _HINT = "Describe the scene first."
 
 
@@ -49,7 +56,6 @@ def test_only_the_vetted_families_carry_a_tip():
 def test_each_tip_is_short_and_names_unsloth_studio_in_full(name):
     hint = detect_family(name).prompt_hint
     assert hint and len(hint) <= 240
-    # One or two sentences.
     assert 1 <= len(re.findall(r"[.!?](?:\s|\"?$)", hint)) <= 2
     assert not re.search(r"(?<!Unsloth )\bStudio\b", hint)
 

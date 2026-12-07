@@ -6,6 +6,7 @@
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import io
 import json as _json
@@ -18,7 +19,7 @@ import time
 import uuid
 import weakref
 import wave
-from typing import Any, AsyncGenerator, Awaitable, Callable, Literal, NamedTuple, Optional, Union
+from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -33,6 +34,11 @@ from core.inference.openai_responses_shared import (
     response_event_type,
 )
 from core.inference.sse_control_frames import sanitize_provider_sse_line
+from core.inference.http_stream import aiter_sse_lines
+from core.inference.openai_realtime_speech import (
+    create_openai_realtime_speech,
+    uses_openai_realtime_speech,
+)
 from models.providers import (
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
@@ -44,11 +50,22 @@ from models.providers import (
 _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom", "lemonade"})
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
-_CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
+CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
 
 # custom may reject include_usage; OpenAI Responses returns usage without it; listed streams need it.
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
-    {"vllm", "llama_cpp", "ollama", "openrouter", "kimi", "lemonade", "qwen", "qwencloud"}
+    {
+        "vllm",
+        "llama_cpp",
+        "ollama",
+        "openrouter",
+        "kimi",
+        "lemonade",
+        "qwen",
+        "qwencloud",
+        "xai",
+        "azure",
+    }
 )
 
 
@@ -75,15 +92,31 @@ def _json_object_refused_for_schema(
 
 
 # launch-time windows are absent from catalogues; custom covers unregistered self-hosted servers.
-_SERVED_WINDOW_PROVIDERS = frozenset({"vllm", "llama_cpp", "custom"})
+_SERVED_WINDOW_PROVIDERS = frozenset({"vllm", "llama_cpp", "custom", "ollama"})
+# Hosted providers whose model listing carries each model's window; needs the saved key.
+_CATALOG_WINDOW_PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
 # refresh within one or two turns to detect server restarts.
 _SERVED_WINDOW_TTL_S = 60.0
 _SERVED_WINDOW_TIMEOUT_S = 5.0
 _GEMINI_MAX_MODEL_PAGES = 20
-_GEMINI_RESTRICTED_GENERATION = re.compile(r"^gemini-(?:3\.[78]-flash|4-argon)(?:-|$)")
-_served_windows: dict[tuple[str, str, str], tuple[float, Optional[int]]] = {}
-_served_templates: dict[tuple[str, str, str], tuple[float, Optional[str]]] = {}
+# These reject thinkingLevel "minimal".
+_GEMINI_RESTRICTED_GENERATION = re.compile(
+    r"^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
+)
+# Known to 400 "Penalty is not enabled for this model"; others learn it via _gemini_penalty_refused.
+_GEMINI_NO_PRESENCE_PENALTY = re.compile(
+    r"^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
+)
+_gemini_penalty_refused: set[str] = set()
+_GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
+_served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
+_served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
+_served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
+_served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
+_served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
+# outlives the TTL: Ollama unloads an idle model after keep_alive and reloads it at the same window.
+_ollama_last_windows: dict[tuple[str, str, str, str], int] = {}
 
 
 def _positive_int(value: Any) -> Optional[int]:
@@ -106,11 +139,6 @@ logger = structlog.get_logger(__name__)
 
 _MAX_CONCATENATED_WAV_BYTES = 64 * 1024 * 1024
 _MAX_CONCATENATED_WAV_SEGMENTS = 1_024
-
-CompactionFallback = Callable[
-    [list[dict[str, Any]]],
-    Awaitable[tuple[list[dict[str, Any]], Optional[int], Optional[str]]],
-]
 
 
 def _merge_concatenated_wav_segments(
@@ -194,6 +222,12 @@ def _append_provider_path(base_url: str, endpoint: str) -> str:
     path = f"{parts.path.rstrip('/')}/{endpoint_path.lstrip('/')}"
     query = "&".join(q for q in (parts.query, endpoint_query) if q)
     return urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
+
+
+def _native_server_path(base_url: str, endpoint: str) -> str:
+    parts = urlsplit(base_url)
+    root = urlunsplit(parts._replace(path = parts.path.rstrip("/").removesuffix("/v1")))
+    return _append_provider_path(root, endpoint)
 
 
 def caches_at_the_last_block(
@@ -668,11 +702,6 @@ _ANTHROPIC_COMPACTION_PREFIXES = _ANTHROPIC_5_PREFIXES + (
     "claude-mythos-preview",
 )
 _ANTHROPIC_COMPACTION_BETA = "compact-2026-01-12"
-_ANTHROPIC_COMPACTION_TYPE = "compact_20260112"
-# thresholds below 50K tokens return an upstream 400.
-_ANTHROPIC_COMPACTION_MIN = 50_000
-# compaction above this is slow and costly on 1M-token windows; Anthropic defaults to 150K.
-_SERVER_COMPACTION_MAX = 200_000
 
 
 # Anthropic fast mode is limited to Opus 5/4.8; Opus 4.7 rejects speed, 4.6 reports standard, and Priority conflicts.
@@ -685,16 +714,6 @@ _ANTHROPIC_FAST_MODE_PREFIXES = (
 
 def _anthropic_supports_compaction(model: str) -> bool:
     return model.startswith(_ANTHROPIC_COMPACTION_PREFIXES)
-
-
-def compacts_server_side(
-    provider_type: Optional[str], base_url: Optional[str], api_type: Optional[str], model: str
-) -> bool:
-    if provider_type == "anthropic":
-        return _anthropic_supports_compaction(model)
-    return (provider_type == "openai" or api_type == "responses") and _is_openai_family_cloud(
-        base_url
-    )
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -857,17 +876,35 @@ def llama_cpp_template_controls(
     preserve_thinking: Optional[bool],
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
-    controls: dict[str, Any] = {}
+    effort = (reasoning_effort or "").strip().lower()
+    controls = _local_template_controls(
+        enable_thinking, _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+    )
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
-    effort = (reasoning_effort or "").strip().lower()
-    effort = _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+    return tuple(sorted(controls.items()))
+
+
+def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> dict[str, Any]:
+    controls: dict[str, Any] = {}
     thinking = False if effort == "none" else enable_thinking
     if thinking is not None:
         controls["enable_thinking"] = bool(thinking)
-    if effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+    if effort in _REASONING_EFFORT_LEVELS:
         controls["reasoning_effort"] = effort
-    return tuple(sorted(controls.items()))
+    return controls
+
+
+async def self_hosted_template_controls(
+    client, provider_type: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+) -> dict[str, Any]:
+    effort = (reasoning_effort or "").strip().lower()
+    if effort in _LOCAL_SERVER_EFFORT_ALIASES:
+        if provider_type != "vllm":
+            effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
+        elif not await client.served_vllm_takes_full_effort():
+            effort = ""
+    return _local_template_controls(enable_thinking, effort)
 
 
 def _vllm_takes_full_effort(version: Any) -> bool:
@@ -1153,8 +1190,45 @@ async def _stream_post_with_compat_fallbacks(
                 return
 
 
+@contextlib.asynccontextmanager
+async def _gemini_stream_post(
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
+):
+    """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
+    async with http.stream("POST", url, json = body, **kwargs) as response:
+        gen_config = body.get("generationConfig") or {}
+        if response.status_code != 400 or "presencePenalty" not in gen_config:
+            yield response
+            return
+        error_text = (await response.aread()).decode("utf-8", errors = "replace")
+        if "Penalty is not enabled" not in error_text:
+            yield response
+            return
+    _gemini_penalty_refused.add(model_lc)
+    logger.info("Gemini refused presencePenalty for %s; retrying without it", model_lc)
+    retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
+    async with http.stream(
+        "POST", url, json = {**body, "generationConfig": retry_config}, **kwargs
+    ) as response:
+        yield response
+
+
 _OPENROUTER_CATALOG_TTL_S = 3600.0
 _OPENROUTER_CATALOG_RETRY_S = 60.0
+_OPENROUTER_INPUTS_WAIT_S = 10.0
+_openrouter_inputs_retry_at: dict[str, float] = {}
+_openrouter_refreshes: dict[str, "asyncio.Task[list[dict[str, Any]]]"] = {}
+
+
+def _forget_openrouter_refresh(key: str, task: "asyncio.Task") -> None:
+    """A finished refresh leaves the registry: its result or traceback holds the client and its key."""
+    # Retrieved here, so a refresh every waiter gave up on does not log "never retrieved".
+    if not task.cancelled():
+        task.exception()
+    if _openrouter_refreshes.get(key) is task:
+        del _openrouter_refreshes[key]
+
+
 # cache key -> (expires_at, models)
 _openrouter_catalog: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _openrouter_catalog_locks: dict[str, asyncio.Lock] = {}
@@ -1186,6 +1260,7 @@ def _slim_openrouter_models(payload: Any) -> list[dict[str, Any]]:
         slim["created"] = m.get("created") or 0
         models.append(slim)
     models.sort(key = lambda m: m["created"], reverse = True)
+    models.sort(key = lambda m: (not m["id"].startswith("openrouter/"), not m["id"].startswith("~")))
     return models
 
 
@@ -1512,15 +1587,12 @@ def _build_kimi_tool_end(
     )
 
 
-def _apply_custom_reasoning_controls(
-    body: dict[str, Any],
-    config: Optional[dict],
-    enable_thinking: Optional[bool],
-    reasoning_effort: Optional[str],
-) -> None:
+def custom_reasoning_fields(
+    config: Optional[dict], enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+) -> dict[str, Any]:
     """Emit exactly one explicitly configured dialect. Disabled/corrupt config emits nothing."""
     if not config or not config["enabled"]:
-        return
+        return {}
     off = enable_thinking is False or reasoning_effort == "none"
     # Explicit off must still reach the server when a previous model left a wider effort level.
     if (
@@ -1528,17 +1600,18 @@ def _apply_custom_reasoning_controls(
         and reasoning_effort is not None
         and reasoning_effort not in {"low", "medium", "high"}
     ):
-        return
+        return {}
     effort = "none" if off else (reasoning_effort or "medium")
     style = config["style"]
     if style == "reasoning_effort":
-        body["reasoning_effort"] = effort
-    elif style == "reasoning":
-        body["reasoning"] = {"enabled": False} if off else {"effort": effort}
-    elif style == "thinking":
-        body["thinking"] = {"type": "disabled" if off else "enabled"}
-    elif style == "chat_template_kwargs.enable_thinking":
-        body["chat_template_kwargs"] = {"enable_thinking": not off}
+        return {"reasoning_effort": effort}
+    if style == "reasoning":
+        return {"reasoning": {"enabled": False} if off else {"effort": effort}}
+    if style == "thinking":
+        return {"thinking": {"type": "disabled" if off else "enabled"}}
+    if style == "chat_template_kwargs.enable_thinking":
+        return {"chat_template_kwargs": {"enable_thinking": not off}}
+    return {}
 
 
 class ExternalProviderClient:
@@ -1556,6 +1629,8 @@ class ExternalProviderClient:
         extra_headers: Optional[dict] = None,
         managed_loopback: bool = False,
     ):
+        if provider_type == "github_copilot" and base_url.rstrip("/") != "https://github.com":
+            raise ValueError("GitHub Copilot subscription routing is fixed.")
         self.provider_type = provider_type
         self.api_type = api_type if provider_type == "custom" else "chat_completions"
         self.reasoning_config = (
@@ -1582,13 +1657,18 @@ class ExternalProviderClient:
             ) == "/v1beta/openai":
                 self.base_url = self.base_url[: -len("/openai")]
         self.api_key = api_key
+        self._engine = None
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # Generous read timeout for reasoning pauses, but a dead upstream must error, not hang forever.
         self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = 300.0)
-        # Some OpenAI/Azure deployments expose /responses but reject its optional context_management field. The
-        # client lives for the whole Studio tool loop, so remember that capability result instead of paying for the
-        # same guaranteed 400 on every provider turn.
-        self._responses_compaction_rejected = False
+
+    def _stream_timeout_for(self, read_timeout: Optional[float]) -> httpx.Timeout:
+        if read_timeout is None:
+            return self._stream_timeout
+        t = self._stream_timeout
+        return httpx.Timeout(
+            connect = t.connect, read = max(t.read or 0.0, read_timeout), write = t.write, pool = t.pool
+        )
 
     def set_header_context(self, thread_id: Optional[str], model: Optional[str]) -> None:
         """Values for ``{{VAR}}`` in extra headers; set before any request of a chat turn."""
@@ -1612,7 +1692,7 @@ class ExternalProviderClient:
 
     def _auth_headers(self) -> dict[str, str]:
         """Build authentication headers using the provider's registry config."""
-        from core.inference.providers import get_provider_info
+        from core.inference.providers import get_provider_info, speaks_native_gemini
 
         provider_info = get_provider_info(self.provider_type) or {}
         auth_header = provider_info.get("auth_header", "Authorization")
@@ -1620,8 +1700,7 @@ class ExternalProviderClient:
 
         # Non-Google Gemini bases (LiteLLM, custom gateways) use OAI-compat Bearer auth, not x-goog-api-key.
         if self.provider_type == "gemini":
-            _host = (urlparse(self.base_url).hostname or "").lower()
-            if _host != "generativelanguage.googleapis.com":
+            if not speaks_native_gemini(self.base_url):
                 auth_header = "Authorization"
                 auth_prefix = "Bearer "
 
@@ -1664,7 +1743,11 @@ class ExternalProviderClient:
         if (
             base.scheme == "https"
             and base.hostname == "opencode.ai"
-            and (base.path == "/inference/go" or base.path.startswith("/inference/go/"))
+            # /zen/go is the older Go base URL; the gateway still serves and enforces it.
+            and any(
+                base.path == prefix or base.path.startswith(prefix + "/")
+                for prefix in ("/inference/go", "/zen/go")
+            )
         ):
             # Hashed so the raw conversation ID never leaves Studio; titles and probes have no thread.
             headers["x-opencode-session"] = (
@@ -1677,13 +1760,12 @@ class ExternalProviderClient:
 
     def _is_openai_compatible(self) -> bool:
         """Return False for providers needing request/response translation (e.g. Anthropic)."""
-        from core.inference.providers import get_provider_info
+        from core.inference.providers import get_provider_info, speaks_native_gemini
 
         info = get_provider_info(self.provider_type) or {}
         # Google-hosted Gemini uses native translator; non-Google bases stay OAI-compat for LiteLLM/proxies.
         if self.provider_type == "gemini":
-            _host = (urlparse(self.base_url).hostname or "").lower()
-            if _host != "generativelanguage.googleapis.com":
+            if not speaks_native_gemini(self.base_url):
                 return True
         return info.get("openai_compatible", True)
 
@@ -1705,7 +1787,6 @@ class ExternalProviderClient:
         openai_code_exec_container_id: Optional[str] = None,
         anthropic_code_exec_container_id: Optional[str] = None,
         prompt_cache_ttl: Optional[str] = None,
-        compaction_threshold: Optional[int] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         tool_choice: Optional[Any] = None,
         fast_mode: Optional[bool] = None,
@@ -1714,10 +1795,25 @@ class ExternalProviderClient:
         stream: bool = True,
         preserve_thinking: Optional[bool] = None,
         thread_id: Optional[str] = None,
-        compaction_fallback: Optional[CompactionFallback] = None,
+        read_timeout: Optional[float] = None,
+        on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> AsyncGenerator[str, None]:
-        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in."""
+        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
+        read_timeout widens the read timeout for a server that is silent while it reads a long prompt."""
         self.set_header_context(thread_id, model)
+
+        if self.provider_type == "github_copilot":
+            from core.inference.github_copilot import stream_chat
+            async for line in stream_chat(
+                self.api_key,
+                messages,
+                model,
+                tools = tools,
+                enabled_tools = enabled_tools,
+                response_format = response_format,
+            ):
+                yield line
+            return
         tool_choice_disabled = (
             isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
         )
@@ -1777,7 +1873,6 @@ class ExternalProviderClient:
                 enable_prompt_caching,
                 anthropic_code_exec_container_id,
                 prompt_cache_ttl,
-                compaction_threshold,
                 tool_choice,
                 fast_mode = fast_mode,
                 tools = tools,
@@ -1799,13 +1894,13 @@ class ExternalProviderClient:
                 enabled_tools,
                 enable_prompt_caching,
                 openai_code_exec_container_id,
-                compaction_threshold,
                 tools,
                 tool_choice,
                 response_format,
                 stream = stream if self.provider_type == "custom" else True,
-                compaction_fallback = compaction_fallback,
                 thread_id = thread_id,
+                read_timeout = read_timeout,
+                on_prompt = on_prompt,
             ):
                 yield line
             return
@@ -1837,28 +1932,60 @@ class ExternalProviderClient:
         # endpoints 400 on unknown fields, so only the two documented providers get it.
         _continue_body = (
             {"continue_final_message": True, "add_generation_prompt": False}
-            if continue_final_message and self.provider_type in _CONTINUATION_FLAG_PROVIDERS
+            if continue_final_message and self.provider_type in CONTINUATION_FLAG_PROVIDERS
             else {}
         )
 
+        if (
+            self.provider_type == "custom"
+            and self._engine is None
+            and any(
+                value is not None
+                for value in (
+                    top_k,
+                    min_p,
+                    repetition_penalty,
+                    enable_thinking,
+                    reasoning_effort,
+                    preserve_thinking,
+                )
+            )
+        ):
+            await self.served_engine(model)
+        provider_info = self._info()
+        max_temperature = provider_info.get("max_temperature")
+        if max_temperature is not None and temperature is not None:
+            temperature = min(temperature, max_temperature)
         body: dict[str, Any] = {
             "model": model,
             "messages": _vllm_reasoning_turns(messages)
             if self.provider_type == "vllm"
             else messages,
             "stream": stream,
-            "temperature": temperature,
             "presence_penalty": presence_penalty,
             **_continue_body,
         }
+        # Omitted, not null: some OpenAI-compatible servers reject a null temperature.
+        if temperature is not None:
+            body["temperature"] = temperature
         if top_p is not None:
             body["top_p"] = top_p
         # Only alongside stream=True: the field is rejected on a non-streaming request.
-        if stream and self.provider_type in _USAGE_STREAM_OPTION_PROVIDERS:
+        if stream and (
+            self.provider_type in _USAGE_STREAM_OPTION_PROVIDERS
+            # A custom server that reports a window is a llama-server or vLLM, which take the option.
+            or (
+                self.provider_type == "custom"
+                and (self._engine is not None or self._known_served_window(model))
+            )
+        ):
             body["stream_options"] = {"include_usage": True}
         if max_tokens is not None:
             # Newer OpenAI models reject max_tokens; MiniMax counts thinking against it.
-            if self.provider_type in ("openai", "minimax"):
+            if (
+                self.provider_type in ("openai", "minimax")
+                or provider_info.get("max_tokens_field") == "max_completion_tokens"
+            ):
                 body["max_completion_tokens"] = max_tokens
             else:
                 body["max_tokens"] = max_tokens
@@ -1872,13 +1999,13 @@ class ExternalProviderClient:
             )
 
         # Drop registry-unusable fields so fixed-default models (Kimi k2.6) don't 400 on pydantic defaults.
-        from core.inference.providers import get_provider_info
-
-        provider_info = get_provider_info(self.provider_type) or {}
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
-        if self.provider_type in ("llama_cpp", "vllm") and preserve_thinking is not None:
+        if preserve_thinking is not None and (
+            self.provider_type in ("llama_cpp", "vllm")
+            or (self._engine is not None and self.reasoning_config is None)
+        ):
             body["chat_template_kwargs"] = {"preserve_thinking": preserve_thinking}
 
         # Kimi thinking is a top-level body field. kimi-k2-thinking is always on (ignore the toggle); kimi-k2.6
@@ -1903,33 +2030,32 @@ class ExternalProviderClient:
             _apply_qwen_reasoning_controls(body, enable_thinking)
         elif self.provider_type == "huggingface":
             _apply_passthrough_reasoning_effort(body, enable_thinking, reasoning_effort)
+        elif provider_info.get("reasoning_effort_values"):
+            _apply_passthrough_reasoning_effort(
+                body,
+                enable_thinking,
+                reasoning_effort,
+                provider_info.get("reasoning_effort_aliases"),
+            )
+            # A value the provider does not list is an error there, so it sends its default instead.
+            if body.get("reasoning_effort") not in provider_info["reasoning_effort_values"]:
+                body.pop("reasoning_effort", None)
         elif provider_info.get("supports_chat_template_kwargs"):
-            # chat_template_kwargs is opt-in per registry entry (strict gateways 400 on it); vLLM <=0.16
-            # 400s on reasoning_effort=none, so off rides on the kwarg alone.
-            effort = (reasoning_effort or "").strip().lower()
-            if effort in _LOCAL_SERVER_EFFORT_ALIASES:
-                if self.provider_type != "vllm":
-                    effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
-                elif not await self.served_vllm_takes_full_effort():
-                    # The ladder is the template's own (Qwen3.8 rejects "high"), so a level an older vLLM cannot
-                    # carry falls back to the template default rather than a neighbour it may refuse.
-                    effort = ""
-            thinking = False if effort == "none" else enable_thinking
-            if thinking is not None:
-                tpl_kw = body.get("chat_template_kwargs")
-                if not isinstance(tpl_kw, dict):
-                    tpl_kw = {}
-                tpl_kw["enable_thinking"] = bool(thinking)
-                body["chat_template_kwargs"] = tpl_kw
-            if effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+            controls = await self_hosted_template_controls(
+                self, self.provider_type, enable_thinking, reasoning_effort
+            )
+            effort = controls.pop("reasoning_effort", None)
+            if controls:
+                body.setdefault("chat_template_kwargs", {}).update(controls)
+            if effort is not None:
                 body["reasoning_effort"] = effort
         elif self.provider_type == "ollama":
             _apply_ollama_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "lemonade":
             _apply_fastflowlm_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "custom":
-            _apply_custom_reasoning_controls(
-                body, self.reasoning_config, enable_thinking, reasoning_effort
+            body.update(
+                custom_reasoning_fields(self.reasoning_config, enable_thinking, reasoning_effort)
             )
 
         # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.
@@ -1980,12 +2106,17 @@ class ExternalProviderClient:
         # Forward tools/tool_choice on every OAI-compat route; dropping them silently loses function calling.
         if tools:
             body["tools"] = tools
-        if tool_choice is not None:
+        # FastFlowLM turns a bare "none" into a decoding constraint, which turns NPU speculation off.
+        if tool_choice is not None and not (
+            self.provider_type == "lemonade" and tool_choice_disabled and not tools
+        ):
             body["tool_choice"] = tool_choice
         # JSON mode / guided decoding; dropping `response_format` silently turns output into free prose.
         if response_format is not None:
             body["response_format"] = response_format
 
+        if on_prompt is not None:
+            on_prompt(body)
         url = _append_provider_path(self.base_url, "/chat/completions")
         logger.info(
             "Proxying chat completion to %s (provider=%s, model=%s)",
@@ -2000,7 +2131,7 @@ class ExternalProviderClient:
                 url,
                 body,
                 headers = self._chat_headers(thread_id),
-                timeout = self._stream_timeout,
+                timeout = self._stream_timeout_for(read_timeout),
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -2242,9 +2373,7 @@ class ExternalProviderClient:
             body["max_tokens"] = max_tokens
 
         # Strip body fields the Kimi registry declares unusable (temperature/top_p -- see body_omit in providers.py).
-        from core.inference.providers import get_provider_info
-
-        provider_info = get_provider_info(self.provider_type) or {}
+        provider_info = self._info()
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
         if _is_kimi_k3(self.provider_type, model):
@@ -2296,7 +2425,7 @@ class ExternalProviderClient:
                     )
                     return
 
-                lines_gen = response.aiter_lines().__aiter__()
+                lines_gen = aiter_sse_lines(response).__aiter__()
                 try:
                     while True:
                         try:
@@ -2391,7 +2520,7 @@ class ExternalProviderClient:
                         )
                         return
                     # Manual __anext__ loop, not async for, avoids Python 3.13 + httpcore 1.0.x GeneratorExit interaction.
-                    lines_gen = response.aiter_lines().__aiter__()
+                    lines_gen = aiter_sse_lines(response).__aiter__()
                     try:
                         while True:
                             try:
@@ -2495,7 +2624,7 @@ class ExternalProviderClient:
                     )
                     return
 
-                lines_gen = response.aiter_lines().__aiter__()
+                lines_gen = aiter_sse_lines(response).__aiter__()
                 # Latch final usage; a big prompt_tokens is evidence the server injected search results into context.
                 last_usage: Optional[dict[str, Any]] = None
                 annotation_shapes: set[str] = set()
@@ -2601,7 +2730,6 @@ class ExternalProviderClient:
         enable_prompt_caching: Optional[bool] = None,
         anthropic_code_exec_container_id: Optional[str] = None,
         prompt_cache_ttl: Optional[str] = None,
-        compaction_threshold: Optional[int] = None,
         tool_choice: Optional[Any] = None,
         *,
         fast_mode: Optional[bool] = None,
@@ -2915,7 +3043,7 @@ class ExternalProviderClient:
             "max_tokens": max_tokens or await self._anthropic_output_cap(model) or 1024,
             "stream": True,
         }
-        if not sampling_removed:
+        if temperature is not None and not sampling_removed:
             body["temperature"] = temperature
         if top_k is not None and top_k > 0 and not sampling_removed:
             body["top_k"] = top_k
@@ -3148,29 +3276,6 @@ class ExternalProviderClient:
             if anthropic_code_exec_container_id:
                 body["container"] = anthropic_code_exec_container_id
 
-        # clamp Anthropic compaction thresholds to the supported range to avoid upstream 400s.
-        compaction_active = (
-            compaction_threshold is not None
-            and compaction_threshold > 0
-            and _anthropic_supports_compaction(model)
-        )
-        if compaction_active and compaction_threshold is not None:
-            trigger_value = min(
-                max(int(compaction_threshold), _ANTHROPIC_COMPACTION_MIN),
-                _SERVER_COMPACTION_MAX,
-            )
-            body["context_management"] = {
-                "edits": [
-                    {
-                        "type": _ANTHROPIC_COMPACTION_TYPE,
-                        "trigger": {
-                            "type": "input_tokens",
-                            "value": trigger_value,
-                        },
-                    }
-                ]
-            }
-
         # fast mode is limited to Opus 5/4.8 and conflicts with the Priority service tier.
         fast_mode_active = bool(fast_mode) and _anthropic_supports_fast_mode(model)
         if fast_mode_active:
@@ -3215,9 +3320,7 @@ class ExternalProviderClient:
         )
         if code_execution_enabled and _ANTHROPIC_CODE_EXECUTION_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_CODE_EXECUTION_BETA)
-        if (
-            compaction_active or compaction_replayed
-        ) and _ANTHROPIC_COMPACTION_BETA not in beta_parts:
+        if compaction_replayed and _ANTHROPIC_COMPACTION_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_COMPACTION_BETA)
         if fast_mode_active and _ANTHROPIC_FAST_MODE_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_FAST_MODE_BETA)
@@ -3252,7 +3355,7 @@ class ExternalProviderClient:
                         ):
                             yield (
                                 f"data: "
-                                f"{_json.dumps({'id': completion_id, 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': None}], '_toolEvent': {'type': 'container_invalidated'}})}"
+                                f"{_json.dumps({'id': completion_id, 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': None}], '_toolEvent': {'type': 'container_invalidated', 'provider_type': 'anthropic'}})}"
                             )
                     yield _error_sse_line(
                         response.status_code,
@@ -3263,7 +3366,7 @@ class ExternalProviderClient:
                     return
 
                 # NOTE: same manual __anext__ loop as stream_chat_completion — see comment there.
-                lines_gen = response.aiter_lines().__aiter__()
+                lines_gen = aiter_sse_lines(response).__aiter__()
                 thinking_open = False
                 client_tool_indices: dict[int, int] = {}
                 # Held until message_stop so an errored or cut-off stream never executes a partial call.
@@ -3867,6 +3970,7 @@ class ExternalProviderClient:
                                     {
                                         "type": "container_ready",
                                         "container_id": latched_container_id,
+                                        "provider_type": "anthropic",
                                     }
                                 )
                                 container_id_emitted = True
@@ -4104,6 +4208,10 @@ class ExternalProviderClient:
         _remote_image_count = 0
         _remote_image_total_bytes = 0
         _gemini_image_parts: dict[tuple[int, int], dict[str, Any]] = {}
+        latest_user = next(
+            (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"),
+            None,
+        )
         for msg_idx in range(len(messages) - 1, -1, -1):
             msg = messages[msg_idx]
             content = msg.get("content")
@@ -4128,16 +4236,31 @@ class ExternalProviderClient:
                     elif b64data:
                         # data: URLs share the same caps as fetched URLs so inline payloads do not bypass
                         # them.
-                        _data_approx_bytes = (len(b64data) * 3) // 4
-                        if _remote_image_count >= _GEMINI_REMOTE_IMAGE_MAX_COUNT:
+                        padding = 2 if b64data.endswith("==") else int(b64data.endswith("="))
+                        _data_approx_bytes = (len(b64data) * 3) // 4 - padding
+                        count_exceeded = _remote_image_count >= _GEMINI_REMOTE_IMAGE_MAX_COUNT
+                        bytes_exceeded = (
+                            _remote_image_total_bytes + _data_approx_bytes
+                            > _GEMINI_REMOTE_IMAGE_MAX_TOTAL_BYTES
+                        )
+                        if msg_idx == latest_user and (count_exceeded or bytes_exceeded):
+                            limit = (
+                                f"{_GEMINI_REMOTE_IMAGE_MAX_COUNT} images"
+                                if count_exceeded
+                                else f"{_GEMINI_REMOTE_IMAGE_MAX_TOTAL_BYTES // (1024 * 1024)} MiB of image data"
+                            )
+                            yield _error_sse_line(
+                                400,
+                                f"Studio sends up to {limit} per request to Gemini. Remove or resize images and try again.",
+                                self.provider_type,
+                            )
+                            return
+                        if count_exceeded:
                             logger.info(
                                 "Gemini inlineData: per-request count cap %d reached, dropping image",
                                 _GEMINI_REMOTE_IMAGE_MAX_COUNT,
                             )
-                        elif (
-                            _remote_image_total_bytes + _data_approx_bytes
-                            > _GEMINI_REMOTE_IMAGE_MAX_TOTAL_BYTES
-                        ):
+                        elif bytes_exceeded:
                             logger.info(
                                 "Gemini inlineData: per-request byte cap reached, dropping image",
                             )
@@ -4469,6 +4592,10 @@ class ExternalProviderClient:
                     if isinstance(sig, str) and sig:
                         fc_part["thoughtSignature"] = sig
                     parts.append(fc_part)
+                # Gemini 3 400s when a step's first functionCall is unsigned; Gemini itself signs only that one.
+                _fc_parts = [p for p in parts if "functionCall" in p]
+                if _fc_parts and not any("thoughtSignature" in p for p in _fc_parts):
+                    _fc_parts[0]["thoughtSignature"] = _GEMINI_DUMMY_THOUGHT_SIGNATURE
             if role == "tool":
                 # Drop follow-up when its tool_call was dropped or replayed natively; else orphan functionResponse.
                 _tc_id_for_skip = msg.get("tool_call_id")
@@ -4542,6 +4669,9 @@ class ExternalProviderClient:
 
         model_lc = model.lower()
         restricted_generation = bool(_GEMINI_RESTRICTED_GENERATION.match(model_lc))
+        omit_presence_penalty = (
+            bool(_GEMINI_NO_PRESENCE_PENALTY.match(model_lc)) or model_lc in _gemini_penalty_refused
+        )
         gen_config: dict[str, Any] = {}
         if temperature is not None:
             gen_config["temperature"] = temperature
@@ -4549,7 +4679,7 @@ class ExternalProviderClient:
             gen_config["topP"] = top_p
         if top_k is not None and top_k > 0:
             gen_config["topK"] = top_k
-        if presence_penalty and not restricted_generation:
+        if presence_penalty and not omit_presence_penalty:
             gen_config["presencePenalty"] = presence_penalty
         if max_tokens is not None:
             gen_config["maxOutputTokens"] = (
@@ -4874,6 +5004,11 @@ class ExternalProviderClient:
                 if _allowed:
                     _fcc["allowedFunctionNames"] = _allowed
                 body["toolConfig"] = {"functionCallingConfig": _fcc}
+        # Gemini 400s on hosted tools beside functionDeclarations unless this is set; Vertex rejects the field.
+        if function_declarations and any("functionDeclarations" not in t for t in tools_array):
+            from core.inference.providers import is_vertex_host
+            if not is_vertex_host(urlsplit(self.base_url or "").hostname):
+                body.setdefault("toolConfig", {})["includeServerSideToolInvocations"] = True
 
         # JSON mode only on tool-free turns: Gemini 400s on response mime type plus function calling.
         _rf_type = response_format.get("type") if isinstance(response_format, dict) else None
@@ -5002,10 +5137,11 @@ class ExternalProviderClient:
         last_code_exec_result_text: str = ""
 
         try:
-            async with _client().stream(
-                "POST",
+            async with _gemini_stream_post(
+                _client(),
                 url,
-                json = body,
+                body,
+                model_lc,
                 headers = self._auth_headers(),
                 timeout = self._stream_timeout,
             ) as response:
@@ -5037,7 +5173,7 @@ class ExternalProviderClient:
                     web_search_tool_started = True
 
                 # __anext__ loop as in stream_chat_completion (Python 3.13 + httpcore 1.0.x GeneratorExit ordering).
-                lines_gen = response.aiter_lines().__aiter__()
+                lines_gen = aiter_sse_lines(response).__aiter__()
                 final_finish_reason: Optional[str] = None
                 bare_json = ""
                 stream_error: Optional[str] = None
@@ -5574,31 +5710,16 @@ class ExternalProviderClient:
         enabled_tools: Optional[list[str]] = None,
         enable_prompt_caching: Optional[bool] = None,
         openai_code_exec_container_id: Optional[str] = None,
-        compaction_threshold: Optional[int] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         tool_choice: Optional[Any] = None,
         response_format: Optional[dict[str, Any]] = None,
         stream: bool = True,
-        compaction_fallback: Optional[CompactionFallback] = None,
         thread_id: Optional[str] = None,
+        read_timeout: Optional[float] = None,
+        on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> AsyncGenerator[str, None]:
         """Responses takes input and instructions, not messages; presence_penalty and top_k are dropped."""
         import json as _json
-
-        # A deployment that rejected context_management once will reject it on every later Studio-tool turn too.
-        # Apply the same local fitting fallback up front and suppress the unsupported field for the rest of this
-        # client's run, rather than deliberately incurring another 400 before each continuation.
-        if (
-            self._responses_compaction_rejected
-            and compaction_threshold is not None
-            and compaction_threshold > 0
-        ):
-            if compaction_fallback is not None:
-                messages, max_tokens, truncation_line = await compaction_fallback(messages)
-                if truncation_line:
-                    yield truncation_line
-            compaction_threshold = None
-            compaction_fallback = None
 
         is_openai_cloud = _is_openai_family_cloud(self.base_url)
         _responses_tool_choice_none = (
@@ -5946,15 +6067,6 @@ class ExternalProviderClient:
         ):
             body["prompt_cache_retention"] = "24h"
 
-        # server-side context compaction is available only on OpenAI cloud.
-        if is_openai_cloud and compaction_threshold is not None and compaction_threshold > 0:
-            body["context_management"] = [
-                {
-                    "type": "compaction",
-                    "compact_threshold": min(int(compaction_threshold), _SERVER_COMPACTION_MAX),
-                }
-            ]
-
         # only OpenAI cloud accepts Responses API server tools.
         code_execution_enabled_openai = bool(
             enabled_tools and "code_execution" in enabled_tools and is_openai_cloud
@@ -6057,6 +6169,9 @@ class ExternalProviderClient:
         if responses_tool_choice is not None:
             body["tool_choice"] = responses_tool_choice
 
+        if on_prompt is not None:
+            on_prompt({**body, "messages": messages})
+
         url = _append_provider_path(self.base_url, "/responses")
         completion_id = f"chatcmpl-openai-{model.replace('/', '-')}"
 
@@ -6117,7 +6232,7 @@ class ExternalProviderClient:
                     url,
                     json = attempt_body,
                     headers = self._chat_headers(thread_id),
-                    timeout = self._stream_timeout,
+                    timeout = self._stream_timeout_for(read_timeout),
                 ) as response:
                     if response.status_code != 200:
                         error_body = await response.aread()
@@ -6132,46 +6247,6 @@ class ExternalProviderClient:
                             and 400 <= response.status_code < 500
                             and _is_openai_container_expired_error(error_text)
                         )
-                        if (
-                            response.status_code == 400
-                            and (
-                                "compact_threshold" in error_text
-                                or "context_management" in error_text
-                            )
-                            and body.pop("context_management", None) is not None
-                        ):
-                            self._responses_compaction_rejected = True
-                            if compaction_fallback is not None:
-                                (
-                                    fallback_messages,
-                                    fallback_max_tokens,
-                                    truncation_line,
-                                ) = await compaction_fallback(messages)
-                                await response.aclose()
-                                if truncation_line:
-                                    yield truncation_line
-                                async for fallback_line in self._stream_openai_responses(
-                                    messages = fallback_messages,
-                                    model = model,
-                                    temperature = temperature,
-                                    top_p = top_p,
-                                    max_tokens = fallback_max_tokens,
-                                    enable_thinking = enable_thinking,
-                                    reasoning_effort = reasoning_effort,
-                                    enabled_tools = enabled_tools,
-                                    enable_prompt_caching = enable_prompt_caching,
-                                    openai_code_exec_container_id = openai_code_exec_container_id,
-                                    compaction_threshold = None,
-                                    compaction_fallback = None,
-                                    tools = tools,
-                                    tool_choice = tool_choice,
-                                    response_format = response_format,
-                                    stream = stream,
-                                    thread_id = thread_id,
-                                ):
-                                    yield fallback_line
-                                return
-                            continue
                         if expired_container_4xx and not retried:
                             if stream:
                                 yield (
@@ -6324,7 +6399,7 @@ class ExternalProviderClient:
                         return
 
                     # Same manual __anext__ loop as stream_chat_completion; see it for GeneratorExit/aclose ordering.
-                    lines_gen = response.aiter_lines().__aiter__()
+                    lines_gen = aiter_sse_lines(response).__aiter__()
                     done_emitted = False
                     reasoning_open = False
                     reasoning_emitted = False
@@ -6702,6 +6777,9 @@ class ExternalProviderClient:
                                 ):
                                     raw_item_id = item.get("id")
                                     if isinstance(raw_item_id, str) and raw_item_id:
+                                        if reasoning_open:
+                                            yield _chunk_with_text("</think>")
+                                            reasoning_open = False
                                         arguments = _image_generation_arguments(
                                             "",
                                             raw_item_id,
@@ -6720,6 +6798,9 @@ class ExternalProviderClient:
                                 item = event.get("item", {})
                                 if not isinstance(item, dict):
                                     continue
+                                if reasoning_open and item.get("type") != "reasoning":
+                                    yield _chunk_with_text("</think>")
+                                    reasoning_open = False
                                 if item.get("type") == "reasoning":
                                     last_openai_reasoning_replay_item = (
                                         _record_openai_reasoning_replay_item(item)
@@ -7243,8 +7324,16 @@ class ExternalProviderClient:
         }
         if top_p is not None:
             body["top_p"] = top_p
+        from core.inference.providers import get_provider_info
+
+        provider_info = get_provider_info(self.provider_type) or {}
+        for field in provider_info.get("body_omit", ()):
+            body.pop(field, None)
         if max_tokens is not None:
-            if self.provider_type == "openai":
+            if (
+                self.provider_type == "openai"
+                or provider_info.get("max_tokens_field") == "max_completion_tokens"
+            ):
                 body["max_completion_tokens"] = max_tokens
             else:
                 body["max_tokens"] = max_tokens
@@ -7276,7 +7365,11 @@ class ExternalProviderClient:
         speed: Optional[float] = None,
         instructions: Optional[str] = None,
     ) -> tuple[bytes, str]:
-        """POST /audio/speech (OpenAI CreateSpeech). Returns (audio_bytes, media_type)."""
+        """Synthesize speech on a saved provider. Returns (audio_bytes, media_type)."""
+        if uses_openai_realtime_speech(self.provider_type, self.base_url, model):
+            return await create_openai_realtime_speech(
+                text, voice, speed, instructions, self._auth_headers(), self._timeout.read
+            )
         body: dict[str, Any] = {
             "model": model,
             "input": text,
@@ -7356,6 +7449,32 @@ class ExternalProviderClient:
         response.raise_for_status()
         return [item["b64_json"] for item in response.json()["data"]]
 
+    async def create_image_edits(
+        self, prompt: str, model: str, n: int, images: list[bytes]
+    ) -> list[str]:
+        """POST PNGs to /images/edits. No ``size`` is sent: the server picks the output size."""
+        field = "image" if len(images) == 1 else "image[]"
+        headers = self._auth_headers()
+        headers.pop("Content-Type", None)
+        response = await _client().post(
+            _append_provider_path(self.base_url, "/images/edits"),
+            headers = headers,
+            # llama-swap routes on the `model` form field.
+            data = {
+                "model": model,
+                "prompt": prompt,
+                "n": str(n),
+                "response_format": "b64_json",
+            },
+            files = [
+                (field, (f"image-{index}.png", image, "image/png"))
+                for index, image in enumerate(images, start = 1)
+            ],
+            timeout = self._timeout,
+        )
+        response.raise_for_status()
+        return [item["b64_json"] for item in response.json()["data"]]
+
     async def create_transcription(
         self,
         audio: bytes,
@@ -7365,6 +7484,7 @@ class ExternalProviderClient:
         language: Optional[str] = None,
         response_format: str = "json",
         timestamp_granularities: Optional[list[str]] = None,
+        prompt: Optional[str] = None,
     ) -> tuple[bytes, str]:
         """Post audio to an OpenAI-compatible transcription endpoint."""
         data = {
@@ -7373,6 +7493,8 @@ class ExternalProviderClient:
         }
         if language:
             data["language"] = language
+        if prompt:
+            data["prompt"] = prompt
         if timestamp_granularities:
             # Repeated field, so httpx wants the list under the bracketed name OpenAI uses.
             data["timestamp_granularities[]"] = list(timestamp_granularities)
@@ -7392,7 +7514,11 @@ class ExternalProviderClient:
         return response.content, media_type
 
     async def create_decision(
-        self, model: str, state: Any, questions: dict[str, dict[str, Any]]
+        self,
+        model: str,
+        state: Any,
+        questions: dict[str, dict[str, Any]],
+        images: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         def as_text(value: Any) -> Any:
             return (
@@ -7410,24 +7536,38 @@ class ExternalProviderClient:
             elif isinstance(criteria, list):
                 question["criteria"] = [as_text(value) for value in criteria]
             sent[name] = question
+        body: dict[str, Any] = {"model": model, "state": state, "questions": sent}
+        if images:
+            body["images"] = list(images)
         response = await _client().post(
             re.sub(r"/systemone$", "", self.base_url.rstrip("/")) + "/systemone",
             headers = self._auth_headers(),
-            json = {"model": model, "state": state, "questions": sent},
+            json = body,
             timeout = self._timeout,
         )
         response.raise_for_status()
         return response.json()
 
     async def list_decision_models(self) -> list[str]:
+        from core.inference.providers import get_provider_info
+
+        native = bool((get_provider_info(self.provider_type) or {}).get("decisions_only"))
         response = await _client().get(
             re.sub(r"/systemone$", "", self.base_url.rstrip("/")) + "/models",
-            params = {"output_modalities": "decisions"},
+            params = None if native else {"output_modalities": "decisions"},
             headers = self._auth_headers(),
             timeout = self._timeout,
         )
         response.raise_for_status()
         data = response.json()
+        if native:
+            # System One's own list is {"models": [{"name": ...}]}: decision models only, no modality field.
+            models = data.get("models") if isinstance(data, dict) else None
+            return [
+                model["name"]
+                for model in (models if isinstance(models, list) else [])
+                if isinstance(model, dict) and isinstance(model.get("name"), str)
+            ]
         models = data.get("data") if isinstance(data, dict) else None
         return [
             model["id"]
@@ -7440,10 +7580,25 @@ class ExternalProviderClient:
 
     async def list_models(self) -> list[dict[str, Any]]:
         """return each provider's OpenAI-compatible /models entries, including Anthropic."""
+        if self.provider_type == "github_copilot":
+            from core.inference.github_copilot import list_models
+            return await list_models(self.api_key)
         if self.provider_type == "openrouter":
             return await self._list_openrouter_models()
+        if self.provider_type == "cohere" and (urlparse(self.base_url).hostname or "").lower() in (
+            "api.cohere.ai",
+            "api.cohere.com",
+        ):
+            return await self._list_cohere_models()
         try:
             data, models = await self._models_payload(self._timeout)
+            if self.provider_type == "vercel":
+                # Embedding, image, video and speech models share the list; only `language` ones chat.
+                models = [
+                    {**m, "context_length": m.get("context_window")}
+                    for m in models
+                    if m.get("type") == "language"
+                ]
             if self.provider_type == "ollama":
                 # only /api/tags carries each model's "thinking" capability.
                 if not models:
@@ -7457,9 +7612,43 @@ class ExternalProviderClient:
             logger.error("Failed to list models from %s: %s", self.provider_type, exc)
             raise
 
-    async def _list_openrouter_models(self) -> list[dict[str, Any]]:
+    async def _list_cohere_models(self) -> list[dict[str, Any]]:
+        """The compatibility base has no /models; the native list is on api.cohere.com, named by `name`."""
+        models: list[dict[str, Any]] = []
+        token: Optional[str] = None
+        for _ in range(5):
+            params: dict[str, Any] = {"endpoint": "chat", "page_size": 1000}
+            if token:
+                params["page_token"] = token
+            response = await _client().get(
+                "https://api.cohere.com/v1/models",
+                params = params,
+                headers = self._auth_headers(),
+                timeout = self._timeout,
+            )
+            response.raise_for_status()
+            data = response.json()
+            for entry in (data.get("models") if isinstance(data, dict) else None) or []:
+                if (
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("name"), str)
+                    and not entry.get("is_deprecated")
+                    and not entry.get("finetuned")
+                ):
+                    models.append(
+                        {"id": entry["name"], "context_length": entry.get("context_length")}
+                    )
+            token = data.get("next_page_token") if isinstance(data, dict) else None
+            if not token:
+                break
+        return models
+
+    def _openrouter_cache_key(self) -> str:
         key_digest = hashlib.sha256((self.api_key or "").encode("utf-8")).hexdigest()[:16]
-        cache_key = f"{self.base_url}\n{key_digest}"
+        return f"{self.base_url}\n{key_digest}"
+
+    async def _list_openrouter_models(self, timeout: Any = None) -> list[dict[str, Any]]:
+        cache_key = self._openrouter_cache_key()
         cached = _openrouter_catalog.get(cache_key)
         if cached and time.monotonic() < cached[0]:
             return cached[1]
@@ -7472,7 +7661,7 @@ class ExternalProviderClient:
                 response = await _client().get(
                     _append_provider_path(self.base_url, "/models"),
                     headers = self._auth_headers(),
-                    timeout = self._timeout,
+                    timeout = self._timeout if timeout is None else timeout,
                 )
                 response.raise_for_status()
                 models = _slim_openrouter_models(response.json())
@@ -7547,7 +7736,56 @@ class ExternalProviderClient:
             token = page.get("nextPageToken")
         return {**data, "models": models}
 
+    async def _read_ollama_loaded_window(self, model: str) -> Optional[int]:
+        response = await _client().get(
+            _native_server_path(self.base_url, "/api/ps"),
+            headers = self._auth_headers(),
+            timeout = _SERVED_WINDOW_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        body = response.json()
+        loaded = body.get("models") if isinstance(body, dict) else None
+        # /api/ps always names the tag; a bare name means :latest.
+        wanted = (model if ":" in model.rsplit("/", 1)[-1] else f"{model}:latest").casefold()
+        for entry in loaded if isinstance(loaded, list) else []:
+            if isinstance(entry, dict) and wanted in {
+                str(entry.get(k) or "").casefold() for k in ("name", "model")
+            }:
+                return _positive_int(entry.get("context_length"))
+        return None
+
+    async def _read_lmstudio_loaded_window(self, model: str) -> Optional[int]:
+        response = await _client().get(
+            _native_server_path(self.base_url, "/api/v1/models"),
+            headers = self._auth_headers(),
+            timeout = _SERVED_WINDOW_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        body = response.json()
+        listed = body.get("models") if isinstance(body, dict) else None
+        for entry in listed if isinstance(listed, list) else []:
+            instances = entry.get("loaded_instances") if isinstance(entry, dict) else None
+            for instance in instances if isinstance(instances, list) else []:
+                if isinstance(instance, dict) and instance.get("id") == model:
+                    config = instance.get("config")
+                    return _positive_int(
+                        config.get("context_length") if isinstance(config, dict) else None
+                    )
+        return None
+
+    async def load_ollama_window(self, model: str) -> Optional[int]:
+        response = await _client().post(
+            _native_server_path(self.base_url, "/api/generate"),
+            json = {"model": model},
+            headers = self._auth_headers(),
+            timeout = 120.0,
+        )
+        response.raise_for_status()
+        return await self._read_ollama_loaded_window(model)
+
     async def _read_served_window(self, model: str) -> Optional[int]:
+        if self.provider_type == "ollama":
+            return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
         entry = by_id.get(model) or next(
@@ -7562,6 +7800,8 @@ class ExternalProviderClient:
         if window is None and isinstance(parent, str) and parent in by_id:
             # vLLM and SGLang LoRA adapters use their base model's context window.
             window = _reported_window(by_id[parent])
+        if window is None and entry.get("owned_by") == "organization_owner":
+            return await self._read_lmstudio_loaded_window(model)
         if window is not None or entry.get("owned_by") != "llamacpp":
             return window
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.
@@ -7606,16 +7846,21 @@ class ExternalProviderClient:
         _served_versions[key] = (now + _SERVED_WINDOW_TTL_S, full)
         return full
 
+    def _known_served_window(self, model: str) -> Optional[int]:
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _served_windows.get(key)
+        return cached[1] if cached is not None and cached[0] > time.monotonic() else None
+
     async def served_context_window(self, model: str) -> Optional[int]:
         """cache served windows and missing results for one minute to limit silent-server reads."""
         if self.provider_type not in _SERVED_WINDOW_PROVIDERS:
             return None
         now = time.monotonic()
-        key = (self.base_url, self._credential_digest(), model)
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_windows.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
-        window = None
+        window, failed = None, False
         try:
             # both reads share one deadline because the first token waits for them.
             window = await asyncio.wait_for(
@@ -7624,27 +7869,108 @@ class ExternalProviderClient:
         except httpx.ConnectError as exc:
             # retry a down or restarting server next turn instead of caching the miss for a minute.
             logger.info("No served context window from %s: %s", self.provider_type, exc)
-            return None
+            return _ollama_last_windows.get(key)
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
             logger.info("No served context window from %s: %r", self.provider_type, exc)
+            failed = True
+        if self.provider_type == "ollama":
+            if window is not None:
+                _ollama_last_windows[key] = window
+            elif key in _ollama_last_windows or not failed:
+                # /api/ps lists a model only while it is loaded.
+                return _ollama_last_windows.get(key)
         for stale in [k for k, (expiry, _) in _served_windows.items() if expiry <= now]:
             del _served_windows[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)
         return window
 
-    async def served_chat_template(self, model: str) -> Optional[str]:
-        """llama-server's chat template from /props, cached for a minute like the served window."""
-        if self.provider_type != "llama_cpp":
+    async def catalog_context_window(self, model: str) -> Optional[int]:
+        """A hosted provider's listed window: Anthropic and Gemini input limits, OpenRouter context_length."""
+        if self.provider_type not in _CATALOG_WINDOW_PROVIDERS:
             return None
+        try:
+            models = await asyncio.wait_for(self.list_models(), timeout = _SERVED_WINDOW_TIMEOUT_S)
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
+            logger.info("No catalogued context window from %s: %r", self.provider_type, exc)
+            return None
+        for entry in models:
+            if isinstance(entry, dict) and entry.get("id") == model:
+                top = entry.get("top_provider")
+                # OpenRouter's context_length is the widest route; the default route may be narrower.
+                listed = [
+                    _positive_int(entry.get("max_input_tokens")),
+                    _positive_int(entry.get("context_length")),
+                    _positive_int(top.get("context_length") if isinstance(top, dict) else None),
+                ]
+                return min((w for w in listed if w), default = None)
+        return None
+
+    def _info(self) -> dict:
+        from core.inference.providers import get_provider_info
+
+        info = get_provider_info(self.provider_type) or {}
+        if self._engine is None:
+            return info
+        return {
+            **info,
+            "body_omit": self._engine.body_omit,
+            "supports_chat_template_kwargs": self.reasoning_config is None,
+        }
+
+    async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
+        """(engine, chat template) of a custom server, cached for a minute."""
+        if self.provider_type != "custom" or self.api_type != "chat_completions":
+            return None, None
+        from core.inference.engine_specs import SERVER_ENGINES, identify
+
         now = time.monotonic()
         key = (self.base_url, self._credential_digest(), model)
+        cached = _served_engines.get(key)
+        if cached is not None and cached[0] > now:
+            self._engine = SERVER_ENGINES.get(cached[1])
+            return self._engine, cached[2]
+        root = self.base_url.removesuffix("/v1")
+        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
+        bodies: dict[str, Any] = {}
+        for path in sorted(paths | {"/props"}):
+            try:
+                response = await _client().get(
+                    root + path,
+                    params = {"model": model} if path == "/props" else None,
+                    headers = self._auth_headers(),
+                    timeout = _SERVED_WINDOW_TIMEOUT_S,
+                )
+                if response.status_code == 200:
+                    bodies[path] = response.json()
+            except httpx.ConnectError:
+                return None, None
+            except (httpx.HTTPError, ValueError):
+                continue
+        engine = identify(
+            lambda path: bodies.get(path) if isinstance(bodies.get(path), dict) else None
+        )
+        props = bodies.get("/props")
+        template = props.get("chat_template") if isinstance(props, dict) else None
+        template = template if isinstance(template, str) and template.strip() else None
+        for stale in [k for k, (expiry, *_) in _served_engines.items() if expiry <= now]:
+            del _served_engines[stale]
+        _served_engines[key] = (now + _SERVED_WINDOW_TTL_S, engine.id if engine else None, template)
+        self._engine = engine
+        return engine, template
+
+    async def served_chat_template(self, model: str) -> Optional[str]:
+        endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)
+        if endpoint is None:
+            return None
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_templates.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
         template = None
         try:
             response = await _client().get(
-                f"{self.base_url.removesuffix('/v1')}/props",
+                self.base_url.removesuffix("/v1") + endpoint,
                 params = {"model": model},
                 headers = self._auth_headers(),
                 timeout = _SERVED_WINDOW_TIMEOUT_S,
@@ -7666,6 +7992,121 @@ class ExternalProviderClient:
             del _served_templates[stale]
         _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
         return template
+
+    async def serves_ollama(self) -> bool:
+        now = time.monotonic()
+        key = (self.base_url, self._credential_digest())
+        cached = _served_ollama.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        found = False
+        try:
+            response = await _client().get(
+                _native_server_path(self.base_url, "/api/version"),
+                headers = self._auth_headers(),
+                timeout = _SERVED_WINDOW_TIMEOUT_S,
+            )
+            body = response.json() if response.status_code == 200 else None
+            found = isinstance(body, dict) and isinstance(body.get("version"), str)
+        except httpx.ConnectError:
+            return False
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("No Ollama version from %s: %s", self.base_url, type(exc).__name__)
+        for stale in [k for k, (expiry, _) in _served_ollama.items() if expiry <= now]:
+            del _served_ollama[stale]
+        _served_ollama[key] = (now + _SERVED_WINDOW_TTL_S, found)
+        return found
+
+    async def _read_served_vision(self, model: str) -> Optional[bool]:
+        if self.provider_type == "ollama":
+            response = await _client().post(
+                _native_server_path(self.base_url, "/api/show"),
+                json = {"model": model},
+                headers = self._auth_headers(),
+                timeout = _SERVED_WINDOW_TIMEOUT_S,
+            )
+            response.raise_for_status()
+            body = response.json()
+            names = body.get("capabilities") if isinstance(body, dict) else None
+            return "vision" in names if isinstance(names, list) else None
+        response = await _client().get(
+            f"{self.base_url.removesuffix('/v1')}/props",
+            params = {"model": model},
+            headers = self._auth_headers(),
+            timeout = _SERVED_WINDOW_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        body = response.json()
+        modalities = body.get("modalities") if isinstance(body, dict) else None
+        vision = modalities.get("vision") if isinstance(modalities, dict) else None
+        return vision if isinstance(vision, bool) else None
+
+    async def _openrouter_listing_within(self, deadline: float) -> Optional[list[dict[str, Any]]]:
+        """One deadline covers the lock wait and the fetch. A timed-out lookup returns the stale listing
+        without cancelling the shared refresh, so it still fills the cache, then backs off."""
+        key = self._openrouter_cache_key()
+        now = time.monotonic()
+        cached = _openrouter_catalog.get(key)
+        if cached and now < cached[0]:
+            return cached[1]
+        stale = cached[1] if cached else None
+        if now < _openrouter_inputs_retry_at.get(key, 0.0):
+            return stale
+        loop = asyncio.get_running_loop()
+        refresh = _openrouter_refreshes.get(key)
+        if refresh is None or refresh.done() or refresh.get_loop() is not loop:
+            refresh = loop.create_task(self._list_openrouter_models(timeout = deadline))
+            refresh.add_done_callback(functools.partial(_forget_openrouter_refresh, key))
+            _openrouter_refreshes[key] = refresh
+        try:
+            return await asyncio.wait_for(asyncio.shield(refresh), deadline)
+        except Exception as exc:  # A hint only: a timeout or failure falls back to models.dev.
+            logger.info("No OpenRouter input modalities: %s", type(exc).__name__)
+            for gone in [k for k, until in _openrouter_inputs_retry_at.items() if until <= now]:
+                del _openrouter_inputs_retry_at[gone]
+            _openrouter_inputs_retry_at[key] = time.monotonic() + _OPENROUTER_CATALOG_RETRY_S
+            return stale
+
+    async def openrouter_model_inputs(self, model: str) -> Optional[list[str]]:
+        if self.provider_type != "openrouter" or not model:
+            return None
+        from core.inference.provider_model_capabilities import (
+            catalog_lookup_ids,
+            openrouter_model_capabilities,
+        )
+
+        models = await self._openrouter_listing_within(_OPENROUTER_INPUTS_WAIT_S)
+        if models is None:
+            return None
+        by_id = {
+            str(entry["id"]).strip().lower(): entry for entry in models if isinstance(entry, dict)
+        }
+        for candidate in catalog_lookup_ids("openrouter", model):
+            if candidate in by_id:
+                capabilities = openrouter_model_capabilities(by_id[candidate]) or {}
+                return capabilities.get("input_modalities")
+        return None
+
+    async def served_model_reads_images(self, model: str) -> Optional[bool]:
+        if self.provider_type not in ("ollama", "llama_cpp"):
+            return None
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _served_vision.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        vision = None
+        try:
+            vision = await self._read_served_vision(model)
+        except httpx.ConnectError as exc:
+            logger.info("No served vision flag from %s: %s", self.provider_type, type(exc).__name__)
+            return None
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("No served vision flag from %s: %s", self.provider_type, type(exc).__name__)
+        for stale in [k for k, (expiry, _) in _served_vision.items() if expiry <= now]:
+            del _served_vision[stale]
+        _served_vision[key] = (now + _SERVED_WINDOW_TTL_S, vision)
+        return vision
 
     @staticmethod
     def _parse_gemini_models(payload: Any) -> list[dict[str, Any]]:
@@ -7701,6 +8142,11 @@ class ExternalProviderClient:
                     "id": short_id,
                     "owned_by": "google",
                     "display_name": entry.get("displayName") or short_id,
+                    **(
+                        {"max_input_tokens": limit}
+                        if isinstance(limit := entry.get("inputTokenLimit"), int) and limit > 0
+                        else {}
+                    ),
                 }
             )
         return out
@@ -7792,6 +8238,8 @@ class ExternalProviderClient:
         401/403 count as not rejected."""
         if self.provider_type == "openrouter":
             url = _append_provider_path(self.base_url, "/key")
+        elif self.provider_type == "vercel":
+            url = _append_provider_path(self.base_url, "/credits")
         elif (
             self.provider_type == "huggingface"
             and (urlparse(self.base_url).hostname or "").lower() == "router.huggingface.co"

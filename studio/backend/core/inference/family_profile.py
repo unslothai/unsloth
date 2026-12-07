@@ -56,8 +56,7 @@ class UntiledVae:
 
 @dataclass(frozen = True)
 class FamilyProfile:
-    # int8 name tokens left dense on top of the generic M = 1 tokens (``_int_mm`` needs M > 16, or a measured quality
-    # lever). Baked into published int8 artifacts.
+    # Int8 tokens dense beyond generic M=1 (_int_mm needs M > 16, or quality lever); baked in.
     int8_exclude_tokens: tuple[str, ...] = ()
     # Subset of ``int8_exclude_tokens`` a STREAMED build quantises anyway (``int8_text_stream_scope``).
     int8_runtime_quant_tokens: tuple[str, ...] = ()
@@ -67,13 +66,14 @@ class FamilyProfile:
     # tokens above. For layers whose quantisation error is measured to dominate the image delta regardless of the
     # scheme (FLUX.3: per-token modulations, the 20480-wide text projection, the text-stream per-mode blocks).
     quant_exclude_tokens: tuple[str, ...] = ()
+    # fp8 Linears dequantised to bf16 at load (no act quant); not an exclusion, so hosted fp8 files still validate.
+    fp8_weight_only_tokens: tuple[str, ...] = ()
     # int8 name tokens whose small-M Linears get activation rows PADDED to the ``_int_mm`` floor instead of excluded.
     int8_pad_tokens: tuple[str, ...] = ()
     int8_convrot: Optional[ConvRotSpec] = None
     # nvfp4 Linears reachable with an EMPTY activation (zero-row guard after quantization).
     nvfp4_zero_row_tokens: tuple[str, ...] = ()
-    # Transformer-quant schemes ruled out at the model level (explicit requests too); a passing NVFP4 gate record
-    # lifts an nvfp4 deny per base.
+    # Schemes denied per model (even explicit); a passing NVFP4 gate lifts nvfp4 deny per base.
     scheme_deny: frozenset[str] = frozenset()
     # Extra schemes denied for TRAINING on top of ``scheme_deny`` (nvfp4 is denied for training everywhere).
     train_scheme_deny: frozenset[str] = frozenset()
@@ -84,6 +84,11 @@ class FamilyProfile:
     auto_bf16_when_resident: Optional[str] = None
     # ROCm RDNA AUTO W8A8 evidence (gfx1151); None = bf16. Kill switch UNSLOTH_NATIVE_INT8_ACT=0.
     rdna_auto_w8a8: Optional[str] = None
+    # ROCm RDNA evidence that W8A8 beats weight-only int8 for an EXPLICIT int8 request (gfx1151; AUTO still keeps
+    # bf16 unless ``rdna_auto_w8a8``); None = weight-only. Kill switch UNSLOTH_NATIVE_INT8_ACT=0.
+    rdna_explicit_w8a8: Optional[str] = None
+    # Turing (sm_75, fp16-only) AUTO int8 evidence; None = fp16. Kill switch UNSLOTH_DIFFUSION_FP16_CARD_INT8=0.
+    turing_auto_int8: Optional[str] = None
     # Video: prequant DiT schemes AUTO seeds even where bf16 fits resident (else auto keeps resident bf16).
     auto_prequant_when_resident: frozenset[str] = frozenset()
     # Text-encoder int8 keep-bf16 schedule (skip_first, skip_last) decoder blocks; None = int8 falls back to fp8.
@@ -94,19 +99,24 @@ class FamilyProfile:
     # Measured auto static step skip, keyed by the lowercased UPSTREAM repo id so unmeasured siblings never match:
     # (repo, ((tier or "steps", value), ...)). See diffusion_cache.AUTO_STATIC_SKIP.
     auto_static_skip: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
+    # Measured per-step compute masks for the auto static skip ("1" compute, "0" skip; length = the step count it
+    # was measured at, other step counts keep the interval): (repo, ((tier, mask), ...)), same repo keys as
+    # ``auto_static_skip``. See diffusion_cache.AUTO_STATIC_SKIP_MASKS.
+    auto_static_skip_masks: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
     # Lowercased vendor repos trusted for a full (non-GGUF) load on top of the ones the registry row already names
     # (base_repo, named_variant_bases, train_base_repos, prequant_variant_repos bases). Exact match, safetensors-only,
     # no remote code.
     trusted_repos: tuple[str, ...] = ()
-    # Extra exact family strings the transformer-quant tables (exclude / pad / ConvRot / zero-row / denies / auto
-    # preferences) answer to, besides ``name``: a builder spelling a family by a version name ("ltx-2.3"). Not general
-    # alias resolution, which would hand a family's artifact policy to every alias substring.
+    # Extra exact family strings the transformer-quant tables answer to besides name (e.g. ltx-2.3);
+    # not general alias matching, which would hand every alias substring the family's policy.
     quant_names: tuple[str, ...] = ()
-    # Compile the denoiser with static shapes (token counts depend only on (w, h, frames): one recompile per shape,
-    # ~1.3x faster); read by the diffusion_autoopt ``ltx_static_compile`` family hook.
+    # Static-shape compile, one recompile per shape, ~1.3x faster; read by ltx_static_compile.
     compile_static: bool = False
     # Install the LTX-2 STG compile adapter after a successful compile (``ltx_stg_compile_adapter`` family hook).
     stg_compile_adapter: bool = False
+    # Measured reason a dense (unquantized) denoiser with speed unset compiles from render 1 instead of the deferred
+    # profile's two exact eager images; None = deferred. Only for an eager path measured far slower than compiled.
+    compile_from_render_one: Optional[str] = None
 
 
 DEFAULT_PROFILE = FamilyProfile()
@@ -119,8 +129,7 @@ def _families() -> tuple[Any, ...]:
 
 
 def profile_table(attr: str, *, quant: bool = False) -> dict[str, Any]:
-    """``{family name: profile.<attr>}`` over both registries, for families that set it (not None / empty).
-    ``quant`` also keys each value under the profile's ``quant_names``."""
+    """Family name to profile.<attr> (both registries, if set); quant also keys by quant_names."""
     table: dict[str, Any] = {}
     for fam in _families():
         profile = getattr(fam, "profile", DEFAULT_PROFILE)
@@ -134,9 +143,13 @@ def profile_table(attr: str, *, quant: bool = False) -> dict[str, Any]:
     return table
 
 
+def compile_from_render_one_reason(family: Any) -> Optional[str]:
+    if family is None:
+        return None
+    return profile_for(family).compile_from_render_one
+
+
 def profile_for(family: Any) -> FamilyProfile:
-    """``family.profile``, else the registry row's profile for its exact ``name`` (a stand-in family object), else the
-    empty profile."""
     profile = getattr(family, "profile", None)
     if isinstance(profile, FamilyProfile):
         return profile
@@ -149,8 +162,7 @@ def profile_for(family: Any) -> FamilyProfile:
 
 
 def trusted_repo_ids(families: Any) -> frozenset[str]:
-    """Lowercased non-``unsloth/`` repo ids ``families`` name as their own bases, plus each profile's
-    ``trusted_repos``. ``unsloth/`` ids are trusted by prefix elsewhere, so they are left out here."""
+    """Lowercased non-unsloth/ family bases and trusted_repos; unsloth/ ids are prefix-trusted."""
     ids: set[str] = set()
     for fam in families:
         named = [fam.base_repo]

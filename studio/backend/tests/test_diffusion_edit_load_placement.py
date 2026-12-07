@@ -145,7 +145,9 @@ def test_where_the_encoder_can_cover_an_edit_text_to_image_keeps_it_resident(q21
     assert plan.resident_transformer_mib in (None, 6922)
     # the guidance-free 1024 edit: 768 x 2 joint sequence + 2048 MiB condition cache x 1.15 -> 4096
     assert plan.estimates["measured_reference_need_mib"] == 4096
-    assert plan.resident_text_encoder_mib == min(8959, _room(budget))
+    # the edit is priced on the flat room; the encoders may keep more (a priced edit releases the live shortfall)
+    flat = plan.estimates.get("flat_resident_text_encoder_mib", plan.resident_text_encoder_mib)
+    assert flat == min(8959, _room(budget)) <= plan.resident_text_encoder_mib
     assert plan.estimates["measured_reference_te_cut_mib"] == 0
     # the edit is priced from its tokens (not the flat 3014 MiB) and the resident encoder alone covers it: no hooks
     extra = _edit_extra(q21, plan)
@@ -170,7 +172,9 @@ def test_kill_switch_keeps_the_text_to_image_placement(q21, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_EDIT_LOAD_PLACEMENT", "0")
     plan = _refine(q21, _plan(14500, 16376))
     room = 14500 - 2304 - dm.DEFAULT_BASE_OVERHEAD_MIB - 644 - 6922
-    assert plan.resident_text_encoder_mib == room
+    assert (
+        plan.estimates.get("flat_resident_text_encoder_mib", plan.resident_text_encoder_mib) == room
+    )
     assert "measured_reference_reserve_mib" not in plan.estimates
     assert _edit_extra(q21, plan) == FLAT_EXTRA > room
 
@@ -195,14 +199,31 @@ def test_a_streaming_tier_load_is_untouched(q21):
         assert "measured_reference_reserve_mib" not in plan.estimates
 
 
-def test_the_encoders_give_way_down_to_none(q21):
-    """16 GiB: the 1489 MiB resident encoder cannot cover the 1792 MiB edit, so the whole encoder streams instead."""
+def test_the_encoders_give_way_down_to_none(q21, monkeypatch):
+    monkeypatch.setenv(dm.EDIT_WIDE_TE_COVER_ENV, "0")
     plan = _refine(q21, _plan(13407, 16376))
     assert _room(13407) == 1489 < 4096 - 2304
     assert plan.resident_text_encoder_mib is None
+    assert not plan.estimates.get("te_yields_to_edit")
     assert plan.estimates["measured_reference_te_cut_mib"] == 1489
     assert plan.estimates["measured_reference_reserve_mib"] == 2304 + 1489
     assert 0 < _edit_extra(q21, plan) == 4096 - 3793 < FLAT_EXTRA
+
+
+def test_the_free_memory_room_covers_the_edit_so_text_to_image_keeps_the_encoder(q21, monkeypatch):
+    monkeypatch.delenv(dm.EDIT_WIDE_TE_COVER_ENV, raising = False)
+    budget, total = 13407, 16376
+    plan = _plan(budget, total)
+    wide = dm._resident_te_room_mib(plan.device_memory, 8959, 6922, 2304, 644)
+    assert wide > 4096 - 2304 > _room(budget)
+    plan = _refine(q21, plan)
+    assert plan.estimates["measured_reference_te_cut_mib"] == 0
+    assert plan.resident_text_encoder_mib == wide
+    assert plan.estimates.get("te_yields_to_edit") is True
+    assert plan.resident_transformer_mib in (None, 6922)
+    assert 0 < _edit_extra(q21, plan) <= plan.resident_text_encoder_mib
+    monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: True)
+    assert _refine(q21, _plan(budget, total)).estimates["measured_reference_te_cut_mib"] == 1489
 
 
 def test_generate_releases_only_the_live_shortfall_for_a_priced_edit():
@@ -334,3 +355,54 @@ def test_a_learned_edit_peak_keeps_the_planned_release_whole(q21, monkeypatch):
     trim = trim[: trim.index("extra_mib = short")]
     assert "static_reference_release_mib(state.pipe, reference_need)" in trim
     assert "extra_mib <= static_release" in trim
+
+
+def _default_edit_side():
+    side = _q21_family().edit_output_resolution
+    assert side == 2048
+    return side
+
+
+@pytest.mark.parametrize("budget,total", [(21432, 24576), (20000, 23034), (14500, 16376)])
+def test_a_default_2048_edit_is_priced_from_its_tokens(q21, budget, total):
+    """Regression #17856: default 2048x2048 edits must not be priced from the pixel-scaled seed."""
+    side = _default_edit_side()
+    plan = _refine(q21, _plan(budget, total))
+    _with_reserve(q21, plan)
+    need = dm.load_covered_reference_need_mib(
+        q21, width = side, height = side, reference_pixels = REF, cfg = False
+    )
+    assert need == 6400
+    extra = _edit_extra(q21, plan, width = side, height = side)
+    covered = plan.estimates["measured_reference_reserve_mib"]
+    assert extra == need - covered == dm.static_reference_release_mib(q21, need)
+    assert extra <= int(plan.resident_text_encoder_mib or 0)
+
+
+def test_an_edit_past_the_default_edit_size_keeps_the_seed_price(q21):
+    plan = _refine(q21, _plan(14500, 16376))
+    _with_reserve(q21, plan)
+    need = dm.load_covered_reference_need_mib(
+        q21, width = 2400, height = 1792, reference_pixels = REF, cfg = False
+    )
+    assert _edit_extra(q21, plan, width = 2400, height = 1792) > need - 2304
+
+
+def test_a_learned_2048_edit_peak_still_raises_the_token_price(q21, monkeypatch):
+    side = _default_edit_side()
+    plan = _refine(q21, _plan(14500, 16376))
+    _with_reserve(q21, plan)
+    real = dm.measured_image_runtime_mib
+
+    def learned(
+        family,
+        speed_mode,
+        quant = None,
+        **kw,
+    ):
+        if quant and "edit" in str(quant) and not kw.get("static_seed", True):
+            return 9000
+        return real(family, speed_mode, quant = quant, **kw)
+
+    monkeypatch.setattr(dm, "measured_image_runtime_mib", learned)
+    assert _edit_extra(q21, plan, width = side, height = side) == 9000 - 2304
