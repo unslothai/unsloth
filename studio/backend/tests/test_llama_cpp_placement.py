@@ -7931,7 +7931,7 @@ def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
     assert backend._last_load_warning == expected
 
 
-# Issue 21809: six 16 GB cards and a 30 GiB load. Auto takes the fewest cards that hold it.
+# Issue 21809: six 16 GB cards and a 30 GiB load.
 _SIX_V100 = [(i, 15_900, 16_384) for i in range(6)]
 
 
@@ -8005,10 +8005,8 @@ def test_use_all_gpus_env_spreads_auto_over_every_card(tmp_path, monkeypatch, au
     assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0,1,2,3,4,5"
     assert any("UNSLOTH_GGUF_USE_ALL_GPUS=1: Auto placement uses all 6" in l for l in lines)
     assert not [line for line in lines if "Auto placement chose" in line]
-    # Not a downgraded tensor request: an identical repeat must still reuse this server.
     assert backend.layer_preserves_tensor_intent is False
     if auto_ctx:
-        # The extra cards' memory goes to context.
         assert _launched_ctx(result) > _launched_ctx(base)
 
 

@@ -6664,7 +6664,6 @@ _USE_ALL_GPUS_ENV = "UNSLOTH_GGUF_USE_ALL_GPUS"
 
 
 def _gguf_use_all_gpus() -> bool:
-    """Opt-in: Auto layer split over every usable GPU in the pool, not the fewest that fit."""
     return os.environ.get(_USE_ALL_GPUS_ENV, "").strip().lower() in ("1", "true", "yes")
 
 
@@ -29639,7 +29638,6 @@ class LlamaCppBackend:
                 _host_input_embd = 0
                 # Raised on tensor downgrade; bound before try so --fit-on except path has it.
                 _layer_min_gpus = 1
-                # Set when only UNSLOTH_GGUF_USE_ALL_GPUS raised _layer_min_gpus, not a tensor downgrade.
                 _use_all_gpus_only = False
                 # Reject after the try; raising inside would be swallowed into the --fit-on fallback.
                 _vulkan_explicit_unmatched = False
@@ -30684,7 +30682,6 @@ class LlamaCppBackend:
                     # Run before the probe, which is gated on not tensor_parallel but must answer for any load that ends layer-split, so the downgrades must come first.
                     if preserve_multi_gpu_on_layer:
                         _layer_min_gpus = max(_layer_min_gpus, len(gpus))
-                    # Opt-in: reuse the downgrade floor so Auto spreads over the whole pool.
                     if _gguf_use_all_gpus() and gpu_memory_mode != "manual" and len(gpus) >= 2:
                         _use_all_gpus_only = not (tensor_parallel or preserve_multi_gpu_on_layer)
                         _layer_min_gpus = max(_layer_min_gpus, len(gpus))
@@ -36251,7 +36248,6 @@ class LlamaCppBackend:
                     # The opt-in floor alone is not a tensor intent; repeats must still reuse.
                     if _auto_tp_dropped or _use_all_gpus_only:
                         self._layer_preserves_tensor_intent = False
-                    # Auto's fewest-GPUs pick is by design; say so when it leaves pool cards idle.
                     _pool_ids = [i for i, _f in _detected_gpus if total_by_idx.get(i, 1) > 0]
                     if (
                         gpu_memory_mode != "manual"
