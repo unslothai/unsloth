@@ -315,10 +315,8 @@ function migrateThroughVersion23(
   );
 }
 
-// Offload layers defaulted to off (0) before 25 and the store kept no record of who set it, so a saved 0
-// is almost always the old default. Off lets an oversized run spill into system RAM (on Windows the driver
-// does it silently, far slower), while Auto swaps nothing when the model fits, so 0 moves to Auto once.
-// An explicit Off chosen before 25 moves too; it can be set again and is kept from then on.
+// Before 25 the default was 0 and nothing recorded who set it, so a saved 0 is almost always the old
+// default; it moves to Auto once (an explicit Off from before 25 too, and is kept after that).
 function migrateThroughVersion25(
   state: PersistedTrainingConfig,
   version: number,

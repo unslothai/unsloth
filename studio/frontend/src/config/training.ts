@@ -196,8 +196,7 @@ export const DEFAULT_HYPERPARAMS = {
   fullFinetuningPrecision: "default" as FullFinetuningPrecision,
   offloadOptimizerState: false,
   asyncCheckpoint: false,
-  // Auto swaps only the layers that do not fit and nothing when the model fits, so it costs nothing
-  // on a card with room; off lets Windows spill an oversized run into system RAM, far slower.
+  // Auto swaps nothing when the model fits; off lets Windows silently spill an oversized run into RAM.
   offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
