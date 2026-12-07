@@ -33749,7 +33749,8 @@ async def _proxy_to_external_provider(
                         stream = True,
                         native_tool_format = native if same_model else None,
                         thought_closers_for = thought_closers_for if same_model else None,
-                        **_provider_kwargs,
+                        # The parent's structured-output schema is for its own answer, not a child's report.
+                        **{**_provider_kwargs, "response_format": None},
                     )
 
                 _subagent_spawner = SubagentSpawner(

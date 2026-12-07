@@ -958,3 +958,24 @@ def test_saved_child_chat_uses_the_connection_checkpoint(executed):
     record = _records()["Remote"]
     thread = studio_db.get_chat_thread(record["childThreadId"])
     assert thread["modelId"] == "external::conn-1::openai%2Fgpt%205"
+
+
+def test_full_access_on_one_parked_approval_answers_its_siblings(monkeypatch):
+    from state import tool_approvals as approvals
+    from state import tool_policy
+
+    monkeypatch.setattr(tool_policy, "require_tool_access", lambda *a, **k: None)
+    shared = approvals.LiveToolPermissions("sess-1")
+    slots = {}
+    for name in ("a", "b"):
+        slots[name] = approvals.begin_tool_decision("sess-1", name)
+        approvals.bind_permission_upgrade(slots[name], shared)
+    verdicts: dict[str, str] = {}
+    waiter = threading.Thread(
+        target = lambda: verdicts.update(b = approvals.wait_tool_decision(slots["b"], "b", timeout = 30))
+    )
+    waiter.start()
+    assert approvals.resolve_tool_decision("a", "allow", session_id = "sess-1", full_access = True)
+    waiter.join(timeout = 5)
+    assert verdicts == {"b": "allow"}
+    assert approvals.wait_tool_decision(slots["a"], "a", timeout = 1) == "allow"

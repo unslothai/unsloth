@@ -196,6 +196,10 @@ def wait_tool_decision(
         while not slot["event"].wait(timeout = 0.5):
             if cancel_event is not None and cancel_event.is_set():
                 return _settle("deny", DECISION_CANCELLED)
+            # Full access granted on another call of this run (a parallel subagent's) answers this one too.
+            upgrade = slot.get("permission_upgrade") if isinstance(slot, dict) else None
+            if upgrade is not None and upgrade._full.is_set():
+                return _settle("allow", DECISION_ANSWERED)
             waited += 0.5
             total += 0.5
             if not park:
