@@ -479,9 +479,7 @@ def _output_head_plan(trainer, model, FSDPModule):
     owner = _fsdp_owner(output, _parents(model), FSDPModule)
     if owner is None:
         return None
-    # The root is resharded by its post-backward only. A sharded model other than the trained one (TRL's
-    # reference) never runs one, and with every module before the head frozen the hidden states carry no
-    # gradient, so FSDP never runs it either (the head's gradient would never be reduced). Keep the logits.
+    # Decline unless the root's post-backward runs: the trained model with a trainable module before the head.
     trained = [getattr(trainer, name, None) for name in ("model", "model_wrapped")]
     if any(t is not None for t in trained) and not any(model is t for t in trained):
         return None
@@ -504,9 +502,7 @@ def _output_head_plan(trainer, model, FSDPModule):
 
 
 def _keep_head_gathered_past_hidden_forwards(model, plan):
-    """accelerate < 1.14 reshards the root after forward, before the chunked loss reads the head. Only a
-    forward that skips the head (UNSLOTH_RETURN_HIDDEN_STATES=1) keeps it gathered, until the post-backward;
-    a caller that declines after the gather runs the stock forward, which reshards as usual."""
+    """Keep the plan's units gathered past a hidden-states forward, which accelerate < 1.14 would reshard."""
     groups = [group for unit in plan for group in _param_groups(unit)]
     saved = []
 

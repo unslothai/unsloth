@@ -264,7 +264,6 @@ def _root_unsharded(model):
 
 
 def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
-    """Models the chunked path must decline, and what FSDP does with them afterwards."""
     from torch.distributed.fsdp import fully_shard
 
     trainer = types.SimpleNamespace(
@@ -276,8 +275,6 @@ def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
     labels = ids[:, 1:]
     result = {}
     if case == "head_only":
-        # Only the head trains: the hidden states carry no gradient, so FSDP never runs the root's
-        # post-backward and a head read outside lm_head.forward never has its gradient reduced.
         model = _tiny(0, lora = False)
         model.lm_head.weight.requires_grad_(True)
         model = prepare(model)
@@ -296,7 +293,6 @@ def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
         result["head_resharded"] = hasattr(weight, "to_local")
         result["sharded_grad"] = hasattr(weight, "to_local") and weight.grad is not None
     elif case == "frozen_ref":
-        # TRL's prepare_fsdp shards a reference as one root unit; no backward ever reshards it.
         policy = prepare(_tiny(0, lora = True))
         trainer.model = trainer.model_wrapped = policy
         ref = _tiny(1, lora = False)
@@ -314,7 +310,6 @@ def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
                     )
         result["unsharded"] = _root_unsharded(ref)
     elif case == "declined_head":
-        # A head the chunked path declines must leave the root's reshard-after-forward alone.
         model = _wrap_like_accelerate_1_13(_tiny(0, lora = True), mesh, fsdp2, accelerator)
         model.base_model.model.lm_head.register_forward_hook(lambda module, args, output: None)
         chunked = rr._unsloth_dpo_chunked_head(trainer, model, {}, "concatenated_forward")
@@ -396,8 +391,7 @@ def _worker(rank, port, case, out_dir):
             result = {"ranks": gathered}
         elif case.startswith("gkd"):
             teacher = _tiny(1, lora = False)
-            # accelerate's prepare_model(evaluation_mode = True) leaves GKD's teacher replicated. A sharded
-            # one is never resharded by a backward, so it keeps TRL's loss.
+            # accelerate leaves GKD's teacher replicated; a sharded one keeps TRL's loss.
             if case.endswith("_sharded_teacher"):
                 teacher = prepare(teacher)
             result = _gkd_case(rank, rr, model, teacher, accelerator)
