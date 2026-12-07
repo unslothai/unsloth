@@ -221,8 +221,15 @@ def test_request_sampling_uses_the_low_bit_recommendation():
     assert got["min_p"] == 0.01 and got["presence_penalty"] == 1.5
     base = ic.resolve_effective_sampling("unsloth/Qwen4-35B-A3B-GGUF", {}, variant = "UD-Q4_K_XL")
     assert base["min_p"] == 0.0 and base["presence_penalty"] == 0.0
-    off = ic.resolve_effective_sampling("unsloth/Qwen4-35B-A3B-GGUF", {}, thinking = False, variant = "UD-IQ1_S")
-    assert (off["temperature"], off["top_p"], off["min_p"], off["presence_penalty"]) == (0.7, 0.8, 0.01, 1.5)
+    off = ic.resolve_effective_sampling(
+        "unsloth/Qwen4-35B-A3B-GGUF", {}, thinking = False, variant = "UD-IQ1_S"
+    )
+    assert (off["temperature"], off["top_p"], off["min_p"], off["presence_penalty"]) == (
+        0.7,
+        0.8,
+        0.01,
+        1.5,
+    )
     # A client's explicit value still wins.
     explicit = ic.resolve_effective_sampling(
         "unsloth/Qwen4-35B-A3B-GGUF", {"presence_penalty": 0.0}, variant = "UD-IQ1_S"
@@ -277,7 +284,8 @@ def test_top_level_reasoning_effort_rejects_the_template_spelling():
 
     with pytest.raises(ValidationError) as exc:
         ChatCompletionRequest(
-            model = "org/qwen4", messages = [{"role": "user", "content": "hello"}],
+            model = "org/qwen4",
+            messages = [{"role": "user", "content": "hello"}],
             reasoning_effort = "off",
         )
     assert exc.value.errors()[0]["loc"] == ("reasoning_effort",)

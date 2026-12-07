@@ -675,20 +675,29 @@ def test_alpaca_preview_uses_the_training_marker(typed, dataset_template, monkey
         ({"tokenizer-compat"}, [None, "LLM", "tokenizer-compat"]),
     ],
 )
-def test_preview_loads_compatible_tokenizer_from_the_authorized_repo(monkeypatch, available, attempts):
+def test_preview_loads_compatible_tokenizer_from_the_authorized_repo(
+    monkeypatch, available, attempts
+):
     from transformers import AutoTokenizer
 
     calls = []
     tokenizer = object()
 
-    def from_pretrained(source, *, token, trust_remote_code, subfolder = None):
+    def from_pretrained(
+        source,
+        *,
+        token,
+        trust_remote_code,
+        subfolder = None,
+    ):
         calls.append((source, token, trust_remote_code, subfolder))
         if subfolder not in available:
             raise ValueError("unrecognized tokenizer")
         return tokenizer
 
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", from_pretrained)
-    assert token_preview_worker._load_tokenizer(
-        {"model_name": "org/qwen4", "hf_token": "test-token"}
-    ) is tokenizer
+    assert (
+        token_preview_worker._load_tokenizer({"model_name": "org/qwen4", "hf_token": "test-token"})
+        is tokenizer
+    )
     assert calls == [("org/qwen4", "test-token", False, subfolder) for subfolder in attempts]

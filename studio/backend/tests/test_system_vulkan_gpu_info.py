@@ -683,7 +683,9 @@ def test_custom_cuda_binary_reports_inference_devices_on_a_cpu_install(monkeypat
 
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
     monkeypatch.setattr(llama_cpp_freshness, "read_install_marker", lambda binary: None)
-    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", lambda: "/custom/llama-server")
+    monkeypatch.setattr(
+        LlamaCppBackend, "_find_llama_server_binary", lambda: "/custom/llama-server"
+    )
     for devices, expected in (([], None), (["CUDA0"], "cuda")):
         monkeypatch.setattr(LlamaCppBackend, "_enumerated_gpu_devices", lambda binary: devices)
         assert hw._installed_llama_backend() == expected
