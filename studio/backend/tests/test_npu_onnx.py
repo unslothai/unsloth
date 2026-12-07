@@ -191,8 +191,27 @@ def test_the_hugging_face_name_resolves_to_the_onnx_model(npu):
         ("FastFlowLM/Qwen3-4B-NPU2", True),
     ],
 )
-def test_which_onnx_names_are_tried_as_npu_names(name, expected):
+def test_which_onnx_names_are_tried_as_npu_names(name, expected, monkeypatch):
+    monkeypatch.setattr(nb, "onnx_platform", lambda: True)
     assert nb.looks_like_npu_display_name(name) is expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "amd/Qwen3-4B-awq-quant-onnx-ryzenai-1.7-hybrid",
+        "Qwen3-4B-awq-quant-onnx-ryzenai-1.7-hybrid",
+    ],
+)
+def test_onnx_names_are_not_npu_names_off_windows(name, monkeypatch):
+    monkeypatch.setattr(nb, "onnx_platform", lambda: False)
+    assert nb.looks_like_npu_display_name(name) is False
+
+
+@pytest.mark.parametrize("name", ["my-model-hybrid", "Qwen3-4B-Hybrid", "llama-3-instruct-hybrid"])
+def test_other_hybrid_names_stay_off_the_npu(name, monkeypatch):
+    monkeypatch.setattr(nb, "onnx_platform", lambda: True)
+    assert nb.looks_like_npu_display_name(name) is False
 
 
 @pytest.mark.parametrize(

@@ -69,7 +69,7 @@ ONNX_RECIPE = "ryzenai-llm"
 # run on the CPU, which GGUF already covers, so they are not NPU models.
 _ONNX_EXECUTION = (("-hybrid", "hybrid"), ("-npu", "npu"))
 _ONNX_REPO = re.compile(r"^amd/[^/:]+-onnx-ryzenai-[^/:]*$", re.IGNORECASE)
-_ONNX_NAME = re.compile(r"-(?:hybrid|npu)$", re.IGNORECASE)
+_ONNX_NAME = re.compile(r"^[^/:]+-onnx-ryzenai-[^/:]*-(?:hybrid|npu)$", re.IGNORECASE)
 # FastFlowLM publishes its NPU builds as FastFlowLM/<name>-NPU2; Unsloth Studio shows <name>-NPU2.
 _REPO_OWNER = "fastflowlm/"
 _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
@@ -337,13 +337,15 @@ def looks_like_npu_display_name(name: Optional[str]) -> bool:
         return False
     text = name.strip()
     if _ONNX_REPO.match(text):
-        return onnx_execution(text) is not None
+        return onnx_platform() and onnx_execution(text) is not None
     if text.lower().startswith(_REPO_OWNER):
         rest = text[len(_REPO_OWNER) :]
         return bool(rest) and "/" not in rest and ":" not in rest
     if "/" in text or ":" in text:
         return False
-    return bool(_DISPLAY_NAME_SUFFIX.search(text) or _ONNX_NAME.search(text))
+    return bool(_DISPLAY_NAME_SUFFIX.search(text)) or (
+        onnx_platform() and bool(_ONNX_NAME.match(text))
+    )
 
 
 def model_id_from_path(model_path: str) -> str:
