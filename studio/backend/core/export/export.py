@@ -567,6 +567,16 @@ _HUB_UPLOAD_IGNORE = ["export_metadata.json", "unsloth_gguf_lora.json", "._*"]
 # or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
 # same commit is kept).
 _REAP_REPORT = "reap_report.json"
+# Root weights an earlier export left: a stale model.safetensors shadows a new shard index.
+_FULL_WEIGHT_DELETE_PATTERNS = [
+    _REAP_REPORT,
+    "model.safetensors",
+    "model-?????-of-?????.safetensors",
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model-?????-of-?????.bin",
+    "pytorch_model.bin.index.json",
+]
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
 _WEIGHT_SHARD = re.compile(r"model.*-\d{5}-of-\d{5}")
@@ -854,7 +864,7 @@ def _push_mlx_merged(
             repo_type = "model",
             allow_patterns = _escaped_patterns(written),
             ignore_patterns = _HUB_UPLOAD_IGNORE,
-            delete_patterns = [_REAP_REPORT],
+            delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
         )
     return repo_id
 
@@ -2055,7 +2065,7 @@ class ExportBackend:
                                     repo_type = "model",
                                     allow_patterns = _escaped_patterns(written),
                                     ignore_patterns = _HUB_UPLOAD_IGNORE,
-                                    delete_patterns = [_REAP_REPORT],
+                                    delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                                 )
                                 uploaded = True
                     if uploaded:
@@ -2230,7 +2240,7 @@ class ExportBackend:
                                 repo_type = "model",
                                 allow_patterns = _escaped_patterns(written),
                                 ignore_patterns = _HUB_UPLOAD_IGNORE,
-                                delete_patterns = [_REAP_REPORT],
+                                delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                             )
                             logger.info(f"Model pushed successfully to {repo_id}")
                         else:

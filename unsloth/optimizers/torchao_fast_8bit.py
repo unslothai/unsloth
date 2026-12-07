@@ -267,4 +267,6 @@ def fast_torchao_8bit_step(optimizer):
 
     optimizer.step = types.MethodType(profile_hook_step(step), optimizer)
     optimizer.__dict__[_MARK] = True
+    # Unhooked, for chunked state offload: its per-chunk calls must not rerun the step hooks.
+    optimizer.__dict__[_MARK + "_step"] = step
     return True

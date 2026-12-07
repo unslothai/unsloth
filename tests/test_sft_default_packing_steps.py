@@ -26,7 +26,12 @@ class _Model(torch.nn.Module):
 
 def _clear_launcher_env(monkeypatch):
     # an ambient torchrun / accelerate launch must not send ordinary cases down the fixed-batch path
-    for name in ("WORLD_SIZE", "ACCELERATE_USE_DEEPSPEED", "ACCELERATE_USE_FSDP"):
+    for name in (
+        "WORLD_SIZE",
+        "ACCELERATE_USE_DEEPSPEED",
+        "ACCELERATE_USE_FSDP",
+        "UNSLOTH_GLOBAL_BATCH_SIZE",
+    ):
         monkeypatch.delenv(name, raising = False)
 
 
@@ -466,7 +471,8 @@ def test_an_unrelated_error_after_the_skip_is_not_retried(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "trigger", ["deepspeed_plugin", "accelerate_num_steps", "per_gpu_batch", "process_group"]
+    "trigger",
+    ["deepspeed_plugin", "accelerate_num_steps", "per_gpu_batch", "process_group", "global_batch"],
 )
 def test_more_fixed_batch_setups_skip_default_packing(monkeypatch, trigger):
     SFT, seen = _patched(monkeypatch, docs_per_row = 6.75)
@@ -478,6 +484,8 @@ def test_more_fixed_batch_setups_skip_default_packing(monkeypatch, trigger):
     elif trigger == "process_group":  # launched without WORLD_SIZE, process group already up
         monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
         monkeypatch.setattr(torch.distributed, "get_world_size", lambda *a, **k: 2)
+    elif trigger == "global_batch":
+        monkeypatch.setenv("UNSLOTH_GLOBAL_BATCH_SIZE", "8")
     else:
         config.per_gpu_train_batch_size = 2
     SFT(model = _Model(), args = config, train_dataset = _docs())

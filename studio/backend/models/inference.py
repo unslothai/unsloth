@@ -2044,8 +2044,22 @@ class _InferenceRuntimeFields(BaseModel):
         None,
         description = (
             "KV cache data type for K and V "
-            "(e.g. 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl', 'f32')"
+            "(e.g. 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl', 'f32') "
+            "as requested; None when the load left it to Auto, even if Auto stepped it down "
+            "(see effective_cache_type_kv)"
         ),
+    )
+    effective_cache_type_kv: Optional[str] = Field(
+        None,
+        description = (
+            "KV cache data type the running llama-server was launched with for K and V: "
+            "the requested one, or the q8_0 Auto stepped to so the context fits; "
+            "None when Studio passed no type (llama.cpp default or an inherited env type)"
+        ),
+    )
+    cache_type_kv_auto_stepped: bool = Field(
+        False,
+        description = "Whether Auto stepped the KV cache below f16 to keep the context",
     )
     is_mlx: bool = Field(False, description = "Whether the active model is served by the MLX backend")
     is_npu: bool = Field(
@@ -2191,6 +2205,10 @@ class _InferenceRuntimeFields(BaseModel):
             "'drafter_no_vram' -> an Auto-mode fit downgrade: the model pins on "
             "GPU but the drafter's reserve does not, and Auto keeps the context "
             "rather than shrink it; select the drafter in Settings to force it. "
+            "'drafter_moe_spill' -> an Auto-mode policy downgrade: Inkling 2 Mini "
+            "spills so many experts to system RAM that its DSpark sidecar decodes "
+            "slower than no drafter, and the sidecar's reserve would spill more; "
+            "select DSpark in Settings to force it. "
             "'mla_mtp_disabled' -> "
             "an Auto-mode policy downgrade: the model is MLA (GLM-5.2 et al.) "
             "whose llama.cpp MTP path runs slower than no speculation, so Auto "
@@ -8425,6 +8443,11 @@ class GalleryVideo(BaseModel):
     )
     flow_shift: Optional[float] = Field(
         None, description = "Video-schedule sigma shift used, for families that expose it"
+    )
+    applied_flow_shift: Optional[float] = Field(
+        None,
+        description = "Static sigma shift the video scheduler ran with (family default included); null when "
+        "explicit sigmas or a dynamic / resolution-dependent schedule decide the grid",
     )
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"

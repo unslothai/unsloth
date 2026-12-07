@@ -2262,9 +2262,34 @@ class ModuleListStreamer:
 PARKED_ATTR = "_unsloth_h3_parked"
 
 
+def _arena_leaves(tensor: Any) -> list:
+    import torch
+
+    from .diffusion_pinned_arena import _plain_leaves
+
+    try:
+        leaves = _plain_leaves(tensor)
+    except Exception:  # noqa: BLE001
+        return []
+    if any(type(leaf) not in (torch.Tensor, torch.nn.Parameter) for leaf in leaves):
+        return []
+    return [
+        leaf
+        for leaf in leaves
+        if leaf.is_contiguous() and leaf.numel() > 0 and not leaf.dtype.is_complex
+    ]
+
+
+def _is_pinned(tensor: Any) -> bool:
+    try:
+        return bool(tensor.is_pinned())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class HostParked:
     """``module``'s tensors live on the host and on ``device`` only between nested ``enter()``/``leave()``; a tensor
-    the phase replaced or recast (the VAE canvas's fp32 overflow fallback) becomes the new host copy."""
+    the phase replaced or recast becomes the new host copy."""
 
     def __init__(
         self,
@@ -2282,32 +2307,92 @@ class HostParked:
         self.handles: list = []
         self._host: list = []
         self._placed: dict = {}
-        for owner, kind, name, tensor in self._tensors():
-            self._host.append((owner, kind, name, self._to_host(tensor)))
+        self._packed: set = set()
+        keys = self._keys()
+        arena = self._new_arena(self._get(*key) for key in keys)
+        for key in keys:
+            tensor = self._get(*key)
+            on_host = tensor.device.type == "cpu"
+            host = self._to_host(tensor, arena, key)
+            del tensor
+            self._host.append((*key, host))
+            if on_host:
+                # the original's storage goes now, not after the loop
+                self._place(*key, host)
         self._put(lambda t: t)
 
     @property
     def bytes(self) -> int:
         return sum(host.numel() * host.element_size() for *_k, host in self._host)
 
-    def _tensors(self) -> list:
+    def _keys(self) -> list:
         return [
-            (owner, kind, name, tensor)
+            (owner, kind, name)
             for owner in self.module.modules()
             for kind, table in (("p", owner._parameters), ("b", owner._buffers))
             for name, tensor in list(table.items())
             if tensor is not None
         ]
 
-    def _to_host(self, tensor: Any) -> Any:
+    @staticmethod
+    def _get(owner: Any, kind: str, name: str) -> Any:
+        return (owner._parameters if kind == "p" else owner._buffers)[name]
+
+    def _new_arena(
+        self,
+        tensors: Any,
+        *,
+        repack: bool = False,
+    ) -> Any:
+        if not self.pin:
+            return None
+        from .diffusion_pinned_arena import PinnedArena, exact_slabs, pin_arena_enabled
+
+        if not pin_arena_enabled():
+            return None
+        sizes = [
+            leaf.numel() * leaf.element_size()
+            for tensor in tensors
+            if repack or not _is_pinned(tensor)
+            for leaf in _arena_leaves(tensor)
+        ]
+        if not sum(sizes):
+            return None
+        return PinnedArena(expected_bytes = sum(sizes), exact_slabs = exact_slabs(sizes))
+
+    def _to_host(
+        self,
+        tensor: Any,
+        arena: Any = None,
+        key: Optional[tuple] = None,
+        repack: bool = False,
+    ) -> Any:
         host = tensor.detach()
         if host.device.type != "cpu":
             host = host.to("cpu")
-        if self.pin:
+        if not self.pin:
+            return host
+        if key is not None:
+            self._packed.discard((id(key[0]), key[1], key[2]))
+        if (
+            arena is not None
+            and not getattr(arena, "refused", False)
+            and (repack or not _is_pinned(host))
+            and _arena_leaves(host)
+        ):
             try:
-                host = host.pin_memory()
-            except Exception:  # noqa: BLE001 - a tensor subclass or a refused pin: pageable
-                pass
+                packed = arena.pin(host)
+            except Exception:  # noqa: BLE001
+                packed = None
+                arena.refused = True
+            if packed is not None:
+                if key is not None:
+                    self._packed.add((id(key[0]), key[1], key[2]))
+                return packed
+        try:
+            host = host.pin_memory()
+        except Exception:  # noqa: BLE001
+            pass
         return host
 
     @staticmethod
@@ -2318,26 +2403,52 @@ class HostParked:
             ptr = None
         return (id(tensor), ptr, tensor.dtype)
 
-    def _put(self, place: Callable) -> None:
+    @staticmethod
+    def _place(owner: Any, kind: str, name: str, value: Any) -> Any:
         import torch
+        if kind == "p":
+            value = torch.nn.Parameter(value, requires_grad = False)
+            owner._parameters[name] = value
+        else:
+            owner._buffers[name] = value
+        return value
+
+    def _put(self, place: Callable) -> None:
         self._placed = {}
         for owner, kind, name, host in self._host:
-            value = place(host)
-            if kind == "p":
-                value = torch.nn.Parameter(value, requires_grad = False)
-                owner._parameters[name] = value
-            else:
-                owner._buffers[name] = value
+            value = self._place(owner, kind, name, place(host))
             self._placed[(id(owner), kind, name)] = (self._print(value), host)
 
     def _keep_changes(self) -> None:
+        keys = self._keys()
+        ids = [(id(owner), kind, name) for owner, kind, name in keys]
+        placed = [self._placed.get(i) for i in ids]
+        stale = [p is None or p[0] != self._print(self._get(*key)) for p, key in zip(placed, keys)]
+        # A replaced or dropped arena copy would keep its whole slab alive: repack every arena copy instead.
+        repack = any(s and i in self._packed for s, i in zip(stale, ids)) or bool(
+            self._packed - set(ids)
+        )
+        self._packed &= set(ids)
+        if not any(stale) and not repack:
+            self._host = [(*key, p[1]) for key, p in zip(keys, placed)]
+            return
+        arena = self._new_arena(
+            [
+                self._get(*key) if s else p[1]
+                for s, key, i, p in zip(stale, keys, ids, placed)
+                if s or (repack and i in self._packed)
+            ],
+            repack = True,
+        )
         kept = []
-        for owner, kind, name, tensor in self._tensors():
-            placed = self._placed.get((id(owner), kind, name))
-            if placed is not None and placed[0] == self._print(tensor):
-                kept.append((owner, kind, name, placed[1]))
+        for s, key, i, p in zip(stale, keys, ids, placed):
+            if s:
+                kept.append((*key, self._to_host(self._get(*key), arena, key)))
+            elif repack and i in self._packed:
+                kept.append((*key, self._to_host(p[1], arena, key, repack = True)))
             else:
-                kept.append((owner, kind, name, self._to_host(tensor)))
+                kept.append((*key, p[1]))
+        del placed
         self._host = kept
 
     def enter(self) -> None:
@@ -4225,10 +4336,12 @@ def resolve_dit_scheme(
     inflight: int = 1,
     measured_bf16: bool = True,
     hosted_int8: bool = False,
+    rdna_probe: bool = True,
 ) -> tuple[Optional[str], str]:
     """(scheme or None for bf16, reason). Auto on NVIDIA: int8 beats bf16 even where bf16 fits (RTX PRO 6000 2048px,
     2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick, except an RDNA card that reads the
-    hosted INT8-ConvRot DiT as native W8A8 (``hosted_int8``: the load can take that file; measured on gfx1151)."""
+    hosted INT8-ConvRot DiT as native W8A8 (``hosted_int8``: the load can take that file; measured on gfx1151).
+    ``rdna_probe=False`` (the download plan, before eviction) skips the allocating RDNA kernel probe."""
     import torch
 
     req = (requested or "auto").strip().lower()
@@ -4267,7 +4380,7 @@ def resolve_dit_scheme(
     cap = tuple(torch.cuda.get_device_capability(dev))
     if torch_is_rocm() and hosted_int8:
         from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
-        rdna_auto = rdna_h3_image_auto_reason(dev)
+        rdna_auto = rdna_h3_image_auto_reason(dev, probe = rdna_probe)
         if rdna_auto is not None:
             return "int8", rdna_auto
     if torch_is_rocm() or cap < (7, 5):
@@ -4301,7 +4414,12 @@ def _rdna_auto_may_apply(requested: Optional[str]) -> bool:
         from core._torchao_stub import torch_is_rocm
 
         from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_enabled
-        return bool(torch_is_rocm()) and rdna_h3_image_auto_enabled()
+        from .diffusion_precision import torchao_quantize_importable
+
+        # Under the torchao stub (Windows ROCm) Auto keeps bf16 whatever the lookup finds (resolve_dit_scheme)
+        return (
+            bool(torch_is_rocm()) and rdna_h3_image_auto_enabled() and torchao_quantize_importable()
+        )
     except Exception:  # noqa: BLE001
         return False
 
@@ -4463,6 +4581,13 @@ def explicit_scheme_refusal(
             "torchao is not importable on this install, and MiniMax-H3-Image's int8 and fp8 weights "
             "need it"
         )
+    if not torchao_quantize_importable() and _forced_streamed():
+        # only the RDNA route reads int8 here, and it takes resident placements only
+        return (
+            "torchao is not importable on this install, and the RDNA int8 kernels that read MiniMax-H3-Image's "
+            f"int8 weights without it need a resident DiT, not {PLACEMENT_ENV}="
+            f"{(os.environ.get(PLACEMENT_ENV) or '').strip().lower()}"
+        )
     if scheme == "fp8" and dev.type == "cuda" and torch.cuda.is_available():
         cap = tuple(torch.cuda.get_device_capability(dev))
         if cap < (8, 9):
@@ -4524,9 +4649,14 @@ def planned_dit_scheme(
         inflight = stream_inflight() if dev.type == "cuda" else 1,
         # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves. A forced
         # streamed placement drops the native route at load, as here.
-        hosted_int8 = (os.environ.get(PLACEMENT_ENV) or "").strip().lower()
-        not in (PLACE_STREAM, PLACE_SEQUENTIAL),
+        hosted_int8 = not _forced_streamed(),
+        rdna_probe = False,
     )[0]
+
+
+def _forced_streamed() -> bool:
+    """A forced streamed placement: the native RDNA route (resident only) cannot take the load."""
+    return (os.environ.get(PLACEMENT_ENV) or "").strip().lower() in (PLACE_STREAM, PLACE_SEQUENTIAL)
 
 
 def _planning_budgets(
@@ -6680,9 +6810,11 @@ def load_minimax_h3_image_pipeline(
         te_gb = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder),
         **plan_args,
     )
+    rdna_streamed = False
     if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
         # the native Linears hold their codes as buffers, which the DiT streamers do not move
         rdna_reason = None
+        rdna_streamed = True
     if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
         # Auto took int8 for the native route only (fp16, a failed probe or a streamed placement drop it)
         te_gb_now = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder)
@@ -6744,7 +6876,10 @@ def load_minimax_h3_image_pipeline(
                     "quantized_linears": 0,
                     "bytes_read": 0,
                 }
-        if transformer is None:
+        from .diffusion_precision import torchao_quantize_importable
+
+        # No torchao means the hosted file is unreadable: skip its 33 GB fetch and refuse.
+        if transformer is None and torchao_quantize_importable():
             transformer = load_hosted_prequant_transformer(
                 scheme,
                 base = repo_id,
@@ -6774,6 +6909,12 @@ def load_minimax_h3_image_pipeline(
         from .diffusion_precision import torchao_quantize_importable
         if not torchao_quantize_importable():
             # Windows ROCm: only the RDNA route above reads int8 without torchao
+            if rdna_streamed:
+                raise RuntimeError(
+                    f"MiniMax-H3-Image: the RDNA int8 kernels need a resident DiT, and this load streams it "
+                    f"(placement {plan.placement}); this install has no torchao to quantize the release with. "
+                    "Load it as bf16 instead."
+                )
             raise RuntimeError(
                 "MiniMax-H3-Image: the hosted int8 DiT could not be read for the RDNA int8 kernels, and this "
                 "install has no torchao to quantize the release with. Load it as bf16 instead."

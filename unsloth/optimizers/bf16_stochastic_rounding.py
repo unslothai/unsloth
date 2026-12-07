@@ -54,6 +54,20 @@ def _fused_enabled():
 if triton is not None:
 
     @triton.jit
+    def _sqrt_rn(x):
+        # Triton 3.6 on ROCm (gfx1151) returns NaN for the sqrt of a float32 subnormal (exp_avg_sq after a 1e-20
+        # gradient). Scaling by 2**64 is exact; select it before the single sqrt (one sqrt per tl.where branch is slow).
+        tiny = x < 1.1754943508222875e-38
+        y = tl.sqrt_rn(tl.where(tiny, x * 18446744073709551616.0, x))
+        return tl.where(tiny, y * 2.3283064365386963e-10, y)
+
+    @triton.jit
+    def _sqrt(x):
+        tiny = x < 1.1754943508222875e-38
+        y = tl.sqrt(tl.where(tiny, x * 18446744073709551616.0, x))
+        return tl.where(tiny, y * 2.3283064365386963e-10, y)
+
+    @triton.jit
     def _round_bf16(x, random):
         # Up with probability low / 2**16: E[result] = x. Same law as (bits + U[0, 2**16)) & -65536.
         bits = x.to(tl.uint32, bitcast = True)
@@ -128,7 +142,7 @@ if triton is not None:
         m = tl.where(W1 < 0.5, m + W1 * (g - m), g - (g - m) * (1.0 - W1))
         v = v * B2
         v = v + W2 * g * g
-        denom = tl.div_rn(tl.sqrt_rn(v), BC2_SQRT) + EPS
+        denom = tl.div_rn(_sqrt_rn(v), BC2_SQRT) + EPS
         p = p + NEG_STEP * tl.div_rn(m, denom)
         r0, r1, r2, _ = tl.randint4x(SEED, i + OFFSET)
         tl.store(P + i, _round_bf16(p, r0), valid)
@@ -175,7 +189,7 @@ if triton is not None:
             m = tl.where(W1 < 0.5, m + W1 * (g - m), g - (g - m) * (1.0 - W1))
             v = v * B2
             v = v + W2 * g * g
-            denom = tl.div_rn(tl.sqrt_rn(v), BC2_SQRT) + EPS
+            denom = tl.div_rn(_sqrt_rn(v), BC2_SQRT) + EPS
             p = p + NEG_STEP * tl.div_rn(m, denom)
             r0, r1, r2, _ = tl.randint4x(SEED, i)
             tl.store(P + i, _round_bf16(p, r0), valid)
@@ -257,7 +271,7 @@ if triton is not None:
             if DECAY_FIRST:
                 base = p * DECAY
         # explicit fma: the decay product stays a separate rounding, as in bitsandbytes' 8-bit kernel
-        stepped = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), base)
+        stepped = tl.fma(STEP_SIZE, s1 / (_sqrt(s2) + EPS_C2), base)
         if HAS_DECAY:
             if not DECAY_FIRST:
                 stepped = stepped * DECAY
@@ -302,7 +316,7 @@ if triton is not None:
         if HAS_DECAY:
             if DECAY_FIRST:
                 p = p * DECAY
-        p = tl.fma(STEP_SIZE, s1 / (tl.sqrt(s2) + EPS_C2), p)
+        p = tl.fma(STEP_SIZE, s1 / (_sqrt(s2) + EPS_C2), p)
         if HAS_DECAY:
             if not DECAY_FIRST:
                 p = p * DECAY
@@ -327,19 +341,26 @@ def _triton_ok(device):
     """Compile and run both kernels once per device; any failure keeps the float32-copy route there."""
     key = str(device)
     if key not in _TRITON_OK:
+        if _traced():
+            return False  # fake tensors / make_fx: no real launch to judge, and no verdict to cache
         try:
             with torch.cuda.device(device):
-                p, g, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(4))
+                p, m, v = (torch.zeros(2, dtype = torch.bfloat16, device = device) for _ in range(3))
+                # A 1e-20 gradient leaves exp_avg_sq subnormal: the weight must stay finite.
+                g = torch.tensor([1e-20, 0.0], dtype = torch.bfloat16, device = device)
                 seed = 1 << 40  # the int64 specialisation real seeds use
                 _adamw_kernel[(1,)](
-                    p, g, m, v, 2, seed, 0, 1.0, 0.1, 0.999, 0.001, -1e-3, 1.0, 1e-8,
+                    p, g, m, v, 2, seed, 0, 1.0, 0.1, 0.999, 0.001, -1e-3, 0.0316227766, 1e-8,
                     BLOCK = _BLOCK, enable_fp_fusion = False,
                 )  # fmt: skip
+                q = torch.empty_like(p)
                 _round_kernel[(1,)](
-                    p, torch.ones(2, device = device), 2, seed, BLOCK = _BLOCK, enable_fp_fusion = False
+                    q, torch.ones(2, device = device), 2, seed, BLOCK = _BLOCK, enable_fp_fusion = False
                 )
                 torch.cuda.synchronize(device)
-            _TRITON_OK[key] = bool(p.float().eq(1).all().item())
+            _TRITON_OK[key] = bool(
+                torch.isfinite(p.float()).all().item() and q.float().eq(1).all().item()
+            )
         except torch.cuda.OutOfMemoryError:
             return False  # transient: the float32-copy route serves this step, the next one checks again
         except Exception as exc:
@@ -368,7 +389,8 @@ _BNB_OK = {}
 
 
 def _f32(x):
-    return torch.tensor(x, dtype = torch.float32)
+    # on the host: a default-device context (with torch.device(...)) must not move these scalars
+    return torch.tensor(x, dtype = torch.float32, device = "cpu")
 
 
 _DECAY_FIRST = []
@@ -480,6 +502,8 @@ def _bnb_triton_ok(device):
     """Compile and run the fused 8-bit kernel once per device; a failure keeps the float32-copy route there."""
     key = str(device)
     if key not in _BNB_OK:
+        if _traced():
+            return False
         try:
             p = torch.zeros(300, dtype = torch.bfloat16, device = device)
             g = torch.full((300,), 1e-3, dtype = torch.bfloat16, device = device)
@@ -521,6 +545,8 @@ def _bnb_fused_step(
     owner = p if owner is None else owner
     if not _bnb_fused_enabled() or p.device.type != "cuda" or not p.is_contiguous():
         return False
+    if _traced():
+        return False  # raw addresses mean nothing to fake tensors or make_fx: bitsandbytes' own step runs
     if getattr(optimizer, "optimizer_name", None) != "adam":
         return False
     g = p.grad
@@ -600,6 +626,19 @@ def _bnb_fused_step(
     return True
 
 
+def _rounding_noise(bits, generator):
+    """make_fx on torch 2.6 / 2.10 cannot record a Generator (NotImplementedError before any node is added): a traced
+    draw falls back to the default generator, which a replayed graph uses anyway."""
+    try:
+        return torch.randint(
+            0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device, generator = generator
+        )
+    except NotImplementedError:
+        if generator is None or not _tracing():
+            raise
+    return torch.randint(0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device)
+
+
 def stochastic_round_to_bf16_(
     dst,
     src,
@@ -612,9 +651,7 @@ def stochastic_round_to_bf16_(
     flat_dst = dst_local.view(-1)
     for start in range(0, flat_src.numel(), _CHUNK):
         bits = flat_src[start : start + _CHUNK].contiguous().view(torch.int32)
-        noise = torch.randint(
-            0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device, generator = generator
-        )
+        noise = _rounding_noise(bits, generator)
         rounded = (bits + noise) & -65536
         special = (bits & 0x7F800000) == 0x7F800000
         rounded = torch.where(special, bits, rounded)
@@ -715,7 +752,15 @@ def _seed_for(optimizer, p, seed, step):
 
 def _step_of(optimizer, p):
     step = (optimizer.state.get(p) or {}).get("step", 0)
-    return int(step.item()) if torch.is_tensor(step) else int(step)
+    if not torch.is_tensor(step):
+        return int(step)
+    try:
+        return int(step.item())
+    except Exception:
+        if not _traced():
+            raise
+        # traced: no step value, so a fixed seed (as torch's non-capturable optimizers bake theirs in)
+        return 0
 
 
 def _reseed(
@@ -748,13 +793,21 @@ class _Float32Step:
         # owner: the DTensor whose local shard p is (bitsandbytes steps shards): it seeds the draws.
         self.optimizer, self.p, self.seed = optimizer, p, seed
         self.owner = p if owner is None else owner
+        # A raw-pointer rounding launch bypasses dispatch modes (make_fx would record no write to p): under
+        # tracing the float32 route rounds with torch ops instead.
         self.triton_round = (
-            triton_round and p.device.type == "cuda" and _fused_enabled() and _triton_ok(p.device)
+            triton_round
+            and p.device.type == "cuda"
+            and _fused_enabled()
+            and not _traced()
+            and _triton_ok(p.device)
         )
 
     def __enter__(self):
         p = self.p
-        copy = torch.nn.Parameter(p.detach().float())
+        stepped = p.detach().float()
+        # traced: make_fx bakes a Parameter in as a constant (replays step stale values); JIT refuses it
+        copy = stepped if _traced() else torch.nn.Parameter(stepped)
         copy.grad = p.grad.float()
         state = self.optimizer.state
         if p in state:
@@ -815,14 +868,27 @@ def _moments(state, p, dtype):
 
 
 def _upcast_state(state, p):
+    originals = {}
     for key in _moments(state, p, torch.bfloat16):
+        originals[key] = state[key]
         state[key] = state[key].float()
+    return originals
 
 
-def _store_state(optimizer, state, p, seed):
+def _store_state(
+    optimizer,
+    state,
+    p,
+    seed,
+    originals = None,
+):
+    # Update moments in place: a make_fx graph holds them as constants, so new tensors go stale
+    originals = originals or {}
     for key in _moments(state, p, torch.float32):
         value = state[key]
-        stored = torch.empty_like(value, dtype = torch.bfloat16)
+        stored = originals.get(key)
+        if stored is None or stored.shape != value.shape or stored.device != value.device:
+            stored = torch.empty_like(value, dtype = torch.bfloat16)
         stochastic_round_to_bf16_(stored, value, _generator(optimizer, value.device, seed))
         state[key] = stored
 
@@ -890,8 +956,21 @@ def _wrap_bitsandbytes(optimizer, tracked, seed):
             return None
         return _seed_for(optimizer, p, seed, step)
 
-    # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route.
-    seed_for.active = _bnb_fused_enabled
+    def active():
+        # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route, and
+        # so does a device whose kernel probe failed (_triton_ok steps a subnormal exp_avg_sq), as update_step would.
+        # The probe runs CUDA kernels: never while tracing, and only CUDA weights take the kernel route.
+        if not _bnb_fused_enabled() or _traced():
+            return False
+        devices = {
+            p.device
+            for group in optimizer.param_groups
+            for p in group["params"]
+            if id(p) in tracked and p.dtype == torch.bfloat16 and p.device.type != "cpu"
+        }
+        return all(device.type == "cuda" and _triton_ok(device) for device in devices)
+
+    seed_for.active = active
     optimizer.__dict__["_unsloth_sr_seed_for"] = seed_for
 
 
@@ -939,15 +1018,14 @@ def _wrap_torch(optimizer, tracked, seed):
         try:
             for p in params:
                 state = self.state.get(p)
-                if state:
-                    _upcast_state(state, p)
+                originals = _upcast_state(state, p) if state else None
                 with _Float32Step(self, p, seed) as copy:
                     self.param_groups = [dict(group, params = [copy])]
                     if unhooked is not None:
                         unhooked(self)
                     else:
                         original()
-                _store_state(self, self.state[p], p, seed)
+                _store_state(self, self.state[p], p, seed, originals)
         finally:
             self.param_groups = [group]
 
@@ -1042,7 +1120,7 @@ def _float(x):
 
 def _fused_group(optimizer, group):
     """Groups the one-pass kernel reproduces: AdamW (or Adam without L2 decay), float hyperparameters."""
-    if not _fused_enabled():
+    if not _fused_enabled() or _traced():
         return False
     if group.get("amsgrad") or group.get("maximize") or group.get("differentiable"):
         return False
@@ -1125,6 +1203,8 @@ def _zoo_cpu_sr():
 def _cpu_group(optimizer, group):
     if not _cpu_sr_enabled() or not hasattr(torch, "_fused_adamw_"):
         return False
+    if _traced():
+        return False  # host counter read and native calls: torch's route traces
     if group.get("differentiable") or group.get("capturable"):
         return False
     # GradScaler's found_inf: torch's float32 route keeps the overflow skip.
@@ -1215,6 +1295,16 @@ class _ZooOptimizer:
         self.grad_scale = None
 
 
+def _bump_written_dtensors(optimizer, cpu):
+    """CPU steps write a DTensor's local shard in place, which leaves the DTensor's own version counter unchanged."""
+    increment = getattr(torch.autograd.graph, "increment_version", None)
+    for p in cpu:
+        if _is_dtensor(p):
+            if increment is not None:
+                increment(p)
+            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+
+
 def _lowmem_module():
     try:
         from . import cpu_adamw_lowmem
@@ -1243,7 +1333,7 @@ def _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed):
         counter = (
             step
             if step.dtype == torch.float32
-            else torch.zeros((), dtype = torch.float32).fill_(step)
+            else torch.zeros((), dtype = torch.float32, device = "cpu").fill_(step)
         )
         adamw_lowmem_step_(
             w, g, _local(state["exp_avg"]), _local(state["exp_avg_sq"]), counter, _cpu_noise_index(optimizer, p),
@@ -1254,12 +1344,11 @@ def _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed):
             step.fill_(counter)
     increment = getattr(torch.autograd.graph, "increment_version", None)
     if increment is not None:
-        for p in cpu:
-            for t in (p, _local(p)) if _is_dtensor(p) else (p,):
-                try:
-                    increment(t)
-                except Exception:
-                    pass
+        for p in cpu:  # DTensor wrappers: _bump_written_dtensors
+            try:
+                increment(_local(p))
+            except Exception:
+                pass
     _count(optimizer, "_unsloth_sr_cpu_lowmem_weights", len(cpu))
 
 
@@ -1295,7 +1384,7 @@ def _cpu_adamw_step(
             state["step"] = (
                 torch.zeros((), dtype = _scalar_dtype(), device = "cpu")
                 if on_device
-                else torch.tensor(0.0, dtype = _scalar_dtype())
+                else torch.tensor(0.0, dtype = _scalar_dtype(), device = "cpu")
             )
             for key in ("exp_avg", "exp_avg_sq") + (("max_exp_avg_sq",) if amsgrad else ()):
                 state[key] = torch.zeros_like(
@@ -1312,6 +1401,7 @@ def _cpu_adamw_step(
     ):
         # zoo's step rounds bfloat16 moments to nearest and the variance never decays: step them in float32 tiles.
         _cpu_lowmem_step(optimizer, group, cpu, states, weights, grads, seed)
+        _bump_written_dtensors(optimizer, cpu)
         return [p for p in params if id(p) not in {id(q) for q in cpu}]
     exp_avgs = [_local(s["exp_avg"]) for s in states]
     exp_avg_sqs = [_local(s["exp_avg_sq"]) for s in states]
@@ -1363,13 +1453,7 @@ def _cpu_adamw_step(
         finally:
             shim.state = {}
         _count(optimizer, "_unsloth_sr_cpu_eager_weights", len(cpu))
-    increment = getattr(torch.autograd.graph, "increment_version", None)
-    for p in cpu:
-        if _is_dtensor(p):
-            # The step wrote the local shard: bump the DTensor's own version counter.
-            if increment is not None:
-                increment(p)
-            _count(optimizer, "_unsloth_sr_dtensor_rounds")
+    _bump_written_dtensors(optimizer, cpu)
     done = {id(p) for p in cpu}
     return [p for p in params if id(p) not in done]
 
@@ -1489,10 +1573,11 @@ def _chunk_table(optimizer, device, numels):
     table = cache.get(key)
     if table is None:
         span = _BLOCK * _SUB
-        counts = (torch.tensor(numels, dtype = torch.int64) + span - 1) // span
-        row = torch.repeat_interleave(torch.arange(len(numels)), counts)
+        # host tables say device = "cpu": under set_default_device / `with torch.device(...)` they would move
+        counts = (torch.tensor(numels, dtype = torch.int64, device = "cpu") + span - 1) // span
+        row = torch.repeat_interleave(torch.arange(len(numels), device = "cpu"), counts)
         first = torch.repeat_interleave(torch.cumsum(counts, 0) - counts, counts)
-        chunk = torch.arange(row.numel()) - first
+        chunk = torch.arange(row.numel(), device = "cpu") - first
         table = torch.stack((row, chunk), 1).to(torch.int32).to(device)
         if len(cache) > 8:  # e.g. a model whose trainable set keeps changing
             cache.clear()
@@ -1505,15 +1590,16 @@ def _multi_launch(device, g_dtype, tensors, scalars, chunks, group_scalars):
     scalars: (NEG_STEP, BC2_SQRT) per weight. The table goes over in one copy: 6 int64 columns, then the two
     float32 scalars packed into a 7th."""
     rows = len(tensors)
-    table = torch.empty((rows, 7), dtype = torch.int64, pin_memory = True)
+    table = torch.empty((rows, 7), dtype = torch.int64, device = "cpu", pin_memory = True)
     table[:, :6] = torch.tensor(
         [
             [p.data_ptr(), g.data_ptr(), m.data_ptr(), v.data_ptr(), p.numel(), s]
             for p, g, m, v, s in tensors
         ],
         dtype = torch.int64,
+        device = "cpu",
     )
-    table[:, 6:].view(torch.float32).copy_(torch.tensor(scalars, dtype = torch.float32))
+    table[:, 6:].view(torch.float32).copy_(torch.tensor(scalars, dtype = torch.float32, device = "cpu"))
     table = table.to(device, non_blocking = True)
     decay, w1, b2, w2, eps = group_scalars
     with torch.cuda.device(device):
@@ -1531,8 +1617,8 @@ def _multi_ok(device):
         try:
             gen = torch.Generator(device = "cpu").manual_seed(0)
             sizes = (3, 1025, _BLOCK * _SUB + 7)
-            make = (
-                lambda n, s = 1.0: (torch.randn(n, generator = gen) * s).to(torch.bfloat16).to(device)
+            make = lambda n, s = 1.0: (
+                (torch.randn(n, generator = gen, device = "cpu") * s).to(torch.bfloat16).to(device)
             )
             weights = [
                 [make(n, 0.05), make(n, 1e-3), make(n, 1e-3), make(n, 1e-6).abs()] for n in sizes
@@ -1581,16 +1667,53 @@ _PROBE = _Probe()
 
 
 def _tracing():
-    """A TorchFunctionMode / TorchDispatchMode (fake tensors, make_fx) or a JIT trace is active."""
+    """A TorchDispatchMode (fake tensors, make_fx, pre-dispatch modes), a functorch transform, a TorchFunctionMode
+    or a JIT trace is active: raw Triton launches would bypass it. `with torch.device(...)` / set_default_device
+    (a DeviceContext) does not count. Each check stands alone, so one failing API does not skip the rest."""
     try:
-        if torch._C._is_torch_function_mode_enabled() or torch._C._len_torch_dispatch_stack() > 0:
+        if torch._C._len_torch_dispatch_stack() > 0:
             return True
+    except Exception:
+        pass
+    try:
+        pre_dispatch = getattr(torch._ops, "_len_torch_dispatch_stack_pre_dispatch", None)
+        if pre_dispatch is not None and pre_dispatch() > 0:
+            return True
+    except Exception:
+        pass
+    try:
+        keys = getattr(torch._C, "_TorchDispatchModeKey", None)
+        if keys is not None and any(
+            torch._C._get_dispatch_mode(k) is not None for k in keys.__members__.values()
+        ):
+            return True
+    except Exception:
+        pass
+    try:
+        level = getattr(getattr(torch._C, "_functorch", None), "maybe_current_level", None)
+        if level is not None and level() is not None:
+            return True  # vmap / grad / functionalize: weights are wrapped tensors
+    except Exception:
+        pass
+    try:
+        if torch._C._is_torch_function_mode_enabled():
+            from torch.utils._device import DeviceContext
+            if any(
+                not isinstance(m, DeviceContext)
+                for m in torch.overrides._get_current_function_mode_stack()
+            ):
+                return True
     except Exception:
         pass
     try:
         return bool(torch.jit.is_tracing())
     except Exception:
         return False
+
+
+def _traced():
+    """torch.compile or any tracing / dispatch mode (see _tracing): no raw-pointer Triton probe or launch."""
+    return torch.compiler.is_compiling() or _tracing()
 
 
 def _multi_adamw_step(optimizer, group, params, states, ts, seed, group_scalars):
@@ -1603,7 +1726,7 @@ def _multi_adamw_step(optimizer, group, params, states, ts, seed, group_scalars)
             return set()  # host-side tables would replay stale: keep the per-weight launches
     except Exception:
         pass
-    if _tracing():
+    if _traced():
         return set()  # raw addresses mean nothing to fake tensors, make_fx or a JIT trace
     lr = _float(group["lr"])
     beta1, beta2 = (_float(b) for b in group["betas"])
@@ -1663,7 +1786,7 @@ def _fused_adamw_step(optimizer, group, params, seed):
             state["step"] = (
                 torch.zeros((), dtype = _scalar_dtype(), device = p.device)
                 if on_device
-                else torch.tensor(0.0, dtype = _scalar_dtype())
+                else torch.tensor(0.0, dtype = _scalar_dtype(), device = "cpu")
             )
             state["exp_avg"] = torch.zeros_like(p, memory_format = torch.preserve_format)
             state["exp_avg_sq"] = torch.zeros_like(p, memory_format = torch.preserve_format)
@@ -1784,11 +1907,12 @@ class _MuonRounding:
         self.seed = seed
 
     def covers(self, p):
-        return id(p) in self.tracked and p.dtype == torch.bfloat16 and not _is_dtensor(p)
+        # DTensors (FSDP2 shards): Muon rounds the row-sharded ones per local shard, AdamW elementwise.
+        return id(p) in self.tracked and p.dtype == torch.bfloat16
 
     def track(self, params):
         for p in params:
-            if id(p) not in self.tracked and _tracked(p):
+            if id(p) not in self.tracked and _tracked(p, dtensor = True):
                 self.tracked[id(p)] = len(self.tracked)
 
     @staticmethod
@@ -1828,7 +1952,7 @@ class _MuonRounding:
         state = optimizer.state[p]
         step = state.get("step")
         if not torch.is_tensor(step):
-            step = state["step"] = torch.tensor(float(step or 0), dtype = torch.float32)
+            step = state["step"] = torch.tensor(float(step or 0), dtype = torch.float32, device = "cpu")
         step.add_(1)
         return int(step.item())
 
@@ -1886,11 +2010,10 @@ class _MuonRounding:
             params = _cpu_adamw_step(optimizer, group, params, seed, float32_moments = True)
         for p in params:
             state = optimizer.state.get(p)
-            if state:
-                _upcast_state(state, p)
+            originals = _upcast_state(state, p) if state else None
             with _Float32Step(optimizer, p, seed, triton_round = True) as copy:
                 plain(group, [copy])
-            _store_state(optimizer, optimizer.state[p], p, seed)
+            _store_state(optimizer, optimizer.state[p], p, seed, originals)
             _count(optimizer, "_unsloth_sr_muon_adamw_float32")
 
 
@@ -1942,10 +2065,7 @@ def enable_bf16_stochastic_rounding(
     if kind is None:
         return 0
     params = [
-        p
-        for group in optimizer.param_groups
-        for p in group["params"]
-        if _tracked(p, dtensor = kind != "muon")
+        p for group in optimizer.param_groups for p in group["params"] if _tracked(p, dtensor = True)
     ]
     if not params:
         return 0
