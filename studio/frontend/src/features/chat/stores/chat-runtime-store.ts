@@ -6295,9 +6295,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activeThreadHasSkillOverrides = false;
         appliedSkillsOn = useSkillsSwitchStore.getState().globalOn;
         appliedSkillOverrides = null;
-        return state.threadScopedSettingsPending === pending
-          ? state
-          : { ...state, threadScopedSettingsPending: pending };
+        // An abandoned pairing may have left a held skills edit in the store; requests read it.
+        const staleSkills =
+          state.skillsOn !== appliedSkillsOn || Object.keys(state.skillOverrides).length > 0;
+        if (!staleSkills && state.threadScopedSettingsPending === pending) return state;
+        return {
+          ...state,
+          threadScopedSettingsPending: pending,
+          ...(staleSkills ? { skillsOn: appliedSkillsOn, skillOverrides: {} } : {}),
+        };
       }
       if (threadScopedSettingsThreadId === null) {
         // Capture the pre-window value: a held edit belongs to its chat, not the defaults.
@@ -6556,7 +6562,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         ) {
           const pinnedThinking = pinnedReasoningEnabled(state.params.checkpoint);
           if (pinnedThinking !== null) {
-            applied[key] = globalThreadScopedDefaults?.[key] ?? pinnedThinking;
+            // A new chat's first snapshot records what it runs with.
+            applied[key] =
+              stored === null ? pinnedThinking : (globalThreadScopedDefaults?.[key] ?? pinnedThinking);
             if (state.reasoningEnabled !== pinnedThinking) {
               target[key] = pinnedThinking;
             }

@@ -3419,11 +3419,14 @@ export function ChatPage({
   ]);
   // Opening a chat that adopts its connected model keeps its restored pills, not fresh-pick defaults.
   const adoptedExternalCheckpointRef = useRef<string | null>(null);
+  // Only a fresh pick takes model defaults; reloads and provider refreshes keep the chat's own values.
+  const pickedExternalCheckpointRef = useRef<string | null>(null);
   useEffect(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     // Consumed only by its own checkpoint: an adoption can land before this effect runs for the previous one.
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
     if (adopted) adoptedExternalCheckpointRef.current = null;
+    const keepsChatValues = adopted || pickedExternalCheckpointRef.current !== inferenceCheckpoint;
     if (!selection) return;
     const provider = externalProvidersForChat.find(
       (p) => p.id === selection.providerId,
@@ -3440,7 +3443,7 @@ export function ChatPage({
     );
     const state = useChatRuntimeStore.getState();
     const effortLevels = reasoningCaps.reasoningEffortLevels;
-    const adoptedEffort = adopted
+    const adoptedEffort = keepsChatValues
       ? threadScopedOverride("reasoningEffort")
       : undefined;
     // Resolve with the pin: without it a resync put the provider default over the pinned level.
@@ -3540,7 +3543,7 @@ export function ChatPage({
         ? false
         : (storedToolsEnabled ?? searchOnByDefault)
       : false;
-    const adoptedPreserveThinking = adopted
+    const adoptedPreserveThinking = keepsChatValues
       ? threadScopedOverride("preserveThinking")
       : undefined;
     useChatRuntimeStore.setState({
@@ -4421,6 +4424,7 @@ export function ChatPage({
             selectedExternal?.modelId,
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
+        pickedExternalCheckpointRef.current = meta?.adoptOnly ? null : value;
         const adoptedThinking = meta?.adoptOnly
           ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
           : store.reasoningEnabled;

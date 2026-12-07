@@ -407,3 +407,23 @@ test("chat-adapter emits skills_enabled and skill_overrides across token countin
     "external studio tool loop and local chat payload both carry skillsRequestFields",
   );
 });
+
+test("a skills edit held for a chat whose pairing is abandoned does not reach New Chat requests", async () => {
+  storageData.clear();
+  storageData.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  threadRows.reset();
+  settingsHttp.settings = {};
+  skillsServer.reset(BASE_DISK_SKILLS);
+  const app = await boot("abandoned-pairing-skills");
+  app.state().setActiveThreadId("vanished");
+  app.state().applyThreadScopedSettings(null, null);
+  app.runtime.beginThreadScopedPairing("vanished");
+  await app.skillsApi.setSkillEnabled("alpha", false);
+  app.sw.useSkillsSwitchStore.getState().setOn(false);
+  assert.equal(app.state().skillsOn, false, "the edit is held for the pairing chat");
+
+  app.state().setActiveThreadId(null);
+  app.state().applyThreadScopedSettings(null, null);
+  assert.equal(app.state().skillsOn, app.sw.useSkillsSwitchStore.getState().globalOn);
+  assert.deepEqual(app.state().skillOverrides, {});
+});

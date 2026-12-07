@@ -1055,3 +1055,10 @@ def test_an_ordinary_text_thread_is_still_admitted():
     legacy stream and the whole feature would quietly stop working while these tests stayed green."""
     messages = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
     assert _sanitize_request(_model(messages = messages))["stream"] is True
+
+
+def test_skill_named_like_a_credential_does_not_block_durable_runs():
+    sanitized = _sanitize_request(
+        _model(skills_enabled = True, skill_overrides = {"github-token": True, "rotate-secret": False})
+    )
+    assert sanitized["skill_overrides"] == {"github-token": True, "rotate-secret": False}
