@@ -9,6 +9,7 @@ refuses are refused here, with Unsloth's reason, before any VRAM moves.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import os
 import re
@@ -637,6 +638,7 @@ def gguf_required_gb(gguf_file: str, batch_size: int, max_seq_length: int) -> Op
     return _gguf_facts(gguf_file, batch_size, max_seq_length)["required_gb"]
 
 
+@functools.lru_cache(maxsize = 1)
 def _zoo_training_reserve():
     """(unsloth_zoo's estimate_training_reserve_bytes, its LoRA bytes per param rule), or None on a zoo without them.
     The same estimate offload_layers = "auto" plans with, so a GGUF price and the planner agree."""
