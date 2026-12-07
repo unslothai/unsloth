@@ -7947,7 +7947,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     monkeypatch.setattr(llama_cpp, "_archive_and_recall", archive_and_recall)
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
     monkeypatch.setattr(
-        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (sticky, True, manual, False)
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (sticky, True, manual)
     )
     monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: reserve)
     if manual:
@@ -8135,7 +8135,7 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     )
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: case == "degraded")
     monkeypatch.setattr(
-        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False, False)
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False)
     )
     monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: bool(thread_id))
     monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
