@@ -8681,6 +8681,7 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
     answer = _Span()
     in_think = False
     upstream_timed = False
+    generated_image = False
     try:
         async for line in upstream:
             if upstream_timed or not line.startswith("data:"):
@@ -8698,6 +8699,9 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
                 upstream_timed = True
                 yield line
                 continue
+            event = chunk.get("_toolEvent")
+            if isinstance(event, dict) and event.get("image_b64"):
+                generated_image = True
             reasoning_chars = answer_chars = 0
             choices = chunk.get("choices")
             for choice in choices if isinstance(choices, list) else ():
@@ -8714,6 +8718,9 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
             if streamed.first is not None and isinstance(usage, dict):
                 # Generation ends at the last delta, not the trailing usage chunk.
                 timings = _studio_timings(usage, start, streamed, answer)
+                # Usage counts a generated image's tokens, which never enter the text spans.
+                if timings is not None and generated_image:
+                    timings.pop("predicted_per_second", None)
                 if timings is not None:
                     chunk["timings"] = timings
                     line = "data: " + _json.dumps(chunk)

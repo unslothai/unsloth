@@ -144,6 +144,33 @@ def test_anthropic_cache_read_and_hidden_reasoning(clock):
     assert "prompt_ms" not in t and "prompt_per_second" not in t
 
 
+def test_generated_image_reply_has_no_generation_rate(clock):
+    # A Gemini image model streams a caption, then the image as a tool event; usage counts both.
+    clock.extend([0.0, 1.0, 1.1, 1.2])
+    image = _data(
+        {
+            "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
+            "_toolEvent": {
+                "type": "tool_end",
+                "tool_call_id": "img_1",
+                "image_b64": "iVBORw0KGgo=",
+            },
+        }
+    )
+    chunks = _run(
+        [
+            _delta(content = "A sloth"),
+            _delta(content = " on a"),
+            _delta(content = " branch."),
+            image,
+            _usage(prompt_tokens = 20, completion_tokens = 1300),
+        ]
+    )
+    t = chunks[-1]["timings"]
+    assert t["predicted_n"] == 1300
+    assert "predicted_per_second" not in t
+
+
 def test_multi_token_chunks_rate_only_tokens_inside_the_window(clock):
     # 3 chunks of 100 tokens 1 s apart: decoding took 3 s, the window from first to last delta 2 s.
     clock.extend([0.0, 1.0, 2.0, 3.0])
