@@ -216,6 +216,8 @@ _PI_USER_RESOURCE_DIRS = ("extensions", "skills", "prompts", "themes", "npm", "g
 _PI_USER_RESOURCE_SETTINGS = ("packages", "extensions", "skills", "prompts", "themes")
 _PI_USER_VERBATIM_SETTINGS = ("npmCommand",)
 _PI_USER_RESOURCES_MANIFEST = ".unsloth-user-resources.json"
+_PI_USER_PROVIDER_FILES = ("auth.json", "models-store.json")
+_PI_USER_PROVIDERS_MANIFEST = ".unsloth-user-providers.json"
 # OpenCode selects a model by "<providerID>/<modelID>". Use a dedicated id to avoid colliding with a user's providers; provider filters are set in the launch-time overlay.
 _OPENCODE_PROVIDER = "unsloth-studio"
 # OpenCode sends min(limit.output, this) as max_tokens unless the env var below raises it.
@@ -514,6 +516,13 @@ _AS_SUBAGENT_OPTION = typer.Option(
     "--as-subagent",
     rich_help_panel = _PANEL_SESSION,
     help = "Keep the coding agent's current model and add Unsloth as a local subagent.",
+)
+_SHARE_PROVIDERS_OPTION = typer.Option(
+    False,
+    "--share-providers/--no-share-providers",
+    rich_help_panel = _PANEL_SESSION,
+    help = "Also load your own Pi providers and logins (models.json, auth.json) in this "
+    "session, for extensions that call other models.",
 )
 _AUTO_ROUTE_OPTION = typer.Option(
     False,
@@ -7040,12 +7049,7 @@ def _clear_pi_user_resources(agent_dir: Path) -> None:
     manifest_path.unlink(missing_ok = True)
 
 
-def write_pi_user_resources(agent_dir: Path) -> None:
-    """Expose selected user Pi resources inside an isolated session."""
-    if _wsl_windows_executable(["pi"]):
-        # Windows Pi cannot follow WSL links into mounted drives; drop those.
-        _clear_pi_user_resources(agent_dir)
-        return
+def _pi_user_agent_dir(agent_dir: Path) -> tuple:
     user_home = Path.home()
     configured = os.environ.get("PI_CODING_AGENT_DIR")
     configured = configured.strip() if configured else ""
@@ -7058,6 +7062,17 @@ def write_pi_user_resources(agent_dir: Path) -> None:
     if source.resolve(strict = False) == agent_dir.resolve(strict = False):
         # Do not treat this session as its own resource source.
         source = user_home / ".pi" / "agent"
+    return source, bool(configured)
+
+
+def write_pi_user_resources(agent_dir: Path) -> None:
+    """Expose selected user Pi resources inside an isolated session."""
+    if _wsl_windows_executable(["pi"]):
+        # Windows Pi cannot follow WSL links into mounted drives; drop those.
+        _clear_pi_user_resources(agent_dir)
+        return
+    user_home = Path.home()
+    source, configured = _pi_user_agent_dir(agent_dir)
     if configured and not source.is_dir():
         # Otherwise this looks exactly like the bug this function exists to fix.
         typer.echo(
@@ -7143,6 +7158,143 @@ def write_pi_user_resources(agent_dir: Path) -> None:
             _write_private_json(manifest_path, copied)
         else:
             manifest_path.unlink(missing_ok = True)
+
+
+def _read_pi_user_json(path: Path) -> Optional[dict]:
+    """A user Pi file as an object: {} when missing, None when unreadable. Pi accepts comments."""
+    try:
+        return _load_app_config(path, path.read_text(encoding = "utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+
+
+def _pi_entry_mark(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys = True).encode()).hexdigest()[:16]
+
+
+def _merge_pi_user_entries(own: dict, user: dict, previous) -> dict:
+    # An entry changed inside the session is the session's own.
+    for name, mark in (previous if isinstance(previous, dict) else {}).items():
+        if name in own and _pi_entry_mark(own[name]) == mark:
+            del own[name]
+    copied = {name: _pi_entry_mark(user[name]) for name in user if name not in own}
+    own.update((name, user[name]) for name in copied)
+    return copied
+
+
+def _link_pi_user_file(source: Path, target: Path) -> Optional[str]:
+    with contextlib.suppress(OSError):
+        target.symlink_to(source)
+        return "symlink"
+    # Windows without Developer Mode; Pi rewrites these files in place, so a hard link stays shared.
+    with contextlib.suppress(OSError):
+        os.link(source, target)
+        return "hardlink"
+    return None
+
+
+def _share_pi_user_file(source: Optional[Path], target: Path, previous) -> Optional[dict]:
+    previous = previous if isinstance(previous, dict) else {}
+    if target.is_symlink() or previous.get("mode") == "hardlink":
+        with contextlib.suppress(OSError):
+            target.unlink()
+    own = _read_json_object(target)
+    if own and previous.get("mode") == "copy":
+        _merge_pi_user_entries(own, {}, previous.get("copied"))
+        _write_private_json(target, own)
+    # No dangling link: Pi would create the user's file through it, or fail without the directory.
+    if source is None or not source.is_file():
+        return None
+    user = _read_json_object(source)
+    # Pi prefers auth.json over models.json, so a user "unsloth" login would override this launch's key.
+    pinned = isinstance(user, dict) and _PI_PROVIDER in user
+    if own == {} and not pinned:
+        # Missing, or the {} placeholder Pi leaves; anything more is a login made in this session.
+        with contextlib.suppress(OSError):
+            target.unlink()
+        target.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
+        mode = _link_pi_user_file(source, target)
+        if mode:
+            return {"mode": mode}
+    if own is None or user is None:
+        typer.echo(
+            f"Warning: couldn't parse {target if own is None else source}; "
+            "it isn't shared with this Pi session.",
+            err = True,
+        )
+        return None
+    # A copied OAuth login refreshes apart from the user's own and signs it out, so copy keys only.
+    rotating = sorted(
+        name
+        for name, login in user.items()
+        if target.name == "auth.json"
+        and name != _PI_PROVIDER
+        and not (isinstance(login, dict) and login.get("type") == "api_key")
+    )
+    if rotating:
+        typer.echo(
+            f"Warning: couldn't link {source} into the Pi session, so these logins "
+            f"aren't shared: {', '.join(rotating)}.",
+            err = True,
+        )
+    copied = _merge_pi_user_entries(
+        own,
+        {n: user[n] for n in user if n not in rotating and n != _PI_PROVIDER},
+        [],
+    )
+    _write_private_json(target, own)
+    return {"mode": "copy", "copied": copied}
+
+
+def write_pi_user_providers(agent_dir: Path, share: bool) -> None:
+    source, _ = _pi_user_agent_dir(agent_dir)
+    if share and _wsl_windows_executable(["pi"]):
+        typer.echo(
+            "Warning: --share-providers has no effect on a Windows Pi launched from WSL.",
+            err = True,
+        )
+        share = False
+    manifest_path = agent_dir / _PI_USER_PROVIDERS_MANIFEST
+    previous = _read_json_object(manifest_path) or {}
+    if not share and not previous:
+        return
+    shared = {}
+    files = previous.get("files") if isinstance(previous.get("files"), dict) else {}
+    for name in _PI_USER_PROVIDER_FILES:
+        entry = _share_pi_user_file(
+            source / name if share else None, agent_dir / name, files.get(name)
+        )
+        if entry:
+            shared.setdefault("files", {})[name] = entry
+    models_path = agent_dir / "models.json"
+    config = _read_json_object(models_path)
+    user = _read_pi_user_json(source / "models.json") if share else {}
+    if user is None:
+        typer.echo(
+            f"Warning: couldn't parse {source / 'models.json'}; "
+            "your Pi providers won't load in this session.",
+            err = True,
+        )
+        user = {}
+    if config is not None:
+        providers = user.get("providers")
+        providers = dict(providers) if isinstance(providers, dict) else {}
+        # The session's own provider is the one this launch pinned; never let a copy replace it.
+        providers.pop(_PI_PROVIDER, None)
+        before = json.dumps(config, sort_keys = True)
+        copied = _merge_pi_user_entries(
+            _subdict(config, "providers"), providers, previous.get("providers")
+        )
+        if copied:
+            shared["providers"] = copied
+        if json.dumps(config, sort_keys = True) != before:
+            _write_private_json(models_path, config)
+    if shared:
+        _write_private_json(manifest_path, shared)
+    else:
+        manifest_path.unlink(missing_ok = True)
 
 
 def write_pi_subagent_config(
@@ -9120,6 +9272,7 @@ def pi(
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
+    share_providers: bool = _SHARE_PROVIDERS_OPTION,
 ):
     """Point Pi (coding agent) at the running Unsloth server and start it."""
     # Route a leading `org/name` positional to --model; forward the rest to the agent.
@@ -9223,6 +9376,7 @@ def pi(
             vision = _accepts_images(base, key, entry),
         )
         write_pi_user_resources(pi_agent_dir)
+        write_pi_user_providers(pi_agent_dir, share_providers)
         env = {"PI_CODING_AGENT_DIR": str(pi_agent_dir)}
         # Pi paints inline from the current cursor position (no alternate screen, no clear on first render), so give it the clean screen it assumes.
         _run(
