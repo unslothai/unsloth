@@ -23,7 +23,7 @@ import core.inference.diffusion_native_w8a8_rdna as rdna
 BACKEND = Path(__file__).resolve().parents[1]
 
 
-def test_tile_plan_whole_rows_per_program():
+def test_tile_plan_whole_rows_per_program(shipped_rotq):
     assert rdna._rotq_tile(3072, 256) == (256, 12, 64, 5)
     assert rdna._rotq_tile(12288, 256) == (256, 48, 64, 1)
     assert rdna._rotq_tile(256 * 100, 256) == (256, 100, 128, 1)
@@ -245,31 +245,71 @@ def test_kill_switch_keeps_a_layer_off_the_rdna_kernels_after_a_card_passed(monk
     assert layer._rdna_on(_operand(1)) is False
 
 
+@pytest.fixture
+def shipped_rotq(monkeypatch):
+    """The shipped rotq tile with no override and no cached per-card warps, whatever UNSLOTH_NATIVE_INT8_RDNA_TILES
+    held when the module was imported (it is read once, at import)."""
+    monkeypatch.delenv(rdna.RDNA_TILES_ENV, raising = False)
+    monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", False)
+    monkeypatch.setitem(rdna._CFG, "rotq", rdna._ROTQ_DEFAULT)
+    monkeypatch.setattr(rdna, "_ROTQ_WARPS_BY_CARD", {})
+
+
 @pytest.mark.parametrize(
     "version, warps",
     [
         ("3.8.0.post29", 8),
         ("3.8.0", 8),
-        ("3.9.1", 8),
+        ("3.8.1", 8),
+        ("3.9.0.post30", 4),
+        ("3.9.1", 4),
+        ("4.0.0", 4),
         ("3.6.0", 4),
         ("3.7.1", 4),
         ("3.2.0", 4),
         ("", 4),
     ],
 )
-def test_rotq_warps_follow_the_triton_release(monkeypatch, version, warps):
-    monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", False)
-    assert rdna._rotq_warps(version) == warps
+def test_rotq_warps_follow_the_measured_triton_release(shipped_rotq, version, warps):
+    # 8 warps only where measured faster: Triton 3.8 on gfx1151; 3.6 and 3.9 run rotq slower at 8.
+    assert rdna._rotq_warps(version, "gfx1151") == warps
 
 
-def test_rotq_warps_keep_an_explicit_tile_override(monkeypatch):
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1150", "gfx1201", "", None])
+def test_rotq_warps_stay_at_the_tile_default_on_unmeasured_archs(shipped_rotq, arch):
+    assert rdna._rotq_warps("3.8.0", arch) == 4
+
+
+def test_rotq_warps_keep_an_explicit_tile_override(shipped_rotq, monkeypatch):
     monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", True)
     monkeypatch.setitem(rdna._CFG, "rotq", (64, 32, 2, 1))
-    assert rdna._rotq_warps("3.8.0") == 2
-    assert rdna._rotq_warps("3.6.0") == 2
+    assert rdna._rotq_warps("3.8.0", "gfx1151") == 2
+    assert rdna._rotq_warps("3.6.0", "gfx1151") == 2
 
 
-def test_rotq_launch_uses_the_release_warps(monkeypatch):
+def test_rotq_warps_read_the_installed_triton(shipped_rotq):
+    triton = pytest.importorskip("triton")
+    assert rdna._triton_version() == str(triton.__version__)
+    assert rdna._rotq_warps(arch = "gfx1151") == rdna._rotq_warps(triton.__version__, "gfx1151")
+
+
+def test_rotq_warps_are_read_once_per_card(shipped_rotq, monkeypatch):
+    from core.inference import rocm_bf16
+
+    asked = []
+
+    def arch(_torch, index):
+        asked.append(index)
+        return {0: "gfx1151", 1: "gfx1100"}[index]
+
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", arch)
+    monkeypatch.setattr(rdna, "_triton_version", lambda: "3.8.0")
+    card0, card1 = types.SimpleNamespace(index = 0), types.SimpleNamespace(index = 1)
+    assert [rdna._rotq_warps_for(d) for d in (card0, card1, card0, card1)] == [8, 4, 8, 4]
+    assert asked == [0, 1]
+
+
+def test_rotq_launch_uses_the_cards_warps(shipped_rotq, monkeypatch):
     seen = {}
 
     def fake_launch(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages):
@@ -277,10 +317,10 @@ def test_rotq_launch_uses_the_release_warps(monkeypatch):
 
     monkeypatch.setattr(rdna, "_launch_rotq", fake_launch)
     monkeypatch.setattr(rdna, "_kernels", lambda: types.SimpleNamespace(triton = None))
-    monkeypatch.setattr(rdna, "_rotq_warps", lambda version = None: 8)
+    monkeypatch.setattr(rdna, "_rotq_warps_for", lambda device: 8)
     monkeypatch.setattr(
         rdna, "_STATE", {"devices": {}, "on": {}, "broken": None, "rotq": None, "mm": None}
     )
     x = torch.zeros(4, 512, dtype = torch.float16)
     rdna._rotq_launch(x, 0)
-    assert seen == {"warps": 8, "bm": 64, "bk": rdna._CFG["rotq"][1]}
+    assert seen == {"warps": 8, "bm": 64, "bk": 32}

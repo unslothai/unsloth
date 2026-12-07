@@ -59,11 +59,15 @@ def _tile_overrides(raw: Optional[str]) -> dict:
         return {}
 
 
+_ROTQ_DEFAULT = _CFG["rotq"]
 _OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
 _CFG.update(_OVERRIDES)
 _ROTQ_OVERRIDDEN = "rotq" in _OVERRIDES
-# 8 warps only from Triton 3.8: Triton 3.6 runs rotq 3-13% slower at 8 warps than at 4.
-_ROTQ_WARPS_FROM = ((3, 8), 8)
+# rotq warps per Triton (major, minor), only on the measured archs; any other release keeps the tile's 4. gfx1151,
+# 8 vs 4 warps: Triton 3.8 0.66-0.87x (its 4-warp build is the slow one), 3.6 0.98-1.15x, 3.9 1.09-1.17x.
+_ROTQ_WARPS_BY_TRITON = {(3, 8): 8}
+_ROTQ_WARPS_ARCHS = frozenset({"gfx1151"})
+_ROTQ_WARPS_BY_CARD: dict = {}
 # The per-row reduction tile is [BLOCK_M, ROWS_P2]; AMD WMMA layouts need both dims >= 16.
 _MIN_ROWS_P2 = 16
 
@@ -225,16 +229,35 @@ def _triton_version() -> Optional[str]:
         return None
 
 
-def _rotq_warps(version: Optional[str] = None) -> int:
-    """Warps for ``rotq_rows``; a speed knob only (same tile and K loop, bit-identical output)."""
+def _rotq_warps(version: Optional[str] = None, arch: Optional[str] = None) -> int:
+    """Warps for ``rotq_rows`` on a card of ``arch`` under Triton ``version`` (installed one when None); a speed knob
+    only (same tile and K loop, bit-identical output). An explicit UNSLOTH_NATIVE_INT8_RDNA_TILES rotq entry wins."""
     if _ROTQ_OVERRIDDEN:
         return int(_CFG["rotq"][2])
     match = re.match(
         r"(\d+)\.(\d+)", str(version if version is not None else _triton_version() or "")
     )
-    if match and (int(match.group(1)), int(match.group(2))) >= _ROTQ_WARPS_FROM[0]:
-        return _ROTQ_WARPS_FROM[1]
+    if match and str(arch or "") in _ROTQ_WARPS_ARCHS:
+        warps = _ROTQ_WARPS_BY_TRITON.get((int(match.group(1)), int(match.group(2))))
+        if warps is not None:
+            return warps
     return int(_CFG["rotq"][2])
+
+
+def _rotq_warps_for(device: Any) -> int:
+    """``_rotq_warps`` for the card ``device`` is on, read once per card."""
+    index = getattr(device, "index", None)
+    warps = _ROTQ_WARPS_BY_CARD.get(index)
+    if warps is None:
+        try:
+            import torch
+
+            from .rocm_bf16 import _device_gfx_arch
+            arch = _device_gfx_arch(torch, index)
+        except Exception:  # noqa: BLE001 - an unreadable arch keeps the tile's warps
+            arch = ""
+        warps = _ROTQ_WARPS_BY_CARD[index] = _rotq_warps(arch = arch)
+    return warps
 
 
 def _rotq_tile(k: int, group: int) -> Optional[tuple]:
@@ -277,7 +300,7 @@ def _rotq_launch(x2: Any, group: int) -> tuple:
         return reference_rotq(x2, group)
     g, ng, bm, rows = tile
     _, bk, _, stages = _CFG["rotq"]
-    warps = _rotq_warps()
+    warps = _rotq_warps_for(x2.device)
     kern = _kernels()
     triton = kern.triton
     h = build_convrot_hadamard(g, device = x2.device, dtype = x2.dtype) if group else x2
