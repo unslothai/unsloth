@@ -342,10 +342,8 @@ test("chat A runs at its own effort, not the outgoing model's pin", () => {
     }) as unknown as ReturnType<typeof chatState>;
   const run = (live: ReturnType<typeof chatState>) =>
     runAfterWait(live, atSend as never, "chat-a", withLoadedModelOverrides as never, chatOwned) as unknown as StoreState;
-  // Chat A saved its own effort, so a newly loaded model's pin does not replace it.
   assert.equal(run(loaded("unsloth/local-model", "high")).reasoningEffort, "low");
   assert.equal(run(loaded("other-pinned-model", "medium")).reasoningEffort, "low");
-  // Same model: the run keeps the effective value shown at send.
   assert.equal(run(loaded("pinned-model", "low")).reasoningEffort, "high");
   store.setState({ modelLoading: false });
 });

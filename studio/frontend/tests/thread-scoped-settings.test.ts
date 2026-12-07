@@ -330,7 +330,6 @@ test("a send keeps its own chat's state when another chat opens during its prefl
   const aLater = { ...a, sandboxLevel: "low" };
   assert.equal(runStateAfterPreflight(aLater, a, "a"), aLater, "still on A: its live edits count");
   assert.equal(runStateAfterPreflight(b, { ...a, threadScopedSettingsPending: true }, "a"), null);
-  // A send for a chat that was not on screen at send keeps the live state, as before.
   assert.equal(runStateAfterPreflight(b, b, "a"), b);
   assert.equal(runStateAfterPreflight(b, a, undefined), b);
 
@@ -348,7 +347,7 @@ test("a send keeps its own chat's state when another chat opens during its prefl
     adapter,
     /const stateBeforePreflight =\s*takeStateAtSend<ChatRuntimeState>\(unstable_threadId\) \?\? useChatRuntimeStore\.getState\(\);/,
   );
-  // The history write the provider awaits comes first, so the provider takes the send-time state.
+  // Record send-time state before the awaited history write.
   const provider = readFileSync(new URL("../src/features/chat/runtime-provider.tsx", import.meta.url), "utf8");
   const record = provider.indexOf("rememberStateAtSend(options.unstable_threadId, useChatRuntimeStore.getState());");
   assert.ok(record > 0 && record < provider.indexOf("await waitForRunStartHistoryAppend("));

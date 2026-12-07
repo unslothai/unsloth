@@ -105,7 +105,6 @@ test("saved chats isolate master switch and skill toggles without mutating globa
   await openThread(app, "chat-a");
   assert.deepEqual(enabledMap(app.skillsApi), { alpha: true, beta: true, "bundled-gamma": false });
 
-  // Per-chat edits must stay isolated from skill-overrides and global localStorage.
   await app.skillsApi.setSkillEnabled("alpha", false);
   await app.skillsApi.setSkillEnabled("bundled-gamma", true);
   app.sw.useSkillsSwitchStore.getState().setOn(false);
@@ -116,17 +115,14 @@ test("saved chats isolate master switch and skill toggles without mutating globa
   assert.deepEqual(enabledMap(app.skillsApi), { alpha: false, beta: true, "bundled-gamma": true });
   assert.equal(app.sw.useSkillsSwitchStore.getState().on, false);
 
-  // Switching to chat-b swaps effective catalog and switch immediately.
   await openThread(app, "chat-b");
   assert.deepEqual(enabledMap(app.skillsApi), { alpha: true, beta: false, "bundled-gamma": false });
   assert.equal(app.sw.useSkillsSwitchStore.getState().on, true);
 
-  // Legacy thread without skillsOn/skillOverrides inherits installation defaults.
   await openThread(app, "chat-legacy");
   assert.deepEqual(enabledMap(app.skillsApi), { alpha: true, beta: true, "bundled-gamma": false });
   assert.equal(app.sw.useSkillsSwitchStore.getState().on, null);
 
-  // Background refresh inside chat-a preserves chat-a's per-chat overrides.
   await openThread(app, "chat-a");
   assert.deepEqual(enabledMap(app.skillsApi), { alpha: false, beta: true, "bundled-gamma": true });
   await app.skillsApi.listSkills(true);
@@ -134,7 +130,6 @@ test("saved chats isolate master switch and skill toggles without mutating globa
 
   await settleWrites(app.runtime);
 
-  // Simulate full reload: fresh modules read persisted thread rows and unchanged globals.
   const reloaded = await boot("per-chat-isolation-reload");
   assert.equal(reloaded.sw.useSkillsSwitchStore.getState().on, null);
   assert.deepEqual(enabledMap(reloaded.skillsApi), { alpha: true, beta: true, "bundled-gamma": false });
@@ -162,14 +157,13 @@ test("unticking the last skill pins Skills on for the active chat, and Reset to 
   await openThread(app, "chat-pin");
   assert.equal(app.sw.useSkillsSwitchStore.getState().on, null);
 
-  // Unticking last active skill pins per-chat skillsOn=true rather than hiding Skills pill or touching globals.
+  // Pins skillsOn=true for this chat instead of hiding the Skills pill or touching globals.
   await app.skillsApi.setSkillEnabled("alpha", false);
   assert.equal(app.sw.useSkillsSwitchStore.getState().on, true);
   assert.deepEqual(enabledMap(app.skillsApi), { alpha: false, beta: false, "bundled-gamma": false });
   assert.equal(skillsServer.globalWrites, 0);
   assert.equal(storageData.get("unsloth_chat_skills_on"), undefined);
 
-  // Reset to defaults clears overrides and unsets skillsOn on this chat only.
   await app.skillsApi.setAllSkillsEnabled(null);
   assert.equal(app.sw.useSkillsSwitchStore.getState().on, null);
   assert.deepEqual(enabledMap(app.skillsApi), { alpha: true, beta: true, "bundled-gamma": false });
@@ -200,12 +194,10 @@ test("unsent new-chat drafts (null and live draft id) never leak into saved chat
     app.sw.useSkillsSwitchStore.getState().setOn(false);
     assert.equal(threadRows.rows.has("__LOCALID_draft_1"), false);
 
-    // Switching away to existing saved chat overrides the draft values completely.
     await openThread(app, "existing-saved");
     assert.equal(app.sw.useSkillsSwitchStore.getState().on, true);
     assert.deepEqual(enabledMap(app.skillsApi), { alpha: true, beta: true, "bundled-gamma": false });
 
-    // Switching back to a fresh draft prepares settings that are captured onto the thread on first send.
     currentDraftId = "__LOCALID_draft_2";
     app.state().setActiveThreadId("__LOCALID_draft_2");
     app.state().applyThreadScopedSettings(null, null);
@@ -213,7 +205,6 @@ test("unsent new-chat drafts (null and live draft id) never leak into saved chat
     await app.skillsApi.setSkillEnabled("bundled-gamma", true);
     app.sw.useSkillsSwitchStore.getState().setOn(true);
 
-    // Simulate first send creating persistent thread "created-1".
     currentDraftId = "__LOCALID_draft_3";
     app.state().setActiveThreadId("created-1");
     app.state().applyThreadScopedSettings("created-1", null);
@@ -226,7 +217,6 @@ test("unsent new-chat drafts (null and live draft id) never leak into saved chat
       "bundled-gamma": true,
     });
 
-    // Further global changes on New Chat must not alter created-1 once saved.
     app.state().setActiveThreadId(null);
     app.state().applyThreadScopedSettings(null, null);
     await app.skillsApi.setAllSkillsEnabled(false);
@@ -253,11 +243,10 @@ test("pending pairing edits hold per-chat skill changes safely and queued runs r
   app.state().applyThreadScopedSettings(null, null);
   app.runtime.beginThreadScopedPairing("pairing-chat");
 
-  // Edit made while GET /api/chat/threads/pairing-chat is in flight.
   await app.skillsApi.setSkillEnabled("alpha", false);
   assert.equal(skillsServer.globalWrites, 0);
 
-  // Stored snapshot arrives with { beta: false }; both beta:false and held alpha:false merge!
+  // The held alpha:false merges into the stored { beta: false }.
   app.state().applyThreadScopedSettings(
     "pairing-chat",
     sanitizeThreadScopedSettings(threadRows.rows.get("pairing-chat")!),
@@ -269,7 +258,6 @@ test("pending pairing edits hold per-chat skill changes safely and queued runs r
     alpha: false,
   });
 
-  // Snapshot queued run under pairing-chat, then switch to another chat.
   const queued = snapshotQueuedChatRunSettings(app.state());
   assert.deepEqual(queued.skillOverrides, { beta: false, alpha: false });
   assert.equal(queued.skillsOn, true);
@@ -376,7 +364,6 @@ test("non-queued preflight race preserves captured skillsOn and skillOverrides a
   const runtimeAtSend = app.state();
   assert.equal(runtimeAtSend.skillsOn, true);
 
-  // User clicks Send on send-chat, then switches to other-chat and toggles switch during preflight awaits.
   await openThread(app, "other-chat");
   assert.equal(app.sw.useSkillsSwitchStore.getState().on, false);
   assert.deepEqual(enabledMap(app.skillsApi), { alpha: true, beta: false, "bundled-gamma": false });
