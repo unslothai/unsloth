@@ -18,6 +18,8 @@ and LoRA trains on the released weights. Under expert parallel loading each rank
 [lo, hi) of every stack from the checkpoint.
 """
 
+import contextlib
+import contextvars
 import os
 import re
 from typing import Optional
@@ -30,6 +32,7 @@ __all__ = [
     "install_inkling2_packed_expert_loading",
     "inkling2_expert_format",
     "warn_if_inkling2_packed_experts_inert",
+    "inkling2_vllm_training_copy_packed",
 ]
 
 INKLING2_PACKED_EXPERTS_ENV = "UNSLOTH_INKLING2_PACKED_EXPERTS"
@@ -41,10 +44,21 @@ _STACK = {"w13": "gate_up_proj", "w2": "down_proj"}
 _ST_DTYPES = {"U8": torch.uint8, "F8_E4M3": torch.float8_e4m3fn, "F32": torch.float32}
 
 
+# Set while fast_inference builds its training copy of a model vLLM already holds (inkling2_vllm_training_copy_packed).
+_VLLM_TRAINING_COPY = contextvars.ContextVar("unsloth_inkling2_vllm_training_copy", default = False)
+
+
+def _env_opted_out() -> bool:
+    raw = os.environ.get(INKLING2_PACKED_EXPERTS_ENV)
+    return raw is not None and raw.strip().lower() in ("0", "false", "off", "no")
+
+
 def inkling2_packed_experts_enabled() -> bool:
     """Opt-in; full finetuning trains the experts, so they load dequantized as before."""
     if os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
         return False
+    if _VLLM_TRAINING_COPY.get():
+        return True
     from .inkling2_default_load import inkling2_auto_packed_experts, inkling2_default_load_pick
 
     if inkling2_default_load_pick() == "16bit":  # this load's pick outranks the global flag
@@ -424,3 +438,30 @@ def install_inkling2_packed_expert_loading() -> bool:
     PreTrainedModel._load_pretrained_model = staticmethod(_load_pretrained_model)
     _INSTALLED = True
     return True
+
+
+@contextlib.contextmanager
+def inkling2_vllm_training_copy_packed(config):
+    """Keep the routed experts packed in fast_inference's training copy of Inkling 2.
+
+    vLLM serves the experts in their released NVFP4 / MXFP8 form, so they cannot be shared with a dequantized
+    transformers copy: dequantized, they are copied to the GPU in 16 bit (about 49 GB for Inkling-2-Mini) next to
+    vLLM's own ~18 GB, which runs a 40 GB A100 out of memory while loading. Packed, the copy is about the
+    checkpoint's size. LoRA on fast_inference trains only the attention projections (vLLM serves no expert LoRA on
+    packed experts), so the frozen experts lose nothing. Yields whether the packed load is engaged; UNSLOTH_INKLING2_PACKED_EXPERTS=0 opts
+    out, and full finetuning keeps the dequantized experts."""
+    from .inkling2 import is_inkling2_config
+
+    if (
+        not is_inkling2_config(config)
+        or _env_opted_out()
+        or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
+        or not install_inkling2_packed_expert_loading()
+    ):
+        yield False
+        return
+    token = _VLLM_TRAINING_COPY.set(True)
+    try:
+        yield True
+    finally:
+        _VLLM_TRAINING_COPY.reset(token)
