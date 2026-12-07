@@ -39,6 +39,7 @@ from utils.process_lifetime import (
 
 from . import config
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.rocm_pal_env import strip_copy_serialize_default
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +203,14 @@ class LlamaServerBackend:
         # trust_env=False skips HTTP(S)_PROXY; full URLs per request survive a respawn.
         self._client = httpx.Client(timeout = config.EMBED_REQUEST_TIMEOUT_S, trust_env = False)
         self._api_key: str | None = None
+        self._media_wanted = False
+        self._mmproj_path: str | None = None
+        # The model whose projector failed to load: its media is refused without two more restarts.
+        self._mmproj_broken: str | None = None
+        self._no_projector: set[str] = set()
+        self._media_last_used = 0.0
+        self._media_model = None
+        self._media_watcher: threading.Thread | None = None
         atexit.register(self._shutdown)
 
     @contextmanager
@@ -689,6 +698,7 @@ class LlamaServerBackend:
         *,
         use_gpu: bool,
         pooling: str | None = None,
+        mmproj: str | None = None,
     ) -> list[str]:
         # No --embd-normalize (missing in some builds; normalized in Python); --fit off keeps ctx fixed.
         cmd = [
@@ -709,6 +719,11 @@ class LlamaServerBackend:
         cmd += ["-ub", str(_UBATCH_SIZE)]
         # -1 offloads every layer (matches the chat server); 0 keeps it on CPU.
         cmd += ["-ngl", "-1" if use_gpu else "0"]
+        if mmproj:
+            cmd += ["--mmproj", mmproj]
+            tokens = config.embed_image_tokens(use_gpu)
+            if tokens and "--image-max-tokens" in self._help_text(binary):
+                cmd += ["--image-min-tokens", str(tokens), "--image-max-tokens", str(tokens)]
         return cmd
 
     def _build_env(self, binary: str, *, use_gpu: bool) -> dict[str, str]:
@@ -717,6 +732,7 @@ class LlamaServerBackend:
         from core.inference.llama_cpp import LlamaCppBackend
 
         LlamaCppBackend._sanitize_p2p_env(env)
+        strip_copy_serialize_default(env)
         env["LLAMA_SET_ROWS"] = "1"
         if sys.platform == "darwin":
             # Managed installs put an entrypoint in front; dylibs sit next to the real target (#8566).
@@ -824,6 +840,12 @@ class LlamaServerBackend:
             # A shutdown refusal is terminal: no CPU fallback, it would hit the same latch.
             if is_process_shutting_down():
                 raise
+            if self._mmproj_path is not None:
+                # A projector that will not load (new binary, new model) must not take text down.
+                logger.warning("embed server failed with the vision projector; serving text only")
+                self._media_wanted, self._mmproj_path = False, None
+                self._spawn(model_name)
+                return
             if use_gpu and not config.embed_device_requires_gpu():
                 logger.warning("embed server GPU start failed; falling back to CPU")
                 self._force_cpu = True
@@ -841,9 +863,14 @@ class LlamaServerBackend:
         # Pooling read once per spawn: GGUF may change in place; flag and identity must agree.
         pooling = _gguf_pooling(model_path)
         self._model_pooling = pooling
+        self._mmproj_path = (
+            self._resolve_mmproj(model_path, fetch = False) if self._media_wanted else None
+        )
         port = config.EMBED_PORT or self._find_free_port()
         env = self._build_env(binary, use_gpu = use_gpu)
-        cmd = self._build_cmd(binary, model_path, port, use_gpu = use_gpu, pooling = pooling)
+        cmd = self._build_cmd(
+            binary, model_path, port, use_gpu = use_gpu, pooling = pooling, mmproj = self._mmproj_path
+        )
         logger.info(
             "starting llama-server embedder (%s): %s",
             "gpu" if use_gpu else "cpu",
@@ -979,6 +1006,8 @@ class LlamaServerBackend:
             if self._binary_path_revision != custom_llama_cpp_path_revision():
                 self._binary = None
                 self._binary_path_revision = None
+                # A new build may load the projector the old one refused.
+                self._mmproj_broken = None
                 # Must be cleared here: _resolve_model_path fast-paths on an unchanged repo.
                 self._max_tokens = None
             self._spawn(model_name)
@@ -1158,6 +1187,225 @@ class LlamaServerBackend:
             norms[norms == 0] = 1.0
             arr = arr / norms
         return arr
+
+    @staticmethod
+    def _pick_mmproj(names, key = None):
+        name_of = key or (lambda n: n)
+        found = [
+            n
+            for n in names
+            if name_of(n).lower().endswith(".gguf")
+            and "mmproj" in name_of(n).lower()
+            and not is_appledouble_metadata(Path(name_of(n)))
+        ]
+        if not found:
+            return None
+        variant = config.EMBED_MMPROJ_VARIANT.lower()
+        preferred = [n for n in found if variant in name_of(n).lower()]
+        return sorted(preferred or found, key = lambda n: (len(name_of(n)), name_of(n)))[0]
+
+    def _resolve_mmproj(
+        self,
+        model_path: str,
+        *,
+        fetch: bool = True,
+    ) -> str | None:
+        from .media import MediaEmbeddingUnsupported
+
+        path = Path(model_path)
+        root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
+        if root is None:
+            # A plain folder can hold other models' projectors: pair as chat does, never a subfolder scan.
+            from utils.models.model_config import detect_mmproj_file
+
+            found = detect_mmproj_file(model_path)
+            if found is not None or not fetch:
+                return found
+            raise MediaEmbeddingUnsupported()
+        try:
+            local = [p for p in root.rglob("*") if p.is_file()]
+        except OSError:
+            local = []
+        picked = self._pick_mmproj(local, key = lambda p: p.name)
+        if picked is not None:
+            return str(picked)
+        if not fetch:
+            return None
+        repo_dir = root.parent.parent
+        if not repo_dir.name.startswith("models--"):
+            raise MediaEmbeddingUnsupported()
+        repo_id = repo_dir.name[len("models--") :].replace("--", "/", 1)
+        # Pin to the model's snapshot: a newer main would move refs/main.
+        revision = root.name
+        from huggingface_hub import hf_hub_download, list_repo_files
+        from core.inference.llama_cpp import _hf_offline_if_unreachable
+        from utils.utils import call_with_deadline
+
+        token = False if managed_account() else os.environ.get("HF_TOKEN") or None
+        with _hf_offline_if_unreachable():
+            try:
+                names = call_with_deadline(
+                    lambda: list_repo_files(repo_id, revision = revision, token = token),
+                    self._LIST_DEADLINE_S,
+                    name = "embed-mmproj-listing",
+                )
+            except Exception as exc:  # noqa: BLE001
+                # Unsupported for now, so re-embed falls back to the label instead of failing.
+                raise MediaEmbeddingUnsupported(
+                    f"Could not reach Hugging Face for the {repo_id} vision projector: {exc}"
+                ) from exc
+            name = self._pick_mmproj(names)
+            if name is None:
+                raise MediaEmbeddingUnsupported()
+            logger.info("fetching vision projector %s/%s for media sources", repo_id, name)
+            try:
+                return hf_hub_download(
+                    repo_id = repo_id,
+                    filename = name,
+                    revision = revision,
+                    token = token,
+                    cache_dir = str(repo_dir.parent),
+                )
+            except Exception as exc:  # noqa: BLE001 - a dropped transfer is the same "not now"
+                raise MediaEmbeddingUnsupported(
+                    f"Could not download the {repo_id} vision projector: {exc}"
+                ) from exc
+
+    def encode_media(
+        self,
+        images,
+        *,
+        model_name = None,
+        normalize = True,
+    ):
+        import base64
+
+        from .media import PROJECTOR_FAILED_MESSAGE, UNSUPPORTED_MESSAGE, MediaEmbeddingUnsupported
+
+        self._served_identity_local.value = None
+        prefetched, prefetch_error = None, None
+        path = self._model_path
+        if self._mmproj_path is None and path is not None and path not in self._no_projector:
+            # The first projector download (~550 MB) runs outside _serve_lock so text search keeps
+            # answering; under the lock it is only redone if the model changed meanwhile.
+            prefetched = path
+            try:
+                self._resolve_mmproj(prefetched)
+            except Exception as exc:  # noqa: BLE001 - reported below, for the model it was for
+                prefetch_error = exc
+        with self._operation(), self._serve_lock:
+            self._ensure_ready(model_name)
+            if self._mmproj_path is None and self._mmproj_broken == self._model_path:
+                raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
+            if self._mmproj_path is None:
+                # Fetch before restarting: spawn only looks locally, and a refusal skips the restart.
+                try:
+                    if self._model_path in self._no_projector:
+                        raise MediaEmbeddingUnsupported()
+                    if prefetched != self._model_path:
+                        self._resolve_mmproj(self._model_path)
+                    elif prefetch_error is not None:
+                        raise prefetch_error
+                except MediaEmbeddingUnsupported as exc:
+                    # Only "ships no projector" is remembered; a network failure is retried.
+                    if str(exc) == UNSUPPORTED_MESSAGE:
+                        self._no_projector.add(self._model_path)
+                    raise
+                self._media_wanted = True
+                try:
+                    self._restart(model_name)
+                except Exception:
+                    self._media_wanted = False
+                    self._restart(model_name)
+                    raise
+                if not self._media_wanted:
+                    self._mmproj_broken = self._model_path
+                    raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
+                if self._mmproj_path is None:
+                    raise MediaEmbeddingUnsupported()
+            rows: list = []
+            for start in range(0, len(images), max(1, config.EMBED_MEDIA_BATCH)):
+                batch = [
+                    base64.b64encode(b).decode("ascii")
+                    for b in images[start : start + config.EMBED_MEDIA_BATCH]
+                ]
+                for attempt in range(2):
+                    self._ensure_ready(model_name)
+                    if self._mmproj_path is None:
+                        raise MediaEmbeddingUnsupported()
+                    props = self._server_props() or {}
+                    if not (props.get("modalities") or {}).get("vision", True):
+                        raise MediaEmbeddingUnsupported()
+                    # Random per server start (prompt-injection guard): re-read after every respawn.
+                    marker = props.get("media_marker") or "<__media__>"
+                    payload = {
+                        "content": [
+                            {"prompt_string": marker, "multimodal_data": [b]} for b in batch
+                        ]
+                    }
+                    try:
+                        data = self._post_active("/embeddings", payload, model_name)
+                        break
+                    except RuntimeError:
+                        if attempt:
+                            raise
+                if not isinstance(data, list) or len(data) != len(batch):
+                    raise RuntimeError("embedder returned a malformed media response")
+                for item in sorted(data, key = lambda d: d.get("index", 0)):
+                    vec = np.asarray(item["embedding"], dtype = np.float32)
+                    rows.append(vec[0] if vec.ndim == 2 else vec)
+            self._served_identity_local.value = (self._model_repo, self._model_pooling)
+            self._media_last_used = time.monotonic()
+            self._media_model = model_name
+            self._watch_projector()
+        if not rows:
+            return np.zeros((0, self.dim(model_name = model_name)), dtype = np.float32)
+        arr = np.stack(rows)
+        if normalize:
+            norms = np.linalg.norm(arr, axis = 1, keepdims = True)
+            norms[norms == 0] = 1.0
+            arr = arr / norms
+        return arr
+
+    def _watch_projector(self) -> None:
+        """Caller holds _serve_lock. Check the handle, not is_alive(), or a projector can be left with no watcher."""
+        if self._media_watcher is not None:
+            return
+        self._media_watcher = account_thread(
+            target = self._drop_idle_projector,
+            daemon = True,
+            name = "llama-embed-projector-idle",
+        )
+        self._media_watcher.start()
+
+    def _drop_idle_projector(self) -> None:
+        idle = max(1.0, config.MEDIA_PROJECTOR_IDLE_S)
+        while True:
+            wait = self._media_last_used + idle - time.monotonic()
+            if wait > 0:
+                time.sleep(min(wait, 5.0))
+                if self._closed:
+                    return
+                continue
+            try:
+                with self._operation(), self._serve_lock:
+                    if time.monotonic() - self._media_last_used < idle:
+                        continue
+                    self._media_watcher = None
+                    if not self._media_wanted:
+                        return
+                    self._media_wanted = False
+                    if self._process_alive() and self._mmproj_path is not None:
+                        logger.info("no media for %.0fs; dropping the vision projector", idle)
+                        if self._current(self._media_model):
+                            self._restart(self._media_model)
+                        else:
+                            with self._lifecycle_lock:
+                                self._kill_process()
+                    return
+            except Exception:  # noqa: BLE001
+                logger.debug("projector idle drop skipped", exc_info = True)
+                return
 
     def dim(self, *, model_name = None) -> int:
         """Under _serve_lock: _dim is per subprocess; a model switch must not cache its width."""

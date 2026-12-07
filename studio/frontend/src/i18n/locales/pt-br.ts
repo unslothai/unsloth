@@ -131,6 +131,10 @@ export const ptBR = {
     removeFromMessage: "Remover da mensagem",
   },
   browser: {
+    lanGrant: {
+      title: "Permitir este site da rede privada?",
+      description: "O uso do navegador pode ler {origin} e interagir com ele nesta aba. O acesso termina quando você sai do site ou fecha a aba.",
+    },
     drafts: {
       title: "Descarregar uma página com texto inserido?",
       description: "Para manter o chat responsivo, apenas três páginas ocultas com texto inserido continuam em execução. Continuar descarregará {pages}, podendo perder texto não salvo. Cancelar volta à aba anterior.",
@@ -1418,7 +1422,7 @@ export const ptBR = {
       remoteLan: "Remoto e LAN",
       about: "Sobre",
       voice: "Voz",
-      data: "Dados",
+      data: "Dados e arquivo",
       knowledge: "Conhecimento",
       agents: "Agentes",
       debugging: "Registros",
@@ -2859,6 +2863,14 @@ export const ptBR = {
           "Abre um pequeno painel quando chega tráfego da API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carga do processador em todos os núcleos.",
+        ramHint: "Memória do sistema em uso, do total.",
+        swapHint: "Memória movida para o disco porque faltou RAM. Uso intenso deixa os modelos lentos.",
+        vramHint: "Memória da GPU em uso, do total.",
+        gpuLoadHint: "O quanto a GPU está ocupada.",
+        temperatureHint: "Temperatura da GPU. Uma placa quente demais fica mais lenta.",
+        powerHint: "Potência que a GPU consome, em relação ao limite.",
         disk: "Disco",
         modelsDisk: "Disco dos modelos",
         vram: "VRAM",
@@ -3109,6 +3121,16 @@ export const ptBR = {
           description:
             "{free} livres de {total}. Limpar os caches pode liberar espaço.",
           action: "Ver caches",
+        },
+        projectsFolder: {
+          label: "Local padrão para novos projetos",
+          description: "Onde são criados os espaços de trabalho dos novos projetos. Os projetos existentes permanecem no mesmo local.",
+          chooseTitle: "Escolher pasta de projetos",
+          chooseAction: "Usar para novos projetos",
+          saved: "Pasta de projetos atualizada",
+          loadError: "Não foi possível carregar a pasta de projetos",
+          saveError: "Não foi possível atualizar a pasta de projetos",
+          keywords: "Pasta de projetos projects folder directory workspace path location storage disk drive default new projects",
         },
         futureDownloads: "Apenas novos downloads",
         environmentManaged: "Gerenciado pela variável de ambiente {variable}.",
@@ -3635,7 +3657,7 @@ export const ptBR = {
         deleteArchivedWarning: "{count} chats arquivados e suas mensagens serão excluídos permanentemente. Essa ação não pode ser desfeita.",
         deleting: "Excluindo...",
       },
-      title: "Dados",
+      title: "Dados e arquivo",
       backToData: "Voltar para Dados",
       exportFailed: "Não foi possível exportar os chats",
       description:
@@ -4324,7 +4346,10 @@ export const ptBR = {
       reasonEmptyId: "Informe um ID de modelo ou um caminho de modelo local.",
       reasonInvalidHubId:
         "Insira um ID válido de modelo do Hugging Face: repositório ou proprietário/repositório, sem pontos ou hifens consecutivos e sem o sufixo .git (no máximo 96 caracteres por parte).",
-      reasonGguf: "Modelos GGUF não podem ser treinados.",
+      reasonGguf:
+        "Só é possível treinar um GGUF já baixado neste dispositivo. Baixe-o primeiro no Chat.",
+      reasonGgufNeedsLora:
+        "Treinar em um GGUF treina uma LoRA sobre os pesos do próprio GGUF. Escolha LoRA como método de treinamento.",
       reasonAdapter:
         "Saídas de adaptadores não podem ser usadas como modelos base para treinamento.",
       reasonNotTrainable:
@@ -4646,7 +4671,7 @@ export const ptBR = {
       memory: "Memória",
       optimizer: "Otimizador",
       optimizerTooltip:
-        "Algoritmo de otimização. Variantes de 8 bits reduzem o uso de memória. Fused é recomendado para modelos de visão.",
+        "Algoritmo de otimização. Variantes de 8 bits reduzem o uso de memória. Fused é recomendado para modelos de visão. Lion e AdEMAMix geralmente precisam de uma taxa de aprendizado menor que a do AdamW.",
       optimizerTooltipMlx:
         "Algoritmo de otimização. AdamW é o padrão. Lion usa menos memória, mas normalmente requer uma taxa de aprendizado menor.",
       lrScheduler: "Agendador de LR",
@@ -4655,10 +4680,18 @@ export const ptBR = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4693,6 +4726,20 @@ export const ptBR = {
       offloadLayersTooltip: "Mantém camadas do decodificador na RAM do sistema e envia cada uma para a GPU logo antes de executá-la, para treinar com LoRA um modelo maior que sua VRAM. Auto descarrega o mínimo necessário; um número descarrega exatamente esse total. Requer gradient checkpointing.",
       offloadOff: "Desligado",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 do GGUF",
+      ggufInt8BaseTooltip: "LoRA em um arquivo GGUF: os pesos base congelados rodam em int8 para treinar mais rápido. Em uma única GPU os pesos GGUF vão para a RAM do sistema durante o treino, então a GPU guarda cerca de 1 byte por peso no lugar deles; com várias GPUs, ou pouca RAM livre, usa cerca de 1 byte de VRAM extra por peso. Auto liga onde foi medido mais rápido e a cópia cabe na VRAM livre.",
+      ggufInt8On: "Ativado",
+      loraBasePrecision: "Precisão da base LoRA",
+      loraBasePrecisionTooltip: "Quantiza os pesos base congelados enquanto o modelo de 16 bits carrega, em vez de QLoRA de 4 bits. FP8 LoRA mantém uma base de 16 bits e executa as multiplicações de matrizes em FP8 (NVIDIA L4 / RTX 40 ou mais recente). FP8 e FP8 block armazenam os pesos em FP8 (H100 ou mais recente). NVFP4 e MXFP4 os armazenam em 4 bits. Somente LoRA; desativa o QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Treinamento ciente de quantização: simula este formato quantizado durante o treino para que o modelo continue preciso quando exportado nele. Treina sobre uma base de 16 bits, então usa mais VRAM que o QLoRA.",
+      fullFinetuningPrecision: "Precisão do ajuste completo",
+      fullFinetuningPrecisionTooltip: "Somente ajuste fino completo. INT8 executa a maioria das multiplicações de matrizes das camadas lineares em INT8 em vez de 16 bits; os pesos, o otimizador e o modelo salvo continuam em 16 bits e o uso de memória não muda. Medido cerca de 1,3x mais rápido por passo em RTX 3090 e RTX 5090, com a perda de avaliação a até cerca de 0,2%; outras GPUs ainda não foram medidas. Mais útil em GPUs sem FP8, como as RTX 30. Somente NVIDIA; desativa QAT.",
+      precisionDefault: "Padrão",
+      offloadOptimizerState: "Descarregar estado do otimizador",
+      offloadOptimizerStateTooltip: "Mantém o estado do otimizador na RAM do sistema e o transfere para a GPU a cada passo. Libera a maior parte da VRAM do otimizador, o que ajuda principalmente no fine-tuning completo. Usa mais RAM do sistema e deixa cada passo um pouco mais lento.",
+      asyncCheckpoint: "Salvar checkpoints em segundo plano",
+      asyncCheckpointTooltip: "Grava os checkpoints em segundo plano enquanto o treinamento continua, para que cada salvamento pause o treinamento só por um instante. Usa RAM do sistema extra para a cópia. Execuções FSDP2, tensor, pipeline e expert parallel salvam normalmente e recusam esta opção.",
       offloadCount: "Número",
       offloadVramBudget: "Orçamento de VRAM (GiB)",
       offloadVramBudgetTooltip: "A VRAM máxima que este treino pode usar. Auto descarrega camadas suficientes para caber, e dois treinos podem dividir uma placa. Vazio usa a placa inteira.",
@@ -4762,6 +4809,8 @@ export const ptBR = {
         learningRatePositive: "Insira uma taxa de aprendizado maior que zero.",
         embeddingLearningRateRange:
           "Insira uma taxa de aprendizado do embedding maior que 0 e menor que 1.",
+        cptLoraTargetRequired:
+          "Selecione pelo menos um módulo de projeção, como q_proj. embed_tokens e lm_head treinam junto com o LoRA, não sozinhos.",
         decisionColumnsMissing:
           "Modelos de decisão precisam das colunas state, questions e gold (ou answers). Faltando: {columns}.",
         decisionOwnerOnly:
@@ -5056,6 +5105,8 @@ export const ptBR = {
     sectionBundled: "Incluídas",
     sectionBundledHint: "Vêm com o Unsloth. Somente leitura.",
     linked: "Link",
+    agentOnly: "Somente agente",
+    agentOnlyHint: "user-invocable: false. O modelo pode carregar esta habilidade, mas ela não aparece no menu @.",
     discardTitle: "Descartar as alterações?",
     discardDescription: "As alterações não salvas em {name} serão perdidas.",
     discard: "Descartar",
@@ -5157,7 +5208,7 @@ export const ptBR = {
       auto: "Traduzir ao digitar",
       autoDescription: "Começa automaticamente quando o modelo é carregado.",
       saveHistory: "Salvar histórico",
-      saveHistoryDescription: "Fica guardado apenas neste navegador.",
+      saveHistoryDescription: "Salvo no Unsloth e compartilhado em todos os seus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription: "Veja as instruções exatas enviadas ao modelo.",
       keepNames: "Manter nomes originais",
@@ -5165,14 +5216,14 @@ export const ptBR = {
         "Mostra a grafia original de cada nome depois dele, como डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Não foi salva no histórico: o armazenamento do navegador está cheio.",
+      notSaved: "Não foi salva no histórico.",
       title: "Histórico",
       search: "Buscar no histórico",
       empty: "Suas traduções aparecem aqui.",
       noMatches: "Nenhuma tradução corresponde.",
       clearAll: "Limpar tudo",
       clearTitle: "Limpar o histórico de traduções?",
-      clearDescription: "Isso remove todas as traduções salvas deste navegador.",
+      clearDescription: "Isso remove todas as traduções salvas em todos os seus dispositivos.",
       delete: "Excluir tradução",
       export: "Exportar",
       chatRecent: "Conversar com traduções recentes",
@@ -5272,12 +5323,11 @@ export const ptBR = {
       projectNone: "Nenhum",
       model: "Modelo",
       modelLoaded: "O modelo que estiver carregado",
-      modelOnDevice: "Neste dispositivo",
       modelNote: "Se este modelo não estiver carregado quando a tarefa rodar, o Unsloth pergunta antes.",
       modelNoteAllowed: "Muda para este modelo só enquanto você não usa o Unsloth e depois volta ao que você tinha.",
-      modelEmpty: "Baixe um modelo no Model Hub ou adicione uma conexão para escolher outro.",
       modelMissing: "{model} (não está neste dispositivo)",
       modelIncompatible: "{model} (não oferece suporte a saída de texto)",
+      modelAdapter: "{model} é um adaptador. Escolha o modelo em que você o mesclou ou para o qual o exportou.",
       allowLoad: "Trocar automaticamente quando eu estiver fora",
       allowLoadHint:
         "Quando esta tarefa vence e você não usa o Unsloth há 5 minutos, ela carrega este modelo sem perguntar, executa a tarefa e depois volta para o modelo que você tinha. Se você estiver usando o Unsloth ou treinando nesse momento, a execução é pulada e seu modelo fica como está. Desativado, o Unsloth pergunta antes de carregar.",
@@ -5838,7 +5888,8 @@ export const ptBR = {
     monitor: {
       dragHandleLabel: "Mover o monitor ao vivo. As setas do teclado o deslocam um pouco; clique duplo o redefine.",
       reconnecting: "Reconectando...",
-      resizeHint: "Arraste uma lateral ou um canto para mudar a largura. Clique duas vezes para redefinir.",
+      dragHint: "Arraste para mover. Clique duas vezes para redefinir a posição.",
+      resizeHint: "Arraste uma lateral ou um canto para mudar o tamanho. Clique duas vezes para redefinir.",
     },
   },
   projectsPage: {

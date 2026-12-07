@@ -24,6 +24,13 @@ JSON_FAILURE = {
         "message": "model did not return valid JSON: Expecting ',' delimiter: line 1 column 1177 (char 1176)",
     }
 }
+LLAMA_JSON_FAILURE = {
+    "error": {
+        "type": "server_error",
+        "code": 500,
+        "message": "input is nested more than 64 levels deep",
+    }
+}
 REPORT = "## Findings\n\nThe source confirms the result. [Result](https://example.test/result)"
 
 
@@ -59,14 +66,16 @@ def completion_transport(monkeypatch):
 
 @pytest.mark.parametrize("unused_seed", [True, False], ids = ["continue-plan", "synthesize-evidence"])
 @pytest.mark.parametrize("partial_output", [False, True], ids = ["buffered", "partial-output"])
-def test_provider_json_failure_preserves_research_and_finishes(
-    research_home, monkeypatch, completion_transport, unused_seed, partial_output
+@pytest.mark.parametrize("llama", [False, True], ids = ["provider", "marco-gguf"])
+def test_rejected_json_preserves_research_and_finishes(
+    research_home, monkeypatch, completion_transport, unused_seed, partial_output, llama
 ):
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
     plan = [{"title": "First", "query": "first query"}]
     if unused_seed:
         plan.append({"title": "Second", "query": "second query"})
-    claimed = _claimed_run(supervisor, plan, 2, None)
+    model = "Marco-DeepResearch-8B-Q4_K_M" if llama else "local-model"
+    claimed = _claimed_run(supervisor, plan, 2, None, model = model)
     searches = []
 
     def search(name, arguments, **kwargs):
@@ -78,7 +87,7 @@ def test_provider_json_failure_preserves_research_and_finishes(
     rejected = []
     if partial_output:
         rejected.append(_content('{"action":"search","query":"rejected query"}'))
-    rejected.append(JSON_FAILURE)
+    rejected.append(LLAMA_JSON_FAILURE if llama else JSON_FAILURE)
     completion_transport.install(
         [
             [_content(json.dumps({"action": "search", **plan[0]}))],
@@ -119,8 +128,17 @@ def test_provider_json_failure_preserves_research_and_finishes(
         ("decision", True, {"error": {"code": "server_error", "message": "backend died"}}),
         ("decision", True, {"error": {"code": "401", "message": "Invalid API key"}}),
         ("decision", True, {"error": {"message": JSON_FAILURE["error"]["message"]}}),
+        ("decision", True, LLAMA_JSON_FAILURE),
     ],
-    ids = ["planning", "report", "no-json-mode", "server-error", "auth-error", "message-only"],
+    ids = [
+        "planning",
+        "report",
+        "no-json-mode",
+        "server-error",
+        "auth-error",
+        "message-only",
+        "other-local-model",
+    ],
 )
 def test_other_errors_remain_failures(monkeypatch, completion_transport, phase, json_mode, error):
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))

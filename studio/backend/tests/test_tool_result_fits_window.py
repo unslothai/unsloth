@@ -2104,3 +2104,15 @@ class TestAPruneReadsTheRecordOnce:
         tools._prune_spills(str(root))
 
         assert os.path.exists(oldest)
+
+
+def test_exact_prefix_keeps_an_excerpt_when_token_count_plateaus(monkeypatch):
+    # The tokenizer measured 50 tokens across several successively shorter
+    # prefixes of the HTML file, with 49 tokens left for the excerpt.
+    def count(text, budget):
+        return 50 if len(text) >= 100 else (len(text) + 1) // 2
+
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: count)
+    text = "x" * 128
+    chars = tools._exact_prefix_chars(text, len(text), 49, 8192, floor = 0)
+    assert chars > 0 and count(text[:chars], 49) <= 49

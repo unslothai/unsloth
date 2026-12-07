@@ -4,6 +4,11 @@
 import { normalizeTensorSplit } from "@/hooks/gpu-tensor-split";
 import type { GpuIndexKind } from "@/hooks/use-gpu-info";
 import {
+  type InferenceEngineId,
+  isManagedEngineId,
+  isStackEngine,
+} from "../../../lib/managed-engine.ts";
+import {
   cachedRepoConfigId,
   ggufVariantFromStorageKey,
   isStandaloneGgufPath,
@@ -28,7 +33,7 @@ export interface PerModelConfig {
   engineKvCacheDtype?: "auto" | "fp8";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   /** Default engine only; optional so older blobs parse, and anything but false is the 4-bit default. */
   loadIn4bit?: boolean;
   customContextLength: number | null;
@@ -1178,23 +1183,22 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     partial.specDraftModel.trim().length <= 1024
       ? partial.specDraftModel.trim()
       : null;
+  const engine = isManagedEngineId(partial.engine) ? partial.engine : "auto";
+  const stackOptions = engine === "auto" || isStackEngine(engine);
   return {
-    engineParallelism: partial.engineParallelism === "pipeline" || partial.engineParallelism === "data"
+    engineParallelism: stackOptions && (partial.engineParallelism === "pipeline" || partial.engineParallelism === "data")
       ? partial.engineParallelism : "tensor",
-    enginePrecision: ["bf16", "fp16", "int4", "int8", "fp8"].includes(
+    enginePrecision: stackOptions && ["bf16", "fp16", "int4", "int8", "fp8"].includes(
       partial.enginePrecision ?? "",
     )
       ? partial.enginePrecision
       : "auto",
-    engine:
-      partial.engine === "vllm" || partial.engine === "sglang"
-        ? partial.engine
-        : "auto",
-    engineKvCacheDtype: partial.engineKvCacheDtype === "fp8" ? "fp8" : "auto",
-    engineSeed: normalizeEngineSeed(partial.engineSeed),
-    engineGpuMemoryUtilization: normalizeEngineGpuMemoryUtilization(
-      partial.engineGpuMemoryUtilization,
-    ),
+    engine,
+    engineKvCacheDtype: stackOptions && partial.engineKvCacheDtype === "fp8" ? "fp8" : "auto",
+    engineSeed: stackOptions ? normalizeEngineSeed(partial.engineSeed) : null,
+    engineGpuMemoryUtilization: stackOptions
+      ? normalizeEngineGpuMemoryUtilization(partial.engineGpuMemoryUtilization)
+      : null,
     loadIn4bit: partial.loadIn4bit !== false,
     customContextLength:
       typeof partial.customContextLength === "number" &&

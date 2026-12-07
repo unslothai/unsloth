@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Embedding / lm_head stay whole copies: vLLM's are vocab parallel, a layout tp_native does not share."""
-
 import os
 
 __all__ = [
@@ -78,11 +76,27 @@ def prepare_vllm_tp_views(model, tp_mesh):
     return count
 
 
-def adopt_vllm_tp_views(model, tp_plan, tp_mesh):
+def adopt_vllm_tp_views(
+    model,
+    tp_plan,
+    tp_mesh,
+    vocab_head = None,
+):
     from .tp_native import _PRELOADED, COLWISE, ROWWISE, _weight
 
     tp = tp_mesh.size()
     adopted = set()
+    if vocab_head is not None:
+        # vLLM's ParallelLMHead is unpadded, so rank r holds rows [r * V / tp, (r + 1) * V / tp).
+        weight, _ = _weight(vocab_head)
+        layout = getattr(weight, _VLLM_TP, None)
+        if layout is not None:
+            if layout[0] != 0:
+                raise ValueError(
+                    f"Unsloth: lm_head is vLLM's Shard({layout[0]}) view, not its vocab rows; it cannot alias vLLM's shard."
+                )
+            setattr(weight, _PRELOADED, ("vocab", (layout[1][0],), tp))
+            adopted.add(id(weight))
     for region in tp_plan.regions:
         for proj in region.projs:
             path = f"{region.path}.{proj.name}"
@@ -109,7 +123,8 @@ def adopt_vllm_tp_views(model, tp_plan, tp_mesh):
     if stray:
         raise ValueError(
             f"Unsloth: {stray[:3]} are views of vLLM tensor parallel shards that this tensor parallel plan does not "
-            "shard; the model cannot share vLLM's weights."
+            "shard; the model cannot share vLLM's weights (a vLLM lm_head shard needs the vocab-parallel head: "
+            "UNSLOTH_TP_VOCAB_PARALLEL=1)."
         )
     ADOPTED_VIEWS[0] += len(adopted)
     if os.environ.get("UNSLOTH_VLLM_TP_DEBUG", "0") == "1":

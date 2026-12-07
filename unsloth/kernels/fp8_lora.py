@@ -970,9 +970,27 @@ class _Fp8FrozenLinear(torch.autograd.Function):
         return dx.view(*shape[:-1], dx.shape[-1]), None, None, None, None, None
 
 
+def _autocast_dtype_for(x):
+    """The dtype autocast casts `x` to here (fp32 / fp16 / bf16 inputs only, as aten does), else None."""
+    if x.dtype not in (torch.float32, torch.float16, torch.bfloat16):
+        return None
+    device = x.device.type
+    try:
+        if not torch.is_autocast_enabled(device):
+            return None
+        return torch.get_autocast_dtype(device)
+    except TypeError:  # torch < 2.4: no device argument
+        if device == "cpu":
+            return torch.get_autocast_cpu_dtype() if torch.is_autocast_cpu_enabled() else None
+        return torch.get_autocast_gpu_dtype() if torch.is_autocast_enabled() else None
+
+
 def _fp8_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    dtype = _autocast_dtype_for(x)  # what F.linear would compute in, at any row count
+    if dtype is not None and x.dtype != dtype:
+        x = x.to(dtype)
     if state is None or weight.requires_grad or not state._use_fp8(x.reshape(-1, x.shape[-1])):
         _count("fwd_16bit")
         if state is not None and state.offloaded:
