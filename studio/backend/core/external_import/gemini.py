@@ -105,7 +105,11 @@ def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
         elif "sessionId" in record:
             meta.update(record)
         elif record.get("id") is not None:
-            messages[str(record["id"])] = record
+            key = str(record["id"])
+            if key in messages and messages[key] != record:
+                ids = list(messages)
+                rewrite(set(ids[: ids.index(key)]))
+            messages[key] = record
     return meta, list(messages.values()), rewrites, kept
 
 

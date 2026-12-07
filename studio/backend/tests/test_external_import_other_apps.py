@@ -4,6 +4,8 @@
 import json
 import sqlite3
 
+import pytest
+
 import storage.studio_db as studio_db
 from core.external_import import dsh, gemini, jan, lmstudio, ollama, pi, run_import, thread_id_for
 
@@ -280,12 +282,19 @@ def test_gemini_reimport_picks_up_a_rewound_answer(monkeypatch, tmp_path):
     assert {"New answer", "More", "Done"} <= set(_imported(gemini.SOURCE, _GEMINI_SID))
 
 
-def test_gemini_reimport_picks_up_a_patched_answer(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"$patch": {"id": "g1", "content": "Complete answer"}},
+        _turn("g1", "gemini", "Complete answer"),
+    ],
+)
+def test_gemini_reimport_picks_up_a_completed_answer(monkeypatch, tmp_path, update):
     path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
     records = [_GEMINI_HEAD, _turn("u1", "user", "Hi"), _turn("g1", "gemini", "Partial")]
     _write(path, records)
     run_import(gemini.SOURCE)
-    _write(path, [*records, {"$patch": {"id": "g1", "content": "Complete answer"}}])
+    _write(path, [*records, update])
     texts = _imported(gemini.SOURCE, _GEMINI_SID)
     assert "Complete answer" in texts and "Partial" not in texts
 
