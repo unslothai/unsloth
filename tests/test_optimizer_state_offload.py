@@ -506,7 +506,7 @@ def _bf16_adamw():
     return module
 
 
-@pytest.mark.skipif(not has_real_cuda_or_xpu(), reason = "needs CUDA or XPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "AdamWBF16 runs on CUDA only")
 def test_bf16_adamw_load_state_dict_keeps_state_on_host():
     pytest.importorskip("triton")
     module = _module()
