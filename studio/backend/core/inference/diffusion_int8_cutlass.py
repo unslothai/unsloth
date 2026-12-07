@@ -1139,7 +1139,7 @@ def race(
         elif sustained_for(m) and quick_decides(m, timing, top, base_name, index):
             info = {"sustained": False, "quick": True}
         elif sustained_for(m):
-            if quick_on():
+            if quick_on() and m < _HUGE_M:
                 # ~2 s of back-to-back timing for a win under ``_QUICK_WIN`` (twice that with the paired pass): a
                 # deferred unit prices it first
                 base_us = timing.get(base_name) or 0.0

@@ -232,6 +232,7 @@ class _Job:
         "credit",
         "rate",
         "price_noted",
+        "charged",
     )
 
     def __init__(
@@ -261,6 +262,7 @@ class _Job:
         self.credit = 0.0
         self.rate = 0.0
         self.price_noted = False
+        self.charged = False  # the worker charged the credit for a paid unit a render waited for
         self.owner = owner
         self.drain = drain
         # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
@@ -717,9 +719,10 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             ):
                 paced_waited = True
                 _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
-            if paced.rate > 0 and paced_waited:
+            if paced.rate > 0 and paced_waited and not paced.charged:
                 # the renders' credit pays for this wait (``_UnitStop.price``)
                 paced.credit -= time.perf_counter() - entered
+            paced.charged = False
         if job is not None:
             # still idle to the race: its units run on and do not give way until it ends or the budget does
             job.waited = True
@@ -733,8 +736,7 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             ):
                 first_waited = True
                 _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
-            if job.rate > 0 and first_waited:
-                job.credit -= time.perf_counter() - entered
+            job.charged = False
         _STATE["waiting"] -= 1
         _STATE["active"] += 1
         # an idle-spell unit in flight stops at its next timing check (``unit_stop``); a quota unit runs to the end
@@ -1116,6 +1118,8 @@ def _idle_left() -> Optional[float]:
     if any(_live_eager(job) for job in _JOBS.values()):
         # an eager job runs as soon as a render ended (a yielded unit retries after ``_RETRY_S``)
         return max(0.0, _STATE["retry_at"] - time.perf_counter())
+    if _STATE["waiting"]:
+        return None  # a render is about to start: nothing of an idle spell runs
     since = time.perf_counter() - (_STATE["last_end"] or 0.0)
     left = max(0.0, idle_seconds() - since)
     if left and _STATE["quota"] > 0 and _drain_jobs():
@@ -1161,7 +1165,10 @@ def _worker() -> None:
                     not (_STATE["drain"] or trickle)
                     and not _JOBS[key].eager
                     and _eager_ready()
-                    and time.perf_counter() - (_STATE["last_end"] or 0.0) < idle_seconds()
+                    and (
+                        _STATE["waiting"]
+                        or time.perf_counter() - (_STATE["last_end"] or 0.0) < idle_seconds()
+                    )
                 ):
                     # inside the idle threshold only an eager job may run
                     key = next(k for k, j in _JOBS.items() if _live_eager(j))
@@ -1244,7 +1251,10 @@ def _worker() -> None:
                     elif result is not False:
                         job.gave_way = 0
                         job.finished += 1
-                        job.priced.pop(unit, None)
+                        if job.priced.pop(unit, None) and _STATE["waiting"]:
+                            # charged now, before this thread picks the next unit on the same credit
+                            job.credit -= took
+                            job.charged = True
                 if not job.cancelled:
                     if result is False and priced_now:
                         # put off at its price: the job's other units run first, between renders as before

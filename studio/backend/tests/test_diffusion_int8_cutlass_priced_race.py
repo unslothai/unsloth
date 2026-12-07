@@ -113,6 +113,9 @@ def test_wide_wins_load_time_races_and_huge_points_never_ask(monkeypatch):
         _race(max(cut._RACE_M))
     with cut.quick_scope(), price:
         _race(min(cut._RACE_M))  # never sustained below 1024 rows
+    _race_env(monkeypatch, THIN)
+    with cut.quick_scope(), price:
+        _race(cut._RACE_M_HUGE)  # paced as a 16384-row unit, never priced
     assert asked == []
 
 
@@ -319,3 +322,66 @@ def test_priced_points_never_skip_to_the_first_wait_once_paid():
     ), waits  # one point per wait, never the whole first-wait budget
     credit = 0.08 * RENDER * len(got)
     assert sum(waits[1:]) <= credit + 0.05 + 0.06, (sum(waits[1:]), credit)
+
+
+def test_a_paid_point_is_charged_before_the_next_priced_point_starts():
+    """The worker charges a paid point a render waited for before it picks the next unit: no priced point starts on
+    credit already spent, only to give way to the render that paid for the first."""
+    starts: list = []
+    log: list = []
+    units = _units(4, 0.02, 0.15, 0.08, log)
+
+    def counted(i, fn):
+        def run():
+            starts.append(i)
+            return fn()
+
+        return run
+
+    defer.schedule(
+        0,
+        [counted(i, u) for i, u in enumerate(units)],
+        None,
+        before = lambda: True,
+        after = lambda: None,
+        owner = "a",
+    )
+    assert defer.eager(0, "a")
+    for _ in range(40):
+        _client(1, RENDER, 0.01)
+        if len(log) >= 2:
+            break
+    assert len(log) >= 2
+    assert len(starts) == 4 + len(
+        log
+    ), starts  # each shape priced once, then one run per paid point
+
+
+def test_no_idle_unit_runs_while_a_render_finishes_its_first_wait(monkeypatch):
+    """The first wait (4 s by default) outlasts the idle threshold (2 s): a unit priced out during it is not started
+    again before that render begins."""
+    monkeypatch.setenv(defer.IDLE_ENV, "0.10")
+    starts: list = []
+    log: list = []
+    units = _units(3, 0.06, 0.22, 0.05, log)
+
+    def counted(i, fn):
+        def run():
+            starts.append(i)
+            return fn()
+
+        return run
+
+    defer.schedule(
+        0,
+        [counted(i, u) for i, u in enumerate(units)],
+        None,
+        before = lambda: True,
+        after = lambda: None,
+        owner = "a",
+    )
+    assert defer.eager(0, "a")
+    _client(1, 0.04, 0.01)
+    defer.render_begin()
+    assert starts == [0, 1, 2] and defer.status()["yields"] == 0, starts
+    defer.render_end()
