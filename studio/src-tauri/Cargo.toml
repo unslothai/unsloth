@@ -35,7 +35,7 @@ dirs = "7"
 regex = "1"
 url = "2"
 open = "5"
-process-wrap = { version = "10", features = ["std"] }
+process-wrap = { version = "11", features = ["std"] }
 strip-ansi-escapes = "0.2"
 tauri-plugin-opener = "2.5.4"
 tauri-plugin-updater = "2"

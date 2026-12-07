@@ -56,6 +56,7 @@ from routes.provider_credentials import current_credential_write, require_ui_ses
 
 from storage import credential_secrets
 from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
+from core.inference.engine_specs import EngineChoice
 from core.rag.config import (
     default_gguf_repo,
     effective_gguf_repo_for_embedding_model,
@@ -1197,7 +1198,7 @@ class ModelOverridePayload(BaseModel):
     model_id: str = Field(..., min_length = 1, max_length = MAX_MODEL_OVERRIDE_KEY_LEN)
     engine_parallelism: Optional[Literal["tensor", "pipeline", "data"]] = None
     engine_precision: Optional[Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"]] = None
-    engine: Optional[Literal["auto", "vllm", "sglang"]] = None
+    engine: Optional[EngineChoice] = None
     engine_kv_cache_dtype: Optional[Literal["auto", "fp8"]] = None
     engine_seed: Optional[int] = Field(default = None, ge = 0, le = 2**31 - 1)
     engine_gpu_memory_utilization: Optional[float] = Field(default = None, ge = 0.05, le = 0.99)
@@ -5602,6 +5603,13 @@ class TranslatePrefsPayload(BaseModel):
     customModel: Optional[TranslateCustomModelPayload] = None
 
 
+class GlobalSystemPromptPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    systemPrompt: Optional[str] = None
+    systemVariables: Optional[str] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -5611,6 +5619,7 @@ class ClientPreferencesPayload(BaseModel):
     timeFormat: Optional[Literal["system", "12h", "24h"]] = None
     spellcheck: Optional[bool] = None
     translate: Optional[TranslatePrefsPayload] = None
+    globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):
@@ -5635,8 +5644,13 @@ def get_client_preferences_settings(
 
 @_account_settings_router.put("/client-preferences", response_model = ClientPreferencesResponse)
 def update_client_preferences_settings(
-    payload: ClientPreferencesPayload, current_subject: str = Depends(get_current_subject)
+    payload: ClientPreferencesPayload,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> ClientPreferencesResponse:
+    # Chats and scheduled runs read this prompt: a remote key must not be able to plant it.
+    if payload.globalSystemPrompt is not None:
+        require_ui_session(via_api_key)
     changes = payload.model_dump(exclude_none = True)
     return _client_preferences_response(update_client_preferences(changes))
 

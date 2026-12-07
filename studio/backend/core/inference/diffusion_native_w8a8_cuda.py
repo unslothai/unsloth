@@ -7,7 +7,6 @@ K] amax pass and a quantise pass. Codes and scales equal the Linear's own ``_rot
 bit for bit (probed per card; a miss keeps the stock maths). The int8 GEMM and its fp32 epilogue stay the Linear's own
 (cuBLAS ``_int_mm``; Inductor fuses the epilogue into the consumer), so only the act quant changes.
 
-Only a compiled (traced) forward takes it: an uncompiled denoiser keeps its compiled ``_w8a8_rows`` function, unchanged.
 Every offloaded int8 video DiT read as native Linears (LTX-2.x, Wan, HunyuanVideo-1.5) and every resident one built
 that way goes through it, streamed or resident. An opaque custom op, so calls on one input can share one quant.
 UNSLOTH_NATIVE_INT8_ROTQ=0 disables (so do the int8 rotation kernels' own switches, UNSLOTH_DIFFUSION_INT8_ROTQUANT=0
@@ -18,6 +17,7 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 NATIVE_ROTQ_ENV = "UNSLOTH_NATIVE_INT8_ROTQ"
 # Inductor post-grad pass: Linears reading one input (Q / K / V) share one fused quant. =0 keeps one per Linear.
@@ -69,6 +69,102 @@ def disabled() -> bool:
         return rotquant_mode() == "off"
     except Exception:  # noqa: BLE001
         return True
+
+
+NATIVE_EAGER_ENV = "UNSLOTH_NATIVE_INT8_EAGER"
+
+
+def eager_disabled() -> bool:
+    raw = (os.environ.get(NATIVE_EAGER_ENV) or "").strip().lower()
+    return raw in ("0", "off", "false", "no") or disabled()
+
+
+def eager_ready(index: Any) -> bool:
+    """Whether the fused rotation + act quant probed good on card ``index``; never traced."""
+    if index not in _STATE["devices"]:
+        declined = _STATE.setdefault("eager_declined", set())
+        if index is None or index in declined:
+            return False
+        import torch
+
+        if _capturing(index):
+            return False
+        # A first-use probe never runs under inference_mode (its cached Hadamard would be an inference tensor).
+        with torch.inference_mode(False):
+            prepare(torch.device("cuda", index))
+        if index not in _STATE["devices"]:
+            declined.add(
+                index
+            )  # switched off, ROCm or no CUDA: prepare probed nothing, so never ask per call
+            return False
+    return bool(_STATE["on"].get(index)) and index in _STATE["tiles"]
+
+
+def eager_route_ready(ordinal: Optional[int] = None) -> bool:
+    """Card ``ordinal`` (current when None) runs uncompiled native W8A8 Linears on the full eager route: the fused
+    rotation + act quant and the fused-dequant GEMM, both probed bit-exact there (probes now if unseen). AUTO reads it
+    before a Low VRAM load that cannot compile; never raises."""
+    # cached probe verdicts outlive a kill switch set after them: read this load's switches as the layers will
+    if eager_disabled() or not all(load_switches()):
+        return False
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        index = int(ordinal) if ordinal is not None else int(torch.cuda.current_device())
+        if _capturing(index):
+            return False
+        with torch.inference_mode(False):
+            if not prepare(torch.device("cuda", index)):
+                return False
+        return gemm_enabled_for(index) and index in _STATE["tiles"]
+    except Exception:  # noqa: BLE001 - unknown keeps AUTO's bf16
+        return False
+
+
+def eager_shape_warm(key: tuple) -> bool:
+    """Declines a shape first seen inside a CUDA graph capture: a capture never JIT-compiles a kernel."""
+    seen = _STATE.setdefault("eager_seen", set())
+    if key in seen:
+        return True
+    if _capturing(key[0]):
+        return False
+    seen.add(key)
+    return True
+
+
+def _capturing(index: Any) -> bool:
+    """Capture state of the operand card's current stream (the launches run under ``torch.cuda.device(index)``)."""
+    import torch
+
+    if not torch.cuda.is_available() or index == torch.cuda.current_device():
+        return torch.cuda.is_current_stream_capturing()
+    with torch.cuda.device(index):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def eager_traced() -> bool:
+    """jit.trace, make_fx / fake tensors or a function mode: none of them sees a raw kernel launch."""
+    import torch
+
+    from .diffusion_fp8_row_quant import _modes
+
+    return bool(torch.jit.is_tracing()) or _modes()
+
+
+def eager_note(index: Any, gemm_on: bool) -> None:
+    logged = _STATE.setdefault("eager_logged", set())
+    if index in logged:
+        return
+    logged.add(index)
+    _log().info(
+        "diffusion.native_rotq: uncompiled int8 W8A8 Linears on cuda:%s launch the fused rotation + act quant%s "
+        "directly (%s=0 keeps the stock eager maths)",
+        index,
+        " and the fused-dequant GEMM" if gemm_on else " (cuBLAS _int_mm + epilogue)",
+        NATIVE_EAGER_ENV,
+    )
 
 
 def fold_enabled(kind: str) -> bool:
@@ -400,7 +496,7 @@ def prepare(device: Any = None) -> bool:
             index = (
                 int(device.index) if device.index is not None else int(torch.cuda.current_device())
             )
-        if torch.compiler.is_compiling() or torch.cuda.is_current_stream_capturing():
+        if _thread_compiling() or torch.cuda.is_current_stream_capturing():
             return bool(_STATE["on"].get(index, False))
     except Exception:  # noqa: BLE001
         return False
@@ -498,10 +594,13 @@ def load_switches() -> tuple:
 
 def _set_load_switches(transformer: Any) -> None:
     from .diffusion_native_quant import is_native_linear
+
     rotq_on, gemm_on = load_switches()
+    eager_on = not eager_disabled()
     for m in transformer.modules():
         if is_native_linear(m):
             m._cuda_rotq_load, m._cuda_gemm_load = rotq_on, gemm_on
+            m._cuda_eager_load = eager_on
 
 
 def gemm_shape_ok(in_features: int, out_features: int) -> bool:
@@ -559,6 +658,8 @@ def _gemm_launch(
     tokens: int = 1,
     act: int = 0,
 ) -> Any:
+    import torch
+
     from . import diffusion_int8_gemm as g8
 
     _STATE["gemm_calls"] = _STATE.get("gemm_calls", 0) + 1
@@ -572,6 +673,7 @@ def _gemm_launch(
         and wq.stride(-1) == 1
         and g8._aligned(xq, wq)
         and xq.shape[0] >= g8._MIN_ROWS
+        and (bias is None or bias.stride(-1) == 1)  # the kernel reads bias[col] unstrided
         and (not res or _STATE["res"].get(index))
         and (not act or _STATE["act"].get(index))
     ):
@@ -595,6 +697,8 @@ def _gemm_launch(
             if act:
                 _STATE["act_calls"] = _STATE.get("act_calls", 0) + 1
             return g8._launch(xq, wq, xs, ws, bias, cfg, native = True, act = act)
+        except torch.cuda.OutOfMemoryError:
+            raise  # an unchunked reference retry would need more, and the card's verdict stands
         except Exception as exc:  # noqa: BLE001 - this card keeps cuBLAS from here on
             _STATE["gemm"][index] = False
             _log().warning(
@@ -720,7 +824,9 @@ def _gemm_probe(index: int) -> Optional[str]:
     if cfg is None:
         return "no fused-dequant GEMM tile on this card (int8 GEMM gate)"
     _STATE["gemm_cfg"][index] = cfg
-    _STATE["gemm"][index] = True  # _gemm_tile reads it; reset by the caller on a miss
+    # _gemm_tile reads it; reset by the caller on a miss. Uncompiled forwards wait for the verdict (``gemm_probing``).
+    _STATE.setdefault("gemm_probing", set()).add(index)
+    _STATE["gemm"][index] = True
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(9)
     cases = []
@@ -840,6 +946,7 @@ def prepare_gemm(index: int) -> bool:
         except Exception as exc:  # noqa: BLE001
             why = f"{type(exc).__name__}: {str(exc)[:200]}"
         _STATE["gemm"][index] = why is None
+        _STATE.get("gemm_probing", set()).discard(index)
         if why is None:
             _STATE["gemm_op"] = _gemm_op()
             if fold_enabled("residual") and _gemm_res_op() is not None and _res_probe(index):

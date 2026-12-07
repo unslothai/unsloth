@@ -131,6 +131,10 @@ export const ko = {
     removeFromMessage: "메시지에서 제거",
   },
   browser: {
+    lanGrant: {
+      title: "이 사설 네트워크 사이트를 허용할까요?",
+      description: "브라우저 사용이 이 탭에서 {origin}을(를) 읽고 조작할 수 있습니다. 사이트를 떠나거나 탭을 닫으면 접근이 종료됩니다.",
+    },
     drafts: {
       title: "입력한 텍스트가 있는 페이지를 종료할까요?",
       description: "채팅의 응답성을 유지하기 위해 입력한 텍스트가 있는 숨겨진 페이지는 세 개까지만 계속 실행됩니다. 계속하면 {pages} 페이지가 종료되며 저장하지 않은 텍스트가 사라질 수 있습니다. 취소하면 이전 탭으로 돌아갑니다.",
@@ -1414,7 +1418,7 @@ export const ko = {
       apiKeys: "API",
       remoteLan: "원격 및 LAN",
       about: "정보",
-      data: "데이터",
+      data: "데이터 및 보관함",
       knowledge: "지식",
       agents: "에이전트",
       debugging: "로그",
@@ -2837,6 +2841,14 @@ export const ko = {
         autoOpenDescription: "API 트래픽이 들어오면 작은 패널을 엽니다.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "스왑",
+        cpuHint: "모든 코어의 프로세서 부하입니다.",
+        ramHint: "전체 중 사용 중인 시스템 메모리입니다.",
+        swapHint: "RAM이 부족해 디스크로 옮겨진 메모리입니다. 많이 쓰이면 모델이 느려집니다.",
+        vramHint: "전체 중 사용 중인 GPU 메모리입니다.",
+        gpuLoadHint: "GPU가 얼마나 바쁜지 나타냅니다.",
+        temperatureHint: "GPU 온도입니다. 너무 뜨거워지면 카드가 느려집니다.",
+        powerHint: "한도 대비 GPU가 쓰는 전력입니다.",
         disk: "디스크",
         modelsDisk: "모델 디스크",
         vram: "VRAM",
@@ -3622,7 +3634,7 @@ export const ko = {
         deleteArchivedWarning: "보관된 채팅 {count}개와 메시지가 영구적으로 삭제됩니다. 이 작업은 취소할 수 없습니다.",
         deleting: "삭제 중...",
       },
-      title: "데이터",
+      title: "데이터 및 보관함",
       backToData: "데이터로 돌아가기",
       exportFailed: "채팅을 내보내지 못했습니다",
       description:
@@ -4310,7 +4322,8 @@ export const ko = {
       reasonInvalidHubId:
         "유효한 Hugging Face 모델 ID를 입력하세요. 형식은 repo 또는 owner/repo이며, 마침표나 하이픈을 연속으로 쓸 수 없고 .git 접미사를 붙일 수 없습니다(각 부분 최대 96자).",
       reasonEmptyId: "모델 ID 또는 로컬 모델 경로를 입력하세요.",
-      reasonGguf: "GGUF 모델은 학습에 사용할 수 없습니다.",
+      reasonGguf: "이 기기에 이미 다운로드된 GGUF만 학습할 수 있습니다. 먼저 채팅에서 다운로드하세요.",
+      reasonGgufNeedsLora: "GGUF로 학습하면 GGUF 자체 가중치 위에서 LoRA를 학습합니다. 학습 방법으로 LoRA를 선택하세요.",
       reasonAdapter:
         "어댑터 출력은 기본 학습 모델로 사용할 수 없습니다.",
       reasonNotTrainable: "기기에 있는 이 모델은 학습할 수 없습니다.",
@@ -4622,7 +4635,7 @@ export const ko = {
       memory: "메모리",
       optimizer: "옵티마이저",
       optimizerTooltip:
-        "최적화 알고리즘입니다. 8비트 변형은 메모리 사용량을 줄입니다. 비전 모델에는 Fused가 권장됩니다.",
+        "최적화 알고리즘입니다. 8비트 변형은 메모리 사용량을 줄입니다. 비전 모델에는 Fused가 권장됩니다. Lion과 AdEMAMix는 보통 AdamW보다 낮은 학습률이 필요합니다.",
       optimizerTooltipMlx:
         "최적화 알고리즘입니다. 기본값은 AdamW입니다. Lion은 메모리를 적게 사용하지만 일반적으로 더 낮은 학습률이 필요합니다.",
       lrScheduler: "LR 스케줄러",
@@ -4631,10 +4644,18 @@ export const ko = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4670,6 +4691,20 @@ export const ko = {
       offloadLayersTooltip: "디코더 레이어를 시스템 RAM에 두고 각 레이어를 실행 직전에 GPU로 전송해, VRAM보다 큰 모델을 LoRA로 학습합니다. 자동은 필요한 만큼만, 숫자는 정확히 그만큼 오프로드합니다. 그래디언트 체크포인팅이 필요합니다.",
       offloadOff: "끄기",
       offloadAuto: "자동",
+      ggufInt8Base: "GGUF int8 베이스",
+      ggufInt8BaseTooltip: "GGUF 파일에서 LoRA: 고정된 베이스 가중치를 int8로 실행해 학습을 빠르게 합니다. GPU가 하나면 학습 중 GGUF 가중치를 시스템 RAM으로 옮기므로 GPU에는 그 대신 가중치당 약 1바이트만 남습니다. GPU가 여러 개이거나 여유 RAM이 부족하면 가중치당 약 1바이트의 VRAM을 추가로 사용합니다. 자동은 더 빠르게 측정되었고 복사본이 여유 VRAM에 들어가는 경우 켭니다.",
+      ggufInt8On: "켜기",
+      loraBasePrecision: "LoRA 베이스 정밀도",
+      loraBasePrecisionTooltip: "16비트 모델을 불러오는 동안 고정된 베이스 가중치를 4비트 QLoRA 대신 양자화합니다. FP8 LoRA는 16비트 베이스를 유지하고 행렬 곱을 FP8로 실행합니다 (NVIDIA L4 / RTX 40 이상). FP8과 FP8 block은 가중치를 FP8로 저장합니다 (H100 이상). NVFP4와 MXFP4는 4비트로 저장합니다. LoRA 전용이며 QAT를 끕니다.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "양자화 인식 학습: 학습 중에 이 양자화 형식을 모사해 그 형식으로 내보낸 뒤에도 모델이 정확하게 유지되도록 합니다. 16비트 베이스에서 학습하므로 QLoRA보다 VRAM을 더 씁니다.",
+      fullFinetuningPrecision: "전체 파인튜닝 정밀도",
+      fullFinetuningPrecisionTooltip: "전체 파인튜닝 전용입니다. INT8은 선형 레이어 행렬 곱의 대부분을 16비트 대신 INT8로 실행합니다. 가중치, 옵티마이저, 저장되는 모델은 16비트로 유지되며 메모리 사용량은 변하지 않습니다. RTX 3090과 RTX 5090에서 스텝당 약 1.3배 빠르고 평가 손실 차이는 약 0.2% 이내로 측정되었습니다. 다른 GPU는 아직 측정되지 않았습니다. RTX 30처럼 FP8이 없는 GPU에서 가장 유용합니다. NVIDIA 전용이며 QAT를 끕니다.",
+      precisionDefault: "기본값",
+      offloadOptimizerState: "옵티마이저 상태 오프로드",
+      offloadOptimizerStateTooltip: "옵티마이저 상태를 시스템 RAM에 두고 각 스텝마다 GPU로 전송합니다. 옵티마이저가 쓰는 VRAM 대부분을 확보하며, 특히 전체 파인튜닝에서 효과가 큽니다. 시스템 RAM을 더 사용하고 각 스텝이 조금 느려집니다.",
+      asyncCheckpoint: "체크포인트 백그라운드 저장",
+      asyncCheckpointTooltip: "학습을 계속하면서 체크포인트를 백그라운드에서 기록하므로 저장할 때마다 학습이 잠깐만 멈춥니다. 복사본을 위해 시스템 RAM을 추가로 사용합니다. FSDP2, 텐서, 파이프라인, 전문가 병렬 실행은 평소대로 저장하며 이 설정을 거부합니다.",
       offloadCount: "개수",
       offloadVramBudget: "VRAM 예산 (GiB)",
       offloadVramBudgetTooltip: "이 학습이 쓸 수 있는 최대 VRAM입니다. 자동은 그 안에 맞도록 레이어를 오프로드하고, 두 학습이 카드 하나를 나눠 쓸 수 있습니다. 비우면 카드 전체를 씁니다.",
@@ -4747,6 +4782,8 @@ export const ko = {
         learningRatePositive: "0보다 큰 학습률을 입력하세요.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        cptLoraTargetRequired:
+          "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:
           "판단 모델에는 state, questions, gold(또는 answers) 열이 필요합니다. 누락된 열: {columns}",
         decisionOwnerOnly:
@@ -5026,6 +5063,8 @@ export const ko = {
     sectionBundled: "기본 제공",
     sectionBundledHint: "Unsloth와 함께 제공됩니다. 읽기 전용입니다.",
     linked: "링크",
+    agentOnly: "에이전트 전용",
+    agentOnlyHint: "user-invocable: false. 모델은 이 스킬을 불러올 수 있지만 @ 메뉴에는 표시되지 않습니다.",
     discardTitle: "변경 사항을 버릴까요?",
     discardDescription: "{name}의 저장되지 않은 변경 사항이 사라집니다.",
     discard: "버리기",
@@ -5242,12 +5281,11 @@ export const ko = {
       projectNone: "없음",
       model: "모델",
       modelLoaded: "로드되어 있는 모델",
-      modelOnDevice: "이 기기",
       modelNote: "작업 실행 시 이 모델이 로드되어 있지 않으면 먼저 묻습니다.",
       modelNoteAllowed: "Unsloth를 사용하지 않는 동안에만 이 모델로 전환하고, 끝나면 원래 모델로 돌아갑니다.",
-      modelEmpty: "다른 모델을 고르려면 Model Hub에서 모델을 다운로드하거나 연결을 추가하세요.",
       modelMissing: "{model} (이 기기에 없음)",
       modelIncompatible: "{model} (텍스트 출력 미지원)",
+      modelAdapter: "{model}은(는) 어댑터입니다. 병합하거나 내보낸 모델을 선택하세요.",
       allowLoad: "자리를 비우면 자동으로 전환",
       allowLoadHint:
         "이 작업 시간이 되었고 5분 동안 Unsloth를 사용하지 않았다면, 묻지 않고 이 모델을 로드해 작업을 실행한 뒤 원래 모델로 되돌립니다. 그때 Unsloth를 사용 중이거나 학습 중이면 실행을 건너뛰고 모델은 그대로 둡니다. 끄면 로드하기 전에 Unsloth가 묻습니다.",
@@ -5808,7 +5846,8 @@ export const ko = {
     monitor: {
       dragHandleLabel: "실시간 모니터를 이동합니다. 방향키로 조금씩 움직이고, 더블클릭하면 위치가 초기화됩니다.",
       reconnecting: "다시 연결하는 중...",
-      resizeHint: "옆면이나 모서리를 끌어 너비를 조절하세요. 두 번 클릭하면 초기화됩니다.",
+      dragHint: "끌어서 이동하세요. 두 번 클릭하면 위치가 초기화됩니다.",
+      resizeHint: "옆면이나 모서리를 끌어 크기를 조절하세요. 두 번 클릭하면 초기화됩니다.",
     },
   },
   projectsPage: {

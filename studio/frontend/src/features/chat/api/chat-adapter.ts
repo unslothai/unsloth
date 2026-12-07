@@ -25,7 +25,8 @@ import {
   committedMlxServerTuningState,
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
-import { authFetch, getAuthToken } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
 import { withSandboxAttachmentPaths } from "../sandbox-attachments";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
@@ -134,6 +135,7 @@ import {
 import { parseParamCountB } from "@/lib/model-size";
 import { createLoadingToastIcon, toast } from "@/lib/toast";
 import { notifyPromptQueueRunFailed } from "../utils/prompt-queue-boundary";
+import { systemPromptClock } from "../utils/system-prompt-clock";
 import {
   providerCompactionConnectionKey,
   providerCompactionForTarget,
@@ -173,9 +175,9 @@ import {
 } from "../utils/deep-research-handoff";
 import {
   consumeQueuedChatRunSettings,
-  shouldPersistRunModel,
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
+import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -814,19 +816,19 @@ function stringifyTemplateValue(value: unknown): string {
 }
 
 /** Read at send time, so a Settings edit applies to the next request of every chat and model. */
-function resolveGlobalSystemPrompt(): string {
+function resolveGlobalSystemPrompt(now: Date): string {
   const { systemPrompt, systemVariables } = useGlobalSystemPromptStore.getState();
-  return resolveSystemPromptVariables(systemPrompt, systemVariables);
+  return resolveSystemPromptVariables(systemPrompt, systemVariables, now);
 }
 
 function resolveSystemPromptVariables(
   prompt: string,
   customVariablesRaw: string,
+  now: Date,
 ): string {
   if (!prompt) {
     return prompt;
   }
-  const now = new Date();
   const localDate = formatLocalDate(now);
   const localTime = formatLocalTime(now);
   const systemVariables: Record<string, string> = {
@@ -2323,6 +2325,7 @@ export async function buildLocalTokenCountHistory(
     .filter((message): message is NonNullable<typeof message> =>
       Boolean(message),
     );
+  const clock = systemPromptClock(threadId);
   const safeSystemPrompt =
     typeof params.systemPrompt === "string"
       ? resolveSystemPromptVariables(
@@ -2330,6 +2333,7 @@ export async function buildLocalTokenCountHistory(
           typeof params.systemVariables === "string"
             ? params.systemVariables
             : "",
+          clock,
         )
       : "";
   const projectId = await resolveProjectId(threadId);
@@ -2340,7 +2344,7 @@ export async function buildLocalTokenCountHistory(
   const combinedSystemPrompt = composeChatInstructions({
     agentsMd,
     projectInstructions,
-    globalSystemPrompt: resolveGlobalSystemPrompt(),
+    globalSystemPrompt: resolveGlobalSystemPrompt(clock),
     systemPrompt: safeSystemPrompt,
   });
   if (combinedSystemPrompt) {
@@ -2618,11 +2622,13 @@ export async function resolveChatInstructions(
   // AGENTS.md and the global prompt go only to the model, never into copies or exports.
   opts?: { agentsMd?: boolean },
 ): Promise<string> {
+  const clock = systemPromptClock(threadId);
   const safeSystemPrompt =
     typeof systemPrompt === "string"
       ? resolveSystemPromptVariables(
           systemPrompt,
           typeof systemVariables === "string" ? systemVariables : "",
+          clock,
         )
       : "";
   const projectId = await resolveProjectId(threadId, readThreadRecord);
@@ -2634,7 +2640,7 @@ export async function resolveChatInstructions(
   return composeChatInstructions({
     agentsMd,
     projectInstructions,
-    globalSystemPrompt: opts?.agentsMd ? resolveGlobalSystemPrompt() : "",
+    globalSystemPrompt: opts?.agentsMd ? resolveGlobalSystemPrompt(clock) : "",
     systemPrompt: safeSystemPrompt,
   });
 }
@@ -4781,6 +4787,9 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
+      // Before the first await: a pick made while this send is admitted is newer than its model.
+      const runModelIntentAtStart = persistChatModelSelection.intent();
+      const authEpoch = getAuthSessionEpoch();
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -4836,6 +4845,9 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
+      const runModelIntent =
+        queuedRunSettings?.modelIntent ?? runModelIntentAtStart;
+      let runModelPersisted = false;
       // A snapshot queued before its model resolved holds pre-load sampling: take the load's for keys neither the preset nor the chat owned.
       const queuedEmptyModelSampling = (
         live: ChatRuntimeState,
@@ -4880,21 +4892,16 @@ export function createOpenAIStreamAdapter(
         modelId: string,
         modelGgufVariant: string | null,
       ) => {
-        if (!resolvedThreadId || !modelId) {
+        if (!resolvedThreadId || !modelId || runModelPersisted) {
           return;
         }
-        try {
-          const storedThread = await readThreadRecord?.();
-          if (!shouldPersistRunModel(storedThread, modelId, modelGgufVariant)) {
-            return;
-          }
-          await updateStoredChatThread(resolvedThreadId, {
-            modelId,
-            modelGgufVariant,
-          });
-        } catch {
-          // Only what the chat offers back on reopen.
-        }
+        runModelPersisted = true;
+        await persistChatModelSelection(
+          resolvedThreadId,
+          modelId,
+          modelGgufVariant,
+          runModelIntent,
+        );
       };
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };
@@ -5583,6 +5590,7 @@ export function createOpenAIStreamAdapter(
         ? providerModelTakesMcpImages(
             externalProvider?.providerType,
             externalSelection?.modelId,
+            externalProvider ?? undefined,
           )
         : localTargetReadsImages(runtime);
       // A non-GGUF local target renders replayed pictures as markers, so bound the upload accordingly.
@@ -8203,6 +8211,9 @@ export function createOpenAIStreamAdapter(
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                       );
+                    if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
+                      void applyRememberedToolApproval(id);
+                    }
                   }
                 } else if (toolEvent.type === "tool_end") {
                   // The round boundary: the last pass's prompt and decode figures must not stand in for the next one's.

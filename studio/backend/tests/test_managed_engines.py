@@ -612,6 +612,16 @@ def test_installer_does_not_inherit_base_python_or_secrets(monkeypatch):
     assert env["UV_LINK_MODE"] == "copy"
 
 
+def test_installer_keeps_the_windows_system_variables_installers_need(monkeypatch):
+    for key in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PATHEXT"):
+        monkeypatch.setenv(key, key.lower())
+    env = install.install_environment()
+    assert all(
+        env[key] == key.lower()
+        for key in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PATHEXT")
+    )
+
+
 def test_only_driver_directories_survive_the_library_path(tmp_path):
     driver, runtime = tmp_path / "lib64-nvidia", tmp_path / "cuda" / "lib64"
     for folder, library in ((driver, "libcuda.so.1"), (runtime, "libcudart.so.13")):
@@ -1154,6 +1164,24 @@ def test_engine_override_only_applies_to_safetensors():
     }
     assert "engine" not in model_override_load_kwargs(saved, is_gguf = True)
     assert normalize_model_override({"engine": "not-an-engine"}) == {}
+
+
+@pytest.mark.parametrize(
+    "engine, is_gguf", [("strata", True), ("tabbyapi", False), ("vllm", False)]
+)
+def test_a_managed_engine_auto_load_leaves_a_remembered_template_in_storage(engine, is_gguf):
+    from utils.openai_auto_switch_settings import (
+        normalize_model_override,
+        model_override_load_kwargs,
+    )
+
+    saved = normalize_model_override({"engine": engine, "chat_template_override": "{{ x }}"})
+    kwargs = model_override_load_kwargs(saved, is_gguf = is_gguf)
+
+    assert kwargs["engine"] == engine and "chat_template_override" not in kwargs
+    assert saved["chat_template_override"] == "{{ x }}"
+    default = model_override_load_kwargs({"chat_template_override": "{{ x }}"}, is_gguf = is_gguf)
+    assert default["chat_template_override"] == "{{ x }}"
 
 
 def test_orchestrator_dispatches_managed_generation_without_worker(peer):

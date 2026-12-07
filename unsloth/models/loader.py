@@ -36,11 +36,18 @@ from transformers import __version__ as transformers_version
 from peft import PeftConfig, PeftModel
 from .grouped_linear_lora import register_grouped_linear_lora_for_adapter
 from .fp8_to_nf4 import track_explicit_4bit_request
+from .inkling2_default_load import (
+    inkling2_default_load_device_map,
+    inkling2_default_load_scope,
+    resolve_inkling2_default_load,
+)
 from .onthefly_quant import onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
+    INT8_TRAINING_RECIPE,
     mark_fp8_lora,
+    refuse_int8_training_in_float32,
     resolve_float8_training,
     resolve_fp8_lora,
     int8_lora_from_env,
@@ -56,6 +63,7 @@ from .lora_init import adapter_used_fast_pissa, fast_lora_init, record_fast_piss
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
+from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
     DEFAULT_DEVICE_MAP,
     deepspeed_zero3_device_map,
@@ -63,6 +71,7 @@ from .loader_utils import (
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
     _fp8_load_as_is,
+    _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
     _drop_fp8_dequantize_conversions,
     _loaded_quant_method,
@@ -89,7 +98,7 @@ from .loader_utils import (
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
 )
-import os, contextlib, functools, sys
+import os, contextlib, functools, re, sys
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
 
 try:
@@ -531,6 +540,24 @@ def _mistral_format_error(model_name):
     )
 
 
+# (model type pattern, name, first transformers release registering it). qwen4_exp shipped earlier.
+_MIN_TRANSFORMERS_FOR_MODEL_TYPE = (
+    (re.compile(r"\bqwen4(?:_moe)?(?:_text)?\b"), "Qwen4", "5.26.0"),
+    (re.compile(r"qwen3_5"), "Qwen3.5", "5.2.0"),
+)
+
+
+def _raise_if_transformers_too_old(autoconfig_error):
+    for pattern, name, minimum in _MIN_TRANSFORMERS_FOR_MODEL_TYPE:
+        if pattern.search(autoconfig_error):
+            raise ImportError(
+                f"Unsloth: Your transformers version of {transformers_version} does not support {name}.\n"
+                f"The minimum required version is {minimum}.\n"
+                f'Try `pip install --upgrade "transformers>={minimum}"`\n'
+                f"to obtain the latest transformers build, then restart this session."
+            )
+
+
 def _has_sequence_classification_architecture(config):
     architectures = _config_get(config, "architectures", None) or []
     return any(str(arch).endswith("ForSequenceClassification") for arch in architectures)
@@ -571,14 +598,23 @@ def _refuse_network_share_adapter_base(model_name, peft_config):
         )
 
 
-def _refuse_network_share_raw_adapter_base(model_name, **hub_kwargs):
-    """transformers loads the base a Hub repo's raw adapter_config.json names, even when PEFT cannot parse it."""
+def _refuse_network_share_raw_adapter_base(
+    model_name,
+    local_dir = None,
+    **kwargs,
+):
+    """Check the base a Hub repo's raw adapter_config.json names; transformers loads it even when PEFT cannot parse it."""
     if os.path.isdir(model_name):
         return
     try:
         import json
         from transformers.utils import find_adapter_config_file
-        with open(find_adapter_config_file(model_name, **hub_kwargs), encoding = "utf-8") as file:
+
+        if local_dir is not None:
+            config_file = os.path.join(local_dir, "adapter_config.json")
+        else:
+            config_file = find_adapter_config_file(model_name, **kwargs)
+        with open(config_file, encoding = "utf-8") as file:
             base = json.load(file).get("base_model_name_or_path")
     except Exception:
         # No adapter_config.json or not JSON: transformers swaps in no base either.
@@ -1009,6 +1045,23 @@ DISABLE_COMPILE_MODEL_NAMES = [
 ]
 
 
+def _dsv41_gguf_trains_eager(gguf_packed):
+    # Compiled, every layer type x packed quant layout is its own graph (UD-IQ1_S: ~1 h first step, slower steps).
+    if not gguf_packed or os.environ.get("UNSLOTH_DSV41_GGUF_COMPILE", "0") == "1":
+        return False
+    if os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower() not in (
+        "1",
+        "true",
+        "yes",
+        "partial",
+    ):
+        print(
+            "Unsloth: DeepSeek-V4.1 GGUF trains without torch.compile (one compiled graph per layer type and quant "
+            "layout: about an hour to compile, slower steps). Set UNSLOTH_DSV41_GGUF_COMPILE=1 to compile anyway."
+        )
+    return True
+
+
 def _set_partial_compile_disable():
     # Keep a full disable full; true/yes become "1" since zoo only reads "1" / "partial" as off.
     value = os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower()
@@ -1221,6 +1274,7 @@ def _patch_from_pretrained_rope_fix():
 
 
 _patch_from_pretrained_rope_fix()
+patch_heap_walkers()
 
 
 def _vllm_unavailable_error():
@@ -1389,6 +1443,17 @@ def _agree_fast_inference_across_ranks(requested, fast_inference, kwargs):
     return False
 
 
+def _set_saved_tokenizer_padding(model, side):
+    m = model
+    while True:
+        tokenizer = getattr(m, "_saved_temp_tokenizer", None)
+        if tokenizer is not None:
+            getattr(tokenizer, "tokenizer", tokenizer).padding_side = side
+        if not hasattr(m, "model"):
+            break
+        m = m.model
+
+
 class FastLanguageModel(FastLlamaModel):
     reap_prune = staticmethod(_reap_prune)
 
@@ -1403,7 +1468,10 @@ class FastLanguageModel(FastLlamaModel):
             return FastDiffusionModel.get_peft_model(
                 model, **_diffusion_peft_kwargs(model, args, kwargs)
             )
-        return FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        model = FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        if getattr(model, "_unsloth_llama_train_padding", False):
+            _set_saved_tokenizer_padding(model, "right")
+        return model
 
     @staticmethod
     @functools.wraps(FastLlamaModel.for_inference)
@@ -1427,6 +1495,7 @@ class FastLanguageModel(FastLlamaModel):
         return get_mtp_head(model, *args, **kwargs)
 
     @staticmethod
+    @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
@@ -1434,6 +1503,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
     def from_pretrained(
@@ -1473,18 +1543,31 @@ class FastLanguageModel(FastLlamaModel):
     ):
         from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
         from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
-        from .gguf_packed import check_gguf_packed_request
+        from .gguf_packed import check_gguf_packed_request, gguf_dense_load_goes_packed
 
         _unsloth_load_begins()
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        gguf_dense_load_goes_packed(
+            model_name,
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            token = token,
+            revision = revision,
+        )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
             full_finetuning = full_finetuning,
             fast_inference = fast_inference,
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
+            token = token,
         )
+        # The dense / packed choice is made: a FastModel delegation must not redo the host-fit switch.
+        _gguf_dense = {"gguf_packed": False} if kwargs.get("gguf_file") and not _gguf_packed else {}
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
             kwargs.get("gguf_file"), load_in_4bit, load_in_8bit, gguf_packed = _gguf_packed
@@ -1551,7 +1634,11 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        if load_in_8bit or full_finetuning or qat_scheme is not None:
+        # The llama path reads offloaded layers from safetensors; FastModel loads packed GGUF layers to host.
+        _gguf_packed_offload = _gguf_packed and bool(
+            kwargs.get("offload_layers") or kwargs.get("block_swap_layers")
+        )
+        if load_in_8bit or full_finetuning or qat_scheme is not None or _gguf_packed_offload:
             delegated, tokenizer = FastModel.from_pretrained(
                 on_model_resolved = on_model_resolved,
                 model_name = model_name,
@@ -1586,8 +1673,14 @@ class FastLanguageModel(FastLlamaModel):
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
+                **_gguf_dense,
                 **kwargs,
             )
+            if _gguf_packed_offload and not (
+                load_in_8bit or full_finetuning or qat_scheme is not None
+            ):
+                # FastBaseModel.get_peft_model would leave the tokenizer left padded.
+                delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
 
         if isinstance(dtype, str) and dtype in ["float16", "bfloat16", "float32"]:
@@ -1668,6 +1761,24 @@ class FastLanguageModel(FastLlamaModel):
             if _wants_bnb:
                 kwargs.pop("quantization_config", None)
 
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            model_name,
+            load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_16bit = load_in_16bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
+            quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:
@@ -1714,6 +1825,29 @@ class FastLanguageModel(FastLlamaModel):
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
+            if (
+                not load_in_4bit
+                and not load_in_8bit
+                and not load_in_16bit
+                and load_in_fp8 == False
+                and kwargs.get("quantization_config", None) is None
+                and _keep_fp8_checkpoint_for_int8(
+                    old_model_name,
+                    new_model_name,
+                    revision = revision,
+                    token = token,
+                    trust_remote_code = trust_remote_code,
+                    qat_scheme = qat_scheme,
+                    fast_inference = fast_inference,
+                    full_finetuning = full_finetuning,
+                    fp8_lora = fp8_lora,
+                )
+            ):
+                print(
+                    f"Unsloth: keeping the FP8 checkpoint `{old_model_name}` instead of its 16-bit copy "
+                    f"`{new_model_name}`: the int8 LoRA base converts it layer by layer."
+                )
+                new_model_name = old_model_name
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:
@@ -1823,13 +1957,7 @@ class FastLanguageModel(FastLlamaModel):
             autoconfig_error = str(error)
             autoconfig_exc = error
             if "architecture" in autoconfig_error:
-                if "qwen3_5" in autoconfig_error:
-                    raise ImportError(
-                        f"Unsloth: Your transformers version of {transformers_version} does not support Qwen3.5.\n"
-                        f"The minimum required version is 5.2.0.\n"
-                        f'Try `pip install --upgrade "transformers>=5.2.0"`\n'
-                        f"to obtain the latest transformers build, then restart this session."
-                    )
+                _raise_if_transformers_too_old(autoconfig_error)
                 raise ValueError(
                     f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
                     f"Please update transformers via `pip install --upgrade transformers` and try again."
@@ -1920,7 +2048,8 @@ class FastLanguageModel(FastLlamaModel):
         else:
             # The snapshot the config probe pinned, which the weight load reuses.
             _refuse_network_share_raw_adapter_base(
-                model_name,
+                modelscope_repo_id or model_name,
+                local_dir = modelscope_dir,
                 token = token,
                 revision = _resolved_revision(model_name, base_revision, token, local_files_only),
                 local_files_only = local_files_only,
@@ -2162,6 +2291,7 @@ class FastLanguageModel(FastLlamaModel):
                 text_only = text_only,
                 *args,
                 **({"float8_training": fp8_request} if fp8_lora is not None else {}),
+                **_gguf_dense,
                 **kwargs,
             )
             return _mark_requested_float32(delegated, user_float32), tokenizer
@@ -2406,8 +2536,13 @@ class FastLanguageModel(FastLlamaModel):
         # Full finetuning delegates to FastModel above, so this path is always LoRA.
         model = _mark_full_finetuning(model, False)
         if fp8_lora is None and fp8_request in (None, False):
-            fp8_lora = int8_lora_from_env(model, qat_scheme = qat_scheme)
+            fp8_lora = int8_lora_from_env(
+                model, qat_scheme = qat_scheme, fast_inference = fast_inference
+            )
         model = mark_fp8_lora(model, fp8_lora)
+        from .moe_router_aux import install_statistics_load_balancing_loss
+
+        install_statistics_load_balancing_loss(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 
@@ -2470,6 +2605,7 @@ class FastModel(FastBaseModel):
         return FastBaseModel.for_training(model, use_gradient_checkpointing)
 
     @staticmethod
+    @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
     @fsdp2_sharded_load_env
@@ -2478,6 +2614,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
     def from_pretrained(
@@ -2524,17 +2661,28 @@ class FastModel(FastBaseModel):
     ):
         from ._utils import _unsloth_load_begins, gguf_drop_bitsandbytes
         from .._gguf_load import require_gguf_package, refuse_gguf_fast_inference
-        from .gguf_packed import check_gguf_packed_request
+        from .gguf_packed import check_gguf_packed_request, gguf_dense_load_goes_packed
 
         _unsloth_load_begins()
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
+        gguf_dense_load_goes_packed(
+            model_name,
+            kwargs,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference,
+            load_in_fp8 = load_in_fp8,
+            qat_scheme = qat_scheme,
+            token = token,
+            revision = revision,
+        )
         _gguf_packed = check_gguf_packed_request(
             kwargs,
             full_finetuning = full_finetuning,
             fast_inference = fast_inference,
             load_in_fp8 = load_in_fp8,
             qat_scheme = qat_scheme,
+            token = token,
         )
         refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)
         load_in_4bit, load_in_8bit = gguf_drop_bitsandbytes(
@@ -2606,6 +2754,9 @@ class FastModel(FastBaseModel):
             dtype = torch.float16
         assert dtype in (torch.float16, torch.bfloat16, torch.float32)
         assert load_in_fp8 in (True, False, "block")
+        refuse_int8_training_in_float32(
+            float8_training, supports_bfloat16 = SUPPORTS_BFLOAT16, user_float32 = user_float32
+        )
 
         patch_compiled_autograd()
         # Same best-effort wrapper as the FastLanguageModel path: unsloth_zoo's patch imports bitsandbytes unconditionally, so on a host without it this raised before the capability fallback could take the 16bit path.
@@ -2714,6 +2865,24 @@ class FastModel(FastBaseModel):
                         break
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
+        load_in_4bit, load_in_16bit = resolve_inkling2_default_load(
+            model_name,
+            load_in_4bit,
+            load_in_8bit = load_in_8bit,
+            load_in_16bit = load_in_16bit,
+            load_in_fp8 = load_in_fp8,
+            full_finetuning = full_finetuning,
+            fast_inference = fast_inference_requested,  # a vLLM fallback was still a request
+            quantization_config = kwargs.get("quantization_config", None),
+            dtype = dtype,
+            device_map = device_map,
+            local_files_only = kwargs.get("local_files_only", False),
+            use_exact_model_name = use_exact_model_name,
+            cache_dir = kwargs.get("cache_dir", None),
+            max_memory = kwargs.get("max_memory", None)
+            or (device_map_planner_kwargs or {}).get("max_memory", None),
+        )
+        device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
         if not use_exact_model_name:
@@ -2758,6 +2927,29 @@ class FastModel(FastBaseModel):
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
+            if (
+                not load_in_4bit
+                and not load_in_8bit
+                and not load_in_16bit
+                and load_in_fp8 == False
+                and kwargs.get("quantization_config", None) is None
+                and _keep_fp8_checkpoint_for_int8(
+                    old_model_name,
+                    new_model_name,
+                    revision = revision,
+                    token = token,
+                    trust_remote_code = trust_remote_code,
+                    qat_scheme = qat_scheme,
+                    fast_inference = fast_inference,
+                    full_finetuning = full_finetuning,
+                    fp8_lora = fp8_lora,
+                )
+            ):
+                print(
+                    f"Unsloth: keeping the FP8 checkpoint `{old_model_name}` instead of its 16-bit copy "
+                    f"`{new_model_name}`: the int8 LoRA base converts it layer by layer."
+                )
+                new_model_name = old_model_name
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:
@@ -2839,6 +3031,9 @@ class FastModel(FastBaseModel):
 
         # Text-diffusion slow-path dispatch, factored so the normal route and the legacy-config fallback share one call site.
         def _dispatch_diffusion():
+            # FastDiffusionModel skips its check for a ModelScope download (a local folder).
+            if modelscope_repo_id is not None:
+                _refuse_network_share_raw_adapter_base(modelscope_repo_id, modelscope_dir)
             if fp8_lora is not None:
                 raise NotImplementedError(
                     f"Unsloth: float8_training = {fp8_lora!r} (fp8 LoRA) is not supported for text-diffusion "
@@ -2863,7 +3058,10 @@ class FastModel(FastBaseModel):
             )
             if float8_training is not None:
                 converted = convert_model_to_float8_training(model, float8_training)
-                print(f"Unsloth: float8 training on {len(converted)} Linear layers.")
+                print(
+                    f"Unsloth: {'int8' if float8_training == INT8_TRAINING_RECIPE else 'float8'} training on "
+                    f"{len(converted)} Linear layers."
+                )
             if qat_scheme is not None:
                 print("Unsloth: Applying QAT to mitigate quantization degradation")
                 model = FastModel._prepare_for_qat(model, qat_scheme)
@@ -2896,13 +3094,7 @@ class FastModel(FastBaseModel):
             if "diffusion_gemma" in autoconfig_error and is_diffusion_model_type("diffusion_gemma"):
                 return _dispatch_diffusion()
             if "architecture" in autoconfig_error:
-                if "qwen3_5" in autoconfig_error:
-                    raise ImportError(
-                        f"Unsloth: Your transformers version of {transformers_version} does not support Qwen3.5.\n"
-                        f"The minimum required version is 5.2.0.\n"
-                        f'Try `pip install --upgrade "transformers>=5.2.0"`\n'
-                        f"to obtain the latest transformers build, then restart this session."
-                    )
+                _raise_if_transformers_too_old(autoconfig_error)
                 raise ValueError(
                     f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
                     f"Please update transformers via `pip install --upgrade transformers` and try again."
@@ -2990,7 +3182,8 @@ class FastModel(FastBaseModel):
             _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
         else:
             _refuse_network_share_raw_adapter_base(
-                model_name,
+                modelscope_repo_id or model_name,
+                local_dir = modelscope_dir,
                 token = token,
                 revision = _resolved_revision(model_name, base_revision, token, local_files_only),
                 local_files_only = local_files_only,
@@ -3161,7 +3354,11 @@ class FastModel(FastBaseModel):
                 from unsloth_zoo.temporary_patches.deepseek_v41 import prepare_compiled_checkpoint
             except ImportError:
                 prepare_compiled_checkpoint = None
-            if prepare_compiled_checkpoint is None or not prepare_compiled_checkpoint():
+            if (
+                prepare_compiled_checkpoint is None
+                or not prepare_compiled_checkpoint()
+                or _dsv41_gguf_trains_eager(_gguf_packed)
+            ):
                 _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
@@ -3404,6 +3601,12 @@ class FastModel(FastBaseModel):
                 do_forced_float32 = True
                 dtype = torch.bfloat16  # Change to bfloat16 loading
                 break
+        refuse_int8_training_in_float32(
+            float8_training,
+            supports_bfloat16 = SUPPORTS_BFLOAT16,
+            forced_float32 = do_forced_float32,
+            model_type = model_type_arch,
+        )
         # A bf16 load of this family would otherwise drop to fp16 when vLLM refuses bf16 (forced float32 is caught in FastBaseModel).
         if (
             not do_forced_float32
@@ -4027,14 +4230,23 @@ class FastModel(FastBaseModel):
         _ignore_block_swap_params_for_ddp(model)
         if float8_training is not None:
             converted = convert_model_to_float8_training(model, float8_training)
-            print(f"Unsloth: float8 training on {len(converted)} Linear layers.")
+            print(
+                f"Unsloth: {'int8' if float8_training == INT8_TRAINING_RECIPE else 'float8'} training on "
+                f"{len(converted)} Linear layers."
+            )
         model = _mark_forced_float32(model, do_forced_float32)
         model = _mark_full_finetuning(model, full_finetuning)
         if fp8_lora is None and float8_training is None:
             fp8_lora = int8_lora_from_env(
-                model, full_finetuning = full_finetuning, qat_scheme = qat_scheme
+                model,
+                full_finetuning = full_finetuning,
+                qat_scheme = qat_scheme,
+                fast_inference = fast_inference,
             )
         model = mark_fp8_lora(model, fp8_lora)
+        from .moe_router_aux import install_statistics_load_balancing_loss
+
+        install_statistics_load_balancing_loss(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 

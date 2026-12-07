@@ -131,6 +131,10 @@ export const pl = {
     removeFromMessage: "Usuń z wiadomości",
   },
   browser: {
+    lanGrant: {
+      title: "Zezwolić na tę witrynę w sieci prywatnej?",
+      description: "Korzystanie z przeglądarki może odczytywać {origin} i wykonywać na niej działania w tej karcie. Dostęp kończy się po opuszczeniu witryny lub zamknięciu karty.",
+    },
     drafts: {
       title: "Zwolnić stronę z wpisanym tekstem?",
       description:
@@ -1552,7 +1556,7 @@ export const pl = {
       personalization: "Personalizacja",
       voice: "Głos",
       connections: "Połączenia",
-      data: "Dane",
+      data: "Dane i archiwum",
       knowledge: "Wiedza",
       apiKeys: "API",
       remoteLan: "Zdalnie i LAN",
@@ -3093,6 +3097,14 @@ export const pl = {
         autoOpenDescription: "Otwiera mały panel, gdy pojawia się ruch API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Obciążenie procesora na wszystkich rdzeniach.",
+        ramHint: "Używana pamięć systemowa z całości.",
+        swapHint: "Pamięć przeniesiona na dysk z powodu braku RAM. Duże użycie spowalnia modele.",
+        vramHint: "Używana pamięć GPU z całości.",
+        gpuLoadHint: "Jak bardzo zajęte jest GPU.",
+        temperatureHint: "Temperatura GPU. Zbyt gorąca karta zwalnia.",
+        powerHint: "Moc pobierana przez GPU względem limitu.",
         disk: "Dysk",
         modelsDisk: "Dysk modeli",
         vram: "VRAM",
@@ -3943,7 +3955,7 @@ export const pl = {
           "Zarchiwizowane czaty ({count}) i ich wiadomości zostaną trwale usunięte. Tej operacji nie można cofnąć.",
         deleting: "Usuwanie...",
       },
-      title: "Dane",
+      title: "Dane i archiwum",
       backToData: "Wróć do Danych",
       exportFailed: "Nie udało się wyeksportować czatów",
       description:
@@ -4659,7 +4671,10 @@ export const pl = {
       reasonTypeMismatch:
         "Ten model nie pasuje do typu trenowania wybranego w poprzednim kroku.",
       reasonEmptyId: "Wpisz identyfikator modelu lub ścieżkę modelu lokalnego.",
-      reasonGguf: "Modeli GGUF nie można używać do trenowania.",
+      reasonGguf:
+        "Trenować można tylko plik GGUF już pobrany na tym urządzeniu. Najpierw pobierz go w Czacie.",
+      reasonGgufNeedsLora:
+        "Trenowanie na GGUF trenuje LoRA na własnych wagach GGUF. Wybierz LoRA jako metodę trenowania.",
       reasonAdapter:
         "Wyników w postaci adapterów nie można używać jako bazowych modeli do trenowania.",
       reasonNotTrainable: "Tego modelu na urządzeniu nie można trenować.",
@@ -4995,7 +5010,7 @@ export const pl = {
       memory: "Pamięć",
       optimizer: "Optymalizator",
       optimizerTooltip:
-        "Algorytm optymalizacji. Warianty 8-bitowe zmniejszają zużycie pamięci. Wariant Fused jest zalecany dla modeli wizyjnych.",
+        "Algorytm optymalizacji. Warianty 8-bitowe zmniejszają zużycie pamięci. Wariant Fused jest zalecany dla modeli wizyjnych. Lion i AdEMAMix zwykle wymagają niższego współczynnika uczenia niż AdamW.",
       optimizerTooltipMlx:
         "Algorytm optymalizacji. Domyślny jest AdamW. Lion zużywa mniej pamięci, ale zwykle wymaga niższego współczynnika uczenia.",
       lrScheduler: "Harmonogram LR",
@@ -5004,10 +5019,18 @@ export const pl = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Liniowy",
@@ -5044,6 +5067,20 @@ export const pl = {
         "Przechowuj warstwy dekodera w systemowej pamięci RAM i przesyłaj każdą do GPU tuż przed jej uruchomieniem, aby model większy niż VRAM mógł trenować z LoRA. Tryb automatyczny odciąża tylko tyle warstw, ile trzeba, aby model się zmieścił; podana liczba odciąża dokładnie tyle warstw. Wymaga punktów kontrolnych gradientu.",
       offloadOff: "Wyłączone",
       offloadAuto: "Automatycznie",
+      ggufInt8Base: "Baza int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA na pliku GGUF: zamrożone wagi bazowe działają w int8, co przyspiesza trening. Na jednym GPU wagi GGUF trafiają podczas treningu do RAM systemu, więc GPU trzyma w ich miejsce około 1 bajta na wagę; przy kilku GPU lub zbyt małej ilości wolnego RAM zajmuje około 1 bajta dodatkowego VRAM na wagę. Auto włącza to tam, gdzie zmierzono przyspieszenie, a kopia mieści się w wolnym VRAM.",
+      ggufInt8On: "Wł.",
+      loraBasePrecision: "Precyzja bazy LoRA",
+      loraBasePrecisionTooltip: "Kwantyzuje zamrożone wagi bazowe podczas ładowania modelu 16-bitowego, zamiast 4-bitowego QLoRA. FP8 LoRA zachowuje bazę 16-bitową i wykonuje mnożenia macierzy w FP8 (NVIDIA L4 / RTX 40 lub nowsze). FP8 i FP8 block przechowują wagi w FP8 (H100 lub nowsze). NVFP4 i MXFP4 przechowują je w 4 bitach. Tylko LoRA; wyłącza QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Trening z uwzględnieniem kwantyzacji: symuluje ten format kwantyzacji podczas treningu, aby model pozostał dokładny po eksporcie w nim. Trenuje na bazie 16-bitowej, więc zużywa więcej VRAM niż QLoRA.",
+      fullFinetuningPrecision: "Precyzja pełnego dostrajania",
+      fullFinetuningPrecisionTooltip: "Tylko pełne dostrajanie. INT8 wykonuje większość mnożeń macierzy warstw liniowych w INT8 zamiast w 16 bitach; wagi, optymalizator i zapisany model pozostają 16-bitowe, a zużycie pamięci się nie zmienia. Zmierzono około 1,3x szybszy krok na RTX 3090 i RTX 5090, ze stratą ewaluacyjną w granicach około 0,2%; inne GPU nie zostały jeszcze zmierzone. Najbardziej przydatne na GPU bez FP8, takich jak RTX 30. Tylko NVIDIA; wyłącza QAT.",
+      precisionDefault: "Domyślne",
+      offloadOptimizerState: "Odciąż stan optymalizatora",
+      offloadOptimizerStateTooltip: "Przechowuje stan optymalizatora w pamięci RAM systemu i przesyła go na GPU w każdym kroku. Zwalnia większość VRAM optymalizatora, co pomaga głównie przy pełnym dostrajaniu. Zużywa więcej RAM systemu i nieco spowalnia każdy krok.",
+      asyncCheckpoint: "Zapisywanie punktów kontrolnych w tle",
+      asyncCheckpointTooltip: "Zapisuje punkty kontrolne w tle, gdy trening trwa dalej, więc każdy zapis wstrzymuje trening tylko na chwilę. Zużywa dodatkową pamięć RAM na kopię. Przebiegi FSDP2, tensor, pipeline i expert parallel zapisują normalnie i odrzucają to ustawienie.",
       offloadCount: "Liczba",
       offloadVramBudget: "Budżet VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5098,6 +5135,8 @@ export const pl = {
         learningRatePositive: "Wpisz współczynnik uczenia większy od zera.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        cptLoraTargetRequired:
+          "Wybierz co najmniej jeden moduł projekcji, na przykład q_proj. embed_tokens i lm_head trenują razem z LoRA, a nie samodzielnie.",
         decisionColumnsMissing:
           "Modele decyzyjne wymagają kolumn state, questions i gold (lub answers). Brakuje: {columns}.",
         decisionOwnerOnly:
@@ -5426,6 +5465,8 @@ export const pl = {
     sectionBundled: "Dołączone",
     sectionBundledHint: "Dostarczane z Unsloth. Tylko do odczytu.",
     linked: "Link",
+    agentOnly: "Tylko dla agenta",
+    agentOnlyHint: "user-invocable: false. Model może wczytać tę umiejętność, ale nie jest ona dostępna w menu @.",
     discardTitle: "Odrzucić zmiany?",
     discardDescription: "Niezapisane zmiany w {name} zostaną utracone.",
     discard: "Odrzuć",
@@ -5646,15 +5687,13 @@ export const pl = {
       projectNone: "Brak",
       model: "Model",
       modelLoaded: "Dowolny wczytany model",
-      modelOnDevice: "Na tym urządzeniu",
       modelNote:
         "Jeśli ten model nie jest wczytany w chwili uruchomienia zadania, Unsloth najpierw zapyta.",
       modelNoteAllowed:
         "Wczytuje ten model tylko wtedy, gdy nie korzystasz z Unsloth, a potem przywraca poprzedni stan.",
-      modelEmpty:
-        "Pobierz model w Centrum modeli lub dodaj połączenie, aby wybrać inny.",
       modelMissing: "{model} (brak na tym urządzeniu)",
       modelIncompatible: "{model} (nie obsługuje wyjścia tekstowego)",
+      modelAdapter: "{model} to adapter. Wybierz model, z którym go scalono lub do którego go wyeksportowano.",
       allowLoad: "Przełączaj automatycznie podczas mojej nieobecności",
       allowLoadHint:
         "Gdy nadejdzie termin zadania, a Unsloth nie był używany przez 5 minut, zadanie wczytuje ten model bez pytania, wykonuje się, a następnie przełącza z powrotem na poprzedni model. Jeśli w tym czasie korzystasz z Unsloth lub trwa trenowanie, uruchomienie jest pomijane, a Twój model pozostaje nietknięty. Po wyłączeniu Unsloth pyta przed wczytaniem.",
@@ -6265,7 +6304,8 @@ export const pl = {
     monitor: {
       dragHandleLabel:
         "Przesuń monitor na żywo. Klawisze strzałek lekko go przesuwają, dwukrotne kliknięcie przywraca położenie.",
-      resizeHint: "Przeciągnij krawędź lub róg, aby zmienić szerokość. Dwuklik przywraca domyślną.",
+      dragHint: "Przeciągnij, aby przenieść. Dwuklik przywraca położenie.",
+      resizeHint: "Przeciągnij krawędź lub róg, aby zmienić rozmiar. Dwuklik przywraca domyślny.",
       reconnecting: "Ponowne łączenie...",
     },
   },

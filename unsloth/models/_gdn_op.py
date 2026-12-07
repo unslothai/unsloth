@@ -3,6 +3,7 @@
 
 """fla chunk_gated_delta_rule as opaque op (training backward) so DeltaNet compiles as one graph."""
 
+import functools
 import inspect
 import os
 from typing import Optional
@@ -12,15 +13,19 @@ import torch.nn.functional as F
 from torch.autograd.graph import saved_tensors_hooks
 
 
-def _causal_depthwise_conv(x, weight):
+def _causal_depthwise_conv(
+    x,
+    weight,
+    dilation = 1,
+):
     """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length."""
-    seq_len, padding = x.shape[-1], weight.shape[-1] - 1
+    seq_len, padding = x.shape[-1], (weight.shape[-1] - 1) * dilation
     acc = torch.promote_types(torch.promote_types(x.dtype, weight.dtype), torch.float32)
     xp = F.pad(x, (padding, 0)).to(acc)
     w = weight.to(acc)
     out = xp[:, :, 0:seq_len] * w[:, 0, None]
-    for j in range(1, padding + 1):
-        out = out + xp[:, :, j : j + seq_len] * w[:, j, None]
+    for j in range(1, weight.shape[-1]):
+        out = out + xp[:, :, j * dilation : j * dilation + seq_len] * w[:, j, None]
     return out
 
 
@@ -191,12 +196,18 @@ def varlen_ok() -> bool:
     return _VARLEN[0]
 
 
+# inspect.signature costs ~12 us, otherwise paid on every packed fwd / bwd / recompute call.
+@functools.lru_cache(maxsize = None)
+def _takes_chunk_indices(fn):
+    return "chunk_indices" in inspect.signature(fn).parameters
+
+
 def _varlen_kwargs(fn, cu_seqlens):
     """cu_seqlens (+ the chunk_indices fla's Function derives from it) for fla's fwd / bwd."""
     if cu_seqlens is None:
         return {}
     kwargs = {"cu_seqlens": cu_seqlens}
-    if "chunk_indices" in inspect.signature(fn).parameters:
+    if _takes_chunk_indices(fn):
         from fla.ops.utils.index import prepare_chunk_indices
         kwargs["chunk_indices"] = prepare_chunk_indices(cu_seqlens, 64)
     return kwargs

@@ -16,6 +16,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 import multiprocessing as mp
 import queue
@@ -2326,8 +2327,6 @@ class InferenceOrchestrator:
         from core.inference.llama_server_args import clamp_parallel_slots
 
         parallel_slots = clamp_parallel_slots(n_parallel)
-        from utils.transformers_version import needs_transformers_5
-
         from utils.hf_xet_fallback import DownloadStallError
 
         model_name = config.identifier
@@ -2345,8 +2344,6 @@ class InferenceOrchestrator:
                 raise RuntimeError("The audio runtime is being updated. Try again in a moment.")
 
         try:
-            needed_major = "5" if needs_transformers_5(model_name) else "4"
-
             sub_config = {
                 "model_name": model_name,
                 "max_seq_length": max_seq_length,
@@ -2515,11 +2512,11 @@ class InferenceOrchestrator:
                     self.active_model_name = None
                     self.models.clear()
                     return False
+                # The worker resolves and logs its transformers tier; a parent guess here
+                # read "4.x" for the default tier, which can be 5.x.
                 logger.info(
-                    "Spawning fresh inference subprocess for '%s' "
-                    "(transformers %s.x, attempt %d/3%s)",
+                    "Spawning fresh inference subprocess for '%s' (attempt %d/3%s)",
                     model_name,
-                    needed_major,
                     attempt + 1,
                     ", xet disabled" if disable_xet else "",
                 )
@@ -2905,6 +2902,9 @@ class InferenceOrchestrator:
                     or not managed.alive()
                 ):
                     raise RuntimeError("Model load cancelled")
+                if getattr(managed, "server", None) is not None:
+                    from core.inference.managed_engine import served_template_options
+                    options = served_template_options(options, managed.served_template, model)
                 self.models[model] = {
                     "engine": engine,
                     "engine_parallelism": (options or {}).get("parallelism", "tensor"),
@@ -2931,6 +2931,7 @@ class InferenceOrchestrator:
                     "tensor_parallel": len(gpu_ids or [0]) > 1
                     and (options or {}).get("parallelism", "tensor") == "tensor",
                     "supports_tools": bool((options or {}).get("tool_parser")),
+                    "engine_tool_parser": (options or {}).get("tool_parser"),
                     "reasoning_flags": (options or {}).get("reasoning_flags"),
                 }
                 self.active_model_name = model
@@ -3267,7 +3268,7 @@ class InferenceOrchestrator:
         context_length = int(model_info.get("context_length") or 0)
         if (
             context_overflow != "truncate_oldest"
-            or not (model_info.get("is_mlx") or model_info.get("engine") in ("vllm", "sglang"))
+            or not (model_info.get("is_mlx") or is_managed_engine(model_info.get("engine")))
             or context_length <= 1
         ):
             return unchanged
