@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 0.26-1.14.0 continued each tool rollout from another sample's history in vLLM server mode."""
-
 from __future__ import annotations
 
 import ast

@@ -4461,8 +4461,7 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 
 
-# TRL 0.26-1.14.0 regenerate after a tool call with num_generations completions per prompt, but
-# vLLM server mode keeps only prompts[::num_generations]: every tool history is distinct, so ask for 1.
+# TRL 0.26-1.14.0 tool regen: vLLM server keeps only prompts[::num_generations], so distinct histories need num_generations=1.
 _TOOL_REGEN_CALL = re.compile(
     r"^(?P<call>(?P<indent>[ \t]*)(?:prompt_completion_tool_ids, )?post_tool_ids, post_tool_logprobs(?:, _)? = "
     r"self\._generate_single_turn\(\n)"
