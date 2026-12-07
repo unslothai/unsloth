@@ -154,7 +154,6 @@ def _probe_cache_dir():
 
 
 def _mapped_libraries(prefix):
-    """Paths of loaded libraries whose file name starts with prefix, sorted; [] without /proc."""
     try:
         with open("/proc/self/maps", encoding = "utf-8", errors = "replace") as handle:
             paths = {line.split()[-1] for line in handle if prefix in line and "/" in line}
@@ -173,8 +172,7 @@ def _driver_identity(rocm):
         if os.name == "nt":
             names = ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
         else:
-            # Only the libamdhip64 torch already mapped, opened with RTLD_NOLOAD: a soname lookup can resolve a
-            # second HIP runtime (ld.so.conf), which aborts in rocprofiler (#21763).
+            # Only the runtime torch mapped (RTLD_NOLOAD): a soname lookup can load a second copy and abort (#21763).
             names = _mapped_libraries("libamdhip64.so")
             mode = getattr(os, "RTLD_NOLOAD", 4) | getattr(os, "RTLD_LAZY", 1)
         symbol, modules = (
