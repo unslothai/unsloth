@@ -5,7 +5,7 @@
 
 // The status block the backend appends when a call moves to the background (tool_tasks.handoff_text).
 const HANDOFF_RE =
-  /(?:^|\n)\[(?:Still running after [^\n\]]+? so it moved to the background as task|Started in the background as task|In the background as task) (bg-[a-z0-9]{4})\b[^\n]*Do not start it again\.\n- See its progress: background_task[\s\S]*\]\s*$/;
+  /(?:^|\n)\[(?:Still running after [^\n\]]+? so it moved to the background as task|Started in the background as task|In the background as task) (bg-[a-z0-9]{8})\b[^\n]*Do not start it again\.\n- See its progress: background_task[\s\S]*\]\s*$/;
 
 /** The task label when this python/terminal result is a background handoff, else null. */
 export function backgroundTaskLabel(text: string): string | null {

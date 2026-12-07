@@ -67,7 +67,7 @@ def _run(
 
 
 def _label(result):
-    match = re.search(r"as task (bg-[a-z0-9]{4})", result)
+    match = re.search(r"as task (bg-[a-z0-9]{8})", result)
     assert match, result
     return match.group(1)
 
@@ -243,10 +243,10 @@ def test_duplicate_running_command_is_refused(thread_id):
     command = "echo dup; sleep 20"
     result, _ = _run("terminal", {"command": command}, thread_id, timeout = 1)
     label = _label(result)
-    again, elapsed = _run("terminal", {"command": command}, thread_id, timeout = 1)
+    again, _ = _run("terminal", {"command": command}, thread_id, timeout = 1)
     assert again.startswith("Not started: the same terminal call is already running")
     assert label in again
-    assert elapsed < 1
+    assert sum(1 for t in tool_tasks.thread_tasks(thread_id) if t.running()) == 1
 
 
 @posix_only
@@ -255,11 +255,11 @@ def test_per_chat_cap(thread_id, monkeypatch):
     monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 0.5)
     first, _ = _run("terminal", {"command": "echo one; sleep 20"}, thread_id, timeout = 1)
     _label(first)
-    refused, elapsed = _run(
+    refused, _ = _run(
         "terminal", {"command": "echo two; sleep 20", "background": True}, thread_id, timeout = 1
     )
     assert refused.startswith("Not started: this chat already has the most background tasks")
-    assert elapsed < 1
+    assert "two" not in refused  # refused before launch, so nothing ran
     killed, _ = _run("terminal", {"command": "echo three; sleep 20"}, thread_id, timeout = 1)
     assert "Execution timed out after 1 seconds." in killed
     assert "Not moved to the background" in killed
@@ -291,8 +291,8 @@ def test_lenient_ids_list_and_errors(thread_id):
         ), ref
     # One task: the id can be left out.
     assert execute_tool("background_task", {}, thread_id = thread_id).startswith(f"Task {label}")
-    missing = execute_tool("background_task", {"task_id": "bg-zzzz"}, thread_id = thread_id)
-    assert missing.startswith('Error: there is no background task "bg-zzzz"')
+    missing = execute_tool("background_task", {"task_id": "bg-zzzzzzzz"}, thread_id = thread_id)
+    assert missing.startswith('Error: there is no background task "bg-zzzzzzzz"')
     assert label in missing
     assert execute_tool("background_task", {"action": "list"}, thread_id = thread_id).startswith(
         "Background tasks in this chat:"
@@ -654,6 +654,7 @@ def test_early_refusals_fit_the_result_budget(thread_id, monkeypatch):
     _label(first)
     duplicate, _ = _run("python", {"code": code}, thread_id, timeout = 1, result_budget_tokens = 32)
     assert _fits(duplicate, 32), duplicate
+    assert _label(first) in duplicate  # the model keeps its handle on the running copy
     monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
     full, _ = _run(
         "terminal",
@@ -693,3 +694,39 @@ def test_a_call_refused_at_the_handoff_matches_an_ordinary_timeout(thread_id, mo
             ordinary[-300:],
             refused[-400:],
         )
+
+
+def test_labels_are_reserved_when_drawn_and_never_reused(monkeypatch):
+    import itertools
+
+    # The same candidate is drawn twice in a row, as two handoffs at once could.
+    draws = itertools.chain("a" * 8, "a" * 8, "b" * 8)
+    monkeypatch.setattr(tool_tasks.secrets, "choice", lambda _alphabet: next(draws))
+    monkeypatch.setattr(tool_tasks, "_issued_labels", set())
+    first = tool_tasks._new_label()
+    second = tool_tasks._new_label()
+    assert first == "bg-aaaaaaaa" and second == "bg-bbbbbbbb"
+
+
+@posix_only
+def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(thread_id, monkeypatch):
+    from core.inference import tools
+
+    measure = tools._model_text_fits
+
+    def slow_measure(text):
+        time.sleep(1.5)  # the process exits and writes its file meanwhile
+        return measure(text)
+
+    monkeypatch.setattr(tools, "_model_text_fits", slow_measure)
+    result, _ = _run(
+        "terminal",
+        {"command": "sleep 1.2; echo built > report.txt; echo finished"},
+        thread_id,
+        timeout = 1,
+        session_id = thread_id,
+    )
+    assert "background" not in result
+    assert result.startswith("finished")
+    assert "__FILES__" in result and "report.txt" in result
+    assert tool_tasks.thread_tasks(thread_id) == []

@@ -27,39 +27,39 @@ function handoff(label: string, opening: string, body = "Output so far:\nline 1\
 }
 
 const AUTO = handoff(
-  "bg-k3f9",
-  "Still running after 10 minutes, so it moved to the background as task bg-k3f9 and keeps running.",
+  "bg-k3f9q2mx",
+  "Still running after 10 minutes, so it moved to the background as task bg-k3f9q2mx and keeps running.",
 );
 const EXPLICIT = handoff(
-  "bg-a2b3",
-  "Started in the background as task bg-a2b3, and it keeps running.",
+  "bg-a2b3c4d5",
+  "Started in the background as task bg-a2b3c4d5, and it keeps running.",
   "Output so far:\nServing HTTP on 127.0.0.1 port 8000 ...",
 );
 
 test("a moved call's card finds its task", () => {
-  assert.equal(backgroundTaskLabel(AUTO), "bg-k3f9");
-  assert.equal(backgroundTaskLabel(EXPLICIT), "bg-a2b3");
+  assert.equal(backgroundTaskLabel(AUTO), "bg-k3f9q2mx");
+  assert.equal(backgroundTaskLabel(EXPLICIT), "bg-a2b3c4d5");
 });
 
 test("the compact block sent to a nearly full chat is recognized too", () => {
   const compact =
     "Output so far: left out to fit this chat's room.\n" +
-    "[Still running after 10 minutes, so it moved to the background as task bg-k3f9 and keeps running. Do not start it again.\n" +
-    '- See its progress: background_task with {"task_id": "bg-k3f9"}]';
-  assert.equal(backgroundTaskLabel(compact), "bg-k3f9");
+    "[Still running after 10 minutes, so it moved to the background as task bg-k3f9q2mx and keeps running. Do not start it again.\n" +
+    '- See its progress: background_task with {"task_id": "bg-k3f9q2mx"}]';
+  assert.equal(backgroundTaskLabel(compact), "bg-k3f9q2mx");
 });
 
 test("the smallest notice, with no output before it, is recognized too", () => {
   const minimal =
-    "[In the background as task bg-a2b3. Do not start it again.\n" +
-    '- See its progress: background_task with {"task_id": "bg-a2b3"}]';
-  assert.equal(backgroundTaskLabel(minimal), "bg-a2b3");
+    "[In the background as task bg-a2b3c4d5. Do not start it again.\n" +
+    '- See its progress: background_task with {"task_id": "bg-a2b3c4d5"}]';
+  assert.equal(backgroundTaskLabel(minimal), "bg-a2b3c4d5");
   assert.equal(backgroundHandoffOutput(minimal), "");
 });
 
 test("a completion note after the block does not hide the task", () => {
-  const withNote = `${AUTO}\n\n[Background task bg-zz99 (make) has ended: finished after 3 minutes, exit code 0. See its output with background_task {"task_id": "bg-zz99"}.]`;
-  assert.equal(backgroundTaskLabel(withNote), "bg-k3f9");
+  const withNote = `${AUTO}\n\n[Background task bg-zz99zz99 (make) has ended: finished after 3 minutes, exit code 0. See its output with background_task {"task_id": "bg-zz99zz99"}.]`;
+  assert.equal(backgroundTaskLabel(withNote), "bg-k3f9q2mx");
 });
 
 test("an ordinary result is not a background task", () => {
@@ -67,7 +67,7 @@ test("an ordinary result is not a background task", () => {
   assert.equal(backgroundTaskLabel("progress\n\nExecution timed out after 300 seconds."), null);
   // Program output that only mentions the phrase mid-text is not the status block.
   assert.equal(
-    backgroundTaskLabel("[Started in the background as task bg-a2b3, and it keeps running.]\nmore output"),
+    backgroundTaskLabel("[Started in the background as task bg-a2b3c4d5, and it keeps running.]\nmore output"),
     null,
   );
 });
@@ -75,14 +75,14 @@ test("an ordinary result is not a background task", () => {
 test("the card shows the program output without the model instructions", () => {
   assert.equal(backgroundHandoffOutput(AUTO), "line 1\nline 2");
   assert.equal(
-    backgroundHandoffOutput(handoff("bg-k3f9", "Started in the background as task bg-k3f9, and it keeps running.", "No output yet.")),
+    backgroundHandoffOutput(handoff("bg-k3f9q2mx", "Started in the background as task bg-k3f9q2mx, and it keeps running.", "No output yet.")),
     "",
   );
   assert.equal(
     backgroundHandoffOutput(
       handoff(
-        "bg-k3f9",
-        "Started in the background as task bg-k3f9, and it keeps running.",
+        "bg-k3f9q2mx",
+        "Started in the background as task bg-k3f9q2mx, and it keeps running.",
         "Output so far (last 30 of 120 lines):\nline 91",
       ),
     ),

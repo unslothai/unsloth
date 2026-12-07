@@ -228,10 +228,11 @@ class ToolTask:
         self.proc_cancel.set()
         return True
 
-    def try_handoff(self) -> bool:
+    def try_handoff(self, still_running: Callable[[], bool]) -> bool:
         """Called by the executor's drain when its timeout passes. True: keep waiting, the call is now
-        a background task. False: the drain stops the call as it always did. Stop, the notice's room
-        and the caps are all decided here, under the lock the caller's Stop also takes."""
+        a background task. False: the drain goes on as it always did; `declined` says why ("exited"
+        means the process ended meanwhile and its normal result follows). Stop, the notice's room,
+        the caps and the exit are all decided here, under the lock the caller's Stop also takes."""
         from .tools import _model_text_fits
 
         with self.lock:
@@ -244,11 +245,15 @@ class ToolTask:
                 if not _room_locked(self.account_id, self.thread_id):
                     self.declined = "cap"
                     return False
-                # Last, right before the commit: a Stop that came in meanwhile keeps the call here.
+                # Last, right before the commit: a Stop or an exit that came in meanwhile keeps
+                # the call here, so the caller gets the executor's own result.
                 if self.proc_cancel.is_set() or (
                     self.turn_cancel is not None and self.turn_cancel.is_set()
                 ):
                     self.declined = "cancelled"
+                    return False
+                if not still_running():
+                    self.declined = "exited"
                     return False
                 self.state = "running"
             self.label = label
@@ -285,13 +290,19 @@ _tasks: "dict[str, ToolTask]" = {}
 _LABEL_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 
 
+# Every label drawn since Studio started, reserved the moment it is drawn: two handoffs at once
+# never share one, and an expired record's label is never given to a new task.
+_issued_labels: "set[str]" = set()
+_LABEL_CHARS = 8
+
+
 def _new_label() -> str:
     # Called with task.lock held; task.lock is always taken before _registry_lock.
     with _registry_lock:
-        used = {t.label for t in _tasks.values()}
         while True:
-            label = "bg-" + "".join(secrets.choice(_LABEL_ALPHABET) for _ in range(4))
-            if label not in used:
+            label = "bg-" + "".join(secrets.choice(_LABEL_ALPHABET) for _ in range(_LABEL_CHARS))
+            if label not in _issued_labels:
+                _issued_labels.add(label)
                 return label
 
 
@@ -370,7 +381,7 @@ def _label_key(ref: Any) -> str:
 
 
 def find_task(thread_id: str, ref: Any) -> Optional[ToolTask]:
-    """Lenient: bg-k3f9, bgk3f9, k3f9, "task bg-k3f9" all name the same task."""
+    """Lenient: bg-k3f9q2mx, bgk3f9q2mx, k3f9q2mx, "task bg-k3f9q2mx" all name the same task."""
     key = _label_key(ref)
     if not key:
         return None
@@ -880,7 +891,7 @@ BACKGROUND_TASK_TOOL = {
         "description": (
             "Check on, wait for, or stop a python or terminal call running in the background in "
             "this chat. A call still running at the time limit moves to the background by itself, "
-            'and its result gives the task id (for example bg-k3f9). action "status" (the default) '
+            'and its result gives the task id (for example bg-k3f9q2mx). action "status" (the default) '
             "shows whether it is still running, its exit code, and its latest output; with no "
             'task_id it lists this chat\'s tasks. "wait" waits until it finishes or wait_seconds '
             'pass. "stop" ends it. Use "wait" instead of sleep.'
@@ -890,7 +901,7 @@ BACKGROUND_TASK_TOOL = {
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "The task id from the earlier result, for example bg-k3f9.",
+                    "description": "The task id from the earlier result, for example bg-k3f9q2mx.",
                 },
                 "action": {
                     "type": "string",
