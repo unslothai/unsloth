@@ -307,11 +307,8 @@ def _fit_context(messages, **kwargs):
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
-    sticky_tool_answer = bool(kwargs.pop("sticky_tool_answer", False))
     checkpoint_source = kwargs.pop("checkpoint_source", None)
-    keep_previous_plain = bool(kwargs.pop("keep_previous_plain", False))
     replay_only = bool(kwargs.pop("replay_only", False))
-    keep_previous_image = bool(kwargs.pop("keep_previous_image", False))
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
@@ -337,10 +334,8 @@ def _fit_context(messages, **kwargs):
                 if can_reset
                 else False,
                 sticky_manual = sticky_manual,
-                sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
                 replay_only = True,
-                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
         return fit_rolling_context(messages, replay_only = True, **kwargs)
@@ -360,9 +355,7 @@ def _fit_context(messages, **kwargs):
                 can_reset = False,
                 searchable = False,
                 sticky_manual = sticky_manual,
-                sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
-                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             if truncation is not None and truncation.get("fits"):
@@ -384,10 +377,7 @@ def _fit_context(messages, **kwargs):
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
                 sticky_manual = sticky_manual,
-                sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
-                keep_previous_plain = keep_previous_plain,
-                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             # can_reset=False has no phase two; a refusal falls through to rolling.
@@ -953,6 +943,7 @@ _LLAMA_RANDOM_SEED = 0xFFFFFFFF
 
 
 _EMPTY_THINK_PROBE_LOCK = threading.Lock()
+_THOUGHT_AFTER_TOOL_RETRY_S = 60.0
 
 
 def _apply_seeded_llama_request(
@@ -1764,15 +1755,6 @@ def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict
         default = -1,
     )
     first = last_dropped + 1
-    if (
-        last_dropped >= 0
-        and first + 1 < len(messages)
-        and messages[last_dropped].get("role") == "tool"
-        and messages[first].get("role") == "assistant"
-        and not messages[first].get("tool_calls")
-        and messages[first + 1].get("role") == "user"
-    ):
-        first += 1
     return _anchor_text(messages[first]) if first < len(messages) else ""
 
 
@@ -2112,9 +2094,9 @@ def _sticky_compaction_details(
     context_policy: Optional[str] = None,
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
-) -> tuple[int, bool, bool, bool]:
+) -> tuple[int, bool, bool]:
     """How many leading messages this thread last compacted away, who compacted them, and
-    whether the user asked for it (/compact), and whether that epoch kept the tool answer.
+    whether the user asked for it (/compact), which replays even while the prompt fits.
 
     The provenance decides which fitter may consume the count. A rolling boundary handed
     to `fit_checkpoint_context` reads as an epoch already in force, so the fit returns
@@ -2133,7 +2115,7 @@ def _sticky_compaction_details(
     a non-persisting API client, or a storage error all mean "no boundary".
     """
     if not thread_id:
-        return 0, False, False, False
+        return 0, False, False
     requested_ratio = _effective_headroom_ratio(compaction_headroom_ratio)
     try:
         from storage import studio_db
@@ -2141,30 +2123,29 @@ def _sticky_compaction_details(
         # Boundaries live only in a stored row's contextTruncation; most threads have none.
         has_truncation = getattr(studio_db, "chat_thread_has_context_truncation", None)
         if has_truncation is not None and not has_truncation(thread_id):
-            return 0, False, False, False
+            return 0, False, False
         stored = list(studio_db.list_chat_messages(thread_id) or [])
         states = _compaction_branch_states(stored, branch_messages)
         if not states:
-            return 0, False, False, False
+            return 0, False, False
 
         boundaries = []
         origins = []
         manual = []
-        tool_answers = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
             truncation = state.truncation
             recorded = state.recorded
             if truncation is None:
-                return 0, False, False, False
+                return 0, False, False
             # Only a SUCCEEDED fit describes a boundary, but an explicit failure still rules.
             if not truncation.get("fits"):
-                return 0, False, False, False
+                return 0, False, False
             # A provider-generated summary boundary is display metadata, not a local-fit epoch. On a provider/model
             # switch the opaque summary is deliberately withheld, so replaying its boundary here would discard the
             # original turns without retaining their summary.
             if truncation.get("summarized") is True:
-                return 0, False, False, False
+                return 0, False, False
             # A boundary is valid only under the fit that will consume it, and the two
             # directions fail differently.
             #
@@ -2185,9 +2166,9 @@ def _sticky_compaction_details(
             recorded_checkpoint = bool(truncation.get("checkpoint"))
             effective_checkpoint = _request_uses_checkpoint(context_policy)
             if recorded_checkpoint and not effective_checkpoint:
-                return 0, False, False, False
+                return 0, False, False
             if not recorded_checkpoint and effective_checkpoint and can_reset:
-                return 0, False, False, False
+                return 0, False, False
             # Changing the extra trim has to change something. Phase one of
             # `fit_rolling_context` re-applies this count before anything else and stops
             # once the result fits, so a boundary cut under a DIFFERENT ratio never reaches
@@ -2203,9 +2184,9 @@ def _sticky_compaction_details(
                         recorded_ratio is not None
                         and abs(float(recorded_ratio) - requested_ratio) > 1e-9
                     ):
-                        return 0, False, False, False
+                        return 0, False, False
                 except (TypeError, ValueError):
-                    return 0, False, False, False
+                    return 0, False, False
             # A count only holds for the transcript it was counted on, so re-derive it from the
             # anchor's position on this branch, only ever downward; deleting an evicted turn
             # shortens the front, so replay evicts live messages, and a moved-back anchor (repeated
@@ -2219,14 +2200,11 @@ def _sticky_compaction_details(
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
-            tool_answers.append(
-                recorded_checkpoint and truncation.get("boundary_tool_answer") is True
-            )
         if not boundaries:
-            return 0, False, False, False
-        return min(boundaries), all(origins), all(manual), all(tool_answers)
+            return 0, False, False
+        return min(boundaries), all(origins), all(manual)
     except Exception:
-        return 0, False, False, False
+        return 0, False, False
 
 
 def _sticky_compaction_manual(
@@ -5992,6 +5970,9 @@ _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exce
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
+# Auto keeps a spilled Inkling 2 Mini's DSpark only if no expert leaves the GPU: 54-86% shares decoded 0.30-0.97x of
+# off (L4, T4, RTX 6000 Ada, #21204's 4070 / 5070 Ti); a 71% load won 1.04-1.07x on fast host RAM, 0.31x on an L4.
+_SIDECAR_SPILL_MIN_RESIDENT_SHARE = 1.0
 # 386 fix drops dense reserve; attn_inp_k_pos*/attn_inp_rel_shift* survive strip only from it.
 _INKLING2_BANDED_POS_RES = (
     re.compile(rb"attn_inp_k_pos_swa\x00"),
@@ -11350,6 +11331,100 @@ class LlamaCppBackend:
             return False
         self._empty_think_preserve_probe = (key, result)
         return result
+
+    def _template_drops_thinking_after_tool_result(
+        self,
+        enable_thinking: Optional[bool],
+        reasoning_effort: Optional[str],
+        chat_template_kwargs: Optional[dict],
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """Whether this request thinks but the template opens no thought after a tool result. Probed
+        against the server's own render, once per server and request kwargs; Stop leaves it unasked."""
+        if not self._supports_reasoning or self._reasoning_always_on:
+            return False
+        sent = _with_template_extras(
+            self._request_reasoning_kwargs(enable_thinking, reasoning_effort, None),
+            chat_template_kwargs,
+        )
+        off = _with_template_extras(
+            self._request_reasoning_kwargs(False, None, None), chat_template_kwargs
+        )
+        if (sent or {}) == (off or {}):
+            return False
+        server = self._empty_think_probe_key()
+        sent_key = json.dumps(sent, sort_keys = True, default = str)
+
+        def _known():
+            cached = getattr(self, "_thought_after_tool_probe", None)
+            entry = cached[1].get(sent_key) if cached is not None and cached[0] == server else None
+            if entry is None or (entry[1] is not None and time.monotonic() >= entry[1]):
+                return None
+            return entry[0]
+
+        def _stopped():
+            return bool(cancel_event is not None and cancel_event.is_set())
+
+        known = _known()
+        if known is not None:
+            return known
+        lock = self.__dict__.setdefault("_thought_after_tool_lock", threading.Lock())
+        while not lock.acquire(timeout = 0.1):
+            if _stopped():
+                return False
+        try:
+            known = _known()
+            if known is not None:
+                return known
+            from core.inference.chat_template_helpers import (
+                THOUGHT_PROBE_TOOL,
+                drops_thinking_after_tool_result,
+            )
+
+            unanswered = []
+            try:
+                with httpx.Client(
+                    timeout = 5,
+                    headers = self._auth_headers,
+                    trust_env = False,
+                    verify = _local_ssl_context(),
+                ) as client:
+
+                    def _render(messages, thinking, add_generation_prompt):
+                        if _stopped():
+                            return None
+                        # With tools, as the completion sends them: they select a tool_use template.
+                        r = client.post(
+                            f"{self.base_url}/apply-template",
+                            json = {
+                                "messages": messages,
+                                "tools": [THOUGHT_PROBE_TOOL],
+                                "chat_template_kwargs": (sent if thinking else off) or {},
+                                "add_generation_prompt": add_generation_prompt,
+                            },
+                        )
+                        # A 4xx is the template's answer; anything else unanswered is asked again later.
+                        if r.status_code != 200 and not (
+                            400 <= r.status_code < 500 and r.status_code not in (408, 429)
+                        ):
+                            unanswered.append(r.status_code)
+                        prompt = r.json().get("prompt") if r.status_code == 200 else None
+                        return prompt if isinstance(prompt, str) else None
+
+                    result = drops_thinking_after_tool_result(_render)
+            except Exception:  # noqa: BLE001 -- unanswered: keep the injected search for a while
+                result, unanswered = False, [None]
+            if _stopped():
+                return False
+            cached = getattr(self, "_thought_after_tool_probe", None)
+            if cached is None or cached[0] != server or len(cached[1]) >= 16:
+                cached = (server, {})
+                self._thought_after_tool_probe = cached
+            retry_at = time.monotonic() + _THOUGHT_AFTER_TOOL_RETRY_S if unanswered else None
+            cached[1][sent_key] = (result, retry_at)
+            return result
+        finally:
+            lock.release()
 
     def _request_reasoning_kwargs(
         self,
@@ -29645,6 +29720,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
+                _spec_dropped_moe_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
                 # The default slot count before the small-card host-RAM cut, None if not cut.
@@ -31490,6 +31566,132 @@ class LlamaCppBackend:
                                 _probe_need / 1024,
                                 _probe_have / 1024,
                             )
+
+                        # Upper bound on the drafter-free expert share for a Studio-managed launch on one
+                        # discrete card. None (no decision) for pass-through llama-server flags or
+                        # LLAMA_ARG_* env: they can change any term priced here.
+                        def _sidecar_spill_expert_shares() -> Optional[tuple[float, float]]:
+                            from core.inference.offload_planner import smart_offload_enabled
+
+                            _ctx = (
+                                effective_ctx
+                                if explicit_ctx
+                                else min(_AUTO_OFFLOAD_CTX, effective_ctx)
+                            )
+                            _draft_bytes = _mtp_bytes(_ctx)
+                            if (
+                                _mtp_kv_unsized
+                                or _draft_bytes <= 0
+                                or extra_args
+                                or any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                                # llama.cpp caps the micro-batch at the context; this prices it uncapped.
+                                or (_effective_ubatch and _effective_ubatch > _ctx)
+                                or (gpu_memory_mode == "manual" and gpu_layers >= 0)
+                                # The whole selection, iGPUs included: a mixed pair is two devices.
+                                or len(gpus) != 1
+                                # Unified memory has no host-RAM experts to stream.
+                                or not self._discrete_gpu_for_expert_spill(
+                                    [gpus[0][0]], _detected_gpus, _shared_gpu_ids
+                                )
+                                or smart_offload_enabled(os.environ)
+                            ):
+                                return None
+                            _scan = self._gguf_tensor_scan(model_path)
+                            _expert_bytes = _scan[2] if _scan else 0
+                            # The launch only grows this margin and micro-batch later, so a drop here holds.
+                            _margin_mib = self._fit_target_margin_mib(
+                                auto_fit = gpu_memory_mode == "manual" and gpu_layers < 0,
+                                fit_target_delta_mib = _fit_target_delta_mib,
+                                supports_fit_target = bool(server_caps.get("supports_fit_target")),
+                            )
+                            # Priced at the lightest type the later Auto KV step may pick, so the bound holds.
+                            _kv_type = (
+                                _KV_STEP_TYPES[-1]
+                                if (
+                                    _kv_step_enabled()
+                                    and not _kv_step_user_type
+                                    and gpu_memory_mode != "manual"
+                                    and not tensor_parallel
+                                    and planned_flash_attn
+                                    and self._kv_step_head_dims_ok()
+                                )
+                                else cache_type_kv
+                            )
+                            _card = gpus[0][1] * 1024 * 1024
+                            _budget = max(0.0, gpus[0][1] - _margin_mib) * 1024 * 1024
+                            _shared = (
+                                self._estimate_kv_cache_bytes(
+                                    _ctx,
+                                    _kv_type,
+                                    n_parallel = n_parallel,
+                                    swa_full = swa_full,
+                                    kv_unified = planned_kv_unified,
+                                    n_ubatch = _effective_ubatch,
+                                    flash_attn = planned_flash_attn,
+                                )
+                                + _cc_bytes(_ctx, 1, 0, _kv_type)
+                                - _budget
+                            )
+                            _without = _moe_resident_expert_share(
+                                _probe_base(False, 1) + _shared, _expert_bytes
+                            )
+                            _with = _moe_resident_expert_share(
+                                _probe_base(True, 1) + _shared + _draft_bytes, _expert_bytes
+                            )
+                            if _without is None or _with is None:
+                                return None
+                            # The slot pass after this can cut slots until the target fits the card.
+                            if n_parallel > 1:
+                                _one_ctx = (
+                                    effective_ctx
+                                    if explicit_ctx
+                                    else min(effective_ctx, _FIT_MIN_CTX)
+                                )
+                                _one_kv = self._estimate_kv_cache_bytes(
+                                    _one_ctx,
+                                    _kv_type,
+                                    n_parallel = 1,
+                                    swa_full = swa_full,
+                                    kv_unified = planned_kv_unified,
+                                    n_ubatch = _ubatch_for_slots(1),
+                                    flash_attn = planned_flash_attn,
+                                )
+                                if (
+                                    _probe_base(False, 1, 1)
+                                    + _one_kv
+                                    + _cc_bytes(_one_ctx, 1, 1, _kv_type)
+                                    <= _card
+                                ):
+                                    return None
+                            return _without, _with
+
+                        # Measured on Inkling 2 Mini only: loop keys in either GGUF layout, Small has none.
+                        if (
+                            not _target_fits_somewhere
+                            and _mtp_effective == "dspark"
+                            and getattr(self, "_architecture", None) in _INKLING2_ARCHS
+                            and getattr(self, "_loop_count", None)
+                            and self.n_moe_layers > 0
+                        ):
+                            _spill_shares = _sidecar_spill_expert_shares()
+                            if (
+                                _spill_shares is not None
+                                and _spill_shares[0] < _SIDECAR_SPILL_MIN_RESIDENT_SHARE
+                            ):
+                                _spec_dropped_no_vram = True
+                                _spec_dropped_moe_spill = True
+                                _mtp_will_engage = False
+                                mtp_overhead_fn = None
+                                _mtp_kv_unsized = False
+                                logger.warning(
+                                    "Speculative decoding: Auto turned DSpark off for this load. "
+                                    "The GPU holds about %d%% of the model's MoE experts (%d%% "
+                                    "with the drafter's VRAM taken), and with that many in "
+                                    "system RAM decoding is faster without a drafter. Select "
+                                    "DSpark in Settings to force it.",
+                                    int(_spill_shares[0] * 100),
+                                    int(_spill_shares[1] * 100),
+                                )
 
                     # Flat fallback only when the draft KV is unsized; an embedded head keeps its reserve.
                     _flat_mtp_engages = _mtp_will_engage and (
@@ -36373,6 +36575,7 @@ class LlamaCppBackend:
                     # Fallback says unopenable, not missing; DSpark/DFlash skip the drop.
                     mtp_drafter_unloadable = bool(_unloadable_mtp_draft_path),
                     drafter_no_vram = _spec_dropped_no_vram,
+                    drafter_moe_spill = _spec_dropped_moe_spill,
                     embedded_mtp_partial_offload = bool(
                         _spec_canon == "auto"
                         and self._nextn_predict_layers
@@ -40812,6 +41015,7 @@ class LlamaCppBackend:
         dflash_draft_path: Optional[str] = None,
         dflash_fit_sized: bool = True,
         drafter_no_vram: bool = False,
+        drafter_moe_spill: bool = False,
         embedded_mtp_partial_offload: bool = False,
         embedded_mtp_spill_keeps: bool = False,
         draft_device: Optional[str] = None,
@@ -41266,22 +41470,32 @@ class LlamaCppBackend:
         )
         if drafter_no_vram and _no_vram_drops_a_real_drafter:
             # The fit reserved nothing for the drafter, so emitting one would OOM.
-            self._spec_fallback_reason = "drafter_no_vram"
+            self._spec_fallback_reason = (
+                "drafter_moe_spill" if drafter_moe_spill else "drafter_no_vram"
+            )
+            _why = (
+                "the model's MoE experts spill to system RAM, where the drafter's VRAM "
+                "costs more experts than drafting wins back"
+                if drafter_moe_spill
+                else "the drafter does not fit in VRAM alongside the model at this context"
+            )
+            _force = "force it" if drafter_moe_spill else "force it at a smaller context"
             if caps.get("supports_ngram_mod"):
                 logger.info(
-                    "Auto: the drafter does not fit in VRAM alongside the model at this "
-                    "context, so it is dropped and ngram-mod (zero-VRAM) takes its "
-                    "place. Choose the drafter in the Speculative Decoding dropdown to "
-                    "force it at a smaller context."
+                    "Auto: %s, so it is dropped and ngram-mod (zero-VRAM) takes its "
+                    "place. Choose the drafter in the Speculative Decoding dropdown to %s.",
+                    _why,
+                    _force,
                 )
                 _emit_ngram_mod()
             else:
                 # ngram-mod is not in this build's enum and llama-server aborts on unknown values.
                 logger.info(
-                    "Auto: the drafter does not fit in VRAM alongside the model at this "
-                    "context, so speculative decoding is disabled (this llama-server "
+                    "Auto: %s, so speculative decoding is disabled (this llama-server "
                     "does not advertise ngram-mod). Choose the drafter in the "
-                    "Speculative Decoding dropdown to force it at a smaller context."
+                    "Speculative Decoding dropdown to %s.",
+                    _why,
+                    _force,
                 )
         elif dspark_draft_path and caps.get("supports_dspark"):
             # DFlash needs no opt-in unlike DSpark: its sidecar ships in the model repo; DSpark is tried first.
@@ -45292,14 +45506,12 @@ class LlamaCppBackend:
                     _backend_supports_tools(self),
                     tools_withheld = tools_withheld,
                 )
-                _sticky, _sticky_is_checkpoint, _sticky_manual, _sticky_tool_answer = (
-                    _sticky_compaction_details(
-                        thread_id,
-                        _before_fit,
-                        context_policy = context_policy,
-                        can_reset = _can_reset,
-                        compaction_headroom_ratio = compaction_headroom_ratio,
-                    )
+                _sticky, _sticky_is_checkpoint, _sticky_manual = _sticky_compaction_details(
+                    thread_id,
+                    _before_fit,
+                    context_policy = context_policy,
+                    can_reset = _can_reset,
+                    compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
@@ -45322,13 +45534,10 @@ class LlamaCppBackend:
                     sticky_dropped = _sticky,
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
-                    sticky_tool_answer = _sticky_tool_answer,
                     force_reset = compact_context,
-                    keep_previous_plain = not continue_final_message,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
-                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -46051,6 +46260,14 @@ class LlamaCppBackend:
             and not (
                 continue_final_message and trailing_assistant_resume_kind(conversation) is not None
             )
+            # Without a thought opener after tool results, the search would cost the reply its reasoning;
+            # a knowledge-base search already ends the prompt in a tool result.
+            and (
+                _auto
+                or not self._template_drops_thinking_after_tool_result(
+                    enable_thinking, reasoning_effort, chat_template_kwargs, cancel_event
+                )
+            )
         ):
             _mcp_auto = mcp_match_exchange
             conversation.extend(_mcp_auto["messages"])
@@ -46600,7 +46817,6 @@ class LlamaCppBackend:
             )
             _preflight_context_length = None
             _preflight_succeeded = False
-            _iteration_keep_plain = not _sticky_boundary_applied and not continue_final_message
             if context_overflow == "truncate_oldest" and self._effective_context_length:
                 _preflight_context_length = self._effective_context_length
                 try:
@@ -46612,13 +46828,8 @@ class LlamaCppBackend:
                     )
                     # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
-                    (
-                        _iteration_sticky,
-                        _iteration_sticky_is_checkpoint,
-                        _iteration_sticky_manual,
-                        _iteration_tool_answer,
-                    ) = (
-                        (0, True, False, False)
+                    _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
+                        (0, True, False)
                         if _sticky_boundary_applied
                         else _sticky_compaction_details(
                             thread_id,
@@ -46649,10 +46860,7 @@ class LlamaCppBackend:
                         sticky_dropped = _iteration_sticky,
                         sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
                         sticky_manual = _iteration_sticky_manual,
-                        sticky_tool_answer = _iteration_tool_answer,
                         force_reset = _iteration_force_reset,
-                        keep_previous_plain = _iteration_keep_plain,
-                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     # Accounted for in this request now, whatever the fit decided.
@@ -46932,8 +47140,6 @@ class LlamaCppBackend:
                             tools_withheld = _memory_tool_withheld(thread_id, tools),
                         ),
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
-                        keep_previous_plain = _iteration_keep_plain,
-                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
@@ -48174,6 +48380,10 @@ class LlamaCppBackend:
                     }
                     yield _build_metadata_event(_iter_usage, _iter_timings, _iter_finish_reason)
                     return
+
+                # Only a finished turn: a stream cut inside the name could heal to a shorter tool.
+                if has_structured_tc and _iter_finish_reason in ("tool_calls", "stop"):
+                    tool_controller.fill_empty_arguments(tool_calls)
 
                 _over_cap: list = []
                 if tool_calls and not has_structured_tc and len(tool_calls) > 1:
@@ -49435,7 +49645,6 @@ class LlamaCppBackend:
         )
         _final_preflight_context_length = None
         _final_preflight_succeeded = False
-        _final_keep_plain = not _sticky_boundary_applied and not continue_final_message
         if context_overflow == "truncate_oldest" and self._effective_context_length:
             _final_preflight_context_length = self._effective_context_length
             try:
@@ -49448,8 +49657,8 @@ class LlamaCppBackend:
                 _final_can_reset = _can_reset_epoch(
                     thread_id, _backend_supports_tools(self), tools_withheld = True
                 )
-                _final_sticky, _final_sticky_is_checkpoint, _, _final_tool_answer = (
-                    (0, True, False, False)
+                _final_sticky, _final_sticky_is_checkpoint, _ = (
+                    (0, True, False)
                     if _sticky_boundary_applied
                     else _sticky_compaction_details(
                         thread_id,
@@ -49482,9 +49691,6 @@ class LlamaCppBackend:
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
-                    sticky_tool_answer = _final_tool_answer,
-                    keep_previous_plain = _final_keep_plain,
-                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 _sticky_boundary_applied = True
@@ -49657,8 +49863,6 @@ class LlamaCppBackend:
                         # The final pass again, so again tool_choice is "none".
                         tools_withheld = True,
                     ),
-                    keep_previous_plain = _final_keep_plain,
-                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:

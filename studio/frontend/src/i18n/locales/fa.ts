@@ -836,8 +836,6 @@ export const fa = {
       "فرمان کپی شد. آن را در ترمینال رایانه‌ای که Unsloth را اجرا می‌کند اجرا کنید، سپس به «بالا» بروید.",
     ownerOnly:
       "فقط مالک می‌تواند آن را از رایانه‌ای که Unsloth را اجرا می‌کند نصب کند.",
-    windowsNote:
-      "پس از هر راه‌اندازی مجدد به یک مرحله با مجوز مدیر سیستم نیاز دارد. MXC یک پیش‌نمایش است، نه یک مرز امنیتی.",
     running:
       "در حال راه‌اندازی. درخواست گذرواژه یا مجوز مدیر سیستم را در رایانه‌ای که Unsloth را اجرا می‌کند تأیید کنید…",
     succeeded: "سندباکس سیستم‌عامل آماده است. سندباکس «بالا» فعال است.",
@@ -3777,6 +3775,16 @@ export const fa = {
       sourceUpdated: "{count} پیام جدید از {source} اضافه شد.",
       sourceUpToDate: "گفتگوهای {source} از قبل به‌روز هستند.",
       importedSourcePartial: "برخی از گفتگوهای {source} وارد نشدند.",
+      importFromUnsloth: "وارد کردن از یک نصب دیگر Unsloth",
+      importFromUnslothDescription:
+        "گفتگوها و پروژه‌های یک نصب دیگر Unsloth را ادغام کنید، مثلاً یک نصب قدیمی‌تر یا نسخه‌ای از رایانه‌ای دیگر.",
+      importFromUnslothDialogDescription:
+        "گفتگوها و پروژه‌ها در کنار موارد شما کپی می‌شوند. وارد کردن دوبارهٔ همان پوشه فقط موارد جدید را اضافه می‌کند.",
+      importFromUnslothFolder: "پوشهٔ Unsloth",
+      importFromUnslothFolderHint:
+        "پوشه‌ای که studio.db در آن است، معمولاً .unsloth/studio در پوشهٔ خانگی نصب دیگر.",
+      importFromUnslothFound: "در این رایانه پیدا شد",
+      importFromUnslothChatCount: "{count} گفتگو",
       clearHistory: "پاک کردن تاریخچهٔ گفتگو",
       clearHistoryDescription: "تاریخچهٔ گفتگو را از این دستگاه حذف کنید.",
       clearAction: "پاک کردن",
@@ -4554,6 +4562,7 @@ export const fa = {
       advancedSettings: "تنظیمات پیشرفته",
       defaultAdvancedSettings: "پیش‌فرض‌ها",
       nonDefaultAdvancedSettings: "{count} مورد غیرپیش‌فرض",
+      ggufQuant: "کوانتیزه‌سازی GGUF",
     },
     datasetPicker: {
       noun: "مجموعه‌داده‌ها",
@@ -4897,6 +4906,8 @@ export const fa = {
       drafterDraftSteps: "توکن‌های پیش‌نویس",
       maxSteps: "حداکثر گام‌ها",
       epochs: "دوره‌ها",
+      modelDefaultsReplacedEdits:
+        "تنظیمات پیشنهادی برای {model} اعمال شد. جایگزین شد: {fields}.",
       useMaxSteps: "استفاده از حداکثر گام‌ها",
       useEpochs: "استفاده از دوره‌ها",
       stepGuidancePass: "حدود {steps} گام یعنی یک دور روی {rows} ردیف شما با دستهٔ مؤثر {batch}.",
