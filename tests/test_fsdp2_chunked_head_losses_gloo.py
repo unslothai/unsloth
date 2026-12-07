@@ -151,7 +151,6 @@ def _gkd_case(rank, rr, model, teacher, accelerator):
     trainer = Trainer()
     trainer.__dict__.update(
         accelerator = accelerator,
-        # GKDTrainer's trained model: a sharded teacher is declined by not being it.
         model = model,
         model_wrapped = model,
         teacher_model = teacher,
@@ -275,7 +274,6 @@ def _head_step(
     labels,
     chunk = True,
 ):
-    """One DPO-style step; the head's weight must be resharded with its gradient on the shard."""
     chunked = (
         rr._unsloth_dpo_chunked_head(trainer, model, {}, "concatenated_forward") if chunk else None
     )
@@ -354,15 +352,12 @@ def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
                     )
         result["unsharded"] = _root_unsharded(ref)
     elif case == "unused_trainable":
-        # A trainable module the batch never reaches (a vision tower on a text batch): hidden states
-        # carry no grad, yet the head trains.
         model = _tiny(0, lora = False)
         model.lm_head.weight.requires_grad_(True)
         model.vision_proj = torch.nn.Linear(8, 8)
         model = prepare(model)
         result = _head_step_matches_stock(rr, trainer, model, ids, kwargs, labels)
     elif case == "head_only_after_lora":
-        # Stage 1 trains LoRA and the head, stage 2 freezes the adapters and trains the head alone.
         model = prepare(_tiny(0, lora = True))
         _head_step(rr, trainer, model, ids, kwargs, labels)
         for name, p in model.named_parameters():
@@ -370,7 +365,6 @@ def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
                 p.requires_grad_(False)
         result = _head_step_matches_stock(rr, trainer, model, ids, kwargs, labels)
     elif case == "adapter_disabled_first":
-        # The first head call is a reference pass under disable_adapter (PEFT freezes the adapters there).
         model = prepare(_tiny(0, lora = True))
         trainer.model = trainer.model_wrapped = model
         with torch.no_grad(), model.disable_adapter():
@@ -381,7 +375,6 @@ def _guard_case(rank, case, rr, fsdp2, mesh, accelerator, prepare):
                 rr._unsloth_dpo_hidden_logps(trainer, chunked, out.logits[:, :-1], labels, mask)
         result = _head_step_matches_stock(rr, trainer, model, ids, kwargs, labels)
     elif case == "called_before_prepare":
-        # precompute_ref_log_probs scores the train set before accelerator.prepare wraps the model.
         model = _tiny(0, lora = True)
         fsdp2.fsdp2_gather_output_head(trainer, model)
         model = prepare(model)

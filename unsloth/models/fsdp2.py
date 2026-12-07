@@ -479,8 +479,7 @@ def _output_head_plan(trainer, model, FSDPModule):
     owner = _fsdp_owner(output, _parents(model), FSDPModule)
     if owner is None:
         return None
-    # Decline unless the root's post-backward runs: only the trained model sees a backward. Whether its
-    # hidden states carry a grad changes per batch and per stage, so the forward hook below makes sure.
+    # Only the trained model sees a backward; elsewhere no post-backward would reshard the head.
     trained = [getattr(trainer, name, None) for name in ("model", "model_wrapped")]
     if any(t is not None for t in trained) and not any(model is t for t in trained):
         return None
@@ -513,9 +512,7 @@ def _keep_head_gathered_past_hidden_forwards(model, plan):
             group.post_forward_mesh_info = info
 
     def carry_grad(module, args, output):
-        # The root's post-backward (reduce-scatter of the head's grad, reshard) is queued from a hook on
-        # the forward's grad-requiring outputs. Hidden states without a grad (a frozen backbone, a trainable
-        # module this batch skips) would leave the head gathered with its grad never reaching the shard.
+        # Without a grad-requiring output, the root's post-backward never runs and the head stays gathered.
         if (
             not torch.is_grad_enabled()
             or os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1"
@@ -579,8 +576,7 @@ def fsdp2_gather_output_head(trainer, model):
     if FSDPModule is None or not isinstance(model, torch.nn.Module):
         return False
     sharded = isinstance(model, FSDPModule)
-    # A plan made before accelerator.prepare (precompute_ref_log_probs scores the train set first) saw a
-    # replicated model; fully_shard wraps the same object in place, so plan again once it is sharded.
+    # fully_shard wraps the model in place, so a plan made before prepare is redone once it is sharded.
     if (
         "_unsloth_output_head_plan" not in model.__dict__
         or model.__dict__.get("_unsloth_output_head_plan_sharded") != sharded
