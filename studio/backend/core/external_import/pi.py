@@ -66,18 +66,16 @@ def _active_branch(entries: list[dict]) -> list[dict]:
     return branch[::-1]
 
 
-def _fork(entries: list[dict], branch: list[dict]) -> int:
-    """Index of the branch's deepest entry with a sibling: /tree appends a new branch in place,
-    so the ledger re-bases there (``inherited``) instead of reading the switch as no new turns."""
+def _forks(entries: list[dict], branch: list[dict]) -> list[int]:
+    """Indexes of the branch's entries that have a sibling: /tree appends a new branch in place.
+    The deepest names the revision; the ledger re-bases at the shallowest, since turns past it may
+    never have been imported."""
     children: dict = {}
     for entry in entries:
         if entry.get("id"):
             parent = entry.get("parentId")
             children[parent] = children.get(parent, 0) + 1
-    for index in range(len(branch) - 1, -1, -1):
-        if children.get(branch[index].get("parentId"), 0) > 1:
-            return index
-    return -1
+    return [i for i, entry in enumerate(branch) if children.get(entry.get("parentId"), 0) > 1]
 
 
 def _parts(message: dict) -> list[dict]:
@@ -120,10 +118,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     turns = []
     calls: dict[str, dict] = {}
     branch = _active_branch(entries)
-    fork = _fork(entries, branch)
+    forks = _forks(entries, branch)
     inherited = 0
     for index, entry in enumerate(branch):
-        if index == fork:
+        if forks and index == forks[0]:
             inherited = sum(1 for turn in turns if turn[2])
         message = entry.get("message")
         if entry.get("type") != "message" or not isinstance(message, dict):
@@ -160,8 +158,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = created,
         updated_ms = updated,
     )
-    if fork >= 0:
-        transcript.revision = str(branch[fork]["id"])
+    if forks:
+        transcript.revision = str(branch[forks[-1]]["id"])
         transcript.inherited = inherited
     return transcript
 

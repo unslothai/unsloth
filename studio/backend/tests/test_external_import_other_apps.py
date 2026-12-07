@@ -8,7 +8,8 @@ import storage.studio_db as studio_db
 from core.external_import import dsh, gemini, jan, lmstudio, ollama, pi, run_import, thread_id_for
 
 from .test_external_import import _write
-from .test_external_import_sources import _client, isolated_project_workspaces  # noqa: F401
+from .test_external_import import client  # noqa: F401
+from .test_external_import_sources import isolated_project_workspaces  # noqa: F401
 
 _DAY = "2026-08-01"
 _GEMINI_SID = f"session-{_DAY}T10-00-abcd1234"
@@ -251,6 +252,21 @@ def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):
     )
 
 
+def test_pi_reimport_keeps_turns_before_a_later_regeneration(monkeypatch, tmp_path):
+    path = _pi_session(monkeypatch, tmp_path)
+    entries = [_PI_HEAD, _pi("u1", None, "user", "Hi"), _pi("a1", "u1", "assistant", "Old")]
+    _write(path, entries)
+    run_import(pi.SOURCE)
+    entries += [
+        _pi("b1", "u1", "assistant", "New"),
+        _pi("u2", "b1", "user", "More"),
+        _pi("b2", "u2", "assistant", "Dropped"),
+        _pi("c2", "u2", "assistant", "Kept"),
+    ]
+    _write(path, entries)
+    assert {"New", "More", "Kept"} <= set(_imported(pi.SOURCE, "s1"))
+
+
 def test_gemini_reimport_picks_up_a_rewound_answer(monkeypatch, tmp_path):
     path = _gemini_path(_home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME"))
     records = [_GEMINI_HEAD, _turn("u1", "user", "Hi"), _turn("g1", "gemini", "Old answer")]
@@ -301,10 +317,9 @@ def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     assert studio_db.get_chat_project(chat["projectId"])["name"] == "Gemini CLI · app"
 
 
-def test_an_app_with_only_setup_is_offered_for_import(monkeypatch, tmp_path):
+def test_an_app_with_only_setup_is_offered_for_import(monkeypatch, tmp_path, client):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
     home.mkdir()
-    client = _client()
     assert client.get("/api/import/gemini/status").json()["available"] is False
     (home / "GEMINI.md").write_text("Answer briefly.")
     assert client.get("/api/import/gemini/status").json() == {"available": True, "chats": 0}
