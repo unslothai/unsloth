@@ -196,6 +196,7 @@ def _instructions(key: str) -> tuple[Optional[Path], str]:
         text = (
             path.read_bytes()[: agents_md.MAX_AGENTS_MD_BYTES]
             .decode("utf-8", errors = "ignore")
+            .replace("\r\n", "\n")  # as write_memory stores it, so the dedupe check matches
             .strip()
         )
     except OSError:

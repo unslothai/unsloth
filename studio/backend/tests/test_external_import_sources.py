@@ -484,3 +484,14 @@ def test_setup_keeps_servers_that_differ_only_by_env(claude_home, client):
     request = {"chats": False, "mcpServers": ["prod", "staging"]}
     assert client.post("/api/import/claude", json = request).json()["mcp_servers_added"] == 2
     assert sorted(s["display_name"] for s in mcp_servers_db.list_servers()) == ["prod", "staging"]
+
+
+def test_crlf_instructions_import_once(claude_home, client):
+    from core import agents_md
+
+    _session(claude_home)
+    (claude_home / "CLAUDE.md").write_bytes(b"Line one.\r\nLine two.\r\n")
+    for _ in range(2):
+        client.post("/api/import/claude", json = {"chats": False, "instructions": True})
+    assert agents_md.read_memory().count("Line one.") == 1
+    assert client.get("/api/import/claude/setup").json()["instructions"]["imported"] is True
