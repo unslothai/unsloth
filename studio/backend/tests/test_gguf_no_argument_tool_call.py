@@ -95,3 +95,15 @@ def test_a_bare_name_call_to_a_tool_with_required_arguments_is_unchanged(monkeyp
 def test_a_stream_cut_before_a_finish_reason_is_not_normalized(monkeypatch):
     seen = _run(monkeypatch, CLOSED, _bare_call("mcp__studio__studio_status", None), heal = False)
     assert seen == [("mcp__studio__studio_status", {"raw": ""})]
+
+
+@pytest.mark.parametrize("parameters, expected", [(CLOSED, "{}"), (REQUIRED, "")])
+def test_a_deferred_mcp_tool_is_judged_by_its_own_schema(monkeypatch, parameters, expected):
+    import core.inference.tool_loop_controller as controller_module
+
+    spec = _tool("mcp__srv__status", parameters)
+    monkeypatch.setattr(controller_module, "_mcp_tool_spec", lambda name: spec)
+    controller = controller_module.ToolLoopController(tools = [_tool("mcp_tool_search", CLOSED)])
+    calls = [{"id": "c1", "function": {"name": "mcp__srv__status", "arguments": ""}}]
+    controller.fill_empty_arguments(calls)
+    assert calls[0]["function"]["arguments"] == expected

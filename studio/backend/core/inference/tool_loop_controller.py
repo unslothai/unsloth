@@ -1492,10 +1492,20 @@ class ToolLoopController:
                 continue
             arguments = function.get("arguments")
             if isinstance(arguments, str) and not arguments.strip():
-                if _accepts_empty_object(
-                    self.resolved_tool_name(function.get("name")), self._tools
-                ):
+                name = self.resolved_tool_name(function.get("name"))
+                if _accepts_empty_object(name, self._call_schemas(name)[0]):
                     function["arguments"] = "{}"
+
+    def _call_schemas(self, tool_name: str) -> tuple[list, Any]:
+        """Declared schemas plus a deferred MCP tool's own spec (None when it is declared or unknown)."""
+        extra_schema = None
+        if (
+            self._mcp_search
+            and tool_name.startswith(MCP_TOOL_PREFIX)
+            and tool_name not in {_tool_name_from_schema(tool) for tool in self._tools}
+        ):
+            extra_schema = _mcp_tool_spec(tool_name)
+        return self._tools + ([extra_schema] if extra_schema is not None else []), extra_schema
 
     def prepare_call(
         self,
@@ -1521,20 +1531,14 @@ class ToolLoopController:
             ):
                 tool_name, name_healed = "web_search", True
         # Deferred schemas must not shift the cached prompt prefix.
-        extra_schema = None
-        if (
-            self._mcp_search
-            and tool_name.startswith(MCP_TOOL_PREFIX)
-            and tool_name not in {_tool_name_from_schema(tool) for tool in self._tools}
-        ):
-            extra_schema = _mcp_tool_spec(tool_name)
-            if extra_schema is not None:
-                self._allowed_tool_names.add(tool_name)
+        tool_schemas, extra_schema = self._call_schemas(tool_name)
+        if extra_schema is not None:
+            self._allowed_tool_names.add(tool_name)
         coerced = coerce_tool_arguments(
             function.get("arguments", {}),
             heal = self._auto_heal_tool_calls,
             tool_name = tool_name,
-            tool_schemas = self._tools + ([extra_schema] if extra_schema is not None else []),
+            tool_schemas = tool_schemas,
         )
         arguments = coerced.arguments
         if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:
