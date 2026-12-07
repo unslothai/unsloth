@@ -128,8 +128,8 @@ test("the composer model chip shows an attached adapter", () => {
   assert.match(picker, /data-composer-lora-indicator/);
   assert.equal(
     picker.split("{loraChip}").length - 1,
-    2,
-    "both chip variants render it",
+    1,
+    "the chip renders it",
   );
 });
 
