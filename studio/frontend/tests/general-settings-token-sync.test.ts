@@ -223,6 +223,7 @@ function generalTab(initialToken: string) {
     "../components/settings-row": componentStub,
     "../components/settings-section": componentStub,
     "../components/studio-version-section": componentStub,
+    "../use-desktop-app-version": { useDesktopAppVersion: noop },
     "../hooks/use-desktop-boolean-setting": {
       useDesktopBooleanSetting: () => ({
         error: null,
