@@ -114,6 +114,10 @@ test("the quant chip ellipsizes long labels and shows the full label on hover", 
   );
   assert.match(
     composer,
-    /function QuantPill[\s\S]{0,120}title=\{quant\}[\s\S]{0,500}\{ggufQuantChipLabel\(quant\)\}/,
+    /function QuantPill[\s\S]{0,140}title=\{quant\}[\s\S]{0,500}\{gguf \? ggufQuantChipLabel\(quant\) : quant\}/,
+  );
+  assert.match(
+    composer,
+    /<QuantPill quant=\{soleQuant\} gguf=\{row\.format === "gguf"\} \/>/,
   );
 });

@@ -1024,14 +1024,14 @@ const DIM_CLASS =
 // FastFlowLM's NPU2 builds and Export page conversions are all Q4NX files.
 const NPU_QUANT = "Q4NX";
 
-function QuantPill({ quant }: { quant: string }) {
+function QuantPill({ quant, gguf }: { quant: string; gguf?: boolean }) {
   return (
     <span
       title={quant}
       className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center overflow-hidden rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted"
     >
       <span className="cap-centered min-w-0 truncate">
-        {ggufQuantChipLabel(quant)}
+        {gguf ? ggufQuantChipLabel(quant) : quant}
       </span>
     </span>
   );
@@ -4615,7 +4615,9 @@ export function ComposerModelPicker({
             ) : onDisk.some((v) => v.update_available) ? (
               <AmberTag label="Update" hint={UPDATE_HINT} />
             ) : null}
-            {soleQuant ? <QuantPill quant={soleQuant} /> : null}
+            {soleQuant ? (
+              <QuantPill quant={soleQuant} gguf={row.format === "gguf"} />
+            ) : null}
             {row.kind === "hub" ? (
               <span className="-ml-[calc(2.75px*var(--ui-space-scale,1))] flex shrink-0 items-center gap-[calc(5px*var(--ui-space-scale,1))]">
                 {fit ? (
