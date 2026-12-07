@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A float32 LTX-2.5 encoder load keeps the hosted bf16 input embedding on its file mapping and widens only the
-gathered rows: bit-identical to widening the whole table, and ``keep_on_host`` engages instead of returning 0."""
-
 import importlib
 import sys
 from types import SimpleNamespace
@@ -42,8 +39,6 @@ SCALED = _scaled_classes()
 
 
 class _Scaled(torch.nn.Embedding):
-    """transformers' Gemma 4 scaled embedding, for a transformers without it."""
-
     def __init__(
         self,
         num,
@@ -59,8 +54,6 @@ class _Scaled(torch.nn.Embedding):
 
 
 class _Odd(torch.nn.Embedding):
-    """An embedding whose forward is not rows * embed_scale: the row gather must not take it over."""
-
     def __init__(
         self,
         num,
@@ -91,8 +84,6 @@ class _Layer(torch.nn.Module):
 
 def _model_cls(embedding_cls):
     class _Gemma4Shaped(torch.nn.Module):
-        """model.language_model.{embed_tokens (scaled), layers, norm}, as the worker's Gemma 4 encoder."""
-
         def __init__(self, cfg):
             super().__init__()
             language = torch.nn.Module()
@@ -202,11 +193,9 @@ def test_float32_load_keeps_the_bf16_table_mapped_and_is_bit_identical(hosted, m
     assert emb.weight.dtype is torch.bfloat16 and eh.file_mapped(emb.weight.data)
     assert eh.widens_rows(emb)
     assert emb.embed_scale.dtype is torch.float32
-    # every other dense tensor still follows the load dtype
     assert model.model.language_model.norm.weight.dtype is torch.float32
     first, out = _forward(model, IDS)
     assert first.dtype is torch.float32
-    # the reference: the whole table widened at load, as before
     monkeypatch.setenv(eh.EMBED_HOST_ENV, "0")
     ref, _ = hosted()
     monkeypatch.delenv(eh.EMBED_HOST_ENV)
@@ -214,10 +203,8 @@ def test_float32_load_keeps_the_bf16_table_mapped_and_is_bit_identical(hosted, m
     assert ref_emb.weight.dtype is torch.float32 and not eh.widens_rows(ref_emb)
     ref_first, ref_out = _forward(ref, IDS)
     assert torch.equal(first, ref_first) and torch.equal(out, ref_out)
-    # by hand: rows widened, then the float32 multiply
     by_hand = table[IDS].to(torch.float32) * torch.tensor(WIDTH**0.5, dtype = torch.float32)
     assert torch.equal(first, by_hand)
-    # keep_on_host now engages (it returned 0 on the float32 copy) and stays bit-identical
     assert eh.keep_on_host(model) == VOCAB * WIDTH * 2
     assert eh.keep_on_host(ref) == 0
     assert eh.set_device(model, "cpu")
@@ -237,14 +224,13 @@ def test_whole_vocab_is_bit_identical_across_transformers_classes(hosted):
                 dim,
                 padding_idx,
                 embed_scale = 1.0,
-            ):  # noqa: F811 -- plain table
+            ):  # noqa: F811
                 return torch.nn.Embedding(num, dim, padding_idx)
 
         model, table = hosted(embedding_cls = cls)
         emb = model.get_input_embeddings()
         assert eh.widens_rows(emb), cls
         got = emb(ids)
-        # the class's own forward over a float32 copy of the whole table, as the load widened it before
         want = type(emb).forward(_with_weight(emb, table.to(torch.float32)), ids)
         assert got.dtype is torch.float32 and torch.equal(got, want), cls
 
@@ -273,7 +259,6 @@ def test_an_unknown_embedding_forward_widens_the_table_as_before(hosted, monkeyp
     ["bfloat16", "not_linux", "disabled", "resident", "integrated", "cpu", "float16"],
 )
 def test_every_other_load_is_unchanged(hosted, monkeypatch, case):
-    """bf16 loads keep the stored table as always; float32 loads off the gather's cell widen it at load."""
     dtype, config = torch.float32, {}
     if case == "bfloat16":
         dtype = torch.bfloat16
@@ -291,9 +276,7 @@ def test_every_other_load_is_unchanged(hosted, monkeypatch, case):
         config["device"] = "cpu"
     model, table = hosted(dtype = dtype, **config)
     emb = model.get_input_embeddings()
-    assert (
-        "_unsloth_te_embed_widen" not in emb.__dict__
-    )  # literal: also runs against the merge base
+    assert "_unsloth_te_embed_widen" not in emb.__dict__
     assert "forward" not in emb.__dict__
     assert emb.weight.dtype is dtype
     if dtype is torch.bfloat16:
@@ -305,11 +288,9 @@ def test_every_other_load_is_unchanged(hosted, monkeypatch, case):
 
 @linux_only
 def test_onload_or_stream_decision_equals_the_widened_load_across_the_band(tmp_path, monkeypatch):
-    """Free room swept across the old band (the table's bf16 size, below both the whole-onload and the streamed
-    thresholds): the whole / streamed / CPU choice is the widened load's at every MiB."""
     monkeypatch.delenv(eh.EMBED_HOST_ENV, raising = False)
     monkeypatch.delenv(worker.STREAM_ENCODE_ENV, raising = False)
-    vocab = 1 << 16  # 65536 x 256: 32 MiB bf16, 64 MiB float32, so the band is 32 MiB wide
+    vocab = 1 << 16
     torch.manual_seed(0)
     table = torch.randn(vocab, WIDTH).to(torch.bfloat16)
     path = tmp_path / "big.bin"
@@ -322,9 +303,7 @@ def test_onload_or_stream_decision_equals_the_widened_load_across_the_band(tmp_p
         for _ in range(8):
             layer = _Layer()
             layer.mlp = torch.nn.Module()
-            layer.mlp.up_proj = torch.nn.Linear(
-                WIDTH, 8192, bias = False
-            )  # 8 MiB: streaming saves 48 MiB
+            layer.mlp.up_proj = torch.nn.Linear(WIDTH, 8192, bias = False)
             layers.append(layer)
         model.model.language_model.layers = torch.nn.ModuleList(layers)
         emb = type(model.get_input_embeddings())(vocab, WIDTH, 0, embed_scale = WIDTH**0.5)
@@ -335,7 +314,6 @@ def test_onload_or_stream_decision_equals_the_widened_load_across_the_band(tmp_p
     model = build(mapped.view(vocab, WIDTH))
     ref = build(table.to(torch.float32))
     assert eh.widen_rows(model.get_input_embeddings(), torch.float32)
-    # the planners price the bf16 table at its float32 size, kept on the host or not
     for engaged in (False, True):
         if engaged:
             assert eh.keep_on_host(model) == vocab * WIDTH * 2
@@ -370,7 +348,7 @@ def test_widen_rows_refuses_what_it_cannot_reproduce():
     normed.weight = torch.nn.Parameter(table.clone(), requires_grad = False)
     assert not eh.widen_rows(normed, torch.float32)
     wide = torch.nn.Embedding(8, 4)
-    assert not eh.widen_rows(wide, torch.float32)  # already float32
+    assert not eh.widen_rows(wide, torch.float32)
     assert eh.widen_rows(plain, torch.float32) and eh.widen_rows(plain, torch.float32)
     assert torch.equal(plain(torch.tensor([3, 1])), table[[3, 1]].to(torch.float32))
 
@@ -378,8 +356,6 @@ def test_widen_rows_refuses_what_it_cannot_reproduce():
 @linux_only
 @pytest.mark.parametrize("head", ["tied", "dropped"])
 def test_a_tied_head_still_reading_the_table_widens_it(hosted, head):
-    """Dead-tail truncation off or declined keeps the tied lm_head, which multiplies by the whole table: it widens
-    after all (as before); once truncation dropped the head the table stays narrow."""
     model, table = hosted()
     emb = model.get_input_embeddings()
     model.lm_head = torch.nn.Linear(WIDTH, VOCAB, bias = False)
@@ -402,8 +378,6 @@ def test_a_tied_head_still_reading_the_table_widens_it(hosted, head):
 
 
 def _tiny_gemma4_unified():
-    """transformers' own Gemma4UnifiedForConditionalGeneration, LTX-2.5's encoder config shrunk (tied head, scaled
-    embedding, sliding + full attention)."""
     transformers = pytest.importorskip("transformers")
     cls = getattr(transformers, "Gemma4UnifiedForConditionalGeneration", None)
     if cls is None:
@@ -457,7 +431,6 @@ class _Tokenizer:
 @linux_only
 @pytest.mark.parametrize("truncate", ["on", "off"])
 def test_real_gemma4_unified_encoder_packs_bit_identical_float32(tmp_path, monkeypatch, truncate):
-    """The packed hidden states the worker returns: same bytes and float32 (``model.dtype`` reads the bf16 table)."""
     import transformers
     from accelerate import init_empty_weights
 
@@ -534,12 +507,11 @@ def test_real_gemma4_unified_encoder_packs_bit_identical_float32(tmp_path, monke
     emb = model.get_input_embeddings()
     assert ref.get_input_embeddings().weight.dtype is torch.float32
     if truncate == "on":
-        # the tied head is gone, so the table stays bf16 on its mapping and keep_on_host takes it
+        # the tied head is truncated away, so the table stays bf16 on its mapping
         assert emb.weight.dtype is torch.bfloat16 and eh.widens_rows(emb)
         assert model.dtype is torch.bfloat16 and worker._compute_dtype(model) is torch.float32
         assert eh.keep_on_host(model) == VOCAB * WIDTH * 2 and eh.set_device(model, "cpu")
     else:
-        # the tied head still reads the whole table: widened at load, as before
         assert emb.weight.dtype is torch.float32 and not eh.widens_rows(emb)
     inputs = _Tokenizer()(["a red fox in the snow", "hi"], max_length = 8)
     with torch.inference_mode():
@@ -554,9 +526,6 @@ def test_real_gemma4_unified_encoder_packs_bit_identical_float32(tmp_path, monke
 def test_host_copy_and_pin_checks_decide_as_the_widened_load(
     hosted, monkeypatch, copies, floor_only
 ):
-    """The pin (two copies) and owned-copy (one) checks price the narrow table as the float32 copy the load used to
-    hold: across the decision boundary they answer exactly as for the widened load, whose free memory is that copy
-    smaller."""
     import core.inference.diffusion_memory as dm
 
     model, _ = hosted()
@@ -567,7 +536,6 @@ def test_host_copy_and_pin_checks_decide_as_the_widened_load(
     table = VOCAB * WIDTH * 4
     assert worker._widened_table_bytes(model) == table and worker._widened_table_bytes(ref) == 0
 
-    # at scale (meta tensors): a 64 MiB float32 table and 300 MiB of other host weights
     table_t = torch.empty(16 << 20, dtype = torch.float32, device = "meta")
     rest = [torch.empty(150 << 20, dtype = torch.bfloat16, device = "meta")]
     total_mib = 1 << 20
@@ -587,7 +555,6 @@ def test_host_copy_and_pin_checks_decide_as_the_widened_load(
         got = worker._host_fits(rest, copies, floor_only, 64 << 20)
         assert got == want, avail
         flips.add(want)
-        # without the widened price the narrow load would pin / own on a host the widened one refused
         if not want:
             assert worker._host_fits(rest, copies, floor_only)
     assert flips == {True, False}

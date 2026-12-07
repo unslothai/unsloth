@@ -125,7 +125,6 @@ def test_colab_t4_high_ram_host_takes_the_route(host, te):
 
 @pytest.mark.parametrize("platform, env", [("linux", None), ("linux", "0"), ("win32", None)])
 def test_mapped_embedding_lowers_the_route_only_where_it_engages(host, monkeypatch, platform, env):
-    """The hosted encoder's float32 input embedding (4.0 GB) leaves the price only on Linux with the gather on."""
     host(torch.float16, 51)
     monkeypatch.setattr(sys, "platform", platform)
     if env is not None:

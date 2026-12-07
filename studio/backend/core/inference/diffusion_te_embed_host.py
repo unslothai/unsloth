@@ -19,7 +19,7 @@ EMBED_HOST_ENV = "UNSLOTH_DIFFUSION_TE_EMBED_HOST"
 ATTR = "_unsloth_te_embed_host"
 # The compute device the gathered rows go to, set by the caller per encode.
 TARGET_ATTR = "_unsloth_te_embed_target"
-# Set when the table stays at its stored dtype and only the gathered rows widen (``widen_rows``).
+# Holds the compute dtype when a table stays narrow and only its gathered rows widen (``widen_rows``).
 WIDEN_ATTR = "_unsloth_te_embed_widen"
 
 
@@ -101,14 +101,7 @@ def widens_rows(module: Any) -> bool:
 
 
 def widen_rows(emb: Any, compute_dtype: Any) -> bool:
-    """Leave ``emb``'s table at its stored bf16 / fp16 and widen only the gathered rows to ``compute_dtype`` (float32),
-    before any ``embed_scale`` multiply, which then runs in ``compute_dtype`` as it did on a widened table. Widening to
-    float32 is exact, so the rows are bit-identical to gathering from a float32 copy of the table; the table itself can
-    then stay on its file mapping (``keep_on_host``) instead of becoming a private float32 copy twice its size.
-
-    Only a plain ``nn.Embedding`` or a Gemma-style scaled one (``forward`` = rows * ``embed_scale``) qualifies, and the
-    override is checked against the class's own forward on a float32 copy of a few rows before it is kept. Whether it
-    was installed; on False the caller widens the table as before."""
+    """Keep ``emb``'s bf16 / fp16 table and widen only its gathered rows to float32; False: the caller widens it."""
     try:
         import torch
         import torch.nn.functional as F
@@ -151,12 +144,11 @@ def widen_rows(emb: Any, compute_dtype: Any) -> bool:
         emb.__dict__["forward"] = forward
         emb.__dict__[WIDEN_ATTR] = compute_dtype
         return True
-    except Exception:  # noqa: BLE001 -- an optimisation: the caller widens the whole table as before
+    except Exception:  # noqa: BLE001
         return False
 
 
 def unwiden_rows(emb: Any, dtype: Any) -> None:
-    """Undo ``widen_rows``: the table itself converts to ``dtype`` (a private copy) and the class forward is back."""
     import torch
 
     emb.__dict__.pop("forward", None)

@@ -200,8 +200,7 @@ def _load(config: dict) -> tuple[Any, Any]:
     return tokenizer, model
 
 
-# Matches ComfyUI's gemma4 int8-convrot encoder. Loaded from the hosted build of this same quantization
-# (scripts/build_ltx25_te_int8_convrot.py) when the server hands one over, else built from the bf16 weights at load.
+# Matches ComfyUI's gemma4 int8-convrot encoder.
 TE_QUANT_INT8_CONVROT = "int8"
 CONVROT_GROUP = 256
 _PROJECTIONS = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
@@ -211,7 +210,7 @@ def _available_host_bytes() -> Optional[int]:
     try:
         import psutil
         return int(psutil.virtual_memory().available)
-    except Exception:  # noqa: BLE001 -- no psutil in this venv
+    except Exception:  # noqa: BLE001
         pass
     try:
         with open("/proc/meminfo", encoding = "utf-8") as fh:
@@ -233,8 +232,7 @@ def _dense_scale_vs_bf16(dtype: Any) -> float:
 
 
 def _require_room_for_dense(config: dict, exc: Exception) -> None:
-    """Refuses the dense fallback if free memory cannot hold it, rather than an OS kill mid-read;
-    dense_te_gb is bf16, so a float32 load needs twice that"""
+    """Refuses the dense fallback when free memory cannot hold it (an OS kill mid-read otherwise); ``dense_te_gb`` is bf16."""
     need = (
         float(config.get("dense_te_gb") or 0.0)
         * 1000**3
@@ -249,15 +247,13 @@ def _require_room_for_dense(config: dict, exc: Exception) -> None:
 
 
 def _load_dense(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
-    """The pack's bf16 encoder. A scoped snapshot whose dense shards the plan dropped for the hosted file has none to
-    open, so a failed read retries the pack's Hub id (``hub_repo``) the way a fresh load would fetch it."""
+    """Retries the pack's Hub id when a scoped snapshot dropped the dense shards the hosted file replaced."""
     repo, hub_repo = config["repo"], config.get("hub_repo")
     try:
         return model_cls.from_pretrained(
             repo, subfolder = "text_encoder", torch_dtype = dtype, **common
         )
     except Exception:
-        # Offline too: a complete dense snapshot may already be cached under the Hub id.
         if not hub_repo or hub_repo == repo:
             raise
     return model_cls.from_pretrained(
@@ -271,11 +267,9 @@ def _hosted_path(spec: dict, common: dict) -> str:
         return mirror
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
 
-    # ``common`` may pin the BASE repo's commit; the hosted file lives in its own repo, so that revision never applies.
+    # The base repo's revision never applies to the hosted file's own repo.
     kwargs = {k: v for k, v in common.items() if k != "revision"}
-    # The server stages this file with reuse_other_cache_root (hf_hub_download_with_xet_fallback), so a copy cached
-    # only under huggingface_hub's own root counts as staged and the dense shards are dropped. Resolve it the same way,
-    # else a local_files_only load misses it here and has no dense encoder to fall back to.
+    # Resolve the cache as the server stages it (reuse_other_cache_root), else a local_files_only load misses the file.
     if kwargs.get("cache_dir"):
         try:
             here = try_to_load_from_cache(
@@ -285,15 +279,13 @@ def _hosted_path(spec: dict, common: dict) -> str:
                 elsewhere = try_to_load_from_cache(spec["repo"], spec["filename"], cache_dir = None)
                 if isinstance(elsewhere, str) and os.path.isfile(elsewhere):
                     kwargs["cache_dir"] = None
-        except Exception:  # noqa: BLE001 -- an unreadable cache keeps the configured root
+        except Exception:  # noqa: BLE001
             pass
     return hf_hub_download(spec["repo"], spec["filename"], **kwargs)
 
 
 def _load_hosted(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
-    """The hosted int8 ConvRot encoder: the skeleton meta-initialised from the pack's text_encoder config, every
-    decoder projection swapped for ``Int8ConvRotLinear``, then the file assigned in strictly (the tied lm_head is the
-    one key it lacks, re-tied to the embedding). Raises on any mismatch; the caller falls back to the at-load build."""
+    """Loads the hosted int8 ConvRot file strictly into a meta skeleton; raises on mismatch. The tied lm_head is the one key it lacks."""
     import torch
     import transformers
     from accelerate import init_empty_weights
@@ -319,7 +311,7 @@ def _load_hosted(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
     narrow_table = _embed_table_stays_narrow(config, dtype)
     kept: dict = {}
     for key, tensor in list(state_dict.items()):
-        # The int8 codes and fp32 scales keep their storage; dense tensors follow the load dtype, as from_pretrained.
+        # Scales stay fp32 and int8 codes are not floating; other floats follow the load dtype, as from_pretrained.
         if (
             tensor.is_floating_point()
             and not key.endswith(".weight_scale")
@@ -328,7 +320,6 @@ def _load_hosted(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
             if narrow_table and key.endswith("embed_tokens.weight"):
                 from core.inference.diffusion_te_embed_host import file_mapped
                 if file_mapped(tensor):
-                    # Widened at the gather instead (``_widen_kept_tables``); on its file view until then.
                     kept[key] = tensor
                     continue
             state_dict[key] = tensor.to(dtype)
@@ -340,7 +331,7 @@ def _load_hosted(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
             raise
         cfg = transformers.AutoConfig.from_pretrained(hub_repo, subfolder = "text_encoder", **common)
     previous = torch.get_default_dtype()
-    # from_pretrained(torch_dtype = bf16) builds under the same default, so buffers made in __init__ match it.
+    # Matches from_pretrained(torch_dtype = dtype), which builds its buffers under this default.
     torch.set_default_dtype(dtype)
     try:
         with init_empty_weights(include_buffers = False):
@@ -389,9 +380,6 @@ def _load_hosted(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
 
 
 def _embed_table_stays_narrow(config: dict, dtype: Any) -> bool:
-    """Whether a float32 load leaves the hosted bf16 input embedding (262144 x 3840: 1.9 GB, 3.8 GB at float32) on
-    its file mapping and widens only the prompt's rows: where ``keep_on_host`` will engage (Linux, a non-resident
-    encoder on a discrete CUDA card, UNSLOTH_DIFFUSION_TE_EMBED_HOST not 0). Elsewhere the table widens at load."""
     import torch
 
     if dtype is not torch.float32 or config.get("resident"):
@@ -404,9 +392,7 @@ def _embed_table_stays_narrow(config: dict, dtype: Any) -> bool:
 
 
 def _widen_kept_tables(model: Any, kept: dict, dtype: Any) -> None:
-    """The input embedding left at its stored dtype gathers then widens its rows (bit-identical: bf16 -> float32 is
-    exact and ``embed_scale`` still multiplies in float32); any other kept tensor, or a table the gather cannot take
-    over, widens now as the load always did."""
+    """Widens kept tables now, except an input embedding that widens its gathered rows (bit-identical: bf16 to float32 is exact)."""
     if not kept:
         return
     import torch
@@ -415,7 +401,7 @@ def _widen_kept_tables(model: Any, kept: dict, dtype: Any) -> None:
 
     try:
         emb = model.get_input_embeddings()
-    except Exception:  # noqa: BLE001 -- no recognisable input embedding: widen everything
+    except Exception:  # noqa: BLE001
         emb = None
     with torch.no_grad():
         for key, tensor in kept.items():
@@ -431,13 +417,12 @@ def _widen_kept_tables(model: Any, kept: dict, dtype: Any) -> None:
 
 
 def _widen_shared_table(model: Any, dtype: Any) -> None:
-    """A table left narrow (``_widen_kept_tables``) that another module still reads, the tied lm_head when the dead-tail
-    truncation is off or declined, widens to the load dtype after all: that head multiplies by the whole table."""
+    """Widen a narrow input embedding back when a tied lm_head still reads it: that head multiplies by the whole table."""
     from core.inference.diffusion_te_embed_host import unwiden_rows, widens_rows
 
     try:
         emb = model.get_input_embeddings()
-    except Exception:  # noqa: BLE001 -- nothing was left narrow
+    except Exception:  # noqa: BLE001
         return
     if not widens_rows(emb):
         return
@@ -459,7 +444,7 @@ _MADV_DONTNEED = 4
 
 
 def _file_mapping_holds(start: int, end: int) -> bool:
-    """Whether ``[start, end)`` lies inside one file-backed mapping (Hub blobs have no suffix, so any file qualifies)."""
+    """Whether ``[start, end)`` lies in one file-backed mapping; no suffix test, since Hub blobs have none."""
     try:
         with open("/proc/self/maps", "r", encoding = "utf-8", errors = "replace") as fh:
             for line in fh:
@@ -497,7 +482,7 @@ def _release_mapped_pages(tensor: Any) -> bool:
         libc.madvise.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
         libc.madvise.restype = ctypes.c_int
         return libc.madvise(lo, hi - lo, _MADV_DONTNEED) == 0
-    except Exception:  # noqa: BLE001 - best effort: the pages then stay mapped until the copy-out below
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -509,7 +494,6 @@ def _empty_device_cache(device: Any) -> None:
 
 
 def _quantize_off_card(weight: Any, work: Any) -> tuple[Any, Any, Any]:
-    """``(codes, scale, work)``; the card only speeds this up, so its OOM moves this and later projections to the host."""
     import torch
 
     from core.inference.diffusion_convrot import quantize_convrot_int8_weight
@@ -531,7 +515,6 @@ def quantize_int8_convrot_(
     device: Any = "cpu",
     resident: bool = False,
 ) -> int:
-    """Swaps decoder projections for ConvRot INT8 in place; mapped pages are released or copied out."""
     import torch
     from torch import nn
 
@@ -593,10 +576,8 @@ def quantize_int8_convrot_(
     return swapped
 
 
-# Room an onloaded encode needs beyond the weights: every hidden state stacked for the packed embeddings (49 x 1024 x
-# 3840 bf16 is ~0.4 GB per prompt, twice over while stacking) plus the forward's own activations.
+# Beyond the weights: the stacked hidden states (~0.4 GB a prompt, twice while stacking) and the forward's activations.
 ENCODE_MARGIN_MIB = 4096
-# This process's own CUDA context, which the budget must also hold.
 WORKER_CONTEXT_MIB = 768
 
 
@@ -615,7 +596,7 @@ def _weights_mib(model: Any) -> int:
 def _weights_mib_or_none(model: Any) -> Optional[int]:
     try:
         return _weights_mib(model)
-    except Exception:  # noqa: BLE001 -- reporting only
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -624,11 +605,8 @@ def _encode_device(
     model: Any,
     server_reserved_mib: Optional[int] = None,
 ) -> str:
-    """Where a non-resident encoder runs this encode: the configured accelerator when it has room for the weights plus
-    ``ENCODE_MARGIN_MIB``, else the CPU. Room is the card's free memory right now AND, when the server sent them, the
-    load's memory budget minus what the server holds at this moment: the plan did not budget the encoder on the card,
-    so it may only borrow budget the server is not using (encodes run before the denoise). An unreadable free count
-    falls back to the budget alone; an XPU with neither reading encodes on the CPU."""
+    """The configured accelerator when it has room for the weights plus the margin, else the CPU. The plan never budgeted
+    this encoder on the card, so that room is also capped by the budget left after the server's reservation."""
     device = str(config["device"])
     kind = device.split(":", 1)[0]
     # MPS shares host memory, so there is no card to keep the encoder off.
@@ -642,7 +620,6 @@ def _encode_device(
 
 
 def _encode_room_mib(config: dict, server_reserved_mib: Optional[int] = None) -> Optional[int]:
-    """MiB an encode may use on the configured card (see ``_encode_device``), or None when nothing could be read."""
     import torch
 
     device = str(config["device"])
@@ -652,7 +629,7 @@ def _encode_room_mib(config: dict, server_reserved_mib: Optional[int] = None) ->
         free, total = getattr(torch, kind).mem_get_info(torch.device(device))
         share = float(config.get("vram_reserve_share") or 0.0)
         room = (int(free) - int(int(total) * share)) >> 20
-    except Exception:  # noqa: BLE001 -- judged by the budget alone
+    except Exception:  # noqa: BLE001
         pass
     budget = config.get("budget_mib")
     if budget is not None and server_reserved_mib is not None:
@@ -661,7 +638,6 @@ def _encode_room_mib(config: dict, server_reserved_mib: Optional[int] = None) ->
     return room
 
 
-# Towers a text encode never runs; a streamed encode leaves them on the host.
 _TOWER_TOKENS = ("visual", "vision", "audio")
 
 
@@ -670,15 +646,14 @@ def _tensor_tables(module: Any) -> tuple:
 
 
 def _stream_parts(model: Any) -> Optional[tuple[list, list, list]]:
-    """``(resident, containers, layers)`` for a layer-streamed encode, or None when the encoder cannot stream.
-    A module overriding ``_apply`` may keep tensors outside its tables, so it declines streaming."""
+    """``(resident, containers, layers)`` for a streamable encoder, else None: a module overriding ``_apply`` may keep tensors outside its tables."""
     import torch
 
     from core.inference.diffusion_te_truncate import is_passthrough
 
     try:
         stack = _decoder_layers(model)
-    except Exception:  # noqa: BLE001 -- not the expected Gemma 4 layout
+    except Exception:  # noqa: BLE001
         return None
     if not isinstance(model, torch.nn.Module) or not isinstance(stack, torch.nn.ModuleList):
         return None
@@ -720,8 +695,6 @@ def _tensors_mib(modules: list, recurse: bool = True) -> int:
 
 
 def _priced_bytes(module: Any, tensor: Any) -> int:
-    """A tensor's bytes for placement; an input embedding left narrow (``widen_rows``) is priced at its widened
-    dtype, the copy the load used to hold, so onload / stream decisions are the same as before."""
     from core.inference.diffusion_te_embed_host import WIDEN_ATTR
 
     widened = getattr(module, "__dict__", {}).get(WIDEN_ATTR)
@@ -762,13 +735,12 @@ def _encode_plan(
         room = _encode_room_mib(config, server_reserved_mib)
         if room is None or room < _stream_need_mib(parts):
             return device, None
-    except Exception:  # noqa: BLE001 -- any doubt keeps the CPU encode
+    except Exception:  # noqa: BLE001
         return device, None
     return configured, parts
 
 
 def _stream_need_mib_or_none(config: dict, model: Any) -> Optional[int]:
-    """``_encode_plan``'s streamed need, or None when this encoder never streams."""
     if config.get("resident") or (os.environ.get(STREAM_ENCODE_ENV) or "").strip() == "0":
         return None
     if str(config.get("device") or "").split(":", 1)[0] not in ("cuda", "xpu"):
@@ -776,11 +748,10 @@ def _stream_need_mib_or_none(config: dict, model: Any) -> Optional[int]:
     try:
         parts = _stream_parts(model)
         return None if parts is None else _stream_need_mib(parts)
-    except Exception:  # noqa: BLE001 -- reporting only
+    except Exception:  # noqa: BLE001
         return None
 
 
-# "0" turns the layer-streamed encode off (a card too small for the whole encoder then encodes on the CPU again).
 STREAM_ENCODE_ENV = "UNSLOTH_LTX25_TE_STREAM"
 
 
@@ -788,39 +759,34 @@ def _to_device(tensor: Any, device: Any) -> Any:
     """Device copy; non-blocking from pinned memory (same-stream reader, host copy never written)."""
     try:
         pinned = tensor.device.type == "cpu" and tensor.is_pinned()
-    except Exception:  # noqa: BLE001 -- unknown: the blocking copy
+    except Exception:  # noqa: BLE001
         pinned = False
     return tensor.to(device, copy = True, non_blocking = pinned)
 
 
 def _onloads_whole(model: Any) -> bool:
-    """Whether ``_Onload`` reaches every tensor ``model.to`` would move: no module overrides ``_apply``."""
     import torch
     try:
         return all(type(m)._apply is torch.nn.Module._apply for m in model.modules())
-    except Exception:  # noqa: BLE001 -- unknown: keep ``model.to``
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _discrete_card(device: Any) -> bool:
-    """A CUDA card with its own memory. On unified memory (Apple, Jetson / GB10, Strix Halo) a kept host copy would
-    hold the encoder twice in the same RAM during the encode, so those keep ``model.to``."""
+    """A CUDA card with its own memory; on unified memory (Apple, Jetson, Strix Halo) a kept host copy would hold the encoder twice."""
     if str(device).split(":", 1)[0] != "cuda":
         return False
     try:
         from core.inference.host_pinning import host_pinning_allowed
         return bool(host_pinning_allowed(device))
-    except Exception:  # noqa: BLE001 -- unclassifiable: keep ``model.to``
+    except Exception:  # noqa: BLE001
         return False
 
 
-# "0" keeps the non-resident encoder's host copy pageable.
 PIN_HOST_ENV = "UNSLOTH_LTX25_TE_PIN"
 
 
 def _pin_host_copy(model: Any, config: dict) -> int:
-    """Copy a non-resident encoder's host weights into registered (pinned) chunks once, Linux CUDA only and only with
-    room for the transient second copy, so uploads run at DMA speed; returns bytes pinned, 0 when skipped."""
     if config.get("resident") or (os.environ.get(PIN_HOST_ENV) or "").strip() == "0":
         return 0
     device = str(config.get("device") or "")
@@ -857,15 +823,14 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             _pin_host_weights(model, host, None, buffer_host = buffers, exact = True, device = device)
             or 0
         )
-    except Exception as exc:  # noqa: BLE001 -- an optimisation: the encode reads the pageable copy
+    except Exception as exc:  # noqa: BLE001
         print(f"video.ltx25_te: host copy left pageable ({exc})", file = sys.stderr, flush = True)
         return 0
 
 
 def _own_host_copy(model: Any) -> bool:
-    """Copy the host weights out of the checkpoint's file mapping into process memory, once, before the first card
-    encode. Base did this implicitly (``model.to("cpu")`` after each encode); kept mapped, the pages are page cache the
-    server's pins evict, and each onload then re-reads 23 GB from disk (70-80 s per encode on an A100 host)."""
+    """Copy host weights off the checkpoint's file mapping once, before the first card encode: kept mapped, the server's
+    pins evict the pages and each onload re-reads 23 GB (70-80 s per encode on an A100 host)."""
     import torch
 
     from core.inference.diffusion_te_embed_host import is_host_embedding
@@ -876,15 +841,14 @@ def _own_host_copy(model: Any) -> bool:
         floor_only = True,
         widened_bytes = _widened_table_bytes(model),
     ):
-        # Base's streamed and CPU encodes kept the mapping too; a short host keeps it rather than risk the OOM killer.
+        # A short host keeps the mapping rather than risk the OOM killer.
         return False
     try:
-        # Keyed by identity: a tied tensor is copied once and stays shared.
         done: dict = {}
         with torch.no_grad():
             for module in model.modules():
                 if is_host_embedding(module):
-                    continue  # stays on its file mapping: only the prompt's rows are ever paged in
+                    continue
                 for table in (module._parameters, module._buffers):
                     for key, tensor in list(table.items()):
                         if tensor is None or tensor.device.type != "cpu":
@@ -898,20 +862,18 @@ def _own_host_copy(model: Any) -> bool:
                             done[id(tensor)] = tensor.clone()
                         table[key] = done[id(tensor)]
         return True
-    except Exception as exc:  # noqa: BLE001 -- the mapped copy still encodes, only slower when evicted
+    except Exception as exc:  # noqa: BLE001
         print(f"video.ltx25_te: host copy left mapped ({exc})", file = sys.stderr, flush = True)
         return False
 
 
 def _owned_tensors(model: Any) -> list:
-    """The host tensors ``_own_host_copy`` copies, once each (its walk): the file-mapped embedding table stays out (only
-    the prompt's rows are read from it), so its 1.9 GB is not priced against host RAM."""
+    """Host tensors ``_own_host_copy`` copies; the file-mapped embedding table stays out, so it is not priced against host RAM."""
     from core.inference.diffusion_te_embed_host import is_host_embedding
 
     seen: set = set()
     out: list = []
     if not callable(getattr(model, "modules", None)):
-        # Not an nn.Module (no module walk): price every host tensor it exposes, as the pre-walk check did.
         tables = [list(model.parameters()) + list(model.buffers())]
     else:
         tables = [
@@ -929,26 +891,22 @@ def _owned_tensors(model: Any) -> list:
 
 
 def _pin_fits_twice(tensors: list, widened_bytes: int = 0) -> bool:
-    """Whether host RAM holds a second copy of ``tensors`` above the pin reserve. The loaded encoder's tensors share
-    storages, so the pinned chunks fill before the pageable copy is freed (24.9 -> 42.7 GB on an A100 host); on a host
-    without that room the pin pushed the box into reclaim and encodes took 70-80 s instead of 22 s."""
+    """Whether host RAM holds a second copy above the pin reserve: the pinned chunks fill before the pageable copy frees
+    (24.9 -> 42.7 GB on an A100 host), and without that room encodes took 70-80 s instead of 22 s."""
     return _host_fits(tensors, copies = 2, widened_bytes = widened_bytes)
 
 
 def _widened_table_bytes(model: Any) -> int:
-    """The float32 copy of an input embedding the load left narrow (``widen_rows``), 0 otherwise. The host-copy and
-    pin checks price it as that load held it (allocated, and part of what is copied), so they decide as before."""
     import torch
 
     from core.inference.diffusion_te_embed_host import WIDEN_ATTR
-
     try:
         emb = model.get_input_embeddings()
         dtype = getattr(emb, "__dict__", {}).get(WIDEN_ATTR)
         if dtype is None:
             return 0
         return int(emb.weight.numel()) * torch.empty((), dtype = dtype).element_size()
-    except Exception:  # noqa: BLE001 -- nothing left narrow to price
+    except Exception:  # noqa: BLE001
         return 0
 
 
@@ -958,11 +916,8 @@ def _host_fits(
     floor_only: bool = False,
     widened_bytes: int = 0,
 ) -> bool:
-    """Whether host RAM holds ``copies`` more copies of ``tensors`` above the pin reserve. ``floor_only`` keeps just
-    the reserve's fixed floor: the owned copy replaces a file mapping the encode would otherwise re-read. Mapped, its
-    clean pages are what the kernel drops first under the server's pinned weights, and refaulting them scattered is
-    bound by the disk's IOPS: 24-54 s per encode on a 52 GB L4 host (4 s owned), with the fraction's reserve
-    (7.8 GB there) refusing the copy that fits beside a 4 GB floor."""
+    """Whether host RAM holds ``copies`` more copies above the pin reserve. ``floor_only`` keeps only the fixed floor: mapped
+    pages are dropped first under pressure and refault at disk IOPS (24-54 s an encode vs 4 s owned on a 52 GB L4 host)."""
     from core.inference.diffusion_memory import (
         _PIN_RESERVE_FRACTION,
         _PIN_RESERVE_MIN_BYTES,
@@ -984,8 +939,8 @@ def _host_fits(
 
 
 class _Onload:
-    """Moves the tensors of some modules to a device and back. Parameters keep their identity (``.data`` swaps, so a
-    tied weight moves once); the host tensors are kept and restored, so returning costs no copy."""
+    """Moves modules' tensors to a device and back: parameters keep identity (``.data`` swaps, a tied weight moves once);
+    host tensors are restored, not copied back."""
 
     def __init__(
         self,
@@ -1014,7 +969,7 @@ class _Onload:
         for module in modules:
             for sub in module.modules() if recurse else (module,):
                 if is_host_embedding(sub):
-                    continue  # gathers on the host from its file mapping
+                    continue
                 for table in _tensor_tables(sub):
                     for key, tensor in list(table.items()):
                         if tensor is None:
@@ -1042,7 +997,6 @@ class _Onload:
         self.moved.clear()
 
 
-# "0" uploads each streamed layer on the compute stream when it starts, as before the one-layer lookahead.
 PREFETCH_ENV = "UNSLOTH_LTX25_TE_PREFETCH"
 
 
@@ -1075,7 +1029,6 @@ class _CudaUploads:
 
     @property
     def stream(self) -> Any:
-        # Lazy: the stream pool's first use costs ~20 MiB of card memory.
         if self._stream is None:
             self._stream = self.torch.cuda.Stream(device = self.device)
         return self._stream
@@ -1126,13 +1079,13 @@ def _lookahead_ops(device: str) -> Any:
         if is_rocm_torch(torch) or not torch.cuda.is_available():
             return None
         return _CudaUploads(device)
-    except Exception:  # noqa: BLE001 -- the synchronous upload still works
+    except Exception:  # noqa: BLE001
         return None
 
 
 class _Lookahead:
-    """Layer i+1 uploads while layer i computes. Layer i's buffers are freed only after the copy stream waits on its
-    compute, so the allocator cannot reuse them early. At most two layers resident (priced by ``_stream_need_mib``)."""
+    """Layer i+1 uploads while layer i computes; at most two layers are resident (priced by ``_stream_need_mib``).
+    A layer's buffers free only after the copy stream waits on its compute, so the allocator cannot reuse them early."""
 
     def __init__(self, layers: list, ops: Any) -> None:
         self.ops = ops
@@ -1176,8 +1129,7 @@ def _streamed(
     stats: Optional[dict] = None,
     share: int = 1,
 ) -> Any:
-    """Context: the resident modules on ``device`` for the encode, each decoder layer only while it runs. ``share``
-    forwards pass each layer in turn (``_forward_rows_streamed``) before it goes back to the host: one upload each."""
+    """Context: resident modules on ``device`` for the encode, each decoder layer only while it runs; ``share`` passes reuse one upload."""
     import contextlib
 
     resident, containers, layers = parts
@@ -1245,7 +1197,6 @@ def _streamed(
 
 
 def _memory_stats(device: str) -> dict:
-    """This worker's own peaks: accelerator bytes since the last reset and the host resident set."""
     stats: dict = {}
     try:
         import torch
@@ -1255,16 +1206,16 @@ def _memory_stats(device: str) -> dict:
             stats["gpu_peak_reserved_mib"] = torch.cuda.max_memory_reserved(dev) >> 20
             stats["gpu_allocated_mib"] = torch.cuda.memory_allocated(dev) >> 20
             torch.cuda.reset_peak_memory_stats(dev)
-    except Exception:  # noqa: BLE001 -- stats are best-effort
+    except Exception:  # noqa: BLE001
         pass
     try:
         import psutil
 
         info = psutil.Process().memory_info()
         stats["host_rss_mib"] = info.rss >> 20
-        if getattr(info, "peak_wset", None):  # Windows has no getrusage
+        if getattr(info, "peak_wset", None):
             stats["host_peak_rss_mib"] = info.peak_wset >> 20
-    except Exception:  # noqa: BLE001 -- stats are best-effort
+    except Exception:  # noqa: BLE001
         pass
     try:
         import resource
@@ -1277,26 +1228,24 @@ def _memory_stats(device: str) -> dict:
                 stats["host_rss_mib"] = (
                     int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
                 ) >> 20
-    except Exception:  # noqa: BLE001 -- Windows, or no /proc
+    except Exception:  # noqa: BLE001
         pass
     return stats
 
 
 def _compute_dtype(model: Any) -> Any:
-    """The encoder's compute dtype. ``model.dtype`` is its first floating parameter, the input embedding, which a
-    float32 load may leave at its stored bf16 while its rows widen (``_widen_kept_tables``)."""
+    """Compute dtype: ``model.dtype`` is the input embedding's, which a float32 load may leave narrow (rows widened)."""
     from core.inference.diffusion_te_embed_host import WIDEN_ATTR
 
     try:
         widened = getattr(model.get_input_embeddings(), "__dict__", {}).get(WIDEN_ATTR)
-    except Exception:  # noqa: BLE001 -- no input embedding to ask
+    except Exception:  # noqa: BLE001
         widened = None
     return widened if widened is not None else model.dtype
 
 
 def _pack_hidden_states(model: Any, ids: Any, mask: Any) -> Any:
-    """``LTX2Pipeline._get_gemma_prompt_embeds``: every hidden state stacked on a last axis, flattened. No KV cache:
-    the encoder config sets ``use_cache``, which would build and hold a DynamicCache this single forward never reads."""
+    """Matches ``LTX2Pipeline._get_gemma_prompt_embeds``; ``use_cache = False`` skips a DynamicCache nothing reads."""
     import torch
 
     out = model(input_ids = ids, attention_mask = mask, output_hidden_states = True, use_cache = False)
@@ -1379,7 +1328,6 @@ def _encode_on(
             raise
         oom = str(exc)
     if oom is not None and config["_stream_stats"].get("prefetched_layers"):
-        # Retry without the lookahead's second layer before falling back to CPU.
         _empty_accelerator_cache(device)
         print(
             f"video.ltx25_te: out of memory with the layer lookahead on {device} ({oom}); retrying without it",
@@ -1395,8 +1343,7 @@ def _encode_on(
                 raise
             oom = str(exc)
     if oom is not None:
-        # Outside the handler, so the failed attempt's card tensors are gone before the CPU encode; then hand the
-        # card back, since the server plans the denoise against it.
+        # Outside the handler so the failed attempt's card tensors are freed; the server plans its denoise against the card.
         _empty_accelerator_cache(device)
         print(
             f"video.ltx25_te: out of memory encoding on {device} ({oom}); encoding on the CPU",
@@ -1447,8 +1394,6 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
             config["_owned_host"] = _own_host_copy(model)
     if config.get("_embed_host_bytes"):
         from core.inference.diffusion_te_embed_host import set_device
-
-        # Rows go to this encode's device: under layer streaming every decoder layer is still on the host here.
         set_device(model, device)
     # Onload copies host tensors up and restores by repointing: no 23 GB device-to-host copy per prompt.
     whole = (
@@ -1475,11 +1420,9 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
                     torch.inference_mode(),
                 ):
                     if by_layer:
-                        # Each layer streams once for all rows; every row is still its own batch-1 forward.
                         rows = _forward_rows_streamed(model, config, inputs, device, stream[2])
                         stats["stream_rows"] = len(inputs)
                     elif isinstance(inputs, list):
-                        # One prompt per forward, each exactly its own encode, all under this one onload.
                         rows = [_forward_to_host(model, config, row, device) for row in inputs]
                     else:
                         embeds_host, mask_host = _forward_to_host(model, config, inputs, device)
@@ -1496,15 +1439,13 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
             whole.restore()
         elif onloaded:
             model.to("cpu")
-        # Return the encode's activations (and, onloaded, the weights) to the card: a resident worker otherwise keeps
-        # ~1.7 GB cached through the denoise, an onloaded one the whole encoder.
+        # Give cached card memory back before the denoise; a resident worker otherwise holds ~1.7 GB through it.
         _empty_accelerator_cache(device)
     if isinstance(inputs, list):
         return [e for e, _m in rows], [m for _e, m in rows]
     return embeds_host, mask_host
 
 
-# "0" streams every decoder layer once per prompt in a multi-prompt (batched render) encode, as before.
 STREAM_ROWS_ENV = "UNSLOTH_LTX25_TE_STREAM_BATCH"
 
 
@@ -1517,8 +1458,7 @@ class _Aborted(BaseException):
 
 
 class _Turns:
-    """Rows run one at a time, round robin, switching at the start of each streamed layer: every row passes layer
-    i before any reaches layer i+1, so ``_streamed(share = rows)`` uploads each layer once."""
+    """Rows take turns round robin at each streamed layer, so ``_streamed(share = rows)`` uploads each layer once."""
 
     def __init__(self, count: int) -> None:
         import threading
@@ -1562,10 +1502,8 @@ class _Turns:
 def _forward_rows_streamed(
     model: Any, config: dict, inputs: list, device: str, layers: list
 ) -> list:
-    """``[_forward_to_host(row) for row in inputs]`` under ``_streamed(share = len(inputs))``, outer loop by layer:
-    each row runs the model's own batch-1 forward in its own thread, parked at every streamed layer until the other
-    rows pass it. Hidden states go to the host layer by layer (only the live ``[1, L, D]`` state per row stays on the
-    card) and are stacked there exactly as ``_pack_hidden_states`` stacks them: the same values, bit for bit."""
+    """``[_forward_to_host(row) for row in inputs]`` under ``_streamed(share = len(inputs))``, outer loop by layer: rows park
+    at each streamed layer, and states are stacked on the host exactly as ``_pack_hidden_states``, bit for bit."""
     import threading
 
     import torch
@@ -1612,7 +1550,6 @@ def _forward_rows_streamed(
                 valid = mask.bool() if compact else None
 
                 def keep(state: Any) -> Any:
-                    # A layer's input is the previous one's output: one host copy each, made before it moves on.
                     return (state[valid] if compact else state).to("cpu")
 
                 local.row, local.states, local.keep, local.last = row, [], keep, None
