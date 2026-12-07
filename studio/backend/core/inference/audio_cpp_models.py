@@ -1370,8 +1370,7 @@ class AudioCppHeader:
         architecture = (self.architecture or "").strip().lower()
         if architecture == AUDIO_CPP_ARCHITECTURE:
             return True
-        # Some audio.cpp GGUFs write their family as the architecture (Kokoro's multilingual Q8_0
-        # says kokoro_tts); the family here comes only from the audiocpp.model_spec keys.
+        # Kokoro's multilingual Q8_0 writes its audiocpp.model_spec family as the architecture.
         return bool(architecture) and architecture == (self.family or "").strip().lower()
 
 
