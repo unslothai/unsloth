@@ -774,7 +774,7 @@ export function LocalOnDeviceCard({
                 <CardRevealButton
                   onReveal={() =>
                     isCacheRow && repoId
-                      ? revealCachedModel(repoId)
+                      ? revealCachedModel(repoId, undefined, path)
                       : revealLocalModel(path, modelId)
                   }
                 />

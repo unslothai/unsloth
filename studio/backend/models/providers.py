@@ -255,6 +255,10 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
         default_factory = list,
         description = "Discovered catalog model IDs last fetched for this connection",
     )
+    manual_models: list[str] = Field(
+        default_factory = list,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
+    )
     max_output_tokens: Optional[int] = Field(
         None,
         strict = True,
@@ -306,6 +310,10 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
     available_models: Optional[list[str]] = Field(
         None,
         description = "Discovered catalog model IDs last fetched for this connection",
+    )
+    manual_models: Optional[list[str]] = Field(
+        None,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
     )
     max_output_tokens: Optional[int] = Field(
         None,
@@ -383,6 +391,10 @@ class ProviderResponse(BaseModel):
         default_factory = list,
         description = "Discovered catalog model IDs last fetched for this connection",
     )
+    manual_models: list[str] = Field(
+        default_factory = list,
+        description = "Enabled model IDs the user typed by hand rather than picked from the catalog",
+    )
     max_output_tokens: Optional[int] = Field(
         None,
         description = "Configured maximum Max Tokens cap for this connection",
@@ -434,6 +446,12 @@ class ProviderModelReasoningInfo(BaseModel):
     mandatory: bool = False
     default_effort: Optional[str] = None
     default_enabled: Optional[bool] = None
+
+
+class ProviderSpeechModelInfo(BaseModel):
+    id: str
+    max_speed: float
+    shutdown_date: Optional[str] = None
 
 
 class ProviderModelCapabilityInfo(BaseModel):

@@ -131,6 +131,10 @@ export const id = {
     removeFromMessage: "Hapus dari pesan",
   },
   browser: {
+    lanGrant: {
+      title: "Izinkan situs jaringan pribadi ini?",
+      description: "Penggunaan browser dapat membaca dan berinteraksi dengan {origin} di tab ini. Akses berakhir saat Anda meninggalkan situs atau menutup tab.",
+    },
     drafts: {
       title: "Lepas halaman yang berisi teks yang dimasukkan?",
       description:
@@ -1540,7 +1544,7 @@ export const id = {
       personalization: "Personalisasi",
       voice: "Suara",
       connections: "Koneksi",
-      data: "Data",
+      data: "Data & Arsip",
       knowledge: "Pengetahuan",
       apiKeys: "API",
       remoteLan: "Jarak jauh & LAN",
@@ -3061,6 +3065,14 @@ export const id = {
         autoOpenDescription: "Membuka panel kecil saat ada lalu lintas API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Beban prosesor di semua inti.",
+        ramHint: "Memori sistem yang terpakai, dari total.",
+        swapHint: "Memori yang dipindahkan ke disk karena RAM kurang. Pemakaian berat memperlambat model.",
+        vramHint: "Memori GPU yang terpakai, dari total.",
+        gpuLoadHint: "Seberapa sibuk GPU.",
+        temperatureHint: "Suhu GPU. Kartu melambat saat terlalu panas.",
+        powerHint: "Daya yang ditarik GPU, dibanding batasnya.",
         disk: "Disk",
         modelsDisk: "Disk model",
         vram: "VRAM",
@@ -3258,6 +3270,16 @@ export const id = {
           "Tempat model yang diunduh disimpan. Ubah untuk menyimpan model di luar drive sistem Anda. Hanya berlaku untuk unduhan baru. Model yang sudah Anda miliki tetap berada di tempatnya.",
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face folder model direktori jalur lokasi unduh unduhan penyimpanan pindahkan",
+        projectsFolder: {
+          label: "Lokasi default untuk proyek baru",
+          description: "Tempat ruang kerja proyek baru dibuat. Proyek yang sudah ada tetap di lokasinya.",
+          chooseTitle: "Pilih folder proyek",
+          chooseAction: "Gunakan untuk proyek baru",
+          saved: "Folder proyek diperbarui",
+          loadError: "Tidak dapat memuat folder proyek",
+          saveError: "Tidak dapat memperbarui folder proyek",
+          keywords: "Folder proyek projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Hanya unduhan baru",
         environmentManaged: "Dikelola oleh variabel lingkungan {variable}.",
         locationFree: "{free} kosong",
@@ -3891,7 +3913,7 @@ export const id = {
           "{count} chat yang diarsipkan dan pesannya akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan.",
         deleting: "Menghapus...",
       },
-      title: "Data",
+      title: "Data & Arsip",
       backToData: "Kembali ke Data",
       exportFailed: "Tidak dapat mengekspor chat",
       description:
@@ -4597,7 +4619,10 @@ export const id = {
       reasonTypeMismatch:
         "Model ini tidak cocok dengan jenis pelatihan yang dipilih di langkah sebelumnya.",
       reasonEmptyId: "Masukkan ID model atau jalur model lokal.",
-      reasonGguf: "Model GGUF tidak dapat digunakan untuk pelatihan.",
+      reasonGguf:
+        "Hanya GGUF yang sudah diunduh di perangkat ini yang dapat dilatih. Unduh terlebih dahulu di Chat.",
+      reasonGgufNeedsLora:
+        "Pelatihan pada GGUF melatih LoRA di atas bobot GGUF itu sendiri. Pilih LoRA sebagai metode pelatihan.",
       reasonAdapter:
         "Output adapter tidak dapat digunakan sebagai model dasar pelatihan.",
       reasonNotTrainable: "Model di perangkat ini tidak dapat dilatih.",
@@ -4934,7 +4959,7 @@ export const id = {
       memory: "Memori",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "Algoritme optimisasi. Varian 8-bit mengurangi penggunaan memori. Fused disarankan untuk model vision.",
+        "Algoritme optimisasi. Varian 8-bit mengurangi penggunaan memori. Fused disarankan untuk model vision. Lion dan AdEMAMix biasanya memerlukan learning rate yang lebih rendah daripada AdamW.",
       optimizerTooltipMlx:
         "Algoritme optimisasi. AdamW adalah default. Lion menggunakan lebih sedikit memori tetapi biasanya memerlukan laju pembelajaran yang lebih rendah.",
       lrScheduler: "Penjadwal LR",
@@ -4943,10 +4968,18 @@ export const id = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4985,6 +5018,20 @@ export const id = {
         "Simpan lapisan decoder di RAM sistem dan alirkan masing-masing ke GPU tepat sebelum dijalankan, sehingga model yang lebih besar dari VRAM Anda dapat dilatih dengan LoRA. Otomatis meng-offload sesedikit mungkin agar muat; jumlah tertentu meng-offload tepat sebanyak itu. Memerlukan gradient checkpointing.",
       offloadOff: "Nonaktif",
       offloadAuto: "Otomatis",
+      ggufInt8Base: "Basis int8 GGUF",
+      ggufInt8BaseTooltip: "LoRA pada file GGUF: bobot dasar yang dibekukan berjalan sebagai int8 agar pelatihan lebih cepat. Pada satu GPU, bobot GGUF dipindah ke RAM sistem selama pelatihan, sehingga GPU menyimpan sekitar 1 byte per bobot sebagai gantinya; dengan beberapa GPU, atau RAM kosong yang terlalu sedikit, memakai sekitar 1 byte VRAM tambahan per bobot. Otomatis menyalakannya di tempat yang terukur lebih cepat dan salinannya muat di VRAM kosong.",
+      ggufInt8On: "Aktif",
+      loraBasePrecision: "Presisi basis LoRA",
+      loraBasePrecisionTooltip: "Mengkuantisasi bobot basis yang dibekukan saat model 16-bit dimuat, sebagai ganti QLoRA 4-bit. FP8 LoRA mempertahankan basis 16-bit dan menjalankan perkalian matriksnya dalam FP8 (NVIDIA L4 / RTX 40 atau lebih baru). FP8 dan FP8 block menyimpan bobot dalam FP8 (H100 atau lebih baru). NVFP4 dan MXFP4 menyimpannya dalam 4 bit. Hanya LoRA; mematikan QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Pelatihan sadar kuantisasi: menyimulasikan format terkuantisasi ini selama pelatihan agar model tetap akurat setelah diekspor dalam format itu. Berlatih pada basis 16-bit, jadi memakai VRAM lebih banyak daripada QLoRA.",
+      fullFinetuningPrecision: "Presisi fine-tuning penuh",
+      fullFinetuningPrecisionTooltip: "Hanya fine-tuning penuh. INT8 menjalankan sebagian besar perkalian matriks lapisan linear dalam INT8, bukan 16-bit; bobot, optimizer, dan model yang disimpan tetap 16-bit dan penggunaan memori tidak berubah. Terukur sekitar 1,3x lebih cepat per langkah di RTX 3090 dan RTX 5090, dengan loss evaluasi dalam kisaran sekitar 0,2%; GPU lain belum diukur. Paling berguna di GPU tanpa FP8, seperti RTX 30. Hanya NVIDIA; mematikan QAT.",
+      precisionDefault: "Bawaan",
+      offloadOptimizerState: "Pindahkan status optimizer",
+      offloadOptimizerStateTooltip: "Simpan status optimizer di RAM sistem dan alirkan ke GPU di setiap langkah. Membebaskan sebagian besar VRAM optimizer, paling membantu untuk fine-tuning penuh. Memakai lebih banyak RAM sistem dan membuat setiap langkah sedikit lebih lambat.",
+      asyncCheckpoint: "Simpan checkpoint di latar belakang",
+      asyncCheckpointTooltip: "Tulis checkpoint di latar belakang sementara pelatihan berlanjut, sehingga setiap penyimpanan hanya menjeda pelatihan sebentar. Memakai RAM sistem tambahan untuk salinannya. Run FSDP2, tensor, pipeline, dan expert parallel menyimpan seperti biasa dan menolak pengaturan ini.",
       offloadCount: "Jumlah",
       offloadVramBudget: "Anggaran VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5042,6 +5089,8 @@ export const id = {
           "Masukkan laju pembelajaran yang lebih besar dari nol.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        cptLoraTargetRequired:
+          "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:
           "Model keputusan memerlukan kolom state, questions, dan gold (atau answers). Tidak ada: {columns}.",
         decisionOwnerOnly:
@@ -5367,6 +5416,8 @@ export const id = {
     sectionBundled: "Bawaan",
     sectionBundledHint: "Disertakan dengan Unsloth. Hanya-baca.",
     linked: "Tautan",
+    agentOnly: "Khusus agen",
+    agentOnlyHint: "user-invocable: false. Model dapat memuat skill ini, tetapi skill ini tidak ditawarkan di menu @.",
     discardTitle: "Buang perubahan?",
     discardDescription:
       "Pengeditan pada {name} yang belum disimpan akan hilang.",
@@ -5470,7 +5521,7 @@ export const id = {
       auto: "Terjemahkan saat mengetik",
       autoDescription: "Mulai otomatis saat model dimuat.",
       saveHistory: "Simpan riwayat",
-      saveHistoryDescription: "Hanya disimpan di browser ini.",
+      saveHistoryDescription: "Disimpan di Unsloth dan dibagikan ke semua perangkat Anda.",
       showPrompt: "Tampilkan prompt",
       showPromptDescription: "Lihat instruksi persis yang dikirim ke model.",
       keepNames: "Pertahankan nama asli",
@@ -5478,14 +5529,14 @@ export const id = {
         "Tampilkan ejaan asli setiap nama setelahnya, seperti डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Tidak disimpan ke Riwayat: penyimpanan browser penuh.",
+      notSaved: "Tidak disimpan ke Riwayat.",
       title: "Riwayat",
       search: "Cari riwayat",
       empty: "Terjemahan Anda muncul di sini.",
       noMatches: "Tidak ada terjemahan yang cocok.",
       clearAll: "Hapus semua",
       clearTitle: "Hapus riwayat terjemahan?",
-      clearDescription: "Tindakan ini menghapus semua terjemahan tersimpan dari browser ini.",
+      clearDescription: "Ini menghapus semua terjemahan tersimpan di semua perangkat Anda.",
       delete: "Hapus terjemahan",
       export: "Ekspor",
       chatRecent: "Chat dengan terjemahan terbaru",
@@ -5588,15 +5639,13 @@ export const id = {
       projectNone: "Tidak ada",
       model: "Model",
       modelLoaded: "Model apa pun yang sedang dimuat",
-      modelOnDevice: "Di perangkat ini",
       modelNote:
         "Jika model ini belum dimuat saat tugas dijalankan, Unsloth akan bertanya terlebih dahulu.",
       modelNoteAllowed:
         "Memuat model ini hanya saat Anda tidak menggunakan Unsloth, lalu mengembalikan model yang sebelumnya Anda gunakan.",
-      modelEmpty:
-        "Unduh model di Hub model atau tambahkan koneksi untuk memilih model lain.",
       modelMissing: "{model} (tidak ada di perangkat ini)",
       modelIncompatible: "{model} (tidak mendukung keluaran teks)",
+      modelAdapter: "{model} adalah adaptor. Pilih model tempat Anda menggabungkan atau mengekspornya.",
       allowLoad: "Beralih otomatis saat saya tidak ada",
       allowLoadHint:
         "Saat tugas ini jatuh tempo dan Anda belum menggunakan Unsloth selama 5 menit, Unsloth memuat model ini tanpa bertanya, menjalankan tugas, lalu beralih kembali ke model yang sebelumnya Anda gunakan. Jika Anda sedang menggunakan Unsloth atau melatih model pada saat itu, proses dilewati dan model Anda tidak diubah. Jika nonaktif, Unsloth bertanya sebelum memuat.",
@@ -6206,7 +6255,8 @@ export const id = {
     monitor: {
       dragHandleLabel:
         "Pindahkan pemantau langsung. Tombol panah menggesernya sedikit, klik dua kali untuk mengatur ulang.",
-      resizeHint: "Seret sisi atau sudut untuk mengubah lebar. Klik dua kali untuk mengatur ulang.",
+      dragHint: "Seret untuk memindahkan. Klik dua kali untuk mengatur ulang posisi.",
+      resizeHint: "Seret sisi atau sudut untuk mengubah ukuran. Klik dua kali untuk mengatur ulang.",
       reconnecting: "Menyambungkan kembali...",
     },
   },

@@ -2474,6 +2474,7 @@ def test_windows_and_wsl_never_pin_the_streamed_tiers(monkeypatch, stream_transf
     monkeypatch.delenv(mem.GROUP_OFFLOAD_PIN_ENV, raising = False)
     monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 1_000_000)
     monkeypatch.setattr(mem.sys, "platform", "win32")
+    monkeypatch.setenv(mem.WINDOWS_PIN_STREAMED_ENV, "0")
     seen = _stream_te_kwargs(
         monkeypatch, stream_text_encoders = True, stream_transformer = stream_transformer
     )
@@ -2535,6 +2536,9 @@ def test_pinned_memory_cap_detection(monkeypatch, tmp_path):
     import core.inference.diffusion_memory as mem
 
     monkeypatch.setattr(mem.sys, "platform", "win32")
+    monkeypatch.delenv(mem.WINDOWS_PIN_STREAMED_ENV, raising = False)
+    assert mem._pinned_memory_capped() is False
+    monkeypatch.setenv(mem.WINDOWS_PIN_STREAMED_ENV, "0")
     assert mem._pinned_memory_capped() is True
     monkeypatch.setattr(mem.sys, "platform", "linux")
     real_open = builtins.open

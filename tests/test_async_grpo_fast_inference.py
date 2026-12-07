@@ -235,6 +235,34 @@ def test_unset_fields_take_the_generation_config_defaults_and_set_fields_win(ser
     assert seen["logprobs"] == 0 and seen["n"] == 1 and seen["max_tokens"] == 8
 
 
+def test_an_omitted_min_p_is_not_filled_from_the_generation_config():
+    llm = _FakeLLM()
+    defaults = llm.get_default_sampling_params()
+    defaults.min_p = 0.1
+    llm.get_default_sampling_params = lambda: defaults
+    server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
+    seen = []
+    original = llm.llm_engine.add_request
+
+    def spy(
+        request_id,
+        prompt,
+        params,
+        lora_request = None,
+    ):
+        seen.append(dict(params.kwargs))
+        return original(request_id, prompt, params, lora_request)
+
+    llm.llm_engine.add_request = spy
+    try:
+        _complete(server, [1])
+        _complete(server, [1], min_p = 0.05)
+    finally:
+        server.stop()
+    assert "min_p" not in seen[0] and seen[0]["top_k"] == 20
+    assert seen[1]["min_p"] == 0.05
+
+
 def test_stop_token_ids_reach_the_engine_merged_with_the_server_stops(served):
     server, llm = served
     seen = []
@@ -282,6 +310,40 @@ def test_concurrent_requests_all_complete(served):
         thread.join(30)
     assert not errors, errors[:5]
     assert results == [[i + 1, i + 2] for i in range(count)]
+
+
+@pytest.mark.parametrize("syncs, expected", [(None, 1), ("1", 1), ("4", 4), ("0", 1), ("x", 1)])
+def test_prefix_cache_syncs_env(monkeypatch, syncs, expected):
+    if syncs is None:
+        monkeypatch.delenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", syncs)
+    assert server_module._prefix_cache_syncs() == expected
+
+
+def test_prefix_cache_kept_for_n_syncs_when_opted_in(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", "3")
+    llm = _FakeLLM()
+    server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
+    try:
+        seen = _recording(llm.llm_engine)
+        salts = []
+        for version in range(1, 8):
+            name = f"trl-policy-v{version}"
+            _post(
+                server,
+                "/v1/load_lora_adapter",
+                {"lora_name": name, "lora_path": f"/tmp/v{version}"},
+            )
+            _complete(server, [1], model = name)
+            assert seen[-1][1].lora_path == f"/tmp/v{version}"
+            salts.append(seen[-1][0]["cache_salt"])
+        # Slot versions 1..7 in epochs of 3: {1, 2}, {3, 4, 5}, {6, 7}.
+        assert salts[0] == salts[1] != salts[2]
+        assert salts[2] == salts[3] == salts[4] != salts[5]
+        assert salts[5] == salts[6]
+    finally:
+        server.stop()
 
 
 @pytest.fixture

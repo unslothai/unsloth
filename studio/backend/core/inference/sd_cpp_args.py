@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Optional
@@ -343,6 +344,8 @@ METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
         "master-982-0518b34-u626b0cc",
         "master-982-0518b34-uf22ff38",
         "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
+        "master-982-0518b34-udcf9aa9",
     }
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
@@ -373,6 +376,8 @@ VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
         "master-982-0518b34-u626b0cc",
         "master-982-0518b34-uf22ff38",
         "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
+        "master-982-0518b34-udcf9aa9",
     }
 )
 
@@ -592,8 +597,49 @@ def forces_cpu_backend(device: Optional[str]) -> bool:
     return device == "mps" and metal_is_paravirtual()
 
 
-# Kill switch for the Metal text-encoder placement below (1/true keeps the encoder on Metal).
 _METAL_TE_ON_GPU_ENV = "UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU"
+_FALSE_TOKENS = ("0", "false", "no", "off")
+_TRUE_TOKENS = ("1", "true", "yes", "on")
+_metal_te_cpu_latched = False
+
+
+def metal_te_on_gpu() -> bool:
+    """True when a physical Apple Silicon Mac runs the text encoder on Metal (mmapped weights stay file-backed).
+    M5 Max, FLUX.2 klein 4B: peak footprint 1.72 GiB on Metal vs 4.96 GiB with --clip-on-cpu. ``=0`` on the env var or
+    an encoder abort (``latch_metal_te_on_cpu``) puts it on the CPU."""
+    if sys.platform != "darwin" or not apple_silicon_machine() or metal_is_paravirtual():
+        return False
+    raw = os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower()
+    if raw in _FALSE_TOKENS:
+        return False
+    if raw in _TRUE_TOKENS:
+        return True
+    return not _metal_te_cpu_latched
+
+
+def latch_metal_te_on_cpu() -> bool:
+    """Keep the text encoder on the CPU for the rest of the process; True when that changes the placement."""
+    global _metal_te_cpu_latched
+    # Only an explicit =1 pins the encoder on Metal; an unrecognised value leaves the default, rung included.
+    if (
+        not metal_te_on_gpu()
+        or os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower() in _TRUE_TOKENS
+    ):
+        return False
+    _metal_te_cpu_latched = True
+    return True
+
+
+def metal_te_cpu_rung(flags: Sequence[str], error_text: str) -> bool:
+    """For callers without the image backend's restart ladder: True when a run with the text encoder on Metal died on
+    an op ggml-metal cannot run and the encoder is now latched to the CPU, so a retry's argv carries --clip-on-cpu."""
+    flags = list(flags or ())
+    return (
+        is_ggml_unsupported_op_abort(error_text)
+        and "--clip-on-cpu" not in flags
+        and _runs_on_apple_metal(flags)
+        and latch_metal_te_on_cpu()
+    )
 
 
 @functools.lru_cache(maxsize = 1)
@@ -617,18 +663,12 @@ def metal_text_encoder_flags() -> list[str]:
     """Placement flags for sd.cpp on Apple Metal, else nothing.
 
     A paravirtual GPU gets ``--backend cpu``: the bundled ggml segfaults there on CPU-fallback buffers. Otherwise the
-    text encoder stays on the CPU (``--clip-on-cpu``) since ggml-metal can abort an LLM encoder;
-    ``UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU=1`` keeps it on Metal."""
-    import os
-    import sys
-
+    text encoder runs on Metal or the CPU, as ``metal_te_on_gpu`` decides."""
     if sys.platform != "darwin":
         return []
     if metal_is_paravirtual():
         return list(CPU_BACKEND_FLAGS)
-    if os.environ.get(_METAL_TE_ON_GPU_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
-        return []
-    return ["--clip-on-cpu"]
+    return [] if metal_te_on_gpu() else ["--clip-on-cpu"]
 
 
 def metal_placement_flags(offload: Sequence[str]) -> list[str]:
@@ -1041,7 +1081,12 @@ def without_device_backend_flags(flags: Sequence[str]) -> list[str]:
         f == "--backend" and i + 1 < len(items) and "&" in str(items[i + 1])
         for i, f in enumerate(items)
     )
-    paired = ("--backend", "--auto-fit", "--max-vram") if split else ("--backend",)
+    # ``--params-backend`` also names a device, so it is stripped with the pin
+    paired = (
+        ("--backend", "--params-backend", "--auto-fit", "--max-vram")
+        if split
+        else ("--backend", "--params-backend")
+    )
     out: list[str] = []
     skip = False
     for flag in items:
@@ -1090,15 +1135,52 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
     "chroma": _FLUX1_VAE_WHOLE_MIB,
     "qwen-image-2.1": _QWEN21_VAE_WHOLE_MIB,
 }
+# Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
+# Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
+VAE_ATTN_CHUNKED_TAGS = frozenset({"master-982-0518b34-ue027360", "master-982-0518b34-udcf9aa9"})
+_FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+_FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
+    **WHOLE_VAE_DECODE_MIB,
+    "flux.2-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.2-dev": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "z-image": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "chroma": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+}
+_VULKAN_FLUX2_VAE_WHOLE_MIB = {
+    "linux": ((2048, 18440), (1536, 8181)),
+    "win32": ((2048, 18440), (1536, 11061)),
+}
+VULKAN_WHOLE_VAE_FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
 # Margin on the measured buffer: the card retries a failed allocation with halved tiles, the CPU has no retry.
 GPU_WHOLE_VAE_MARGIN = 1.15
 CPU_WHOLE_VAE_MARGIN = 1.3
 
 
-def whole_vae_tiles(family: Optional[str]) -> tuple[tuple[int, int], ...]:
-    """(tile edge px, measured whole-decode MiB) pairs tried above the per-tile ladder for ``family``, largest first;
-    () when its whole decode is unmeasured (MiniMax-H3 keeps its own tiler)."""
-    return WHOLE_VAE_DECODE_MIB.get((family or "").strip().lower(), ())
+def vae_attn_chunked(binary: Optional[str]) -> bool:
+    """Allowlisted Unsloth prebuilts only; unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail closed."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VAE_ATTN_CHUNKED_TAGS
+
+
+def whole_vae_tiles(
+    family: Optional[str],
+    backend: Optional[str] = None,
+    binary: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> tuple[tuple[int, int], ...]:
+    """(tile edge px, measured MiB) pairs above the per-tile ladder for ``family``, largest first; () if unmeasured."""
+    import sys
+
+    name = (family or "").strip().lower()
+    chunked = vae_attn_chunked(binary)
+    if (backend or "").strip().lower() == "vulkan":
+        if not chunked or name not in VULKAN_WHOLE_VAE_FAMILIES:
+            return ()
+        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ())
+    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ())
 
 
 def cpu_vae_tile_size(
@@ -1178,6 +1260,38 @@ def gpu_te_fits(free_mib: Optional[int], env: Optional[dict] = None) -> bool:
     if forced in ("0", "off", "false", "no") or free_mib is None:
         return False
     return int(free_mib) >= GPU_TE_MIN_FREE_MIB
+
+
+# Families whose offload-load encode measured faster on Metal (weights stay in host RAM); Z-Image did not.
+METAL_OFFLOAD_TE_FAMILIES = frozenset({"flux.2-klein", "qwen-image-2.1"})
+# About 2.8x the measured klein footprint rise.
+METAL_TE_SPARE_MIB = 2048
+
+
+def metal_te_fits(
+    family: Optional[str],
+    spare_mib: Optional[int],
+    vae_mib: Optional[int],
+    tile: Optional[int],
+    whole_tiles: Sequence[tuple[int, int]] = (),
+    env: Optional[dict] = None,
+) -> bool:
+    """True when a Metal offload load may encode on the GPU: a ``METAL_OFFLOAD_TE_FAMILIES`` family whose VAE decodes
+    on Metal (``tile``), with ``METAL_TE_SPARE_MIB`` of host RAM (``spare_mib``) left beside the VAE and its decode
+    buffer. ``UNSLOTH_SD_CPP_TE_GPU``: 0 / off keeps it on the CPU."""
+    forced = ((env if env is not None else os.environ).get(GPU_TE_ENV) or "").strip().lower()
+    name = (family or "").strip().lower()
+    if forced in ("0", "off", "false", "no") or spare_mib is None or not tile:
+        return False
+    if name not in METAL_OFFLOAD_TE_FAMILIES:
+        return False
+    whole = dict(whole_tiles)
+    if int(tile) in whole:
+        decode = int(whole[int(tile)] * GPU_WHOLE_VAE_MARGIN)
+    else:
+        decode = int(GPU_VAE_DECODE_MIB_PER_MPX * (int(tile) / 1024) ** 2)
+    left = int(spare_mib) - 2 * max(int(vae_mib or 0), 0) - decode
+    return left >= METAL_TE_SPARE_MIB
 
 
 def sd_cpp_vae_tile_size_in_pixels(binary: Optional[str]) -> bool:
