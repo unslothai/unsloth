@@ -203,6 +203,41 @@ def test_stable_identity_reads_the_real_filesystem(tmp_path):
     assert project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino + 1)) is None
 
 
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("hdiutil") is None, reason = "needs macOS hdiutil"
+)
+def test_real_apfs_remount_keeps_the_folder_and_another_volume_is_rejected(env, tmp_path):
+    def hdiutil(*args):
+        subprocess.run(["hdiutil", *map(str, args)], check = True, capture_output = True)
+
+    mount = tmp_path.resolve() / "vol"
+    mount.mkdir()
+    images = [tmp_path / "first.dmg", tmp_path / "second.dmg"]
+    for image in images:
+        hdiutil("create", "-size", "16m", "-fs", "APFS", "-volname", image.stem, image)
+    hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[0])
+    try:
+        folder = mount / "repo"
+        folder.mkdir()
+        st = os.stat(folder)
+        studio_db.set_chat_project_working_folder(
+            env.project["id"], str(folder), (st.st_dev, st.st_ino)
+        )
+        hdiutil("detach", "-force", mount)
+        hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[1])
+        folder.mkdir()
+        project = studio_db.get_chat_project(env.project["id"])
+        assert studio_db.project_working_folder_status(project) == "replaced"
+        hdiutil("detach", "-force", mount)
+        hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[0])
+        if os.stat(folder).st_dev == st.st_dev:
+            pytest.skip("the remount kept the device number")
+        assert studio_db.project_working_folder_status(project) == "ok"
+        assert studio_db.available_project_working_folder(project) == str(folder)
+    finally:
+        subprocess.run(["hdiutil", "detach", "-force", str(mount)], capture_output = True)
+
+
 def _save_legacy_folder(project_id, path, identity):
     conn = studio_db.get_connection()
     try:
