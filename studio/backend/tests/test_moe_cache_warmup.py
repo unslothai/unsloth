@@ -92,7 +92,7 @@ def _direct_io_marker(
 
 @pytest.mark.parametrize(
     "tag",
-    ["b13029-mix-3d14997", "b13042-mix-4eb7550", "b13043-mix-0991e41", "b13046-mix-abcdef0"],
+    ["b13029-mix-3d14997", "b13042-mix-4eb7550", "b13043-mix-0991e41", "b13043-mix-6501605"],
 )
 def test_direct_io_guard_sets_env_on_affected_builds(monkeypatch, tag):
     _direct_io_marker(monkeypatch, tag)
@@ -114,6 +114,7 @@ def test_direct_io_guard_sets_env_on_affected_builds(monkeypatch, tag):
     [
         ("b13019-mix-d3b4684", "unslothai/llama.cpp"),
         ("b13042-mix-1234567", "unslothai/llama.cpp"),  # fixed rebuild, other hash
+        ("b13046-mix-589382b", "unslothai/llama.cpp"),  # pin set with b68bf323
         ("b13047-mix-89abcde", "unslothai/llama.cpp"),
         ("b13042-mix-4eb7550", "ggml-org/llama.cpp"),
         ("", None),
@@ -135,12 +136,19 @@ def test_direct_io_guard_skips_without_cache_flag(monkeypatch):
     assert env == {}
 
 
-@pytest.mark.parametrize("value", ["1", "0", ""])
+@pytest.mark.parametrize("value", ["1", "0"])
 def test_direct_io_guard_respects_user_value(monkeypatch, value):
     _direct_io_marker(monkeypatch, "b13042-mix-4eb7550")
     env = {"LLAMA_MOE_CACHE_DIRECT_IO": value}
     assert not lc._guard_moe_cache_direct_io(_CACHE_CMD, env, "/fake/llama-server")
     assert env == {"LLAMA_MOE_CACHE_DIRECT_IO": value}
+
+
+def test_direct_io_guard_overrides_empty_value(monkeypatch):
+    _direct_io_marker(monkeypatch, "b13042-mix-4eb7550")
+    env = {"LLAMA_MOE_CACHE_DIRECT_IO": ""}
+    assert lc._guard_moe_cache_direct_io(_CACHE_CMD, env, "/fake/llama-server")
+    assert env == {"LLAMA_MOE_CACHE_DIRECT_IO": "0"}
 
 
 def test_direct_io_guard_kill_switch(monkeypatch):

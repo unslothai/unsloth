@@ -8689,13 +8689,14 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
-# unslothai/llama.cpp #268 at 6be5908 seeds the MoE cache from the direct-I/O staging buffer before
-# its queued uploads are flushed, so the cache fills with garbage ("/////", #22062). Direct I/O turns
-# on by itself when the mapped experts exceed 1.2x free RAM. Fixed by b68bf323; these builds carry the bug.
+# unslothai/llama.cpp #268 from 2ed8d09 to b68bf323 seeds the MoE cache before the direct-I/O uploads
+# are flushed: garbage output (#22062) once the mapped experts exceed 1.2x free RAM. Exact tags only:
+# the -mix- hash covers the pins, and the fixed set reuses the same b130xx bases.
 _MOE_CACHE_DIRECT_IO_ENV = "LLAMA_MOE_CACHE_DIRECT_IO"
 _MOE_CACHE_DIRECT_IO_GUARD_ENV = "UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD"
-_MOE_CACHE_DIRECT_IO_BAD_TAGS = frozenset({"b13029-mix-3d14997", "b13042-mix-4eb7550"})
-_MOE_CACHE_DIRECT_IO_BAD_BUILDS = range(13043, 13047)  # round 2b artifact builds, still on 6be5908
+_MOE_CACHE_DIRECT_IO_BAD_TAGS = frozenset(
+    {"b13029-mix-3d14997", "b13042-mix-4eb7550", "b13043-mix-0991e41", "b13043-mix-6501605"}
+)
 
 
 def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
@@ -8708,12 +8709,7 @@ def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
         marker = read_install_marker(binary) or {}
         repo = marker.get("binary_repo") or marker.get("published_repo")
         tag = str(marker.get("binary_release_tag") or marker.get("release_tag") or "")
-        if repo != _CUDA_SPARSE_QUANT_KV_REPO:
-            return False
-        if tag in _MOE_CACHE_DIRECT_IO_BAD_TAGS:
-            return True
-        match = re.match(r"b(\d+)-mix-", tag)
-        return bool(match and int(match.group(1)) in _MOE_CACHE_DIRECT_IO_BAD_BUILDS)
+        return repo == _CUDA_SPARSE_QUANT_KV_REPO and tag in _MOE_CACHE_DIRECT_IO_BAD_TAGS
     except Exception as exc:  # noqa: BLE001 -- unknown build: leave llama.cpp's default
         logger.debug("MoE cache direct-I/O build probe failed: %s", exc)
         return False
@@ -8724,11 +8720,11 @@ def _guard_moe_cache_direct_io(
     env: dict,
     binary: Optional[str] = None,
 ) -> bool:
-    """Set LLAMA_MOE_CACHE_DIRECT_IO=0 in the child env when cmd uses the MoE cache on an affected
-    prebuilt (#22062); keeps the cache on. A user-set value wins.
+    """Set LLAMA_MOE_CACHE_DIRECT_IO=0 (cache stays on) when cmd uses the MoE cache on an affected
+    prebuilt (#22062). A non-empty user value wins (llama.cpp reads empty as unset).
     UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD=off disables it, =on forces it for any build."""
     switch = _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV)
-    if switch == "off" or _MOE_CACHE_DIRECT_IO_ENV in env:
+    if switch == "off" or env.get(_MOE_CACHE_DIRECT_IO_ENV):
         return False
     if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
         return False
