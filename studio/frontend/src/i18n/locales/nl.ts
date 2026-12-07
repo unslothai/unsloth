@@ -3098,6 +3098,7 @@ export const nl = {
           "Opent een klein paneel wanneer er API-verkeer binnenkomt.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Schijf",
         modelsDisk: "Modellenschijf",
         vram: "VRAM",
@@ -6294,7 +6295,7 @@ export const nl = {
     monitor: {
       dragHandleLabel:
         "De live monitor verplaatsen. Pijltoetsen verschuiven hem, dubbelklikken zet hem terug.",
-      resizeHint: "Sleep een zijkant of hoek om de breedte te wijzigen. Dubbelklik om te herstellen.",
+      resizeHint: "Sleep een zijkant of hoek om de grootte te wijzigen. Dubbelklik om te herstellen.",
       reconnecting: "Opnieuw verbinden...",
     },
   },

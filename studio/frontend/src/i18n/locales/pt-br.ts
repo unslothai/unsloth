@@ -2859,6 +2859,7 @@ export const ptBR = {
           "Abre um pequeno painel quando chega tráfego da API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Disco",
         modelsDisk: "Disco dos modelos",
         vram: "VRAM",
@@ -5874,7 +5875,7 @@ export const ptBR = {
     monitor: {
       dragHandleLabel: "Mover o monitor ao vivo. As setas do teclado o deslocam um pouco; clique duplo o redefine.",
       reconnecting: "Reconectando...",
-      resizeHint: "Arraste uma lateral ou um canto para mudar a largura. Clique duas vezes para redefinir.",
+      resizeHint: "Arraste uma lateral ou um canto para mudar o tamanho. Clique duas vezes para redefinir.",
     },
   },
   projectsPage: {

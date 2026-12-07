@@ -2851,6 +2851,7 @@ export const hi = {
         autoOpenDescription: "API ट्रैफ़िक आने पर एक छोटा पैनल खोलता है।",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "डिस्क",
         modelsDisk: "मॉडल डिस्क",
         vram: "VRAM",
@@ -5856,7 +5857,7 @@ export const hi = {
     monitor: {
       dragHandleLabel: "लाइव मॉनिटर हिलाएँ। एरो कुंजियाँ इसे थोड़ा खिसकाती हैं, डबल-क्लिक करने पर यह रीसेट हो जाता है।",
       reconnecting: "फिर से कनेक्ट हो रहा है...",
-      resizeHint: "चौड़ाई बदलने के लिए कोई किनारा या कोना खींचें। डबल-क्लिक से रीसेट होता है।",
+      resizeHint: "आकार बदलने के लिए कोई किनारा या कोना खींचें। डबल-क्लिक से रीसेट होता है।",
     },
   },
   projectsPage: {

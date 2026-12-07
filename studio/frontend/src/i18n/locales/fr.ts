@@ -2874,6 +2874,7 @@ export const fr = {
           "Ouvre un petit panneau lorsque l’API reçoit du trafic.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Disque",
         modelsDisk: "Disque des modèles",
         vram: "VRAM",
@@ -5929,7 +5930,7 @@ export const fr = {
     monitor: {
       dragHandleLabel: "Déplacer le moniteur en direct. Les touches fléchées le déplacent légèrement, un double-clic le réinitialise.",
       reconnecting: "Reconnexion...",
-      resizeHint: "Faites glisser un côté ou un coin pour changer la largeur. Double-cliquez pour la rétablir.",
+      resizeHint: "Faites glisser un côté ou un coin pour changer la taille. Double-cliquez pour la rétablir.",
     },
   },
   projectsPage: {

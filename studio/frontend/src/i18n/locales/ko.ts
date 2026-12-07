@@ -2837,6 +2837,7 @@ export const ko = {
         autoOpenDescription: "API 트래픽이 들어오면 작은 패널을 엽니다.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "스왑",
         disk: "디스크",
         modelsDisk: "모델 디스크",
         vram: "VRAM",
@@ -5832,7 +5833,7 @@ export const ko = {
     monitor: {
       dragHandleLabel: "실시간 모니터를 이동합니다. 방향키로 조금씩 움직이고, 더블클릭하면 위치가 초기화됩니다.",
       reconnecting: "다시 연결하는 중...",
-      resizeHint: "옆면이나 모서리를 끌어 너비를 조절하세요. 두 번 클릭하면 초기화됩니다.",
+      resizeHint: "옆면이나 모서리를 끌어 크기를 조절하세요. 두 번 클릭하면 초기화됩니다.",
     },
   },
   projectsPage: {

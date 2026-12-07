@@ -3061,6 +3061,7 @@ export const id = {
         autoOpenDescription: "Membuka panel kecil saat ada lalu lintas API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Disk",
         modelsDisk: "Disk model",
         vram: "VRAM",
@@ -6241,7 +6242,7 @@ export const id = {
     monitor: {
       dragHandleLabel:
         "Pindahkan pemantau langsung. Tombol panah menggesernya sedikit, klik dua kali untuk mengatur ulang.",
-      resizeHint: "Seret sisi atau sudut untuk mengubah lebar. Klik dua kali untuk mengatur ulang.",
+      resizeHint: "Seret sisi atau sudut untuk mengubah ukuran. Klik dua kali untuk mengatur ulang.",
       reconnecting: "Menyambungkan kembali...",
     },
   },

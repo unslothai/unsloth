@@ -2866,6 +2866,7 @@ export const en = {
         autoOpenDescription: "Opens a small panel when API traffic arrives.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Disk",
         modelsDisk: "Models disk",
         vram: "VRAM",
@@ -5903,7 +5904,7 @@ export const en = {
       dragHandleLabel:
         "Move the live monitor. Arrow keys nudge it, double-click resets it.",
       reconnecting: "Reconnecting...",
-      resizeHint: "Drag a side or corner to change the width. Double-click resets it.",
+      resizeHint: "Drag a side or corner to make it bigger or smaller. Double-click resets it.",
     },
   },
   projectsPage: {

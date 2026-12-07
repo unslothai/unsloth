@@ -3102,6 +3102,7 @@ export const es419 = {
           "Abre un panel pequeño cuando llega tráfico de la API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Disco",
         modelsDisk: "Disco de modelos",
         vram: "VRAM",
@@ -6331,7 +6332,7 @@ export const es419 = {
     monitor: {
       dragHandleLabel:
         "Mover el monitor en vivo. Las teclas de flecha lo desplazan un poco; con doble clic se restablece.",
-      resizeHint: "Arrastra un borde o una esquina para cambiar el ancho. Doble clic lo restablece.",
+      resizeHint: "Arrastra un borde o una esquina para cambiar el tamaño. Doble clic lo restablece.",
       reconnecting: "Reconectando...",
     },
   },

@@ -146,6 +146,20 @@ def _cpu_usage_percent() -> float:
 _prime_cpu_percent()
 
 
+def _swap_usage_gb() -> dict[str, float]:
+    """Swap (the Windows page file included). Empty when unreadable: an absent key is not a zero."""
+    try:
+        import psutil
+        swap = psutil.swap_memory()
+        return {
+            "swap_total_gb": round(swap.total / 1024**3, 2),
+            "swap_used_gb": round(swap.used / 1024**3, 2),
+        }
+    except Exception as e:
+        logger.debug(f"Failed to read swap usage: {e}")
+        return {}
+
+
 _PACKAGE_VERSIONS_TTL_S = 60.0
 _package_versions_cache: Optional[tuple] = None
 
@@ -3294,6 +3308,8 @@ def get_system_info(
     except Exception as e:
         logger.debug(f"Failed to read the cgroup memory limit: {e}")
 
+    swap_gb = _swap_usage_gb()
+
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
     cpu_freq_mhz = cpu_frequency_mhz()
 
@@ -3352,6 +3368,7 @@ def get_system_info(
             "percent_used": memory_percent,
             "process_used_mb": process_used_mb,
             "process_tree_used_mb": process_tree_used_mb,
+            **swap_gb,
         },
         "disk": {
             "total_gb": round(disk.total / 1e9, 2) if disk else 0,

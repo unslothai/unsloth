@@ -37,6 +37,7 @@ import { cn } from "@/lib/utils";
 import { useRouterState } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  type CSSProperties,
   lazy,
   type ReactNode,
   Suspense,
@@ -54,12 +55,14 @@ import {
   type GpuTelemetryRow,
   gpuTelemetryByDevice,
   selectedDetailMetrics,
+  swapUsage,
   temperatureLevel,
   usageLevel,
 } from "./monitor-details";
 import {
   FLOATING_MONITOR_WIDTH,
   floatingMonitorConstraintStyle,
+  floatingMonitorScale,
   getFloatingMonitorLayout,
 } from "./floating-monitor-layout";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -196,6 +199,21 @@ const MONITOR_RESIZE = {
   storageKey: FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth,
 };
 
+// The app's scales, renamed on the container so the card can multiply them without a cycle.
+const MONITOR_SCALE_BASE = {
+  "--monitor-font-scale": "var(--ui-font-scale, 1)",
+  "--monitor-space-scale": "var(--ui-space-scale, 1)",
+} as CSSProperties;
+
+// Every size in the card comes from these three, so the card scales as one piece.
+function monitorScaleStyle(scale: number): CSSProperties {
+  return {
+    "--ui-font-scale": `calc(var(--monitor-font-scale, 1) * ${scale})`,
+    "--ui-space-scale": `calc(var(--monitor-space-scale, 1) * ${scale})`,
+    "--spacing": "calc(0.25rem * var(--ui-space-scale, 1))",
+  } as CSSProperties;
+}
+
 interface FloatingMonitorPanelProps {
   dockedBesideRunSettings: boolean;
   onClose: () => void;
@@ -256,6 +274,13 @@ function FloatingMonitorPanel({
     return () => observer.disconnect();
   }, [monitorRef, onRenderedWidth]);
 
+  const scale = floatingMonitorScale(
+    width,
+    layout?.maxWidth,
+    width === null ? 0 : MONITOR_RESIZE.defaultWidth(),
+  );
+  const scaleStyle = scale === 1 ? undefined : monitorScaleStyle(scale);
+
   const zIndex = useFloatingPanelZIndex("resource-monitor");
   const raisePanel = useFloatingPanelOrderStore((state) => state.raise);
 
@@ -270,6 +295,9 @@ function FloatingMonitorPanel({
   // The placeholder's zeros are not a reading: loading or a failed first request shows "--".
   const ramKnown = systemInfo.status === "ready";
   const stale = systemInfo.stale === true;
+  const swap = ramKnown
+    ? swapUsage(systemInfo.memory?.swap_used_gb, systemInfo.memory?.swap_total_gb)
+    : null;
 
   const displayedGpu = systemInfo.gpu?.available
     ? systemInfo.gpu
@@ -454,12 +482,15 @@ function FloatingMonitorPanel({
         suppressed && "invisible",
         dockedBesideRunSettings ? undefined : "right-4",
       )}
-      style={floatingMonitorConstraintStyle({
-        zIndex,
-        dockedBesideRunSettings,
-        settingsWidth,
-        uiSpaceScale,
-      })}
+      style={{
+        ...floatingMonitorConstraintStyle({
+          zIndex,
+          dockedBesideRunSettings,
+          settingsWidth,
+          uiSpaceScale,
+        }),
+        ...MONITOR_SCALE_BASE,
+      }}
     >
       <motion.div
         {...{ [FIND_PORTAL_ATTRIBUTE]: "" }}
@@ -514,8 +545,9 @@ function FloatingMonitorPanel({
                 maxWidth: layout.maxWidth,
                 maxHeight: layout.maxHeight,
                 width: width ?? undefined,
+                ...scaleStyle,
               }
-            : { width: width ?? undefined }
+            : { width: width ?? undefined, ...scaleStyle }
         }
       >
         {(wantsModels || npuActive(npuStatus)) && !suppressed && (
@@ -648,6 +680,14 @@ function FloatingMonitorPanel({
                 />
               )}
             </MeterRow>
+            {swap && (
+              <MeterRow
+                testId="floating-monitor-swap"
+                label={t("settings.resources.liveMonitor.swap")}
+                readout={formatGiBUsage(swap.usedGb, swap.totalGb)}
+                percent={swap.percent}
+              />
+            )}
             {!soloTelemetry && totalVramRow}
             {cardRows.map((row) => (row.details ? null : row.meter))}
             {soloTelemetry && (

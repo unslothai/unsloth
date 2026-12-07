@@ -2969,6 +2969,7 @@ export const sv = {
         autoOpenDescription: "Öppnar en liten panel när API-trafik anländer.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Disk",
         modelsDisk: "Modelldisk",
         vram: "VRAM",
@@ -6087,7 +6088,7 @@ export const sv = {
     monitor: {
       dragHandleLabel: "Flytta liveövervakaren. Piltangenterna flyttar den lite i taget, dubbelklick återställer den.",
       reconnecting: "Återansluter …",
-      resizeHint: "Dra i en sida eller ett hörn för att ändra bredden. Dubbelklicka för att återställa den.",
+      resizeHint: "Dra i en sida eller ett hörn för att ändra storleken. Dubbelklicka för att återställa den.",
     },
   },
   projectsPage: {

@@ -2815,6 +2815,7 @@ export const zhCN = {
         autoOpenDescription: "收到 API 流量时打开一个小面板。",
         cpu: "CPU",
         ram: "RAM",
+        swap: "交换内存",
         disk: "磁盘",
         modelsDisk: "模型磁盘",
         vram: "VRAM",
@@ -5743,7 +5744,7 @@ export const zhCN = {
     monitor: {
       dragHandleLabel: "移动实时监控。方向键可微调位置，双击可重置。",
       reconnecting: "正在重新连接...",
-      resizeHint: "拖动侧边或角落调整宽度。双击恢复。",
+      resizeHint: "拖动侧边或角落调整大小。双击恢复。",
     },
   },
   projectsPage: {

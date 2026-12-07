@@ -2824,6 +2824,7 @@ export const ja = {
           "API トラフィックを受信すると小さなパネルを開きます。",
         cpu: "CPU",
         ram: "RAM",
+        swap: "スワップ",
         disk: "ディスク",
         modelsDisk: "モデルディスク",
         vram: "VRAM",
@@ -5793,7 +5794,7 @@ export const ja = {
     monitor: {
       dragHandleLabel: "ライブモニターを移動します。矢印キーで少しずつ動かせ、ダブルクリックで位置をリセットします。",
       reconnecting: "再接続中...",
-      resizeHint: "辺または角をドラッグして幅を変更します。ダブルクリックでリセットします。",
+      resizeHint: "辺または角をドラッグしてサイズを変更します。ダブルクリックでリセットします。",
     },
   },
   projectsPage: {

@@ -141,3 +141,23 @@ export function floatingMonitorConstraintStyle({
     }),
   };
 }
+
+const FLOATING_MONITOR_MIN_SCALE = 0.75;
+
+/**
+ * How much bigger or smaller than the default the card draws: its text and spacing follow its
+ * width, so an edge drag resizes the whole card. No chosen width is the default size.
+ */
+export function floatingMonitorScale(
+  width: number | null,
+  /** The room the viewport leaves; a chosen width wider than it is drawn at this. */
+  maxWidth: number | undefined,
+  defaultWidth: number,
+): number {
+  if (width === null || !(defaultWidth > 0)) {
+    return 1;
+  }
+  const shown = maxWidth !== undefined && maxWidth > 0 ? Math.min(width, maxWidth) : width;
+  const scale = Math.round((shown / defaultWidth) * 1000) / 1000;
+  return Number.isFinite(scale) ? Math.max(FLOATING_MONITOR_MIN_SCALE, scale) : 1;
+}

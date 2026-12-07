@@ -2898,6 +2898,7 @@ export const he = {
         autoOpenDescription: "פותח חלונית קטנה בעת הגעת תעבורת API.",
         cpu: "מעבד (CPU)",
         ram: "זיכרון (RAM)",
+        swap: "Swap",
         disk: "דיסק",
         modelsDisk: "דיסק המודלים",
         vram: "זיכרון וידאו (VRAM)",
@@ -5942,7 +5943,7 @@ export const he = {
     monitor: {
       dragHandleLabel: "הזז את מסך הניטור החי. מקשי החיצים מזיזים אותו מעט, ולחיצה כפולה מאפסת אותו.",
       reconnecting: "מתחבר מחדש...",
-      resizeHint: "גררו צד או פינה כדי לשנות את הרוחב. לחיצה כפולה מאפסת אותו.",
+      resizeHint: "גררו צד או פינה כדי לשנות את הגודל. לחיצה כפולה מאפסת אותו.",
     },
   },
   projectsPage: {

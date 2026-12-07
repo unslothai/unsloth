@@ -2934,6 +2934,7 @@ export const zhTW = {
         autoOpenDescription: "收到 API 流量時開啟一個小面板。",
         cpu: "CPU",
         ram: "RAM",
+        swap: "交換記憶體",
         disk: "磁碟",
         modelsDisk: "模型磁碟",
         vram: "VRAM",
@@ -5929,7 +5930,7 @@ export const zhTW = {
     },
     monitor: {
       dragHandleLabel: "移動即時監視器。可用方向鍵微調位置，按兩下可重設位置。",
-      resizeHint: "拖曳邊緣或角落以變更寬度。按兩下可重設。",
+      resizeHint: "拖曳邊緣或角落以變更大小。按兩下可重設。",
       reconnecting: "正在重新連線…",
     },
   },

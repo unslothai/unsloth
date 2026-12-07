@@ -9,6 +9,7 @@ import {
   readPanelWidth,
   resizedWidth,
 } from "../src/hooks/floating-panel-position.ts";
+import { floatingMonitorScale } from "../src/components/floating-monitor-layout.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const BOUNDS = { min: 232, max: 520 };
@@ -64,6 +65,28 @@ test("the stored width is cleared with the stored positions", () => {
   assert.match(monitor, /storageKey: FLOATING_PANEL_POSITION_KEYS\.liveMonitorWidth/);
   assert.match(monitor, /data-edge=\{edge\}/);
   assert.doesNotMatch(monitor, /panel-scale/);
+});
+
+test("the card scales with its chosen width, and is the default size until one is chosen", () => {
+  assert.equal(floatingMonitorScale(null, undefined, 256), 1);
+  assert.equal(floatingMonitorScale(384, undefined, 256), 1.5);
+  assert.equal(floatingMonitorScale(232, 900, 256), 0.906);
+  // A viewport too narrow for the chosen width draws the card, and so its content, at the room there is.
+  assert.equal(floatingMonitorScale(520, 320, 256), 1.25);
+  // Never past legible, and junk measurements leave the default size.
+  assert.equal(floatingMonitorScale(520, 100, 256), 0.75);
+  assert.equal(floatingMonitorScale(300, undefined, 0), 1);
+  assert.equal(floatingMonitorScale(300, undefined, Number.NaN), 1);
+});
+
+test("the scale reaches every size in the card through the app's own scale variables", () => {
+  const monitor = readSrc("components/floating-monitor.tsx");
+  assert.match(monitor, /"--monitor-font-scale": "var\(--ui-font-scale, 1\)"/);
+  assert.match(monitor, /"--ui-font-scale": `calc\(var\(--monitor-font-scale, 1\) \* \$\{scale\}\)`/);
+  assert.match(monitor, /"--ui-space-scale": `calc\(var\(--monitor-space-scale, 1\) \* \$\{scale\}\)`/);
+  // --spacing is resolved on :root, so the card has to restate it against its own scale.
+  assert.match(monitor, /"--spacing": "calc\(0\.25rem \* var\(--ui-space-scale, 1\)\)"/);
+  assert.match(monitor, /const scaleStyle = scale === 1 \? undefined : monitorScaleStyle\(scale\);/);
 });
 
 test("drag, nudge and resize never run at once, and a squeezed monitor grows back to its default width", () => {

@@ -2845,6 +2845,7 @@ export const ar = {
         autoOpenDescription: "يفتح لوحة صغيرة عند وصول حركة مرور إلى API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "القرص",
         modelsDisk: "قرص النماذج",
         vram: "VRAM",
@@ -5845,7 +5846,7 @@ export const ar = {
     monitor: {
       dragHandleLabel: "انقل شاشة المراقبة المباشرة. مفاتيح الأسهم تحركها قليلًا، والنقر المزدوج يعيدها إلى مكانها.",
       reconnecting: "جارٍ إعادة الاتصال...",
-      resizeHint: "اسحب جانبًا أو زاوية لتغيير العرض. انقر نقرًا مزدوجًا لإعادته.",
+      resizeHint: "اسحب جانبًا أو زاوية لتغيير الحجم. انقر نقرًا مزدوجًا لإعادته.",
     },
   },
   projectsPage: {

@@ -204,6 +204,23 @@ def test_cpu_percent_keeps_the_last_reading_when_the_counters_did_not_advance(mo
     assert main._cpu_usage_percent() == 33.0
 
 
+def test_swap_usage_is_in_gib_and_absent_when_unreadable(monkeypatch):
+    psutil = pytest.importorskip("psutil")
+
+    import main
+
+    sswap = collections.namedtuple("sswap", "total used free percent sin sout")
+    used = 3 * 1024**3 + 512 * 1024**2
+    monkeypatch.setattr(psutil, "swap_memory", lambda: sswap(8 * 1024**3, used, 0, 0, 0, 0))
+    assert main._swap_usage_gb() == {"swap_total_gb": 8.0, "swap_used_gb": 3.5}
+
+    def unreadable():
+        raise OSError("no swap counters")
+
+    monkeypatch.setattr(psutil, "swap_memory", unreadable)
+    assert main._swap_usage_gb() == {}
+
+
 def test_cpu_percent_is_primed_at_import():
     pytest.importorskip("psutil")
     import main

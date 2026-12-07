@@ -13,6 +13,7 @@ import {
   gpuTelemetryByDevice,
   gpuTelemetryRows,
   selectedDetailMetrics,
+  swapUsage,
   temperatureLevel,
   usageLevel,
 } from "../src/components/monitor-details.ts";
@@ -154,6 +155,23 @@ test("memory warns at 70% and turns critical at 90%", () => {
   assert.equal(usageLevel(69.9), "ok");
   assert.equal(usageLevel(70), "warm");
   assert.equal(usageLevel(90), "hot");
+});
+
+test("swap gets a row only once it holds something, and never from a missing reading", () => {
+  assert.deepEqual(swapUsage(5.37, 8), { usedGb: 5.37, totalGb: 8, percent: 67.125 });
+  assert.equal(swapUsage(0, 8), null);
+  assert.equal(swapUsage(0.09, 8), null);
+  assert.equal(swapUsage(undefined, undefined), null);
+  assert.equal(swapUsage(Number.NaN, 8), null);
+  // A total that trails the usage (macOS grows its swap file) still fills the bar, not past it.
+  assert.deepEqual(swapUsage(2.5, 2), { usedGb: 2.5, totalGb: 2.5, percent: 100 });
+  assert.deepEqual(swapUsage(2.5, undefined), { usedGb: 2.5, totalGb: 2.5, percent: 100 });
+  const monitor = readFileSync(
+    new URL("../src/components/floating-monitor.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(monitor, /swapUsage\(systemInfo\.memory\?\.swap_used_gb, systemInfo\.memory\?\.swap_total_gb\)/);
+  assert.match(monitor, /testId="floating-monitor-swap"/);
 });
 
 test("a used / total readout carries the unit once and never invents a zero", () => {

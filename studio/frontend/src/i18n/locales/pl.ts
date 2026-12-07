@@ -3093,6 +3093,7 @@ export const pl = {
         autoOpenDescription: "Otwiera mały panel, gdy pojawia się ruch API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Dysk",
         modelsDisk: "Dysk modeli",
         vram: "VRAM",
@@ -6290,7 +6291,7 @@ export const pl = {
     monitor: {
       dragHandleLabel:
         "Przesuń monitor na żywo. Klawisze strzałek lekko go przesuwają, dwukrotne kliknięcie przywraca położenie.",
-      resizeHint: "Przeciągnij krawędź lub róg, aby zmienić szerokość. Dwuklik przywraca domyślną.",
+      resizeHint: "Przeciągnij krawędź lub róg, aby zmienić rozmiar. Dwuklik przywraca domyślny.",
       reconnecting: "Ponowne łączenie...",
     },
   },

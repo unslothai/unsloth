@@ -157,7 +157,7 @@ test("every locale labels the NPU card", () => {
   assert.equal(locales.length, 25);
   for (const name of locales) {
     const source = readFileSync(new URL(name, dir), "utf8");
-    for (const key of ["npu", "npuDriver", "npuModelInRam"]) {
+    for (const key of ["npu", "npuDriver", "npuModelInRam", "swap"]) {
       assert.match(source, new RegExp(String.raw`\n\s+${key}: "`), `${name} lacks liveMonitor.${key}`);
     }
   }

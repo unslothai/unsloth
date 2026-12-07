@@ -2748,6 +2748,7 @@ export const it = {
           "Apre un piccolo pannello quando arriva traffico API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Disco",
         modelsDisk: "Disco dei modelli",
         vram: "VRAM",
@@ -5913,7 +5914,7 @@ export const it = {
     monitor: {
       dragHandleLabel: "Sposta il monitor in tempo reale. I tasti freccia lo spostano leggermente, il doppio clic lo reimposta.",
       reconnecting: "Riconnessione...",
-      resizeHint: "Trascina un lato o un angolo per cambiare la larghezza. Doppio clic la ripristina.",
+      resizeHint: "Trascina un lato o un angolo per cambiare la dimensione. Doppio clic la ripristina.",
     },
   },
   projectsPage: {

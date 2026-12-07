@@ -3076,6 +3076,7 @@ export const cs = {
         autoOpenDescription: "Když dorazí provoz API, otevře malý panel.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Disk",
         modelsDisk: "Disk s modely",
         vram: "VRAM",
@@ -6261,7 +6262,7 @@ export const cs = {
     monitor: {
       dragHandleLabel:
         "Přesunout živý monitor. Šipky ho posunou, dvojklik ho vrátí na výchozí místo.",
-      resizeHint: "Přetažením okraje nebo rohu změníte šířku. Dvojklik ji obnoví.",
+      resizeHint: "Přetažením okraje nebo rohu změníte velikost. Dvojklik ji obnoví.",
       reconnecting: "Opětovné připojování...",
     },
   },

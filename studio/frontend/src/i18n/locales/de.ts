@@ -2876,6 +2876,7 @@ export const de = {
           "Öffnet ein kleines Fenster, wenn API-Aktivität eingeht.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Festplatte",
         modelsDisk: "Modell-Datenträger",
         vram: "VRAM",
@@ -5919,7 +5920,7 @@ export const de = {
     monitor: {
       dragHandleLabel: "Live-Monitor verschieben. Mit den Pfeiltasten feinjustieren, per Doppelklick zurücksetzen.",
       reconnecting: "Verbindung wird wiederhergestellt...",
-      resizeHint: "Zum Ändern der Breite an einer Seite oder Ecke ziehen. Doppelklick setzt sie zurück.",
+      resizeHint: "Zum Ändern der Größe an einer Seite oder Ecke ziehen. Doppelklick setzt sie zurück.",
     },
   },
   projectsPage: {

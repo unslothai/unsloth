@@ -3063,6 +3063,7 @@ export const vi = {
         autoOpenDescription: "Mở một bảng nhỏ khi có lưu lượng API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
         disk: "Ổ đĩa",
         modelsDisk: "Ổ đĩa chứa mô hình",
         vram: "VRAM",
@@ -6238,7 +6239,7 @@ export const vi = {
     monitor: {
       dragHandleLabel:
         "Di chuyển bảng giám sát trực tiếp. Phím mũi tên để dịch chuyển nhẹ, nhấp đúp để đặt lại.",
-      resizeHint: "Kéo một cạnh hoặc góc để đổi chiều rộng. Nhấp đúp để đặt lại.",
+      resizeHint: "Kéo một cạnh hoặc góc để đổi kích thước. Nhấp đúp để đặt lại.",
       reconnecting: "Đang kết nối lại...",
     },
   },

@@ -1025,12 +1025,13 @@ def exercise_floating_monitor_geometry(page):
     wait_for_settled(monitor)
     wait_for_box("viewport restore", lambda box: is_inside(box, viewport))
 
-    # Only width is user-set; height follows the content, so a corner drag adds no space.
+    # Only width is user-set; the card scales with it, so the height grows in proportion and no further.
     resize_start = drag_monitor_to(0, 0)
     _, resized_box = resize_monitor_by(40, 40)
     expect_close(resized_box["width"], resize_start["width"] + 40, "resize width")
-    if resized_box["height"] > resize_start["height"] + tolerance:
-        fail(f"a wider card grew taller: {resize_start!r} -> {resized_box!r}")
+    proportional = resize_start["height"] * resized_box["width"] / resize_start["width"]
+    if not (resize_start["height"] + tolerance < resized_box["height"] <= proportional + 4):
+        fail(f"a wider card did not scale in proportion: {resize_start!r} -> {resized_box!r}")
     expect_close(resized_box["x"], resize_start["x"], "resize left edge")
     expect_close(resized_box["y"], resize_start["y"], "resize top edge")
     content_fits("corner resize")

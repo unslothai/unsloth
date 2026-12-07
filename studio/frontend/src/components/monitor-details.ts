@@ -122,6 +122,25 @@ export function formatGiBUsage(usedGb: number | null, totalGb: number): string {
   return `${usedGb === null ? "--" : gibFigure(usedGb)} / ${formatGiB(totalGb)}`;
 }
 
+// Most hosts keep a few stale pages swapped out; that is not memory pressure worth a row.
+const SWAP_ROW_MIN_GB = 0.1;
+
+/** null hides the row: no reading (older backend, unreadable) or next to nothing swapped. */
+export function swapUsage(
+  usedGb: number | null | undefined,
+  totalGb: number | null | undefined,
+): { usedGb: number; totalGb: number; percent: number } | null {
+  if (typeof usedGb !== "number" || !Number.isFinite(usedGb) || usedGb < SWAP_ROW_MIN_GB) {
+    return null;
+  }
+  // macOS grows its swap file on demand, so a total can trail the usage it was read beside.
+  const total =
+    typeof totalGb === "number" && Number.isFinite(totalGb) && totalGb > usedGb
+      ? totalGb
+      : usedGb;
+  return { usedGb, totalGb: total, percent: (usedGb / total) * 100 };
+}
+
 /** Most cards throttle in the high 80s, so the bar warns before that. */
 export function temperatureLevel(celsius: number): UsageLevel {
   if (celsius >= 90) {
