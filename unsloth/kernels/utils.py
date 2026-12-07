@@ -1819,8 +1819,13 @@ def _bnb_picks_fused(X, quant_state, rows):
     if take is None:
         try:
             from bitsandbytes.backends.cuda import ops as _bnb_cuda_ops
+
             N, K = int(quant_state.shape[0]), int(quant_state.shape[-1])
-            take = bool(_bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K))
+            # gemm_4bit dequantizes itself above its row cap (ROCm: 256 on 0.50, 512 on 0.51).
+            max_m = getattr(_bnb_cuda_ops, "_gemm_4bit_custom_max_m", None)
+            take = (max_m is None or rows <= max_m) and bool(
+                _bnb_cuda_ops._gemm_4bit_use_custom_fn(X.device.index, X.dtype, rows, N, K)
+            )
         except Exception:
             take = False
         if picks is None or len(picks) > 256:

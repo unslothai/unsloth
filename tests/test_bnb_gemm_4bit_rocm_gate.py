@@ -644,3 +644,27 @@ def test_gfx1151_rows_and_bitsandbytes_choice(monkeypatch, rows, picks, ok):
             bool(U._bnb_gemm_4bit_ok(_X(rows, 2560, torch.bfloat16), W, _state(9728, 2560))) is ok
         )
     assert asked == ([rows] if rows <= 384 else [])
+
+
+def test_bitsandbytes_choice_honours_its_row_cap(monkeypatch):
+    # bitsandbytes 0.50 on ROCm dequantizes above 256 rows whatever its per-arch heuristic says.
+    import sys
+
+    calls = []
+    fake = types.SimpleNamespace(
+        _gemm_4bit_use_custom_fn = lambda idx, dtype, M, N, K: calls.append(M) or True,
+        _gemm_4bit_custom_max_m = 256,
+    )
+    mods = {
+        "bitsandbytes": types.ModuleType("bitsandbytes"),
+        "bitsandbytes.backends": types.ModuleType("bitsandbytes.backends"),
+        "bitsandbytes.backends.cuda": types.ModuleType("bitsandbytes.backends.cuda"),
+    }
+    mods["bitsandbytes.backends.cuda"].ops = fake
+    mods["bitsandbytes.backends.cuda.ops"] = fake
+    for k, v in mods.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    q = _state(9728, 2560)
+    assert U._bnb_picks_fused(_X(256, 2560, torch.bfloat16), q, 256)
+    assert not U._bnb_picks_fused(_X(257, 2560, torch.bfloat16), q, 257)
+    assert calls == [256]
