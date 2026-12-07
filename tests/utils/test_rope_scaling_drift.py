@@ -299,6 +299,17 @@ def test_extended_rope_scaling_composes_native_linear():
             scaling["factor"] == expected
         ), f"vicuna-16k at {length} needs linear {expected}, got {scaling['factor']}."
 
+    # Yukang/LongAlpaca-7B: linear 8 trained at 32k, unscaled 4096 window, no max_sequence_length.
+    longalpaca = SimpleNamespace(
+        rope_scaling = {"type": "linear", "factor": 8.0},
+        max_position_embeddings = 4096,
+    )
+    for length, expected in ((16384, 8.0), (32768, 8.0), (65536, 16.0)):
+        scaling, _ = _extended_rope_scaling(longalpaca, length / 4096)
+        assert (
+            scaling["factor"] == expected
+        ), f"LongAlpaca at {length} needs linear {expected}, got {scaling['factor']}."
+
 
 def test_extended_rope_scaling_is_path_independent():
     # A base widened to 16k in one step and an export at linear 2 / 8k must land on the same RoPE.

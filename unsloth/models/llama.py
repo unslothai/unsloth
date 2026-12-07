@@ -2624,11 +2624,7 @@ def _extended_rope_scaling(config, factor):
     transformers v5 (which stores it under rope_parameters) keeps the real base, not 10000.
     Only llama3 is preserved because patch_llama_rope_scaling can only rebuild linear/llama3/
     longrope and its longrope branch needs a top-level original_max_position_embeddings.
-    A native linear factor f0 composes, as the checkpoint already reads position m as m / f0
-    (deepseek-coder at 32k needs 8, not 2). That reads max_position_embeddings as the scaled
-    window, as transformers documents and Unsloth exports write; legacy lmsys configs keep it in
-    max_sequence_length instead. LongLoRA configs (unscaled window, no such field) end up
-    compressed f0 times too much."""
+    A native linear factor f0 composes (checkpoint reads position m as m / f0)."""
     existing = _rope_scaling_as_dict(
         getattr(config, "rope_scaling", None) or getattr(config, "rope_parameters", None) or {}
     )
@@ -2639,6 +2635,9 @@ def _extended_rope_scaling(config, factor):
         native = float(existing.get("factor") or 1.0)
         window = config.max_position_embeddings
         trained = max(window, getattr(config, "max_sequence_length", None) or 0)
+        # LongLoRA / lmsys keep the unscaled window (4096 at linear 8); deepseek-coder the scaled one.
+        if window / native < 2048:
+            trained = max(trained, window * native)
         factor = max(native, native * factor * window / trained)
     return {
         "type": "linear",
