@@ -588,3 +588,21 @@ def test_a_new_user_message_wakes_the_chat(client, monkeypatch):
 
     studio_db.sync_chat_messages("t0001", [message("t0001", "ask-2", "user")])
     assert sleeping() == ["t0000"]
+
+
+def test_a_message_in_one_pane_wakes_the_whole_compare(client, monkeypatch):
+    monkeypatch.setattr(studio_db.time, "time", lambda: 100.0)
+    _insert_threads(
+        [
+            {"id": "a", "pair_id": "pair", "created_at": 1, "updated_at": 2},
+            {"id": "b", "pair_id": "pair", "created_at": 1, "updated_at": 3},
+            {"id": "solo", "created_at": 1, "updated_at": 1},
+        ]
+    )
+    for thread_id in ("a", "b", "solo"):
+        _patch(client, thread_id, sleepUntil = 900_000)
+    studio_db.upsert_chat_message(
+        {"id": "ask", "threadId": "a", "role": "user", "content": [], "createdAt": 50}
+    )
+    assert [row["id"] for row in _sleep_rows(client)["rows"]] == ["pair"]
+    assert [row["id"] for row in _sleep_rows(client, sleeping = True)["rows"]] == ["solo"]

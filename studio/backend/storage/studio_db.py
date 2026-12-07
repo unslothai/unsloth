@@ -797,15 +797,24 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     # A new user message puts a sleeping chat back in use, whichever writer stores it. Saving a
-    # message that already exists is an update and wakes nothing.
+    # message that already exists is an update and wakes nothing. A compare sleeps as one row,
+    # so a message in either pane wakes both. Dropped first: a create would keep an older body.
+    conn.execute("DROP TRIGGER IF EXISTS chat_message_wakes_thread")
     conn.execute(
         """
-        CREATE TRIGGER IF NOT EXISTS chat_message_wakes_thread
+        CREATE TRIGGER chat_message_wakes_thread
         AFTER INSERT ON chat_messages
         WHEN NEW.role = 'user'
         BEGIN
             UPDATE chat_threads SET sleep_until = NULL, sleep_event = NULL
-            WHERE id = NEW.thread_id AND (sleep_until IS NOT NULL OR sleep_event IS NOT NULL);
+            WHERE (sleep_until IS NOT NULL OR sleep_event IS NOT NULL)
+              AND (
+                  id = NEW.thread_id
+                  OR (
+                      COALESCE(pair_id, '') <> ''
+                      AND pair_id = (SELECT pair_id FROM chat_threads WHERE id = NEW.thread_id)
+                  )
+              );
         END
         """
     )
