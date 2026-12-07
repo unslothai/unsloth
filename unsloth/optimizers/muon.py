@@ -1460,6 +1460,8 @@ class UnslothMuon(torch.optim.Optimizer):
             lb.lerp_(lg, 1 - momentum)
             if lp.numel() == 0:
                 continue
+            # One shard group: each expert has one owner, so the half-Gram needs no agreement (as _owner_ns_mesh).
+            replicated = any(mesh.size(d) > 1 for d in range(mesh.ndim) if d != dim)
             m, n = p.shape[-2:]
             start = _row_spans(p.shape[0], mesh.size(dim))[mesh.get_local_rank(dim)][0]
             alpha = -_adjust_lr(lr, group["adjust_lr_fn"], (m, n))
@@ -1472,10 +1474,11 @@ class UnslothMuon(torch.optim.Optimizer):
             for e in range(0, lp.size(0), per):
                 b = lb[e : e + per]
                 update = lg[e : e + per].lerp(b, momentum) if nesterov else b
-                update = zeropower_via_newtonschulz(
-                    update, group["ns_coefficients"], group["ns_steps"], group["eps"], dtype,
-                    self.ns_fp16_accumulate,
-                )  # fmt: skip
+                with contextlib.nullcontext() if replicated else _single_owner_newton_schulz():
+                    update = zeropower_via_newtonschulz(
+                        update, group["ns_coefficients"], group["ns_steps"], group["eps"], dtype,
+                        self.ns_fp16_accumulate,
+                    )  # fmt: skip
                 sr.update_(
                     self, p, lp[e : e + per], update, (start + e) * m * n, decay, alpha,
                     sr_steps[id(p)],
