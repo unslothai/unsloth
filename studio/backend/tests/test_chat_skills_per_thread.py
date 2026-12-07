@@ -258,7 +258,11 @@ def test_streaming_and_count_routes_keep_per_request_skill_scope_isolated(
 
         return StreamingResponse(body(), media_type = "text/event-stream")
 
-    monkeypatch.setattr(routes_inference, "_produce_openai_chat_completions_impl", fake_openai_impl)
+    monkeypatch.setattr(
+        routes_inference,
+        "produce_openai_chat_completions",
+        routes_inference._request_skill_scoped(fake_openai_impl),
+    )
 
     async def run_concurrent():
         req_disabled = ChatCompletionRequest(
@@ -331,9 +335,10 @@ def test_streaming_and_count_routes_keep_per_request_skill_scope_isolated(
 
         return StreamingResponse(body(), media_type = "text/event-stream")
 
-    monkeypatch.setattr(routes_inference, "_chat_count_tokens_impl", fake_count_impl)
-    monkeypatch.setattr(routes_inference, "_anthropic_count_tokens_impl", fake_anth_count_impl)
-    monkeypatch.setattr(routes_inference, "_anthropic_messages_impl", fake_anth_msg_impl)
+    scoped = routes_inference._request_skill_scoped
+    monkeypatch.setattr(routes_inference, "chat_count_tokens", scoped(fake_count_impl))
+    monkeypatch.setattr(routes_inference, "anthropic_count_tokens", scoped(fake_anth_count_impl))
+    monkeypatch.setattr(routes_inference, "anthropic_messages", scoped(fake_anth_msg_impl))
 
     async def run_counts():
         await routes_inference.chat_count_tokens(
@@ -437,3 +442,18 @@ def test_scoped_skill_iterator_clears_policy_at_yield_and_closes_safely():
     assert athrow_calls[0][0] is asyncio.CancelledError
     assert athrow_calls[0][1] == (False, {"custom-alpha": True})
     assert aclose_policies == [(False, {"custom-alpha": True})]
+
+
+def test_skill_scoped_routes_keep_their_own_source_and_signature():
+    import inspect
+    for name in (
+        "produce_openai_chat_completions",
+        "chat_count_tokens",
+        "anthropic_count_tokens",
+        "anthropic_messages",
+    ):
+        route = getattr(routes_inference, name)
+        assert "payload" in inspect.signature(route).parameters
+        source = inspect.getsource(route)
+        assert "@_request_skill_scoped" in source, name
+        assert "request_skills_scope" not in source, name

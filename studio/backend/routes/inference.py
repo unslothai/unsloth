@@ -6295,6 +6295,19 @@ def _bind_response_skill_scope(response, payload):
     return response
 
 
+def _request_skill_scoped(fn):
+    """Bind the request's per-chat skill policy around a route, its streamed body included."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        from core.inference.skills import request_skills_scope
+        payload = kwargs["payload"] if "payload" in kwargs else args[0]
+        with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
+            return _bind_response_skill_scope(await fn(*args, **kwargs), payload)
+
+    return wrapper
+
+
 def _skill_tool_tip(
     *,
     can_create: bool,
@@ -35232,6 +35245,7 @@ async def openai_chat_completions(
     return response
 
 
+@_request_skill_scoped
 async def produce_openai_chat_completions(
     payload: ChatCompletionRequest,
     request: Request,
@@ -35240,24 +35254,6 @@ async def produce_openai_chat_completions(
     cancel_on_disconnect: bool,
 ):
     """GGUF models route to llama-server, others to the transformers backend; stream defaults to false."""
-    from core.inference.skills import request_skills_scope
-    with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
-        response = await _produce_openai_chat_completions_impl(
-            payload,
-            request,
-            current_subject,
-            cancel_on_disconnect = cancel_on_disconnect,
-        )
-        return _bind_response_skill_scope(response, payload)
-
-
-async def _produce_openai_chat_completions_impl(
-    payload: ChatCompletionRequest,
-    request: Request,
-    current_subject: str,
-    *,
-    cancel_on_disconnect: bool,
-):
     from core.chat_memory import apply_to_request
 
     request = _DisconnectPolicyRequest(
@@ -47724,6 +47720,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
 
 
 @router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@_request_skill_scoped
 async def chat_count_tokens(
     payload: ChatCountTokensRequest,
     current_subject: str = Depends(get_current_subject),
@@ -47735,22 +47732,6 @@ async def chat_count_tokens(
     Unlike the /v1 count endpoints this never auto-switches: ``model`` is informational. The
     caller is a background recount with no abort signal, so switching could drag the backend back
     to the model loaded when the count started, a reload the client's guards cannot undo."""
-    from core.inference.skills import request_skills_scope
-    with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
-        return await _chat_count_tokens_impl(
-            payload,
-            current_subject = current_subject,
-            request = request,
-            via_api_key = via_api_key,
-        )
-
-
-async def _chat_count_tokens_impl(
-    payload: ChatCountTokensRequest,
-    current_subject: str,
-    request: Request = None,
-    via_api_key: bool = False,
-):
     if account_access.managed_account() and await asyncio.to_thread(
         lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
     ):
@@ -48578,6 +48559,7 @@ async def _anthropic_messages_via_connection(
 
 
 @router.post("/messages/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
+@_request_skill_scoped
 async def anthropic_count_tokens(
     payload: AnthropicMessagesRequest,
     request: Request,
@@ -48590,14 +48572,6 @@ async def anthropic_count_tokens(
     tokenizer, or a resident MLX model's through the chat count route, and returns
     ``{"input_tokens": int}`` only. Unlike /messages, max_tokens is NOT required here.
     """
-    from core.inference.skills import request_skills_scope
-    with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
-        return await _anthropic_count_tokens_impl(payload, request, current_subject)
-
-
-async def _anthropic_count_tokens_impl(
-    payload: AnthropicMessagesRequest, request: Request, current_subject: str
-):
     _mark_claude_code_thinking(payload, request)
     if _connection_model_ref(payload.model) is not None:
         raise HTTPException(
@@ -49249,6 +49223,7 @@ async def _anthropic_in_process_messages(
 
 @router.post("/messages", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 @account_access.gpu_busy_route
+@_request_skill_scoped
 async def anthropic_messages(
     payload: AnthropicMessagesRequest,
     request: Request,
@@ -49262,15 +49237,6 @@ async def anthropic_messages(
     responses in Anthropic Messages API format (streaming SSE or non-streaming
     JSON).
     """
-    from core.inference.skills import request_skills_scope
-    with request_skills_scope(payload.skills_enabled, payload.skill_overrides):
-        response = await _anthropic_messages_impl(payload, request, current_subject)
-        return _bind_response_skill_scope(response, payload)
-
-
-async def _anthropic_messages_impl(
-    payload: AnthropicMessagesRequest, request: Request, current_subject: str
-):
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
