@@ -249,6 +249,23 @@ def test_a_folder_picked_by_an_older_build_gains_the_stable_identity(env, monkey
     assert studio_db.available_project_working_folder(upgraded) == path
 
 
+def test_failed_stable_probe_falls_back_to_the_device_check(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    probe = {"value": "fsid:abc:1"}
+    monkeypatch.setattr(
+        studio_db, "project_working_folder_stable_identity", lambda *_: probe["value"]
+    )
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    saved = studio_db.get_chat_project(env.project["id"])
+    assert saved["workingFolderStableIdentity"] == "fsid:abc:1"
+
+    probe["value"] = None
+    assert studio_db.project_working_folder_status(saved) == "ok"
+    moved = {**saved, "workingFolderIdentity": f"{device + 1}:{inode}"}
+    assert studio_db.project_working_folder_status(moved) == "replaced"
+
+
 def test_create_cannot_change_an_existing_projects_folder(env):
     with pytest.raises(studio_db.ProjectWorkingFolderConflictError):
         studio_db.upsert_chat_project(

@@ -3722,12 +3722,16 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
         return "replaced", None
     identity = (project or {}).get("workingFolderIdentity")
     stable_identity = (project or {}).get("workingFolderStableIdentity")
-    if stable_identity:
-        if stable_identity != project_working_folder_stable_identity(path, (st.st_dev, st.st_ino)):
+    # A failed probe falls back to the device:inode check rather than rejecting the folder.
+    current = stable_identity and project_working_folder_stable_identity(
+        path, (st.st_dev, st.st_ino)
+    )
+    if current:
+        if current != stable_identity:
             return "replaced", None
     elif identity and identity != f"{st.st_dev}:{st.st_ino}":
         return "replaced", None
-    elif identity:
+    elif identity and not stable_identity:
         _backfill_stable_identity(project, path, (st.st_dev, st.st_ino))
     return "ok", real
 

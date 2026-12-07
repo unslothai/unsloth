@@ -65,8 +65,10 @@ def _apfs_volume_uuid(fd: int) -> bytes | None:
     return uuid
 
 
-def project_working_folder_apfs_identity(path: str, device_inode: tuple[int, int]) -> str | None:
-    if sys.platform != "darwin":
+def project_working_folder_stable_identity(path: str, device_inode: tuple[int, int]) -> str | None:
+    # Survives a new st_dev: the APFS volume UUID, or f_fsid (ext4 and Btrfs derive it from the UUID).
+    darwin = sys.platform == "darwin"
+    if not darwin and not sys.platform.startswith("linux"):
         return None
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -74,35 +76,13 @@ def project_working_folder_apfs_identity(path: str, device_inode: tuple[int, int
             st = os.fstat(fd)
             if (st.st_dev, st.st_ino) != device_inode:
                 return None
-            uuid = _apfs_volume_uuid(fd)
-            if uuid is not None:
-                return f"apfs:{uuid.hex()}:{st.st_ino}:{st.st_birthtime.hex()}"
-        finally:
-            os.close(fd)
-    except (AttributeError, OSError):
-        return None
-    return None
-
-
-def _linux_folder_identity(path: str, device_inode: tuple[int, int]) -> str | None:
-    if not sys.platform.startswith("linux"):
-        return None
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            st = os.fstat(fd)
-            if (st.st_dev, st.st_ino) != device_inode:
-                return None
-            # ext4 and Btrfs derive this from the filesystem UUID (Btrfs adds the subvolume).
+            if darwin:
+                uuid = _apfs_volume_uuid(fd)
+                return f"apfs:{uuid.hex()}:{st.st_ino}:{st.st_birthtime.hex()}" if uuid else None
             fsid = os.fstatvfs(fd).f_fsid
         finally:
             os.close(fd)
     except (AttributeError, OSError):
         return None
+    # NFS reports no fsid: keep the st_dev check.
     return f"fsid:{fsid:x}:{st.st_ino}" if fsid else None
-
-
-def project_working_folder_stable_identity(path: str, device_inode: tuple[int, int]) -> str | None:
-    return project_working_folder_apfs_identity(path, device_inode) or _linux_folder_identity(
-        path, device_inode
-    )
