@@ -4961,8 +4961,7 @@ _KV_STEP_ENV = "UNSLOTH_KV_STEP"
 _KV_STEP_AUTO_TARGET_CTX = 131072
 _QWEN4_KV_STEP_AUTO_TARGET_CTX = 262144
 _QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
-# A resident Qwen4 plan under this context yields to a spill whose capped context estimate is at least
-# _QWEN4_SPILL_CTX_GAIN x it, so a plan above _QWEN4_SPILL_CTX_CAP / GAIN tokens stays on the GPU.
+# A resident Qwen4 plan under this context yields to a capped spill reaching _QWEN4_SPILL_CTX_GAIN x it.
 _QWEN4_RESIDENT_MIN_CTX = 65536
 _QWEN4_SPILL_CTX_GAIN = 2.0
 _QWEN4_SPILL_CTX_CAP = 65536
@@ -32218,7 +32217,6 @@ class LlamaCppBackend:
                                     )
                                 except Exception:
                                     return 0
-                                # Capped like the launch; later planning can still lower that context.
                                 return min(reach, _QWEN4_SPILL_CTX_CAP)
 
                             _qwen4_spills = False

@@ -1038,7 +1038,6 @@ def _qwen4_on_24gb(tmp_path, free_mib):
 def test_qwen4_spills_a_short_resident_plan_only_when_the_capped_spill_doubles_it(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, resident_ctx, spills
 ):
-    # The spill is capped at _QWEN4_SPILL_CTX_CAP, so a resident plan above half of it stays.
     monkeypatch.setenv(lc._QWEN4_CTX_POLICY_ENV, "off")
     (tmp_path / "off").mkdir()
     assert _ctx(_qwen4_on_24gb(tmp_path / "off", free_mib)) == resident_ctx
