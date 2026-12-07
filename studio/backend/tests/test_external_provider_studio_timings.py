@@ -151,3 +151,107 @@ def test_streamed_reasoning_counts_as_generated(clock):
         ]
     )
     assert chunks[-1]["timings"]["predicted_n"] == 28
+
+
+_PROVIDER_SSE = (
+    "".join(
+        f"data: {json.dumps(chunk)}\n\n"
+        for chunk in (
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}]},
+            {"choices": [{"index": 0, "delta": {"content": " there"}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 2}},
+        )
+    )
+    + "data: [DONE]\n\n"
+)
+
+
+def _mock_provider(monkeypatch):
+    import httpx
+
+    def handle(_request):
+        return httpx.Response(
+            200, headers = {"content-type": "text/event-stream"}, content = _PROVIDER_SSE.encode()
+        )
+
+    client = httpx.AsyncClient(transport = httpx.MockTransport(handle))
+    monkeypatch.setattr(ep_mod, "_http_client", client)
+    return client
+
+
+def _usage_timings(lines) -> list:
+    found = []
+    for part in lines:
+        part = part.decode() if isinstance(part, bytes) else part
+        for line in part.splitlines():
+            if line.startswith("data: {"):
+                chunk = json.loads(line[6:])
+                if chunk.get("usage") and "timings" in chunk:
+                    found.append(chunk["timings"])
+    return found
+
+
+def test_chat_proxy_stream_carries_studio_timings(monkeypatch):
+    from types import SimpleNamespace
+
+    import routes.inference as inference_route
+    from core.inference.api_monitor import ApiMonitor
+    from models.inference import ChatCompletionRequest
+
+    async def run():
+        client = _mock_provider(monkeypatch)
+        monkeypatch.setattr(inference_route, "api_monitor", ApiMonitor(max_entries = 3))
+        payload = ChatCompletionRequest(
+            messages = [{"role": "user", "content": "hi"}],
+            stream = True,
+            provider_type = "mistral",
+            external_model = "mistral-medium-latest",
+            stream_options = {"include_usage": True},
+        )
+
+        async def disconnected():
+            return False
+
+        request = SimpleNamespace(
+            headers = {},
+            state = SimpleNamespace(skip_api_monitor = False),
+            url = SimpleNamespace(path = "/v1/chat/completions"),
+            method = "POST",
+            is_disconnected = disconnected,
+        )
+        response = await inference_route._proxy_to_external_provider(payload, request)
+        body = [part async for part in response.body_iterator]
+        await client.aclose()
+        return body
+
+    [timings] = _usage_timings(asyncio.run(run()))
+    assert timings["source"] == "studio"
+    assert timings["predicted_n"] == 2 and timings["prompt_n"] == 12
+
+
+def test_tool_transport_stream_carries_studio_timings(monkeypatch):
+    import threading
+
+    from core.inference.external_provider import ExternalProviderClient
+    from core.inference.external_tool_transport import OAICompatTransport
+
+    async def run():
+        http = _mock_provider(monkeypatch)
+        client = ExternalProviderClient(
+            provider_type = "vllm", base_url = "http://self-hosted.example/v1", api_key = ""
+        )
+        transport = OAICompatTransport(client, model = "local-model")
+        lines = [
+            line
+            async for line in transport.stream(
+                messages = [{"role": "user", "content": "hi"}],
+                tools = None,
+                tool_choice = "auto",
+                cancel_event = threading.Event(),
+            )
+        ]
+        await http.aclose()
+        return lines
+
+    [timings] = _usage_timings(asyncio.run(run()))
+    assert timings["source"] == "studio" and timings["predicted_n"] == 2
