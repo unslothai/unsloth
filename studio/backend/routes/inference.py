@@ -16682,7 +16682,7 @@ def _gguf_memory_breakdown(
                 int(v) for k, v in (_lt_scan[1] or {}).items() if _is_per_layer_embedding(k)
             )
             if engram_table_bytes is not None and _lt_backend._ple_path_for(gguf_path):
-                # The loaded table is not in the file sizes; price the delta off the bundled one.
+                # File sizes hold the bundled table, not the loaded one.
                 from core.inference.offload_layout import split_shard_paths
                 try:
                     _resident = sum(
