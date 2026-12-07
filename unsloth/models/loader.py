@@ -70,6 +70,7 @@ from .loader_utils import (
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
     _fp8_load_as_is,
+    _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
     _drop_fp8_dequantize_conversions,
     _loaded_quant_method,
@@ -1823,6 +1824,29 @@ class FastLanguageModel(FastLlamaModel):
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
+            if (
+                not load_in_4bit
+                and not load_in_8bit
+                and not load_in_16bit
+                and load_in_fp8 == False
+                and kwargs.get("quantization_config", None) is None
+                and _keep_fp8_checkpoint_for_int8(
+                    old_model_name,
+                    new_model_name,
+                    revision = revision,
+                    token = token,
+                    trust_remote_code = trust_remote_code,
+                    qat_scheme = qat_scheme,
+                    fast_inference = fast_inference,
+                    full_finetuning = full_finetuning,
+                    fp8_lora = fp8_lora,
+                )
+            ):
+                print(
+                    f"Unsloth: keeping the FP8 checkpoint `{old_model_name}` instead of its 16-bit copy "
+                    f"`{new_model_name}`: the int8 LoRA base converts it layer by layer."
+                )
+                new_model_name = old_model_name
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:
@@ -2899,6 +2923,29 @@ class FastModel(FastBaseModel):
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
+            if (
+                not load_in_4bit
+                and not load_in_8bit
+                and not load_in_16bit
+                and load_in_fp8 == False
+                and kwargs.get("quantization_config", None) is None
+                and _keep_fp8_checkpoint_for_int8(
+                    old_model_name,
+                    new_model_name,
+                    revision = revision,
+                    token = token,
+                    trust_remote_code = trust_remote_code,
+                    qat_scheme = qat_scheme,
+                    fast_inference = fast_inference,
+                    full_finetuning = full_finetuning,
+                    fp8_lora = fp8_lora,
+                )
+            ):
+                print(
+                    f"Unsloth: keeping the FP8 checkpoint `{old_model_name}` instead of its 16-bit copy "
+                    f"`{new_model_name}`: the int8 LoRA base converts it layer by layer."
+                )
+                new_model_name = old_model_name
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:
