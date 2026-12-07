@@ -61,8 +61,7 @@ def _tensor_request_builder():
 
 
 def _vllm_request_loader(model_ref, load_lora):
-    # Zoo's load_lora(path) answers a folder holding the live adapter with a merged-rollout request that only
-    # LLM.generate / chat understand; this engine drives llm_engine directly, so it needs vLLM's own request.
+    # Zoo's merged-rollout answer only loads via LLM.generate; this engine drives llm_engine, so rebuild vLLM's request.
     def load(path, lora_request_id = None):
         lora = load_lora(path, lora_request_id = lora_request_id)
         if not getattr(lora, "_unsloth_merged", False):

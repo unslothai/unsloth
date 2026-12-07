@@ -1886,14 +1886,11 @@ def test_a_live_client_on_a_descriptor_above_1024_is_answered(served):
 
 
 class _MergedRequest:
-    # Zoo's load_lora(path) answer for a folder holding the live adapter: no lora_int_id, only for LLM.generate.
     _unsloth_merged = True
 
 
 @pytest.mark.parametrize("inplace", ["1", "0"])
 def test_file_sync_of_the_live_adapter_loads_a_vllm_request(monkeypatch, inplace):
-    # Tensor sync off (DDP, kill switch, earlier failure): TRL's files hold exactly the live adapter, so zoo's
-    # load_lora(path) answers with a merged-rollout request, which this engine (driving llm_engine) cannot load.
     monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_INPLACE_LORA", inplace)
     monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_TENSOR_SYNC", "0")
     built = []
