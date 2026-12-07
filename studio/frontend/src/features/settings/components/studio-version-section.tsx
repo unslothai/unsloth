@@ -6,6 +6,10 @@ import { useT } from "@/i18n";
 import { apiUrl } from "@/lib/api-base";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
+import {
+  type DesktopAppVersion,
+  formatDesktopAppVersion,
+} from "../desktop-app-version";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -72,7 +76,7 @@ export function StudioVersionSection({
   versions,
   children,
 }: {
-  desktopAppVersion: string | null | undefined;
+  desktopAppVersion: DesktopAppVersion | undefined;
   showBackendVersion?: boolean;
   // Passed by a parent that already fetched them, so the section skips its own request.
   versions?: StudioVersions;
@@ -86,7 +90,10 @@ export function StudioVersionSection({
   const unslothVersion =
     desktopAppVersion === undefined
       ? studioVersion
-      : desktopAppVersion ?? t("settings.about.desktopAppVersionUnavailable");
+      : formatDesktopAppVersion(desktopAppVersion, {
+          loading: t("common.loading"),
+          unavailable: t("settings.about.desktopAppVersionUnavailable"),
+        });
   const owned = versions === undefined;
 
   useEffect(() => {

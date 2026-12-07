@@ -9,7 +9,7 @@ test("formats the full About diagnostics snapshot", () => {
   const text = formatAboutDiagnostics({
     studioVersion: "2026.1.0",
     packageVersion: "1.4.0",
-    desktopAppVersion: "2.0.1",
+    desktopAppVersion: { status: "ready", version: "2.0.1" },
     hardware: {
       gpus: [
         { name: "RTX 4090", vramTotalGb: 24 },
@@ -66,11 +66,23 @@ test("formats the full About diagnostics snapshot", () => {
   );
 });
 
+test("keeps the desktop Unsloth line when copying before a version is available", () => {
+  const backend = { studioVersion: "v0.1.926-beta", packageVersion: "2026.11.13" };
+  for (const [status, label] of [
+    ["loading", "Loading"],
+    ["unavailable", "Unavailable"],
+  ] as const) {
+    assert.equal(
+      formatAboutDiagnostics({ ...backend, desktopAppVersion: { status } }),
+      `Unsloth: ${label}\nPackage: 2026.11.13\nBackend Version: v0.1.926-beta`,
+    );
+  }
+});
+
 test("omits missing and empty fields", () => {
   const text = formatAboutDiagnostics({
     studioVersion: "dev",
     packageVersion: null,
-    desktopAppVersion: null,
     hardware: {
       gpus: [],
       torch: null,
@@ -97,7 +109,7 @@ test("omits missing and empty fields", () => {
 
   assert.equal(
     text,
-    ["Backend Version: dev", "llama.cpp: b7000", "Backend: CPU", "Python: 3.13.1"].join(
+    ["Unsloth: dev", "llama.cpp: b7000", "Backend: CPU", "Python: 3.13.1"].join(
       "\n",
     ),
   );
