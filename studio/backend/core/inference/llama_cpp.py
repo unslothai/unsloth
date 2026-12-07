@@ -17804,8 +17804,9 @@ class LlamaCppBackend:
         if memo is not None:
             return [dict(row) for row in memo]
         from utils import gpu_memory_events
+        from utils.hardware import gpu_query
 
-        use_cache = not _load_probe_memo_armed()
+        use_cache = gpu_query.display_cache_allowed() and not _load_probe_memo_armed()
         generation = gpu_memory_events.generation()
         if use_cache:
             with _hip_inventory_lock:
@@ -17820,8 +17821,9 @@ class LlamaCppBackend:
 
         from core.training.worker import _rocm_classify_unified_memory
 
+        listed = LlamaCppBackend._run_list_device_rows(binary)
         rows: list[dict] = []
-        for ident, description in LlamaCppBackend._run_list_device_rows(binary) or ():
+        for ident, description in listed or ():
             id_match = _LISTED_ROCM_ID_RE.match(ident)
             mem_match = _LISTED_DEVICE_MEMORY_RE.match(description)
             if not id_match or not mem_match:
@@ -17844,9 +17846,9 @@ class LlamaCppBackend:
             )
         rows.sort(key = lambda row: row["index"])
         _load_probe_memo_put("hip_list_devices", binary, [dict(row) for row in rows])
-        # An empty answer may be a failed probe: never served from the cache.
+        # A failed probe is never cached; an APU-only listing is, else each poll respawns it.
         with _hip_inventory_lock:
-            if rows:
+            if listed is not None:
                 _hip_inventory_cache[binary] = (
                     time.monotonic(),
                     generation,

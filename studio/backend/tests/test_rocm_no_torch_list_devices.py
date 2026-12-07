@@ -95,8 +95,33 @@ def test_settings_shows_the_card_on_a_no_torch_rocm_install(chat_only_rocm_host,
 
 
 def test_the_inventory_is_cached_between_display_polls(chat_only_rocm_host):
-    assert LlamaCppBackend.hip_device_inventory(BINARY)
-    assert LlamaCppBackend.hip_device_inventory(BINARY)
+    from utils.hardware import gpu_query
+    with gpu_query.display_reads():
+        assert LlamaCppBackend.hip_device_inventory(BINARY)
+        assert LlamaCppBackend.hip_device_inventory(BINARY)
+    assert chat_only_rocm_host["calls"] == [BINARY]
+
+
+def test_placement_and_settle_reads_never_take_the_display_cache(chat_only_rocm_host):
+    from utils.hardware import gpu_query
+
+    with gpu_query.display_reads():
+        LlamaCppBackend.hip_device_inventory(BINARY)
+    LlamaCppBackend.hip_device_inventory(BINARY)
+    with gpu_query.display_reads(), gpu_query.fresh_reads():
+        LlamaCppBackend.hip_device_inventory(BINARY)
+    assert chat_only_rocm_host["calls"] == [BINARY] * 3
+
+
+def test_an_apu_only_listing_is_cached_so_polls_do_not_respawn(chat_only_rocm_host):
+    from utils.hardware import gpu_query
+
+    chat_only_rocm_host["rows"] = [
+        ("ROCm0", "AMD Radeon(TM) 8060S Graphics (65536 MiB, 65000 MiB free)")
+    ]
+    with gpu_query.display_reads():
+        assert LlamaCppBackend.hip_device_inventory(BINARY) == []
+        assert LlamaCppBackend.hip_device_inventory(BINARY) == []
     assert chat_only_rocm_host["calls"] == [BINARY]
 
 
@@ -139,10 +164,13 @@ def test_a_rocm_torch_keeps_its_own_arms(chat_only_rocm_host, monkeypatch):
     assert chat_only_rocm_host["calls"] == []
 
 
-def test_a_failed_or_foreign_listing_reads_as_no_device(chat_only_rocm_host):
+def test_a_failed_or_foreign_listing_reads_as_no_device(chat_only_rocm_host, monkeypatch):
     chat_only_rocm_host["rows"] = [("Vulkan0", "AMD Radeon RX 9070 XT (16304 MiB, 16152 MiB free)")]
     assert LlamaCppBackend.hip_device_inventory(BINARY) == []
     chat_only_rocm_host["rows"] = [("ROCm0", "AMD Radeon RX 9070 XT")]
     assert LlamaCppBackend.hip_device_inventory(BINARY) == []
-    # Nothing cached from an empty answer.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_run_list_device_rows", staticmethod(lambda b, env = None: None)
+    )
+    assert LlamaCppBackend.hip_device_inventory(BINARY) == []
     assert llama_cpp._hip_inventory_cache == {}
