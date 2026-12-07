@@ -229,6 +229,16 @@ test("a same-named file elsewhere is not the resident, and a repo id still match
     residentMatchesMonitor(resident, { ...monitor, checkpoint: "/b/Qwen3-4B-Q4_K_M.gguf" }),
     false,
   );
+  // Chat's resident can be a kept slot: with two loaded files sharing the stem, neither is the monitor's.
+  const a = { ...monitor, checkpoint: "/a/Qwen3-4B-Q4_K_M.gguf" };
+  assert.equal(residentMatchesMonitor(resident, { ...a, served: ["/a/Qwen3-4B-Q4_K_M.gguf"] }), true);
+  assert.equal(
+    residentMatchesMonitor(resident, {
+      ...a,
+      served: ["/b/Qwen3-4B-Q4_K_M.gguf", "/a/Qwen3-4B-Q4_K_M.gguf"],
+    }),
+    false,
+  );
   assert.equal(checkpointNamesMonitor("/b/other.gguf", monitor.id), false);
   assert.equal(checkpointNamesMonitor(null, monitor.id), false);
   const cache = "/home/u/.cache/huggingface/hub/models--unsloth--Qwen3-4B-GGUF/snapshots/abc";
