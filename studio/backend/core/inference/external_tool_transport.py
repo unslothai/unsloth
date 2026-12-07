@@ -187,16 +187,18 @@ class OAICompatTransport:
                     self.prefilled_thought_closers = self._thought_closers_for(body)
 
                 request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
-            return with_studio_timings(
-                self._client.stream_chat_completion(
-                    messages = messages,
-                    model = self._model,
-                    tools = tools,
-                    tool_choice = tool_choice,
-                    continue_final_message = continue_final_message,
-                    **request_kwargs,
-                )
+            lines = self._client.stream_chat_completion(
+                messages = messages,
+                model = self._model,
+                tools = tools,
+                tool_choice = tool_choice,
+                continue_final_message = continue_final_message,
+                **request_kwargs,
             )
+            # Managed FastFlowLM reports its own speeds or none at all.
+            if getattr(self._client, "_managed_loopback", False):
+                return lines
+            return with_studio_timings(lines)
 
         async def _recover(send_tools = tools, send_choice = tool_choice):
             fit = None

@@ -8573,6 +8573,18 @@ def _studio_timings(
     return timings
 
 
+def _delta_streams_reasoning(delta: dict[str, Any]) -> bool:
+    if delta.get("reasoning_content") or delta.get("reasoning") or delta.get("reasoning_details"):
+        return True
+    content = delta.get("content")
+    # Responses and inline-think providers stream reasoning as "<think>" content; Magistral as thinking parts.
+    if isinstance(content, str):
+        return "<think>" in content
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and part.get("type") in ("thinking", "reasoning") for part in content
+    )
+
+
 async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
     """Attach Studio-measured timings to usage chunks of a provider stream that sends none of its own."""
     start = time.monotonic()
@@ -8603,7 +8615,7 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
                 delta = choice.get("delta") if isinstance(choice, dict) else None
                 if not isinstance(delta, dict):
                     continue
-                if delta.get("reasoning_content") or delta.get("reasoning"):
+                if not reasoning_streamed and _delta_streams_reasoning(delta):
                     reasoning_streamed = True
                 if any(v for k, v in delta.items() if k != "role"):
                     last = time.monotonic()

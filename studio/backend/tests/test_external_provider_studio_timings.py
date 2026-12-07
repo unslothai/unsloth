@@ -255,3 +255,65 @@ def test_tool_transport_stream_carries_studio_timings(monkeypatch):
 
     [timings] = _usage_timings(asyncio.run(run()))
     assert timings["source"] == "studio" and timings["predicted_n"] == 2
+
+
+@pytest.mark.parametrize(
+    "reasoning_delta",
+    [
+        {"content": "<think>plan"},
+        {"reasoning_details": [{"type": "reasoning.text", "text": "plan"}]},
+        {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "plan"}]}]},
+    ],
+)
+def test_reasoning_streamed_in_other_shapes_counts_as_generated(clock, reasoning_delta):
+    clock.extend([0.0, 1.0, 3.0])
+    chunks = _run(
+        [
+            _delta(**reasoning_delta),
+            _delta(content = "answer"),
+            _usage(completion_tokens = 28, completion_tokens_details = {"reasoning_tokens": 13}),
+        ]
+    )
+    assert chunks[-1]["timings"]["predicted_n"] == 28
+
+
+def test_monitor_skips_studio_decode_span(monkeypatch):
+    import routes.inference as inference_route
+    from core.inference.api_monitor import ApiMonitor
+
+    monitor = ApiMonitor(max_entries = 3)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+    timings = {"source": "studio", "predicted_n": 186, "predicted_ms": 1.0}
+    inference_route._monitor_usage(entry_id, {"completion_tokens": 186}, timings = timings)
+    row = monitor.snapshot()[0]
+    assert row.get("decode_ms") is None
+
+
+def test_managed_loopback_transport_adds_no_studio_timings(monkeypatch):
+    import threading
+
+    from core.inference.external_provider import ExternalProviderClient
+    from core.inference.external_tool_transport import OAICompatTransport
+
+    async def run():
+        http = _mock_provider(monkeypatch)
+        client = ExternalProviderClient(
+            provider_type = "vllm", base_url = "http://self-hosted.example/v1", api_key = ""
+        )
+        client._managed_loopback = True
+        monkeypatch.setattr(ep_mod, "_loopback_http_client", http, raising = False)
+        transport = OAICompatTransport(client, model = "local-model")
+        lines = [
+            line
+            async for line in transport.stream(
+                messages = [{"role": "user", "content": "hi"}],
+                tools = None,
+                tool_choice = "auto",
+                cancel_event = threading.Event(),
+            )
+        ]
+        await http.aclose()
+        return lines
+
+    assert _usage_timings(asyncio.run(run())) == []
