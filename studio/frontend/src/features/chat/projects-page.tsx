@@ -111,7 +111,10 @@ import {
 import {
   chatsInFolder,
   childFolders,
+  FOLDER_NAME_MAX,
+  folderTree,
   type ProjectFolder,
+  resolveChatFolderId,
   useProjectFoldersStore,
 } from "./stores/project-folders-store";
 import { CHAT_IMPORT_ACCEPT, runChatImport } from "./utils/import-chats";
@@ -158,11 +161,7 @@ type ProjectChatEntry =
   | { kind: "folder"; folder: ProjectFolder; depth: number }
   | { kind: "chat"; chat: SidebarItem; depth: number };
 
-/**
- * Flattens a project's folder tree and chats into render order: each folder
- * depth-first, with its open subfolders and chats nested beneath it, then the
- * chats that sit at the project root. A collapsed folder hides its contents.
- */
+/** Folders depth-first with open folders' contents beneath them, then root chats. */
 function buildProjectChatEntries(
   folders: readonly ProjectFolder[],
   folderByChatId: Record<string, string>,
@@ -564,7 +563,7 @@ export function ProjectsPage({
   }
 
   function newProjectFolderAt(projectId: string, parentId: string | null) {
-    const defaultName = t("projectsPage.newFolderName");
+    const defaultName = t("projectsPage.newFolder");
     const id = createProjectFolder(projectId, parentId, defaultName);
     if (!id) {
       return;
@@ -924,6 +923,7 @@ export function ProjectsPage({
             const pinned = pinnedProjectIdSet.has(project.id);
             const chatsOpen = openProjectIds.has(project.id);
             const chats = projectChats[project.id];
+            const chatFolderTree = folderTree(projectFolders, project.id);
             return (
             <div key={`wrap-${project.id}`}>
             <div
@@ -1068,6 +1068,12 @@ export function ProjectsPage({
                       }
                       const chat = entry.chat;
                       const chatDepth = entry.depth;
+                      const chatFolderId = resolveChatFolderId(
+                        projectFolders,
+                        folderByChatId,
+                        chat.id,
+                        project.id,
+                      );
                       const chatPinned = pinnedChatIdSet.has(chat.id);
                       const chatThreadIds = getSidebarItemThreadIds(chat);
                       const chatUnread = chatThreadIds.some((id) =>
@@ -1199,21 +1205,24 @@ export function ProjectsPage({
                                   <span>{t("projectsPage.moveToFolder")}</span>
                                 </DropdownMenuSubTrigger>
                                 <DropdownMenuSubContent className="w-52">
-                                  {projectFolders.some((f) => f.projectId === project.id) ? (
+                                  {chatFolderTree.length > 0 ? (
                                     <>
-                                      {projectFolders
-                                        .filter((f) => f.projectId === project.id)
-                                        .map((f) => (
-                                          <DropdownMenuItem
-                                            key={f.id}
-                                            onSelect={() => setChatProjectFolder(chat.id, f.id)}
-                                          >
-                                            <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.75} className="size-icon" />
-                                            <span className="truncate">{f.name}</span>
-                                          </DropdownMenuItem>
-                                        ))}
+                                      {chatFolderTree.map(({ folder: f, depth }) => (
+                                        <DropdownMenuItem
+                                          key={f.id}
+                                          disabled={f.id === chatFolderId}
+                                          style={{ paddingInlineStart: `calc(0.5rem + ${depth} * 0.75rem)` }}
+                                          onSelect={() => setChatProjectFolder(chat.id, f.id)}
+                                        >
+                                          <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.75} className="size-icon" />
+                                          <span className="truncate">{f.name}</span>
+                                        </DropdownMenuItem>
+                                      ))}
                                       <DropdownMenuSeparator />
-                                      <DropdownMenuItem onSelect={() => setChatProjectFolder(chat.id, null)}>
+                                      <DropdownMenuItem
+                                        disabled={chatFolderId === null}
+                                        onSelect={() => setChatProjectFolder(chat.id, null)}
+                                      >
                                         <span>{t("projectsPage.removeFromFolder")}</span>
                                       </DropdownMenuItem>
                                     </>
@@ -1365,7 +1374,7 @@ export function ProjectsPage({
               }
             }}
             autoFocus
-            maxLength={60}
+            maxLength={FOLDER_NAME_MAX}
             placeholder={t("projectsPage.folderName")}
             aria-label={t("projectsPage.folderName")}
             className="focus-visible:border-input focus-visible:ring-0"

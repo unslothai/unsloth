@@ -6063,7 +6063,6 @@ export const en = {
     unpinChat: "Unpin chat",
     chatOptions: "Chat options",
     newFolder: "New folder",
-    newFolderName: "New folder",
     newSubfolder: "New subfolder",
     renameFolder: "Rename folder",
     deleteFolder: "Delete folder",

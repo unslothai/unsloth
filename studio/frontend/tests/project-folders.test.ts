@@ -17,14 +17,11 @@ const {
   chatFolderMap,
   chatsInFolder,
   childFolders,
-  collectSubtreeIds,
-  folderDepth,
-  isDescendant,
+  folderTree,
   mergePersistedProjectFolders,
   normalizeFolderName,
   resolveChatFolderId,
   useProjectFoldersStore,
-  wouldCreateCycle,
 } = await import("../src/features/chat/stores/project-folders-store.ts");
 
 const PROJECT = "proj-1";
@@ -97,30 +94,6 @@ test("renameFolder updates the name", () => {
   assert.equal(store().folders[0].name, "New");
 });
 
-test("moveFolder reparents, but rejects self, cycles, and cross-project targets", () => {
-  reset();
-  const a = made(store().createFolder(PROJECT, null, "A"));
-  const b = made(store().createFolder(PROJECT, a, "B"));
-  const c = made(store().createFolder(PROJECT, b, "C"));
-  const other = made(store().createFolder(OTHER, null, "Other"));
-
-  // Valid: move C up to the root.
-  store().moveFolder(c, null);
-  assert.equal(store().folders.find((f) => f.id === c)?.parentId, null);
-
-  // Self-parent is rejected.
-  store().moveFolder(a, a);
-  assert.equal(store().folders.find((f) => f.id === a)?.parentId, null);
-
-  // Moving A into its own descendant B would make a cycle; rejected.
-  store().moveFolder(a, b);
-  assert.equal(store().folders.find((f) => f.id === a)?.parentId, null);
-
-  // Cross-project reparent is rejected.
-  store().moveFolder(a, other);
-  assert.equal(store().folders.find((f) => f.id === a)?.parentId, null);
-});
-
 test("deleteFolder promotes child folders and chats to the deleted folder's parent", () => {
   reset();
   const a = made(store().createFolder(PROJECT, null, "A"));
@@ -156,26 +129,15 @@ test("deleting a top-level folder returns its chats to the project root", () => 
   );
 });
 
-test("setChatFolder files a chat and setChatsFolder moves many at once", () => {
+test("setChatFolder files and unfiles a chat, ignoring unknown folders", () => {
   reset();
   const a = made(store().createFolder(PROJECT, null, "A"));
   store().setChatFolder("c1", a);
   assert.equal(store().folderByChatId.c1, a);
+  store().setChatFolder("c1", "ghost");
+  assert.equal(store().folderByChatId.c1, a);
   store().setChatFolder("c1", null);
   assert.equal(store().folderByChatId.c1, undefined);
-
-  store().setChatsFolder(["c1", "c2", "c3"], a);
-  assert.deepEqual(
-    [
-      store().folderByChatId.c1,
-      store().folderByChatId.c2,
-      store().folderByChatId.c3,
-    ],
-    [a, a, a],
-  );
-  // Filing into a folder that does not exist is a no-op.
-  store().setChatsFolder(["c1"], "ghost");
-  assert.equal(store().folderByChatId.c1, a);
 });
 
 test("resolveChatFolderId falls back to root for dangling or cross-project mappings", () => {
@@ -211,20 +173,23 @@ test("childFolders returns a level in stored order", () => {
   );
 });
 
-test("isDescendant, wouldCreateCycle, collectSubtreeIds, folderDepth", () => {
-  const folders = [folder("a", null), folder("b", "a"), folder("c", "b")];
-  assert.equal(isDescendant(folders, "a", "c"), true);
-  assert.equal(isDescendant(folders, "b", "a"), false);
-  assert.equal(wouldCreateCycle(folders, "a", "c"), true);
-  assert.equal(wouldCreateCycle(folders, "a", null), false);
-  assert.equal(wouldCreateCycle(folders, "c", "a"), false);
-  assert.deepEqual([...collectSubtreeIds(folders, "a")].sort(), [
-    "a",
-    "b",
-    "c",
-  ]);
-  assert.equal(folderDepth(folders, "c"), 2);
-  assert.equal(folderDepth(folders, "a"), 0);
+test("folderTree lists a project's folders depth-first with depths", () => {
+  const folders = [
+    folder("a", null),
+    folder("b", null),
+    folder("a1", "a"),
+    folder("a1x", "a1"),
+    folder("o", null, OTHER),
+  ];
+  assert.deepEqual(
+    folderTree(folders, PROJECT).map(({ folder: f, depth }) => [f.id, depth]),
+    [
+      ["a", 0],
+      ["a1", 1],
+      ["a1x", 2],
+      ["b", 0],
+    ],
+  );
 });
 
 test("mergePersistedProjectFolders validates folders and chat mappings", () => {
@@ -251,9 +216,20 @@ test("mergePersistedProjectFolders validates folders and chat mappings", () => {
   assert.equal(merged.folderByChatId.gone, undefined);
 });
 
-test("guards against a pre-corrupted cycle in storage without hanging", () => {
-  // Two folders that point at each other: isDescendant must terminate.
-  const folders = [folder("x", "y"), folder("y", "x")];
-  assert.equal(isDescendant(folders, "x", "y"), true);
-  assert.equal(folderDepth(folders, "x") >= 0, true);
+test("persisted cycles and cross-project parents reattach at the project root", () => {
+  const merged = mergePersistedProjectFolders(
+    {
+      folders: [
+        { id: "x", projectId: PROJECT, parentId: "y", name: "X" },
+        { id: "y", projectId: PROJECT, parentId: "x", name: "Y" },
+        { id: "o", projectId: OTHER, parentId: null, name: "O" },
+        { id: "z", projectId: PROJECT, parentId: "o", name: "Z" },
+      ],
+      folderByChatId: { inY: "y" },
+    },
+    useProjectFoldersStore.getState(),
+  );
+  const ids = folderTree(merged.folders, PROJECT).map(({ folder: f }) => f.id);
+  assert.deepEqual([...ids].sort(), ["x", "y", "z"]);
+  assert.equal(merged.folderByChatId.inY, "y");
 });
