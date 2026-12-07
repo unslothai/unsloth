@@ -802,8 +802,6 @@ export const zhTW = {
     copiedRunIt:
       "已複製指令。請在執行 Unsloth 的電腦上於終端機中執行，然後切換到「高」。",
     ownerOnly: "只有擁有者能在執行 Unsloth 的電腦上安裝。",
-    windowsNote:
-      "每次重新啟動後都需要一個系統管理員步驟。MXC 為預覽版，並非安全邊界。",
     running: "正在設定。請在執行 Unsloth 的電腦上核准密碼或系統管理員權限要求…",
     succeeded: "作業系統沙箱已就緒。沙箱「高」已開啟。",
     stillUnavailable: "設定已完成，但作業系統沙箱仍未通過檢查。",

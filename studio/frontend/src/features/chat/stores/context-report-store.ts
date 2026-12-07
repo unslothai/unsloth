@@ -4,6 +4,8 @@
 import type { ThreadMessage } from "@assistant-ui/react";
 import { create } from "zustand";
 
+import type { ContextView } from "../utils/context-command";
+
 // Ids and edit revisions only: no media or prompt text in the store.
 export function contextReportBranch(
   messages: readonly ThreadMessage[],
@@ -22,10 +24,15 @@ interface ContextReportRequest {
 
 export const useContextReportStore = create<{
   report: ContextReportRequest | null;
+  /** The last /context count. The header ring shows it while its token total still matches. */
+  breakdown: ContextView | null;
   showContext: (threadKey: string, branch: string, checkpoint: string) => void;
   dismissContext: () => void;
+  setBreakdown: (view: ContextView | null) => void;
 }>((set) => ({
   report: null,
+  breakdown: null,
+  setBreakdown: (breakdown) => set({ breakdown }),
   showContext: (threadKey, branch, checkpoint) =>
     set((state) => ({
       report: {

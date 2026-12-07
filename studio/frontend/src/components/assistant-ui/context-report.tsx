@@ -62,6 +62,15 @@ const ContextCard: FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
   }, []);
   useEffect(() => {
     let cancelled = false;
+    // The header ring may have counted this very state already: reuse it rather than count twice.
+    const runtime = useChatRuntimeStore.getState();
+    const reuse = useContextReportStore.getState().breakdown;
+    const usage = runtime.contextUsage;
+    const shownTotal = usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? null;
+    if (reuse && reuse.used === shownTotal && reuse.window === runtime.loadedContextLength) {
+      setCount({ state: "done", view: reuse });
+      return;
+    }
     countContext(
       branch,
       remoteId ?? undefined,
@@ -75,6 +84,7 @@ const ContextCard: FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
             counted,
             useChatRuntimeStore.getState().loadedContextLength,
           );
+        if (view) useContextReportStore.getState().setBreakdown(view);
         setCount(view ? { state: "done", view } : { state: "error" });
       },
       (error: unknown) => {

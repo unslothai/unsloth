@@ -844,8 +844,6 @@ export const nl = {
       "Opdracht gekopieerd. Voer deze uit in een terminal op de computer waarop Unsloth draait en schakel daarna over naar Hoog.",
     ownerOnly:
       "Alleen de eigenaar kan deze installeren, vanaf de computer waarop Unsloth draait.",
-    windowsNote:
-      "Vereist na elke herstart een stap als beheerder. MXC is een preview, geen beveiligingsgrens.",
     running:
       "Bezig met instellen. Sta het verzoek om je wachtwoord of beheerdersrechten toe op de computer waarop Unsloth draait…",
     succeeded: "De OS-sandbox is klaar. Sandbox Hoog is ingeschakeld.",

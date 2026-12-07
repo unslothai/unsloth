@@ -798,8 +798,6 @@ export const sv = {
     copiedRunIt:
       "Kommandot kopierat. Kör det i en terminal på datorn som kör Unsloth och växla sedan till Hög.",
     ownerOnly: "Endast ägaren kan installera den, från datorn som kör Unsloth.",
-    windowsNote:
-      "Kräver ett administratörssteg efter varje omstart. MXC är en förhandsversion, inte en säkerhetsgräns.",
     running:
       "Konfigurerar. Godkänn lösenords- eller administratörsfrågan på datorn som kör Unsloth…",
     succeeded: "OS-sandlådan är klar. Sandlåda Hög är på.",

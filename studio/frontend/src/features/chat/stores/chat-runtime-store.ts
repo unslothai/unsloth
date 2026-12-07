@@ -5103,7 +5103,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
   maxToolCallsPerMessage: DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
-  toolCallTimeout: 5,
+  toolCallTimeout: 10,
   kvCacheDtype: null,
   mlxKvQuant: null,
   loadedMlxKvQuantRequested: null,

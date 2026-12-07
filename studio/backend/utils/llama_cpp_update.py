@@ -804,6 +804,7 @@ def _run_llama_phase(
     backend = None
     marked = []
     model_was_active = False
+    snapshot = None
     mtmd_guard = ExitStack()
     runtime_replaced = False
     # The installer exits 0 for a transient failure it answered by keeping the tree, so success no longer implies a new release. Read as the post-install check reads it.
@@ -825,6 +826,7 @@ def _run_llama_phase(
                     backend._llama_update_in_progress = True
                     if getattr(backend, "is_active", False):
                         model_was_active = True
+                        snapshot = _capture_reload_snapshot(backend)
                         backend.unload_model()
             except Exception as exc:
                 logger.debug("llama update: load coordination failed", error = str(exc))
@@ -838,6 +840,7 @@ def _run_llama_phase(
         try:
             if model_slots.unload_llama_slots(strict = True):
                 model_was_active = True
+                snapshot = None
         except RuntimeError:
             # A kept server that survived would run from, or lock, the tree being replaced.
             model_was_active = True
@@ -846,6 +849,10 @@ def _run_llama_phase(
         # The mtmd dictation sidecar serves Qwen3-ASR from this same llama-server out of this same tree, so a live one locks the exe on Windows and a concurrent load would start against a half-swapped install.
         model_was_active = _block_mtmd_sidecar(mtmd_guard) or model_was_active
         model_was_active = _block_prompt_upsampler(mtmd_guard) or model_was_active
+        # Restoring only follows when the whole job can: the server loop is known and the one model is restorable. Always set, so a stale snapshot from an earlier job never reloads.
+        if snapshot is not None and _reload_loop is None:
+            snapshot = None
+        _set_pending_reload(snapshot)
 
         cmd = [
             sys.executable,
@@ -933,7 +940,8 @@ def _run_llama_phase(
             kept_existing = kept_existing,
             migration_applied = None if not migration_target else not migration_kept,
         )
-        reload_hint = " Reload your model to use it." if model_was_active else ""
+        # With an automatic restore queued the reload phase reports the outcome; the hint would contradict it.
+        reload_hint = " Reload your model to use it." if model_was_active and snapshot is None else ""
         if migration_kept:
             message = (
                 f"llama.cpp could not be moved to {migration_target} right now, so the "
@@ -1067,6 +1075,110 @@ def _block_prompt_upsampler(stack: ExitStack) -> bool:
 _LLAMA_PHASE_WEIGHT = 0.7
 _WHISPER_PHASE_WEIGHT = 0.3
 _AUDIO_PHASE_WEIGHT = 0.3
+_RELOAD_PHASE_WEIGHT = 0.1
+_RELOAD_TIMEOUT_SECONDS = 1800
+
+# The model the llama phase unloaded so the install could be replaced, kept so the job can load it back with the same launch settings once the new build is in place. Set by _run_llama_phase, consumed by _run_reload_phase (or the failure path in _run_claimed_job).
+_reload_lock = threading.Lock()
+_pending_reload = None
+# The server's event loop, handed over by the update routes: the reload goes through the same async load path as an idle-unload restore and must run on that loop.
+_reload_loop = None
+
+
+def set_reload_loop(loop) -> None:
+    """Called by the update routes (which run on the server loop) so the job thread can schedule the reload there."""
+    global _reload_loop
+    _reload_loop = loop
+
+
+def _capture_reload_snapshot(backend):
+    """What it takes to put the primary GGUF model back after its server is stopped, or None when this model cannot be restored automatically (nothing loaded, other kept models, a remote or CPU-less grant)."""
+    try:
+        from core.inference import model_slots
+        from core.inference.chat_media_swap import ChatSnapshot
+        from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+
+        if not getattr(backend, "is_loaded", False):
+            return None
+        if getattr(backend, "_native_grant_backed", False) or getattr(backend, "holds_no_vram", False):
+            return None
+        if list(model_slots.slots):
+            return None
+        identity = loaded_identity()
+        launch = launch_to_replay(backend)
+        if identity is None or launch is None:
+            return None
+        return ChatSnapshot(
+            identity = identity,
+            launch = launch,
+            model = getattr(backend, "model_identifier", None),
+            context_length = getattr(backend, "_effective_context_length", None),
+            # A UI-picked model keeps its idle-unload exemption when it comes back.
+            extra = {"user_loaded": bool(getattr(backend, "_loaded_by_user_action", False))},
+        )
+    except Exception as exc:
+        logger.debug("llama update: could not snapshot the loaded model", error = str(exc))
+        return None
+
+
+def _set_pending_reload(snap) -> None:
+    global _pending_reload
+    with _reload_lock:
+        _pending_reload = snap
+
+
+def _take_pending_reload():
+    global _pending_reload
+    with _reload_lock:
+        snap, _pending_reload = _pending_reload, None
+    return snap
+
+
+def _reload_snapshot_model(snap) -> str:
+    return getattr(snap, "model", None) or "your model"
+
+
+def _reload_after_update(snap) -> Optional[str]:
+    """Load the model the update unloaded back with the same settings, on the new build. Returns None on success or the reason it could not be restored."""
+    loop = _reload_loop
+    if loop is None or loop.is_closed():
+        return "the server loop is unavailable"
+    import asyncio
+
+    from core.inference.chat_media_swap import StudioChat
+    from utils.account_context import OWNER, arun_as
+
+    async def _go():
+        await StudioChat(OWNER.username).reload(snap, None)
+
+    try:
+        asyncio.run_coroutine_threadsafe(arun_as(OWNER, _go()), loop).result(
+            timeout = _RELOAD_TIMEOUT_SECONDS
+        )
+    except Exception as exc:
+        return str(exc) or exc.__class__.__name__
+    return None
+
+
+def _run_reload_phase(set_progress) -> dict:
+    """Last phase of an update that unloaded the model: bring it back on the new build. A failed restore is not a failed update; it leaves the usual 'reload your model' message instead."""
+    snap = _take_pending_reload()
+    if snap is None:
+        return {"skipped": True, "skip_reason": "no_model"}
+    set_progress(0.1)
+    name = _reload_snapshot_model(snap)
+    error = _reload_after_update(snap)
+    if error is None:
+        logger.info("llama update: model reloaded", model = name)
+        return {
+            "reload_required": True,
+            "message": f"Reloaded {name} on the new build.",
+        }
+    logger.warning("llama update: automatic reload failed", model = name, error = error)
+    return {
+        "reload_required": True,
+        "message": f"Could not restore {name} automatically ({error}). Reload your model to use it.",
+    }
 
 
 def _plan_llama_phase(backend_request: Optional[str] = None) -> dict:
@@ -1360,10 +1472,28 @@ def _finish_planning_refusal(reason: str, message: str) -> dict:
     return {"started": False, "reason": reason, "message": message, "job": job}
 
 
+def _restore_model_after_failed_job() -> None:
+    """A phase failed after the model was unloaded, so the reload phase never ran: put the model back (the previous install is normally still in place) and say so in the job message."""
+    snap = _take_pending_reload()
+    if snap is None:
+        return
+    name = _reload_snapshot_model(snap)
+    error = _reload_after_update(snap)
+    if error is None:
+        logger.info("llama update: model reloaded after a failed update", model = name)
+        note = f"Reloaded {name}."
+    else:
+        logger.warning("llama update: automatic reload failed", model = name, error = error)
+        note = f"Could not restore {name} automatically. Reload your model to use it."
+    with _job_lock:
+        _job["message"] = f"{_job.get('message') or ''} {note}".strip()
+
+
 def _run_claimed_job(phases: list[dict]) -> None:
     """Run a planned job and always release its full-operation reservation."""
     try:
         _flow.run_chained_update(phases, job = _job, job_lock = _job_lock)
+        _restore_model_after_failed_job()
     except Exception as exc:  # pragma: no cover - phase failures are handled inside the runner
         logger.exception("llama update: job runner failed", error = str(exc))
         with _job_lock:
@@ -1540,6 +1670,13 @@ def _start_llama_job(backend_request: Optional[str] = None) -> dict:
                 "reports_job_tag": False,
                 "skip_reason": audio_plan.get("skip_reason") or "unavailable",
                 "run": audio_run,
+            },
+            {
+                "name": "reload",
+                "weight": _RELOAD_PHASE_WEIGHT,
+                "failure_message": "Could not reload the model.",
+                "skip_reason": "no_model",
+                "run": _run_reload_phase if llama_spec is not None else None,
             },
         ]
         running = " + ".join(

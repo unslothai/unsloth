@@ -7998,6 +7998,10 @@ html[data-glass][data-glass-menus] .browser-menu[data-slot] {
   --browser-menu-surface: var(--glass-menu-fill);
   --accent: var(--glass-hover);
 }
+/* In dark the glass fill is see-through, and the page behind these menus is usually a white (blank or light) site, which turns the fill grey and the white text unreadable: a dense surface instead. */
+html[data-glass][data-glass-menus].dark .browser-menu[data-slot] {
+  --browser-menu-surface: color-mix(in srgb, var(--popover) 98%, transparent);
+}
 /* The base dropdown shadows are !important inside @layer utilities, which beats any unlayered !important; only a more specific rule in that layer wins. */
 @layer utilities {
 html[data-glass^="liquid"][data-glass-menus] :is([data-slot$="menu-content"], [data-slot$="menu-sub-content"], [data-slot="select-content"], [data-slot="combobox-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], .menu-soft-surface, .menu-soft-surface-up, .dropdown-surface, .find-bar-surface, .glass-float-surface) {

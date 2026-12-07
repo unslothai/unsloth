@@ -79,6 +79,7 @@ export function LiveTrainingView(): ReactElement {
   );
 
   // Show the active run's saved config, not the editable form store.
+  const [hiddenJobId, setHiddenJobId] = useState<string | null>(null);
   const [fetchedRunConfig, setFetchedRunConfig] = useState<{
     jobId: string;
     override: RunConfigOverride | undefined;
@@ -169,10 +170,13 @@ export function LiveTrainingView(): ReactElement {
     runtime.phase === "configuring";
   const isWaitingForFirstStep =
     runtime.phase === "training" && !runtime.firstStepReceived;
+  // Hiding is per run, so the next run shows its start again.
+  const overlayHidden = hiddenJobId !== null && hiddenJobId === runtime.jobId;
   const showOverlay =
-    runtime.isStarting ||
-    isPreparingPhase ||
-    (isWaitingForFirstStep && runtime.currentStep <= 0);
+    !overlayHidden &&
+    (runtime.isStarting ||
+      isPreparingPhase ||
+      (isWaitingForFirstStep && runtime.currentStep <= 0));
 
   return (
     <div className={cn("relative", showOverlay && "min-h-[72dvh]")}>
@@ -206,6 +210,7 @@ export function LiveTrainingView(): ReactElement {
         <TrainingStartOverlay
           message={runtime.message}
           currentStep={runtime.currentStep}
+          onHide={runtime.jobId ? () => setHiddenJobId(runtime.jobId) : undefined}
         />
       ) : null}
     </div>

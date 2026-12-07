@@ -842,8 +842,6 @@ export const es419 = {
       "Comando copiado. Ejecútalo en una terminal de la computadora donde se ejecuta Unsloth y luego cambia a Alto.",
     ownerOnly:
       "Solo el propietario puede instalarlo, desde la computadora donde se ejecuta Unsloth.",
-    windowsNote:
-      "Requiere un paso de administrador después de cada reinicio. MXC es una vista previa, no un límite de seguridad.",
     running:
       "Configurando. Aprueba la solicitud de contraseña o de permisos de administrador en la computadora donde se ejecuta Unsloth…",
     succeeded: "El sandbox del sistema está listo. Sandbox Alto está activado.",

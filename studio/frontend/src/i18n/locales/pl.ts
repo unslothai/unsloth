@@ -843,8 +843,6 @@ export const pl = {
       "Skopiowano polecenie. Uruchom je w terminalu na komputerze, na którym działa Unsloth, a następnie przełącz na poziom Wysoki.",
     ownerOnly:
       "Tylko właściciel może ją zainstalować na komputerze, na którym działa Unsloth.",
-    windowsNote:
-      "Po każdym ponownym uruchomieniu wymaga kroku administratora. MXC to wersja zapoznawcza, a nie granica bezpieczeństwa.",
     running:
       "Konfigurowanie. Zatwierdź prośbę o hasło lub uprawnienia administratora na komputerze, na którym działa Unsloth…",
     succeeded:

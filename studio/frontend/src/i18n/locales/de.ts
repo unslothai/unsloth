@@ -760,7 +760,6 @@ export const de = {
     copyFailed: "Der Befehl konnte nicht kopiert werden",
     copiedRunIt: "Befehl kopiert. Führe ihn in einem Terminal auf dem Computer aus, auf dem Unsloth läuft, und schalte dann auf Hoch.",
     ownerOnly: "Nur der Besitzer kann sie installieren, und zwar an dem Computer, auf dem Unsloth läuft.",
-    windowsNote: "Braucht nach jedem Neustart einen Administratorschritt. MXC ist eine Vorschau, keine Sicherheitsgrenze.",
     running: "Wird eingerichtet. Bestätige die Passwort- oder Administratorabfrage auf dem Computer, auf dem Unsloth läuft…",
     succeeded: "Die OS-Sandbox ist bereit. Sandbox Hoch ist aktiv.",
     stillUnavailable: "Die Einrichtung ist abgeschlossen, aber die OS-Sandbox besteht ihre Prüfung noch nicht.",

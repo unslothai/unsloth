@@ -837,8 +837,6 @@ export const id = {
       "Perintah disalin. Jalankan di terminal pada komputer yang menjalankan Unsloth, lalu beralih ke Tinggi.",
     ownerOnly:
       "Hanya pemilik yang dapat menginstalnya, dari komputer yang menjalankan Unsloth.",
-    windowsNote:
-      "Memerlukan langkah administrator setiap kali komputer dimulai ulang. MXC adalah pratinjau, bukan batas keamanan.",
     running:
       "Menyiapkan. Setujui permintaan kata sandi atau izin administrator di komputer yang menjalankan Unsloth…",
     succeeded: "Sandbox OS siap. Sandbox Tinggi aktif.",

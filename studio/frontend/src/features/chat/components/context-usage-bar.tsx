@@ -5,6 +5,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type CSSProperties, type FC, useEffect, useRef, useState } from "react";
 import {
@@ -13,6 +14,7 @@ import {
   formatTokenCountFull,
   getSeverityColor,
 } from "../lib/context-usage-bar-state";
+import type { ContextView } from "../utils/context-command";
 
 const RING_RADIUS = 6.25;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
@@ -143,8 +145,13 @@ export const ContextUsageBar: FC<
     ringFirst?: boolean;
     /** Text width, never compacting: the ch widths assume the mono face. */
     fitContent?: boolean;
+    /** The /context split of the prompt (System, Tools, Messages, Free), shown in the hover. */
+    breakdown?: ContextView | null;
+    /** Called when the details open, so the split can be counted on demand. */
+    onOpen?: () => void;
   }
-> = ({ className, compactUnknownAsIcon = false, pinOnClick = false, hoverClassName, padX = 2.5, ringFirst = false, fitContent = false, ...input }) => {
+> = ({ className, compactUnknownAsIcon = false, pinOnClick = false, hoverClassName, padX = 2.5, ringFirst = false, fitContent = false, breakdown = null, onOpen, ...input }) => {
+  const t = useT();
   const pin = useClickPin(pinOnClick);
   const state = deriveContextUsageBar(input);
   if (!state) return null;
@@ -169,7 +176,13 @@ export const ContextUsageBar: FC<
   const hover = hoverClassName ?? "rounded-[10px] transition-colors group-hover:bg-chat-icon-bg-hover";
 
   return (
-    <Tooltip {...pin?.root}>
+    <Tooltip
+      {...pin?.root}
+      onOpenChange={(open) => {
+        pin?.root.onOpenChange(open);
+        if (open) onOpen?.();
+      }}
+    >
       {/* The header squeezes this wrapper; the button inside takes only the face it shows. */}
       <div
         style={
@@ -311,6 +324,25 @@ export const ContextUsageBar: FC<
             <span className="text-muted-foreground">{state.totalRowName}</span>
             <span className="font-mono tabular-nums">{state.totalRowValue}</span>
           </div>
+          {breakdown ? (
+            <div className="grid gap-2" data-slot="context-breakdown">
+              <div className="border-t border-border/40" />
+              {breakdown.segments.map(({ key, tokens }) => (
+                <div key={key} className="flex items-center justify-between gap-4">
+                  <span className="text-muted-foreground">
+                    {key === "tools"
+                      ? t("context.tools", { count: breakdown.toolNames.length })
+                      : t(key === "system" ? "context.system" : "context.messages")}
+                  </span>
+                  <span className="font-mono tabular-nums">{formatTokenCountFull(tokens)}</span>
+                </div>
+              ))}
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-muted-foreground">{t("context.free")}</span>
+                <span className="font-mono tabular-nums">{formatTokenCountFull(breakdown.free)}</span>
+              </div>
+            </div>
+          ) : null}
           {input.estimated ? (
             <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
               Estimated from the chat&apos;s text, without attachments. A

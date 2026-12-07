@@ -181,7 +181,12 @@ export function llamaUpdateToastMessage({
   updatedTag: string | null;
   reloadRequired: boolean | null | undefined;
 }): string {
-  const reloadHint = reloadRequired ? " Reload your model to use it." : "";
+  // The backend reloads the model itself when it can; its message says "Reloaded".
+  const reloadHint = reloadRequired
+    ? /reloaded/i.test(jobMessage ?? "")
+      ? " Your model was reloaded."
+      : " Reload your model to use it."
+    : "";
   const migrationMessage = migrating ? (jobMessage ?? "").trim() : "";
   if (!migrationMessage) {
     const toTag = updatedTag === null ? "" : ` to ${updatedTag}`;

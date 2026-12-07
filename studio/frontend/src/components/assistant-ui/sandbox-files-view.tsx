@@ -10,6 +10,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
+import { filesOpenInBrowser, openFileInBrowser, openHtmlInBrowser } from "@/features/browser";
 import { formatBytes } from "@/features/hub";
 import { isTauri } from "@/lib/api-base";
 import { isDownloadCancelled } from "@/lib/native-files";
@@ -42,29 +43,71 @@ function SandboxFileRow({
     }
   }, [file.name, sessionId]);
 
+  // Clicking the file shows it in the Unsloth Browser (an .html page runs there, sandboxed); only the
+  // download icon saves it. With no browser panel to show it in, the click saves as before.
+  const open = useCallback(async () => {
+    if (!filesOpenInBrowser()) {
+      await save();
+      return;
+    }
+    try {
+      const blob = await loadSandboxFile(sessionId, file.name);
+      const shortName = file.name.slice(file.name.lastIndexOf("/") + 1);
+      // A page opens the way a chat canvas does (same frame, same run rules), from its text.
+      if (/\.html?$/i.test(file.name)) {
+        openHtmlInBrowser({
+          key: `sandbox:${sessionId}:${file.name}`,
+          name: shortName,
+          code: await blob.text(),
+        });
+        return;
+      }
+      // The backend serves every file as an opaque download, so the type comes from the name.
+      const contentType = blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
+      openFileInBrowser({
+        blob,
+        name: shortName,
+        contentType,
+        key: `sandbox:${sessionId}:${file.name}`,
+      });
+    } catch {
+      toast.error(`Could not open ${file.name}.`);
+    }
+  }, [file.name, save, sessionId]);
+
   return (
     <FileContextMenu
       file={{
         name: file.name.slice(file.name.lastIndexOf("/") + 1),
         load: () => loadSandboxFile(sessionId, file.name),
-        open: () => void save(),
+        open: () => void open(),
         sandbox: { sessionId, file: file.name },
       }}
     >
-      <button
-        type="button"
-        onClick={save}
-        disabled={busy}
-        title={`Save ${file.name}`}
-        className="btn-fill flex items-center gap-2 rounded-full px-2 py-1 text-xs text-foreground disabled:opacity-60"
-      >
-        <HugeiconsIcon icon={FileEmpty02Icon} className="size-3.5 shrink-0" />
-        <span className="truncate font-mono">{file.name}</span>
-        {file.size != null && (
-          <span className="text-muted-foreground">{formatBytes(file.size)}</span>
-        )}
-        <HugeiconsIcon icon={Download01Icon} className="size-3.5 shrink-0" />
-      </button>
+      <span className="btn-fill flex items-center rounded-full text-xs text-foreground">
+        <button
+          type="button"
+          onClick={() => void open()}
+          title={`Open ${file.name}`}
+          className="flex min-w-0 items-center gap-2 rounded-full py-1 pl-2 pr-1"
+        >
+          <HugeiconsIcon icon={FileEmpty02Icon} className="size-3.5 shrink-0" />
+          <span className="truncate font-mono">{file.name}</span>
+          {file.size != null && (
+            <span className="text-muted-foreground">{formatBytes(file.size)}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={busy}
+          title={`Save ${file.name}`}
+          aria-label={`Save ${file.name}`}
+          className="grid place-items-center rounded-full py-1 pl-1 pr-2 text-muted-foreground hover:text-foreground disabled:opacity-60"
+        >
+          <HugeiconsIcon icon={Download01Icon} className="size-3.5 shrink-0" />
+        </button>
+      </span>
     </FileContextMenu>
   );
 }
