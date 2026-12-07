@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The offload_layers a run gets when nobody chose one.
-
-Auto sizes the swap to the run and swaps nothing when the model fits, so it costs nothing on a card
-with room. Left off, a run that does not fit is not refused: Windows spills it into system RAM and a
-step takes minutes instead of seconds. So an unset offload_layers means Auto wherever Auto can run
-and 0 everywhere else; an explicit 0 (or a count) is always kept.
-"""
+"""An unset offload_layers: Auto where Auto can run (it swaps nothing when the model fits), else 0.
+Off, a run that does not fit is not refused: Windows spills it into system RAM and steps crawl."""
 
 from typing import Any, Optional, Union
 
@@ -22,9 +17,7 @@ def checkpointing_is_off(value: Any) -> bool:
 
 
 def nvidia_single_gpu_supports_offload(gpu_count: Optional[int] = None) -> bool:
-    """One NVIDIA CUDA card that is not an integrated (shared-memory) part. ROCm, XPU, MLX, CPU,
-    several cards and unified-memory parts keep the old default: their swap rules differ and are
-    only reached by asking for offload."""
+    """One discrete NVIDIA card; ROCm, XPU, MLX, CPU, multi-GPU and unified memory swap differently."""
     try:
         import torch
 

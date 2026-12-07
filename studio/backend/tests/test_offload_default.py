@@ -107,3 +107,32 @@ def test_the_loader_and_worker_resolve_the_default_and_batch_runs_stay_off():
         assert skipped in block
     multi = (BACKEND / "core/training/multi_lora_trainer.py").read_text(encoding = "utf-8")
     assert 'offload_layers = config.get("offload_layers") or 0,' in multi
+
+
+@pytest.mark.parametrize(
+    "available, hip, count, integrated, expected",
+    [
+        (True, None, 1, False, True),
+        (False, None, 1, False, False),
+        (True, "6.2", 1, False, False),
+        (True, None, 2, False, False),
+        (True, None, 1, True, False),
+    ],
+)
+def test_only_one_discrete_nvidia_card_counts_as_supported(
+    monkeypatch, available, hip, count, integrated, expected
+):
+    import torch
+    from types import SimpleNamespace
+
+    from core.training.offload_default import nvidia_single_gpu_supports_offload
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: count)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda i: SimpleNamespace(is_integrated = integrated)
+    )
+    monkeypatch.setattr(torch.version, "hip", hip)
+    assert nvidia_single_gpu_supports_offload() is expected
+    # The caller's own selection wins over what torch counts.
+    assert nvidia_single_gpu_supports_offload(gpu_count = 2) is False
