@@ -2510,6 +2510,15 @@ def _open_live_tool_turn(
         turns = _LIVE_TOOL_TURNS.pop(thread_id, None) or {}
         # Same prefix length: a retry or an edit of this turn replaces it.
         turns.pop(len(incoming), None)
+        # Earlier turns keep only their tail: a whole prompt per turn grows quadratically.
+        for key, other in list(turns.items()):
+            if "sent" in other:
+                tail = _live_tool_turn_tail(other)
+                if tail is None:
+                    del turns[key]
+                    continue
+                other["tail"] = tail
+                del other["sent"], other["start"]
         turns[len(incoming)] = turn
         while len(turns) > _LIVE_TOOL_TURNS_PER_THREAD:
             turns.pop(next(iter(turns)))
@@ -2521,7 +2530,9 @@ def _open_live_tool_turn(
 
 def _live_tool_turn_tail(turn: dict) -> Optional[list]:
     """What the turn's last prompt added after the request's own messages, or None if unknown."""
-    sent, start = turn.get("sent"), turn["start"]
+    if "sent" not in turn:
+        return turn.get("tail")
+    sent, start = turn["sent"], turn["start"]
     if not sent or len(sent) <= len(start):
         return None
     if tuple(_message_digest(message) for message in sent[: len(start)]) != start:
