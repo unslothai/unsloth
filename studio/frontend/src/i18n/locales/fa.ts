@@ -4426,7 +4426,7 @@ export const fa = {
     about: {
       title: "درباره",
       description: "مستندات، یادداشت‌های انتشار، بازخورد و اطلاعات ساخت.",
-      studioVersion: "نسخهٔ Unsloth",
+      studioVersion: "نسخهٔ بک‌اند Studio",
       packageVersion: "نسخهٔ بسته",
       desktopAppVersion: "نسخهٔ برنامهٔ دسکتاپ",
       desktopAppVersionUnavailable: "در دسترس نیست",

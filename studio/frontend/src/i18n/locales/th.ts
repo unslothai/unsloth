@@ -4271,7 +4271,7 @@ export const th = {
     about: {
       title: "เกี่ยวกับ",
       description: "เอกสาร บันทึกประจำรุ่น ความคิดเห็น และข้อมูลบิลด์",
-      studioVersion: "เวอร์ชัน Unsloth",
+      studioVersion: "เวอร์ชันแบ็กเอนด์ของ Studio",
       packageVersion: "เวอร์ชันแพ็กเกจ",
       desktopAppVersion: "เวอร์ชันแอปเดสก์ท็อป",
       desktopAppVersionUnavailable: "ไม่พร้อมใช้งาน",

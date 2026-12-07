@@ -4333,7 +4333,7 @@ export const sv = {
       title: "Om",
       description:
         "Dokumentation, versionsnyheter, återkoppling och bygginformation.",
-      studioVersion: "Unsloth-version",
+      studioVersion: "Version av Studios backend",
       packageVersion: "Paketversion",
       desktopAppVersion: "Skrivbordsappens version",
       desktopAppVersionUnavailable: "Inte tillgänglig",

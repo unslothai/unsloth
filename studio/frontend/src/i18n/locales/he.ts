@@ -4223,7 +4223,7 @@ export const he = {
     about: {
       title: "אודות",
       description: "תיעוד, הערות גרסה, משוב ופרטי Build.",
-      studioVersion: "גרסת Unsloth",
+      studioVersion: "גרסת השרת של Studio",
       packageVersion: "גרסת חבילה",
       desktopAppVersion: "גרסת אפליקציית Desktop",
       desktopAppVersionUnavailable: "לא זמין",

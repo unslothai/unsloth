@@ -4440,7 +4440,7 @@ export const tr = {
       title: "Hakkında",
       description:
         "Belgeler, sürüm notları, geri bildirim ve derleme bilgileri.",
-      studioVersion: "Unsloth Sürümü",
+      studioVersion: "Studio arka uç sürümü",
       packageVersion: "Paket Sürümü",
       desktopAppVersion: "Masaüstü Uygulaması Sürümü",
       desktopAppVersionUnavailable: "Kullanılamıyor",

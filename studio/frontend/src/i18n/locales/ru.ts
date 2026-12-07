@@ -4159,7 +4159,7 @@ export const ru = {
       title: "О программе",
       description:
         "Документация, заметки о выпусках, обратная связь и сведения о сборке.",
-      studioVersion: "Версия Unsloth",
+      studioVersion: "Версия серверной части Studio",
       packageVersion: "Версия пакета",
       desktopAppVersion: "Версия настольного приложения",
       desktopAppVersionUnavailable: "Недоступно",

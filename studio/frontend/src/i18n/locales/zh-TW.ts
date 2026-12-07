@@ -4235,7 +4235,7 @@ export const zhTW = {
     about: {
       title: "關於",
       description: "文件、版本資訊、意見回饋與組建資訊。",
-      studioVersion: "Unsloth 版本",
+      studioVersion: "Studio 後端版本",
       packageVersion: "套件版本",
       desktopAppVersion: "桌面應用程式版本",
       desktopAppVersionUnavailable: "無法取得",

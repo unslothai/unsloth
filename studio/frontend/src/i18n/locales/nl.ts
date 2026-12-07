@@ -4486,7 +4486,7 @@ export const nl = {
       title: "Over",
       description:
         "Documentatie, releaseopmerkingen, feedback en buildinformatie.",
-      studioVersion: "Unsloth-versie",
+      studioVersion: "Versie van de Studio-backend",
       packageVersion: "Pakketversie",
       desktopAppVersion: "Versie van desktop-app",
       desktopAppVersionUnavailable: "Niet beschikbaar",

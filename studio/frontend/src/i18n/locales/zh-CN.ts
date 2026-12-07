@@ -4073,7 +4073,7 @@ export const zhCN = {
     about: {
       title: "关于",
       description: "文档、发布说明、反馈和 Unsloth 构建信息。",
-      studioVersion: "Unsloth 版本",
+      studioVersion: "Studio 后端版本",
       packageVersion: "包版本",
       desktopAppVersion: "桌面应用版本",
       desktopAppVersionUnavailable: "不可用",

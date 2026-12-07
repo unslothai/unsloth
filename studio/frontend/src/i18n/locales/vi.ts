@@ -4442,7 +4442,7 @@ export const vi = {
       title: "Giới thiệu",
       description:
         "Tài liệu, ghi chú phát hành, phản hồi và thông tin bản dựng.",
-      studioVersion: "Phiên bản Unsloth",
+      studioVersion: "Phiên bản backend của Studio",
       packageVersion: "Phiên bản gói",
       desktopAppVersion: "Phiên bản ứng dụng máy tính",
       desktopAppVersionUnavailable: "Không khả dụng",

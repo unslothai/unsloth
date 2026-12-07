@@ -4490,7 +4490,7 @@ export const pl = {
       title: "Informacje",
       description:
         "Dokumentacja, informacje o wersji, opinie i informacje o kompilacji.",
-      studioVersion: "Wersja Unsloth",
+      studioVersion: "Wersja backendu Studio",
       packageVersion: "Wersja pakietu",
       desktopAppVersion: "Wersja aplikacji komputerowej",
       desktopAppVersionUnavailable: "Niedostępna",

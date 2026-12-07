@@ -4102,7 +4102,7 @@ export const ja = {
     about: {
       title: "情報",
       description: "ドキュメント、リリースノート、フィードバック、およびビルド情報。",
-      studioVersion: "Unsloth バージョン",
+      studioVersion: "Studio バックエンドのバージョン",
       packageVersion: "パッケージバージョン",
       desktopAppVersion: "デスクトップアプリのバージョン",
       desktopAppVersionUnavailable: "利用できません",

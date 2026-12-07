@@ -4038,7 +4038,7 @@ export const it = {
       title: "Informazioni",
       description:
         "Documentazione, note di rilascio, feedback e dettagli della build.",
-      studioVersion: "Versione di Unsloth",
+      studioVersion: "Versione del backend di Studio",
       desktopAppVersion: "Versione dell'app desktop",
       desktopAppVersionUnavailable: "Non disponibile",
       packageVersion: "Versione del pacchetto",

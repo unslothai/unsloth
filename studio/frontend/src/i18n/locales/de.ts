@@ -4197,7 +4197,7 @@ export const de = {
     about: {
       title: "Info",
       description: "Dokumentation, Versionshinweise, Feedback und Build-Infos.",
-      studioVersion: "Unsloth-Version",
+      studioVersion: "Version des Studio-Backends",
       packageVersion: "Paketversion",
       desktopAppVersion: "Version der Desktop-App",
       desktopAppVersionUnavailable: "Nicht verfügbar",

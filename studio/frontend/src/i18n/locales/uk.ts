@@ -4473,7 +4473,7 @@ export const uk = {
       title: "Про застосунок",
       description:
         "Документація, нотатки до випуску, відгуки й відомості про збірку.",
-      studioVersion: "Версія Unsloth",
+      studioVersion: "Версія серверної частини Studio",
       packageVersion: "Версія пакета",
       desktopAppVersion: "Версія застосунку для комп’ютера",
       desktopAppVersionUnavailable: "Недоступно",

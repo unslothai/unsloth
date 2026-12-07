@@ -4459,7 +4459,7 @@ export const cs = {
       title: "O aplikaci",
       description:
         "Dokumentace, poznámky k verzi, zpětná vazba a informace o sestavení.",
-      studioVersion: "Verze Unsloth",
+      studioVersion: "Verze backendu Studia",
       packageVersion: "Verze balíčku",
       desktopAppVersion: "Verze desktopové aplikace",
       desktopAppVersionUnavailable: "Nedostupné",

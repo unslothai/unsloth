@@ -4441,7 +4441,7 @@ export const id = {
     about: {
       title: "Tentang",
       description: "Dokumentasi, catatan rilis, masukan, dan info build.",
-      studioVersion: "Versi Unsloth",
+      studioVersion: "Versi backend Studio",
       packageVersion: "Versi Paket",
       desktopAppVersion: "Versi Aplikasi Desktop",
       desktopAppVersionUnavailable: "Tidak tersedia",

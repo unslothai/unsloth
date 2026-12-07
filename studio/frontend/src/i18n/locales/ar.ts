@@ -4145,7 +4145,7 @@ export const ar = {
     about: {
       title: "حول",
       description: "الوثائق وملاحظات الإصدار والآراء ومعلومات النسخة.",
-      studioVersion: "إصدار Unsloth",
+      studioVersion: "إصدار الواجهة الخلفية لـ Studio",
       packageVersion: "إصدار الحزمة",
       desktopAppVersion: "إصدار تطبيق سطح المكتب",
       desktopAppVersionUnavailable: "غير متاح",

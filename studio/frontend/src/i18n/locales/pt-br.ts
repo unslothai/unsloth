@@ -4161,7 +4161,7 @@ export const ptBR = {
       title: "Sobre",
       description:
         "Documentação, notas de lançamento, feedback e informações da compilação.",
-      studioVersion: "Versão do Unsloth",
+      studioVersion: "Versão do backend do Studio",
       packageVersion: "Versão do pacote",
       desktopAppVersion: "Versão do aplicativo de desktop",
       desktopAppVersionUnavailable: "Indisponível",

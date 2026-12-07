@@ -4153,7 +4153,7 @@ export const hi = {
     about: {
       title: "परिचय",
       description: "दस्तावेज़, रिलीज़ नोट्स, प्रतिक्रिया, और बिल्ड जानकारी।",
-      studioVersion: "Unsloth संस्करण",
+      studioVersion: "Studio बैकएंड संस्करण",
       packageVersion: "पैकेज संस्करण",
       desktopAppVersion: "डेस्कटॉप ऐप संस्करण",
       desktopAppVersionUnavailable: "उपलब्ध नहीं",
