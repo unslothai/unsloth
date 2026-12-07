@@ -152,7 +152,6 @@ def _qualcomm_npu() -> bool:
 
 
 def _qualcomm_geniex_host() -> Optional[Path]:
-    """geniex_host.py once the GenieX CLI is installed, else None; it stands in for lemond."""
     try:
         from backend.core.inference.geniex_host import find_geniex_binary
         found = find_geniex_binary() is not None

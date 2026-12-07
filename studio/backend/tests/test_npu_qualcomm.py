@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qualcomm Hexagon NPU: detection, the installer routing, the planner, export registration and
-geniex_host's lemond API over a fake geniex CLI."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +22,6 @@ from core.inference import geniex_exports as gx  # noqa: E402
 from core.inference import geniex_host as gh  # noqa: E402
 from utils.hardware import npu  # noqa: E402
 
-# A stand-in for geniex.exe: version, list, serve (an OpenAI-style server), pull, remove.
 FAKE_GENIEX = textwrap.dedent(
     """
     import json, os, sys

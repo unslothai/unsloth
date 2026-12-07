@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Authenticated loopback Lemonade API shim driving Qualcomm GenieX on Hexagon NPU (HTP0).
-
-Drop-in counterpart to Unsloth Studio's flm_host.py for Windows on Snapdragon (ARM64).
-Started by LemonadeServer with the exact same CLI arguments and LEMONADE_API_KEY environment.
-"""
+"""Authenticated loopback Lemonade API shim driving Qualcomm GenieX on Hexagon NPU (HTP0)."""
 
 from __future__ import annotations
 
@@ -25,7 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, unquote
 
-_HIDDEN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
+_HIDDEN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
 _HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -38,7 +34,6 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _PCT_RE = re.compile(r"downloading\s+(\d{1,3})%", re.IGNORECASE)
 _MODELS_JSON = Path(__file__).resolve().parent / "qualcomm_npu_models.json"
 
-# Studio's npu_flm_args power modes -> GenieX --power-mode values
 _POWER_MODE_MAP = {
     "powersaver": "power_saver",
     "balanced": "balanced",
@@ -49,7 +44,6 @@ _SAC_EXIT_CODE = 0xC0E90002
 
 
 def _format_exit_code(code: int) -> str:
-    """Format a GenieX process exit code, surfacing Smart App Control blocks clearly."""
     if (code & 0xFFFFFFFF) == _SAC_EXIT_CODE:
         return (
             "Windows Smart App Control blocked unsigned geniex.exe/geniex.dll (0xC0E90002). "
@@ -69,7 +63,6 @@ def log(message: str, tag: str = "GenieXHost") -> None:
 
 
 def safe_model_id(checkpoint: str) -> str:
-    """Convert a GenieX checkpoint (which may contain '/' and ':') to a Studio-safe NPU id."""
     cleaned = checkpoint.strip().replace("\\", "--").replace("/", "--").replace(":", "-")
     if not cleaned.upper().endswith("-NPU"):
         cleaned = f"{cleaned}-NPU"
@@ -92,7 +85,6 @@ def default_hf_repo(checkpoint: str, *, runtime: str = "") -> str:
 
 
 def find_geniex_binary() -> Optional[Path]:
-    """Locate geniex.exe across env override, PATH, App Paths registry, and Windows install locations."""
     env_bin = os.environ.get("UNSLOTH_GENIEX_BIN", "").strip()
     if env_bin and Path(env_bin).is_file():
         return Path(env_bin)
@@ -152,8 +144,6 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
 
 
 class GenieX:
-    """Wrapper around geniex.exe CLI for catalog queries, pulling, and removing models."""
-
     def __init__(self, cache_dir: Path) -> None:
         binary = find_geniex_binary()
         if binary is None:
@@ -281,7 +271,6 @@ class GenieX:
         return size_gb, mtp_path
 
     def _sync_studio_exports(self, max_age: float = 15.0) -> None:
-        """Auto-discover Hexagon-compatible GGUFs under Unsloth Studio's exports/ folder."""
         with self._cache_lock:
             now = time.monotonic()
             if (
@@ -305,7 +294,6 @@ class GenieX:
         self._sync_studio_exports()
         profile = detect_system_profile(self._geniex_data_dir())
         cached = self.cached_models()
-        # Map "org/repo:QUANT" -> (ckpt_actual, prec, entry) and "org/repo" -> list[...]
         cached_by_checkpoint: dict[str, tuple[str, Optional[str], dict[str, Any]]] = {}
         cached_by_repo: dict[str, list[tuple[str, Optional[str], dict[str, Any]]]] = {}
         for entry in cached:
@@ -384,7 +372,6 @@ class GenieX:
             }
             rows.append(_attach_plan_fields(row))
 
-        # Include every remaining cached repo/precision discovered via geniex CLI or local exports
         for ckpt_lower, (ckpt, prec, entry) in cached_by_checkpoint.items():
             if ckpt_lower in seen_checkpoints:
                 continue
@@ -418,8 +405,6 @@ class GenieX:
 
 
 class Serving:
-    """Manages the single active `geniex serve` child process."""
-
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.respawn_lock = threading.Lock()
@@ -442,7 +427,6 @@ class Serving:
 
 
 def detect_system_profile(cache_dir: Optional[Path] = None) -> dict[str, Any]:
-    """Physical and available RAM plus free disk beside the GenieX cache."""
     total_ram_gb, avail_ram_gb = 16.0, 10.0
     if sys.platform == "win32":
         try:
@@ -495,10 +479,7 @@ def plan_model_execution(
     profile: Optional[dict[str, Any]] = None,
     requested_ctx: int = 8192,
 ) -> dict[str, Any]:
-    """In-RAM NPU, or hybrid NPU + read-only mmap from disk when the weights exceed RAM.
-
-    Attempts run in order until one warms up; every attempt stays on the NPU.
-    """
+    """Attempts run in order until one warms up; every attempt stays on the NPU."""
     prof = profile or detect_system_profile()
     total_ram_gb = max(4.0, float(prof.get("total_ram_gb") or 16.0))
     raw_avail = prof.get("avail_ram_gb")
@@ -597,7 +578,6 @@ def _relay(process: subprocess.Popen, tail: list[str]) -> None:
 
 
 def _translate_flm_args(flm_args: Optional[str]) -> list[str]:
-    """Translate Studio's FLM flags (--pmode, speculative flags, etc.) to GenieX serve CLI flags."""
     if not isinstance(flm_args, str) or not flm_args.strip():
         return []
     tokens = flm_args.split()
@@ -855,7 +835,6 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             profile = detect_system_profile(geniex._geniex_data_dir())
             plan = plan_model_execution(row, profile, requested_ctx = eff_req_ctx)
             plan_ctx = int(plan["ctx"])
-            # Explicit user env vars always take precedence over default plan tuning overrides
             child_env = {**plan["env_overrides"], **os.environ}
             warm_timeout = 420.0 if plan["ssd_offload"] else 300.0
             is_qairt = str(row.get("runtime") or "").strip().lower() == "qairt"
@@ -1155,7 +1134,6 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                                 self.wfile.write(chunk)
                                 self.wfile.flush()
                         else:
-                            # Relay SSE lines and inject timings into the final finish_reason chunk
                             for line in upstream.iter_lines():
                                 if not line:
                                     self.wfile.write(b"\n")
@@ -1274,13 +1252,12 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
 
 
 def exit_with_parent(parent_pid: int, serving: Serving) -> None:
-    """Stop geniex serve and exit if Unsloth Studio dies without stopping us."""
     if sys.platform != "win32" or parent_pid <= 0:
         return
     import ctypes
 
     kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenProcess(0x00100000, False, parent_pid)  # SYNCHRONIZE
+    handle = kernel32.OpenProcess(0x00100000, False, parent_pid)
 
     def wait() -> None:
         if handle:

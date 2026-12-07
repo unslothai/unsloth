@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Register Studio GGUF exports the Hexagon NPU runs natively in GenieX's model cache."""
 
 from __future__ import annotations
 
@@ -88,7 +87,6 @@ def _link(src: Path, dst: Path) -> None:
 
 
 def register_in_geniex(gguf_path: Path, repo_name: str, precision: str, geniex_cache: Path) -> Path:
-    """Hardlink gguf_path into the GenieX cache and record it in that model's geniex.json."""
     parts = [p for p in repo_name.strip().replace("\\", "/").split("/") if p]
     if len(parts) == 1:
         parts = ["local", parts[0]]
@@ -141,7 +139,6 @@ def register_in_geniex(gguf_path: Path, repo_name: str, precision: str, geniex_c
 
 
 def scan_studio_exports(geniex_cache: Path) -> int:
-    """Register GGUFs under Studio's exports/ in a Hexagon-native quant; returns how many."""
     exports_dir = resolve_studio_exports()
     if not exports_dir.is_dir():
         return 0

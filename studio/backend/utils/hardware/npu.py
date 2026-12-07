@@ -124,7 +124,6 @@ _QUALCOMM_NPU_KEY = r"SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0D0A"
 
 
 def _windows_qualcomm_probe() -> dict[str, Any]:
-    """The Snapdragon Hexagon NPU, found by its ACPI id."""
     try:
         import winreg
         qcom = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _QUALCOMM_NPU_KEY)
@@ -161,7 +160,6 @@ def _windows_qualcomm_probe() -> dict[str, Any]:
 
 
 def detect_amd_npu() -> dict[str, Any]:
-    """Return NPU hardware details and whether the configured NPU runtime supports this platform."""
     try:
         if sys.platform.startswith("linux"):
             info = _linux_probe()
