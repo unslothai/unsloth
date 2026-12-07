@@ -269,19 +269,19 @@ def _mid_turn(*results):
 
 
 @pytest.mark.parametrize(
-    ("results", "kept"),
+    ("results", "kept", "restated"),
     [
         # Everything the turn has done fits beside the reset, so all of it stays.
-        (["MAIN-PY " * 100, "ls output"], [0, 1]),
+        (["MAIN-PY " * 100, "ls output"], [0, 1], True),
         # Every exchange before the newest is held, not just the one before it.
-        (["MAIN-PY " * 50, "ls output", "git status"], [0, 1, 2]),
-        # Only the oldest exchange has to go for the rest to fit.
-        (["A" * 2400, "B" * 1600, "ls output"], [1, 2]),
+        (["MAIN-PY " * 50, "ls output", "git status"], [0, 1, 2], True),
+        # Only the oldest exchange has to go for the rest to fit; the turn in progress outranks the recap.
+        (["A" * 2400, "B" * 1600, "ls output"], [1, 2], False),
         # Nothing fits but the newest, as on main.
-        (["A" * 2400, "B" * 2400, "C" * 1600], [2]),
+        (["A" * 2400, "B" * 2400, "C" * 1600], [2], False),
     ],
 )
-def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept):
+def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept, restated):
     """A reset mid-turn evicted every tool exchange of the turn in progress except the last,
     so the file the model had just read with `cat` was gone and it read it again."""
     messages = _mid_turn(*results)
@@ -293,7 +293,8 @@ def test_a_reset_inside_a_tool_loop_keeps_the_turn_in_progress(results, kept):
     assert count(fitted) <= 1000
     users = [m["content"] for m in fitted if m["role"] == "user"]
     assert users[-1] == "Read main.py and apply your changes."
-    assert users[:-1] in ([], [messages[-2 * len(results) - 3]["content"]])
+    assert users[:-1] == [messages[-2 * len(results) - 3]["content"]] * restated
+    assert truncation["kept_turns"] == restated
     assert [m["content"] for m in fitted if m["role"] == "tool"] == [results[i] for i in kept]
     # Each kept result still follows its own call, which strict templates require.
     calls = [m["tool_calls"][0]["id"] for m in fitted if m.get("tool_calls")]

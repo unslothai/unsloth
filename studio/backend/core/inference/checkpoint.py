@@ -641,12 +641,12 @@ def fit_checkpoint_context(
         """Whether X with the epoch's opening (pins included) overflows, as when the epoch began
         without X; a replay then keeps going without it."""
         alive = {id(message) for message in kept}
-        edge = 1 + max(
+        after_cut = 1 + max(
             (index for index, message in enumerate(messages) if id(message) not in alive),
             default = -1,
         )
         first = next(
-            (m for m in messages[edge:] if m.get("role") == "user" and id(m) in alive), None
+            (m for m in messages[after_cut:] if m.get("role") == "user" and id(m) in alive), None
         )
         if first is None:
             return True

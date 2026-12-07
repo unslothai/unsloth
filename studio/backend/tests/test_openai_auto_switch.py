@@ -6018,8 +6018,10 @@ def test_chat_count_tokens_replays_saved_compaction_without_archive_work(monkeyp
     body = _counted_body(payload)
 
     assert 0 < body["input_tokens"] < 2048
-    # The last count may price a restated turn the window has no room for, so find the one served.
-    final = next(c for c in reversed(counted) if count(c) == body["input_tokens"])
+    # Served: the replayed prompt. A checkpoint also prices restating a turn the window has no room for.
+    assert len(counted) == (3 if policy == "checkpoint" else 2)
+    final = counted[1]
+    assert body["input_tokens"] == sum(max(1, len(str(m.get("content", ""))) // 4) for m in final)
     rendered = json.dumps(final)
     assert "Old passage 0" not in rendered
     assert "Old passage 3" in rendered
