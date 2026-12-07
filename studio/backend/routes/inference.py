@@ -4854,6 +4854,22 @@ def _sf_reasoning_prefill_mode(
     return _generation_prompt_opens_think(tpl, enable_thinking, reasoning_effort, messages)
 
 
+def _fit_reasoning_effort_to_features(
+    enable_thinking: Optional[bool], effort: Optional[str], features: dict, template
+) -> tuple[Optional[bool], Optional[str]]:
+    """For a Python renderer, whose levels were probed as the only ones it accepts; template text
+    keeps its own handling of other levels (GLM-5.2 renders medium as max)."""
+    if template or features.get("reasoning_style") != "enable_thinking_effort" or effort is None:
+        return enable_thinking, effort
+    if effort == "none" or enable_thinking is False:
+        return False, None
+    levels = features.get("reasoning_effort_levels") or []
+    if levels and effort not in levels:
+        from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
+        effort = _clamp_reasoning_effort_to_levels(effort, levels)
+    return enable_thinking, effort
+
+
 def _sf_parse_think_markers(
     features: dict,
     enable_thinking: Optional[bool] = None,
@@ -38626,6 +38642,8 @@ async def produce_openai_chat_completions(
     except Exception:
         _sf_probe_messages = None
 
+    _sf_requested_reasoning = (payload.enable_thinking, payload.reasoning_effort)
+
     def _sf_response_protocol(
         tools = None,
         template = None,
@@ -38640,6 +38658,12 @@ async def produce_openai_chat_completions(
             # One specific body, so no reasoning rescue from an unselected branch.
             _pref["reasoning_fallback"] = False
             features = _detect_safetensors_features(backend, body, tools = tools, **_pref)
+        # From the request's values each time, so a later reclassification is not bound by an earlier one.
+        # A managed engine hands the effort to its own template unchanged.
+        if not is_managed_engine(_sf_model_info.get("engine")):
+            payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
+                *_sf_requested_reasoning, features, body
+            )
         # The prefill probe needs the ONE body that renders, not the collection (#10092).
         try:
             from core.inference.chat_template_helpers import (
@@ -47468,6 +47492,12 @@ async def _mlx_count_chat_tokens(
         )
     # The same normalization the completion applies before it renders.
     _normalize_chat_reasoning_controls(payload)
+    if not managed:
+        payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
+            payload.enable_thinking,
+            payload.reasoning_effort,
+            *_sf_rendered_features(backend, entry, tools = _tools_to_use),
+        )
     # Re-check right before taking the orchestrator lock: a chat may have started since entry.
     if model_slots.routed_generation_count() > 0:
         raise HTTPException(

@@ -1204,3 +1204,72 @@ def test_route_prefers_template_text_over_renderer_flags():
 
     assert flags["reasoning_style"] == "enable_thinking"
     assert flags["supports_tools"] is True
+
+
+@pytest.mark.parametrize(
+    "enable_thinking, effort, expected",
+    [
+        (False, "none", (False, None)),
+        (None, "none", (False, None)),
+        (False, "high", (False, None)),
+        (True, "medium", (True, "low")),
+        (True, "max", (True, "xhigh")),
+        (True, "xhigh", (True, "xhigh")),
+        (True, None, (True, None)),
+    ],
+)
+def test_effort_is_fitted_to_the_levels_a_renderer_accepts(enable_thinking, effort, expected):
+    from core.inference.chat_template_helpers import apply_chat_template_for_generation
+    from routes.inference import _fit_reasoning_effort_to_features
+
+    fitted = _fit_reasoning_effort_to_features(enable_thinking, effort, QWEN4_LIKE_FLAGS, None)
+
+    assert fitted == expected
+    apply_chat_template_for_generation(
+        _ValidatingRenderer(),
+        [{"role": "user", "content": "hi"}],
+        enable_thinking = fitted[0],
+        reasoning_effort = fitted[1],
+    )
+
+
+@pytest.mark.parametrize(
+    "features, template",
+    [
+        ({"reasoning_style": "reasoning_effort", "reasoning_effort_levels": ["low", "high"]}, None),
+        ({"reasoning_style": "enable_thinking_effort", "reasoning_effort_levels": []}, None),
+        # GLM-5.2 renders any level but high as max, so its template keeps medium.
+        (QWEN4_LIKE_FLAGS, "{{ reasoning_effort }}"),
+    ],
+)
+def test_effort_is_left_alone_without_a_probed_ladder(features, template):
+    from routes.inference import _fit_reasoning_effort_to_features
+    assert _fit_reasoning_effort_to_features(True, "medium", features, template) == (True, "medium")
+
+
+@pytest.mark.parametrize("effort, expected", [("none", (False, None)), ("medium", (True, "low"))])
+def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort, expected):
+    import asyncio
+    from models.inference import ChatCountTokensRequest
+    from routes import inference
+
+    sent = {}
+
+    def count(messages, system_prompt, **kwargs):
+        sent.update(kwargs)
+        return 17, "model"
+
+    backend = _renderer_backend(QWEN4_LIKE_FLAGS, model = "model")
+    backend.models["model"]["is_mlx"] = True
+    backend.load_generation = 1
+    backend.count_chat_tokens = count
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: backend)
+    payload = ChatCountTokensRequest(
+        model = "model",
+        messages = [{"role": "user", "content": "Hi"}],
+        enable_tools = False,
+        reasoning_effort = effort,
+    )
+    asyncio.run(inference._mlx_count_chat_tokens(payload))
+
+    assert (sent["enable_thinking"], sent["reasoning_effort"]) == expected
