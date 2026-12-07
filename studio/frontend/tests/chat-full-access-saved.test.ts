@@ -404,3 +404,20 @@ test("a chat saved without Full access stays out of an installation-wide Full ac
   assert.equal(restarted().permissionMode, "ask", "after a restart too");
   assert.equal(restarted().bypassPermissions, false);
 });
+
+test("Full access picked before a chat's row is read keeps that row's own level", async () => {
+  threadRows.reset();
+  threadRows.rows.set(CHAT, { permissionMode: "off" });
+  threadRows.rows.set(OTHER, {});
+  const state = await start("pairing-grant");
+  state().setActiveThreadId(CHAT);
+  state.module.beginThreadScopedPairing(CHAT);
+  state().setPermissionMode("full");
+  state().setActiveThreadId(OTHER);
+  state.module.beginThreadScopedPairing(OTHER);
+  state().setPermissionMode("full");
+  await settle();
+  assert.equal(threadRows.rows.get(CHAT)?.fullAccess, true);
+  assert.equal(threadRows.rows.get(CHAT)?.permissionMode, "off");
+  assert.equal(threadRows.rows.get(OTHER)?.permissionMode, "auto", "a row without one records the level underneath");
+});

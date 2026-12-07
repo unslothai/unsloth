@@ -1742,11 +1742,14 @@ function saveChatFullAccess(
     }
     scheduleThreadScopedSettingsWrite(threadId);
   } else {
-    const patch: ThreadScopedSettings =
+    // A default, not a patch: the row may already hold its own mode that this store has not read yet.
+    const defaults =
       on && underlyingPermissionMode !== undefined
-        ? { permissionMode: underlyingPermissionMode, fullAccess: on }
-        : { fullAccess: on };
-    void mergeThreadScopedSettingsIntoRow(threadId, patch, false).catch(() => undefined);
+        ? { permissionMode: underlyingPermissionMode }
+        : undefined;
+    void mergeThreadScopedSettingsIntoRow(threadId, { fullAccess: on }, false, defaults).catch(
+      () => undefined,
+    );
   }
 }
 
@@ -2465,6 +2468,7 @@ async function mergeThreadScopedSettingsIntoRow(
   threadId: string,
   changes: ThreadScopedSettings,
   supersede = true,
+  defaults?: ThreadScopedSettings,
 ): Promise<void> {
   const fields = stageThreadFields(threadId, changes);
   const settingsSeq = nextThreadSettingsSeq();
@@ -2486,6 +2490,7 @@ async function mergeThreadScopedSettingsIntoRow(
         );
         await updateStoredChatThread(threadId, {
           settingsPatch: threadFieldsPayload(sending),
+          ...(defaults ? { settingsDefaults: defaults } : {}),
           settingsSeq,
           settingsWriter: threadSettingsWriter,
         });
@@ -6465,10 +6470,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         if (key === "skillsOn") {
           const nextSkillsOn =
             threadId === null
-              ? (globalThreadScopedDefaults?.skillsOn ?? getGlobalSkillsOn() ?? null)
+              ? (getGlobalSkillsOn() ?? null)
               : stored?.skillsOn !== undefined
                 ? stored.skillsOn
-                : (globalThreadScopedDefaults?.skillsOn ?? getGlobalSkillsOn() ?? null);
+                : (getGlobalSkillsOn() ?? null);
           if (stored === null || stored?.skillsOn !== undefined) {
             applied.skillsOn = nextSkillsOn;
           }

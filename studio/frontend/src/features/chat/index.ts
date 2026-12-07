@@ -92,6 +92,7 @@ export {
   reconcilePersistedGpuIds,
   reconcilePersistedGpuSelection,
   GPU_LAYERS_AUTO,
+  loadSandboxLevel,
 } from "./stores/chat-runtime-store";
 export {
   gpuLayersPatch,
