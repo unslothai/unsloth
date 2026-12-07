@@ -934,6 +934,7 @@ def start_studio_tunnel(
                         _tunnel_error = "cloudflared could not be stopped"
                 return None
             registered = False
+            start_error = None
             try:
                 tunnel.start()
                 url = tunnel.wait_for_ready(timeout)
@@ -947,7 +948,7 @@ def start_studio_tunnel(
             except Exception as exc:
                 url = None
                 if named_tunnel and isinstance(exc, RuntimeError):
-                    tunnel.error = str(exc)
+                    tunnel.error = start_error = str(exc)
             if url:
                 if hasattr(tunnel, "set_on_exit"):
                     tunnel.set_on_exit(_active_tunnel_exited)
@@ -1026,6 +1027,10 @@ def start_studio_tunnel(
             if not was_active:
                 return None
             if not stopped:
+                return None
+            if start_error:
+                # No connector was spawned, so another protocol cannot help.
+                _set_failed(generation, managed_by, port, start_error)
                 return None
             if retry_no_url:
                 spent = time.monotonic() - no_url_started

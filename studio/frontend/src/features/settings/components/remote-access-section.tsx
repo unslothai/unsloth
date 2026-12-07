@@ -52,6 +52,14 @@ import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
+const NAMED_START_ERRORS = new Set([
+  "named_tunnel_busy",
+  "configuration_changed",
+  "named_setup_required",
+  "credentials_unreadable",
+  "configuration_invalid",
+]);
+
 type RemoteAccessOperation = "start" | "stop" | "auto" | "config" | "named";
 
 const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
@@ -383,7 +391,9 @@ export function RemoteAccessSection() {
       <StatusMessage
         message={
           requestError ??
-          remoteAccessErrorMessage(status?.error) ??
+          (status?.error && NAMED_START_ERRORS.has(status.error)
+            ? namedTunnelErrorMessage(status.error, t)
+            : remoteAccessErrorMessage(status?.error)) ??
           // Unconfigured: the named tunnel panel already explains setup.
           (status?.configurationError &&
           !(

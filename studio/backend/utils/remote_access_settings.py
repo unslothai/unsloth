@@ -248,6 +248,11 @@ def remote_access_status(app_state) -> dict:
         "cloudflared exited",
         # Why Start is blocked: the connector's exit was never confirmed
         "cloudflared could not be stopped",
+        "named_tunnel_busy",
+        "configuration_changed",
+        "named_setup_required",
+        "credentials_unreadable",
+        "configuration_invalid",
     }:
         error = "Cloudflare tunnel failed"
     return {

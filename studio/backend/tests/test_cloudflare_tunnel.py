@@ -957,6 +957,43 @@ def test_start_studio_tunnel_no_binary(monkeypatch):
     assert ct.start_studio_tunnel(8080) is None
 
 
+def test_start_studio_tunnel_named_setup_error_fails_fast(monkeypatch):
+    attempts = []
+
+    class _Stub:
+        def __init__(
+            self,
+            port,
+            binary,
+            protocol = None,
+            origin_host = "localhost",
+            **kw,
+        ):
+            self.url = "https://" + kw["named_tunnel"]["hostname"]
+            self.error = None
+            attempts.append(protocol)
+
+        def start(self):
+            raise RuntimeError("named_tunnel_busy")
+
+        def wait_for_ready(self, timeout):
+            return self.url
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
+    monkeypatch.setattr(ct, "CloudflareTunnel", _Stub)
+    assert (
+        ct.start_studio_tunnel(
+            8080, managed_by = "settings", named_tunnel = {"hostname": "studio.example.com"}
+        )
+        is None
+    )
+    assert attempts == [None]
+    assert ct.get_studio_tunnel_status()["error"] == "named_tunnel_busy"
+
+
 def test_start_studio_tunnel_drops_url_that_is_not_publicly_reachable(monkeypatch):
     attempts = []
 
