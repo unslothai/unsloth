@@ -8689,6 +8689,60 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
     return "auto"
 
 
+# unslothai/llama.cpp #268 from 2ed8d09 to b68bf323 seeds the MoE cache before the direct-I/O uploads
+# are flushed: garbage output (#22062) once the mapped experts exceed 1.2x free RAM. Exact tags only:
+# the -mix- hash covers the pins, and the fixed set reuses the same b130xx bases.
+_MOE_CACHE_DIRECT_IO_ENV = "LLAMA_MOE_CACHE_DIRECT_IO"
+_MOE_CACHE_DIRECT_IO_GUARD_ENV = "UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD"
+_MOE_CACHE_DIRECT_IO_BAD_TAGS = frozenset(
+    {"b13029-mix-3d14997", "b13042-mix-4eb7550", "b13043-mix-0991e41", "b13043-mix-6501605"}
+)
+
+
+def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
+    """Whether the installed managed prebuilt is a build with the #268 direct-I/O seed bug. Never raises."""
+    if not binary:
+        return False
+    try:
+        from utils.llama_cpp_freshness import read_install_marker
+
+        marker = read_install_marker(binary) or {}
+        repo = marker.get("binary_repo") or marker.get("published_repo")
+        tag = str(marker.get("binary_release_tag") or marker.get("release_tag") or "")
+        return repo == _CUDA_SPARSE_QUANT_KV_REPO and tag in _MOE_CACHE_DIRECT_IO_BAD_TAGS
+    except Exception as exc:  # noqa: BLE001 -- unknown build: leave llama.cpp's default
+        logger.debug("MoE cache direct-I/O build probe failed: %s", exc)
+        return False
+
+
+def _guard_moe_cache_direct_io(
+    cmd: Sequence[str],
+    env: dict,
+    binary: Optional[str] = None,
+) -> bool:
+    """Set LLAMA_MOE_CACHE_DIRECT_IO=0 (cache stays on) when cmd uses the MoE cache on an affected
+    prebuilt (#22062). A non-empty user value wins (llama.cpp reads empty as unset).
+    UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD=off disables it, =on forces it for any build."""
+    switch = _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV)
+    if switch == "off" or env.get(_MOE_CACHE_DIRECT_IO_ENV):
+        return False
+    if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+        return False
+    if switch != "on" and not _prebuilt_moe_cache_direct_io_broken(
+        binary or (cmd[0] if cmd else None)
+    ):
+        return False
+    env[_MOE_CACHE_DIRECT_IO_ENV] = "0"
+    logger.info(
+        "MoE cache: this llama.cpp build can fill the expert cache with garbage when direct I/O "
+        "turns on (low free RAM, #22062); launching with %s=0, the cache stays on. "
+        "%s=off to skip.",
+        _MOE_CACHE_DIRECT_IO_ENV,
+        _MOE_CACHE_DIRECT_IO_GUARD_ENV,
+    )
+    return True
+
+
 def _spilled_moe_auto_ctx(
     floor: int,
     ceiling: int,
@@ -28561,6 +28615,7 @@ class LlamaCppBackend:
             logger.warning(f"Could not open llama-server log file: {e}")
             self._llama_log_path = None
 
+        _guard_moe_cache_direct_io(cmd, env)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 
@@ -39086,6 +39141,7 @@ class LlamaCppBackend:
                                 "checkpoints on earlier this session; launching with %s 0.",
                                 _ckpt_flag,
                             )
+                        _guard_moe_cache_direct_io(run_cmd, env, binary)
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )
