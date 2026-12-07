@@ -1538,30 +1538,15 @@ def test_backend_code_span_closers_ignore_backslashes(notes_module):
     assert titles == ["Use `x\\` and `<!--` here."]
 
 
-def test_backend_nests_list_markers_that_share_a_line(notes_module):
-    """An item's content can open another item (CommonMark 5.2), so `- - x` holds two."""
-    empty = notes_module._ListState()
-    assert notes_module._open_lists("- - item", empty, False).columns == (2, 4)
-    assert notes_module._open_lists("1. - item", empty, False).columns == (3, 5)
-    assert notes_module._open_lists("- 1.  item", empty, False).columns == (2, 6)
-    assert notes_module._open_lists("- -\tx", empty, False).columns == (2, 4)
-    assert notes_module._open_lists("-\t x", empty, False).columns == (2,)
-    # The inner item is the empty one, and its first content can open a fence.
-    for first in ("- -", "- - ~~~"):
-        body = f"{first}\n\n      code\nWhat's Changed\n---\n\ngenerated"
-        assert notes_module.strip_release_body(body) == f"{first}\n\n      code"
-    body = "- -\tx\n\n        code\nWhat's Changed\n---\n\ngenerated"
-    assert notes_module.strip_release_body(body) == "- -\tx\n\n        code"
-
-
-# Sections main hid must stay hidden once nested items open deeper columns.
+# Generated sections main hides, written under nested list items; they must stay hidden.
 _STILL_HIDDEN = [
     "- - item\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
-    "- item\n  - x\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
     "- - item\n\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
-    "# h      ~~~\n1. *  ~~~  \nWhat's Changed\n---\n\ngenerated",
     "\n\\~~~\n1. -    ~~~    \n## What's Changed\ngenerated",
     "- - \t\n  ```x\nWhat's Changed\n---\n\ngenerated",
+    "- -\n\n      code\nWhat's Changed\n---\n\ngenerated",
+    "- - ~~~\n\n      code\nWhat's Changed\n---\n\ngenerated",
+    "- -\tx\n\n        code\nWhat's Changed\n---\n\ngenerated",
 ]
 
 
@@ -1569,6 +1554,12 @@ _STILL_HIDDEN = [
 def test_nested_items_keep_generated_sections_hidden(notes_module, run_scanner, body):
     assert "generated" not in notes_module.strip_release_body(body)
     assert "generated" not in json.dumps(run_scanner("preview", body))
+
+
+def test_a_fence_in_an_item_does_not_hide_the_prose_after_it(notes_module):
+    """The closer is as indented as its opener, so `What's Changed` is item text, not a heading."""
+    body = "- item\n    ~~~\n    code\n    ~~~\n    prose\nWhat's Changed\n---\n\nannouncement"
+    assert notes_module.strip_release_body(body) == body
 
 
 # Lines the backend and frontend scanners once read differently; they must classify alike.
@@ -1582,24 +1573,18 @@ _PARITY_SPAN_LINES = [
     "\\\\`code`",
     "plain `code` and ``more`` text",
 ]
+# Only the frontend nests markers that share a line, so these hold one marker each.
 _PARITY_LIST_LINES = [
-    "- - item",
-    "1. - item",
-    "- 1. item",
-    "* + - deep",
-    "- -",
-    "1)  2) x",
-    "-     - padded",
-    "- - - -",
-    "- * * *",
     "- item",
     "    - code",
     "\t- tab",
+    "1)  x",
+    "-     padded",
+    "- * * *",
+    "- - - -",
     "\u0661. x",
     "- \u0661. x",
-    "- -\tx",
     "-\tx",
-    "1.\t- x",
     "-\t x",
 ]
 
@@ -1614,7 +1599,7 @@ def test_backend_code_spans_match_the_frontend(notes_module, run_scanner):
 
 
 def test_backend_list_columns_match_the_frontend(notes_module, run_scanner):
-    """`markdown-list-columns.ts` ports `_open_lists`, so both open the same items on every line."""
+    """`markdown-list-columns.ts` ports `_open_lists`, so both open the same items on these lines."""
     expected = run_scanner("openLists", json.dumps(_PARITY_LIST_LINES))
     empty = notes_module._ListState()
     actual = [

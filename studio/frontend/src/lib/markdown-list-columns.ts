@@ -49,8 +49,8 @@ export function hiddenStructure(line: string, marker = ""): string {
   return line.trim() ? `${indent}${HIDDEN_BLOCK}` : "";
 }
 
-export function indentWidth(line: string, column = 0): number {
-  let width = column;
+export function indentWidth(line: string): number {
+  let width = 0;
   for (const char of line) {
     if (char === " ") {
       width += 1;
@@ -60,7 +60,7 @@ export function indentWidth(line: string, column = 0): number {
       break;
     }
   }
-  return width - column;
+  return width;
 }
 
 /** A quote marker always interrupts; a list item only with content, an ordered one only at 1. */
@@ -237,28 +237,24 @@ function sameLineListColumns(
   firstItem: RegExpExecArray,
   firstIndent: number,
   outerColumns: number[],
-): ListState {
+): number[] {
   let item = firstItem;
   let itemIndent = firstIndent;
   let rest = line;
   const columns = [...outerColumns];
 
-  let nestedItem = false;
   while (true) {
     const marker = item[1] ?? "";
-    // Only a nested marker measures its tab from its own column, so outer items read as before.
-    const rawPadding = indentWidth(
-      item[2] ?? "",
-      nestedItem ? itemIndent + marker.length : 0,
-    );
+    const rawPadding = indentWidth(item[2] ?? "");
     const padding =
       rawPadding === 0 || rawPadding > MAX_ITEM_PADDING ? 1 : rawPadding;
     const contentColumn = itemIndent + marker.length + padding;
     columns.push(contentColumn);
-    rest = rest.slice(item[0].length);
     if (rawPadding === 0 || rawPadding > MAX_ITEM_PADDING) {
       break;
     }
+
+    rest = rest.slice(item[0].length);
     const relativeIndent = indentWidth(rest);
     if (relativeIndent >= INDENTED_CODE || THEMATIC_BREAK.test(rest)) {
       break;
@@ -269,10 +265,8 @@ function sameLineListColumns(
     }
     item = nested;
     itemIndent = contentColumn + relativeIndent;
-    nestedItem = true;
   }
-  // Only the innermost item can be empty, so a blank line closes just that one.
-  return { columns, emptyItem: !rest.trim() };
+  return columns;
 }
 
 export function openLists(
@@ -291,6 +285,7 @@ export function openLists(
   }
   const indent = indentWidth(line);
   const item = THEMATIC_BREAK.test(line) ? null : LIST_ITEM.exec(line);
+  const empty = item !== null && !line.slice(item[0].length).trim();
   if (lazyMarker(line, state, afterParagraph, quoted)) {
     return state;
   }
@@ -298,5 +293,13 @@ export function openLists(
   if (item === null || indent - (columns.at(-1) ?? 0) >= INDENTED_CODE) {
     return { columns, emptyItem: false };
   }
-  return sameLineListColumns(line, item, indent, dropDeeper(columns, indent));
+  return {
+    columns: sameLineListColumns(
+      line,
+      item,
+      indent,
+      dropDeeper(columns, indent),
+    ),
+    emptyItem: empty,
+  };
 }
