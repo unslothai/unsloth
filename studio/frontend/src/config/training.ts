@@ -196,7 +196,8 @@ export const DEFAULT_HYPERPARAMS = {
   fullFinetuningPrecision: "default" as FullFinetuningPrecision,
   offloadOptimizerState: false,
   asyncCheckpoint: false,
-  offloadLayers: 0 as number | "auto",
+  // Auto swaps nothing when the model fits; off lets Windows silently spill an oversized run into RAM.
+  offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
   prefetchDepth: 2 as number | "auto",
