@@ -59,7 +59,6 @@ def _chat(monkeypatch, fail = False):
             if fail:
                 raise RuntimeError("boom")
             from utils.account_context import current_account_id
-
             calls.append((snap.model, kv, current_account_id(), threading.current_thread().name))
 
     monkeypatch.setattr(cms, "StudioChat", Chat)

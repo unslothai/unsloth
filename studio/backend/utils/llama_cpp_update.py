@@ -941,7 +941,9 @@ def _run_llama_phase(
             migration_applied = None if not migration_target else not migration_kept,
         )
         # With an automatic restore queued the reload phase reports the outcome; the hint would contradict it.
-        reload_hint = " Reload your model to use it." if model_was_active and snapshot is None else ""
+        reload_hint = (
+            " Reload your model to use it." if model_was_active and snapshot is None else ""
+        )
         if migration_kept:
             message = (
                 f"llama.cpp could not be moved to {migration_target} right now, so the "
@@ -1100,7 +1102,9 @@ def _capture_reload_snapshot(backend):
 
         if not getattr(backend, "is_loaded", False):
             return None
-        if getattr(backend, "_native_grant_backed", False) or getattr(backend, "holds_no_vram", False):
+        if getattr(backend, "_native_grant_backed", False) or getattr(
+            backend, "holds_no_vram", False
+        ):
             return None
         if list(model_slots.slots):
             return None
