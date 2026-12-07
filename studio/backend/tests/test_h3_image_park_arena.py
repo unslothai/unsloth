@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image ``HostParked`` on CPU with pinning stand-ins: packed pinned copies (no per-tensor power-of-two
-rounding), each host original repointed at once (never two copies), recasts repacked, the OOM rollback kept."""
-
 from __future__ import annotations
 
 import sys
@@ -32,9 +29,6 @@ def _pow2(n: int) -> int:
 
 
 class _Pins:
-    """CPU stand-ins: ``pin_memory()`` copies and books torch's power-of-two block; an arena slab (exact registered
-    or power-of-two) is a plain uint8 buffer. ``registered=False``: no registered memory (WSL2, ROCm)."""
-
     def __init__(
         self,
         monkeypatch,
@@ -45,8 +39,8 @@ class _Pins:
 
         from core.inference import diffusion_pinned_arena as arena
 
-        self.per_tensor: list = []  # (payload, reserved) of each per-tensor pin
-        self.slabs: list = []  # weakrefs of arena slabs
+        self.per_tensor: list = []
+        self.slabs: list = []
         self.slab_bytes = 0
         monkeypatch.delenv(arena.PIN_ARENA_ENV, raising = False)
 
@@ -88,7 +82,7 @@ def _odd_module():
 
     torch.manual_seed(0)
     m = torch.nn.Sequential(
-        torch.nn.Linear(1100, 1000),  # 4.4 MB weight -> 8 MiB block
+        torch.nn.Linear(1100, 1000),
         torch.nn.Linear(1000, 600),
         torch.nn.LayerNorm(600),
         torch.nn.Linear(600, 1100),
@@ -107,12 +101,12 @@ def test_parked_copies_are_packed_not_rounded_per_tensor(h3i, monkeypatch):
     want = _snapshot(m)
     parked = h3i.HostParked(m, "cpu", pin = True)
     payload = parked.bytes
-    assert pins.per_tensor == []  # nothing went through torch's per-tensor pinned allocator
+    assert pins.per_tensor == []
     n = len(parked._host)
-    assert payload <= pins.reserved <= payload + 512 * n  # one exact slab, alignment only
+    assert payload <= pins.reserved <= payload + 512 * n
     assert len(pins.slabs) == 1
     per_tensor = sum(_pow2(t.numel() * t.element_size()) for t in want.values())
-    assert per_tensor > payload * 1.3  # what main pinned for the same module
+    assert per_tensor > payload * 1.3
     got = _snapshot(m)
     assert want.keys() == got.keys() and all(torch_equal(want[k], got[k]) for k in want)
 
@@ -131,7 +125,6 @@ def torch_equal(a, b) -> bool:
 
 
 def test_each_host_original_is_repointed_before_the_next_copy(h3i, monkeypatch):
-    """Parking a host-resident module holds at most one original beside the copies made so far, never all of them."""
     import gc
 
     m = _odd_module()
@@ -158,8 +151,6 @@ def test_each_host_original_is_repointed_before_the_next_copy(h3i, monkeypatch):
 
 
 def test_parking_a_host_module_holds_it_once_plus_one_slab(h3i, monkeypatch):
-    """Peak host bytes while parking a host-resident module (the vision tower): live originals + live pinned copies
-    stay within the module plus one exact slab, where main held every original beside every pinned block."""
     import gc
 
     from core.inference import diffusion_pinned_arena as arena
@@ -253,8 +244,6 @@ def test_pin_false_never_pins(h3i, monkeypatch):
 
 
 def test_a_recast_phase_repacks_and_frees_the_old_slabs(h3i, monkeypatch):
-    """The VAE canvas's fp32 fallback recasts the decoder in its phase: the recast copies are packed and the old
-    slabs go, rather than staying alive behind the tensors the phase kept."""
     import gc
 
     import torch
@@ -265,16 +254,15 @@ def test_a_recast_phase_repacks_and_frees_the_old_slabs(h3i, monkeypatch):
     first = list(pins.slabs)
     assert first and pins.per_tensor == []
     parked.enter()
-    m[0].float()  # part of the module only, as set_decoder_dtype casts the decoder
-    m.register_buffer("extra", torch.ones(5))  # a tensor the phase adds
+    m[0].float()
+    m.register_buffer("extra", torch.ones(5))
     parked.leave()
     gc.collect()
-    assert all(ref() is None for ref in first)  # no old slab outlives the recast
+    assert all(ref() is None for ref in first)
     assert pins.per_tensor == []
     assert m[0].weight.dtype == torch.float32 and m[1].weight.dtype == torch.float16
     assert parked.bytes == sum(t.numel() * t.element_size() for t in m.state_dict().values())
-    assert len(pins.slabs) == len(first) + 1  # the repack is one exact slab
-    # the next phase brings the recast weights, not the snapshot
+    assert len(pins.slabs) == len(first) + 1
     parked.enter()
     assert m[0].weight.dtype == torch.float32 and torch.equal(m.extra, torch.ones(5))
     parked.leave()
@@ -331,7 +319,7 @@ def test_a_plain_subclass_keeps_its_own_pin(h3i, monkeypatch):
     m.register_buffer("tag", torch.randn(64).as_subclass(Tagged))
     h3i.HostParked(m, "cpu", pin = True)
     assert type(m.tag) is Tagged
-    assert [p for p, _r in pins.per_tensor] == [64 * 4]  # the subclass alone took pin_memory()
+    assert [p for p, _r in pins.per_tensor] == [64 * 4]
 
 
 def test_a_refused_slab_falls_back_to_the_per_tensor_pin(h3i, monkeypatch):
@@ -353,6 +341,6 @@ def test_a_refused_slab_falls_back_to_the_per_tensor_pin(h3i, monkeypatch):
     want = _snapshot(m)
     h3i.HostParked(m, "cpu", pin = True)
     assert len(pins.per_tensor) == len(want)
-    assert len(tried) == 1  # one refusal turns the arena off for the rest of the park
+    assert len(tried) == 1
     got = _snapshot(m)
     assert all(torch_equal(want[k], got[k]) for k in want)

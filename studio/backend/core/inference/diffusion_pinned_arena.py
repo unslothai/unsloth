@@ -41,13 +41,10 @@ def _alloc_exact(nbytes: int) -> Any:
     return registered_pinned_empty(nbytes)
 
 
-# Exact slabs are cut at about this size, so a copy pass commits one slab ahead of the tensors it repoints.
 EXACT_SLAB_BYTES = 256 << 20
 
 
 def exact_slabs(sizes: Any, cap: Optional[int] = None) -> list[int]:
-    """Slab sizes that hold ``sizes`` packed in order at the arena's alignment with nothing left over: consecutive
-    tensors share a slab up to ``cap`` bytes (a larger tensor takes its own)."""
     cap = EXACT_SLAB_BYTES if cap is None else int(cap)
     slabs: list[int] = []
     used = 0
@@ -105,9 +102,7 @@ class PinnedArena:
     """First-fit bump allocator over pinned uint8 slabs. Views keep their slab alive, so dropping the
     last tensor that points into a slab returns it to torch's host cache like any pinned tensor.
 
-    ``expected_bytes`` (the packable bytes about to be pinned) shrinks the tail slabs to what is left.
-    ``exact_slabs`` (``exact_slabs()`` of the sizes about to be pinned, in order): registered slabs of exactly those
-    sizes, so a known set packs with no power-of-two tail; without registered memory, the slabs above."""
+    ``exact_slabs``: registered slabs of exactly the sizes ``exact_slabs()`` returns."""
 
     def __init__(
         self,

@@ -2263,15 +2263,13 @@ PARKED_ATTR = "_unsloth_h3_parked"
 
 
 def _arena_leaves(tensor: Any) -> list:
-    """The plain tensors a ``PinnedArena`` would pack for ``tensor`` (any device: a parked copy goes to the host
-    first); empty for tensor subclasses other than traceable wrappers, which keep ``pin_memory()``."""
     import torch
 
     from .diffusion_pinned_arena import _plain_leaves
 
     try:
         leaves = _plain_leaves(tensor)
-    except Exception:  # noqa: BLE001 - an unflattenable subclass
+    except Exception:  # noqa: BLE001
         return []
     if any(type(leaf) not in (torch.Tensor, torch.nn.Parameter) for leaf in leaves):
         return []
@@ -2285,16 +2283,13 @@ def _arena_leaves(tensor: Any) -> list:
 def _is_pinned(tensor: Any) -> bool:
     try:
         return bool(tensor.is_pinned())
-    except Exception:  # noqa: BLE001 - no accelerator, or a subclass without the query
+    except Exception:  # noqa: BLE001
         return False
 
 
 class HostParked:
     """``module``'s tensors live on the host and on ``device`` only between nested ``enter()``/``leave()``; a tensor
-    the phase replaced or recast (the VAE canvas's fp32 overflow fallback) becomes the new host copy.
-
-    Pinned host copies are packed into a ``PinnedArena`` (torch rounds each per-tensor pin up to a power of two), and a
-    host-resident original is repointed at its copy at once, so parking never holds the module twice."""
+    the phase replaced or recast becomes the new host copy."""
 
     def __init__(
         self,
@@ -2312,7 +2307,6 @@ class HostParked:
         self.handles: list = []
         self._host: list = []
         self._placed: dict = {}
-        # keys whose host copy is a view into an arena slab
         self._packed: set = set()
         keys = self._keys()
         arena = self._new_arena(self._get(*key) for key in keys)
@@ -2350,8 +2344,6 @@ class HostParked:
         *,
         repack: bool = False,
     ) -> Any:
-        """A ``PinnedArena`` sized to the plain bytes ``tensors`` would pin, else None (pageable, arena off, none).
-        ``repack``: old arena copies count although they are pinned already."""
         if not self.pin:
             return None
         from .diffusion_pinned_arena import PinnedArena, exact_slabs, pin_arena_enabled
@@ -2375,7 +2367,6 @@ class HostParked:
         key: Optional[tuple] = None,
         repack: bool = False,
     ) -> Any:
-        """``repack``: ``tensor`` is an old arena copy, packed again even though it is already pinned."""
         host = tensor.detach()
         if host.device.type != "cpu":
             host = host.to("cpu")
@@ -2391,7 +2382,7 @@ class HostParked:
         ):
             try:
                 packed = arena.pin(host)
-            except Exception:  # noqa: BLE001 - a refused slab: per-tensor pins for the rest of this park
+            except Exception:  # noqa: BLE001
                 packed = None
                 arena.refused = True
             if packed is not None:
@@ -2400,7 +2391,7 @@ class HostParked:
                 return packed
         try:
             host = host.pin_memory()
-        except Exception:  # noqa: BLE001 - a tensor subclass or a refused pin: pageable
+        except Exception:  # noqa: BLE001
             pass
         return host
 
@@ -2433,7 +2424,7 @@ class HostParked:
         ids = [(id(owner), kind, name) for owner, kind, name in keys]
         placed = [self._placed.get(i) for i in ids]
         stale = [p is None or p[0] != self._print(self._get(*key)) for p, key in zip(placed, keys)]
-        # A replaced or dropped tensor's old view would hold its whole slab: repack every host copy instead.
+        # A replaced or dropped arena copy would keep its whole slab alive: repack every arena copy instead.
         repack = any(s and i in self._packed for s, i in zip(stale, ids)) or bool(
             self._packed - set(ids)
         )
