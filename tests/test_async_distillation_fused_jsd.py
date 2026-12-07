@@ -423,8 +423,7 @@ def test_confident_student_tail_matches_fp64(tmp_path, zoo_kernel, beta):
 
 @pytest.mark.parametrize("k", [1, 2])
 def test_confident_teacher_tail_keeps_trl_floor(tmp_path, zoo_kernel, k):
-    # vLLM reports logprob 0.0 for a confident teacher token (or a support summing to 1 in fp32). The teacher's tail
-    # below 1e-7 is not in that data, so TRL floors it at 1e-7; a lower floor scales beta=1.0 reverse KL several fold.
+    # A teacher logprob of 0.0 (or a support summing to 1) gets TRL's 1e-7 tail floor, not fp32 tiny.
     import inspect
 
     if "return_score_tail" not in inspect.signature(zoo_kernel).parameters:

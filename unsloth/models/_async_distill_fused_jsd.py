@@ -98,9 +98,7 @@ def _takes_tail(kernel):
 
 
 def _stable_tail(log_probs, mask):
-    # log(1 - sum p) without TRL's rounding of the sum to 1 when one candidate holds ~all mass. Keeps TRL's
-    # 1 - 1e-7 clamp: a teacher logprob of 0.0 only bounds its tail by fp32 resolution, so a lower floor would
-    # change the objective (beta = 1.0 reverse KL several fold), not its precision.
+    # log(1 - sum p) without logsumexp's rounding; keeps TRL's 1 - 1e-7 clamp (a lower floor changes the objective).
     lp = torch.where(mask, log_probs, torch.full_like(log_probs, -math.inf))
     m, i = lp.max(dim = -1, keepdim = True)
     none = ~torch.isfinite(m)
