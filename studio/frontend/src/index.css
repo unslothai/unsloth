@@ -2348,8 +2348,8 @@ html[data-chat-font] .aui-root {
 		border-radius: 2px;
 	}
 
-	/* Edge/WebView2 adds a native reveal button; use the app's own controls instead. */
-	input[type="password"]::-ms-reveal {
+	/* Edge/WebView2 draws its own reveal eye; hide it only where the app renders a toggle. */
+	input[type="password"][data-own-reveal]::-ms-reveal {
 		display: none;
 	}
 

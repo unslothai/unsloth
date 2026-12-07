@@ -590,6 +590,7 @@ export function GeneralTab() {
             <div className="relative w-[calc(260px*var(--ui-space-scale,1))] min-w-0">
               <Input
                 type={showToken ? "text" : "password"}
+                data-own-reveal
                 name="hf-token"
                 autoComplete="new-password"
                 spellCheck={false}
