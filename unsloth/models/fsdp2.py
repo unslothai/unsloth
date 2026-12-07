@@ -452,6 +452,118 @@ def fsdp2_full_params_for_generate(module):
             unit.reshard()
 
 
+def _output_head_plan(trainer, model, FSDPModule):
+    if not isinstance(model, FSDPModule):
+        # Replicated (GKD's teacher) unless it holds an FSDP1 wrapper (TRL's ref model) or a DTensor.
+        for module in model.modules():
+            if (
+                isinstance(module, FSDPModule)
+                or type(module).__name__ == "FullyShardedDataParallel"
+            ):
+                return None
+        if any(
+            hasattr(p, "to_local") or type(p).__name__ == "FlatParameter"
+            for p in model.parameters()
+        ):
+            return None
+        return []
+    if not hasattr(model, "unshard"):
+        return None
+    get_output = getattr(model, "get_output_embeddings", None)
+    try:
+        output = get_output() if callable(get_output) else None
+    except Exception:
+        output = None
+    if not isinstance(output, torch.nn.Module):
+        return None
+    owner = _fsdp_owner(output, _parents(model), FSDPModule)
+    if owner is None:
+        return None
+    # Decline unless the root's post-backward runs: the trained model with a trainable module before the head.
+    trained = [getattr(trainer, name, None) for name in ("model", "model_wrapped")]
+    if any(t is not None for t in trained) and not any(model is t for t in trained):
+        return None
+    if not any(
+        p.requires_grad
+        for module in model.modules()
+        if module is not output
+        for p in module.parameters(recurse = False)
+    ):
+        return None
+    units = [model] if owner is model else [model, owner]
+    # Unsharding before the root's first forward would let a later unit claim the root.
+    lazy_init = getattr(model._get_fsdp_state(), "_lazy_init", None)
+    if lazy_init is not None:
+        lazy_init()
+    groups = [group for unit in units for group in _param_groups(unit)]
+    if not groups or not all(hasattr(group, "post_forward_mesh_info") for group in groups):
+        return None
+    return units
+
+
+def _keep_head_gathered_past_hidden_forwards(model, plan):
+    """Keep the plan's units gathered past a hidden-states forward, which accelerate < 1.14 would reshard."""
+    groups = [group for unit in plan for group in _param_groups(unit)]
+    saved = []
+
+    def keep(module, args):
+        if saved or os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1":
+            return
+        for group in groups:
+            saved.append((group, group.post_forward_mesh_info))
+            group.post_forward_mesh_info = None
+
+    def restore(module, args, output):
+        while saved:
+            group, info = saved.pop()
+            group.post_forward_mesh_info = info
+
+    model.register_forward_pre_hook(keep)
+    model.register_forward_hook(restore, always_call = True)
+
+
+def fsdp2_gather_output_head(trainer, model):
+    """True when the chunked / fused lm_head losses may read ``model``'s output head directly this step.
+
+    Outside FSDP / DeepSpeed nothing is done. Under accelerate FSDP2 the root unit (and the unit owning the
+    output head, if accelerate split it off) is gathered now. An OOM must raise, not fall back on one rank."""
+    if getattr(trainer, "is_deepspeed_enabled", False):
+        return False
+    if not getattr(trainer, "is_fsdp_enabled", False):
+        return True
+    if os.environ.get("UNSLOTH_FSDP2_CHUNKED_HEAD", "1").strip().lower() in _FALSY:
+        return False
+    plugin = getattr(
+        getattr(getattr(trainer, "accelerator", None), "state", None), "fsdp_plugin", None
+    )
+    if getattr(plugin, "fsdp_version", 1) != 2:
+        return False
+    FSDPModule = _fsdp_module_class()
+    if FSDPModule is None or not isinstance(model, torch.nn.Module):
+        return False
+    if "_unsloth_output_head_plan" not in model.__dict__:
+        try:
+            plan = _output_head_plan(trainer, model, FSDPModule)
+        except (torch.cuda.OutOfMemoryError, getattr(torch, "OutOfMemoryError", MemoryError)):
+            raise
+        except Exception:
+            plan = None
+        device = getattr(getattr(trainer, "accelerator", None), "device", None)
+        if device is None:
+            device = next((p.device for p in model.parameters()), torch.device("cpu"))
+        if not _all_ranks_agree(plan is not None, device):
+            plan = None
+        if plan:
+            _keep_head_gathered_past_hidden_forwards(model, plan)
+        model.__dict__["_unsloth_output_head_plan"] = plan
+    plan = model.__dict__["_unsloth_output_head_plan"]
+    if plan is None:
+        return False
+    for unit in plan:
+        unit.unshard()
+    return True
+
+
 def after_fsdp2_wrap(accelerator, model):
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None or not isinstance(model, FSDPModule):

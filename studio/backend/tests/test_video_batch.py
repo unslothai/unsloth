@@ -225,10 +225,36 @@ def _frames(saved, video_id):
 # ---- numerics on a tiny real pipeline ----------------------------------------------------------
 
 
+def _frames_are_exact_here() -> bool:
+    """arm64 torch rounds float32 GEMMs by batch size, so a batched clip's final frames can differ from its solo
+    render in the last bits there; x86 gives the same bytes."""
+    import platform
+    return platform.machine().lower() in ("x86_64", "amd64")
+
+
 def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, saved):
+    import torch
+
     backend = _backend(monkeypatch)
+    first_inputs: dict = {}
+    real_forward = type(backend._state.pipe.transformer).forward
+    render = [None]
+
+    def _record(self, hidden_states, *args, **kwargs):
+        # The first denoiser call's latents and prompt embeddings come from the seed and the unbatched text
+        # encoder, before any batched GEMM: they must match a solo render bit for bit on every CPU.
+        first_inputs.setdefault(
+            render[0],
+            (hidden_states.detach().clone(), kwargs["encoder_hidden_states"].detach().clone()),
+        )
+        return real_forward(self, hidden_states, *args, **kwargs)
+
+    monkeypatch.setattr(type(backend._state.pipe.transformer), "forward", _record)
+    render[0] = "solo-cat"
     _solo(backend, "a cat on a sofa", 11, "solo-cat")
+    render[0] = "solo-dog"
     _solo(backend, "a dog in the snow", 22, "solo-dog")
+    render[0] = "batch"
     decodes: list = []
     vae = backend._state.pipe.vae
     real_decode = type(vae).decode
@@ -239,11 +265,10 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
 
     monkeypatch.setattr(type(vae), "decode", _decode)
     rows_seen: list = []
-    real_forward = type(backend._state.pipe.transformer).forward
 
     def _forward(self, hidden_states, *args, **kwargs):
         rows_seen.append(int(hidden_states.shape[0]))
-        return real_forward(self, hidden_states, *args, **kwargs)
+        return _record(self, hidden_states, *args, **kwargs)
 
     monkeypatch.setattr(type(backend._state.pipe.transformer), "forward", _forward)
     encoder_rows: list = []
@@ -254,9 +279,19 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
     # The text encoder saw one prompt per call (each clip's prompt and negative prompt), as in a solo render.
     assert encoder_rows == [1, 1, 1, 1]
 
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-    assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    batch_latents, batch_prompts = first_inputs["batch"]
+    for row, solo in enumerate(("solo-cat", "solo-dog")):
+        solo_latents, solo_prompts = first_inputs[solo]
+        assert torch.equal(
+            batch_latents[row : row + 1], solo_latents
+        ), f"{solo}: seed noise differs"
+        assert torch.equal(
+            batch_prompts[row : row + 1], solo_prompts
+        ), f"{solo}: prompt embedding differs"
     assert (_frames(saved, "solo-cat") != _frames(saved, "solo-dog")).any()
+    if _frames_are_exact_here():
+        assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
+        assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
     # One denoiser call per step and guidance branch holds both clips; each clip decodes alone.
     assert rows_seen and set(rows_seen) == {2}
     assert decodes == [1, 1]
@@ -1122,6 +1157,7 @@ def _burst(
     monkeypatch,
     entries,
     arrivals = None,
+    family = "wan2.2-ti2v-5b",
 ):
     """Returns the denoise groups in start order; ``arrivals`` maps a group index to clips queued while it renders."""
     from core.inference import video_queue
@@ -1153,7 +1189,7 @@ def _burst(
 
     def _seal():
         forming.clear()
-        state = types.SimpleNamespace(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
+        state = types.SimpleNamespace(family = types.SimpleNamespace(name = family))
         if video_batch.auto_size_decline(state, len(groups[-1])):
             groups[-1:] = [[clip] for clip in groups[-1]]
         return len(groups[-1])
@@ -1245,10 +1281,10 @@ def test_force_the_kill_switch_and_unsplit_families_keep_todays_batches(monkeypa
     assert routes._batch_mates(head, ordered) == mates
     monkeypatch.delenv(video_batch.ENV)
     monkeypatch.setattr(
-        routes, "_batch_shape", lambda entry: (("ltx-2.5", 768, 512, 49), 8, (), False)
+        routes, "_batch_shape", lambda entry: (("wan2.2-t2v-a14b", 1280, 720, 81), 40, (), False)
     )
     assert routes._batch_mates(head, ordered) == mates
-    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+    assert video_batch.admitted_rows("wan2.2-t2v-a14b", 3) == 3
     monkeypatch.setenv(video_batch.MAX_ENV, "3")
     monkeypatch.setattr(
         routes, "_batch_shape", lambda entry: (("wan2.2-ti2v-5b", 960, 544, 33), 12, (), False)
@@ -1266,3 +1302,171 @@ def test_a_split_pair_is_still_declined_on_a_card_auto_has_not_admitted(monkeypa
     monkeypatch.setattr(video_batch, "AUTO_SIZES", {"wan2.2-ti2v-5b": frozenset({4})})
     assert video_batch.admitted_rows("wan2.2-ti2v-5b", 3) == 1
     assert video_batch.admitted_rows("wan2.2-ti2v-5b", 5) == 4
+
+
+def _ltx_clips(count, accounts = "abcdefgh"):
+    clips = _clips(count, accounts)
+    for clip in clips:
+        clip.clip_key = ("ltx-2.5", 768, 512, 49)
+        clip.steps = 8
+    return clips
+
+
+@pytest.mark.parametrize(
+    "count, groups",
+    [
+        (1, [["c0"]]),
+        (2, [["c0", "c1"]]),
+        (3, [["c0", "c1"], ["c2"]]),
+        (4, [["c0", "c1", "c2", "c3"]]),
+        (7, [["c0", "c1", "c2", "c3"], ["c4", "c5"], ["c6"]]),
+    ],
+)
+def test_ltx25_waiting_clips_split_into_the_sizes_auto_batches(monkeypatch, count, groups):
+    """LTX-2.5 batches 2 or 4 clips on Auto: 3 waiting run as the pair Auto already admits plus one, not 1, 1, 1."""
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    assert _burst(monkeypatch, _ltx_clips(count), family = "ltx-2.5") == groups
+
+
+def test_ltx25_admits_only_the_sizes_its_quality_gate_passed(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    for waiting, rows in {1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 7: 4}.items():
+        assert video_batch.admitted_rows("ltx-2.5", waiting) == rows, waiting
+
+
+def test_ltx25_clip_left_over_pairs_with_a_late_arrival_and_the_kill_switch_keeps_todays_rule(
+    monkeypatch,
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv(video_batch.SPLIT_ENV, raising = False)
+    late = _ltx_clips(1, "z")[0]
+    late.id = "late"
+    groups = _burst(monkeypatch, _ltx_clips(3), arrivals = {0: [late]}, family = "ltx-2.5")
+    assert groups == [["c0", "c1"], ["c2", "late"]]
+    # Off: all 3 go to one job, whose size 3 Auto declines, so they render one at a time.
+    monkeypatch.setenv(video_batch.SPLIT_ENV, "off")
+    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+    assert _burst(monkeypatch, _ltx_clips(3), family = "ltx-2.5") == [["c0"], ["c1"], ["c2"]]
+    monkeypatch.delenv(video_batch.SPLIT_ENV)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+
+
+def _small_defaults(backend):
+    """The tiny load's family with the test canvas's frame count and fps as its defaults."""
+    object.__setattr__(
+        backend._state,
+        "family",
+        dataclasses.replace(backend._state.family, default_num_frames = 5, default_fps = 16),
+    )
+
+
+@pytest.mark.parametrize("lead_first", [False, True])
+@pytest.mark.parametrize(
+    "lead, ride",
+    [
+        ({"num_frames": None}, {"num_frames": 5}),
+        ({"fps": None}, {"fps": 16}),
+        ({"num_frames": 6}, {"num_frames": 5}),
+    ],
+    ids = ["blank_vs_default_frames", "blank_vs_default_fps", "unsnapped_vs_snapped"],
+)
+def test_a_clip_joins_a_batch_on_the_frames_and_fps_it_renders(
+    monkeypatch, saved, lead, ride, lead_first
+):
+    backend = _backend(monkeypatch)
+    _small_defaults(backend)
+    a, b = ({**_SHAPE, **lead}, {**_SHAPE, **ride})
+    if not lead_first:
+        a, b = b, a
+    a = {k: v for k, v in a.items() if v is not None}
+    b = {k: v for k, v in b.items() if v is not None}
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **a)
+    backend.begin_generate(prompt = "b", seed = 2, video_id = "ride", join = True, **b)
+    assert backend.seal_batch() == 2
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead", "ride"}
+    assert len(saved["lead"][0]) == len(saved["ride"][0]) == 5
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"num_frames": 9}, {"fps": 24}, {"num_frames": None, "fps": None, "steps": 2}],
+    ids = ["more_frames", "other_fps", "other_steps"],
+)
+def test_clips_that_render_differently_still_never_share_a_batch(monkeypatch, saved, other):
+    backend = _backend(monkeypatch)
+    _small_defaults(backend)
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **_SHAPE)
+    ride = {k: v for k, v in {**_SHAPE, **other}.items() if v is not None}
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(prompt = "b", video_id = "ride", join = True, **ride)
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead"}
+
+
+def test_resolved_frames_fps_matches_the_render():
+    wan = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
+    resolve = video_batch.resolved_frames_fps
+    assert resolve(wan, None, None) == resolve(wan, 121, 24) == (121, 24)
+    assert resolve(wan, 34, 16) == resolve(wan, 33, 16) == (33, 16)
+    assert resolve(wan, 37, None) != resolve(wan, 33, None)
+    # H3 renders its own fps whatever the request sends.
+    assert resolve(h3, None, 30) == resolve(h3, None, None) == (124, h3.default_fps)
+    assert resolve(None, 7, None) == (7, None)
+
+
+def test_auto_shape_judges_a_blank_or_unsnapped_count_on_the_frames_it_renders(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    wan = dataclasses.replace(
+        detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"), default_num_frames = 33
+    )
+    for frames in (None, 33, 34):
+        assert (
+            video_batch.auto_shape_decline(wan, width = 960, height = 544, num_frames = frames, steps = 12)
+            is None
+        ), frames
+    assert video_batch.auto_shape_decline(wan, width = 960, height = 544, num_frames = 37, steps = 12)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "a, b, together",
+    [
+        ((None, None), (121, 24), True),
+        ((122, 24), (121, 24), True),
+        ((None, 24), (None, None), True),
+        ((None, None), (81, 24), False),
+        ((None, None), (121, 16), False),
+    ],
+    ids = ["blank_vs_default", "unsnapped_vs_snapped", "blank_fps", "other_frames", "other_fps"],
+)
+def test_batch_mates_key_on_the_frames_and_fps_the_clip_renders(
+    monkeypatch, a, b, together, reverse, kind
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    fam = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    entries = []
+    for name, (frames, fps) in (("h", a), ("m", b)):
+        entry, routes = _entry(name, name, kind = kind, fps = fps)
+        if kind == "api":
+            entry.body = types.SimpleNamespace(
+                last_frame = None, reference_images = None, guidance = 5.0, fps = fps, model = None
+            )
+            entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
+        resolve = getattr(routes, "_queued_frames_fps", None)
+        key_frames, key_fps = (
+            resolve(fam, frames or fam.default_num_frames, fps) if resolve else (frames, None)
+        )
+        entry.clip_key = (fam.name, 1280, 704, key_frames)
+        entry.batch_fps = key_fps
+        entries.append(entry)
+    head, mate = entries[::-1] if reverse else entries
+    assert routes._batch_mates(head, [head, mate]) == ([mate] if together else [])

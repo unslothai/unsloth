@@ -369,6 +369,10 @@ _FLUX3_KLEIN_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block measured 1.365 vs 1.418 s/step against compiled "
     "weight-only int8 on gfx1151 (1024^2, 16 steps), LPIPS 0.012 vs bf16"
 )
+_FLUX3_KLEIN_BASE_RDNA_EXPLICIT_W8A8 = (
+    "compiled int8 W8A8 with one shared act quant per block, as FLUX.3 Klein: weight-only int8 measured slower than "
+    "bf16 on gfx1151"
+)
 # FLUX.3 renders black in plain float16; UNSLOTH_STUDIO_FLUX3_FP16=1 keeps fp16.
 _FLUX3_FP16_INCOMPATIBLE = (
     os.environ.get("UNSLOTH_STUDIO_FLUX3_FP16") or ""
@@ -738,6 +742,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         label = "FLUX.3 Klein Base",
         profile = FamilyProfile(
             turing_auto_int8 = _FLUX3_KLEIN_BASE_TURING_AUTO_INT8,
+            rdna_explicit_w8a8 = _FLUX3_KLEIN_BASE_RDNA_EXPLICIT_W8A8,
             int8_convrot = ConvRotSpec(group = 256, suffixes = _FLUX3_CONVROT_SUFFIXES, default_on = True),
             # Left dense for EVERY transformer-quant scheme: per-token modulations, timestep embedders, norm_out, the
             # text-stream per-mode blocks and the 20480-wide text projection. Measured on B200 against bf16 (11-case
@@ -1144,6 +1149,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             # 2.1 is a 32-block single-stream DiT with no add-prefixed projections or txt_mlp, so
             # MMDiT exclusions do not apply; txt_in exclusion affects quality, not crashes.
             int8_exclude_tokens = ("txt_in",),
+            # timestep conditioning: fp8 activation quant here dominated the FP8 image delta (int8 keeps it dense)
+            fp8_weight_only_tokens = ("modulation", "norm_out", "time_text_embed"),
             rdna_auto_w8a8 = _QWENIMAGE21_RDNA_AUTO_W8A8,
             int8_convrot = ConvRotSpec(
                 group = 256,
@@ -1312,6 +1319,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # encoder is Z-Image's own variant of it (layer 35 MLP up/down_proj maxdiff 0.86 against klein's).
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/Z-Image-Turbo-FP8"),),
         # No te_quant_auto: 3 of 4 ComfyUI templates keep this encoder bf16; int8/fp8 explicit.
+        # Measured closer to fp32 encode; not FLUX.3 klein base or Krea 2.
+        te_fp32_compute = True,
         aliases = ("zimage", "z_image"),
         # LoRA training via the DiT trainer (bf16); defaults to the prequant nf4 repo for QLoRA
         trainable = True,

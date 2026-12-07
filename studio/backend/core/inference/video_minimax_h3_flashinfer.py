@@ -13,6 +13,7 @@ import threading
 import types
 from functools import lru_cache
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 MASTER_ENV = "UNSLOTH_H3_FLASHINFER"
 PRE_ENV = "UNSLOTH_H3_FI_PRE"
@@ -621,7 +622,7 @@ def _fi_block_forward(
         attention_mask is not None
         or hidden_states.dim() != 3
         or hidden_states.dtype != torch.bfloat16
-        or (not torch.compiler.is_compiling() and mods[0].shape[0] > ADALN_ROWS)
+        or (not _thread_compiling() and mods[0].shape[0] > ADALN_ROWS)
     ):
         if _CFG["released"]:
             raise RuntimeError(

@@ -621,6 +621,21 @@ def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
         want, got = a(input_ids = ids).logits, b(input_ids = ids).logits
     # Halves of different types were merged as BF16, so the weights differ by BF16 rounding only.
     torch.testing.assert_close(got, want, rtol = 0, atol = 0.05 * float(want.abs().max()))
+    # The LoRA GGUF export targets the fused names, so the load records each fused tensor's halves.
+    assert "fused" not in a._unsloth_gguf_base
+    recorded = b._unsloth_gguf_base["fused"]
+    for i, kind in enumerate(config.layer_types):
+        assert recorded[f"blk.{i}.hc_attn_down_inject.weight"] == [
+            config.hc_lowrank,
+            config.hc_count,
+        ]
+        if kind == "linear_attention":
+            value = config.linear_num_value_heads * config.linear_value_head_dim
+            qkv = 2 * config.linear_num_key_heads * config.linear_key_head_dim + value
+            assert recorded[f"blk.{i}.attn_qkv_gate.weight"] == [qkv, value]
+            assert recorded[f"blk.{i}.ssm_beta_alpha.weight"] == [config.linear_num_value_heads] * 2
+        else:
+            assert f"blk.{i}.attn_qkv_gate.weight" not in recorded
 
 
 def test_fused_tensor_scale_is_applied_to_both_halves(fixture, tmp_path):
@@ -825,3 +840,282 @@ _REAL_PLE = [
     "ple_norm_query.weight",
     "ple_value.weight",
 ]
+
+
+def test_config_full_attention_interval_is_optional_like_llama_cpp():
+    from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
+
+    a = "qwen4exp"
+    metadata = {f"{a}.{k}": v for k, v in _REAL_METADATA.items()}
+    metadata["tokenizer.ggml.tokens"] = 248320
+    metadata["tokenizer.ggml.eos_token_id"] = 248046
+    want = EXTRA_GGUF_CONFIG_ARCHS[a](metadata, ())
+    del metadata[f"{a}.full_attention_interval"]
+    assert EXTRA_GGUF_CONFIG_ARCHS[a](metadata, ()) == want
+
+
+_DENSE_PROBE = r"""
+import json, os, sys
+folder, gguf_file = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+import torch
+import unsloth
+from unsloth import FastLanguageModel
+from unsloth.models import gguf_packed as gp
+from test_gguf_packed_qwen4exp import _ids
+
+model, tokenizer = FastLanguageModel.from_pretrained(folder, gguf_file = gguf_file, max_seq_length = 64)
+packed = gp.is_gguf_packed_model(model)
+model = FastLanguageModel.get_peft_model(
+    model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj", "in_proj_qkv", "out_proj", "down_proj"]
+)
+optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.05)
+ids, losses = _ids(), []
+model.train()
+for _ in range(3):
+    loss = model(input_ids = ids, labels = ids).loss
+    loss.backward()
+    optimizer.step()
+    optimizer.zero_grad(set_to_none = True)
+    losses.append(float(loss))
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__, "packed": packed,
+                             "losses": losses}))
+"""
+
+
+def test_dense_request_loads_packed_and_trains(fixture, tmp_path):
+    """Runs on CPU in a subprocess, since the suite spoofs CUDA in-process."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    # A BPE vocabulary the GGUF tokenizer reader accepts: the loader builds the tokenizer too.
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:6] = ["a", "b", "ab"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["a b"])
+    paths = _write_split(tmp_path, kv, tensors)
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "HF_HUB_OFFLINE": "1",
+        }
+    )
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _DENSE_PROBE,
+            str(tmp_path),
+            os.path.basename(paths[0]),
+            os.path.dirname(os.path.abspath(__file__)),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-1500:] + out.stderr[-3000:]
+    if probe["device_type"] != "cpu":
+        pytest.skip(
+            f"CPU-backend probe; this host selects {probe['device_type']} (GPU path: AMD CI run)"
+        )
+    assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
+    assert "loading it with gguf_packed = True" in out.stdout
+    assert probe["packed"]
+    losses = probe["losses"]
+    assert all(torch.isfinite(torch.tensor(losses))) and losses[-1] < losses[0], losses
+
+
+def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
+    """Studio reads the tokenizer before the model, outside the packed scope (main: "qwen4exp is not supported yet")."""
+    from transformers import AutoTokenizer
+
+    from unsloth._gguf_load import _drop_tokens_outside_the_gguf, load_gguf_tokenizer_if_missing
+    from unsloth.models import gguf_packed as gp
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:6] = ["a", "b", "ab"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["a b"])
+    paths = _write_split(tmp_path, kv, tensors)
+    name = os.path.basename(paths[0])
+    tokenizer = load_gguf_tokenizer_if_missing(str(tmp_path), name, local_files_only = True)
+    with gp._extra_gguf_config_archs():
+        packed = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
+    packed = _drop_tokens_outside_the_gguf(packed)
+    assert tokenizer.get_vocab() == packed.get_vocab()
+    assert tokenizer("ab a b")["input_ids"] == packed("ab a b")["input_ids"]
+    # No scope leak.
+    with pytest.raises(ValueError, match = "qwen4exp"):
+        AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
+
+
+@pytest.mark.parametrize("pre", ["qwen4", "qwen35"])
+def test_tokenizer_splits_like_qwen35(fixture, tmp_path, pre):
+    """transformers' GPT-2 fallback for an unknown `qwen4` pre-tokenizer cut `\\n\\n` in two."""
+    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:7] = ["a", "\u010a", "\u010a\u010a", "!"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["\u010a \u010a"])
+    kv["tokenizer.ggml.pre"] = ("str", pre)
+    paths = _write_split(tmp_path, kv, tensors)
+    tokenizer = load_gguf_tokenizer_if_missing(
+        str(tmp_path), os.path.basename(paths[0]), local_files_only = True
+    )
+    ids = tokenizer("a!\n\na", add_special_tokens = False)["input_ids"]
+    assert tokenizer.convert_ids_to_tokens(ids) == ["a", "!", "\u010a\u010a", "a"]
+
+
+_RELOAD_PROBE = r"""
+import json, os, sys
+folder, gguf_file, tests, out = sys.argv[1:5]
+sys.path.insert(0, tests)
+import torch
+import unsloth
+from unsloth import FastLanguageModel
+from test_gguf_packed_qwen4exp import _ids
+
+# sdpa: a second GGUF load in one process otherwise picks transformers' hub attention kernel (mask None).
+model, tokenizer = FastLanguageModel.from_pretrained(
+    folder, gguf_file = gguf_file, gguf_packed = True, max_seq_length = 64, attn_implementation = "sdpa"
+)
+model = FastLanguageModel.get_peft_model(model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj", "out_proj"])
+with torch.no_grad():
+    for name, param in model.named_parameters():
+        if "lora_B" in name:
+            param.normal_(0, 0.05)
+ids = _ids()
+model.eval()
+with torch.no_grad():
+    want = model(input_ids = ids).logits
+model.save_pretrained(out)
+config = json.load(open(os.path.join(out, "unsloth_gguf.json")))
+del model
+reloaded, _ = FastLanguageModel.from_pretrained(out, max_seq_length = 64, attn_implementation = "sdpa")
+reloaded.eval()
+with torch.no_grad():
+    got = reloaded(input_ids = ids).logits
+# Re-saving the reloaded adapter (resumed training) keeps the record.
+reloaded.save_pretrained(out + "_resaved")
+resaved = json.load(open(os.path.join(out + "_resaved", "unsloth_gguf.json")))
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__,
+    "record": [config.get("gguf_file"), config.get("gguf_packed")],
+    "resaved": [resaved.get("gguf_file"), resaved.get("gguf_packed")],
+    # The CPU backend's adapter reload grows the vocabulary by one row (as with an explicit gguf_file): compare the
+    # GGUF's own vocabulary.
+    "peft": hasattr(reloaded, "peft_config"), "max_abs_diff": float((got[..., :want.shape[-1]] - want).abs().max())}))
+"""
+
+
+_FRESH_RESAVE_PROBE = r"""
+import json, os, sys
+import unsloth
+from unsloth import FastLanguageModel
+adapter, out = sys.argv[1:3]
+model, _ = FastLanguageModel.from_pretrained(adapter, max_seq_length = 64, attn_implementation = "sdpa")
+model.save_pretrained(out)
+print("RESAVED " + open(os.path.join(out, "unsloth_gguf.json")).read().replace(chr(10), ""))
+"""
+
+
+def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
+    """The base of a GGUF-trained adapter holds only GGUFs: `from_pretrained(adapter_dir)` failed with "Pass the file
+    it was trained on". The save records the file, and the reload loads it."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:6] = ["a", "b", "ab"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["a b"])
+    (tmp_path / "base").mkdir()
+    paths = _write_split(tmp_path / "base", kv, tensors)
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "HF_HUB_OFFLINE": "1",
+        }
+    )
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _RELOAD_PROBE,
+            str(tmp_path / "base"),
+            os.path.basename(paths[0]),
+            os.path.dirname(os.path.abspath(__file__)),
+            str(tmp_path / "adapter"),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-1500:] + out.stderr[-3000:]
+    if probe["device_type"] != "cpu":
+        pytest.skip(
+            f"CPU-backend probe; this host selects {probe['device_type']} (GPU path: AMD CI run)"
+        )
+    assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
+    assert probe["record"] == [os.path.basename(paths[0]), True]
+    assert probe["resaved"] == probe["record"]
+    assert "was trained on the GGUF" in out.stdout
+    assert probe["peft"]
+    assert probe["max_abs_diff"] == 0.0, probe
+    # A fresh process reloading the adapter keeps it too (GPU loaders bind save_pretrained during the load).
+    fresh = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _FRESH_RESAVE_PROBE,
+            str(tmp_path / "adapter"),
+            str(tmp_path / "fresh"),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    line = next((l for l in fresh.stdout.splitlines() if l.startswith("RESAVED ")), None)
+    assert line is not None, fresh.stdout[-1500:] + fresh.stderr[-3000:]
+    resaved = json.loads(line[8:])
+    assert [resaved["gguf_file"], resaved["gguf_packed"]] == probe["record"]

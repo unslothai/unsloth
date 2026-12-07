@@ -391,6 +391,41 @@ def test_adapter_off_teacher_generates_with_the_adapter_off():
     assert seen == [(False, False)] and student.enabled
 
 
+class DropoutCausalLM(ToyCausalLM):
+    def __init__(self, p = 0.35):
+        super().__init__()
+        self.drop = torch.nn.Dropout(p)
+
+    def forward(
+        self,
+        input_ids,
+        attention_mask = None,
+        use_cache = None,
+    ):
+        h = self.drop(self.embed(input_ids))
+        return types.SimpleNamespace(logits = self.lm_head(h))
+
+
+def test_adapter_off_teacher_scores_without_dropout():
+    inner = DropoutCausalLM()
+    student = FakeLora(inner)
+    student.train()
+    teacher = opd.AdapterOffTeacher(student)
+    ids = torch.randint(1, 11, (2, 6))
+    torch.manual_seed(0)
+    first = teacher(input_ids = ids).logits
+    second = teacher(input_ids = ids).logits
+    inner.eval()
+    with torch.no_grad():
+        frozen = inner(ids).logits
+    inner.train()
+    assert torch.equal(first, second) and torch.equal(first, frozen)
+    assert inner.drop.training and student.training
+    seen = []
+    student.generate = lambda *a, **k: seen.append(inner.drop.training) or "ids"
+    assert teacher.generate(ids) == "ids" and seen == [False] and inner.drop.training
+
+
 def test_adapter_off_teacher_nested_disable_keeps_adapter_off():
     student = FakeLora(ToyCausalLM())
     teacher = opd.AdapterOffTeacher(student)

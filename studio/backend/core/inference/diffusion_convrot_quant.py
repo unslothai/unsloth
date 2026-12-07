@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_ROTQUANT_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT"
 INT8_ROTQUANT_H16_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16"
@@ -1143,6 +1144,12 @@ def _h16_launch(
     import torch
     from .diffusion_convrot import build_convrot_hadamard
 
+    if _H16_DEVICE.get(x2d.device.index) == _SM100_ROTQ:
+        from . import diffusion_int8_sm100 as sm100
+        if sm100.rotq_supported(x2d, v2d):
+            return sm100.rotq(x2d, kind, v2d)
+        return rotquant_reference(x2d, 256, kind, v2d)
+
     kern = _kernels()
     m, k = x2d.shape
     ng = k // 256
@@ -2087,7 +2094,11 @@ def _arm_producer(index: int) -> bool:
     """Per load, outside any trace, after ``rotq_h16`` was armed on the device: the producer variant's probe (once per
     device); publishes its op handle. The switch is read here, so it acts without a restart."""
     global _PRODUCER_HANDLE
-    if not rotquant_producer_enabled() or not _H16_DEVICE.get(index):
+    if (
+        not rotquant_producer_enabled()
+        or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
+    ):
         _PRODUCER_VERDICT_OFF.add(index)
         return False
     _PRODUCER_VERDICT_OFF.discard(index)
@@ -2259,7 +2270,7 @@ def prewarm_probe_kernels(
 
         import torch
 
-        if torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling():
+        if torch.cuda.is_current_stream_capturing() or _thread_compiling():
             return 0
         more = {"gelu": True} if gelu else {}
         jobs = list(extra) + probe_warm_jobs(index, rotq = rotq, producer = producer, **more)
@@ -2356,6 +2367,7 @@ def _arm_situ(index: int) -> bool:
     if (
         not rotquant_producer_enabled()
         or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
         or not situ_arch_ok(_device_cap(index))
     ):
         _SITU_OFF.add(index)
@@ -2486,6 +2498,7 @@ def _arm_gelu(index: int, logger: Any = None) -> bool:
     if (
         not rotquant_producer_enabled()
         or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
         or not gelu_arch_ok(_device_cap(index))
     ):
         _GELU_OFF.add(index)
@@ -2608,7 +2621,7 @@ def convrot_act_quant(
 
     if _ROTQ_HANDLE is None or x2d.dim() != 2 or x2d.dtype != torch.bfloat16 or not x2d.is_cuda:
         return None
-    if exact and not torch.compiler.is_compiling():
+    if exact and not _thread_compiling():
         cfg = rotq_tile_for(x2d.device.index, x2d.shape[-1], group)
         if not rotquant_supported(x2d, group, cfg):
             return None
@@ -2745,6 +2758,34 @@ def _unlisted_latency(
                 best[name] = min(best[name], start.elapsed_time(end) * 1000.0 / reps)
         del graphs
     return best
+
+
+_SM100_ROTQ = "sm100"
+
+
+def sm100_arm(index: int) -> bool:
+    global _ROTQ_HANDLE, _SWIGLU_HANDLE
+    if rotquant_mode() == "off" or not rotquant_h16_enabled():
+        return False
+    from . import diffusion_int8_sm100 as sm100
+
+    plain, sw = sm100.rotq_ok(index)
+    if not plain or _rotq_op() is None:
+        sm100_disarm(index)
+        return False
+    _H16_DEVICE[index] = _SM100_ROTQ
+    _ROTQ_HANDLE = _rotq_op()
+    sw = bool(sw) and rotquant_swiglu_enabled() and _swiglu_op() is not None
+    _SWIGLU_DEVICE[index] = sw
+    if sw:
+        _SWIGLU_HANDLE = _swiglu_op()
+    return True
+
+
+def sm100_disarm(index: int) -> None:
+    if _H16_DEVICE.get(index) == _SM100_ROTQ:
+        _H16_DEVICE.pop(index, None)
+        _SWIGLU_DEVICE.pop(index, None)
 
 
 def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:

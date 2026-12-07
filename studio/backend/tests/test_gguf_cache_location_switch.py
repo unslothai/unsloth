@@ -208,3 +208,34 @@ def test_listing_requires_opt_in(cache_locations, cache_client):
         if repo.parent == hf_cache_settings.get_hf_cache_paths().hub_cache
     }
     assert {v["quant"] for v in response.json()["variants"] if v["downloaded"]} == active
+
+
+def test_reveal_opens_the_on_device_rows_copy(cache_locations, cache_client, monkeypatch):
+    from pathlib import Path
+
+    from routes import models
+    from utils.paths import path_utils
+
+    repo_id, expected = cache_locations
+    active_hub = hf_cache_settings.get_hf_cache_paths().hub_cache
+    for repo, path in expected.values():
+        if repo.parent != active_hub:
+            (path.parent / "Model-BF16.gguf").write_bytes(b"\0" * 4096)
+    inventory_scan.invalidate_hf_cache_scans()
+    opened = []
+    monkeypatch.setattr(models.account_access, "require_installation_owner", lambda: None)
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", opened.append)
+
+    listing = cache_client.get("/api/hub/local")
+    assert listing.status_code == 200, listing.text
+    rows = [m for m in listing.json()["models"] if m.get("model_id") == repo_id]
+    assert len(rows) == 1
+    row_root = Path(rows[0]["path"]).parent
+    assert row_root == active_hub
+
+    response = cache_client.post(
+        "/api/models/reveal-cached-model",
+        json = {"repo_id": repo_id, "cache_path": rows[0]["path"]},
+    )
+    assert response.status_code == 200, response.text
+    assert row_root in opened[0].parents

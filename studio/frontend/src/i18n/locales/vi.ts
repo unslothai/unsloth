@@ -131,6 +131,10 @@ export const vi = {
     removeFromMessage: "Xóa khỏi tin nhắn",
   },
   browser: {
+    lanGrant: {
+      title: "Cho phép trang web trong mạng riêng này?",
+      description: "Sử dụng trình duyệt có thể đọc và tương tác với {origin} trong thẻ này. Quyền truy cập kết thúc khi bạn rời trang web hoặc đóng thẻ.",
+    },
     drafts: {
       title: "Gỡ một trang có văn bản đã nhập?",
       description:
@@ -1542,7 +1546,7 @@ export const vi = {
       personalization: "Cá nhân hóa",
       voice: "Giọng nói",
       connections: "Kết nối",
-      data: "Dữ liệu",
+      data: "Dữ liệu & lưu trữ",
       knowledge: "Tri thức",
       apiKeys: "API",
       remoteLan: "Từ xa & LAN",
@@ -3063,6 +3067,14 @@ export const vi = {
         autoOpenDescription: "Mở một bảng nhỏ khi có lưu lượng API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Tải bộ xử lý trên mọi nhân.",
+        ramHint: "Bộ nhớ hệ thống đang dùng trên tổng số.",
+        swapHint: "Bộ nhớ bị chuyển ra đĩa vì thiếu RAM. Dùng nhiều sẽ làm mô hình chậm lại.",
+        vramHint: "Bộ nhớ GPU đang dùng trên tổng số.",
+        gpuLoadHint: "GPU đang bận đến mức nào.",
+        temperatureHint: "Nhiệt độ GPU. Card quá nóng sẽ chạy chậm lại.",
+        powerHint: "Công suất GPU đang dùng so với giới hạn.",
         disk: "Ổ đĩa",
         modelsDisk: "Ổ đĩa chứa mô hình",
         vram: "VRAM",
@@ -3900,7 +3912,7 @@ export const vi = {
           "{count} cuộc trò chuyện đã lưu trữ và các tin nhắn của chúng sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.",
         deleting: "Đang xóa...",
       },
-      title: "Dữ liệu",
+      title: "Dữ liệu & lưu trữ",
       backToData: "Quay lại Dữ liệu",
       exportFailed: "Không thể xuất cuộc trò chuyện",
       description:
@@ -4946,7 +4958,7 @@ export const vi = {
       memory: "Bộ nhớ",
       optimizer: "Trình tối ưu hóa",
       optimizerTooltip:
-        "Thuật toán tối ưu hóa. Các biến thể 8-bit giảm mức sử dụng bộ nhớ. Nên dùng Fused cho mô hình thị giác.",
+        "Thuật toán tối ưu hóa. Các biến thể 8-bit giảm mức sử dụng bộ nhớ. Nên dùng Fused cho mô hình thị giác. Lion và AdEMAMix thường cần tốc độ học thấp hơn AdamW.",
       optimizerTooltipMlx:
         "Thuật toán tối ưu hóa. AdamW là mặc định. Lion dùng ít bộ nhớ hơn nhưng thường cần tốc độ học thấp hơn.",
       lrScheduler: "Bộ lập lịch LR",
@@ -4955,10 +4967,18 @@ export const vi = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Tuyến tính",
@@ -4995,6 +5015,20 @@ export const vi = {
         "Giữ các lớp decoder trong RAM hệ thống và truyền từng lớp sang GPU ngay trước khi chạy, để mô hình lớn hơn VRAM của bạn vẫn huấn luyện được với LoRA. Tự động sẽ chuyển ít lớp nhất có thể để vừa; nhập số lượng sẽ chuyển đúng bấy nhiêu lớp. Cần bật gradient checkpointing.",
       offloadOff: "Tắt",
       offloadAuto: "Tự động",
+      ggufInt8Base: "Nền int8 cho GGUF",
+      ggufInt8BaseTooltip: "LoRA trên tệp GGUF: các trọng số nền bị đóng băng chạy ở int8 để huấn luyện nhanh hơn. Trên một GPU, các trọng số GGUF được chuyển sang RAM hệ thống trong lúc huấn luyện, nên GPU chỉ giữ khoảng 1 byte cho mỗi trọng số thay cho chúng; với nhiều GPU, hoặc khi RAM trống quá ít, dùng thêm khoảng 1 byte VRAM cho mỗi trọng số. Tự động sẽ bật ở nơi đã đo được nhanh hơn và bản sao vừa trong VRAM trống.",
+      ggufInt8On: "Bật",
+      loraBasePrecision: "Độ chính xác nền LoRA",
+      loraBasePrecisionTooltip: "Lượng tử hóa trọng số nền được đóng băng khi tải mô hình 16 bit, thay cho QLoRA 4 bit. FP8 LoRA giữ nền 16 bit và chạy phép nhân ma trận bằng FP8 (NVIDIA L4 / RTX 40 trở lên). FP8 và FP8 block lưu trọng số ở FP8 (H100 trở lên). NVFP4 và MXFP4 lưu ở 4 bit. Chỉ cho LoRA; tắt QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Huấn luyện nhận biết lượng tử hóa: mô phỏng định dạng lượng tử này khi huấn luyện để mô hình vẫn chính xác sau khi xuất ở định dạng đó. Huấn luyện trên nền 16 bit nên dùng nhiều VRAM hơn QLoRA.",
+      fullFinetuningPrecision: "Độ chính xác tinh chỉnh toàn bộ",
+      fullFinetuningPrecisionTooltip: "Chỉ dành cho tinh chỉnh toàn bộ. INT8 chạy phần lớn phép nhân ma trận của các lớp tuyến tính ở INT8 thay vì 16-bit; trọng số, bộ tối ưu và mô hình đã lưu vẫn là 16-bit, mức dùng bộ nhớ không đổi. Đo được nhanh hơn khoảng 1,3x mỗi bước trên RTX 3090 và RTX 5090, loss đánh giá chênh trong khoảng 0,2%; các GPU khác chưa được đo. Hữu ích nhất trên GPU không có FP8, như RTX 30. Chỉ NVIDIA; tắt QAT.",
+      precisionDefault: "Mặc định",
+      offloadOptimizerState: "Chuyển trạng thái optimizer ra RAM",
+      offloadOptimizerStateTooltip: "Giữ trạng thái optimizer trong RAM hệ thống và truyền sang GPU ở mỗi bước. Giải phóng phần lớn VRAM của optimizer, hữu ích nhất khi tinh chỉnh toàn bộ. Dùng thêm RAM hệ thống và làm mỗi bước chậm hơn một chút.",
+      asyncCheckpoint: "Lưu checkpoint trong nền",
+      asyncCheckpointTooltip: "Ghi checkpoint trong nền khi quá trình huấn luyện vẫn tiếp tục, nên mỗi lần lưu chỉ tạm dừng huấn luyện trong chốc lát. Dùng thêm RAM hệ thống cho bản sao. Các lượt chạy FSDP2, tensor, pipeline và expert parallel lưu như bình thường và từ chối cài đặt này.",
       offloadCount: "Số lượng",
       offloadVramBudget: "Ngân sách VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5050,6 +5084,8 @@ export const vi = {
         learningRatePositive: "Hãy nhập tốc độ học lớn hơn 0.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        cptLoraTargetRequired:
+          "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:
           "Mô hình quyết định cần các cột state, questions và gold (hoặc answers). Còn thiếu: {columns}.",
         decisionOwnerOnly:
@@ -5376,6 +5412,8 @@ export const vi = {
     sectionBundled: "Đi kèm",
     sectionBundledHint: "Được cung cấp cùng Unsloth. Chỉ đọc.",
     linked: "Liên kết",
+    agentOnly: "Chỉ dành cho tác tử",
+    agentOnlyHint: "user-invocable: false. Mô hình có thể tải kỹ năng này, nhưng kỹ năng không xuất hiện trong menu @.",
     discardTitle: "Hủy bỏ thay đổi?",
     discardDescription: "Các chỉnh sửa chưa lưu của {name} sẽ bị mất.",
     discard: "Hủy bỏ",
@@ -5594,15 +5632,13 @@ export const vi = {
       projectNone: "Không có",
       model: "Mô hình",
       modelLoaded: "Mô hình bất kỳ đang được nạp",
-      modelOnDevice: "Trên thiết bị này",
       modelNote:
         "Nếu mô hình này chưa được nạp khi tác vụ chạy, Unsloth sẽ hỏi bạn trước.",
       modelNoteAllowed:
         "Chỉ nạp mô hình này khi bạn không dùng Unsloth, sau đó khôi phục lại mô hình bạn đang dùng.",
-      modelEmpty:
-        "Tải xuống một mô hình trong Trung tâm mô hình hoặc thêm kết nối để chọn mô hình khác.",
       modelMissing: "{model} (không có trên thiết bị này)",
       modelIncompatible: "{model} (không hỗ trợ đầu ra văn bản)",
+      modelAdapter: "{model} là một adapter. Hãy chọn mô hình mà bạn đã hợp nhất hoặc xuất nó vào.",
       allowLoad: "Tự động chuyển khi tôi không dùng",
       allowLoadHint:
         "Khi đến giờ chạy tác vụ và bạn đã không dùng Unsloth trong 5 phút, Unsloth sẽ nạp mô hình này mà không hỏi, chạy tác vụ, rồi chuyển lại mô hình bạn đang dùng. Nếu lúc đó bạn đang dùng Unsloth hoặc đang huấn luyện, lượt chạy sẽ bị bỏ qua và mô hình của bạn được giữ nguyên. Khi tắt, Unsloth sẽ hỏi trước khi nạp.",
@@ -6216,7 +6252,8 @@ export const vi = {
     monitor: {
       dragHandleLabel:
         "Di chuyển bảng giám sát trực tiếp. Phím mũi tên để dịch chuyển nhẹ, nhấp đúp để đặt lại.",
-      resizeHint: "Kéo một cạnh hoặc góc để đổi chiều rộng. Nhấp đúp để đặt lại.",
+      dragHint: "Kéo để di chuyển. Nhấp đúp để đặt lại vị trí.",
+      resizeHint: "Kéo một cạnh hoặc góc để đổi kích thước. Nhấp đúp để đặt lại.",
       reconnecting: "Đang kết nối lại...",
     },
   },

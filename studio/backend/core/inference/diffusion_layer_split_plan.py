@@ -1071,8 +1071,8 @@ def apply_layer_split_plan(
             pipe.to("cpu")
         _drop_stranded_fused_records(pipe)
         with contextlib.suppress(Exception):
-            import torch
-            torch.cuda.empty_cache()
+            from .diffusion_cuda_graph import empty_cache_synced
+            empty_cache_synced()
         _record_decline(pipe, f"placement failed ({exc})", None)
         return False
     with contextlib.suppress(TypeError):

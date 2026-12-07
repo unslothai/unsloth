@@ -58,8 +58,14 @@ from datasets import Dataset
 from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 from core.training import parallel_launch as _parallel_launch
 from core.training.resume import checked_resume_checkpoint
+from core.training.low_precision import (
+    full_finetuning_precision_load_kwargs,
+    LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
+    low_precision_module_counts,
+)
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
+    ArrowRows,
     audio_transcription_messages,
     image_slot_count,
     prepare_audio_vlm_image_column,
@@ -538,12 +544,91 @@ def _loftq_peft_kwargs(use_loftq) -> dict:
     return {"init_lora_weights": "loftq", "loftq_config": {"loftq_bits": 4, "loftq_iter": 1}}
 
 
+def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
+    if getattr(tokenizer, "chat_template", None) or kwargs.get("trust_remote_code"):
+        return tokenizer
+    try:
+        from transformers.utils import cached_file
+        path = cached_file(
+            lookup_name,
+            "tokenizer-compat/chat_template.jinja",
+            token = hf_token,
+            revision = kwargs.get("revision"),
+            local_files_only = bool(kwargs.get("local_files_only")),
+            _raise_exceptions_for_missing_entries = False,
+            _raise_exceptions_for_connection_errors = False,
+        )
+        if path:
+            with open(path, "r", encoding = "utf-8") as f:
+                tokenizer.chat_template = f.read() or None
+    except Exception:
+        pass
+    return tokenizer
+
+
+def _tokenizer_import_error(name, hf_token, exc, kwargs):
+    import sys
+
+    # Already loaded by `from unsloth import ...` above; looked up, not imported, so no import side effects.
+    vision = sys.modules.get("unsloth.models.vision")
+    try:
+        error = vision._remote_tokenizer_import_error(
+            name,
+            token = hf_token,
+            cache_dir = kwargs.get("cache_dir"),
+            local_files_only = bool(kwargs.get("local_files_only")),
+            revision = kwargs.get("revision"),
+        )
+        if error is not None:
+            return error
+    except Exception:
+        pass
+    # Fallback when Unsloth's check is unavailable: transformers' check_imports wording.
+    if isinstance(exc, ImportError) and "packages that were not found" in str(exc):
+        return exc
+    return None
+
+
+def _load_root_or_compat_tokenizer(name, hf_token, **kwargs):
+    from transformers import AutoTokenizer
+    try:
+        return _with_compat_chat_template(
+            AutoTokenizer.from_pretrained(name, token = hf_token, **kwargs), name, hf_token, **kwargs
+        )
+    except Exception as exc:
+        # Qwen4: a Hub id's root tokenizer is tiktoken remote code that only converts from a local folder.
+        if kwargs.get("subfolder"):
+            raise
+        import_error = None
+        if kwargs.get("trust_remote_code"):
+            import_error = _tokenizer_import_error(name, hf_token, exc, kwargs)
+            if import_error is None:
+                raise
+        try:
+            compat = AutoTokenizer.from_pretrained(
+                name,
+                token = hf_token,
+                subfolder = "tokenizer-compat",
+                **{**kwargs, "trust_remote_code": False},
+            )
+        except Exception:
+            raise exc from None
+        if import_error is not None:
+            logger.warning(
+                "%s's own tokenizer code cannot be imported (%s). Using its tokenizer-compat/ tokenizer "
+                "instead: the repo's remote tokenizer and chat encoding code are not in use, so "
+                "tokenization may differ from it.",
+                name,
+                import_error,
+            )
+        return compat
+
+
 def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
     """AutoTokenizer for *lookup_name*. A PEFT adapter saved without tokenizer files falls back
     to the base it names, as Unsloth's own adapter loader does (#13140)."""
-    from transformers import AutoTokenizer
     try:
-        return AutoTokenizer.from_pretrained(lookup_name, token = hf_token, **kwargs)
+        return _load_root_or_compat_tokenizer(lookup_name, hf_token, **kwargs)
     except Exception:
         from utils.models.model_config import get_base_model_from_lora_identifier
 
@@ -553,7 +638,7 @@ def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
         # The adapter's revision and subfolder do not apply to its base repo.
         kwargs.pop("revision", None)
         kwargs.pop("subfolder", None)
-        return AutoTokenizer.from_pretrained(base, token = hf_token, **kwargs)
+        return _load_root_or_compat_tokenizer(base, hf_token, **kwargs)
 
 
 class UnslothTrainer:
@@ -584,6 +669,9 @@ class UnslothTrainer:
         self.diffusion_lm_profile = None
         self.gguf_file = None
         self.gguf_lora_outtype = None
+        self.lora_base_precision = "default"
+        self.qat_scheme = None
+        self.full_finetuning_precision = "default"
         self._use_gradient_checkpointing = "unsloth"
         self._offload_layers = 0
         self._prefetch_depth = 2
@@ -598,6 +686,7 @@ class UnslothTrainer:
         self._spark_tts_repo_source = None
         self._spark_tts_code_dir = None
         self._outetts_code_dir = None
+        self._audio_rows_dir = None
         self.model_name = None
         self.model_load_error = None
         self.dataset_loaded_from_exact_snapshot = False
@@ -958,7 +1047,12 @@ class UnslothTrainer:
         if not self._offload_layers:
             return {}
         # A fixed count loads to host only onto one card (core raises on a multi-GPU map); get_peft_model swaps it there.
-        if self._offload_layers != "auto" and device_map in ("unsloth_balanced", "balanced"):
+        # Under DDP Core pins each rank's map to its own card (prepare_device_map).
+        if (
+            self._offload_layers != "auto"
+            and device_map in ("unsloth_balanced", "balanced")
+            and not _parallel_launch.is_multi_process()
+        ):
             return {}
         return {
             "offload_layers": self._offload_layers,
@@ -968,6 +1062,56 @@ class UnslothTrainer:
                 **self._offload_plan_shape,
             },
         }
+
+    def _low_precision_requested(self) -> Optional[str]:
+        precision = self.lora_base_precision or "default"
+        if precision != "default":
+            return f"lora_base_precision '{precision}'"
+        if self.qat_scheme:
+            return f"qat_scheme '{self.qat_scheme}'"
+        full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
+        if full_precision != "default":
+            return f"full_finetuning_precision '{full_precision}'"
+        return None
+
+    def _refuse_low_precision(self, path: str) -> None:
+        chosen = self._low_precision_requested()
+        if chosen:
+            raise ValueError(f"{chosen} is only available for text and vision models, not {path}.")
+
+    def _precision_load_kwargs(self, load_in_4bit: bool, full_finetuning: bool) -> dict:
+        precision = self.lora_base_precision or "default"
+        if precision == "default":
+            kwargs = {"load_in_4bit": load_in_4bit}
+        else:
+            if full_finetuning:
+                raise ValueError(
+                    f"lora_base_precision '{precision}' is a frozen base for LoRA, not for Full Finetuning."
+                )
+            kwargs = dict(_LORA_BASE_PRECISION_LOAD_KWARGS[precision])
+        if self.qat_scheme and full_finetuning:
+            kwargs["qat_scheme"] = self.qat_scheme
+        full_precision = getattr(self, "full_finetuning_precision", "default") or "default"
+        if full_precision != "default":
+            if not full_finetuning:
+                raise ValueError(
+                    f"full_finetuning_precision '{full_precision}' is for Full Finetuning only, not LoRA."
+                )
+            kwargs.update(full_finetuning_precision_load_kwargs(full_precision))
+        return kwargs
+
+    def _qat_peft_kwargs(self) -> dict:
+        return {"qat_scheme": self.qat_scheme} if self.qat_scheme else {}
+
+    def _report_low_precision(self) -> None:
+        chosen = self._low_precision_requested()
+        if not chosen or self.model is None:
+            return
+        counts = low_precision_module_counts(self.model)
+        summary = ", ".join(f"{name} x{count}" for name, count in sorted(counts.items())) or "none"
+        logger.info(f"{chosen}: low-precision layers {summary}")
+        if not counts:
+            logger.warning(f"{chosen}: Unsloth converted no layer of this model.")
 
     def _offload_peft_kwargs(self) -> dict:
         if not self._offload_layers:
@@ -1046,10 +1190,11 @@ class UnslothTrainer:
     def _create_progress_callback(self):
         """Create a TrainerCallback for progress tracking. Reused by all training branches."""
         from transformers import TrainerCallback
-        from core.training.startup_progress import TrainingStartupProgress
+        from core.training.startup_progress import CheckpointKeepStatus, TrainingStartupProgress
 
         trainer_ref = self
         startup = TrainingStartupProgress()
+        keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
@@ -1063,13 +1208,6 @@ class UnslothTrainer:
                 if trainer_ref.should_stop:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
-
-            def on_save(self, args, state, control, **kwargs):
-                # A crashed or cancelled GGUF run leaves only its checkpoints: each must name its base GGUF.
-                if trainer_ref.gguf_file and state.is_world_process_zero:
-                    trainer_ref._patch_adapter_config(
-                        os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
-                    )
 
             def on_step_begin(self, args, state, control, **kwargs):
                 if not trainer_ref.should_stop and (message := startup.step_begin()):
@@ -1086,7 +1224,7 @@ class UnslothTrainer:
                 cls._eval_last_report = 0.0
                 # An empty status is ignored downstream, so the UI would stay on "Evaluating...".
                 if had_status and not trainer_ref.should_stop:
-                    trainer_ref._update_progress(status_message = "Training in progress...")
+                    trainer_ref._update_progress(status_message = keep.status())
 
             def on_prediction_step(
                 self,
@@ -1173,7 +1311,16 @@ class UnslothTrainer:
                     eval_loss = logs.get("eval_loss", None),
                     is_run_summary = is_run_summary,
                     offload = trainer_ref._offload_snapshot(),
-                    status_message = "" if trainer_ref.should_stop else startup.log(logs) or "",
+                    status_message = (
+                        ""
+                        if trainer_ref.should_stop
+                        else keep.update(
+                            startup.log(logs),
+                            kwargs.get("model") or trainer_ref.model,
+                            startup.loss_reported,
+                        )
+                        or ""
+                    ),
                 )
 
             def on_epoch_end(self, args, state, control, **kwargs):
@@ -1195,7 +1342,19 @@ class UnslothTrainer:
                 if message := startup.step_end(state):
                     trainer_ref._update_progress(status_message = message)
 
-        return _ProgressCallback()
+        if not trainer_ref.gguf_file:
+            # No on_save: UNSLOTH_ASYNC_CHECKPOINT saves synchronously while any callback overrides it.
+            return _ProgressCallback()
+
+        class _GgufProgressCallback(_ProgressCallback):
+            def on_save(self, args, state, control, **kwargs):
+                # A crashed or cancelled GGUF run leaves only its checkpoints: each must name its base GGUF.
+                if state.is_world_process_zero:
+                    trainer_ref._patch_adapter_config(
+                        os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
+                    )
+
+        return _GgufProgressCallback()
 
     def _attach_early_stopping(self, training_args):
         from core.training.early_stopping import attach_early_stopping
@@ -1341,6 +1500,19 @@ class UnslothTrainer:
                 ),
             )
 
+    def _audio_rows(self, writer_batch_size: int = 8) -> ArrowRows:
+        """A row list for audio preprocessing that keeps its rows on disk; removed when this trainer goes."""
+        if getattr(self, "_audio_rows_dir", None) is None:
+            import tempfile
+
+            from utils.paths import tmp_root
+            self._audio_rows_dir = tempfile.TemporaryDirectory(
+                prefix = "audio-rows-",
+                dir = str(ensure_dir(tmp_root())),
+                ignore_cleanup_errors = True,
+            )
+        return ArrowRows(self._audio_rows_dir.name, writer_batch_size)
+
     def _cleanup_audio_artifacts(self):
         """Leftover audio modules would make the next dataset.map(num_proc=N) fork children deadlock."""
         audio_paths = []
@@ -1439,6 +1611,7 @@ class UnslothTrainer:
             if not os.environ.get(_parallel_launch.CACHE_CLEARED_ENV):
                 clear_unsloth_compiled_cache(preserve_patterns = _preserve)
             if self.gguf_file:
+                self._refuse_low_precision("a GGUF file")
                 self.model_name = model_name
                 self.max_seq_length = max_seq_length
                 self.load_in_4bit = False
@@ -1579,6 +1752,11 @@ class UnslothTrainer:
                 bool(getattr(torch.version, "hip", None)) or "rocm" in torch.__version__.lower()
             )
             _auto_dtype = torch.float16 if (_is_rocm and not is_bfloat16_supported()) else None
+
+            if self._audio_type or self.is_audio_vlm:
+                self._refuse_low_precision("audio models")
+            elif self.diffusion_lm_profile:
+                self._refuse_low_precision("text-diffusion models")
 
             # Record the precision that actually loaded; Chat reloads the base at it.
             if self._audio_type in _FORCED_16BIT_AUDIO_TYPES:
@@ -1753,7 +1931,7 @@ class UnslothTrainer:
                     model_name = lookup_name,
                     max_seq_length = max_seq_length,
                     dtype = _auto_dtype,
-                    load_in_4bit = load_in_4bit,
+                    **self._precision_load_kwargs(load_in_4bit, full_finetuning),
                     device_map = device_map,
                     full_finetuning = full_finetuning,
                     token = hf_token,
@@ -1783,7 +1961,7 @@ class UnslothTrainer:
                     model_name = lookup_name,
                     max_seq_length = max_seq_length,
                     dtype = _auto_dtype,
-                    load_in_4bit = load_in_4bit,
+                    **self._precision_load_kwargs(load_in_4bit, full_finetuning),
                     device_map = device_map,
                     full_finetuning = full_finetuning,
                     token = hf_token,
@@ -1803,6 +1981,8 @@ class UnslothTrainer:
                     logger.info(f"Loaded text-diffusion model (profile: {loaded})")
 
             raise_if_offloaded(self.model, device_map, "Unsloth training")
+            if full_finetuning:
+                self._report_low_precision()
 
             restored_repo_id = restore_hf_cache_repo_identity(
                 self.model,
@@ -2023,6 +2203,11 @@ class UnslothTrainer:
 
             # Saved LoRA dirs load as PeftModel via from_pretrained; do not stack a second adapter (#13140).
             if getattr(self.model, "peft_config", None):
+                if self.qat_scheme:
+                    raise ValueError(
+                        f"qat_scheme '{self.qat_scheme}' is applied when new LoRA adapters are created; "
+                        "this model already has adapters. Train from its base model instead."
+                    )
                 ignored = _ignored_adapter_settings(
                     self.model.peft_config,
                     lora_r,
@@ -2208,6 +2393,7 @@ class UnslothTrainer:
                     **_loftq_peft_kwargs(use_loftq),
                     modules_to_save = modules_to_save,
                     **self._offload_peft_kwargs(),
+                    **self._qat_peft_kwargs(),
                 )
             else:
                 logger.info(f"Text model LoRA configuration:")
@@ -2229,7 +2415,11 @@ class UnslothTrainer:
                     **_loftq_peft_kwargs(use_loftq),
                     modules_to_save = modules_to_save,
                     **self._offload_peft_kwargs(),
+                    **self._qat_peft_kwargs(),
                 )
+
+            # fp8_lora and QAT convert the base inside get_peft_model, so count after it.
+            self._report_low_precision()
 
             if self.should_stop:
                 logger.info("Stopped during LoRA configuration\n")
@@ -2469,7 +2659,7 @@ class UnslothTrainer:
         ]
 
         self._update_progress(status_message = "Preprocessing CSM dataset...")
-        processed_examples = []
+        processed_examples = self._audio_rows()
         skipped = 0
         for idx in range(len(dataset)):
             if self.should_stop:
@@ -2529,9 +2719,10 @@ class UnslothTrainer:
                 )
 
         if not processed_examples:
+            processed_examples.close()
             raise ValueError(f"No valid examples after CSM preprocessing (skipped {skipped})")
 
-        result_dataset = Dataset.from_list(processed_examples)
+        result_dataset = processed_examples.dataset()
         logger.info(
             f"CSM preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
         )
@@ -2683,7 +2874,7 @@ class UnslothTrainer:
             f"has_source={has_source}, ds_sample_rate={ds_sample_rate}\n"
         )
 
-        processed_examples = []
+        processed_examples = self._audio_rows(writer_batch_size = 100)
         skipped = 0
         for idx in range(len(dataset)):
             if self.should_stop:
@@ -2785,9 +2976,10 @@ class UnslothTrainer:
         self._cuda_audio_used = True
 
         if not processed_examples:
+            processed_examples.close()
             raise ValueError(f"No valid examples after SNAC preprocessing (skipped {skipped})")
 
-        result_dataset = Dataset.from_list(processed_examples)
+        result_dataset = processed_examples.dataset()
         logger.info(
             f"SNAC preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
         )
@@ -2873,7 +3065,7 @@ class UnslothTrainer:
             ) / 3
             return feats_mix
 
-        processed_examples = []
+        processed_examples = self._audio_rows(writer_batch_size = 100)
         skipped = 0
         for idx in range(len(dataset)):
             if self.should_stop:
@@ -2973,9 +3165,10 @@ class UnslothTrainer:
         self._cuda_audio_used = True
 
         if not processed_examples:
+            processed_examples.close()
             raise ValueError(f"No valid examples after BiCodec preprocessing (skipped {skipped})")
 
-        result_dataset = Dataset.from_list(processed_examples)
+        result_dataset = processed_examples.dataset()
         logger.info(
             f"BiCodec preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
         )
@@ -3058,7 +3251,7 @@ class UnslothTrainer:
         self._update_progress(status_message = "Preprocessing audio with OuteTTS...")
         logger.info(f"DAC preprocessing: audio_col='{audio_col}', text_col='{text_col}'\n")
 
-        processed_examples = []
+        processed_examples = self._audio_rows(writer_batch_size = 100)
         skipped = 0
         for idx in range(len(dataset)):
             if self.should_stop:
@@ -3153,9 +3346,10 @@ class UnslothTrainer:
         self._cuda_audio_used = True
 
         if not processed_examples:
+            processed_examples.close()
             raise ValueError(f"No valid examples after DAC preprocessing (skipped {skipped})")
 
-        result_dataset = HFDataset.from_list(processed_examples)
+        result_dataset = processed_examples.dataset()
         logger.info(
             f"DAC preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
         )
@@ -4606,6 +4800,7 @@ class UnslothTrainer:
             if self._audio_type == "csm":
                 # CSM uses plain HF Trainer with remove_unused_columns=False for the depth decoder.
                 from transformers import Trainer as HFTrainer, TrainingArguments
+                from unsloth.optimizers.muon import build_training_args
 
                 self._apply_csm_forward_fix()
 
@@ -4621,7 +4816,7 @@ class UnslothTrainer:
                 trainer_kwargs = {
                     "model": self.model,
                     "train_dataset": dataset,
-                    "args": TrainingArguments(**config),
+                    "args": build_training_args(TrainingArguments, **config),
                 }
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
@@ -4657,6 +4852,7 @@ class UnslothTrainer:
                     TrainingArguments,
                     DataCollatorForSeq2Seq,
                 )
+                from unsloth.optimizers.muon import build_training_args
 
                 eval_args, eval_dataset = self._audio_eval_config(training_args)
                 config = self._build_audio_training_args(
@@ -4665,7 +4861,7 @@ class UnslothTrainer:
                 trainer_kwargs = {
                     "model": self.model,
                     "train_dataset": dataset,
-                    "args": TrainingArguments(**config),
+                    "args": build_training_args(TrainingArguments, **config),
                     "data_collator": DataCollatorForSeq2Seq(
                         tokenizer = self.tokenizer,
                         padding = True,
@@ -4699,6 +4895,7 @@ class UnslothTrainer:
 
             elif self._audio_type == "whisper":
                 from transformers import Seq2SeqTrainer, Seq2SeqTrainingArguments
+                from unsloth.optimizers.muon import build_training_args
                 from utils.datasets import DataCollatorSpeechSeq2SeqWithPadding
 
                 eval_dataset = training_args.get("eval_dataset", None)
@@ -4729,7 +4926,7 @@ class UnslothTrainer:
                         ),
                     ),
                     "processing_class": self.tokenizer.feature_extractor,
-                    "args": Seq2SeqTrainingArguments(**config),
+                    "args": build_training_args(Seq2SeqTrainingArguments, **config),
                 }
                 if eval_dataset:
                     trainer_kwargs["eval_dataset"] = eval_dataset
@@ -5215,6 +5412,8 @@ class UnslothTrainer:
             logger.info(f"The configuration is: {config_args}")
 
             logger.info("Training configuration prepared\n")
+            from unsloth.optimizers.muon import build_training_args
+
             if self.is_audio_vlm and not raw_text_mode:
                 # Audio VLM: raw Dataset, processing_class=processor.tokenizer; image VLM: dict wrapper.
                 train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
@@ -5228,7 +5427,7 @@ class UnslothTrainer:
                     "train_dataset": train_dataset,
                     "processing_class": processing_class,
                     "data_collator": data_collator,
-                    "args": SFTConfig(**config_args),
+                    "args": build_training_args(SFTConfig, **config_args),
                 }
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
@@ -5240,7 +5439,7 @@ class UnslothTrainer:
                     "train_dataset": train_dataset,
                     "processing_class": self.tokenizer,
                     "data_collator": data_collator,
-                    "args": SFTConfig(**config_args),
+                    "args": build_training_args(SFTConfig, **config_args),
                 }
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
@@ -5287,7 +5486,7 @@ class UnslothTrainer:
                         "tokenizer": sft_tokenizer,
                         "train_dataset": dataset["dataset"],
                         "data_collator": data_collator,
-                        "args": DiffusionConfig(**diffusion_args),
+                        "args": build_training_args(DiffusionConfig, **diffusion_args),
                     }
                     if eval_dataset is not None:
                         trainer_kwargs["eval_dataset"] = eval_dataset
@@ -5332,7 +5531,7 @@ class UnslothTrainer:
                         trainer_kwargs["eval_dataset"] = eval_dataset
                     self.trainer = _UnslothCPTTrainer(**trainer_kwargs)
                 else:
-                    sft_args = SFTConfig(**config_args)
+                    sft_args = build_training_args(SFTConfig, **config_args)
                     if raw_text_mode and config_args.get("packing", False):
                         sft_args.packing_strategy = "wrapped"
                         logger.info("Raw-text packing strategy: wrapped\n")
