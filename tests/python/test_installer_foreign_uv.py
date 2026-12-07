@@ -212,7 +212,9 @@ def test_a_copy_left_beside_studio_is_kept_fresh(tmp_path):
 
 def _install_final_check(path: str, env: dict[str, str]) -> subprocess.CompletedProcess:
     check = _between(
-        INSTALL_SH, "# Whatever installed uv above, the one that runs next", "\n_configure_uv_cache"
+        INSTALL_SH,
+        'if [ -n "$_UV_PATH_FOREIGN" ] && ! _uv_is_astral uv; then',
+        "\n_configure_uv_cache",
     )
     script = f"""
 set -e
@@ -277,7 +279,7 @@ done
 def test_studio_uv_dir_is_never_written_to_a_shell_profile():
     persist = _between(
         INSTALL_SH,
-        "# Persist uv's destination too, as astral's installer did",
+        'if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] \\\n',
         "_unsloth_conda_env_active",
     )
     assert '[ "$_UNSLOTH_UV_BIN_DIR" != "${_STUDIO_UV_DIR:-}" ]' in persist
@@ -356,7 +358,7 @@ def _setup_final_guard(
 ) -> dict[str, str]:
     guard = _between(
         SETUP_SH,
-        "# Never hand the rest of setup that other program",
+        '_SETUP_UV_EXE=""\n',
         "# Still on a uv below the floor",
     )
     script = f"""
