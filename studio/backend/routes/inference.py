@@ -6891,7 +6891,6 @@ def _connection_recall_opens_loop(payload, ui_events: bool) -> bool:
 
     if (
         not conversation_recall_allowed()
-        # --disable-tools, tool_choice none or a call budget of 0.
         or _tool_calls_are_disabled(payload)
         or getattr(payload, "tools", None)
         or (getattr(payload, "n", None) or 1) > 1
@@ -32551,7 +32550,6 @@ async def _proxy_to_external_provider(
     codex_studio_tool_loop = studio_tool_loop and provider_type == "openai_codex"
     # The loop relays the same control frames the local routes gate (see UI_STREAM_EVENTS_HEADER).
     _ui_events = _ui_stream_events_enabled(request)
-    # Tools off: an archived thread still gets search_conversation alone, as on GGUF.
     _recall_only_loop = (
         not studio_tool_loop
         and provider_type != "openai_codex"
