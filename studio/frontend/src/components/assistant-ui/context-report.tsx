@@ -4,6 +4,9 @@
 import { Progress } from "@/components/ui/progress";
 import {
   type ContextView,
+  branchSignature,
+  contextBreakdownKey,
+  contextBreakdownScope,
   countContext,
   contextReportBranch,
   deriveContextView,
@@ -55,12 +58,25 @@ const ContextCard: FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   // The report describes the branch it was asked under.
   const branch = useMemo(() => aui.thread().getState().messages, [aui]);
-  const [count, setCount] = useState<Count>({ state: "loading" });
+  const cached = useMemo(() => {
+    const runtime = useChatRuntimeStore.getState();
+    const key = contextBreakdownKey(contextBreakdownScope(runtime), branchSignature(branch));
+    const { breakdown: reuse, breakdownKey } = useContextReportStore.getState();
+    const usage = runtime.contextUsage;
+    const shownTotal = usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? null;
+    const fresh =
+      reuse && breakdownKey === key && reuse.used === shownTotal && reuse.window === runtime.loadedContextLength;
+    return { key, view: fresh ? reuse : null };
+  }, [branch]);
+  const [count, setCount] = useState<Count>(() =>
+    cached.view ? { state: "done", view: cached.view } : { state: "loading" },
+  );
 
   useEffect(() => {
     ref.current?.scrollIntoView({ block: "nearest" });
   }, []);
   useEffect(() => {
+    if (cached.view) return;
     let cancelled = false;
     countContext(
       branch,
@@ -75,6 +91,7 @@ const ContextCard: FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
             counted,
             useChatRuntimeStore.getState().loadedContextLength,
           );
+        if (view) useContextReportStore.getState().setBreakdown(view, cached.key);
         setCount(view ? { state: "done", view } : { state: "error" });
       },
       (error: unknown) => {
@@ -88,7 +105,7 @@ const ContextCard: FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
     return () => {
       cancelled = true;
     };
-  }, [aui, branch, remoteId]);
+  }, [aui, branch, cached, remoteId]);
 
   const summary =
     count.state === "done"

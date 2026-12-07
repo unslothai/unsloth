@@ -602,6 +602,92 @@ def test_symlinked_cache_with_current_blob_reports_no_update():
     )
 
 
+@pytest.mark.parametrize(
+    ("layout", "local_sha", "remote_size", "update_available"),
+    [
+        ("snapshot-file", "OLDsha", 1000, True),
+        ("snapshot-file", "NEWsha", 1000, False),
+        ("blob", "OLDsha", 1000, True),
+        ("blob", "NEWsha", 1000, False),
+        ("snapshot-file", "OLDsha", 2000, False),
+    ],
+)
+def test_no_symlink_cache_offers_same_size_update(
+    monkeypatch, tmp_path, layout, local_sha, remote_size, update_available
+):
+    repo_id = "unsloth/repo-GGUF"
+    name = "model-Q4_K_M.gguf"
+    commit = hashlib.sha1(str(tmp_path).encode()).hexdigest()
+    repo_path = tmp_path / "models--unsloth--repo-GGUF"
+    snap = repo_path / "snapshots" / commit
+    snap.mkdir(parents = True)
+    (repo_path / "blobs").mkdir()
+    payload = b"GGUF" + b"\0" * 996
+    if layout == "blob":
+        blob_path = repo_path / "blobs" / local_sha
+        blob_path.write_bytes(payload)
+        (snap / name).symlink_to(blob_path)
+    else:
+        blob_path = snap / name
+        blob_path.write_bytes(payload)
+    with GV._VARIANT_HASH_LOCK:
+        GV._VARIANT_HASH_CACHE.clear()
+        GV._VARIANT_REQUIREMENT_CACHE.clear()
+        GV._VARIANT_REQUIREMENT_NEG_CACHE.clear()
+    repo_info = SimpleNamespace(
+        repo_id = repo_id,
+        repo_type = "model",
+        repo_path = repo_path,
+        revisions = [
+            SimpleNamespace(
+                commit_hash = commit,
+                files = [
+                    SimpleNamespace(
+                        file_name = name,
+                        file_path = str(snap / name),
+                        blob_path = str(blob_path),
+                        size_on_disk = len(payload),
+                    )
+                ],
+            )
+        ],
+    )
+    variant = SimpleNamespace(
+        filename = name, quant = "Q4_K_M", display_label = None, size_bytes = remote_size
+    )
+    remote = SimpleNamespace(rfilename = name, size = remote_size, lfs = {"sha256": "NEWsha"})
+    monkeypatch.setattr(
+        "utils.hf_cache_settings.get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path),
+    )
+    monkeypatch.setattr(
+        GV, "list_gguf_variants", lambda r, hf_token = None: ([variant], False, [remote])
+    )
+    monkeypatch.setattr(GV, "iter_hf_cache_snapshots", lambda _repo_id, root = None: [snap])
+    monkeypatch.setattr(CI, "all_hf_cache_scans", lambda: [SimpleNamespace(repos = [repo_info])])
+    revisions = []
+
+    def model_info(
+        _self,
+        repo,
+        revision = None,
+        **_kwargs,
+    ):
+        revisions.append(revision)
+        sibling = SimpleNamespace(rfilename = name, size = len(payload), lfs = {"sha256": local_sha})
+        return SimpleNamespace(sha = revision, siblings = [sibling])
+
+    monkeypatch.setattr("huggingface_hub.HfApi.model_info", model_info)
+
+    _call(GV.get_gguf_variants_response(repo_id, offline = True))
+    _call(GV.get_gguf_variants_response(repo_id, prefer_local_cache = True))
+    assert revisions == []
+    for _ in range(2):
+        q4 = _call(GV.get_gguf_variants_response(repo_id)).variants[0]
+        assert q4.update_available is update_available
+    assert len(revisions) == (0 if layout == "blob" else 1)
+
+
 def test_reclaim_replaced_gguf_variant_prunes_old_revision_only(monkeypatch, tmp_path):
     """A verified update prunes old same-variant files; new hash and siblings stay cached."""
     repo_id = "org/repo-GGUF"

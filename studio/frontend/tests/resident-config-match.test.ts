@@ -1447,6 +1447,7 @@ test("a repaired drafter has to reach the backend to be re-checked", () => {
 test("an Auto-mode policy downgrade is not a repair the load can make", () => {
   for (const reason of [
     "drafter_no_vram",
+    "drafter_moe_spill",
     "mla_mtp_disabled",
     "runtime_error",
   ]) {

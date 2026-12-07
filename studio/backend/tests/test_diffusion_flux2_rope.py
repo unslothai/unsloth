@@ -213,6 +213,7 @@ def test_bit_identical_to_stock(shape, layout, freq_dtype):
     ref = stock_rope(x, freqs, sequence_dim = 1)
     assert fr.install(torch.float16, "cuda")
     out = fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    assert not fr._FAILED[0], "the fused kernel fell back to stock"
     assert out.dtype == ref.dtype and out.stride() == ref.stride()
     assert torch.equal(out, ref)
 

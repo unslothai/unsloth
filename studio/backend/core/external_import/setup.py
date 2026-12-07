@@ -1,0 +1,293 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Tools & setup another app keeps beside its chats: global instructions (CLAUDE.md, AGENTS.md, GEMINI.md)
+and MCP servers. Instructions join Unsloth's memory; servers are added turned off, for the user to check."""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+from core import agents_md
+from core.external_import import sources
+
+try:
+    import tomllib  # novermin
+except ImportError:  # Python < 3.11: Codex servers need tomli, else they are skipped.
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ImportError:
+        tomllib = None
+_MAX_CONFIG_BYTES = 4 << 20
+
+
+@dataclass
+class McpServer:
+    name: str
+    address: str
+    headers: dict[str, str] = field(default_factory = dict)
+
+    @property
+    def local(self) -> bool:
+        from core.inference.mcp_client import is_stdio
+        return is_stdio(self.address)
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        if path.stat().st_size > _MAX_CONFIG_BYTES:
+            return {}
+        data = json.loads(path.read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _strings(value) -> dict[str, str]:
+    return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
+
+
+def _server(name: str, spec: dict) -> Optional[McpServer]:
+    from core.inference.mcp_client import join_stdio_command
+
+    url = spec.get("url") or spec.get("httpUrl") or spec.get("serverUrl")
+    if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")):
+        return McpServer(name, url.strip(), _strings(spec.get("headers")))
+    command = spec.get("command")
+    if isinstance(command, list):
+        argv = [str(c) for c in command]
+    elif isinstance(command, str) and command.strip():
+        argv = [
+            command.strip(),
+            *(str(a) for a in spec.get("args") or [] if isinstance(a, (str, int, float))),
+        ]
+    else:
+        return None
+    return McpServer(
+        name, join_stdio_command(argv), _strings(spec.get("env") or spec.get("environment"))
+    )
+
+
+def _from_map(servers) -> list[McpServer]:
+    found = []
+    for name, spec in servers.items() if isinstance(servers, dict) else []:
+        if isinstance(spec, dict) and (server := _server(str(name), spec)):
+            found.append(server)
+    return found
+
+
+def _claude_servers() -> list[McpServer]:
+    home = sources()["claude"].home()
+    # ~/.claude.json sits beside ~/.claude; with CLAUDE_CONFIG_DIR it lives inside that folder.
+    config = (
+        home / ".claude.json" if (home / ".claude.json").is_file() else home.parent / ".claude.json"
+    )
+    return _from_map(_read_json(config).get("mcpServers"))
+
+
+def _codex_servers() -> list[McpServer]:
+    if tomllib is None:
+        return []
+    try:
+        with (sources()["codex"].home() / "config.toml").open("rb") as handle:
+            servers = tomllib.load(handle).get("mcp_servers")
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    found = []
+    for name, spec in servers.items() if isinstance(servers, dict) else []:
+        if not isinstance(spec, dict) or spec.get("enabled") is False:
+            continue
+        spec = {**spec, "headers": spec.get("http_headers")}
+        if server := _server(str(name), spec):
+            found.append(server)
+    return found
+
+
+def _opencode_config() -> Path:
+    config = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
+    return (Path(config) if config else Path.home() / ".config") / "opencode"
+
+
+def _opencode_servers() -> list[McpServer]:
+    found = []
+    for name, spec in (_read_json(_opencode_config() / "opencode.json").get("mcp") or {}).items():
+        if not isinstance(spec, dict) or spec.get("enabled") is False:
+            continue
+        if spec.get("type") == "remote":
+            spec = {"url": spec.get("url"), "headers": spec.get("headers")}
+        if server := _server(str(name), spec):
+            found.append(server)
+    return found
+
+
+def _json_servers(source: str, *relative: str) -> Callable[[], list[McpServer]]:
+    def read() -> list[McpServer]:
+        servers = _read_json(sources()[source].home().joinpath(*relative)).get("mcpServers")
+        if isinstance(servers, dict):
+            servers = {
+                k: v
+                for k, v in servers.items()
+                if not (isinstance(v, dict) and v.get("active") is False)
+            }
+        return _from_map(servers)
+
+    return read
+
+
+def _hermes_servers() -> list[McpServer]:
+    import yaml
+
+    path = sources()["hermes"].home() / "config.yaml"
+    try:
+        if path.stat().st_size > _MAX_CONFIG_BYTES:
+            return []
+        config = yaml.safe_load(path.read_text(encoding = "utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return []
+    servers = config.get("mcp_servers") if isinstance(config, dict) else None
+    return _from_map(
+        {
+            k: v
+            for k, v in servers.items()
+            if isinstance(v, dict) and v.get("enabled", True) is not False and not v.get("disabled")
+        }
+        if isinstance(servers, dict)
+        else None
+    )
+
+
+MCP_READERS: dict[str, Callable[[], list[McpServer]]] = {
+    "claude": _claude_servers,
+    "codex": _codex_servers,
+    "cursor": _json_servers("cursor", "mcp.json"),
+    "gemini": _json_servers("gemini", "settings.json"),
+    "lmstudio": _json_servers("lmstudio", "mcp.json"),
+    "jan": _json_servers("jan", "mcp_config.json"),
+    "opencode": _opencode_servers,
+    "hermes": _hermes_servers,
+}
+
+INSTRUCTION_FILES: dict[str, Callable[[], Path]] = {
+    "claude": lambda: sources()["claude"].home() / "CLAUDE.md",
+    "codex": lambda: sources()["codex"].home() / "AGENTS.md",
+    "gemini": lambda: sources()["gemini"].home() / "GEMINI.md",
+    "opencode": lambda: _opencode_config() / "AGENTS.md",
+}
+
+
+def _label(path: Path) -> str:
+    home = str(Path.home())
+    text = str(path)
+    return "~" + text[len(home) :] if text == home or text.startswith(home + os.sep) else text
+
+
+def _instructions(key: str) -> tuple[Optional[Path], str]:
+    locate = INSTRUCTION_FILES.get(key)
+    path = locate() if locate else None
+    if path is None or not path.is_file():
+        return None, ""
+    try:
+        text = (
+            path.read_bytes()[: agents_md.MAX_AGENTS_MD_BYTES]
+            .decode("utf-8", errors = "ignore")
+            .replace("\r\n", "\n")  # as write_memory stores it, so the dedupe check matches
+            .strip()
+        )
+    except OSError:
+        return None, ""
+    return (path, text) if text else (None, "")
+
+
+def _identity(address: str, headers) -> str:
+    if isinstance(headers, str):
+        try:
+            headers = json.loads(headers)
+        except ValueError:
+            headers = {}
+    return f"{address}\0{json.dumps(headers or {}, sort_keys = True)}"
+
+
+def _known_addresses() -> set[str]:
+    from storage import mcp_servers_db
+    return {
+        _identity(str(row.get("url") or ""), row.get("headers_json"))
+        for row in mcp_servers_db.list_servers()
+    }
+
+
+def has_setup(key: str) -> bool:
+    reader = MCP_READERS.get(key)
+    return _instructions(key)[0] is not None or bool(reader and reader())
+
+
+def preview(key: str) -> dict:
+    path, text = _instructions(key)
+    memory = agents_md.read_memory()
+    reader = MCP_READERS.get(key)
+    servers = reader() if reader else []
+    known = _known_addresses() if servers else set()
+    return {
+        "instructions": {
+            "path": _label(path),
+            "chars": len(text),
+            "imported": text in memory,
+        }
+        if path
+        else None,
+        "mcpServers": [
+            {
+                "name": s.name,
+                "address": s.address if not s.local else s.address.split(" ", 1)[0],
+                "local": s.local,
+                "added": _identity(s.address, s.headers) in known,
+            }
+            for s in servers
+        ],
+    }
+
+
+def import_setup(
+    key: str, *, instructions: bool, mcp_servers: list[str]
+) -> tuple[bool, int, list[str]]:
+    from storage import mcp_servers_db
+
+    warnings: list[str] = []
+    added_instructions = False
+    if instructions:
+        path, text = _instructions(key)
+        memory = agents_md.read_memory().strip()
+        if path and text and text not in memory:
+            label = sources()[key].label
+            merged = f"{memory}\n\n## From {label} ({_label(path)})\n\n{text}" if memory else text
+            try:
+                agents_md.write_memory(merged)
+                added_instructions = True
+            except ValueError as exc:
+                warnings.append(f"Instructions were not added: {exc}")
+    added = 0
+    wanted = set(mcp_servers)
+    reader = MCP_READERS.get(key)
+    known = _known_addresses()
+    for server in reader() if reader and wanted else []:
+        if server.name not in wanted or _identity(server.address, server.headers) in known:
+            continue
+        try:
+            # Off until the user checks it: a local server runs a command on this machine.
+            mcp_servers_db.create_server(
+                id = uuid.uuid4().hex[:16],
+                display_name = server.name,
+                url = server.address,
+                headers_json = json.dumps(server.headers) if server.headers else None,
+                is_enabled = False,
+            )
+        except Exception as exc:
+            warnings.append(f"MCP server {server.name}: {getattr(exc, 'detail', None) or exc}")
+            continue
+        known.add(_identity(server.address, server.headers))
+        added += 1
+    return added_instructions, added, warnings

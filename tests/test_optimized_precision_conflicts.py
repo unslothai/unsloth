@@ -67,22 +67,52 @@ def _loader_utils_functions(
 def _real_function(path, name):
     """One self-contained function compiled from its module's source, so the fixture runs the real code without
     importing the module (unsloth.models._utils pulls in torch). Module-level literal constants the function
-    reads (gguf_packed.GGUF_PACKED_KWARG) come with it."""
+    reads (gguf_packed.GGUF_PACKED_KWARG) come with it, and so do globals built only from standard-library modules
+    (gguf_packed._HUB_OPTIONS, a contextvars.ContextVar since #21326) together with those imports."""
     body = ast.parse(path.read_text(encoding = "utf-8")).body
     node = next(n for n in body if isinstance(n, ast.FunctionDef) and n.name == name)
     reads = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-    constants = [
-        n
-        for n in body
-        if isinstance(n, ast.Assign)
-        and len(n.targets) == 1
-        and isinstance(n.targets[0], ast.Name)
-        and n.targets[0].id in reads
-        and _is_literal(n.value)
-    ]
+    stdlib = _stdlib_imports(body)
+    imports, constants = {}, []
+    for n in body:
+        if not (
+            isinstance(n, ast.Assign)
+            and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name)
+            and n.targets[0].id in reads
+        ):
+            continue
+        if _is_literal(n.value):
+            constants.append(n)
+            continue
+        refs = {r.id for r in ast.walk(n.value) if isinstance(r, ast.Name)}
+        if refs and refs <= stdlib.keys():
+            constants.append(n)
+            imports.update((r, stdlib[r]) for r in refs)
+    imports.update((r, stdlib[r]) for r in reads & stdlib.keys())
     namespace = {}
-    exec(compile(ast.Module([*constants, node], type_ignores = []), str(path), "exec"), namespace)
+    module = ast.Module([*dict.fromkeys(imports.values()), *constants, node], type_ignores = [])
+    exec(compile(module, str(path), "exec"), namespace)
     return namespace[name]
+
+
+def _stdlib_imports(body):
+    """Module-level `import x` / `from x import y` statements of standard-library modules, by bound name."""
+    bound = {}
+    for n in body:
+        if isinstance(n, ast.Import):
+            for alias in n.names:
+                if alias.name.split(".")[0] in sys.stdlib_module_names:
+                    bound[alias.asname or alias.name.split(".")[0]] = ast.Import(names = [alias])
+        elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module:
+            if n.module.split(".")[0] in sys.stdlib_module_names:
+                for alias in n.names:
+                    bound[alias.asname or alias.name] = ast.ImportFrom(
+                        module = n.module, names = [alias], level = 0
+                    )
+    for stmt in bound.values():
+        ast.fix_missing_locations(stmt)
+    return bound
 
 
 def _is_literal(node):
@@ -128,6 +158,38 @@ def _closure(roots, defined):
                 wanted.add(node.id)
                 pending.append(defined[node.id])
     return [node for name, node in defined.items() if name in wanted]
+
+
+def _no_gguf_file_dense_switch(model_name, kwargs, **_):
+    assert not kwargs.get(
+        "gguf_file"
+    ), "a gguf_file case needs the real gguf_dense_load_goes_packed"
+    return False
+
+
+def _released_inkling2_repos():
+    """inkling2_default_load._INKLING2_RELEASED's keys, read from source: the module imports torch-backed helpers."""
+    path = Path(__file__).resolve().parents[1] / "unsloth/models/inkling2_default_load.py"
+    for node in ast.parse(path.read_text(encoding = "utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "_INKLING2_RELEASED"
+        ):
+            return set(ast.literal_eval(node.value))
+    raise AssertionError("_INKLING2_RELEASED moved out of inkling2_default_load.py")
+
+
+def _not_inkling2_default_load(
+    model_name,
+    load_in_4bit,
+    load_in_16bit = False,
+    **_,
+):
+    # #21689: the default precision pick changes only a released Inkling 2 repo; every other model keeps its flags.
+    key = str(model_name).strip().rstrip("/").lower()
+    assert key not in _released_inkling2_repos(), "an Inkling 2 case needs the real resolver"
+    return load_in_4bit, load_in_16bit
 
 
 @pytest.fixture
@@ -201,6 +263,11 @@ def loader():
         check_gguf_packed_request = _real_function(
             path.parent / "gguf_packed.py", "check_gguf_packed_request"
         ),
+        # #21593: the host-RAM switch to packed returns False without a gguf_file, and no case passes one.
+        gguf_dense_load_goes_packed = _no_gguf_file_dense_switch,
+        resolve_inkling2_default_load = _not_inkling2_default_load,
+        # Only a packed Inkling 2 pick re-pins the map, and the resolver above never picks.
+        inkling2_default_load_device_map = lambda device_map: device_map,
     )
     # #19947: from_pretrained imports its GGUF checks from unsloth/_gguf_load.py. That module needs only the stdlib,
     # so the fixture loads all of it (helpers added there later included) instead of stubbing one name at a time.

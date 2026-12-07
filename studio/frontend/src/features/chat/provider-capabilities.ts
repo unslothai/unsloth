@@ -778,6 +778,9 @@ const OPENAI_RESPONSES_FIXED_SAMPLING_MODEL =
 // Mirrors _GEMINI_RESTRICTED_GENERATION in external_provider.py (#18726).
 const GEMINI_RESTRICTED_GENERATION_MODEL =
   /^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
+// Mirrors _GEMINI_NO_PRESENCE_PENALTY in external_provider.py.
+const GEMINI_NO_PRESENCE_PENALTY_MODEL =
+  /^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
 
 export function getProviderCapabilities(
   providerType: string | null | undefined,
@@ -811,7 +814,7 @@ export function getProviderCapabilities(
   }
   if (
     providerType === "gemini" &&
-    GEMINI_RESTRICTED_GENERATION_MODEL.test(modelId?.trim().toLowerCase() ?? "")
+    GEMINI_NO_PRESENCE_PENALTY_MODEL.test(modelId?.trim().toLowerCase() ?? "")
   ) {
     return { ...PROVIDER_CAPABILITIES.gemini, presencePenalty: false };
   }

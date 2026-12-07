@@ -805,7 +805,7 @@ export function Q4nxConvertCard({
       <div
         data-q4nx-list=""
         data-testid="q4nx-source-list"
-        className="model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto scroll-py-1.5 pl-0.5"
+        className="model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5"
       >
         <div className="model-list-gutter pb-4">
           <ListLabel>{source === "hub" ? "Hugging Face" : "On device"}</ListLabel>

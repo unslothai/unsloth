@@ -581,7 +581,7 @@ export function AudioPage({
     if (busy === "generating") setAnnouncement("");
   }, [busy]);
 
-  const speakConnection = useSpeakConnection();
+  const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
     mode === "speak" && ttsWorkflow === "speak"
       ? speakConnection.connection

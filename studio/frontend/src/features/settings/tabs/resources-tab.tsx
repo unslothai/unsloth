@@ -282,9 +282,7 @@ interface GpuTorchMismatch {
   reason?: string;
   torch_version?: string | null;
   physical_count?: number;
-  /** An AMD device node this account cannot open, and the command that opens it. */
   permission_hint?: string | null;
-  /** The closed node fully explains a ROCm wheel, so the reinstall advice is wrong. */
   permission_hint_only?: boolean;
 }
 

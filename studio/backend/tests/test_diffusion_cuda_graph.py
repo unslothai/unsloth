@@ -1095,6 +1095,8 @@ def test_stats_and_describe_are_json_safe(stub_torch):
         "capture_error": None,
         "eager_ms": None,
         "replay_ms": None,
+        "compile_eager": 0,
+        "compile_verdicts": [],
     }
     assert json.loads(json.dumps(aggregate)) == aggregate
 

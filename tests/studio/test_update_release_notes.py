@@ -217,15 +217,27 @@ _TS_ALIAS = re.compile(r'"@/lib/([a-z-]+)"')
 _TS_RUNNER = """
 import { resolveReleaseBodyLinks } from "./release-body-links.ts";
 import { releaseNotesPreview } from "./release-notes-preview.ts";
+import { codeSpans } from "./markdown-code-spans.ts";
+import { EMPTY_LIST_STATE, openLists } from "./markdown-list-columns.ts";
 
 const chunks: Buffer[] = [];
 process.stdin.on("data", (chunk: Buffer) => chunks.push(chunk));
 process.stdin.on("end", () => {
   const markdown = Buffer.concat(chunks).toString("utf8");
+  const kind = process.argv[2];
+  // The scanner kinds take a JSON array of lines, so the backend can be compared line by line.
+  const lines = (): string[] => JSON.parse(markdown);
   const result =
-    process.argv[2] === "links"
+    kind === "links"
       ? resolveReleaseBodyLinks(markdown)
-      : releaseNotesPreview(markdown);
+      : kind === "codeSpans"
+        ? lines().map((line) => codeSpans(line).map(({ start, end }) => [start, end]))
+        : kind === "openLists"
+          ? lines().map((line) => {
+              const state = openLists(line, EMPTY_LIST_STATE, false);
+              return [state.columns, state.emptyItem];
+            })
+          : releaseNotesPreview(markdown);
   process.stdout.write(JSON.stringify(result));
 });
 """
@@ -1510,6 +1522,91 @@ def test_code_span_closers_ignore_backslashes():
     ]
     assert len(calls) == 1, f"only an opener can be escaped, called at {calls}"
     assert '!== "`" || escaped(' in calls[0]
+
+
+def test_backend_code_span_closers_ignore_backslashes(notes_module):
+    """The backend twin of the rule above. A Windows path ending in a backslash closes its own span
+    instead of reaching the next one, and an escaped first tick still lets the rest of its run open."""
+    line = "Install to `C:\\Unsloth\\` then run `unsloth`."
+    assert notes_module._code_span_ranges(line) == [(11, 24), (34, 43)]
+    assert notes_module._code_span_ranges("\\``x`") == [(2, 5)]
+    # The backslash is literal inside the span, so `<!--` after it is code, not a comment.
+    heading = "Use `x\\` and `<!--` here.\n---\n"
+    titles = [
+        e.title for e in notes_module.scan_blocks(heading) if isinstance(e, notes_module.Heading)
+    ]
+    assert titles == ["Use `x\\` and `<!--` here."]
+
+
+# Generated sections main hides, written under nested list items; they must stay hidden.
+_STILL_HIDDEN = [
+    "- - item\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
+    "- - item\n\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
+    "\n\\~~~\n1. -    ~~~    \n## What's Changed\ngenerated",
+    "- - \t\n  ```x\nWhat's Changed\n---\n\ngenerated",
+    "- -\n\n      code\nWhat's Changed\n---\n\ngenerated",
+    "- - ~~~\n\n      code\nWhat's Changed\n---\n\ngenerated",
+    "- -\tx\n\n        code\nWhat's Changed\n---\n\ngenerated",
+]
+
+
+@pytest.mark.parametrize("body", _STILL_HIDDEN)
+def test_nested_items_keep_generated_sections_hidden(notes_module, run_scanner, body):
+    assert "generated" not in notes_module.strip_release_body(body)
+    assert "generated" not in json.dumps(run_scanner("preview", body))
+
+
+def test_a_fence_in_an_item_does_not_hide_the_prose_after_it(notes_module):
+    """The closer is as indented as its opener, so `What's Changed` is item text, not a heading."""
+    body = "- item\n    ~~~\n    code\n    ~~~\n    prose\nWhat's Changed\n---\n\nannouncement"
+    assert notes_module.strip_release_body(body) == body
+
+
+# Lines the backend and frontend scanners once read differently; they must classify alike.
+_PARITY_SPAN_LINES = [
+    "Install to `C:\\Unsloth\\` then run `unsloth`.",
+    "`\\`",
+    "`\\``",
+    "\\``x`",
+    "``a\\``b``",
+    "`a` \\`b` `c`",
+    "\\\\`code`",
+    "plain `code` and ``more`` text",
+]
+# Only the frontend nests markers that share a line, so these hold one marker each.
+_PARITY_LIST_LINES = [
+    "- item",
+    "    - code",
+    "\t- tab",
+    "1)  x",
+    "-     padded",
+    "- * * *",
+    "- - - -",
+    "\u0661. x",
+    "- \u0661. x",
+    "-\tx",
+    "-\t x",
+]
+
+
+def test_backend_code_spans_match_the_frontend(notes_module, run_scanner):
+    """`markdown-code-spans.ts` is the reference; the backend reads every line the same way."""
+    expected = run_scanner("codeSpans", json.dumps(_PARITY_SPAN_LINES))
+    actual = [
+        [list(span) for span in notes_module._code_span_ranges(line)] for line in _PARITY_SPAN_LINES
+    ]
+    assert actual == expected
+
+
+def test_backend_list_columns_match_the_frontend(notes_module, run_scanner):
+    """`markdown-list-columns.ts` ports `_open_lists`, so both open the same items on these lines."""
+    expected = run_scanner("openLists", json.dumps(_PARITY_LIST_LINES))
+    empty = notes_module._ListState()
+    actual = [
+        [list(state.columns), state.empty_item]
+        for state in (notes_module._open_lists(line, empty, False) for line in _PARITY_LIST_LINES)
+    ]
+    assert actual == expected
 
 
 # Desktop card's height is a fixed part plus a font-scaled part; the action row wraps at 20px.

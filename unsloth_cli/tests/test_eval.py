@@ -192,6 +192,7 @@ def test_csv_missing_values_across_reader_chunks(tmp_path):
     assert docs[0] == {"question": "001", "answer": "NA", "id": 1}
     assert docs[-1] == {"question": None, "answer": None, "id": None}
     assert task.process_results(docs[-1], [""])["exact_match"] == 0.0
+    assert task.process_results(docs[-1], ["None"])["exact_match"] == 0.0
 
 
 def _score_generation(tmp_path, rows, generation):
@@ -235,6 +236,8 @@ def _score_generation(tmp_path, rows, generation):
         ([], "[]", 1.0),
         ([["red"], [None]], "[None]", 0.0),
         ([[], [None]], "[[], [None]]", 1.0),
+        (None, "None", 0.0),
+        (None, "", 0.0),
     ],
 )
 def test_local_dataset_scores_multiline_answers(tmp_path, answer, generation, score):
@@ -966,6 +969,7 @@ def test_dataset_answers_are_generated_whole(env, tmp_path, monkeypatch, suffix,
         ("Read " * 400, ["a", "word " * 300], False, 112),
         ("", ["ok", "word " * 600], False, 511),
         ("Read " * 400, "word " * 300, True, 316),
+        ("Read " * 500, None, False, 12),
     ],
 )
 def test_dataset_budget_values(tmp_path, question, answer, seq2seq, expected):

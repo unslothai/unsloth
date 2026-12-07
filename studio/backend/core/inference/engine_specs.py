@@ -78,6 +78,10 @@ class ServerEngine:
     def ready(self, health: Any, get: Callable[[str], Any]) -> bool:
         return True
 
+    def owns_listener(self, workdir: Path, port: int) -> bool:
+        """True when this load's launcher recorded the process listening on port (it outlived the launcher)."""
+        return False
+
     def count_tokens(self, post: Callable[[str, dict], Any], model: str, body: dict) -> int:
         raise RuntimeError("Exact prompt token counting is unavailable for this engine.")
 

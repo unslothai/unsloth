@@ -474,3 +474,11 @@ def test_rocm_compiles_flex_with_static_shapes(fx, monkeypatch):
         monkeypatch.setattr(fx, "_COMPILED_FLEX", None)
         fx._flex_function(torch.device("cuda", 0))
         assert calls[-1]["dynamic"] is expected
+
+
+def test_mask_interface_is_marked_eager_for_compiled_builders(fx):
+    # unsloth_zoo's compiled create_*_mask call transformers' uncompiled builder for a marked interface, so the
+    # torch.compiler.disable'd BlockMask builder below it no longer splits their graphs.
+    from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
+    fx._register()
+    assert ALL_MASK_ATTENTION_FUNCTIONS[fx.ATTN_KEY]._unsloth_eager_mask_builder is True

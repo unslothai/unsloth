@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan2.2-TI2V-5B pins inductor's reduction-config filter on gfx1151 (Strix Halo), so one seed renders one clip in
-every fresh Studio process there.
+"""Wan2.2-TI2V-5B pins inductor's reduction-config filter on every arch, so one seed renders one clip in every fresh
+Studio process.
 
 Two reduction kernels of its compiled block get an R0_BLOCK 2048 and a 4096 config that sum in different orders, and
 a cold-cache process benchmarked them on near-equal timings: fresh gfx1151 processes rendered one seed into up to four
-clips (the frames matched exactly the two kernels' picks). With the filter every process matched bitwise. The opt-in is keyed on
-the ROCm gfx name, so NVIDIA (already bit-exact) and other AMD archs keep inductor's pick."""
+clips (the frames matched exactly the two kernels' picks), and on an L4 (sm89) a fresh Studio home's first render
+differed from another fresh home's at step 0 while a kept home (its inductor cache) repeated. With the filter every
+process matched bitwise."""
 
 from __future__ import annotations
 
@@ -66,16 +67,18 @@ def test_wan_ti2v_5b_pins_the_filter_on_gfx1151(monkeypatch):
 
 
 @pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942", "gfx90a"])
-def test_wan_ti2v_5b_keeps_inductor_pick_on_other_amd_archs(monkeypatch, arch):
+def test_wan_ti2v_5b_pins_the_filter_on_other_amd_archs(monkeypatch, arch):
     _on_rocm(monkeypatch, arch)
-    assert cc.family_filters_reductions(_family(_WAN)) is False
+    assert cc.family_filters_reductions(_family(_WAN)) is True
 
 
 @pytest.mark.parametrize("cap", [(7, 5), (8, 0), (8, 9), (9, 0), (10, 0), (12, 0), None])
-def test_wan_ti2v_5b_keeps_inductor_pick_on_nvidia(monkeypatch, cap):
+def test_wan_ti2v_5b_pins_the_filter_on_nvidia(monkeypatch, cap):
     monkeypatch.setattr(cc, "_device_capability", lambda: cap)
     monkeypatch.setattr(cc, "_rocm_gfx_arch", lambda: None, raising = False)
-    assert cc.family_filters_reductions(_family(_WAN)) is False
+    fam = _family(_WAN)
+    assert cc.family_filters_reductions(fam) is True
+    assert _filter_reaching_compile(monkeypatch, fam) is True
 
 
 def test_cuda_arch_lists_never_match_a_rocm_device(monkeypatch):
@@ -124,4 +127,5 @@ def test_unreadable_rocm_device_pins_nothing(monkeypatch):
         raise RuntimeError("no device")
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", boom)
-    assert cc.family_filters_reductions(_family(_WAN)) is False
+    fam = types.SimpleNamespace(filter_reduction_configs_archs = ("gfx1151",))
+    assert cc.family_filters_reductions(fam) is False

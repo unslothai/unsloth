@@ -306,11 +306,26 @@ def _strike_and_respawn(backend, intent):
     return first, first_mask, respawn, mask
 
 
+def test_auto_spreads_onto_both_cards_to_keep_a_dspark_sidecar(tmp_path, monkeypatch):
+    backend, gguf = _two_card_backend(tmp_path, monkeypatch, weights_mib = 17_000)
+    intent = GgufLoadIntent(
+        gguf_path = str(gguf),
+        model_identifier = "test",
+        n_ctx = 0,
+        dspark_draft_path = h.sidecar(tmp_path),
+    )
+    first, first_mask = _spawn(backend, intent)
+    assert first_mask == "0,1"
+    assert h.last(first, "--spec-type") == "draft-dspark"
+    assert _ctx(first) >= llama_cpp._FAST_MTP_MIN_CTX
+
+
 @pytest.mark.parametrize("speculative_type", [None, "dspark"], ids = ["auto", "forced-dspark"])
 def test_oom_respawn_adds_no_drafter_the_crashed_load_lacked(
     tmp_path, monkeypatch, speculative_type
 ):
-    # Auto must not add the drafter the one-card load dropped; a user-chosen one stays.
+    # Auto must not add the drafter the one-card load dropped; a user-chosen one stays. A floor above what two cards keep makes Auto drop the sidecar.
+    monkeypatch.setattr(llama_cpp, "_FAST_MTP_MIN_CTX", 1 << 21)
     backend, gguf = _two_card_backend(tmp_path, monkeypatch, weights_mib = 17_000)
     intent = GgufLoadIntent(
         gguf_path = str(gguf),

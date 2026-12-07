@@ -703,6 +703,28 @@ def test_reuse_repins_a_folder_recreated_at_the_same_path(env, monkeypatch):
     assert again.workingFolderStatus == "ok"
 
 
+def test_reuse_refreshes_the_device_identity_after_a_remount(env, monkeypatch):
+    from routes import chat_history
+
+    for module in (chat_history, studio_db):
+        monkeypatch.setattr(module, "project_working_folder_stable_identity", lambda *_: "fsid:1:2")
+    _create(env, monkeypatch, "p2", True)
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder_identity = '9:9', "
+            "working_folder_stable_identity = '9:9|fsid:1:2' WHERE id = 'p2'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert studio_db.get_chat_project("p2")["workingFolderStableIdentity"] == "fsid:1:2"
+    again = _create(env, monkeypatch, "p3", True)
+    assert again.id == "p2"
+    device, inode = _identity(env.repo)
+    assert studio_db.get_chat_project("p2")["workingFolderIdentity"] == f"{device}:{inode}"
+
+
 def test_reuse_still_requires_the_owner(env, monkeypatch):
     from routes import chat_history
 

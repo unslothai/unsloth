@@ -175,6 +175,44 @@ export function matchesRecommended(
   return format !== null && checkpointQuantFormats.includes(format);
 }
 
+/** MLX weights named for their quant (UD-MLX-NVFP4) run only on an MLX host, never as an NVFP4 checkpoint. */
+export function runsRecommendedFormat(
+  result: {
+    id: string;
+    isGguf: boolean;
+    quantMethod?: string;
+    tags?: readonly string[];
+    libraryName?: string | null;
+  },
+  checkpointQuantFormats: readonly string[],
+  runsMlx: boolean,
+  loadsCpuCheckpoints = false,
+): boolean {
+  if (!result.isGguf && isMlxId(result.id, hasMlxCardTag(result))) {
+    return runsMlx;
+  }
+  return (
+    matchesRecommended(result, checkpointQuantFormats) ||
+    (loadsCpuCheckpoints && !result.isGguf && loadsOnTorchCpu(result))
+  );
+}
+
+const BNB_NAME = /(?:^|[-_/.])bnb(?:[-_/.]|$)/i;
+
+export function loadsOnTorchCpu(result: {
+  id: string;
+  isGguf: boolean;
+  quantMethod?: string;
+}): boolean {
+  const method = result.quantMethod?.toLowerCase() ?? "";
+  if (BNB_NAME.test(result.id) || method === "bitsandbytes") return true;
+  return (
+    checkpointQuantFormat(result) === null &&
+    !OTHER_QUANT_NAME.test(result.id) &&
+    !OTHER_QUANT_METHOD.has(method)
+  );
+}
+
 /** Recommended for an image / video model: also full-precision checkpoints, since diffusers repos are the main way to run them. */
 export function matchesRecommendedDiffusion(
   result: { id: string; isGguf: boolean; quantMethod?: string },
@@ -186,8 +224,8 @@ export function matchesRecommendedDiffusion(
   );
 }
 
-// Recommended browsing lists every GGUF but only checkpoints with more than this many likes.
-export const MIN_RECOMMENDED_CHECKPOINT_LIKES = 30;
+// Unsloth's own non-GGUF uploads only; other publishers' are already ranked by trending.
+export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
 export function hasRecommendedCheckpointLikes(result: {
   id: string;
@@ -200,7 +238,11 @@ export function hasRecommendedCheckpointLikes(result: {
     isGgufLike(result.id) ||
     (result.isGguf &&
       !result.tags?.some((tag) => tag.toLowerCase() === "safetensors"));
-  return isGgufRepo || (result.likes ?? 0) > MIN_RECOMMENDED_CHECKPOINT_LIKES;
+  return (
+    isGgufRepo ||
+    !result.id.toLowerCase().startsWith("unsloth/") ||
+    (result.likes ?? 0) >= MIN_UNSLOTH_CHECKPOINT_LIKES
+  );
 }
 
 // Inference-only quant formats Unsloth cannot fine-tune. Matched on the repo

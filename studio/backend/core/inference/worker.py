@@ -1012,6 +1012,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "accepts_multiple_images": _tpl_info.get("accepts_multiple_images"),
                         # The body a text render installs at generate time, when the model is mapped.
                         "mapped_template": _mapped_tpl,
+                        "renderer_reasoning": _tpl_info.get("renderer_reasoning"),
                     }
             except Exception as _tpl_exc:
                 logger.warning("chat_template_info forward failed: %s", _tpl_exc)

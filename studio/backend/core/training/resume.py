@@ -255,6 +255,25 @@ def _has_model_state(path: Path) -> bool:
 _RANK_STATE_DIRS = ("unsloth_tp", "unsloth_ep")
 
 
+# tp_native.RANK_INVENTORY
+_RANK_INVENTORY = "ranks.json"
+
+
+def _inventory(path: Path) -> Optional[dict]:
+    """The JSON object at `path`; None when absent. An unreadable one reads as {} (an incomplete checkpoint)."""
+    try:
+        raw = path.read_text(encoding = "utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError):
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _has_rank_optimizer_state(path: Path) -> bool:
     for name in _RANK_STATE_DIRS:
         directory = path / name
@@ -262,7 +281,15 @@ def _has_rank_optimizer_state(path: Path) -> bool:
             files = sorted(p.name for p in directory.iterdir() if p.name.endswith(".pt"))
         except OSError:
             continue
-        if files and files == [f"rank{i:05d}.pt" for i in range(len(files))]:
+        inventory = _inventory(directory / _RANK_INVENTORY)
+        if inventory is not None:
+            world = inventory.get("world")
+            if not isinstance(world, int) or isinstance(world, bool) or world < 1:
+                continue
+            expected = [f"rank{i:05d}.pt" for i in range(world)]
+        else:
+            expected = [f"rank{i:05d}.pt" for i in range(len(files))]
+        if files and files == expected:
             if all(_valid_state_file(directory / f) for f in files):
                 return True
     return False
@@ -272,12 +299,32 @@ def _has_rank_optimizer_state(path: Path) -> bool:
 _DCP_OPTIMIZER_DIR = "optimizer_dcp"
 
 
+# fsdp2_native.DCP_INVENTORY
+_DCP_INVENTORY = "unsloth_dcp_files.json"
+
+
 def _is_dcp_dir(path: Path) -> bool:
     try:
         metadata = path / ".metadata"
-        return path.is_dir() and metadata.is_file() and metadata.stat().st_size > 0
+        if not (path.is_dir() and metadata.is_file() and metadata.stat().st_size > 0):
+            return False
     except OSError:
         return False
+    inventory = _inventory(path / _DCP_INVENTORY)
+    if inventory is None:
+        return True  # written before the inventory existed
+    files = inventory.get("files")
+    if not isinstance(files, dict) or not files:
+        return False
+    for name, size in files.items():
+        if not isinstance(name, str) or Path(name).name != name or not isinstance(size, int):
+            return False
+        try:
+            if (path / name).stat().st_size != size:
+                return False
+        except OSError:
+            return False
+    return True
 
 
 def _has_dcp_optimizer_state(path: Path) -> bool:

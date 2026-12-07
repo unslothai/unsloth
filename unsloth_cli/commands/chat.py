@@ -484,7 +484,7 @@ def chat(
         while True:
             if should_print:
                 try:
-                    user = input(you_prompt).strip()
+                    user = input(you_prompt)
                 except (EOFError, KeyboardInterrupt):
                     if should_print:
                         console.print()
@@ -508,7 +508,8 @@ def chat(
                     raise typer.Exit(code = 1)
             if not turn:
                 continue
-            user = str(turn.get("text", "")).strip()
+            text = str(turn.get("text", ""))
+            user = text.strip()
 
             if not user:
                 continue
@@ -570,7 +571,7 @@ def chat(
                     console.print(_HELP, style = "bright_black")
                 continue
 
-            messages.append(user_turn(user, pending_images))
+            messages.append(user_turn(text, pending_images))
             sent_images, pending_images = pending_images, []
 
             try:

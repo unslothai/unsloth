@@ -3124,6 +3124,22 @@ def test_a_task_can_post_into_an_existing_chat(client):
     assert cleared["threadId"] is None
 
 
+def test_a_task_whose_chat_was_deleted_no_longer_shows_one(client):
+    make_chat()
+    make_chat("chat-2")
+    gone = create(client, threadId = "chat-1").json()
+    kept = create(client, threadId = "chat-2").json()
+    studio_db.delete_chat_threads(["chat-1"])
+
+    listed = {
+        task["id"]: task["threadId"] for task in client.get("/api/scheduled-tasks").json()["tasks"]
+    }
+    assert listed == {gone["id"]: None, kept["id"]: "chat-2"}
+    assert client.get(f"/api/scheduled-tasks/{gone['id']}").json()["threadId"] is None
+    renamed = client.patch(f"/api/scheduled-tasks/{gone['id']}", json = {"title": "Renamed"}).json()
+    assert renamed["threadId"] is None
+
+
 def test_a_run_answers_in_its_chat_after_the_last_message(monkeypatch):
     make_chat()
     task, run = claim_manual_run(threadId = "chat-1", archiveSuccessful = True)
@@ -3190,6 +3206,55 @@ def test_a_run_in_a_chat_keeps_that_chats_system_prompt(monkeypatch):
 
     assert producer.payload.messages[0].content == (
         "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_a_run_in_a_chat_reads_the_current_global_system_prompt_where_chat_does(monkeypatch):
+    from utils.device_sync_settings import update_client_preferences
+
+    make_chat()
+    _project_with("Be brief.")
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": {"systemPrompt": "Always answer in French."},
+        }
+    )
+    update_client_preferences(
+        {
+            "globalSystemPrompt": {
+                "systemPrompt": " Use UK English. Team {{team}}, {{ $date }}. ",
+                "systemVariables": '{"team": "Ops"}',
+            }
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T20:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "Asia/Tokyo"}, db.now_ms())
+    producer = FakeProducer(completion("Fait."))
+    task = make_task(threadId = "chat-1", projectId = "proj-1", timezone = "Asia/Tokyo")
+
+    generate(monkeypatch, producer, task = task)
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Use UK English. Team Ops, 2026-10-15.\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+    update_client_preferences(
+        {"globalSystemPrompt": {"systemPrompt": "Use metric units.", "systemVariables": ""}}
+    )
+    generate(monkeypatch, producer, task = task)
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Use metric units.\n\n"
         "Always answer in French.\n\n" + note
     )
 

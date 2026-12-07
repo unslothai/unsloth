@@ -82,3 +82,27 @@ def test_dcp_optimizer_still_needs_model_and_scheduler(tmp_path):
     _dcp_save(checkpoint / "optimizer_dcp")
     (checkpoint / "scheduler.pt").unlink()
     assert not resume.is_resume_checkpoint_valid(checkpoint)
+
+
+def _write_inventory(directory: Path):
+    files = {p.name: p.stat().st_size for p in directory.iterdir() if p.name != ".metadata"}
+    (directory / "unsloth_dcp_files.json").write_text(json.dumps({"files": files}))
+    return files
+
+
+def test_dcp_optimizer_that_lost_a_shard_is_refused(tmp_path):
+    checkpoint = _checkpoint(tmp_path)
+    _dcp_save(checkpoint / "optimizer_dcp")
+    files = _write_inventory(checkpoint / "optimizer_dcp")
+    assert resume.is_resume_checkpoint_valid(checkpoint)
+    (checkpoint / "optimizer_dcp" / next(n for n in files if n.endswith(".distcp"))).unlink()
+    assert not resume.is_resume_checkpoint_valid(checkpoint)
+
+
+def test_dcp_optimizer_with_a_truncated_shard_is_refused(tmp_path):
+    checkpoint = _checkpoint(tmp_path)
+    _dcp_save(checkpoint / "optimizer_dcp")
+    files = _write_inventory(checkpoint / "optimizer_dcp")
+    shard = checkpoint / "optimizer_dcp" / next(n for n in files if n.endswith(".distcp"))
+    shard.write_bytes(shard.read_bytes()[:-1])
+    assert not resume.is_resume_checkpoint_valid(checkpoint)

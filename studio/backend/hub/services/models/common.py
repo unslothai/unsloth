@@ -478,6 +478,12 @@ def _local_path_can_chat(path: str | Path, base_model: Optional[str] = None) -> 
 LOCAL_DELETE_SOURCES = frozenset({"models_dir", "lmstudio", "custom", "ollama", "hermes", "omlx"})
 
 
+def _nested_training_gguf(folder: Path) -> Optional[str]:
+    from utils.models.model_config import _main_gguf_rel_files, _pick_best_gguf, detect_gguf_model
+    best = _pick_best_gguf(_main_gguf_rel_files(folder))
+    return detect_gguf_model(str(folder / best), model_root = str(folder)) if best else None
+
+
 def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
     from utils.models.gguf_training import gguf_training_block_reason
     from utils.models.model_config import detect_gguf_model
@@ -487,6 +493,8 @@ def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
         path = Path(gguf_path)
         # The row's own folder is the root: no custom-folder registry lookup while listing.
         found = str(path) if path.is_file() else detect_gguf_model(str(path), model_root = str(path))
+        if not found and path.is_dir():
+            found = _nested_training_gguf(path)
         # Never open a cloud placeholder: reading its header recalls the whole file.
         if not found or not file_contents_available_locally(found):
             return "This GGUF could not be read."

@@ -43,6 +43,7 @@ class SkillRecord(BaseModel):
     compatibility: Optional[str] = None
     metadata: Optional[dict[str, str]] = None
     allowed_tools: Optional[str] = None
+    user_invocable: Optional[bool] = None
     path: Optional[str] = None
 
 

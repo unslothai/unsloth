@@ -21,6 +21,7 @@ const CHOSEN_LABELS: Record<string, string> = {
   companion_split: "Text encoder / VAE on a second card",
   layer_split: "Denoiser split across cards",
   cfg_replica: "Guidance pass on a second card",
+  tensor_parallel: "Denoiser tensor parallel across cards",
   one_card: "One card",
   offload: "One card with offload",
 };

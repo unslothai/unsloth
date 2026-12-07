@@ -1456,7 +1456,8 @@ def _build_sft_trainer(
                     for m in live
                 ]
                 optim = config.get("optim", "adamw_8bit") or "adamw_8bit"
-                if optim == "adamw_8bit":
+                # adamw_bnb_8bit is the same optimizer as adamw_8bit (Studio relabels it).
+                if optim in ("adamw_8bit", "adamw_bnb_8bit"):
                     import bitsandbytes as bnb
                     self.optimizer = bnb.optim.AdamW8bit(groups)
                 elif optim == "adamw_4bit_unsloth":

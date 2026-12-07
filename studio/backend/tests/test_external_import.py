@@ -5,6 +5,7 @@ import base64
 import dataclasses
 import gc
 import json
+import os
 import weakref
 from pathlib import Path
 
@@ -197,21 +198,21 @@ def isolated_project_workspaces(tmp_path, monkeypatch):
 @pytest.fixture
 def codex_home(tmp_path, monkeypatch):
     home = tmp_path / "codex"
-    monkeypatch.setenv(codex.SOURCE.home_env, str(home))
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def claude_home(tmp_path, monkeypatch):
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def cursor_home(tmp_path, monkeypatch):
     home = tmp_path / "cursor"
-    monkeypatch.setenv(cursor.SOURCE.home_env, str(home))
+    monkeypatch.setenv(cursor.SOURCE.home_env[0], str(home))
     return home
 
 
@@ -879,7 +880,7 @@ def test_codex_groups_by_cwd_and_skips_subagents(codex_home, monkeypatch):
     projects = {p.name: sorted(s.name for s in p.sessions) for p in codex.list_projects(codex_home)}
     assert projects == {
         "app": ["rollout-2026-09-22T12-00-00-a.jsonl", "rollout-2026-09-22T12-00-00-b.jsonl"],
-        "srv-api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
+        "/srv/api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
     }
 
 
@@ -1375,6 +1376,112 @@ def test_codex_reads_archived_rollouts_once(codex_home):
         "rollout-2026-09-22T12-00-00-a.jsonl",
         "rollout-2026-09-22T12-00-00-b.jsonl",
     ]
+
+
+def test_codex_finds_chats_unsloth_start_persisted(client, codex_home):
+    from utils.paths import auth_root
+
+    managed = auth_root() / "agents" / "codex"
+    _rollout(codex_home, sid = "mine")
+    _rollout(managed, cwd = "/Users/me/other", sid = "launched")
+    _rollout(managed, sid = "mine")
+
+    assert client.get("/api/import/codex/status").json()["available"] is True
+    body = client.post("/api/import/codex").json()
+    assert (body["projects"], body["chats"], body["new_chats"]) == (2, 2, 2)
+    assert {t["id"] for t in studio_db.list_chat_threads()} == {
+        thread_id_for(codex.SOURCE, "mine"),
+        thread_id_for(codex.SOURCE, "launched"),
+    }
+    again = client.post("/api/import/codex").json()
+    assert (again["chats"], again["new_chats"], again["messages"]) == (2, 0, 0)
+
+
+def test_codex_home_pointing_at_the_managed_home_counts_once(client, monkeypatch):
+    from utils.paths import auth_root
+
+    managed = auth_root() / "agents" / "codex"
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(managed))
+    _rollout(managed, sid = "launched")
+
+    assert client.get("/api/import/codex/status").json() == {"available": True, "chats": 1}
+    assert client.post("/api/import/codex").json()["chats"] == 1
+
+
+def test_codex_without_a_managed_home_lists_only_the_default_home(codex_home):
+    _rollout(codex_home, sid = "mine")
+    listed = []
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listed.append(home) or codex.SOURCE.list_projects(home),
+    )
+
+    assert run_import(source).new_chats == 1
+    assert listed == [codex_home]
+
+
+def _longer_rollout(home, mtime):
+    path = _rollout(home, sid = "mine")
+    _append(
+        path,
+        [
+            x_line("event_msg", {"type": "user_message", "message": "One more"}),
+            x_line(
+                "response_item",
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "One more"}],
+                },
+            ),
+        ],
+    )
+    os.utime(path, (mtime, mtime))
+
+
+@pytest.mark.parametrize("newer", ["managed", "default"])
+def test_codex_thread_in_both_homes_imports_the_newer_copy(codex_home, newer):
+    from utils.paths import auth_root
+
+    homes = {"managed": auth_root() / "agents" / "codex", "default": codex_home}
+    older = homes["default" if newer == "managed" else "managed"]
+    os.utime(_rollout(older, sid = "mine"), (1_000_000, 1_000_000))
+    _longer_rollout(homes[newer], 2_000_000)
+
+    summary = run_import(codex.SOURCE)
+    assert (summary.chats, summary.new_chats) == (1, 1)
+    assert "One more" in json.dumps(_messages(codex.SOURCE, "mine"))
+
+
+def test_codex_dangling_rollout_in_one_home_does_not_stop_the_import(client, codex_home):
+    from utils.paths import auth_root
+
+    _rollout(codex_home, sid = "mine")
+    gone = _rollout(auth_root() / "agents" / "codex", sid = "gone")
+    link = gone.with_name(gone.name.replace("gone", "dangling"))
+    link.symlink_to(gone.with_name("missing.jsonl"))
+
+    body = client.post("/api/import/codex").json()
+    assert (body["chats"], body["new_chats"]) == (2, 2)
+    assert [w.split(":")[0] for w in body["warnings"]] == [link.name]
+
+
+def test_claude_session_in_two_project_folders_keeps_the_longer_history(claude_home):
+    _session(claude_home, slug = "-Users-me-a")
+    _session(
+        claude_home,
+        slug = "-Users-me-b",
+        records = [
+            c_user("u1", "Fix the header"),
+            c_asst("a1", [{"type": "text", "text": "Fixed it."}], parent = "u1"),
+            c_user("u2", "And the footer", parent = "a1", ts = "2026-08-01T10:00:02Z"),
+            c_asst(
+                "a2", [{"type": "text", "text": "Done."}], parent = "u2", ts = "2026-08-01T10:00:03Z"
+            ),
+        ],
+    )
+    run_import(claude.SOURCE)
+    assert len(_messages(claude.SOURCE, "s1")) == 4
 
 
 def _continuation(home, name, thread, base_thread, cut, text):
@@ -1925,3 +2032,25 @@ def test_a_cyclic_parent_chain_reimports_instead_of_looping(claude_home):
     assert summary.messages == 2
     assert {"cycle-x", "cycle-y"} <= set(rows)
     assert all(m["parentId"] is None or m["parentId"] in rows for m in rows.values())
+
+
+def test_merging_homes_keeps_project_migration_details(tmp_path):
+    from core.external_import import SourceProject
+
+    mine, managed = tmp_path / "mine", tmp_path / "managed"
+    a, b = _write(mine / "a.jsonl", [{}]), _write(managed / "b.jsonl", [{}])
+    app = SourceProject(
+        "app", "Codex · app", [a], moved_from = {a: "old-slug"}, legacy_name = "Codex · -Users-me-app"
+    )
+    listings = {mine: [app], managed: [SourceProject("other", "Codex · other", [b])]}
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listings[home],
+        session_key = lambda path: path.name,
+        managed_homes = lambda: [managed],
+    )
+    assert {p.slug: p for p in source.projects(mine)}["app"].moved_from == {a: "old-slug"}
+    merged = dataclasses.replace(source, locate = lambda: mine, home_env = ()).projects()
+    got = {p.slug: (p.moved_from, p.legacy_name, p.sessions) for p in merged}
+    assert got["app"][:2] == ({a: "old-slug"}, "Codex · -Users-me-app")
+    assert got["other"][2] == [b]

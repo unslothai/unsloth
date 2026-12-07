@@ -112,6 +112,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   isDatasetAudio: false,
   datasetCheckFailed: false,
   maxPositionEmbeddings: null,
+  trainingGguf: null,
   drafterCapability: null,
   ...DEFAULT_HYPERPARAMS,
 };

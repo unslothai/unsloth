@@ -384,6 +384,7 @@ class TestInertProbeFallback:
             if isinstance(n, ast.Call) and n.lineno not in guarded
         ]
         assert set(unguarded_calls) <= {
+            "set()",
             "threading.Lock()",
             "threading.RLock()",
             "threading.Event()",

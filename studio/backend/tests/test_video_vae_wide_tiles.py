@@ -101,3 +101,96 @@ def test_kill_switch_keeps_stock_tiles(monkeypatch):
     assert U.install_untiled_decode(types.SimpleNamespace(vae = vae), FIVE_B)
     vae.decode(torch.zeros(1, 48, 11, 44, 80))
     assert vae.seen == [(256, 256, True)]
+
+
+def _gate(
+    monkeypatch,
+    free_gib,
+    vae = None,
+):
+    vae = vae or _FakeVae()
+    monkeypatch.setattr(U, "_free_bytes", lambda device: int(free_gib[0] * GiB))
+    monkeypatch.setattr(
+        "core.inference.diffusion_vae_oom.clear_partial_decode", lambda vae, z: None
+    )
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    assert U.install_untiled_decode(types.SimpleNamespace(vae = vae), FIVE_B)
+    return vae
+
+
+def test_a_shape_keeps_its_first_decode_plan_when_free_memory_drops(monkeypatch):
+    """T4: the first render's decode saw 11.5 GiB free (704x704 tiles); the second, with more of the denoiser kept
+    resident, saw 7.4 GiB and picked 704x496 tiles, so the same seed gave other frames. The plan is kept now."""
+    free = [10.0]
+    vae = _gate(monkeypatch, free)
+    z = torch.zeros(1, 48, 11, 44, 80)
+    vae.decode(z)
+    free[0] = 6.0
+    vae.decode(z)
+    assert vae.seen[0] == vae.seen[1] == (704, 704, True)
+    # another shape picks its own plan from the free memory it sees
+    vae.decode(torch.zeros(1, 48, 11, 44, 64))
+    assert vae.seen[2] != (704, 704, True)
+
+
+def test_a_kept_plan_carries_to_a_new_process(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    free = [10.0]
+    first = _gate(monkeypatch, free)
+    z = torch.zeros(1, 48, 11, 44, 80)
+    first.decode(z)
+    free[0] = 6.0
+    second = _gate(monkeypatch, free)  # a fresh VAE wrapper, as after a restart
+    second.decode(z)
+    assert second.seen == [(704, 704, True)]
+    monkeypatch.setenv(U.PLAN_STORE_ENV, "0")
+    third = _gate(monkeypatch, free)
+    third.decode(z)
+    assert third.seen[0] != (704, 704, True)  # no store: picked from free memory
+
+
+def test_a_kept_plan_that_runs_out_of_memory_falls_back_and_is_replaced(monkeypatch):
+    free = [10.0]
+    vae = _gate(monkeypatch, free)
+    z = torch.zeros(1, 48, 11, 44, 80)
+    vae.decode(z)
+    vae.oom_wide = True
+    vae.decode(z)
+    assert vae.seen[1:] == [(704, 704, True), (256, 256, True)]
+    vae.oom_wide = False
+    vae.decode(z)
+    assert vae.seen[3] == (256, 256, True)  # the stock tiles it fell back to are the kept plan now
+
+
+def test_the_sticky_switch_picks_from_free_memory_every_decode(monkeypatch):
+    monkeypatch.setenv(U.STICKY_PLAN_ENV, "0")
+    free = [10.0]
+    vae = _gate(monkeypatch, free)
+    z = torch.zeros(1, 48, 11, 44, 80)
+    vae.decode(z)
+    free[0] = 6.0
+    vae.decode(z)
+    assert vae.seen[0] == (704, 704, True) and vae.seen[1] != vae.seen[0]
+
+
+def test_more_free_memory_upgrades_a_kept_plan(monkeypatch):
+    free = [6.0]
+    vae = _gate(monkeypatch, free)
+    z = torch.zeros(1, 48, 11, 44, 80)
+    vae.decode(z)
+    free[0] = 10.0
+    vae.decode(z)
+    free[0] = 6.0
+    vae.decode(z)
+    assert vae.seen[0] != (704, 704, True) and vae.seen[1:] == [(704, 704, True)] * 2
+
+
+def test_a_kept_plan_is_dropped_when_its_unmargined_estimate_no_longer_fits(monkeypatch):
+    free = [10.0]
+    vae = _gate(monkeypatch, free)
+    z = torch.zeros(1, 48, 11, 44, 80)
+    vae.decode(z)
+    need = U.wide_tile_bytes(FIVE_B, tuple(z.shape), 16, (704, 704, 704, 640))
+    free[0] = (need - 1) / GiB
+    vae.decode(z)
+    assert vae.seen[0] == (704, 704, True) and vae.seen[1] != vae.seen[0]

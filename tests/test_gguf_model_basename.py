@@ -57,6 +57,23 @@ _TABLE_A = [
     ("win_short_name", r"C:\Models\MYMODE~1", "MYMODE~1"),
     ("win_double_dot_name", r"C:\Models\MyModel..v2", "MyModel..v2"),
     ("repeated_seps", "D:\\Models\\\\MyModel", "MyModel"),
+    (
+        "hf_snapshot_gguf",
+        "/c/hub/models--unsloth--Qwen3.5-0.8B-GGUF/snapshots/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+        "Qwen3.5-0.8B",
+    ),
+    (
+        "hf_snapshot_trailing",
+        "/c/hub/models--unsloth--Qwen3-8B/snapshots/" + "a" * 40 + "/",
+        "Qwen3-8B",
+    ),
+    (
+        "hf_snapshot_windows",
+        "C:\\hf\\hub\\models--org--My-GGUF-Model\\snapshots\\" + "0" * 40,
+        "My-GGUF-Model",
+    ),
+    ("hf_snapshot_not_a_commit", "/c/hub/models--unsloth--Qwen3-8B/snapshots/main", "main"),
+    ("folder_named_snapshots", "/data/snapshots/" + "b" * 40, "b" * 40),
     # degenerate rows: must never yield "" (a hidden .Q4_K_M.gguf)
     ("drive_root", "D:\\", "model"),
     ("bare_drive", "D:", "model"),

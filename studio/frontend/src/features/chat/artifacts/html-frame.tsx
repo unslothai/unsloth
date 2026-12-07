@@ -271,8 +271,7 @@ export function ArtifactHtmlFrame({
   useEffect(() => {
     if (iframeRef.current) return onFrameReady?.(iframeRef.current);
   }, [onFrameReady, src]);
-  // Feed only parent-initiated loads, so a self-navigated frame can't self-upgrade.
-  const pendingPostRef = useRef(false);
+  const pendingPostRef = useRef(true);
   useEffect(() => {
     pendingPostRef.current = true;
   }, [src]);

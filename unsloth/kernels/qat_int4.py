@@ -26,13 +26,18 @@ _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dty
 _SYMMETRIC_BOUNDS = {4: (-8, 7), 8: (-128, 127)}
 
 
-@functools.lru_cache(maxsize = None)
-def _symmetric_rcp(bits):
-    qmin, qmax = _SYMMETRIC_BOUNDS[bits]
-    return float(
+# Computed at import: a tensor -> float inside a traced wrapper is a graph break (and fails fullgraph).
+_SYMMETRIC_RCP = {
+    bits: float(
         torch.tensor(1.0, dtype = torch.float32)
         / torch.tensor((qmax - qmin) / 2, dtype = torch.float32)
     )
+    for bits, (qmin, qmax) in _SYMMETRIC_BOUNDS.items()
+}
+
+
+def _symmetric_rcp(bits):
+    return _SYMMETRIC_RCP[bits]
 
 
 _RCP448 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(448.0, dtype = torch.float32))
@@ -340,7 +345,7 @@ def supported(merged, W, group_size):
         and W.dtype in _OUT_DTYPES
         and isinstance(group_size, int)
         and (
-            group_size == 0
+            (group_size == 0 and W.shape[1] > 1)  # torchao's PerAxis needs > 1 column
             or (
                 16 <= group_size <= 1024
                 and group_size & (group_size - 1) == 0

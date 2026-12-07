@@ -1695,7 +1695,8 @@ def test_h3_accepts_every_compile_mode():
 def test_h3_routes_its_transformer_through_the_shared_regional_compile(
     precision, expect_bnb, monkeypatch, tmp_path
 ):
-    """H3 hands its transformer to the DiT compile wrapper after int8 conversion, before the optimizer."""
+    """H3 hands its transformer to the DiT compile wrapper before the optimizer; int8 (torchao weight-only, which
+    cannot trace in training) skips it and stays eager."""
     import torch
 
     import core.training.diffusion_dit_trainer as dit
@@ -1795,8 +1796,12 @@ def test_h3_routes_its_transformer_through_the_shared_regional_compile(
             lambda: False,
             lambda: True,
         )
-    assert seen == {"base_is_bnb": expect_bnb, "base_precision": precision}
-    assert order == (["int8"] if precision == "int8" else []) + ["compile", "optimizer"]
+    if precision == "int8":
+        assert seen == {}
+        assert order == ["int8", "optimizer"]
+    else:
+        assert seen == {"base_is_bnb": expect_bnb, "base_precision": precision}
+        assert order == ["compile", "optimizer"]
 
 
 def _replace_cfg(cfg):

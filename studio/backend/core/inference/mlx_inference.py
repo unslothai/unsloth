@@ -8195,6 +8195,8 @@ class MLXInferenceBackend:
             "processor_template": None,
             "renders_image": False,
             "accepts_multiple_images": False,
+            # Reasoning flags probed from a renderer with no template text.
+            "renderer_reasoning": None,
         }
         from core.inference.chat_template_helpers import (
             chat_render_target as _chat_render_target,
@@ -8238,6 +8240,9 @@ class MLXInferenceBackend:
                     if val:
                         special[attr] = val
                 info["special_tokens"] = special
+            elif tok is not None:
+                from core.inference.chat_template_helpers import renderer_reasoning_flags
+                info["renderer_reasoning"] = renderer_reasoning_flags(tok)
         except Exception as exc:
             logger.warning("MLX chat_template_info capture failed: %s", exc)
         entry["chat_template_info"] = info

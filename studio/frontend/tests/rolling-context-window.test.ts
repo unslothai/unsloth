@@ -146,7 +146,6 @@ test("the compaction boundary takes the latest value, never the sum", () => {
     mergeContextTruncation(undefined, {
       dropped_messages: 4,
       boundary_messages: 4,
-      boundary_tool_answer: true,
       fits: true,
     }),
     { dropped_messages: 4, boundary_messages: 4, fits: true },
@@ -154,7 +153,6 @@ test("the compaction boundary takes the latest value, never the sum", () => {
 
   assert.equal(combined.dropped_messages, 8);
   assert.equal(combined.boundary_messages, 4);
-  assert.equal(combined.boundary_tool_answer, undefined);
 });
 
 test("tool-loop truncation metadata accumulates across stream events", () => {

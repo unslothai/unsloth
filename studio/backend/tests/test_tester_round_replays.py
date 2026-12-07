@@ -357,7 +357,7 @@ def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch
     """The tester's client sends the next render 0.00-0.06 s after the last returns. r8 (#19308) logged the race
     queued and never run in every image cell (the timed renders all ran Triton); r9 / r10 logged
     ``deferred CUTLASS race done ... `` after render 1 (#19547). Replayed on the logged card with no idle spell
-    ever (a 600 s idle threshold), the winner must serve from render 2."""
+    ever (a 600 s idle threshold). Default: each render's end races one weight shape (#21047)."""
     d = c["dec"]
     if c["r"] in DEFER_GOOD:
         assert d["defer_done"]["renders_before"] == 1, d
@@ -366,6 +366,14 @@ def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch
     from core.inference import diffusion_int8_cutlass_defer as defer
 
     monkeypatch.setenv(defer.IDLE_ENV, "600")
+    with on_tester_card(monkeypatch, card_of(c), c["free_mib"]):
+        served, where = _deferred_race_render()
+    assert where == "deferred" and served == 2, (cell_id(c), where, served)
+    monkeypatch.setenv(defer.PER_RENDER_ENV, "0")
+    with on_tester_card(monkeypatch, card_of(c), c["free_mib"]):
+        served, where = _deferred_race_render()
+    assert where == "deferred" and served == 0, (cell_id(c), where, served)
+    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "1")
     with on_tester_card(monkeypatch, card_of(c), c["free_mib"]):
         served, where = _deferred_race_render()
     assert where == "deferred" and served == 2, (cell_id(c), where, served)
@@ -1000,6 +1008,10 @@ CAPABILITY_TABLES = {
     "video_minimax_h3_vae.py:_AUDIO_VAE_NO_SEARCH_CAPABILITIES": (
         [(8, 0), (10, 0), (12, 0)],
         "skipping the cuDNN search <= 1.4% slower there; T4 / L4 gain 17-19% / 2-8% from it",
+    ),
+    "diffusion.py:_AUTO_STREAMED_EAGER_INT8": (
+        [(8, 9)],
+        "Auto streamed uncompiled native INT8 on L4, 1024x1024 (#21455): FLUX.3 klein 1.32x, LPIPS 0.017 mean; Qwen-Image-2.1 1.44x, LPIPS 0.045 mean; other cards keep bf16 until timed",
     ),
 }
 # Tables that may legitimately be empty on a tree (deny-lists): listed with their measurement, must stay a known name.

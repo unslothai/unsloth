@@ -499,10 +499,10 @@ class TestFloorReserve:
         assert lc._vram_usable_mib(12_000, None, 1.0, pooled = True) == pytest.approx(12_000)
 
     def test_every_pooled_caller_says_so(self):
-        # Seven call sites pass an absolute pool budget (incl. the drafter probe, #8872, and the
-        # CPU-only host RAM fit); each must be marked, or they double-pay.
+        # Eight call sites pass an absolute pool budget (incl. the drafter probe, #8872, its slot
+        # context reach, and the CPU-only host RAM fit); each must be marked, or they double-pay.
         compact = _shared_setup_1()
-        assert compact.count("budget_frac=1.0,pooled=True,total_mib=None,") == 7
+        assert compact.count("budget_frac=1.0,pooled=True,total_mib=None,") == 8
 
 
 class TestRetriesAndDedup:

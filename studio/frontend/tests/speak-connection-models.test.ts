@@ -4,22 +4,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { connectionSpeechModels } from "../src/features/audio/speak-connection-models.ts";
+import {
+  connectionSpeechModels,
+  OPENAI_FALLBACK_SPEECH_MODELS,
+} from "../src/features/audio/speak-connection-models.ts";
 
-test("an OpenAI connection offers its speech models, not its chat models", () => {
+function modelIds(...args: Parameters<typeof connectionSpeechModels>): string[] {
+  return connectionSpeechModels(...args).map(({ id }) => id);
+}
+
+const beforeShutdown = Date.UTC(2032, 4, 10, 23, 59);
+const shutdown = Date.UTC(2032, 4, 11);
+const realtimeModel = "gpt-realtime-2.1-mini";
+const liveCatalog = [
+  { id: realtimeModel, max_speed: 1.5 },
+  { id: "tts-1", max_speed: 4, shutdown_date: "2032-05-11" },
+];
+
+test("a direct OpenAI connection uses its live catalog and the catalog's shutdown date", () => {
+  const connection = { providerType: "openai", models: ["gpt-5.5", "gpt-4o-mini-tts"] };
+  assert.deepEqual(connectionSpeechModels(connection, liveCatalog, beforeShutdown), liveCatalog);
+  assert.deepEqual(modelIds(connection, liveCatalog, shutdown), [realtimeModel]);
+  assert.deepEqual(modelIds(connection, [], beforeShutdown), []);
+});
+
+test("the built-in OpenAI speech models drop the retired ones after their shutdown date", () => {
+  const connection = { providerType: "openai", models: [] };
   assert.deepEqual(
-    connectionSpeechModels({ providerType: "openai", models: ["gpt-5.5"] }),
-    ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
+    modelIds(connection, OPENAI_FALLBACK_SPEECH_MODELS, Date.UTC(2027, 0, 5, 23, 59)),
+    [realtimeModel, "gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
+  );
+  assert.deepEqual(
+    modelIds(connection, OPENAI_FALLBACK_SPEECH_MODELS, Date.UTC(2027, 0, 6)),
+    [realtimeModel],
   );
 });
 
 test("a self-hosted connection offers the models it lists; hosted chat providers none", () => {
   assert.deepEqual(
-    connectionSpeechModels({ providerType: "custom", models: ["kokoro"] }),
+    modelIds({ providerType: "custom", models: ["kokoro"] }),
     ["kokoro"],
   );
   assert.deepEqual(
-    connectionSpeechModels({
+    modelIds({
       providerType: "custom",
       models: [
         "speaches-ai/Kokoro-82M-v1.0-ONNX",
@@ -31,7 +58,7 @@ test("a self-hosted connection offers the models it lists; hosted chat providers
     ["speaches-ai/Kokoro-82M-v1.0-ONNX"],
   );
   assert.deepEqual(
-    connectionSpeechModels({
+    modelIds({
       providerType: "mistral",
       models: ["mistral-large"],
     }),
@@ -41,7 +68,7 @@ test("a self-hosted connection offers the models it lists; hosted chat providers
 
 test("an OpenAI-typed Azure connection offers its deployment names", () => {
   assert.deepEqual(
-    connectionSpeechModels({
+    modelIds({
       providerType: "openai",
       baseUrl: "https://studio.openai.azure.com/openai/v1",
       models: ["speech-prod"],
@@ -49,25 +76,29 @@ test("an OpenAI-typed Azure connection offers its deployment names", () => {
     ["speech-prod"],
   );
   assert.deepEqual(
-    connectionSpeechModels({
-      providerType: "openai",
-      baseUrl: "https://api.openai.com/v1",
-      models: ["gpt-5.5"],
-    }),
-    ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
+    modelIds(
+      {
+        providerType: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        models: ["gpt-5.5"],
+      },
+      liveCatalog,
+      shutdown,
+    ),
+    [realtimeModel],
   );
 });
 
 test("a connection offers only the models that look like speech models", () => {
   assert.deepEqual(
-    connectionSpeechModels({
+    modelIds({
       providerType: "ollama",
       models: ["qwen3:8b", "llama3.2:3b"],
     }),
     [],
   );
   assert.deepEqual(
-    connectionSpeechModels({
+    modelIds({
       providerType: "custom",
       baseUrl: "https://openrouter.ai/api/v1",
       models: ["qwen3:8b", "gpt-4o", "kokoro"],
@@ -75,7 +106,7 @@ test("a connection offers only the models that look like speech models", () => {
     ["kokoro"],
   );
   assert.deepEqual(
-    connectionSpeechModels({
+    modelIds({
       providerType: "openai",
       baseUrl: "https://openrouter.ai/api/v1",
       models: [
@@ -87,14 +118,14 @@ test("a connection offers only the models that look like speech models", () => {
     [],
   );
   assert.deepEqual(
-    connectionSpeechModels({
+    modelIds({
       providerType: "vllm",
       models: ["hexgrad/Kokoro-82M", "Qwen/Qwen3-8B"],
     }),
     ["hexgrad/Kokoro-82M"],
   );
   assert.deepEqual(
-    connectionSpeechModels({
+    modelIds({
       providerType: "custom",
       models: [
         "canopylabs/orpheus-3b-0.1-ft",
@@ -115,18 +146,18 @@ test("a connection offers only the models that look like speech models", () => {
       "coqui/XTTS-v2",
     ],
   );
-  assert.deepEqual(
-    connectionSpeechModels({
-      providerType: "openai",
-      baseUrl: "https://api.openai.com/v1",
-      models: ["gpt-4o", "qwen3:8b"],
-    }),
-    ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
-  );
 });
 
 test("an owner-shared OpenAI connection offers only the speech models the owner allowed", () => {
-  const shared = { providerType: "openai", models: ["gpt-5.5", "tts-1"], sharedByOwner: true };
-  assert.deepEqual(connectionSpeechModels(shared), ["tts-1"]);
-  assert.deepEqual(connectionSpeechModels({ ...shared, models: ["gpt-5.5"] }), []);
+  const shared = {
+    providerType: "openai",
+    models: ["gpt-5.5", "tts-1"],
+    sharedByOwner: true,
+  };
+  assert.deepEqual(modelIds(shared, liveCatalog, beforeShutdown), ["tts-1"]);
+  assert.deepEqual(modelIds(shared, liveCatalog, shutdown), []);
+  assert.deepEqual(
+    modelIds({ ...shared, models: [...shared.models, realtimeModel] }, liveCatalog, shutdown),
+    [realtimeModel],
+  );
 });

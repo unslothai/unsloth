@@ -370,3 +370,69 @@ def test_cpu_embedding_lr_optimizer_keeps_bf16_stochastic_rounding():
     )
     assert probe is not None, out.stderr[-3000:]
     assert probe == {"rounding": True, "lrs": [1e-5, 2e-5]}
+
+
+_BYTE_LEVEL_PROBE = r"""
+import json, sys
+from unsloth import FastLanguageModel
+model, tokenizer = FastLanguageModel.from_pretrained(sys.argv[1], load_in_4bit = False)
+ids = tokenizer(sys.argv[2], add_special_tokens = False).input_ids
+print("PROBE " + json.dumps({"decoded": tokenizer.decode(ids)}))
+"""
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
+    """A byte-level BPE declaring LlamaTokenizerFast (DeepSeek-Coder): transformers v5 loses its spaces and newlines."""
+    pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+    text = "def f(x):\n    return x  # code"
+    tokenizer = Tokenizer(models.BPE())
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False)
+    tokenizer.decoder = decoders.ByteLevel()
+    alphabet = pre_tokenizers.ByteLevel.alphabet()
+    tokenizer.train_from_iterator(
+        [text] * 20,
+        trainer = trainers.BpeTrainer(special_tokens = ["</s>"], initial_alphabet = alphabet),
+    )
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    config = {"tokenizer_class": "LlamaTokenizerFast", "eos_token": "</s>", "pad_token": "</s>"}
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config))
+    transformers.LlamaForCausalLM(
+        transformers.LlamaConfig(
+            vocab_size = tokenizer.get_vocab_size(),
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+        )
+    ).save_pretrained(tmp_path)
+
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "UNSLOTH_FORCE_CPU": "1",
+            # Keeps an Apple Silicon host off the MLX backend, as in the test above.
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
+        }
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", _BYTE_LEVEL_PROBE, str(tmp_path), text],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 1200,
+    )
+    probe = next(
+        (json.loads(line[6:]) for line in out.stdout.splitlines() if line.startswith("PROBE ")),
+        None,
+    )
+    assert probe is not None, out.stderr[-3000:]
+    assert probe["decoded"] == text

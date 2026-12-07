@@ -11,7 +11,17 @@ import pathlib
 UNSLOTH = pathlib.Path(__file__).resolve().parents[1] / "unsloth"
 
 # Every annotation string inferred cleanly on torch 2.6.0 and 2.16 nightly.
-_SAFE = {"torch.Tensor", "Optional[torch.Tensor]", "int", "bool", "float", "None"}
+_SAFE = {
+    "torch.Tensor",
+    "Optional[torch.Tensor]",
+    "int",
+    "bool",
+    "float",
+    "None",
+    # Multi-output ops: the builtin generic resolves on torch 2.6, 2.10 and 2.15 (typing.Tuple does not on 2.6).
+    "tuple[torch.Tensor, torch.Tensor]",
+    "tuple[torch.Tensor, torch.Tensor, torch.Tensor]",
+}
 # Calls / decorators that infer a schema from the function they are given.
 _REGISTRARS = {"custom_op", "triton_op", "infer_schema", "_opaque_under_compile"}
 

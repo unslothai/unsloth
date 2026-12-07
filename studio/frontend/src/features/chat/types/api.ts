@@ -55,6 +55,7 @@ export interface BackendLoraInfo {
   audio_type?: string | null;
   is_decision?: boolean;
   gguf_base?: string | null;
+  gguf_adapter?: string | null;
 }
 
 export interface ListLorasResponse {
@@ -148,6 +149,7 @@ export interface ValidateModelResponse {
   is_lora?: boolean;
   is_vision?: boolean;
   requires_trust_remote_code?: boolean;
+  custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
   context_length?: number | null;
   /** gpu-layers ceiling is this + 1, since llama.cpp counts the output layer. */
@@ -557,6 +559,7 @@ export interface ApiMonitorEntry {
   context_length?: number | null;
   context_usage?: number | null;
   prompt_tokens?: number | null;
+  cached_prompt_tokens?: number | null;
   completion_tokens?: number | null;
   total_tokens?: number | null;
   error?: string | null;
@@ -815,7 +818,6 @@ export interface OpenAIChatChunk {
     summary_failed?: boolean;
     // boundary text lets the count be re-derived after deleting an already evicted prompt
     boundary_anchor?: string;
-    boundary_tool_answer?: boolean;
     // discard a replayed boundary when its trim used more headroom than the current request
     boundary_headroom_ratio?: number;
     // the latest tool-loop message may be a tool result rather than a user message

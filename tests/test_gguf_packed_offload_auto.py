@@ -482,3 +482,46 @@ def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path, dis
     assert offload_loss == pytest.approx(offload_right, rel = 1e-5)
     assert plain_side == "right"
     assert offload_side == plain_side
+
+
+def test_plan_kwargs_carry_the_host_budget(tmp_path, monkeypatch):
+    """Packed loads have no disk tier, so offload_layers = 'auto' sizes the swapped layers against host RAM at plan
+    time: a count host RAM cannot hold is refused before any weight loads, not halfway through the load."""
+    _needs_packed_loading()
+    block_swap = pytest.importorskip("unsloth_zoo.block_swap")
+    if not hasattr(block_swap, "host_offload_budget_bytes"):
+        pytest.skip(
+            reason = "this unsloth_zoo has no host_offload_budget_bytes (needs unsloth-zoo#3314)"
+        )
+    from transformers import AutoConfig
+    from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_block_swap
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "tiny.gguf")
+    monkeypatch.setattr(block_swap, "host_offload_budget_bytes", lambda: 12345)
+    kwargs = gp.gguf_packed_block_swap_plan_kwargs(
+        str(tmp_path), "tiny.gguf", config, torch.bfloat16
+    )
+    assert kwargs["max_host_bytes"] == 12345
+    budget = _budget_for_some_swaps({k: v for k, v in kwargs.items() if k != "max_host_bytes"})
+    with pytest.raises(DeviceMapInfeasible, match = "host RAM is available"):
+        plan_block_swap(
+            str(tmp_path),
+            max_memory = {0: budget},
+            seq_len = 64,
+            reserve_bytes = 0,
+            placement = "spread",
+            **kwargs,
+        )
+    kwargs["max_host_bytes"] = 1 << 40
+    assert (
+        plan_block_swap(
+            str(tmp_path),
+            max_memory = {0: budget},
+            seq_len = 64,
+            reserve_bytes = 0,
+            placement = "spread",
+            **kwargs,
+        ).layers
+        > 0
+    )

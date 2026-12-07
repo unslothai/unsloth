@@ -5,12 +5,19 @@ import { ShutdownDialog } from "@/components/shutdown-dialog";
 import { Button } from "@/components/ui/button";
 import { usePlatformStore } from "@/config/env";
 import { getAuthToken } from "@/features/auth";
+import { useNpuStatus } from "@/features/npu";
 import { openOnboarding } from "@/features/onboarding/store";
 import { removeTrainingUnloadGuard } from "@/features/training";
 import { hardwareGpuMemoryGb } from "@/hooks/gpu-vram";
 import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
+import type { LlamaUpdateStatus } from "@/hooks/use-llama-update-check";
+import { useSystemInfo } from "@/hooks/use-system";
 import { type TranslationKey, useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
+import { Copy01Icon } from "@/lib/copy-icon";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { Tick02Icon } from "@/lib/tick-icon";
+import { toast } from "@/lib/toast";
 import {
   ArrowUpRight01Icon,
   Book03Icon,
@@ -26,7 +33,12 @@ import { EngineVersionsSection } from "../components/engine-versions-section";
 import { StandaloneEnvironmentSection } from "./resources-tab";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
-import { StudioVersionSection } from "../components/studio-version-section";
+import {
+  fetchStudioVersions,
+  type StudioVersions,
+  StudioVersionSection,
+} from "../components/studio-version-section";
+import { formatAboutDiagnostics } from "../lib/about-diagnostics";
 import {
   type UpdateInstallSource,
   UpdateStudioInstructions,
@@ -115,6 +127,11 @@ export function AboutTab() {
   const deviceType = usePlatformStore((s) => s.deviceType);
   const defaultShell = deviceType === "windows" ? "windows" : "unix";
   const hw = useHardwareInfo();
+  const systemInfo = useSystemInfo();
+  const [llamaStatus, setLlamaStatus] = useState<LlamaUpdateStatus | null>(
+    null,
+  );
+  const [npuStatus] = useNpuStatus();
   const runtimes = acceleratorRuntimes(hw);
   const updateSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
@@ -126,10 +143,21 @@ export function AboutTab() {
     UpdateInstallSource | "loading"
   >("loading");
   const [desktopAppVersion, setDesktopAppVersion] = useState<string | null>();
+  const [studioVersions, setStudioVersions] = useState<StudioVersions>({
+    packageVersion: null,
+    studioVersion: null,
+  });
+  const [copied, setCopied] = useState(false);
+  const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let canceled = false;
 
+    fetchStudioVersions().then((versions) => {
+      if (!canceled) {
+        setStudioVersions(versions);
+      }
+    });
     fetchInstallSource().then((nextInstallSource) => {
       if (!canceled) {
         setInstallSource(nextInstallSource);
@@ -149,6 +177,14 @@ export function AboutTab() {
   }, []);
 
   useEffect(() => {
+    return () => {
+      if (copiedTimeoutRef.current) {
+        clearTimeout(copiedTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (scrollTarget !== "about-updates") {
       return;
     }
@@ -162,20 +198,65 @@ export function AboutTab() {
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
 
+  function handleCopyDiagnostics() {
+    const text = formatAboutDiagnostics({
+      studioVersion: studioVersions.studioVersion ?? "dev",
+      packageVersion: studioVersions.packageVersion ?? "dev",
+      desktopAppVersion,
+      hardware: hw,
+      llamaStatus,
+      npuStatus,
+      system: systemInfo,
+    });
+    void copyToClipboard(text).then((ok) => {
+      if (!ok) {
+        toast.error(t("linkMenu.copyFailed"));
+        return;
+      }
+      setCopied(true);
+      if (copiedTimeoutRef.current) {
+        clearTimeout(copiedTimeoutRef.current);
+      }
+      copiedTimeoutRef.current = setTimeout(() => {
+        setCopied(false);
+        copiedTimeoutRef.current = null;
+      }, 2000);
+    });
+  }
+
   return (
     <div className="settings-page">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold font-heading">
-          {t("settings.about.title")}
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.about.description")}
-        </p>
+      <header className="flex items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-xl font-semibold font-heading">
+            {t("settings.about.title")}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.about.description")}
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleCopyDiagnostics}
+          data-testid="copy-about-diagnostics"
+        >
+          <HugeiconsIcon
+            icon={copied ? Tick02Icon : Copy01Icon}
+            className="size-3.5 mr-1.5"
+          />
+          {copied
+            ? t("settings.about.update.copied")
+            : t("desktopUpdate.banner.copyDiagnostics")}
+        </Button>
       </header>
 
-      <StudioVersionSection desktopAppVersion={desktopAppVersion} />
+      <StudioVersionSection
+        desktopAppVersion={desktopAppVersion}
+        versions={studioVersions}
+      />
 
-      <EngineVersionsSection />
+      <EngineVersionsSection onStatusChange={setLlamaStatus} />
       <InferenceEnginesSection />
 
       <StandaloneEnvironmentSection />

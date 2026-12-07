@@ -657,6 +657,43 @@ class TestLatestTierRouting:
             else:
                 os.environ["PYTHONPATH"] = old_pp
 
+    @pytest.mark.parametrize("preset", [None, "YES"])
+    def test_activation_keeps_hub_kernels_off_unless_the_user_set_it(
+        self, tmp_path: Path, monkeypatch, preset
+    ):
+        _shared_setup_5(monkeypatch, tmp_path)
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
+        monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        monkeypatch.setenv("PYTHONPATH", "")
+        if preset is None:
+            monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        else:
+            monkeypatch.setenv("USE_HUB_KERNELS", preset)
+        activate_transformers_for_subprocess("unsloth/Qwen4-35B-A3B")
+        assert os.environ["USE_HUB_KERNELS"] == (preset or "NO")
+
+    def test_export_activation_of_latest_keeps_hub_kernels_off(self, tmp_path: Path, monkeypatch):
+        _shared_setup_5(monkeypatch, tmp_path)
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
+        monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
+        monkeypatch.setattr(tv, "_get_in_memory_version", lambda: None)
+        monkeypatch.setattr(tv, "_deactivate_5x", lambda: None)
+        monkeypatch.setattr(tv, "_activate_venv", lambda *a, **k: None)
+        monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **k: None)
+        monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        tv.ensure_transformers_version("unsloth/Qwen4-35B-A3B")
+        assert os.environ["USE_HUB_KERNELS"] == "NO"
+
+    def test_other_tiers_leave_hub_kernels_alone(self, monkeypatch):
+        monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "default")
+        monkeypatch.setattr(tv, "_get_in_memory_version", lambda: None)
+        monkeypatch.setattr(tv, "_deactivate_5x", lambda: None)
+        monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **k: None)
+        monkeypatch.delenv("USE_HUB_KERNELS", raising = False)
+        tv.ensure_transformers_version("unsloth/Llama-3.2-1B")
+        assert "USE_HUB_KERNELS" not in os.environ
+
     def test_activation_raises_when_latest_missing(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(tmp_path / ".venv_t5_latest"))
         monkeypatch.setattr(tv, "get_transformers_tier", lambda *a, **k: "latest")
@@ -816,9 +853,32 @@ class TestInstallLatestTransformers:
         assert result["latest_main_version"] == "5.14.0.dev0"
 
 
+def _canonical(name):
+    return name.lower().replace("_", "-")
+
+
 class TestCompatPlan:
-    def _patch_env(self, monkeypatch, requires, installed):
+    def _patch_env(
+        self,
+        monkeypatch,
+        requires,
+        installed,
+        package_requires = None,
+        installed_requires = None,
+    ):
         monkeypatch.setattr(tl, "_fetch_requires_dist", lambda v: requires)
+        package_requires = package_requires or {}
+        monkeypatch.setattr(
+            tl,
+            "_fetch_package_requires",
+            lambda name, v: package_requires.get(name, []),
+        )
+        installed_requires = installed_requires or {}
+        monkeypatch.setattr(
+            tl,
+            "_installed_requires",
+            lambda name: installed_requires.get(_canonical(name), []),
+        )
 
         def _ver(name):
             from importlib.metadata import PackageNotFoundError
@@ -864,10 +924,175 @@ class TestCompatPlan:
         extras, blockers = tl.compat_plan("5.13.0")
         assert extras == () and blockers == []
 
-    def test_sidecar_provided_hub_out_of_range_blocks(self, monkeypatch):
+    def test_sidecar_provided_hub_with_no_matching_release_blocks(self, monkeypatch):
         self._patch_env(monkeypatch, ["huggingface-hub>=2.1"], {"huggingface-hub": "0.36.2"})
+        monkeypatch.setattr(tl, "_resolve_exact_version", lambda name, spec: None)
         extras, blockers = tl.compat_plan("5.99.0")
         assert blockers == ["huggingface-hub>=2.1"]
+
+    _RELEASES_5_26 = {
+        "huggingface-hub": "2.6.0",
+        "hf-xet": "1.9.0",
+        "tokenizers": "0.23.3",
+        "kernels": "0.19.1",
+        "tomlkit": "0.15.3",
+    }
+    _REQUIRES_5_26 = [
+        "huggingface-hub<3.0,>=2.4.0",
+        "numpy>=1.17",
+        "tokenizers<0.24.0,>=0.23.1",
+        "typer",
+        "safetensors>=0.8.0",
+        "kernels<0.20,>=0.19.1",
+    ]
+    _PACKAGE_REQUIRES_5_26 = {
+        "huggingface-hub": [
+            "click<9.0.0,>=8.4.2",
+            "hf-xet<2.0.0,>=1.8.0",
+            "httpx2<3,>=2.0.0",
+            "pyyaml>=5.1",
+        ],
+        "tokenizers": ["huggingface-hub<3.0,>=0.16.4"],
+        "kernels": ["huggingface-hub>=1.32.0", "pyyaml>=6", "tomlkit>=0.13.3"],
+    }
+    _ENV_5_26 = {
+        "huggingface-hub": "1.33.0",
+        "hf-xet": "1.8.0",
+        "tokenizers": "0.22.2",
+        "safetensors": "0.8.0",
+        "kernels": "0.12.3",
+        "numpy": "2.4.4",
+        "click": "8.5.1",
+        "httpx2": "2.16.0",
+        "pyyaml": "6.0.3",
+    }
+
+    def _patch_5_26(
+        self,
+        monkeypatch,
+        env = None,
+        package_requires = None,
+    ):
+        self._patch_env(
+            monkeypatch,
+            self._REQUIRES_5_26,
+            env or self._ENV_5_26,
+            package_requires or self._PACKAGE_REQUIRES_5_26,
+        )
+        monkeypatch.setattr(
+            tl, "_resolve_exact_version", lambda name, spec: self._RELEASES_5_26.get(name)
+        )
+
+    def test_newer_hub_and_kernels_are_pinned_into_the_sidecar(self, monkeypatch):
+        self._patch_5_26(monkeypatch)
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == []
+        # hf-xet: the base env's 1.8.0 meets hub 2.6's floor, so it is kept over the recipe's 1.4.2.
+        assert set(extras) == {
+            "huggingface-hub==2.6.0",
+            "hf-xet==1.8.0",
+            "tokenizers==0.23.3",
+            "kernels==0.19.1",
+            "tomlkit==0.15.3",
+        }
+        packages = tv._venv_t5_latest_packages("5.26.0", extras)
+        assert "huggingface_hub==1.8.0" not in packages and "hf_xet==1.4.2" not in packages
+        assert all(tv._is_safe_pin_spec(p) for p in packages)
+
+    def test_unmet_dep_of_a_pinned_package_blocks(self, monkeypatch):
+        requires = dict(self._PACKAGE_REQUIRES_5_26)
+        requires["huggingface-hub"] = [*requires["huggingface-hub"], "anyio>=99.0"]
+        self._patch_5_26(monkeypatch, package_requires = requires)
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == ["anyio>=99.0"]
+
+    def test_unreadable_deps_of_a_pinned_package_block_with_retry(self, monkeypatch):
+        self._patch_5_26(monkeypatch)
+        monkeypatch.setattr(
+            tl,
+            "_fetch_package_requires",
+            lambda name, v: None
+            if name == "kernels"
+            else self._PACKAGE_REQUIRES_5_26.get(name, []),
+        )
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert len(blockers) == 1 and blockers[0].startswith("kernels<0.20,>=0.19.1 (")
+        assert "retry" in blockers[0]
+        assert not any(p.startswith("kernels==") for p in extras)
+
+    def test_inconsistent_base_hub_pair_pins_hf_xet_on_its_own(self, monkeypatch):
+        self._patch_env(
+            monkeypatch,
+            ["huggingface-hub<3.0,>=2.4.0"],
+            {"huggingface-hub": "2.6.0", "hf-xet": "1.5.0"},
+            installed_requires = {"huggingface-hub": ["hf-xet<2.0.0,>=1.8.0"]},
+        )
+        monkeypatch.setattr(
+            tl, "_resolve_exact_version", lambda name, spec: self._RELEASES_5_26.get(name)
+        )
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == []
+        assert extras == ("huggingface-hub==2.6.0", "hf-xet==1.9.0")
+
+    def test_capped_base_package_is_warned_not_blocked(self, monkeypatch):
+        monkeypatch.setattr(
+            tl,
+            "_installed_distributions",
+            lambda: [
+                ("datasets", ["huggingface-hub<2.0,>=0.24", 'pytest; extra == "tests"']),
+                ("peft", ["huggingface-hub>=0.25"]),
+                ("mflux", ["huggingface-hub<2", "kernels<0.13"]),
+                ("kernels", ["huggingface_hub<2.0"]),
+                ("transformers", ["huggingface-hub<2.0"]),
+            ],
+        )
+        warnings = []
+        monkeypatch.setattr(tl.logger, "warning", lambda msg, *a, **k: warnings.append(msg % a))
+        tl._warn_shadowed_bounds(("huggingface-hub==2.6.0", "kernels==0.19.1", "tiktoken"))
+        assert len(warnings) == 1
+        assert (
+            "datasets declares huggingface-hub<2.0,>=0.24 but gets huggingface-hub==2.6.0"
+            in warnings[0]
+        )
+        assert "mflux declares huggingface-hub<2 " in warnings[0]
+        assert "mflux declares kernels<0.13 but gets kernels==0.19.1" in warnings[0]
+        assert "peft" not in warnings[0] and "transformers declares" not in warnings[0]
+        assert "kernels declares" not in warnings[0]
+        warnings.clear()
+        tl._warn_shadowed_bounds(("tokenizers==0.23.3",))
+        assert warnings == []
+
+    def test_requirement_met_before_a_later_pin_is_rechecked(self, monkeypatch):
+        self._patch_env(
+            monkeypatch,
+            ["tokenizers>=0.23.1", "kernels>=0.19.1"],
+            {"tokenizers": "0.22.2", "kernels": "0.12.3", "huggingface-hub": "1.33.0"},
+            {
+                "tokenizers": ["huggingface-hub<2.0"],
+                "kernels": ["huggingface-hub>=2.4.0"],
+            },
+        )
+        monkeypatch.setattr(
+            tl, "_resolve_exact_version", lambda name, spec: self._RELEASES_5_26.get(name)
+        )
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == ["huggingface-hub<2.0"]
+
+    def test_release_without_dependencies_reads_as_empty(self, monkeypatch):
+        bodies = {
+            "tomlkit": json.dumps({"info": {"requires_dist": None}}),
+            "transformers": json.dumps({"info": {"requires_dist": None}}),
+        }
+        monkeypatch.setattr(tl, "_fetch_text", lambda url: bodies[url.split("/")[4]])
+        assert tl._fetch_package_requires("tomlkit", "0.15.3") == []
+        assert tl._fetch_requires_dist("5.26.0") is None
+
+    def test_pinned_version_conflicting_with_a_later_requirement_blocks(self, monkeypatch):
+        requires = dict(self._PACKAGE_REQUIRES_5_26)
+        requires["kernels"] = ["huggingface-hub<2.0"]
+        self._patch_5_26(monkeypatch, package_requires = requires)
+        extras, blockers = tl.compat_plan("5.26.0")
+        assert blockers == ["huggingface-hub<2.0"]
 
     def test_sidecar_hub_shadowed_by_base_env_pins(self, monkeypatch):
         self._patch_env(

@@ -3,6 +3,7 @@
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import {
   Dialog,
   DialogContent,
@@ -1288,9 +1289,9 @@ export function DecisionTryDialog({
                   <PlayIcon strokeWidth={1.75} className="size-4" />
                 )}
                 {t("decisions.run")}
-                <kbd className="rounded-full bg-background/20 px-1.5 py-0.5 font-mono text-ui-10 text-background/90">
+                <ShortcutKbd className="bg-background/20 text-background/90">
                   {SHORTCUT}
-                </kbd>
+                </ShortcutKbd>
               </Button>
             </div>
           </div>

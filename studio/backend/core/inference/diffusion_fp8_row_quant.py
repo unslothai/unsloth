@@ -77,13 +77,36 @@ def enabled() -> bool:
     return (os.environ.get(ROW_QUANT_ENV) or "1").strip().lower() not in ("0", "off", "false", "no")
 
 
+# Bump when the check changes in a way the source digest of this file does not see.
+_PERSIST_VERSION = 1
+
+
+def _persist_extra() -> dict:
+    return {"version": _PERSIST_VERSION}
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore("fp8_row_quant", ("diffusion_fp8_row_quant.py",), extra = _persist_extra)
+
+
+# Per (dtype, K, floor) verdicts of the byte check, per card, across processes (driver, Triton, torch, torchao and
+# this file in the key).
+_STORE = _store()
+
+
 def describe() -> dict:
     return {
         "verified": {f"{k[0]}:{k[1]}": v for k, v in _STATE["verified"].items()},
         "calls": _STATE["calls"],
         "reason": _STATE["reason"],
         "check_s": round(_STATE.get("check_s", 0.0), 3),
+        "persisted": int(_STATE.get("persisted", 0)),
     }
+
+
+def _slot(dtype_name: str, k: int, lb: float) -> str:
+    return f"{dtype_name}:{int(k)}:{float(lb)!r}"
 
 
 def _dtypes() -> tuple:
@@ -184,6 +207,7 @@ def _verify(device: Any, dtype: Any, ks: tuple, lbs: tuple) -> bool:
             for lb in lbs:
                 if not same(launch(x, _hp(lb, dtype)), reference(x, lb)):
                     _STATE["reason"] = f"mismatch {dtype} M={m} K={k} lb={lb}"
+                    _STATE["failed"] = (k, lb)
                     return False
     return True
 
@@ -238,16 +262,22 @@ def ready(
         if missing:
             try:
                 dev = torch.device("cuda", index)
-                state = (
-                    dtype in _dtypes()
-                    and supported(dev)
-                    and _verify(
+                state = dtype in _dtypes() and supported(dev)
+                if state:
+                    state, missing = _stored_pairs(index, key[1], missing)
+                if state and missing:
+                    _STATE.pop("failed", None)
+                    state = _verify(
                         dev,
                         dtype,
                         tuple(sorted({k for k, _ in missing})),
                         tuple(sorted({lb for _, lb in missing})),
                     )
-                )
+                    # Only a finished check is stored (an error or OOM never is): every pair on a pass, the
+                    # failing pair on a mismatch.
+                    failed = _STATE.get("failed")
+                    for k, lb in missing if state else [failed] if failed else []:
+                        _STORE.put(index, _slot(key[1], k, lb), bool(state))
             except torch.OutOfMemoryError as exc:
                 _STATE["reason"] = f"OutOfMemoryError: {exc}"[:2000]
                 return False
@@ -256,8 +286,24 @@ def ready(
                 state = False
             _STATE["verified"][key] = state
             if state:
-                covered.update(missing)
+                covered.update((k, lb) for k in ks for lb in lbs)
     return state
+
+
+def _stored_pairs(index: Any, dtype_name: str, missing: list) -> tuple:
+    """(False, _) when a stored check of any pair failed; else (True, the pairs with no stored verdict)."""
+    left = []
+    for k, lb in missing:
+        found = _STORE.get(index, _slot(dtype_name, k, lb))
+        if found is False:
+            _STATE["reason"] = f"stored check: mismatch {dtype_name} K={k} lb={lb}"
+            _STATE["persisted"] = int(_STATE.get("persisted", 0)) + 1
+            return False, []
+        if found is True:
+            _STATE["persisted"] = int(_STATE.get("persisted", 0)) + 1
+        else:
+            left.append((k, lb))
+    return True, left
 
 
 def _addmm() -> Any:

@@ -34,7 +34,8 @@ _CLASS = "QwenImage21Transformer2DModel"
 
 # Stock diffusers sources the fast forward relies on; any drift falls back to the stock forward.
 _FINGERPRINTS: dict[str, frozenset] = {
-    "forward": frozenset({"7c1fd48f75efbe41"}),
+    # 0.42.1; 0.43.0 (#15089) changes only the return annotation.
+    "forward": frozenset({"7c1fd48f75efbe41", "8788e29f4f074ce7"}),
     # 0.41.0; main d42ebf9c builds the same int64 block ids from a Python list instead of a tensor-repeats
     # repeat_interleave (Neuron lowering), so the ids are equal element for element.
     "build_token_metadata": frozenset({"51818c1674e0d406", "9282e4c4803957f8"}),

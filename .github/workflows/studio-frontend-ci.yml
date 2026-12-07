@@ -493,7 +493,9 @@ jobs:
         run: |
           mkdir -p logs
           # For the pinned chat persistence check's in-process API.
-          python3 -m pip install fastapi httpx pyjwt argon2-cffi cryptography huggingface_hub python-multipart structlog
+          # fastapi held at Studio's pin: an unpinned one resolves to PyPI's newest (0.165.1 + opentelemetry-api 1.46 500s).
+          python3 -m pip install fastapi httpx pyjwt argon2-cffi cryptography huggingface_hub python-multipart structlog \
+            -c <(grep -E '^(fastapi|uvicorn)==' studio/backend/requirements/studio.txt)
           group_pids=()
           # Groups write to files, so output is printed here on every exit, including cancel.
           cleanup() {

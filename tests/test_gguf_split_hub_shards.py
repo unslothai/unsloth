@@ -11,6 +11,17 @@ pytest.importorskip("huggingface_hub")
 from unsloth.models import gguf_packed  # noqa: E402
 
 
+@pytest.fixture(autouse = True)
+def _fresh_hub_options():
+    """Every real load sets gguf_packed._HUB_OPTIONS first; these tests call gguf_split_paths directly, so a
+    load with local_files_only = True earlier in the same xdist worker would otherwise skip the fetch."""
+    token = gguf_packed._HUB_OPTIONS.set((False, None))
+    try:
+        yield
+    finally:
+        gguf_packed._HUB_OPTIONS.reset(token)
+
+
 def _snapshot(tmp_path, revision = "0123456789abcdef0123456789abcdef01234567"):
     hub = tmp_path / "hub"
     folder = hub / "models--org--Model-GGUF" / "snapshots" / revision / "UD-IQ1_S"

@@ -131,13 +131,13 @@ test("the global system prompt reaches the model and the recount, not copies or 
   );
   assert.match(
     resolve,
-    /globalSystemPrompt: opts\?\.agentsMd \? resolveGlobalSystemPrompt\(\) : ""/,
+    /globalSystemPrompt: opts\?\.agentsMd \? resolveGlobalSystemPrompt\(clock\) : ""/,
   );
   const recount = ADAPTER.slice(
     ADAPTER.indexOf("export async function buildLocalTokenCountHistory"),
     ADAPTER.indexOf("export function buildLocalTokenCountReasoning"),
   );
-  assert.match(recount, /globalSystemPrompt: resolveGlobalSystemPrompt\(\)/);
+  assert.match(recount, /globalSystemPrompt: resolveGlobalSystemPrompt\(clock\)/);
   const section = readSrc("features/settings/components/global-system-prompt-section.tsx");
   const save = section.slice(section.indexOf("const save ="), section.indexOf("return ("));
   assert.match(save, /setGlobalSystemPrompt\(value\);/);

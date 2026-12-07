@@ -312,6 +312,40 @@ def test_concurrent_requests_all_complete(served):
     assert results == [[i + 1, i + 2] for i in range(count)]
 
 
+@pytest.mark.parametrize("syncs, expected", [(None, 1), ("1", 1), ("4", 4), ("0", 1), ("x", 1)])
+def test_prefix_cache_syncs_env(monkeypatch, syncs, expected):
+    if syncs is None:
+        monkeypatch.delenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", syncs)
+    assert server_module._prefix_cache_syncs() == expected
+
+
+def test_prefix_cache_kept_for_n_syncs_when_opted_in(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", "3")
+    llm = _FakeLLM()
+    server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
+    try:
+        seen = _recording(llm.llm_engine)
+        salts = []
+        for version in range(1, 8):
+            name = f"trl-policy-v{version}"
+            _post(
+                server,
+                "/v1/load_lora_adapter",
+                {"lora_name": name, "lora_path": f"/tmp/v{version}"},
+            )
+            _complete(server, [1], model = name)
+            assert seen[-1][1].lora_path == f"/tmp/v{version}"
+            salts.append(seen[-1][0]["cache_salt"])
+        # Slot versions 1..7 in epochs of 3: {1, 2}, {3, 4, 5}, {6, 7}.
+        assert salts[0] == salts[1] != salts[2]
+        assert salts[2] == salts[3] == salts[4] != salts[5]
+        assert salts[5] == salts[6]
+    finally:
+        server.stop()
+
+
 @pytest.fixture
 def served_pausing(monkeypatch):
     # Kill switch: /pause stops the engine until /resume, as before.
@@ -1849,3 +1883,47 @@ def test_a_live_client_on_a_descriptor_above_1024_is_answered(served):
             os.close(fd)
         if soft != resource.RLIM_INFINITY and soft < 1200:
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+class _MergedRequest:
+    _unsloth_merged = True
+
+
+@pytest.mark.parametrize("inplace", ["1", "0"])
+def test_file_sync_of_the_live_adapter_loads_a_vllm_request(monkeypatch, inplace):
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_INPLACE_LORA", inplace)
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_TENSOR_SYNC", "0")
+    built = []
+
+    def build(model, save_directory, load_tensors, lora_request_id):
+        built.append((model, save_directory, load_tensors))
+        return _Lora(save_directory, lora_request_id)
+
+    monkeypatch.setattr(server_module, "_tensor_request_builder", lambda: build)
+
+    class Model:
+        def load_lora(
+            self,
+            path,
+            lora_request_id = None,
+        ):
+            return _MergedRequest()
+
+    llm = _FakeLLM()
+    model = Model()
+    model.vllm_engine = llm
+    model.config = types.SimpleNamespace(_name_or_path = "org/tiny")
+    server = server_module.UnslothAsyncVLLMServer(model, sampling_params = _Sampling)
+    try:
+        for version in (1, 2):
+            status, _ = _post(
+                server,
+                "/v1/load_lora_adapter",
+                {"lora_name": f"trl-policy-v{version}", "lora_path": f"/tmp/v{version}"},
+            )
+            assert status == 200
+            assert built[-1] == (model, f"/tmp/v{version}", False)
+            _complete(server, [1], model = f"trl-policy-v{version}")
+    finally:
+        server.stop()
+    assert len(llm.llm_engine.added_loras) == 2 and None not in llm.llm_engine.added_loras

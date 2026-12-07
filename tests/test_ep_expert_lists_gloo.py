@@ -534,6 +534,113 @@ def _case_fused_lists(
     }
 
 
+def _case_fused_lists_idle_rank(
+    rank,
+    world,
+    tmp,
+    wide_out = False,
+    experts_only = False,
+):
+    """Rank 1's experts (2, 3) are never routed: AdamW must skip them. wide_out: experts return a wider dtype than the input.
+    experts_only: only expert LoRA trains, so the exchanged rows carry no grad."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    _, tpn, epn = _modules()
+    lists = epn._lists()
+    if wide_out:
+        import functools
+
+        os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+        os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
+        from unsloth_zoo.temporary_patches.gpt_oss import GptOssExpertsBnb4bit
+
+        stock = GptOssExpertsBnb4bit.forward
+
+        @functools.wraps(stock)
+        def forward(self, *args, **kwargs):
+            out = stock(self, *args, **kwargs)
+            return out.double() if self.training else out
+
+        GptOssExpertsBnb4bit.forward = forward
+
+    def build():
+        model, why = _gpt_oss_linear_lists()
+        if model is None:
+            return None, why
+        with torch.no_grad():
+            for layer in model.base_model.model.model.layers:
+                layer.mlp.router.bias[2:] = -1e4
+                if wide_out:  # the real block's residual keeps the model dtype
+                    layer.mlp.register_forward_hook(
+                        lambda m, args, out: (out[0].to(args[0].dtype), *out[1:])
+                        if isinstance(out, tuple)
+                        else out.to(args[0].dtype)
+                    )
+        if experts_only:
+            for k, p in model.named_parameters():
+                p.requires_grad_("lora_" in k and ".experts." in k)
+        return model, None
+
+    def idle_factors(model):
+        return {
+            k: p.detach().clone()
+            for k, p in model.named_parameters()
+            if "lora_" in k and any(f"_projs.{e}." in k for e in (2, 3))
+        }
+
+    def step(model, rows, scale):
+        opt = torch.optim.AdamW(
+            [p for p in model.parameters() if p.requires_grad], lr = 1e-2, weight_decay = 0.1
+        )
+        for _ in range(3):
+            opt.zero_grad(set_to_none = True)
+            for ids, lab in rows:
+                (_sum_loss(model, ids, lab) * scale).backward()
+            opt.step()
+        return opt
+
+    ref, why = build()
+    if ref is None:
+        return {"skip": why}
+    rows = [_rows(128, r) for r in range(world)]
+    n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
+    before = idle_factors(ref)
+    with torch.no_grad():
+        ref_loss = [float(_sum_loss(ref, ids, lab)) for ids, lab in rows]
+    step(ref, rows, 1 / n)
+    ref_moved = max(float((p - before[k]).abs().max()) for k, p in idle_factors(ref).items())
+
+    model, _ = build()
+    epn.ep_refuse_per_expert_lists(model)
+    epn.apply_expert_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    )
+    mine_before = idle_factors(model)
+    with torch.no_grad():
+        loss = float(_sum_loss(model, *rows[rank]))
+    opt = step(model, [rows[rank]], 1 / n)
+    moved = max(
+        (float((p - mine_before[k]).abs().max()) for k, p in idle_factors(model).items()),
+        default = 0.0,
+    )
+    exchange = lists.list_blocks(model)[0].__dict__["_unsloth_tp_expert_shard"]
+    stepped = sum(
+        int(opt.state[p]["step"]) if p in opt.state else 0
+        for k, p in model.named_parameters()
+        if "lora_" in k and any(f"_projs.{e}." in k for e in (2, 3))
+    )
+    return {
+        "ref_moved": ref_moved,
+        "moved": moved,
+        "idle_held": len(idle_factors(model)),
+        "stepped": stepped,
+        "idle_skips": getattr(exchange, "idle_skips", None),
+        "range": (exchange.lo, exchange.hi),
+        "loss": (loss, ref_loss[rank]),
+    }
+
+
 def _case_refuse_stacked_read(rank, world, tmp, repo):
     """A block forward that reads an expert's weights instead of calling it is refused on every rank."""
     from torch.distributed.device_mesh import init_device_mesh
@@ -870,6 +977,24 @@ def test_ep_expert_lists_generate_with_uneven_lengths_matches_one_process(family
 @pytest.mark.parametrize("gc", (False, True))
 def test_ep_gpt_oss_linear_lists_match_one_process(gc):
     _check(_spawn("_case_fused_lists", gc = gc), 2)
+
+
+@pytest.mark.parametrize("wide_out, experts_only", [(False, False), (True, False), (False, True)])
+def test_ep_idle_rank_leaves_unrouted_list_experts_untouched_by_adamw(wide_out, experts_only):
+    results = _spawn("_case_fused_lists_idle_rank", wide_out = wide_out, experts_only = experts_only)
+    assert all(r is not None and "error" not in r for r in results), results
+    if any("skip" in r for r in results):
+        pytest.skip(f"gpt-oss list experts unavailable: {results[0]['skip']}")
+    assert results[0]["ref_moved"] == 0.0
+    idle = results[1]
+    assert idle["range"] == (2, 4) and idle["idle_held"] > 0
+    assert idle["moved"] == 0.0, idle["moved"]
+    assert idle["stepped"] == 0, idle["stepped"]
+    assert idle["idle_skips"] >= 1
+    for r in results:
+        assert r["moved"] == 0.0
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-6), r["loss"]
 
 
 def test_ep_expert_lists_portable_resume_matches_one_process():

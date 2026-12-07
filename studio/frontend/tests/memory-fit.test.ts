@@ -120,7 +120,7 @@ const ADVISORY_TEXTS = {
   hostPressure:
     "Fits system RAM, but little is free right now. Free memory, or try a shorter context or smaller model.",
   gpuPressure:
-    "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+    "Little VRAM is free right now.",
 };
 
 test("D1: a single-pool host under memory pressure now says so", () => {
@@ -680,7 +680,7 @@ test("free-memory pressure outranks the Auto note, since the loader fits against
   assert.equal(result.gpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context or run some layers on the CPU. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 
@@ -705,7 +705,7 @@ test("pressure still outranks the Auto note when the floor itself is tight", () 
   assert.equal(result.rawGpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context or run some layers on the CPU. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 
@@ -714,7 +714,7 @@ test("a pinned tight fit under pressure gets the pressure note too", () => {
   assert.equal(result.rawGpuFit, "tight");
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+    "Little VRAM is free right now.",
   );
 });
 
@@ -737,7 +737,7 @@ test("pressure where layers cannot move promises only a shorter context", () => 
   );
   assert.equal(
     result.advisory?.text,
-    "Fits this GPU, but little VRAM is free right now, so Auto may pick a shorter context. Free memory first.",
+    "Little VRAM is free right now. Free memory first.",
   );
 });
 

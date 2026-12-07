@@ -13,6 +13,7 @@ NAMES = (
     "_new_block_swap",
     "refuse_block_swap_load",
     "_training_reserve_bytes",
+    "_gguf_planner_view",
     "_auto_block_swap_indices",
     "install_block_swap",
     "auto_plan_depth",

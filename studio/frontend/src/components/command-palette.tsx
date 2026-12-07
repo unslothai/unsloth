@@ -163,6 +163,7 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   connections: "settings.tabs.connections",
   library: "shell.navigation.library",
   data: "settings.tabs.data",
+  "import-export": "settings.tabs.importExport",
   knowledge: "settings.tabs.knowledge",
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",

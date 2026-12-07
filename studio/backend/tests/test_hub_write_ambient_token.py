@@ -21,7 +21,7 @@ from routes.data_recipe import jobs as data_recipe_jobs_routes
 OFFICIAL_HF = "https://huggingface.co"
 
 
-async def _fake_ensure_export_supported():
+async def _fake_ensure_export_supported(*_args, **_kwargs):
     pass
 
 

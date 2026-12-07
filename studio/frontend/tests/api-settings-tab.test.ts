@@ -44,7 +44,7 @@ test("usage examples sit right under the keys, where a new key lands", () => {
 test("MCP, keyless access and the monitor sit under one heading", () => {
   assert.match(
     TAB,
-    /<SettingsSection title="Access & monitoring">\s*\{isOwner \? <UnslothStudioMcpRow \/> : null\}\s*\{isOwner \? <KeylessApiAccessLink \/> : null\}\s*<MonitorLink hideHeading=\{true\} \/>\s*<\/SettingsSection>/,
+    /<SettingsSection title="Access & monitoring">\s*\{isOwner \? <UnslothStudioMcpRow \/> : null\}\s*\{isOwner \? <KeylessApiAccessLink \/> : null\}\s*\{isOwner \? <CorsOriginsLink \/> : null\}\s*<MonitorLink hideHeading=\{true\} \/>\s*<\/SettingsSection>/,
   );
   const keyless = readSrc("features/settings/components/keyless-api-access-link.tsx");
   assert.match(keyless, /<SettingsRow\s+label="Keyless API access"/);
@@ -112,6 +112,14 @@ test("keyless API access is edited on Remote & LAN; the API tab links there and 
   assert.match(hook, /loadKeylessApiAccess\(\)/);
   assert.match(hook, /scope: next\.suspendedByAccounts \? "off" : next\.scope/);
   assert.doesNotMatch(TAB, /<KeylessApiAccessSection/);
+});
+
+test("Review refreshes the mounted browser access section and its prompt belongs to signed-in routes", () => {
+  const prompt = readSrc("features/settings/components/blocked-origin-prompt.tsx");
+  const section = readSrc("features/settings/components/cors-origins-section.tsx");
+  assert.match(prompt, /openDialog\("remote-lan",\s*\{\s*scrollTarget: "remote-lan-cors",\s*\}\);\s*refreshCorsOrigins\(\)/);
+  assert.match(section, /onCorsOriginsChanged\(refresh\)/);
+  assert.match(readSrc("app/routes/__root.tsx"), /!isAuthFlowRoute && <BlockedOriginPrompt \/>/);
 });
 
 test("the remote and LAN polls skip their request while the tab is hidden", () => {

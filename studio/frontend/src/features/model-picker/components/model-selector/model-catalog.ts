@@ -1449,6 +1449,48 @@ export function ggufFitIsComfortable(fit: GgufFitClass): boolean {
   return fit === "fits" || fit === "ram";
 }
 
+/** Image GGUFs on a CPU-only host or a Mac, best first: the fastest quant within ~0.05 LPIPS of the BF16 render on
+ *  x86 CPU (512 px, Studio's sd.cpp flags). Z-Image-Turbo Q6_K 0.022 at 41.3 s/step vs Q8_0 0.038 at 49.2; Qwen-Image-2.1
+ *  Q6_K 0.047 at 89.7 vs Q8_0 0.022 at 96.2; Q4_K_M (the repo default) 0.10-0.14. ARM64 runs Q6_K and Q8_0 at the
+ *  same speed. Below the ladder the repo default stays. */
+export const HOST_IMAGE_QUANT_LADDER: readonly string[] = ["Q6_K"];
+/** Repos where Q6_K misses that bar, so only Q8_0 keeps accuracy: FLUX.2 klein 4B Q6_K 0.082, Q8_0 0.015 at the same
+ *  x86 speed (32.4 vs 39.4 s/step for Q6_K). Keys are lowercase repo ids. */
+export const HOST_IMAGE_QUANT_LADDER_BY_REPO: Readonly<Record<string, readonly string[]>> = {
+  "unsloth/flux.2-klein-4b-gguf": ["Q8_0"],
+};
+/** The picker's quant listing carries the checkpoint size only (the encoder and VAE footprint resolves later), so a rung
+ *  without a listed footprint needs this many copies of its weights: klein Q8_0 is 4.0 GiB of weights and a 12.7 GB plan. */
+export const HOST_IMAGE_QUANT_HEADROOM = 3;
+
+/** Memory a ladder rung must fit comfortably: its download footprint when the listing includes the text encoder and VAE
+ *  (klein Q8_0: 12.7 GB vs 10.1 GiB peak RSS), else its weights x HOST_IMAGE_QUANT_HEADROOM. */
+export function hostImageQuantNeedBytes(variant: GgufVariantSizes): number {
+  const footprint = variant.download_size_bytes ?? 0;
+  return footprint > variant.size_bytes ? footprint : variant.size_bytes * HOST_IMAGE_QUANT_HEADROOM;
+}
+
+/** The first ladder rung (per repo, else the shared ladder) that fits with headroom (`hostImageQuantNeedBytes`), else
+ *  null (the caller keeps the repo default). */
+export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string }>(
+  variants: readonly T[],
+  fitOf: (sizeBytes: number) => GgufFitClass,
+  repoId?: string | null,
+): T | null {
+  const ladder =
+    (repoId ? HOST_IMAGE_QUANT_LADDER_BY_REPO[repoId.toLowerCase()] : undefined) ??
+    HOST_IMAGE_QUANT_LADDER;
+  for (const rung of ladder) {
+    const variant = variants.find(
+      (candidate) => candidate.quant.toUpperCase() === rung,
+    );
+    if (variant && variant.size_bytes > 0 && ggufFitIsComfortable(fitOf(hostImageQuantNeedBytes(variant)))) {
+      return variant;
+    }
+  }
+  return null;
+}
+
 /** With a repo default, keep it wherever it loads, else step down. Without one, the largest
  *  comfortable quant, else the largest that runs, else the smallest. Null when nothing is sized. */
 export function recommendedQuantForDevice<T extends GgufVariantSizes>(

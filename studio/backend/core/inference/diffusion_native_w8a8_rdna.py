@@ -59,7 +59,14 @@ def _tile_overrides(raw: Optional[str]) -> dict:
         return {}
 
 
-_CFG.update(_tile_overrides(os.environ.get(RDNA_TILES_ENV)))
+_ROTQ_DEFAULT = _CFG["rotq"]
+_OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
+_CFG.update(_OVERRIDES)
+_ROTQ_OVERRIDDEN = "rotq" in _OVERRIDES
+# rotq warps (8-warp / 4-warp time, gfx1151): Triton 3.8 0.66-0.87x, 3.6 0.98-1.15x, 3.9 1.09-1.17x; else the tile's 4.
+_ROTQ_WARPS_BY_TRITON = {(3, 8): 8}
+_ROTQ_WARPS_ARCHS = frozenset({"gfx1151"})
+_ROTQ_WARPS_BY_CARD: dict = {}
 # The per-row reduction tile is [BLOCK_M, ROWS_P2]; AMD WMMA layouts need both dims >= 16.
 _MIN_ROWS_P2 = 16
 
@@ -212,6 +219,43 @@ def _kernels() -> Optional[types.SimpleNamespace]:
     return types.SimpleNamespace(rotq_rows = rotq_rows, w8a8_mm = w8a8_mm, triton = triton)
 
 
+@lru_cache(maxsize = 1)
+def _triton_version() -> Optional[str]:
+    try:
+        import triton
+        return str(triton.__version__)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rotq_warps(version: Optional[str] = None, arch: Optional[str] = None) -> int:
+    if _ROTQ_OVERRIDDEN:
+        return int(_CFG["rotq"][2])
+    match = re.match(
+        r"(\d+)\.(\d+)", str(version if version is not None else _triton_version() or "")
+    )
+    if match and str(arch or "") in _ROTQ_WARPS_ARCHS:
+        warps = _ROTQ_WARPS_BY_TRITON.get((int(match.group(1)), int(match.group(2))))
+        if warps is not None:
+            return warps
+    return int(_CFG["rotq"][2])
+
+
+def _rotq_warps_for(device: Any) -> int:
+    index = getattr(device, "index", None)
+    warps = _ROTQ_WARPS_BY_CARD.get(index)
+    if warps is None:
+        try:
+            import torch
+
+            from .rocm_bf16 import _device_gfx_arch
+            arch = _device_gfx_arch(torch, index)
+        except Exception:  # noqa: BLE001
+            arch = ""
+        warps = _ROTQ_WARPS_BY_CARD[index] = _rotq_warps(arch = arch)
+    return warps
+
+
 def _rotq_tile(k: int, group: int) -> Optional[tuple]:
     """(group width, groups per row, BLOCK_M, rows per program), or None if K does not fit."""
     g = int(group) if group else _QUANT_CHUNK
@@ -251,7 +295,8 @@ def _rotq_launch(x2: Any, group: int) -> tuple:
     if _STATE.get("broken"):
         return reference_rotq(x2, group)
     g, ng, bm, rows = tile
-    _, bk, warps, stages = _CFG["rotq"]
+    _, bk, _, stages = _CFG["rotq"]
+    warps = _rotq_warps_for(x2.device)
     kern = _kernels()
     triton = kern.triton
     h = build_convrot_hadamard(g, device = x2.device, dtype = x2.dtype) if group else x2
@@ -540,6 +585,14 @@ def _probe(device: Any) -> Optional[str]:
     return None
 
 
+def _probe_oom(torch: Any, exc: BaseException) -> bool:
+    try:
+        from . import diffusion_rdna_int8_tile_race as race
+        return isinstance(exc, torch.cuda.OutOfMemoryError) or bool(race._is_oom(torch, exc))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def prepare(device: Any = None) -> bool:
     if rdna_triton_disabled():
         return False
@@ -574,6 +627,9 @@ def prepare(device: Any = None) -> bool:
                     why = _probe(key)
             except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
                 why = f"{type(exc).__name__}: {exc}"
+                if _probe_oom(torch, exc):
+                    # a full card is transient: the next call probes again
+                    return False
         devices[key] = why
         if why is None:
             ops = _ops()

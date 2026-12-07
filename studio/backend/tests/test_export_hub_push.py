@@ -645,7 +645,7 @@ def test_mlx_export_push_to_a_reused_folder_does_not_upload_its_leftovers(
     assert output_path == str(export_dir.resolve())
     assert backend.current_model.merges == [_MLX_EXPORTS[export][3]] * 2
     # A REAP report an earlier export pushed to this repo is deleted in the same commit.
-    assert seen["delete_patterns"] == ["reap_report.json"]
+    assert "reap_report.json" in seen["delete_patterns"]
     assert seen["folder"] != output_path
     assert not Path(seen["folder"]).exists()
 
@@ -1236,7 +1236,62 @@ def test_hub_uploads_delete_a_reap_report_left_in_a_reused_repo(tmp_path, monkey
         str(tmp_path / "export"), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
     )
     assert success is True, message
-    assert seen["delete_patterns"] == ["reap_report.json"]
+    assert "reap_report.json" in seen["delete_patterns"]
+
+
+_SHARDED = [
+    "model-00001-of-00002.safetensors",
+    "model-00002-of-00002.safetensors",
+    "model.safetensors.index.json",
+]
+
+
+class _ShardedModel(_Model):
+    def save_pretrained(self, save_directory):
+        for name in _SHARDED:
+            Path(save_directory, name).write_bytes(b"weights")
+
+    def save_pretrained_merged(
+        self,
+        save_directory,
+        tokenizer,
+        save_method = None,
+        token = None,
+    ):
+        self.merges.append(save_method)
+        Path(save_directory).mkdir(parents = True, exist_ok = True)
+        self.save_pretrained(save_directory)
+
+
+def _repo_after_upload(remote, seen):
+    from huggingface_hub.utils import filter_repo_objects
+    deleted = set(filter_repo_objects(remote, allow_patterns = seen["delete_patterns"]))
+    return (set(remote) - deleted) | set(seen["uploaded"])
+
+
+@pytest.mark.parametrize("method", ["merged", "base"])
+@pytest.mark.parametrize("sharded", [True, False])
+def test_hub_push_replaces_the_weights_layout_an_earlier_export_left(
+    tmp_path, monkeypatch, method, sharded
+):
+    calls: list[str] = []
+    seen: dict = {}
+    backend = _non_mlx_backend(monkeypatch, f"test_export_hub_push_layout_{method}", calls, seen)
+    if sharded:
+        backend.current_model = _ShardedModel()
+    export = backend.export_merged_model if method == "merged" else backend.export_base_model
+    success, message, _ = export(
+        str(tmp_path / "export"), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
+    )
+    assert success is True, message
+
+    sidecars = {".gitattributes", "README.md", "config.json", "notes/model.safetensors"}
+    earlier = ["model.safetensors"] if sharded else _SHARDED
+    repo = _repo_after_upload([*sidecars, *earlier], seen)
+
+    assert sidecars <= repo
+    weights = {name for name in repo - sidecars if name.startswith("model")}
+    assert weights == (set(_SHARDED) if sharded else {"model.safetensors"})
 
 
 def test_cleanup_clears_reap_state_even_when_an_unload_fails(tmp_path, monkeypatch):
@@ -1665,7 +1720,9 @@ def test_mlx_reexport_into_the_same_folder_saves_once(tmp_path, monkeypatch, exp
     assert "generation_config.json" in uploaded and "modeling_qwen.py" in uploaded
     assert uploaded == expected
     assert seen["uploaded"] == sorted(expected)
-    assert seen["delete_patterns"] == ["reap_report.json"]
+    earlier = [f"model-0000{i}-of-00003.safetensors" for i in (1, 2, 3)]
+    repo = _repo_after_upload(["README.md", "reap_report.json", *earlier], seen)
+    assert repo == {"README.md", *expected}
     assert Path(output_path, "old.Q4_K_M.gguf").is_file()
 
 

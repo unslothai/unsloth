@@ -470,7 +470,8 @@ def test_a_seeded_sized_call_gets_reference_noise_and_resized_references():
     )
     call = face.mp.calls[-1]
     assert call["latents"].shape == (1, 128, 4, 2)
-    assert [im.size for im in call["image"]] == [(1024, 1024), (1448, 724)]
+    # 1 MiP Lanczos (1448 x 724), then center-cropped to the 16 px token grid
+    assert [im.size for im in call["image"]] == [(1024, 1024), (1440, 720)]
     # No size (the blocks pick it) or several images per generator: diffusers draws the noise.
     face(prompt = "a", generator = gen, num_inference_steps = 1)
     assert "latents" not in face.mp.calls[-1]

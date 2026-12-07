@@ -831,6 +831,17 @@ def _prepare_h3_conditioning(
     return caption_embeds, cache
 
 
+def _compile_h3_transformer(transformer, cfg, device, on_event, base_precision) -> bool:
+    """int8 stays eager: this base is torchao weight-only (cannot trace); ``_should_compile`` answers for DiT's W8A8."""
+    if base_precision == "int8":
+        return False
+    from core.training.diffusion_dit_trainer import _maybe_compile_transformer
+
+    return _maybe_compile_transformer(
+        transformer, cfg, base_precision == "nf4", device, on_event, base_precision
+    )
+
+
 def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _save_on_stop):
     import torch
     import torch.nn.functional as F
@@ -844,7 +855,6 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
         _dynamo_compile_counters,
         _int8_quantize_base,
         _make_optimizer,
-        _maybe_compile_transformer,
     )
 
     out_dir = Path(cfg.output_dir).expanduser()
@@ -926,10 +936,7 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
         lora_params = [p for p in transformer.parameters() if p.requires_grad]
 
     ema = LoRAEMA(transformer, decay = cfg.ema_decay) if getattr(cfg, "ema_decay", 0.0) else None
-    # dynamic=True keeps one graph per block across caption lengths; int8 stays eager like the DiT families.
-    compiled = _maybe_compile_transformer(
-        transformer, cfg, base_precision == "nf4", device, on_event, base_precision
-    )
+    compiled = _compile_h3_transformer(transformer, cfg, device, on_event, base_precision)
     optimizer = _make_optimizer(lora_params, cfg.learning_rate)
     lr_sched = get_scheduler(
         cfg.lr_scheduler,

@@ -206,7 +206,7 @@ export function sortDeviceRows<T extends PickerRow>(
     (b.updatedAt ?? -1) - (a.updatedAt ?? -1) ||
     rankOf(a) - rankOf(b) ||
     a.label.localeCompare(b.label);
-  // Newest of last load and download: a fresh download outranks an older load. Load times are ms, inventory seconds.
+  // Load times are ms, inventory times seconds.
   const recency = (row: T) =>
     Math.max(lastLoaded(row), normalizeTimestamp(row.updatedAt) ?? -1);
   const sorted = [...rows].sort((a, b) => {

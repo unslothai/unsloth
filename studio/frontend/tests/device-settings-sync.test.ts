@@ -31,6 +31,7 @@ const empty = {
   timeFormat: null,
   spellcheck: null,
   translate: null,
+  globalSystemPrompt: null,
 };
 let account: Record<string, unknown> = empty;
 const puts: Record<string, unknown>[] = [];
@@ -51,6 +52,9 @@ const { useChatPreferencesStore } = await import(
 );
 const { PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
+);
+const { useGlobalSystemPromptStore } = await import(
+  "../src/features/chat/stores/global-system-prompt-store.ts"
 );
 const { useMaterialStore } = await import(
   "../src/features/chat-background/material.ts"
@@ -73,6 +77,7 @@ function freshBrowser() {
   useChatPreferencesStore.setState(useChatPreferencesStore.getInitialState());
   usePlusMenuPrefsStore.setState(usePlusMenuPrefsStore.getInitialState());
   useMaterialStore.setState(useMaterialStore.getInitialState());
+  useGlobalSystemPromptStore.setState(useGlobalSystemPromptStore.getInitialState());
   setTimeFormat("system");
   store.clear();
 }
@@ -170,14 +175,147 @@ test("window material follows the account, keeping this window's native and rout
   stop();
   assert.equal(puts.length, 1);
   assert.deepEqual(Object.keys(puts[0]), ["material"]);
-  assert.deepEqual(puts[0].material, {
-    material: "frosted",
-    style: "frosted",
-    menus: true,
-    strength: { light: 70, dark: 30 },
-    lens: "off",
-    scope: "all",
+  assert.deepEqual(puts[0].material, { strength: { light: 70, dark: 30 } });
+});
+
+test("turning Glass on before the account loads keeps material and style together", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true, material: { material: "frosted", style: "frosted" } };
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "PUT") await gate;
+    return realFetch(input, init);
+  }) as typeof fetch;
+  const stop = startClientPreferencesSync();
+  useMaterialStore.getState().setEnabled(true);
+  release();
+  await settle();
+  stop();
+  globalThis.fetch = realFetch;
+  const { material, style } = useMaterialStore.getState();
+  assert.deepEqual({ material, style }, { material: "liquid-3d", style: "liquid-3d" });
+  assert.deepEqual(puts, [{ material: { material: "liquid-3d", style: "liquid-3d" } }]);
+});
+
+test("turning Glass on sends its style with it, so another device's newer style cannot split them", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true, material: { material: "solid", style: "liquid-3d" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  useMaterialStore.getState().setEnabled(true);
+  await settle();
+  useMaterialStore.getState().setEnabled(false);
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { material: { material: "liquid-3d", style: "liquid-3d" } },
+    { material: { material: "solid" } },
+  ]);
+});
+
+test("resetting the plus menu sends default pins and order even if one already matched here", async () => {
+  freshBrowser();
+  account = {
+    ...empty,
+    saved: true,
+    plusMenu: { order: [...PLUS_MENU_ORDER].reverse(), pinnedPromptIds: ["p1"] },
+  };
+  const stop = startClientPreferencesSync();
+  await settle();
+  usePlusMenuPrefsStore.getState().resetMenu();
+  await settle();
+  usePlusMenuPrefsStore.getState().togglePin("mcp");
+  await settle();
+  stop();
+  const defaults = usePlusMenuPrefsStore.getInitialState();
+  assert.deepEqual(puts[0], { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER] } });
+  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, mcp: true } } });
+  assert.deepEqual(usePlusMenuPrefsStore.getState().pinnedPromptIds, ["p1"]);
+});
+
+test("a window still loading keeps fields another window just reset, even ones it already matched", async () => {
+  freshBrowser();
+  const reversed = [...PLUS_MENU_ORDER].reverse();
+  usePlusMenuPrefsStore.setState({ order: reversed });
+  const defaults = usePlusMenuPrefsStore.getInitialState();
+  account = { ...empty, saved: true, plusMenu: { pins: { ...defaults.pins, mcp: true }, order: reversed } };
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "PUT") await gate;
+    return realFetch(input, init);
+  }) as typeof fetch;
+  const stop = startClientPreferencesSync();
+  markPending(["plusMenu"], ["pins", "order"]);
+  usePlusMenuPrefsStore.setState({ order: [...PLUS_MENU_ORDER] });
+  release();
+  await settle();
+  stop();
+  globalThis.fetch = realFetch;
+  assert.equal(usePlusMenuPrefsStore.getState().pins.mcp, false);
+  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER] } }]);
+});
+
+test("sending some of a section's fields leaves another window's unsent fields marked", async () => {
+  freshBrowser();
+  usePlusMenuPrefsStore.setState({ order: [...PLUS_MENU_ORDER].reverse() });
+  account = { ...empty, saved: true, plusMenu: { order: [...PLUS_MENU_ORDER].reverse() } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  markPending(["plusMenu"], ["pins", "order"]);
+  usePlusMenuPrefsStore.setState({ order: [...PLUS_MENU_ORDER] });
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER] } }]);
+  assert.deepEqual(readPending().plusMenu, ["pins"]);
+});
+
+test("resetting a plus menu that already matched here still sends default pins and order", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true };
+  const stop = startClientPreferencesSync();
+  await settle();
+  usePlusMenuPrefsStore.getState().resetMenu();
+  await settle();
+  stop();
+  const defaults = usePlusMenuPrefsStore.getInitialState();
+  assert.deepEqual(puts, [{ plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER] } }]);
+});
+
+test("applying a theme sends every Glass field it sets, even ones that already matched here", async () => {
+  freshBrowser();
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  const pending = await import("../src/features/settings/lib/client-prefs-pending.ts");
+  const snapshot = loadWithStubs<
+    typeof import("../src/features/settings/appearance-theme/snapshot.ts")
+  >(new URL("../src/features/settings/appearance-theme/snapshot.ts", import.meta.url), {
+    "@/features/chat-background": { useMaterialStore },
+    "@/lib/base64-bytes": {},
+    "@/lib/image-fit": {},
+    "@/lib/native-files": {},
+    "../lib/client-prefs-pending.ts": pending,
+    "../stores/appearance-custom-store.ts": {
+      useAppearanceCustomStore: { getState: () => ({ replaceAll: () => undefined }) },
+    },
+    "../stores/theme-store.ts": { setPalette: () => undefined },
+    "./theme-file.ts": {},
   });
+  account = { ...empty, saved: true, material: { material: "solid", style: "liquid-3d" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  const { material, style, lens, menus, scope } = useMaterialStore.getState();
+  const glass = { material, style, strength: { light: 20, dark: 80 }, lens, menus, scope };
+  snapshot.applyAppearanceSnapshot({
+    palette: "default",
+    customization: {},
+    glass,
+  } as unknown as Parameters<typeof snapshot.applyAppearanceSnapshot>[0]);
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ material: glass }]);
 });
 
 test("choices made here before the account had any are uploaded once", async () => {
@@ -204,6 +342,90 @@ test("an edit not yet sent wins over the account's copy and is sent after load",
   assert.deepEqual(Object.keys(puts[0]), ["chat"]);
   assert.equal((puts[0].chat as Record<string, unknown>).showReplyTimes, true);
   assert.equal(readPending().chat, false);
+});
+
+test("the global system prompt is saved to the account and follows it to another browser", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true };
+  let stop = startClientPreferencesSync();
+  await settle();
+  useGlobalSystemPromptStore.getState().setGlobalSystemPrompt({
+    systemPrompt: "Answer in British English.",
+    systemVariables: "",
+  });
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { globalSystemPrompt: { systemPrompt: "Answer in British English." } },
+  ]);
+
+  const saved = puts[0]?.globalSystemPrompt;
+  freshBrowser();
+  account = { ...empty, saved: true, globalSystemPrompt: saved };
+  stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.equal(
+    useGlobalSystemPromptStore.getState().systemPrompt,
+    "Answer in British English.",
+  );
+  assert.deepEqual(puts, []);
+});
+
+test("a global system prompt saved before syncing is uploaded once", async () => {
+  freshBrowser();
+  useGlobalSystemPromptStore.getState().setGlobalSystemPrompt({
+    systemPrompt: "Use metric units.",
+    systemVariables: "",
+  });
+  account = empty;
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { globalSystemPrompt: { systemPrompt: "Use metric units.", systemVariables: "" } },
+  ]);
+});
+
+test("an edit sends only the fields it changed, so an open device keeps another's newer choices", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true, chat: { showReplyTimes: false, sendShortcut: "enter" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  useChatPreferencesStore.getState().setSendShortcut("mod-enter");
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ chat: { sendShortcut: "mod-enter" } }]);
+});
+
+test("a field edit not yet sent survives a reload as that field alone", async () => {
+  freshBrowser();
+  useChatPreferencesStore.getState().setSendShortcut("mod-enter");
+  markPending(["chat"], ["sendShortcut"]);
+  account = { ...empty, saved: true, chat: { showReplyTimes: true, sendShortcut: "enter" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  const chat = useChatPreferencesStore.getState();
+  assert.equal(chat.sendShortcut, "mod-enter");
+  assert.equal(chat.showReplyTimes, true);
+  assert.deepEqual(puts, [{ chat: { sendShortcut: "mod-enter" } }]);
+  assert.equal(readPending().chat, false);
+});
+
+test("resetting preferences still sends every chat field at its default", async () => {
+  freshBrowser();
+  markPending(["chat"], true);
+  account = { ...empty, saved: true, chat: { showReplyTimes: true, sendShortcut: "mod-enter" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.equal(puts.length, 1);
+  const chat = puts[0].chat as Record<string, unknown>;
+  const defaults = useChatPreferencesStore.getInitialState();
+  assert.equal(chat.showReplyTimes, defaults.showReplyTimes);
+  assert.equal(chat.sendShortcut, defaults.sendShortcut);
+  assert.equal(chat.confirmDeleteChats, defaults.confirmDeleteChats);
 });
 
 test("another tab switching accounts does not mark its cleanup as edits", async () => {
@@ -250,6 +472,31 @@ test("a field the account record lacks keeps this browser's value", async () => 
   const chat = useChatPreferencesStore.getState();
   assert.equal(chat.sendShortcut, "mod-enter");
   assert.equal(chat.generationStatsUpdates, "realtime");
+});
+
+test("a choice the account record lacks is sent once, so other devices get it", async () => {
+  freshBrowser();
+  useChatPreferencesStore.setState({ generationStatsUpdates: "realtime" });
+  account = { ...empty, saved: true, chat: { sendShortcut: "mod-enter" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  useChatPreferencesStore.getState().setShowReplyTimes(true);
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { chat: { generationStatsUpdates: "realtime" } },
+    { chat: { showReplyTimes: true } },
+  ]);
+});
+
+test("a Glass style the account record lacks is sent with its material", async () => {
+  freshBrowser();
+  useMaterialStore.setState({ style: "frosted" });
+  account = { ...empty, saved: true, material: { menus: false } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ material: { style: "frosted", material: "solid" } }]);
 });
 
 test("a load that lands after this tab switched accounts applies nothing", async () => {

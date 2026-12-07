@@ -355,3 +355,15 @@ test("search ignores case and accents", () => {
   );
   assert.equal(searchTabMatches(normalizeSearchText("API keys"), []), false);
 });
+
+test("llama.cpp searches find the engine rows and the custom folder on System", () => {
+  const index = createSettingsSearchIndex({ desktop: true, closeToTray: true, menuBarIcon: false });
+  const rows = settingsSearchRows(index.resources, "resources", translate);
+  const tabHaystack = normalizeSearchText("System");
+  const hits = (query: string) =>
+    rows.filter((row) => searchRowMatches(row, tabHaystack, searchTokens(query))).map((row) => row.label);
+  for (const query of ["llama", "llama.cpp", "custom llama", "llama-server"]) {
+    assert.ok(hits(query).includes("Custom llama.cpp folder"), `${query}: ${hits(query).join(", ")}`);
+  }
+  assert.ok(hits("gguf engine").includes("GGUF inference engine"));
+});

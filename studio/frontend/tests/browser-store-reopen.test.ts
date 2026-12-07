@@ -6,9 +6,17 @@ import { register } from "node:module";
 import { test } from "node:test";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
-const { browserFile, cachePage, cachedPage, currentEntry, sentPosts, setNativeWebHistory, useBrowserStore } = await import(
-  "../src/features/browser/store.ts"
-);
+const {
+  browserFile,
+  cachePage,
+  cachedPage,
+  currentEntry,
+  saveScroll,
+  savedScroll,
+  sentPosts,
+  setNativeWebHistory,
+  useBrowserStore,
+} = await import("../src/features/browser/store.ts");
 
 test("reopening a rewritten file shows its new bytes; an unchanged one keeps its viewer", async () => {
   const store = useBrowserStore.getState();
@@ -115,6 +123,27 @@ test("a reload keeps where the page's router moved it on the same site, and nowh
   store.updateTab(id, { displayUrl: "https://evil.example/" });
   store.reload(id);
   assert.equal(url(), "https://huggingface.co/models?search=qwen");
+});
+
+test("Back returns to where the page's router moved it, not the address it first loaded", () => {
+  const store = useBrowserStore.getState();
+  store.openUrl("https://spa.example/project", { newTab: true });
+  const id = useBrowserStore.getState().activeTabId ?? "";
+  const tab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.id === id)!;
+  const url = () => {
+    const entry = currentEntry(tab());
+    return entry.kind === "web" ? entry.url : "";
+  };
+  store.updateTab(id, { displayUrl: "https://spa.example/project/settings" });
+  saveScroll(currentEntry(tab()), { x: 0, y: 900 }, "https://spa.example/project/settings");
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  assert.equal(url(), "https://spa.example/project/settings");
+  assert.deepEqual(savedScroll(currentEntry(tab())), { x: 0, y: 900 });
+  store.updateTab(id, { displayUrl: "https://evil.example/" });
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  assert.equal(url(), "https://spa.example/project/settings");
 });
 
 test("a reload at the router's address keeps the pages ahead in Forward", () => {
@@ -347,4 +376,49 @@ test("a file opened at a page asks for it again on every reopen, and a reopen wi
   assert.equal(useBrowserStore.getState().tabs.length, 1);
   store.openFile({ blob: new Blob(["%PDF"]), name: "other.pdf", key: "rag:doc-2" });
   assert.equal(target(), null);
+});
+
+test("Back after a redirect keeps the page it already has, so a saved attachment is not fetched again", () => {
+  const store = useBrowserStore.getState();
+  store.openUrl("https://dl.example/get?id=1", { newTab: true });
+  const id = useBrowserStore.getState().activeTabId ?? "";
+  const tab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.id === id)!;
+  const file = { kind: "raw" as const, url: "https://dl.example/files/report.zip", blob: new Blob(["zip"]), contentType: "application/zip", attachment: true };
+  cachePage(currentEntry(tab()), file);
+  store.updateTab(id, { displayUrl: file.url });
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  assert.equal(cachedPage(currentEntry(tab())), file);
+
+  store.openUrl("https://spa.example/project", { newTab: true });
+  const spa = useBrowserStore.getState().activeTabId ?? "";
+  const spaTab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.id === spa)!;
+  cachePage(currentEntry(spaTab()), { kind: "html", url: "https://spa.example/project", base: "https://spa.example/project", refresh: null, html: "x" });
+  store.updateTab(spa, { displayUrl: "https://spa.example/project/settings" });
+  store.navigate(spa, { url: "https://other.example/" });
+  store.goBack(spa);
+  assert.equal(cachedPage(currentEntry(spaTab())), undefined);
+});
+
+test("Back after a jump to an anchor keeps the loaded page, and a routed page keeps the link it came from", () => {
+  const store = useBrowserStore.getState();
+  store.openUrl("https://docs.example/guide", { newTab: true });
+  const id = useBrowserStore.getState().activeTabId ?? "";
+  const tab = () => useBrowserStore.getState().tabs.find((candidate) => candidate.id === id)!;
+  const page = { kind: "html" as const, url: "https://docs.example/guide", base: "https://docs.example/guide", refresh: null, html: "x" };
+  const loaded = currentEntry(tab());
+  cachePage(loaded, page);
+  store.updateTab(id, { displayUrl: "https://docs.example/guide#install" });
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  assert.equal(currentEntry(tab()), loaded);
+  assert.equal(cachedPage(loaded), page);
+
+  store.navigate(id, { url: "https://spa.example/project", from: "https://docs.example/guide" });
+  store.updateTab(id, { displayUrl: "https://spa.example/project/settings" });
+  store.navigate(id, { url: "https://other.example/" });
+  store.goBack(id);
+  const back = currentEntry(tab());
+  assert.equal(back.kind === "web" && back.url, "https://spa.example/project/settings");
+  assert.equal(back.kind === "web" && back.from, "https://docs.example/guide");
 });

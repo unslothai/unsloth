@@ -125,7 +125,11 @@ LOOP_SCHEDULES = ("interleaved1f1b", "loopedbfs", "interleavedzerobubble")
 
 def _fwd_cached(pp):
     stages = [s for sched in pp._shapes.values() for s in _schedule_stages(sched)]
-    return sum(len(s.fwd_cache) for s in stages)
+    # Per-chunk forward caches: fwd_cache (torch 2.10 - 2.14) or _forward_chunk_states (2.15).
+    return sum(
+        len(getattr(s, "fwd_cache", None) or getattr(s, "_forward_chunk_states", {}))
+        for s in stages
+    )
 
 
 def _schedule_stages(schedule):

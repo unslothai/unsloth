@@ -131,6 +131,10 @@ export const es = {
     removeFromMessage: "Quitar del mensaje",
   },
   browser: {
+    lanGrant: {
+      title: "¿Permitir este sitio de la red privada?",
+      description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
+    },
     drafts: {
       title: "¿Descargar una página con texto introducido?",
       description: "Para mantener la capacidad de respuesta del chat, solo siguen ejecutándose tres páginas ocultas con texto introducido. Continuar descargará {pages} y podría perder texto sin guardar. Cancelar vuelve a la pestaña anterior.",
@@ -756,7 +760,6 @@ export const es = {
     copyFailed: "No se pudo copiar el comando",
     copiedRunIt: "Comando copiado. Ejecútalo en una terminal del equipo donde se ejecuta Unsloth y cambia a Alto.",
     ownerOnly: "Solo el propietario puede instalarlo, desde el equipo donde se ejecuta Unsloth.",
-    windowsNote: "Necesita un paso de administrador tras cada reinicio. MXC es una vista previa, no un límite de seguridad.",
     running: "Configurando. Aprueba la solicitud de contraseña o de administrador en el equipo donde se ejecuta Unsloth…",
     succeeded: "El sandbox del sistema está listo. Sandbox Alto está activado.",
     stillUnavailable: "La configuración terminó, pero el sandbox del sistema todavía no supera su comprobación.",
@@ -1418,7 +1421,7 @@ export const es = {
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
       about: "Acerca de",
-      data: "Datos",
+      data: "Datos y archivo",
       knowledge: "Conocimiento",
       agents: "Agentes",
       debugging: "Registros",
@@ -2871,6 +2874,14 @@ export const es = {
           "Abre un panel pequeño cuando llega tráfico de la API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Carga del procesador en todos los núcleos.",
+        ramHint: "Memoria del sistema en uso, del total.",
+        swapHint: "Memoria movida al disco porque faltó RAM. Un uso intenso ralentiza los modelos.",
+        vramHint: "Memoria de la GPU en uso, del total.",
+        gpuLoadHint: "Qué tan ocupada está la GPU.",
+        temperatureHint: "Temperatura de la GPU. Una tarjeta demasiado caliente se ralentiza.",
+        powerHint: "Potencia que consume la GPU, respecto a su límite.",
         disk: "Disco",
         modelsDisk: "Disco de modelos",
         vram: "VRAM",
@@ -3552,6 +3563,16 @@ export const es = {
         "Las conversaciones de {source} ya están actualizadas.",
       importedSourcePartial:
         "No se pudieron importar algunas conversaciones de {source}.",
+      importFromUnsloth: "Importar desde otra instalación de Unsloth",
+      importFromUnslothDescription:
+        "Combina chats y proyectos de otra instalación de Unsloth, como una más antigua o una copia de otro ordenador.",
+      importFromUnslothDialogDescription:
+        "Los chats y proyectos se copian junto a los tuyos. Al importar de nuevo la misma carpeta solo se añade lo nuevo.",
+      importFromUnslothFolder: "Carpeta de Unsloth",
+      importFromUnslothFolderHint:
+        "La carpeta que contiene studio.db, normalmente .unsloth/studio en la carpeta personal de la otra instalación.",
+      importFromUnslothFound: "Encontrado en este ordenador",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Borrar historial de chat",
       clearHistoryDescription: "Elimina el historial de chat de este dispositivo.",
       clearAction: "Borrar",
@@ -3667,7 +3688,7 @@ export const es = {
         deleteArchivedWarning: "Se eliminarán permanentemente {count} chats archivados y sus mensajes. Esta acción no se puede deshacer.",
         deleting: "Eliminando...",
       },
-      title: "Datos",
+      title: "Datos y archivo",
       backToData: "Volver a Datos",
       exportFailed: "No se pudieron exportar los chats",
       description:
@@ -4303,6 +4324,7 @@ export const es = {
       advancedSettings: "Ajustes avanzados",
       defaultAdvancedSettings: "Valores predeterminados",
       nonDefaultAdvancedSettings: "{count} no predeterminados",
+      ggufQuant: "Cuantización GGUF",
     },
     datasetPicker: {
       noun: "conjuntos de datos",
@@ -4643,6 +4665,8 @@ export const es = {
       drafterDraftSteps: "Tokens de borrador",
       maxSteps: "Pasos máximos",
       epochs: "Épocas",
+      modelDefaultsReplacedEdits:
+        "Se aplicó la configuración recomendada para {model}. Se reemplazó: {fields}.",
       useMaxSteps: "Usar pasos máximos",
       useEpochs: "Usar épocas",
       stepGuidancePass: "Unos {steps} pasos son una pasada por tus {rows} filas con un lote efectivo de {batch}.",
@@ -4691,7 +4715,7 @@ export const es = {
       memory: "Memoria",
       optimizer: "Optimizador",
       optimizerTooltip:
-        "Algoritmo de optimización. Las variantes de 8 bits reducen el uso de memoria. Se recomienda Fused para modelos de visión.",
+        "Algoritmo de optimización. Las variantes de 8 bits reducen el uso de memoria. Se recomienda Fused para modelos de visión. Lion y AdEMAMix suelen necesitar una tasa de aprendizaje menor que AdamW.",
       optimizerTooltipMlx:
         "Algoritmo de optimización. AdamW es la opción predeterminada. Lion usa menos memoria, pero normalmente requiere una tasa de aprendizaje menor.",
       lrScheduler: "Planificador de LR",
@@ -4700,10 +4724,18 @@ export const es = {
       optimizerOptions: {
         adamw8bit: "AdamW 8 bits",
         pagedAdamw8bit: "Paged AdamW 8 bits",
-        adamwBnb8bit: "AdamW BNB 8 bits",
+        adamwBnb8bit: "AdamW 8 bits (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32 bits",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8 bits (torchao)",
+        adamw4bitUnsloth: "AdamW 4 bits (Unsloth)",
+        lion8bit: "Lion 8 bits",
+        pagedLion8bit: "Paged Lion 8 bits",
+        ademamix8bit: "AdEMAMix 8 bits",
+        pagedAdemamix8bit: "Paged AdEMAMix 8 bits",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Lineal",
@@ -4740,6 +4772,20 @@ export const es = {
       offloadLayersTooltip: "Mantiene capas del decodificador en la RAM del sistema y transfiere cada una a la GPU justo antes de ejecutarla, para entrenar con LoRA un modelo más grande que tu VRAM. Auto descarga las mínimas que hagan falta; un número descarga exactamente esas. Requiere gradient checkpointing.",
       offloadOff: "Desactivado",
       offloadAuto: "Auto",
+      ggufInt8Base: "Base int8 de GGUF",
+      ggufInt8BaseTooltip: "LoRA sobre un archivo GGUF: los pesos base congelados se ejecutan en int8 para entrenar más rápido. En una sola GPU los pesos GGUF pasan a la RAM del sistema mientras entrena, así que la GPU guarda alrededor de 1 byte por peso en su lugar; con varias GPU, o con poca RAM libre, usa alrededor de 1 byte de VRAM adicional por peso. Auto lo activa donde se midió más rápido y la copia cabe en la VRAM libre.",
+      ggufInt8On: "Activado",
+      loraBasePrecision: "Precisión de la base LoRA",
+      loraBasePrecisionTooltip: "Cuantiza los pesos base congelados mientras se carga el modelo de 16 bits, en lugar de QLoRA de 4 bits. FP8 LoRA mantiene una base de 16 bits y ejecuta sus multiplicaciones de matrices en FP8 (NVIDIA L4 / RTX 40 o posterior). FP8 y FP8 block guardan los pesos en FP8 (H100 o posterior). NVFP4 y MXFP4 los guardan en 4 bits. Solo LoRA; desactiva QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Entrenamiento consciente de la cuantización: simula este formato cuantizado durante el entrenamiento para que el modelo siga siendo preciso al exportarlo en él. Entrena sobre una base de 16 bits, así que usa más VRAM que QLoRA.",
+      fullFinetuningPrecision: "Precisión del ajuste completo",
+      fullFinetuningPrecisionTooltip: "Solo ajuste fino completo. INT8 ejecuta la mayoría de las multiplicaciones de matrices de las capas lineales en INT8 en lugar de 16 bits; los pesos, el optimizador y el modelo guardado siguen en 16 bits y el uso de memoria no cambia. Medido alrededor de 1,3x más rápido por paso en RTX 3090 y RTX 5090, con la pérdida de evaluación a menos de un 0,2 %; otras GPU aún no se han medido. Más útil en GPU sin FP8, como las RTX 30. Solo NVIDIA; desactiva QAT.",
+      precisionDefault: "Predeterminado",
+      offloadOptimizerState: "Descargar estado del optimizador",
+      offloadOptimizerStateTooltip: "Mantiene el estado del optimizador en la RAM del sistema y lo transfiere a la GPU en cada paso. Libera la mayor parte de la VRAM del optimizador, lo que ayuda sobre todo en el ajuste fino completo. Usa más RAM del sistema y hace cada paso algo más lento.",
+      asyncCheckpoint: "Guardar checkpoints en segundo plano",
+      asyncCheckpointTooltip: "Escribe los checkpoints en segundo plano mientras el entrenamiento continúa, para que cada guardado lo pause solo un momento. Usa RAM del sistema adicional para la copia. Las ejecuciones FSDP2, tensor, pipeline y expert parallel guardan de forma normal y rechazan este ajuste.",
       offloadCount: "Número",
       offloadVramBudget: "Presupuesto de VRAM (GiB)",
       offloadVramBudgetTooltip: "La VRAM máxima que puede usar este entrenamiento. Auto descarga las capas necesarias para caber, y dos entrenamientos pueden compartir una tarjeta. Vacío usa toda la tarjeta.",
@@ -4809,6 +4855,8 @@ export const es = {
         learningRatePositive: "Introduce una tasa de aprendizaje mayor que cero.",
         embeddingLearningRateRange:
           "Introduce una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        cptLoraTargetRequired:
+          "Selecciona al menos un módulo de proyección, como q_proj. embed_tokens y lm_head se entrenan junto con LoRA, no por sí solos.",
         decisionColumnsMissing:
           "Los modelos de decisión necesitan las columnas state, questions y gold (o answers). Faltan: {columns}.",
         decisionOwnerOnly:
@@ -5113,6 +5161,8 @@ export const es = {
     sectionBundled: "Incluidas",
     sectionBundledHint: "Vienen con Unsloth. Solo lectura.",
     linked: "Enlace",
+    agentOnly: "Solo agente",
+    agentOnlyHint: "user-invocable: false. El modelo puede cargar esta habilidad, pero no aparece en el menú @.",
     discardTitle: "¿Descartar los cambios?",
     discardDescription: "Los cambios en {name} que no se hayan guardado se perderán.",
     discard: "Descartar",
@@ -5894,7 +5944,8 @@ export const es = {
     monitor: {
       dragHandleLabel: "Mover el monitor en vivo. Las teclas de flecha lo desplazan un poco; con doble clic se restablece.",
       reconnecting: "Reconectando...",
-      resizeHint: "Arrastra un lado o una esquina para cambiar el ancho. Doble clic lo restablece.",
+      dragHint: "Arrastra para mover. Doble clic para restablecer la posición.",
+      resizeHint: "Arrastra un lado o una esquina para cambiar el tamaño. Doble clic lo restablece.",
     },
   },
   projectsPage: {

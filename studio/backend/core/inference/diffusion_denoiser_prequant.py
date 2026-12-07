@@ -105,6 +105,42 @@ def denoiser_prequant_pipe_kwargs(
     logger: Any = None,
     placement_device: Optional[str] = None,
 ) -> dict[str, Any]:
+    """``_denoiser_prequant_pipe_kwargs`` with the native ROCm ConvRot read scoped to a ROCm int8 seed."""
+    from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
+    with rocm_native_read_scope(target, scheme):
+        return _denoiser_prequant_pipe_kwargs(
+            fam,
+            base_repo,
+            scheme = scheme,
+            dtype = dtype,
+            device = device,
+            hf_token = hf_token,
+            target = target,
+            path_override = path_override,
+            fast_accum = fast_accum,
+            local_files_only = local_files_only,
+            cache_dir = cache_dir,
+            logger = logger,
+            placement_device = placement_device,
+        )
+
+
+def _denoiser_prequant_pipe_kwargs(
+    fam: Any,
+    base_repo: str,
+    *,
+    scheme: Optional[str],
+    dtype: Any,
+    device: str,
+    hf_token: Optional[str] = None,
+    target: Any = None,
+    path_override: Optional[str] = None,
+    fast_accum: Optional[bool] = None,
+    local_files_only: bool = False,
+    cache_dir: Optional[str] = None,
+    logger: Any = None,
+    placement_device: Optional[str] = None,
+) -> dict[str, Any]:
     """``{"transformer": module}`` for pipeline assembly, or ``{}`` when it cannot be seeded, which
     obliges the caller to re-plan at bf16 and restore the dropped shards. ``placement_device``: where the
     module is materialised (see ``load_prequantized_transformer``)."""

@@ -1343,6 +1343,13 @@ def place_atomically(
                 delattr(pipe, "_unsloth_tp2")
         raise
     commit(tr, logger)
+    try:
+        from .diffusion_multigpu import note_tensor_parallel
+        record = getattr(tr, TP_ATTR, None)
+        note_tensor_parallel(pipe, (record or {}).get("devices") or ())
+    except Exception as exc:  # noqa: BLE001 - status only
+        if logger is not None:
+            logger.warning("diffusion.tp2: placement status not updated: %s", exc)
     return out, plan
 
 
@@ -1442,6 +1449,12 @@ def _tp_plan(plan: Any, record: dict) -> Any:
         secondary_components = None,
         layer_split = None,
         fallback_plan = None,
+        # the shards take the second card: nothing parks beside them there
+        **(
+            {"parked_ordinal": None, "parked_components": None}
+            if hasattr(plan, "parked_ordinal")
+            else {}
+        ),
         reasons = tuple(plan.reasons)
         + (f"denoiser tensor parallel over {', '.join(record['devices'])}",),
     )

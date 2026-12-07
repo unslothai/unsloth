@@ -27,6 +27,7 @@ def train(event_queue, stop_queue, config):
             "MASTER_ADDR",
             "UNSLOTH_PARALLEL",
             "UNSLOTH_FSDP2_LAYOUT",
+            "UNSLOTH_PP_KEEP_REPLICA",
             "UNSLOTH_STUDIO_TEST_NOT_ALLOWED",
         )
     }

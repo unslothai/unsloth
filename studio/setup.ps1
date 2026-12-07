@@ -4067,8 +4067,15 @@ function Test-CudaMaskHidesNvidia {
     $mask = $env:CUDA_VISIBLE_DEVICES -replace '\s', ''
     return ($mask -eq '' -or $mask -eq '-1')
 }
+# Mirrors install_manifest.ROCM_TORCH_MARKER. install.ps1 builds a fresh venv and hands the flag over instead.
+$script:RocmTorchRecorded = Test-Path -LiteralPath (Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf
+# Unset, an earlier =1 remembered in the venv answers unless a backend is named; =0 clears it.
+# Mirrors install_python_stack._rocm_torch_explicitly_requested and install.ps1's copy.
 function Test-RocmTorchExplicitlyRequested {
-    return ("$env:UNSLOTH_FORCE_ROCM_TORCH".Trim() -match '^(?i)(1|true|yes|on)$')
+    $flag = "$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()
+    if ($flag) { return ($flag -match '^(?i)(1|true|yes|on)$') }
+    $recorded = Get-Variable -Name RocmTorchRecorded -Scope Script -ValueOnly -ErrorAction Ignore
+    return (($recorded -eq $true) -and ("$env:UNSLOTH_TORCH_BACKEND".Trim() -match '^(?i)(rocm)?$'))
 }
 # install.sh _warn_if_cuda_mask_hides_amd: HIP reads the mask too.
 function Write-CudaMaskHidesAmdWarning {
@@ -4556,7 +4563,9 @@ if ($script:ProbeAmdBesideNvidia) {
     if ($AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)) {
         # An AMD host from here on, so the stale check keeps ROCm torch rather than restoring CUDA.
         $HasNvidiaSmi = $false
-        $_rocmWhy = if (Test-RocmTorchExplicitlyRequested) { "UNSLOTH_FORCE_ROCM_TORCH is set" } else { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
+        $_rocmWhy = if (-not (Test-RocmTorchExplicitlyRequested)) { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
+                    elseif ("$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()) { "UNSLOTH_FORCE_ROCM_TORCH is set" }
+                    else { 'UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run ($env:UNSLOTH_FORCE_ROCM_TORCH = "0" to switch back)' }
         substep "$_rocmWhy -- ROCm PyTorch for the AMD GPU ($script:ROCmGfxArch), not CUDA" "Cyan"
         # install.ps1 (SKIP_STUDIO_BASE=1) already warned.
         if ($nvMaskHidesAll -and $null -eq $env:HIP_VISIBLE_DEVICES -and $env:SKIP_STUDIO_BASE -ne "1") {
@@ -4564,7 +4573,7 @@ if ($script:ProbeAmdBesideNvidia) {
         }
     } else {
         if ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
-            substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
+            substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
         }
         # NVIDIA keeps torch: forget the AMD probe.
         $HasROCm = $false; $HipSdkInstalled = $false; $ROCmGpuLabel = $null; $ROCmGpuName = $null
@@ -8179,14 +8188,21 @@ if ($StageRoot) {
     }
 }
 # C:\tc is predictable and creatable by any account, so never publish it for the apostrophe case.
-if (-not $TorchCacheDir -and -not $TorchCacheUnparseable) {
+if (-not $TorchCacheDir -and -not $TorchCacheUnparseable -and -not $NoTorchMode) {
     $TorchCacheDir = "C:\tc"
 }
-if (-not $TorchCacheDir) {
+if (-not $TorchCacheDir -and -not $NoTorchMode) {
     substep "TORCHINDUCTOR_CACHE_DIR left unset: $candidate holds a character the C++ builders cannot paste into a command line, and the shared fallback is not account-private"
 }
-if ($TorchCacheDir) {
-    if (-not (Test-Path -LiteralPath $TorchCacheDir)) { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+if ($TorchCacheDir -and -not $NoTorchMode -and -not (Test-Path -LiteralPath $TorchCacheDir)) {
+    # Managed accounts may be denied the drive root: a missing cache dir must not fail setup.
+    try { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+    catch {
+        substep "TORCHINDUCTOR_CACHE_DIR left unset: could not create $TorchCacheDir ($($_.Exception.Message))"
+        $TorchCacheDir = $null
+    }
+}
+if ($TorchCacheDir -and -not $NoTorchMode) {
     $env:TORCHINDUCTOR_CACHE_DIR = $TorchCacheDir
     if (-not $StageRoot) {
         $_persistedTorchCache = [Environment]::GetEnvironmentVariable('TORCHINDUCTOR_CACHE_DIR', 'User')
@@ -9146,6 +9162,12 @@ if (Test-SetupScriptReplaced) {
 
 } else {
     step "python" "dependencies up to date"
+    # The pass remembers UNSLOTH_FORCE_ROCM_TORCH; skipped, an explicit =1 or =0 would be forgotten.
+    if (-not [string]::IsNullOrWhiteSpace($env:UNSLOTH_FORCE_ROCM_TORCH)) {
+        try {
+            & python (Join-Path $PSScriptRoot "install_python_stack.py") --record-rocm-torch-request *> $null
+        } catch {}
+    }
     Invoke-HnswBackfill
     $ErrorActionPreference = $prevEAP
 }

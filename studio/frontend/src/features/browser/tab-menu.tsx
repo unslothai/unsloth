@@ -143,7 +143,7 @@ function forkToChat(navigate: Navigate, source: { tab?: BrowserTab; url: string 
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         const store = useBrowserStore.getState();
-        if (source.tab && store.tabs.some((tab) => tab.id === source.tab?.id)) store.duplicateTab(source.tab.id);
+        if (source.tab && store.tabs.some((tab) => tab.id === source.tab?.id)) store.duplicateTab(source.tab.id, store.chat, temporary);
         else store.openUrl(source.url, { newTab: true });
       }),
     );

@@ -59,6 +59,9 @@ def _colocated_llm(trainer):
     llm = getattr(getattr(trainer, "vllm_generation", None), "llm", None)
     if llm is None:
         llm = getattr(trainer, "llm", None)
+    # Unsloth's own tensor parallel engine (UNSLOTH_TP_SIZE) leaves TRL's arg at 1 but gathers the same way.
+    if (getattr(llm, "_unsloth_tensor_parallel", None) or 1) > 1:
+        return None
     return llm
 
 

@@ -176,3 +176,82 @@ def live(rec: Any, linears: tuple, device: Any) -> bool:
 def run(rec: MergedLinears, x: Any) -> list:
     import torch
     return list(torch.split(rec.module(x), rec.splits, dim = -1))
+
+
+# Shared act quant where the merge is off (sm_89: the wider GEMM rounds differently). Eager is bit-identical;
+# Inductor fuses the quant differently (L4 LPIPS vs bf16 0.0713 -> 0.0655, change 95% CI [-0.018, +0.005], 16 prompts).
+SHARED_FP8_ACT_QUANT_ENV = "UNSLOTH_DIFFUSION_SHARED_FP8_ACT_QUANT"
+
+
+def shared_disabled() -> bool:
+    import os
+    return (os.environ.get(SHARED_FP8_ACT_QUANT_ENV) or "").strip().lower() in _OFF
+
+
+class SharedQuant:
+    __slots__ = ("parts", "weights", "modules", "payloads")
+
+    def __init__(self, parts: tuple, weights: tuple, modules: tuple) -> None:
+        self.parts = parts
+        self.weights = weights
+        self.modules = modules
+        self.payloads = tuple((w.qdata, w.scale) for w in weights)
+
+
+def _quantize_fn() -> Any:
+    try:
+        from torchao.quantization.quantize_.workflows.float8 import float8_tensor as f8t
+    except Exception:  # noqa: BLE001
+        return None
+    fn = getattr(f8t, "_choose_quant_func_and_quantize_tensor", None)
+    return fn if callable(fn) else None
+
+
+def _no_act_view(w: Any) -> Optional[Any]:
+    import torch
+
+    names, ctx = w.__tensor_flatten__()
+    if not isinstance(ctx, dict) or ctx.get("act_quant_kwargs") is None:
+        return None
+    inner = {name: getattr(w, name) for name in names}
+    view = type(w).__tensor_unflatten__(inner, {**ctx, "act_quant_kwargs": None}, w.shape, None)
+    if view.qdata is not w.qdata or view.scale is not w.scale:
+        return None
+    module = torch.nn.Linear.__new__(torch.nn.Linear)
+    torch.nn.Module.__init__(module)
+    module.in_features = int(w.shape[1])
+    module.out_features = int(w.shape[0])
+    module.weight = torch.nn.Parameter(view, requires_grad = False)
+    module.register_parameter("bias", None)
+    return module
+
+
+def share(linears: tuple) -> Optional[SharedQuant]:
+    if shared_disabled() or not mergeable(linears) or _quantize_fn() is None:
+        return None
+    modules = []
+    for lin in linears:
+        module = _no_act_view(lin.weight)
+        if module is None:
+            return None
+        modules.append(module)
+    return SharedQuant(tuple(linears), tuple(lin.weight for lin in linears), tuple(modules))
+
+
+def shared_live(rec: Any, linears: tuple, device: Any) -> bool:
+    """Traced: attribute reads and identity checks only."""
+    if rec is None or len(rec.parts) != len(linears):
+        return False
+    eager = not _thread_compiling()
+    for part, lin, w, (qdata, scale) in zip(rec.parts, linears, rec.weights, rec.payloads):
+        if part is not lin or lin.weight is not w or not _plain(lin):
+            return False
+        # eager only, as ``live``: a ``param.data`` swap leaves the Parameter but new payloads
+        if eager and (w.qdata is not qdata or w.scale is not scale):
+            return False
+    return rec.weights[0].qdata.device == device
+
+
+def shared_run(rec: SharedQuant, x: Any) -> list:
+    xq = _quantize_fn()(x, rec.weights[0].act_quant_kwargs)
+    return [module(xq) for module in rec.modules]

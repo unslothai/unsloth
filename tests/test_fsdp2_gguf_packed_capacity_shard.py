@@ -27,6 +27,13 @@ def _modules():
     return native, gp
 
 
+def _perf():
+    """fsdp2_perf as fsdp2_native will import it. fsdp2_native imports it lazily inside functions, so reading
+    sys.modules directly only worked when an earlier test in the same worker had already triggered that import."""
+    from unsloth_models_loader import load_models_module
+    return load_models_module("fsdp2_perf")
+
+
 class _Mxfp4Like(nn.Module):
     _unsloth_mxfp4_packed_linear = True
 
@@ -155,7 +162,7 @@ def _capacity(
     free,
     fraction = None,
 ):
-    perf = sys.modules["unsloth.models.fsdp2_perf"]
+    perf = _perf()
     monkeypatch.setattr(perf, "_device_free_bytes", lambda device = None: free)
     monkeypatch.setattr(native, "_agree_over_ranks", lambda dist, device, flags, mesh = None: flags)
     monkeypatch.setattr(native, "_shardable_packed_params", lambda model, cands, units: set(cands))
@@ -235,3 +242,112 @@ def test_releasing_packed_frees_whole_bytes_once_every_holder_swapped():
     shard(model.d)
     shard(model.e)
     assert base.untyped_storage().size() == 64 and mapped.untyped_storage().size() == 16
+
+
+_FP8 = getattr(torch, "float8_e4m3fn", None)
+
+
+def _fp8_toy(rows = 256, cols = 256):
+    model = nn.Module()
+    model.layers = nn.ModuleList()
+    for _ in range(2):
+        block = nn.Module()
+        block.proj = nn.Linear(cols, rows, bias = False)
+        block.proj.weight = nn.Parameter(torch.zeros(rows, cols, dtype = _FP8), requires_grad = False)
+        block.proj.weight_scale_inv = nn.Parameter(
+            torch.ones(rows // 128, cols // 128), requires_grad = False
+        )
+        block.lora = nn.Linear(cols, 4, bias = False)
+        model.layers.append(block)
+    model.config = types.SimpleNamespace(
+        hidden_size = cols, num_hidden_layers = 2, vocab_size = 1000, intermediate_size = 512
+    )
+    model.max_seq_length = 128
+    return model
+
+
+def _fp8_capacity(
+    native,
+    model,
+    monkeypatch,
+    free,
+    fraction = None,
+):
+    perf = _perf()
+    monkeypatch.setattr(perf, "_device_free_bytes", lambda device = None: free)
+    monkeypatch.setattr(native, "_agree_over_ranks", lambda dist, device, flags, mesh = None: flags)
+    monkeypatch.setattr(native, "_shardable_packed_params", lambda model, cands, units: set(cands))
+    if fraction is not None:
+        monkeypatch.setattr(native, "GGUF_SHARD_USABLE_FRACTION", fraction)
+    mesh = types.SimpleNamespace(ndim = 1, size = lambda dim = None: 2)
+    codes = {b.proj.weight for b in model.layers}
+    frozen_fp8 = {p for p in model.parameters() if p.dtype == _FP8 and not p.requires_grad}
+    return codes, native._gguf_packed_shard_by_capacity(
+        model,
+        frozen_fp8,
+        set(),
+        list(model.layers),
+        torch.device("cpu"),
+        None,
+        mesh,
+        None,
+        torch.float32,
+    )
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_float8_packed_codes_are_the_frozen_fp8_weights_only():
+    native, _ = _modules()
+    model = _fp8_toy()
+    got = native._float8_packed_codes(model)
+    assert {id(p) for p in got} == {
+        id(b.proj.weight) for b in model.layers
+    }  # not the scales, not LoRA
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_capacity_shards_fine_grained_fp8_when_it_would_not_fit(monkeypatch, capsys):
+    native, _ = _modules()
+    model = _fp8_toy()
+    codes, (shard, decided) = _fp8_capacity(native, model, monkeypatch, free = 0, fraction = 1e-6)
+    assert shard == decided == codes
+    assert "shards the frozen FP8 weights" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_capacity_keeps_fine_grained_fp8_whole_when_it_fits(monkeypatch, capsys):
+    native, _ = _modules()
+    model = _fp8_toy()
+    codes, (shard, decided) = _fp8_capacity(native, model, monkeypatch, free = 64 * GiB)
+    assert shard == set() and decided == codes
+    assert "keeps the frozen FP8 weights" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_replicated_need_counts_one_dequantized_fp8_weight(monkeypatch):
+    native, _ = _modules()
+    model = _fp8_toy(rows = 256, cols = 512)
+    codes = native._float8_packed_codes(model)
+    units = list(model.layers)
+    with_codes = native._gguf_replicated_need_bytes(model, codes, set(), units, 2, 4)
+    whole = sum(p.numel() for p in codes)
+    assert with_codes >= whole + 2 * 2 * 256 * 512
+
+
+@pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")
+def test_float8_packed_codes_skips_scales_of_integer_coded_weights():
+    native, _ = _modules()
+    model = _fp8_toy()
+    nvfp4 = nn.Module()
+    nvfp4.weight_packed = nn.Parameter(
+        torch.zeros(256, 128, dtype = torch.uint8), requires_grad = False
+    )
+    nvfp4.weight_scale = nn.Parameter(torch.zeros(256, 16, dtype = _FP8), requires_grad = False)
+    model.layers[0].nvfp4 = nvfp4
+    e8m0 = getattr(torch, "float8_e8m0fnu", None)
+    if e8m0 is not None:
+        model.layers[1].proj.weight_scale_inv = nn.Parameter(
+            torch.zeros(2, 2, dtype = e8m0), requires_grad = False
+        )
+    got = native._float8_packed_codes(model)
+    assert {id(p) for p in got} == {id(b.proj.weight) for b in model.layers}

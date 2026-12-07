@@ -283,3 +283,28 @@ def test_has_safetensors_reads_a_local_checkpoint(tmp_path):
     assert pp._has_safetensors(str(tmp_path), None) is False
     (tmp_path / "model-00001-of-00002.safetensors").write_bytes(b"")
     assert pp._has_safetensors(str(tmp_path), None) is True
+
+
+# ------------------------------------------------------------------ custom ep spec vs the GPU count
+
+
+@pytest.mark.parametrize("spec, gpus", [("ep=4", 2), ("ep=2", 3), ("ep=4", 6)])
+def test_custom_ep_that_does_not_divide_the_ranks_is_refused_before_launch(spec, gpus):
+    with pytest.raises(pp.ParallelPlanError) as err:
+        pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
+    payload = err.value.payload
+    assert payload["code"] == "parallel_world_mismatch", payload
+    assert f"ep={spec.split(',')[0].split('=')[1]}" in payload["message"]
+
+
+@pytest.mark.parametrize("spec, gpus", [("ep=2", 2), ("ep=2", 4), ("ep=2,cp=2", 4), ("ep=4", 4)])
+def test_custom_ep_that_divides_the_ranks_still_plans(spec, gpus):
+    plan = pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
+    assert plan["launcher"] == "multi_process"
+
+
+@pytest.mark.parametrize("spec, gpus", [("ep=2,tp=2", 4), ("ep=2,pp=2", 4), ("ep=2,fsdp=1", 2)])
+def test_custom_ep_with_another_axis_keeps_the_unsupported_refusal(spec, gpus):
+    with pytest.raises(pp.ParallelPlanError) as err:
+        pp.plan({"parallel_mode": "custom", "parallel_spec": spec}, _host(gpus), _moe(20.0))
+    assert err.value.payload["code"] == "parallel_unsupported", err.value.payload

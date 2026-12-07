@@ -953,12 +953,18 @@ def _delete_sandbox_file(ref: str, expected: Optional[str] = None) -> bool:
 
 
 def _sandbox_items() -> list[dict]:
+    from core.inference import compaction_transcript
+    from core.inference.os_sandbox import TOOL_TEMP_DIRNAME
     from core.inference.tools import resolve_sandbox_workdir
     from routes.inference import _sandbox_listing_names
 
+    # Tool TMPDIR and HOME caches (Node, Python, pip), not user output.
+    scratch = (f"{TOOL_TEMP_DIRNAME}/", "Library/Caches/")
+    sessions = _sandbox_sessions()
+    transcripts = {compaction_transcript.file_name(s.thread_id) for s in sessions if s.thread_id}
     items = []
     generation = _LISTING.generation
-    for session_id, thread_id, title, pair_id, project_id in _sandbox_sessions():
+    for session_id, thread_id, title, pair_id, project_id in sessions:
         try:
             directory = os.path.realpath(resolve_sandbox_workdir(session_id))
             names = _sandbox_listing_names(directory) if os.path.isdir(directory) else []
@@ -967,7 +973,11 @@ def _sandbox_items() -> list[dict]:
             continue
         _LISTING.put(("names", directory), frozenset(names), generation)
         for relative in names:
-            if os.path.basename(relative).startswith("."):
+            if (
+                os.path.basename(relative).startswith(".")
+                or relative.startswith(scratch)
+                or relative in transcripts
+            ):
                 continue
             try:
                 info = os.stat(os.path.join(directory, relative))

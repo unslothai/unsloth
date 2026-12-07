@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Every optimizer the Studio UI offers is a name the trainer accepts and the backend routes."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+_STUDIO = Path(__file__).resolve().parents[2]
+_FRONTEND = _STUDIO / "frontend" / "src"
+# Not transformers OptimizerNames: Unsloth registers them when it loads.
+_UNSLOTH_OPTIMIZERS = {"adamw_4bit_unsloth", "muon", "muon_8bit"}
+_NEW_OPTIONS = (
+    "adamw_torch_8bit",
+    "lion_8bit",
+    "paged_lion_8bit",
+    "ademamix_8bit",
+    "paged_ademamix_8bit",
+)
+
+
+def _ui_optimizers():
+    source = (_FRONTEND / "config" / "training.ts").read_text(encoding = "utf-8")
+    block = re.search(r"export const OPTIMIZER_OPTIONS[^=]*= \[(.*?)\n\];", source, re.S)
+    assert block is not None
+    return re.findall(r'value: "([^"]+)"', block.group(1))
+
+
+def test_ui_lists_the_new_optimizers():
+    values = _ui_optimizers()
+    assert len(values) == len(set(values))
+    for name in (*_NEW_OPTIONS, "adamw_4bit_unsloth", "adamw_bnb_8bit"):
+        assert name in values
+
+
+def test_ui_optimizers_are_transformers_optimizer_names():
+    from transformers.training_args import OptimizerNames
+
+    known = {member.value for member in OptimizerNames}
+    unknown = [name for name in _ui_optimizers() if name not in known | _UNSLOTH_OPTIMIZERS]
+    assert unknown == []
+
+
+@pytest.mark.parametrize("name", _NEW_OPTIONS)
+def test_training_arguments_accept_the_new_optimizers(name, tmp_path):
+    from transformers import TrainingArguments
+    args = TrainingArguments(output_dir = str(tmp_path), optim = name, report_to = "none")
+    assert getattr(args.optim, "value", args.optim) == name
+
+
+def test_every_ui_optimizer_has_a_translated_label():
+    section = (
+        _FRONTEND / "features" / "studio" / "sections" / "training-hyperparameters-section.tsx"
+    ).read_text(encoding = "utf-8")
+    english = (_FRONTEND / "i18n" / "locales" / "en.ts").read_text(encoding = "utf-8")
+    options = re.search(r"\n\s+optimizerOptions: \{(.*?)\n\s+\},", english, re.S).group(1)
+    for name in _ui_optimizers():
+        case = re.search(
+            rf'case "{name}":\s*return t\("studio\.params\.optimizerOptions\.(\w+)"\)', section
+        )
+        assert case is not None, name
+        assert re.search(rf"\n\s+{case.group(1)}: \"", options), name
+    assert 'adamwBnb8bit: "AdamW BNB' not in english
+
+
+@pytest.mark.parametrize("stubbed", (True, False))
+def test_torchao_optimizer_falls_back_without_a_working_torchao(monkeypatch, stubbed):
+    import importlib.util
+
+    import core._torchao_stub as stub
+    from core.training import training
+
+    real_find_spec = importlib.util.find_spec
+    if stubbed:
+        monkeypatch.setattr(stub, "_is_windows_rocm", lambda: True)
+    else:
+        monkeypatch.setattr(
+            importlib.util,
+            "find_spec",
+            lambda name, *a: None if name == "torchao" else real_find_spec(name, *a),
+        )
+    swapped = training.normalize_training_optimizer_for_device(
+        "adamw_torch_8bit", device_backend = "cuda"
+    )
+    assert swapped == training.DEFAULT_TRAINING_OPTIMIZER
+    on_xpu = training.normalize_training_optimizer_for_device(
+        "adamw_torch_8bit", device_backend = training.XPU_DEVICE_BACKEND
+    )
+    assert on_xpu == training.XPU_SAFE_TRAINING_OPTIMIZER
+    monkeypatch.undo()
+    assert (
+        training.normalize_training_optimizer_for_device("lion_8bit", device_backend = "cuda")
+        == "lion_8bit"
+    )
+
+
+@pytest.mark.parametrize("name", _NEW_OPTIONS)
+def test_xpu_swaps_the_bitsandbytes_lion_and_ademamix_optimizers(name, monkeypatch):
+    from core.training import training
+    from core.training.training import (
+        XPU_DEVICE_BACKEND,
+        XPU_SAFE_TRAINING_OPTIMIZER,
+        normalize_training_optimizer_for_device,
+    )
+
+    monkeypatch.setattr(training, "_torchao_usable", lambda: True)
+    on_xpu = normalize_training_optimizer_for_device(name, device_backend = XPU_DEVICE_BACKEND)
+    expected = name if name == "adamw_torch_8bit" else XPU_SAFE_TRAINING_OPTIMIZER
+    assert on_xpu == expected
+    assert normalize_training_optimizer_for_device(name, device_backend = "cuda") == name
+
+
+def test_vram_estimate_charges_ademamix_its_third_state():
+    from utils.hardware.vram_estimation import compute_optimizer_bytes
+    per_state = compute_optimizer_bytes(1000, "adamw_8bit") / 2
+    for name, states in (
+        ("lion_8bit", 1),
+        ("paged_lion_8bit", 1),
+        ("adamw_8bit", 2),
+        ("ademamix_8bit", 3),
+        ("paged_ademamix_8bit", 3),
+    ):
+        assert compute_optimizer_bytes(1000, name) == states * per_state, name

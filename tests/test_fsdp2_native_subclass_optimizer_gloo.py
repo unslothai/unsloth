@@ -24,6 +24,7 @@ import functools  # noqa: E402
 import importlib.util  # noqa: E402
 import inspect  # noqa: E402
 import logging  # noqa: E402
+import runpy  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 
@@ -42,9 +43,6 @@ from test_fsdp2_native_trainer_args_gloo import (  # noqa: E402
 _HELPERS = (
     "_create_unsloth_optimizer",
     "_embedding_weight_ids",
-    "_install_legacy_resume",
-    "_migrate_legacy_optimizer_state",
-    "_migrate_previous_layout_state",
     "_super_create_optimizer_takes_model",
 )
 _CONSTANTS = (
@@ -112,6 +110,7 @@ def _unsloth_trainer_class():
     path = os.path.join(REPO, "unsloth", "trainer.py")
     tree = ast.parse(open(path, encoding = "utf-8").read())
     ns = {
+        **runpy.run_path(os.path.join(REPO, "unsloth", "_optimizer_groups.py")),
         "torch": torch,
         "inspect": inspect,
         "wraps": functools.wraps,
@@ -162,7 +161,7 @@ def _unsloth_trainer_class():
 def _mixed_model(native):
     model = _lora(1)
     first = next(p for n, p in model.named_parameters() if "lora_A" in n)
-    cfg = native.FSDP2Config(param_dtype = torch.float32, ignored_params = {first})
+    cfg = native.FSDP2Config(param_dtype = torch.float32, ignored_params = {first}, device = "cpu")
     return native.shard_model(model, cfg)
 
 

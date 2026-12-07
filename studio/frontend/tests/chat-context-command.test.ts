@@ -357,11 +357,10 @@ test("the card shows only in the thread that asked, until a message lands after 
   assert.equal(shownContextReport(null, "pane-a", branch, "A"), null);
 });
 
-test("an empty chat or an API model gets a toast instead of a report", () => {
+test("an API model gets a toast instead of a report, and a new chat is counted", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const branch = thread.slice(thread.indexOf("isContextCommand(composerText)"));
-  for (const key of ["context.emptyChat", "context.apiNoBreakdown"]) {
-    const gate = branch.indexOf(`translate("${key}")`);
-    assert.ok(gate > 0 && gate < branch.indexOf("showContext("), key);
-  }
+  const gate = branch.indexOf('translate("context.apiNoBreakdown")');
+  assert.ok(gate > 0 && gate < branch.indexOf("showContext("));
+  assert.doesNotMatch(branch, /translate\("context\.emptyChat"\)/);
 });

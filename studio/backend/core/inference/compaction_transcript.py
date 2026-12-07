@@ -19,11 +19,14 @@ from typing import Optional
 _OPEN = "<carried_forward>"
 
 
+def file_name(thread_id: str) -> str:
+    return "transcript-" + re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id)[:120] + ".md"
+
+
 def path_for(thread_id: str) -> Optional[str]:
     try:
         from core.inference.tools import _get_workdir
-        name = "transcript-" + re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id)[:120] + ".md"
-        return os.path.join(_get_workdir(thread_id), name)
+        return os.path.join(_get_workdir(thread_id), file_name(thread_id))
     except Exception:  # noqa: BLE001 -- no sandbox, no transcript; the search still works
         return None
 

@@ -251,3 +251,20 @@ test("an approval parked on a card still drawn for another tool is neither answe
     assert.ok(!nodes.some((node) => node.type === "Button"));
   }
 });
+
+test("the card leaves an automatic decision in flight alone and offers retry after failure", async () => {
+  const h = harness({ alwaysAllowed: ["python"] });
+  Object.assign(h.state.toolConfirmations.call, { rememberedApproval: "pending" });
+  assert.deepEqual(h.render("python"), []);
+  h.runEffects();
+  assert.deepEqual(h.requests, []);
+
+  Object.assign(h.state.toolConfirmations.call, { rememberedApproval: "retry" });
+  const nodes = h.render("python");
+  h.runEffects();
+  assert.deepEqual(h.requests, []);
+  assert.ok(h.get(nodes, "span", "Could not send your decision. Try again."));
+  click(h.get(nodes, "Button", "Allow"));
+  await settle();
+  assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
+});

@@ -407,6 +407,9 @@ export function InferenceEnginePicker({
   ) {
     return null;
   }
+  if (value === "auto" && !engines.some((engine) => engine.installed)) {
+    return null;
+  }
   return (
     <div hidden={!expanded} className="space-y-2">
       <div className="config-row flex min-h-8 items-center justify-between gap-3 text-ui-13">

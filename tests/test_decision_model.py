@@ -1385,6 +1385,80 @@ def _chosen_kernel(layer, forward, global_name, attr):
     return getattr(top, "__module__", None)
 
 
+def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
+    from transformers import default_data_collator
+
+    class ToyDecisionModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.encoder = torch.nn.Linear(3, 3, bias = False)
+            self.encoder.config = types.SimpleNamespace(_attn_implementation = "eager")
+            self.head = torch.nn.Linear(3, 3, bias = False)
+
+        def forward(self, input_ids, marker_mask):
+            features = torch.nn.functional.one_hot(input_ids.flatten(), 3).float()
+            return self.head(self.encoder(features)), None
+
+    class SequentialDecisionTrainer(DecisionTrainer):
+        def _get_train_sampler(self, train_dataset = None):
+            return torch.utils.data.SequentialSampler(
+                self.train_dataset if train_dataset is None else train_dataset
+            )
+
+    def train(batch_size, order):
+        torch.manual_seed(17)
+        model = ToyDecisionModel()
+        dataset = [
+            {
+                "input_ids": torch.tensor([i % 3]),
+                "marker_mask": torch.ones(3, dtype = torch.bool),
+                "target": torch.nn.functional.one_hot(torch.tensor(i // 2), 3).float(),
+                "ordinal": torch.tensor(i < 2),
+            }
+            for i in order
+        ]
+        trainer = SequentialDecisionTrainer(
+            model = model,
+            args = _args(
+                tmp_path,
+                use_cpu = True,
+                per_device_train_batch_size = batch_size,
+                gradient_accumulation_steps = 4 // batch_size,
+                max_steps = 1,
+                max_grad_norm = 0.0,
+            ),
+            data_collator = default_data_collator,
+            train_dataset = dataset,
+            ordinal_weight = 1.0,
+            optimizers = (torch.optim.SGD(model.parameters(), lr = 0.1), None),
+        )
+        loss = trainer.train().training_loss
+        return loss, model.state_dict()
+
+    expected_loss, expected_weights = train(4, (0, 1, 2, 3))
+    for order in ((0, 2, 1, 3), (0, 1, 2, 3)):
+        loss, weights = train(2, order)
+        assert loss == pytest.approx(expected_loss, rel = 1e-6)
+        torch.testing.assert_close(weights, expected_weights, rtol = 1e-6, atol = 1e-7)
+
+
+@pytest.mark.parametrize("across_devices, expected", [(True, 5 / 4), (False, 2 / 2)])
+def test_ordinal_normalizer_counts_score_rows_on_every_rank(monkeypatch, across_devices, expected):
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.ordinal_weight = 1.0
+    trainer.args = types.SimpleNamespace(average_tokens_across_devices = across_devices)
+    trainer.accelerator = types.SimpleNamespace(
+        num_processes = 2, gather = lambda t: torch.cat([t, torch.tensor([3])])
+    )
+    local = [{"ordinal": torch.tensor([True, True, False])}, {"ordinal": torch.tensor([False])}]
+    monkeypatch.setattr(
+        decision.Trainer, "get_batch_samples", lambda self, it, n, device: (local, None)
+    )
+    batches, _ = trainer.get_batch_samples(iter(()), 2, torch.device("cpu"))
+    for batch in batches:
+        assert batch["_unsloth_ordinal_normalizer"].item() == pytest.approx(expected)
+
+
 def test_decision_loss_recipe_terms():
     torch.manual_seed(0)
     logits = torch.randn(5, 4)

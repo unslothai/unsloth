@@ -490,10 +490,10 @@ export function resolveMemoryAdvisory(
     return {
       tone: "muted",
       text: hasContextFloor(estimate)
-        ? `${estimate.perGpu?.length ? "Little" : "Fits this GPU, but little"} VRAM is free right now, so Auto may pick a shorter context${estimate.floorCanOffload ? " or run some layers on the CPU" : ""}. Free memory first.`
+        ? "Little VRAM is free right now. Free memory first."
         : estimate.perGpu?.length
           ? "Little VRAM is free across the selected GPUs. Free memory or try a shorter context."
-          : "Fits this GPU, but little VRAM is free right now. Free memory or try Auto context.",
+          : "Little VRAM is free right now.",
     };
   }
   if (verdicts.contextShrinks) {

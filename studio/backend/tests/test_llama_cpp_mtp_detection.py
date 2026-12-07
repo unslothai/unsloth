@@ -451,7 +451,6 @@ def test_windows_full_offload_flags_use_current_llama_server_args():
     src = inspect.getsource(LlamaCppBackend.load_model)
     stale_checkpoint_flag = "--checkpoint-" + "every-n-tokens"
     assert '"--cache-ram"' in src
-    assert '"--ctx-checkpoints"' in src
     assert '"--no-cache-prompt"' not in src
     assert stale_checkpoint_flag not in src
 

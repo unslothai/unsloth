@@ -136,6 +136,18 @@ def _loader_family_gate():
     raise AssertionError("FORCE_FLOAT32 family gate not found in loader.py")
 
 
+def _refuse_int8_training_in_float32():
+    """The real refusal (loader.py imports it), loaded by path so this test does not import unsloth."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_xpu_gate_float8_training", MODELS / "float8_training.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.refuse_int8_training_in_float32
+
+
 def _free_names(module):
     """Names the slice reads but never binds itself: the ones the harness has to provide."""
     loaded, bound = set(), set()
@@ -152,6 +164,7 @@ def _load_family(
     refuses,
     device_type = "xpu",
     fast_inference = True,
+    float8_training = None,
 ):
     env = {}
     namespace = {
@@ -172,6 +185,9 @@ def _load_family(
         "load_in_4bit": False,
         "load_in_8bit": False,
         "quantization_config": None,
+        # #21927: the int8 full-finetuning refusal runs inside the gate; these loads do not ask for it.
+        "float8_training": float8_training,
+        "refuse_int8_training_in_float32": _refuse_int8_training_in_float32(),
     }
     module = _loader_family_gate()
     missing = sorted(_free_names(module) - set(namespace) - set(dir(builtins)))
@@ -202,3 +218,11 @@ def test_a_fp16_unsafe_family_refuses_vllm_fp16_when_bf16_is_not_forced(dtype, s
 def test_forced_float32_family_is_left_to_the_fast_base_model_gate():
     assert _load_family("gemma3", torch.float16, True, refuses = True) == (torch.bfloat16, "1")
     assert _load_family("qwen3_5", None, False, refuses = True) == (torch.bfloat16, "1")
+
+
+def test_int8_training_of_a_forced_float32_family_is_refused_without_bfloat16():
+    # #21927: the gate's own refusal runs here, so a no-op stand-in for it would fail this.
+    with pytest.raises(ValueError, match = "float8_training = 'int8'"):
+        _load_family("gemma3", None, False, refuses = False, float8_training = "int8_rotated_full")
+    # With bfloat16 there is no float32 training, so the same request loads.
+    _load_family("gemma3", None, True, refuses = False, float8_training = "int8_rotated_full")

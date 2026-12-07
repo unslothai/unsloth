@@ -91,6 +91,12 @@ export function serializeConfigToYaml(
     offload_vram_gb: state.offloadVramGb,
     offload_vram_gb_per_device: state.offloadVramGbPerDevice,
     prefetch_depth: state.prefetchDepth,
+    gguf_int8_base: state.ggufInt8Base,
+    lora_base_precision: state.loraBasePrecision,
+    qat_scheme: state.qatScheme === "none" ? null : state.qatScheme,
+    full_finetuning_precision: state.fullFinetuningPrecision,
+    offload_optimizer_state: state.offloadOptimizerState,
+    async_checkpoint: state.asyncCheckpoint,
     optim: state.optimizerType,
     lr_scheduler_type: state.lrSchedulerType,
   };

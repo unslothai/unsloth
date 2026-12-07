@@ -6,7 +6,10 @@ Triton launch). Same algorithm and state layout as the Triton kernels in
 unsloth/kernels/adam8bit_blockwise.py, with IEEE float32 ops instead of bitsandbytes' fast-math
 ones, so a value can differ from bitsandbytes in the last bit (and a code sitting on a midpoint
 by one step). `compute_dtype=torch.float64` evaluates the same update in float64 (the oracle the
-tests compare both against)."""
+tests compare both against). Decoupled weight decay applies before the step unless
+UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50's order), as in the Triton kernels."""
+
+import os
 
 import torch
 
@@ -54,9 +57,17 @@ def quantize_2d_torch(code, x, signed):
     )
 
 
+def decay_first():
+    return os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1"
+
+
 def _step_p(p, s1, s2, correction2, step_size, decay, eps, has_decay, dtype):
-    stepped = (p.to(s1.dtype) + step_size * (s1 / (torch.sqrt(s2) + correction2 * eps))).to(dtype)
-    if has_decay:
+    first = has_decay and decay_first()
+    base = p.to(s1.dtype)
+    if first:
+        base = (base * decay).to(dtype).to(s1.dtype)
+    stepped = (base + step_size * (s1 / (torch.sqrt(s2) + correction2 * eps))).to(dtype)
+    if has_decay and not first:
         stepped = (stepped.to(s1.dtype) * decay).to(dtype)
     return stepped
 

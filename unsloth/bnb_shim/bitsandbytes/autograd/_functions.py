@@ -157,7 +157,7 @@ def _decode_rows(A, B, quant_state, bias):
         if (
             not (compiling or U._TRITON_GEMV_EAGER)
             or U._shim_autocast_mismatch(A)
-            or (not compiling and U._shim_rows_declined(A))
+            or (not compiling and U._shim_rows_declined(A, B))
         ):
             return None
         result = U.fast_gemv(A.reshape(1, 1, K), B, quant_state)

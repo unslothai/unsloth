@@ -1766,7 +1766,9 @@ def test_route_to_vulkan_prebuilt_keeps_every_fork_windows_rocm_arch(gfx, monkey
     assert persist is None
 
 
-@pytest.mark.parametrize("gfx", sorted(ilp.VULKAN_PREFERRED_GFX_TARGETS))
+@pytest.mark.parametrize(
+    "gfx", sorted(ilp.VULKAN_PREFERRED_GFX_TARGETS & ilp.WINDOWS_HIP_PREBUILT_GFX_TARGETS)
+)
 def test_the_integrated_archs_are_the_one_exception_to_that_sweep(gfx, monkeypatch):
     monkeypatch.delenv("UNSLOTH_LLAMA_CPP_BACKEND", raising = False)
     monkeypatch.delenv("UNSLOTH_FORCE_VULKAN", raising = False)
@@ -4315,3 +4317,31 @@ def test_linux_no_rocm_set_matches_the_torch_installer():
     # gfx1153 is torch-only: no torch wheel, but the llama.cpp HIP route is left alone.
     ips = importlib.import_module("install_python_stack")
     assert ilp.LINUX_NO_ROCM_GFX_TARGETS == ips._LINUX_UNCOVERED_AMD_GFX - {"gfx1153"}
+
+
+@pytest.mark.parametrize("gfx", ["gfx1152", "gfx1153"])
+def test_krackan_point_linux_takes_vulkan_not_a_hip_source_build(gfx, amd_vulkan_icd):
+    host = _amd_host(windows = False, rocm_gfx_target = gfx, rocm_gfx_targets = [gfx])
+    assert ilp._should_prefer_vulkan_for_amd_igpu(host) is True
+    route = ilp.route_backend_request(
+        backend = None, published_repo = FORK, published_release_tag = "pin", host = host
+    )
+    assert route.host.has_rocm is False
+    assert route.persist_llama_backend == "auto"
+
+
+def test_krackan_point_beside_a_discrete_card_stays_on_rocm(amd_vulkan_icd):
+    host = _amd_host(
+        windows = False, rocm_gfx_target = "gfx1152", rocm_gfx_targets = ["gfx1152", "gfx1201"]
+    )
+    assert ilp._should_prefer_vulkan_for_amd_igpu(host) is False
+
+
+@pytest.mark.parametrize("gfx", ["gfx1152", "gfx1153"])
+def test_krackan_point_windows_keeps_the_no_hip_cpu_tail(gfx, amd_vulkan_icd):
+    host = _windows_amd_host(rocm_gfx_target = gfx, rocm_gfx_targets = [gfx])
+    route = ilp.route_backend_request(
+        backend = None, published_repo = FORK, published_release_tag = "pin", host = host
+    )
+    assert route.host.has_rocm is False
+    assert route.rocm_fallback_host is None

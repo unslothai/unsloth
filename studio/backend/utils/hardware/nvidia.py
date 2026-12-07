@@ -376,8 +376,8 @@ def get_visible_gpu_utilization(
         "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
     )
     try:
-        # .max, not .current: an idle GPU downshifts its link (a T4 reads Gen1 at rest).
-        extended_fields = query_fields + ",memory.free,pcie.link.width.max,pcie.link.gen.max"
+        # Use max link gen, not current: the current gen downshifts at idle.
+        extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
             result = gpu_query.run_nvidia_smi(
                 [
@@ -598,9 +598,8 @@ def has_nvidia_driver() -> bool:
 _CHECKPOINT_QUANT_MIN_CAPABILITY = (("fp8", (8, 9)), ("nvfp4", (10, 0)))
 
 
-def get_checkpoint_quant_formats() -> list[str]:
-    """Prequantized checkpoint formats every NVIDIA card runs natively (Hub Recommended filter).
-    A load may land on any card, so the least capable one answers; an unreadable card counts as none."""
+def _min_compute_capability() -> Optional[tuple[int, int]]:
+    """Compute capability of the least capable NVIDIA card; None when unreadable or there is none."""
     try:
         result = gpu_query.run_nvidia_smi(
             [_nvidia_smi_executable(), "--query-gpu=compute_cap", "--format=csv,noheader"],
@@ -613,9 +612,9 @@ def get_checkpoint_quant_formats() -> list[str]:
             **_windows_hidden_subprocess_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return None
     if result.returncode != 0:
-        return []
+        return None
     capabilities: list[tuple[int, int]] = []
     for line in result.stdout.strip().splitlines():
         cap = line.strip()
@@ -625,12 +624,31 @@ def get_checkpoint_quant_formats() -> list[str]:
             continue
         major, _, minor = cap.partition(".")
         if not (major.isdigit() and minor.isdigit()):
-            return []
+            return None
         capabilities.append((int(major), int(minor)))
     if not capabilities:
+        return None
+    return min(capabilities)
+
+
+def get_checkpoint_quant_formats() -> list[str]:
+    """Prequantized checkpoint formats every NVIDIA card runs natively (Hub Recommended filter).
+    A load may land on any card, so the least capable one answers; an unreadable card counts as none."""
+    floor = _min_compute_capability()
+    if floor is None:
         return []
-    floor = min(capabilities)
     return [fmt for fmt, needed in _CHECKPOINT_QUANT_MIN_CAPABILITY if floor >= needed]
+
+
+# Core's int8 training layers take 16-bit weights; below 8.0 (no bfloat16) a full finetune upcasts them
+# to float32, so nothing would convert.
+_INT8_FULL_FINETUNING_MIN_CAPABILITY = (8, 0)
+
+
+def int8_full_finetuning_hardware() -> bool:
+    """Whether every NVIDIA card here can run float8_training = 'int8' (compute capability 8.0+)."""
+    floor = _min_compute_capability()
+    return floor is not None and floor >= _INT8_FULL_FINETUNING_MIN_CAPABILITY
 
 
 def _fp8_rowwise_gemm_runs() -> bool:

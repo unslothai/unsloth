@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import torch
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -394,3 +395,45 @@ def test_first_step_reports_accumulation_then_waits_for_the_first_loss(kind):
     progress = [e for e in event_queue.events if e["type"] == "progress"][-1]
     assert progress["loss"] == 0.0
     assert progress["status_message"] == ACTIVE
+
+
+def test_first_loss_status_names_the_layers_core_keeps():
+    owner = _make_owner()
+    model = torch.nn.Module()
+    model.config = SimpleNamespace(num_hidden_layers = 4)
+    model.layers = torch.nn.ModuleList(torch.nn.Linear(2, 2) for _ in range(4))
+    for i in (1, 3):
+        model.layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+    owner.model = model
+    reported: list[str] = []
+    owner.add_progress_callback(lambda progress: reported.append(progress.status_message))
+
+    _drive(owner._create_progress_callback(), steps = 2)
+
+    active = [status for status in reported if status][-1]
+    assert active.startswith(ACTIVE + " Gradient checkpointing keeps 2 of 4 decoder layers'")
+
+
+def test_status_follows_a_keep_decision_core_makes_after_the_first_loss():
+    owner = _make_owner()
+    model = torch.nn.Module()
+    model.config = SimpleNamespace(num_hidden_layers = 4)
+    model.layers = torch.nn.ModuleList(torch.nn.Linear(2, 2) for _ in range(4))
+    owner.model = model
+    reported: list[str] = []
+    owner.add_progress_callback(lambda progress: reported.append(progress.status_message))
+
+    def plan(step):
+        if step == 1:
+            for layer in model.layers:
+                layer.__dict__["_unsloth_skip_checkpoint"] = True
+
+    _drive(owner._create_progress_callback(), steps = 3, on_step = plan)
+
+    assert [status for status in reported if status] == [
+        STARTING,
+        ACTIVE,
+        ACTIVE
+        + " Gradient checkpointing keeps 4 of 4 decoder layers' activations in spare VRAM instead of "
+        "recomputing them (faster steps).",
+    ]
