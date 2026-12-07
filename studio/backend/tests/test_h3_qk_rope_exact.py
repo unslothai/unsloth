@@ -28,6 +28,7 @@ cuda = pytest.mark.skipif(
 @pytest.fixture(autouse = True)
 def _fresh(monkeypatch):
     monkeypatch.setattr(Q, "_VERDICTS", {})
+    monkeypatch.setattr(Q, "_BATCH_VERDICTS", {})
     monkeypatch.setattr(Q, "STATS", dict.fromkeys(Q.STATS, 0))
     monkeypatch.delenv(Q.QK_ROPE_MODE_ENV, raising = False)
 
