@@ -17,6 +17,7 @@ from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests na
     build_convrot_hadamard,
     rotate_convrot_activation,
 )
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 # Not H3_COMPONENT_REPO: the VAEs moved to the GGUF mirror, the conditioner did not.
 H3_TE_QUANT_REPO = "unsloth/MiniMax-H3-FP8"
@@ -24,8 +25,7 @@ H3_TE_INT8 = "int8"
 # Hosted Q4_K_M GGUF: 18.2 GB vs 27.2, but 5.8% hidden_states[50] error vs bf16 against int8's 1.6%.
 H3_TE_Q4_K_M = "q4_k_m"
 H3_TE_QUANT_FILES: dict[str, str] = {
-    # Built from MiniMaxAI text_encoder/ with quantize_convrot_int8_weight; reads the official path
-    # only.
+    # From MiniMaxAI text_encoder/ via quantize_convrot_int8_weight; reads official path only.
     H3_TE_INT8: "text_encoders/official/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
     H3_TE_Q4_K_M: "qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
 }
@@ -238,6 +238,188 @@ def _terminator_layer_class() -> Any:
     return H3TextEncoderTerminatorLayer
 
 
+# Checkpoint keys the read-layer conditioner has no module for: decoder layers 50+, the final norm, the head.
+_H3_TE_UNREAD_KEYS = (
+    r"^model\.language_model\.layers\.(?:5\d|[6-9]\d|[1-9]\d{2,})\.",
+    r"^model\.language_model\.norm\.",
+    r"^lm_head\.",
+)
+assert H3_TE_READ_LAYER == 50, "_H3_TE_UNREAD_KEYS spells out layers >= 50"
+
+
+def h3_trim_read_layers_(encoder: Any) -> Any:
+    """Gives a built Qwen3-VL conditioner the hosted int8 layout in place: ``H3_TE_READ_LAYER`` real decoder layers,
+    a pass-through 51st slot, no final norm, no head. ``hidden_states[50]`` is unchanged: the dropped layers run after
+    it and the norm only ever followed the read layer. Raises when the stack is not deeper than the read layer."""
+    import torch
+
+    config = getattr(encoder.config, "text_config", encoder.config)
+    language_model = encoder.model.language_model
+    layers = int(config.num_hidden_layers)
+    if layers <= H3_TE_READ_LAYER:
+        raise ValueError(
+            f"the text_encoder has {layers} layers; MiniMax-H3 reads "
+            f"hidden_states[{H3_TE_READ_LAYER}] and needs more than that"
+        )
+    del language_model.layers[H3_TE_READ_LAYER:]
+    language_model.layers.append(_terminator_layer_class()())
+    config.num_hidden_layers = H3_TE_READ_LAYER + 1
+    language_model.norm = torch.nn.Identity()
+    encoder.lm_head = torch.nn.Identity()
+    return encoder
+
+
+@lru_cache(maxsize = 1)
+def h3_read_layers_text_encoder_class() -> Any:
+    """``Qwen3VLForConditionalGeneration`` that trims itself to the read layers as it is built, so
+    ``from_pretrained`` never reads or allocates decoder layers 50-63, the final norm or the head (about 15 GB of the
+    66.7 GB bf16 release). Same state dict names, same ``hidden_states[50]``, bit for bit."""
+    import transformers
+
+    base = transformers.Qwen3VLForConditionalGeneration
+
+    class H3ReadLayersQwen3VLForConditionalGeneration(base):
+        _keys_to_ignore_on_load_unexpected = list(
+            getattr(base, "_keys_to_ignore_on_load_unexpected", None) or ()
+        ) + list(_H3_TE_UNREAD_KEYS)
+
+        def __init__(self, config: Any, *args: Any, **kwargs: Any) -> None:
+            text_config = getattr(config, "text_config", config)
+            layers = int(text_config.num_hidden_layers)
+            if layers <= H3_TE_READ_LAYER:
+                raise ValueError(
+                    f"the text_encoder has {layers} layers; MiniMax-H3 reads "
+                    f"hidden_states[{H3_TE_READ_LAYER}] and needs more than that"
+                )
+            # Build only the layers the read needs (on meta under from_pretrained), then trim the slot after them.
+            text_config.num_hidden_layers = H3_TE_READ_LAYER + 1
+            super().__init__(config, *args, **kwargs)
+            h3_trim_read_layers_(self)
+
+    H3ReadLayersQwen3VLForConditionalGeneration.__qualname__ = (
+        H3ReadLayersQwen3VLForConditionalGeneration.__name__
+    )
+    return H3ReadLayersQwen3VLForConditionalGeneration
+
+
+def _h3_read_layers_spec_target(pipe: Any) -> Any:
+    """The modular pipeline's ``text_encoder`` spec when loading it would build the read-layer conditioner: it
+    names stock ``Qwen3VLForConditionalGeneration``, the pipeline reads ``hidden_states[H3_TE_READ_LAYER]`` and no
+    encoder is seeded yet. Else None."""
+    try:
+        import transformers
+
+        specs = getattr(pipe, "_component_specs", None)
+        candidate = specs.get("text_encoder") if isinstance(specs, dict) else None
+        layer = getattr(pipe, "text_encoder_layer", H3_TE_READ_LAYER)
+        if (
+            candidate is not None
+            and getattr(candidate, "type_hint", None)
+            is transformers.Qwen3VLForConditionalGeneration
+            and layer == H3_TE_READ_LAYER
+            and getattr(pipe, "text_encoder", None) is None
+        ):
+            return candidate
+    except Exception:  # noqa: BLE001 -- unknown: the stock class may load
+        return None
+    return None
+
+
+def h3_read_layers_spec(pipe: Any) -> Any:
+    """Context manager: while it is open the modular pipeline's ``text_encoder`` spec builds the read-layer
+    conditioner instead of the whole Qwen3-VL. A no-op unless ``_h3_read_layers_spec_target`` accepts the spec;
+    the spec's class is restored on exit."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def _swap():
+        spec = _h3_read_layers_spec_target(pipe)
+        if spec is not None:
+            try:
+                spec.type_hint = h3_read_layers_text_encoder_class()
+            except Exception:  # noqa: BLE001 -- the stock spec loads the whole conditioner, same output
+                spec = None
+        try:
+            yield spec is not None
+        finally:
+            if spec is not None:
+                import transformers
+                spec.type_hint = transformers.Qwen3VLForConditionalGeneration
+
+    return _swap()
+
+
+# The released conditioner's shape (unsloth/MiniMax-H3 text_encoder/config.json); sizes what the read-layer load
+# never holds, so its budgets follow from the stock ones instead of being typed in.
+H3_TE_RELEASE_SHAPE: dict[str, int] = {
+    "num_hidden_layers": 64,
+    "hidden_size": 5120,
+    "intermediate_size": 25600,
+    "num_attention_heads": 64,
+    "num_key_value_heads": 8,
+    "head_dim": 128,
+    "vocab_size": 151936,
+}
+
+
+def h3_te_unread_bytes(shape: Optional[dict] = None, *, bytes_per_param: int = 2) -> int:
+    """Bytes of decoder layers ``H3_TE_READ_LAYER``.., the final norm and the untied ``lm_head``: what the
+    read-layer conditioner does not load. 15.21 GB in bf16 for the release."""
+    c = shape or H3_TE_RELEASE_SHAPE
+    hidden, head_dim = c["hidden_size"], c["head_dim"]
+    per_layer = (
+        2 * hidden * c["num_attention_heads"] * head_dim  # q, o
+        + 2 * hidden * c["num_key_value_heads"] * head_dim  # k, v
+        + 3 * hidden * c["intermediate_size"]  # gate, up, down
+        + 2 * hidden  # input / post-attention norms
+        + 2 * head_dim  # q / k norms
+    )
+    unread_layers = max(0, c["num_hidden_layers"] - H3_TE_READ_LAYER)
+    return bytes_per_param * (unread_layers * per_layer + c["vocab_size"] * hidden + hidden)
+
+
+H3_TE_UNREAD_BF16_GB = h3_te_unread_bytes() / 1e9
+
+
+def h3_te_read_layers_gb(stock_bf16_gb: float) -> float:
+    """The read-layer conditioner's bf16 GB, from a budget sized for the whole released one."""
+    return max(0.0, float(stock_bf16_gb) - H3_TE_UNREAD_BF16_GB)
+
+
+def h3_is_read_layers_encoder(module: Any) -> bool:
+    """Whether ``module`` is a conditioner with the read-layer layout (the bf16 class here, or the hosted one)."""
+    try:
+        layers = module.model.language_model.layers
+        return (
+            len(layers) == H3_TE_READ_LAYER + 1
+            and type(layers[H3_TE_READ_LAYER]).__name__ == "H3TextEncoderTerminatorLayer"
+        )
+    except Exception:  # noqa: BLE001 -- not a Qwen3-VL conditioner: price it whole
+        return False
+
+
+def h3_bf16_te_gb(
+    stock_bf16_gb: float,
+    *,
+    pipe: Any = None,
+    module: Any = None,
+) -> float:
+    """bf16 conditioner budget: the read-layer size only where that is what is (or will be) loaded -- a loaded
+    read-layer module, or a pipeline whose spec ``h3_read_layers_spec`` swaps. ``stock_bf16_gb`` otherwise
+    (a stock class, another spec class, or nothing known)."""
+    if module is None and pipe is not None:
+        module = getattr(pipe, "text_encoder", None)
+    if module is not None:
+        return (
+            h3_te_read_layers_gb(stock_bf16_gb)
+            if h3_is_read_layers_encoder(module)
+            else stock_bf16_gb
+        )
+    if pipe is not None and _h3_read_layers_spec_target(pipe) is not None:
+        return h3_te_read_layers_gb(stock_bf16_gb)
+    return float(stock_bf16_gb)
+
+
 # Hosted keys use ComfyUI's flattened Qwen3-VL names; transformers nests them under ``model.``.
 def h3_te_remap_key(key: str) -> str:
     """A hosted checkpoint tensor name in transformers' ``Qwen3VLForConditionalGeneration`` naming."""
@@ -325,8 +507,7 @@ def load_h3_quantized_text_encoder(
         # One slot past the read layer, so the read lands on the raw state, not the post-norm one.
         text_config.num_hidden_layers = H3_TE_READ_LAYER + 1
 
-        # Params to meta (replaced by assign=True); non-persistent rotary buffers must be real on CPU,
-        # else a dense 51 GB CPU rebuild.
+        # Non-persistent rotary buffers must be real on CPU, else a dense 51 GB CPU rebuild.
         with init_empty_weights(include_buffers = False):
             encoder = transformers.Qwen3VLForConditionalGeneration(config)
 
@@ -540,8 +721,7 @@ def h3_te_stream_enabled() -> bool:
 
 
 def h3_te_pin_allowed(payload_bytes: int = 0, device: Any = None) -> bool:
-    """Whether a payload may be pinned in full (not one arena), under the group switch and the ~1
-    GiB Windows/WSL cap; never raises"""
+    """Whether to pin a payload whole: group switch and ~1 GiB Windows/WSL cap; never raises."""
     try:
         import os
 
@@ -740,8 +920,7 @@ def _arena_view(arena: Any, tensor: Any, offset: int) -> Any:
 
 
 def _fill_arena(arena: Any, *, entries: list) -> None:
-    """Copies each tensor to its offset and zeroes the rest, on a thread pool (copy_, zero_ and their page faults
-    release the GIL). Writing every byte faults the arena's pages in the copy itself, with no separate zero pass."""
+    """Copy and zero on a thread pool (GIL released); the copy faults pages in; no zero pass."""
     jobs = []  # (destination, source tensor or None to zero)
     end = 0
     for tensor, _owners, offset in entries:
@@ -987,8 +1166,7 @@ def stream_h3_text_encoder(
         if "record_stream" in params:
             kwargs["record_stream"] = True
         if "low_cpu_mem_usage" in params:
-            # Already pinned in place, so diffusers' pin_memory() returns the same tensor: no second host copy.
-            # With the table left mapped, the onload pins only what is not pinned yet: nothing once the table is out.
+            # Pinned tensors are not copied; with the table mapped, onload pins only the rest.
             kwargs["low_cpu_mem_usage"] = not pin or table is not None
         elif not pin:
             return None
@@ -1105,7 +1283,11 @@ def keep_h3_te_resident(
     load-time host allocation. ``host_ram``: ``(total, available, commit)`` MiB. Returns MiB copied. Never raises."""
     try:
         target = getattr(text_encoder, "model", None)
-        if target is None or not h3_te_resident_enabled():
+        if target is None:
+            return 0
+        # the copy reads the rest itself; two readers would split the disk queue
+        prefetched = _stop_h3_te_prefetch(target)
+        if not h3_te_resident_enabled():
             return 0
         undo = _undo_list(target)  # marks the share as managed: later calls top it up
         copied_ids = {id(e[3]) for e in undo}
@@ -1142,7 +1324,7 @@ def keep_h3_te_resident(
             if nbytes <= budget:
                 chosen.append(entry)
                 budget -= nbytes
-        copied = _copy_host_tensors_(chosen, undo = undo)
+        copied = _copy_host_tensors_(chosen, undo = undo, release_mapped = prefetched)
         mib = copied >> 20
         if logger is not None:
             logger.info(
@@ -1220,13 +1402,21 @@ def yield_h3_te_resident(
         return 0
 
 
-def _copy_host_tensors_(entries: list, undo: Optional[list] = None) -> int:
+def _copy_host_tensors_(
+    entries: list,
+    undo: Optional[list] = None,
+    release_mapped: bool = False,
+) -> int:
     import torch
     from concurrent.futures import ThreadPoolExecutor
+
+    release = _mapped_page_release(_clean_file_mappings()) if release_mapped else None
 
     def _fresh(host: Any) -> Any:
         out = torch.empty_like(host, memory_format = torch.contiguous_format)
         out.copy_(host)  # releases the GIL: parallel page faults keep the disk queue full
+        if release is not None:
+            release(host)
         return out
 
     with torch.no_grad(), ThreadPoolExecutor(_H3_TE_COPY_THREADS) as pool:
@@ -1243,6 +1433,269 @@ def _copy_host_tensors_(entries: list, undo: Optional[list] = None) -> int:
                 undo.append((group, tensor, host, new))
             copied += new.numel() * new.element_size()
     return copied
+
+
+# Cold start: warm the page cache for the resident copy while the int8 races leave the disk idle.
+H3_TE_PREFETCH_ENV = "UNSLOTH_H3_TE_PREFETCH"
+_TE_PREFETCH_ATTR = "_unsloth_te_prefetch"
+# 64 MiB: fewer GIL hand-offs against the load thread's races (8 MiB slowed them ~10 s on L4)
+_TE_PREFETCH_CHUNK = 64 << 20
+_MADV_DONTNEED = 4
+
+
+def h3_te_prefetch_enabled() -> bool:
+    import os
+    return str(os.environ.get(H3_TE_PREFETCH_ENV, "")).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _file_mappings(maps_path: str = "/proc/self/maps", writable: bool = True) -> list:
+    out = []
+    try:
+        # Decode like os.fsdecode, so a mapped path compares equal to the os.path string for the same file.
+        with open(maps_path, encoding = "utf-8", errors = "surrogateescape") as fh:
+            for line in fh:
+                parts = line.split(None, 5)
+                if len(parts) < 6 or not parts[5].startswith("/"):
+                    continue
+                if not writable and "w" in parts[1]:
+                    continue
+                lo, hi = parts[0].split("-")
+                out.append((int(lo, 16), int(hi, 16), int(parts[2], 16), parts[5].rstrip("\n")))
+    except (OSError, ValueError):
+        return []
+    out.sort()
+    return out
+
+
+def _clean_file_mappings(smaps_path: str = "/proc/self/smaps") -> list:
+    """Sorted (start, end, file offset, path) of read-only mappings and private writable with ``Anonymous`` 0 kB."""
+    out = []
+    cur = None
+    try:
+        with open(smaps_path, encoding = "utf-8", errors = "surrogateescape") as fh:
+            for line in fh:
+                head = line.split(None, 5)
+                if head and "-" in head[0] and not head[0].endswith(":"):
+                    cur = None
+                    if len(head) >= 6 and head[5].startswith("/"):
+                        lo, hi = head[0].split("-")
+                        cur = [
+                            int(lo, 16),
+                            int(hi, 16),
+                            int(head[2], 16),
+                            head[5].rstrip("\n"),
+                            head[1],
+                        ]
+                        if "w" not in head[1]:
+                            out.append(tuple(cur[:4]))
+                            cur = None
+                elif cur is not None and head and head[0] == "Anonymous:":
+                    if head[1] == "0" and cur[4].endswith("p"):
+                        out.append(tuple(cur[:4]))
+                    cur = None
+    except (OSError, ValueError, IndexError):
+        return []
+    out.sort()
+    return out
+
+
+def _host_file_ranges(hosts: list, mappings: list) -> list:
+    import bisect
+
+    starts = [m[0] for m in mappings]
+    out: list = []
+    for host in hosts:
+        try:
+            ptr = int(host.data_ptr())
+            nbytes = int(host.numel()) * int(host.element_size())
+        except Exception:  # noqa: BLE001
+            continue
+        i = bisect.bisect_right(starts, ptr) - 1
+        if nbytes <= 0 or i < 0:
+            continue
+        lo, hi, off, path = mappings[i]
+        if ptr + nbytes > hi:
+            continue
+        pos = off + (ptr - lo)
+        if out and out[-1][0] == path and out[-1][1] + out[-1][2] == pos:
+            out[-1] = (path, out[-1][1], out[-1][2] + nbytes)
+        else:
+            out.append((path, pos, nbytes))
+    return out
+
+
+class _TEPrefetch:
+    def __init__(
+        self,
+        ranges: list,
+        *,
+        after: Any = None,
+        budget: Optional[int] = None,
+        logger: Any = None,
+    ):
+        import threading
+
+        self.ranges = list(ranges)
+        self.after = after
+        self.budget = budget
+        self.logger = logger
+        self.read = 0
+        self.started_at: Optional[float] = None
+        self.seconds = 0.0
+        self.stopped = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target = self._run, name = "h3-te-prefetch", daemon = True)
+
+    def start(self) -> "_TEPrefetch":
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        import os
+        import time
+        try:
+            if self.after is not None:
+                self.after.join()
+            if self._stop.is_set():
+                return
+            self.started_at = time.monotonic()
+            buf = bytearray(_TE_PREFETCH_CHUNK)
+            view = memoryview(buf)
+            fds: dict = {}
+            try:
+                for path, offset, nbytes in self.ranges:
+                    fd = fds.get(path)
+                    if fd is None:
+                        fd = fds[path] = os.open(path, os.O_RDONLY)
+                    end = offset + nbytes
+                    pos = offset
+                    while pos < end:
+                        if self._stop.is_set() or (
+                            self.budget is not None and self.read >= self.budget
+                        ):
+                            return
+                        n = os.preadv(fd, [view[: min(_TE_PREFETCH_CHUNK, end - pos)]], pos)
+                        if n <= 0:
+                            break
+                        # A second read promotes the pages to the active LRU, so the denoiser's stale pages go first.
+                        os.preadv(fd, [view[:n]], pos)
+                        pos += n
+                        self.read += n
+            finally:
+                for fd in fds.values():
+                    os.close(fd)
+                self.seconds = time.monotonic() - self.started_at
+        except Exception as exc:  # noqa: BLE001 -- read-ahead only: the copy faults the pages itself
+            if self.logger is not None:
+                self.logger.warning("video.h3_te_prefetch: stopped: %s", exc)
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self.stopped = self._thread.is_alive()
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+        if self.logger is not None:
+            self.logger.info(
+                "video.h3_te_prefetch: %d MiB of the conditioner read ahead in %.1f s%s",
+                self.read >> 20,
+                self.seconds,
+                " (stopped by the resident copy)" if self.stopped else "",
+            )
+
+
+def start_h3_te_prefetch(
+    text_encoder: Any,
+    *,
+    after: Any = None,
+    logger: Any = None,
+) -> Optional[_TEPrefetch]:
+    """Read-ahead of the conditioner's mapped bytes in copy order, once ``after`` is joined. Never raises."""
+    try:
+        target = getattr(text_encoder, "model", None)
+        if target is None or not h3_te_prefetch_enabled() or not h3_te_resident_enabled():
+            return None
+        _stop_h3_te_prefetch(target)
+        ranges = _host_file_ranges(
+            [h for _g, _t, h in _streamed_host_tensors(target)], _file_mappings()
+        )
+        total = sum(r[2] for r in ranges)
+        if total <= 0:
+            return None
+        from .diffusion_small_host import encoder_resident_keep_mib, host_ram_mib
+
+        host_total, available = host_ram_mib()
+        if available is None:
+            return None
+        budget = min(total, max(0, available - encoder_resident_keep_mib(host_total)) << 20)
+        if budget < (_H3_TE_RESIDENT_MIN_MIB << 20):
+            return None
+        prefetch = _TEPrefetch(ranges, after = after, budget = budget, logger = logger)
+        setattr(target, _TE_PREFETCH_ATTR, prefetch)
+        prefetch.start()
+        if logger is not None:
+            logger.info(
+                "video.h3_te_prefetch: reading %d MiB of the conditioner into the page cache in the background "
+                "(%d mapped ranges, %d MiB available)",
+                budget >> 20,
+                len(ranges),
+                available,
+            )
+        return prefetch
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.warning("video.h3_te_prefetch: not started: %s", exc)
+        return None
+
+
+def _stop_h3_te_prefetch(target: Any) -> bool:
+    prefetch = getattr(target, _TE_PREFETCH_ATTR, None)
+    if prefetch is None:
+        return False
+    try:
+        delattr(target, _TE_PREFETCH_ATTR)
+    except Exception:  # noqa: BLE001
+        pass
+    prefetch.stop()
+    return True
+
+
+def _mapped_page_release(mappings: list) -> Any:
+    """MADV_DONTNEED a tensor's whole pages on a clean file mapping: without it the copy leaves ~4.5 GB in VmRSS."""
+    import bisect
+    import ctypes
+    import ctypes.util
+    import mmap as _mmap
+
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+        madvise = libc.madvise
+        madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        madvise.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return None
+    page = _mmap.PAGESIZE
+    starts = [m[0] for m in mappings]
+
+    def release(host: Any) -> None:
+        try:
+            ptr = int(host.data_ptr())
+            end = ptr + int(host.numel()) * int(host.element_size())
+            i = bisect.bisect_right(starts, ptr) - 1
+            if i < 0 or end > mappings[i][1]:
+                return  # not wholly on a clean file mapping: never zap anonymous or COW pages
+            lo = -(-ptr // page) * page
+            hi = end // page * page
+            if hi > lo:
+                madvise(lo, hi - lo, _MADV_DONTNEED)
+        except Exception:  # noqa: BLE001 -- accounting only
+            pass
+
+    return release
 
 
 # Once every denoiser block is resident, leftover budget keeps conditioner leaf groups on device in read order (48 GB:
@@ -1487,8 +1940,7 @@ def h3_te_read_capture_enabled() -> bool:
 
 def _is_compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

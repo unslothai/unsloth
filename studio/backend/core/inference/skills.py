@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import copy
 import errno
+import hashlib
 import io
 import itertools
 import json
@@ -16,6 +18,7 @@ import tempfile
 import threading
 import unicodedata
 import zipfile
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
 
@@ -456,6 +459,13 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
+    # Claude Code extension, outside the Agent Skills spec: main ignored it, so an
+    # unreadable value falls back to the default rather than invalidating the skill.
+    user_invocable = frontmatter.get("user-invocable")
+    if isinstance(user_invocable, str):
+        user_invocable = {"true": True, "false": False}.get(user_invocable.strip().lower())
+    elif not isinstance(user_invocable, bool):
+        user_invocable = None
 
     parsed = {
         "name": name,
@@ -464,11 +474,33 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         **({"compatibility": compatibility} if compatibility is not None else {}),
         **({"metadata": metadata} if metadata is not None else {}),
         **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
+        **({"user_invocable": user_invocable} if user_invocable is not None else {}),
     }
     try:
         json.dumps(parsed, ensure_ascii = False).encode("utf-8")
     except UnicodeEncodeError as exc:
         raise SkillError("Skill fields must contain valid Unicode.") from exc
+    return parsed
+
+
+# Memoizes the pure parse only: output may depend on raw bytes and parent_name alone.
+_PARSE_CACHE: OrderedDict[tuple[bytes, Optional[str]], dict] = OrderedDict()
+_PARSE_CACHE_MAX = 1024
+_PARSE_LOCK = threading.Lock()
+
+
+def _parse_skill_markdown_cached(raw: bytes, parent_name: Optional[str]) -> dict:
+    key = (hashlib.sha256(raw).digest(), parent_name)
+    with _PARSE_LOCK:
+        parsed = _PARSE_CACHE.get(key)
+        if parsed is not None:
+            _PARSE_CACHE.move_to_end(key)
+            return copy.deepcopy(parsed)
+    parsed = _parse_skill_markdown(raw, parent_name)
+    with _PARSE_LOCK:
+        _PARSE_CACHE[key] = copy.deepcopy(parsed)
+        while len(_PARSE_CACHE) > _PARSE_CACHE_MAX:
+            _PARSE_CACHE.popitem(last = False)
     return parsed
 
 
@@ -486,7 +518,7 @@ def _validate_skill_dir(skill_dir: Path) -> tuple[dict, Path]:
     manifest = target / "SKILL.md"
     if _is_linked_path(manifest) or not manifest.is_file():
         raise SkillError("Skill directory must contain a regular SKILL.md file.")
-    metadata = _parse_skill_markdown(
+    metadata = _parse_skill_markdown_cached(
         _read_limited(manifest, MAX_SKILL_MD_BYTES, contained_in = target),
         skill_dir.name,
     )
@@ -1138,7 +1170,9 @@ def format_skill_catalog(
 def _normalize_resource_path(resource: str) -> PurePosixPath:
     if not isinstance(resource, str):
         raise SkillError("Skill resource path must be a string.")
-    normalized = resource.replace("\\", "/").strip() or "SKILL.md"
+    # Whitespace can be part of a filename. Preserve it for reads and ZIP round trips;
+    # invalid trailing spaces and control characters are rejected below, not trimmed.
+    normalized = resource.replace("\\", "/") or "SKILL.md"
     path = PurePosixPath(normalized)
     if (
         normalized.startswith("/")

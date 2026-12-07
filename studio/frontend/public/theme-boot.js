@@ -17,6 +17,10 @@ try {
   root.classList.toggle("dark", dark);
   root.classList.toggle("light", !dark);
   root.style.colorScheme = dark ? "dark" : "light";
+  // Use the standard dark background until the stylesheet can resolve the palette.
+  if (dark) {
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#181818");
+  }
   // Keep in sync with COLOR_THEME_IDS ("standard" sets no attribute).
   var palettes = [
     "blueberry", "butterfly-pea", "cherry",
@@ -30,8 +34,7 @@ try {
   }
 } catch (e) {}
 
-// macOS defaults the UI font to the system font (index.css html.client-mac); set before
-// first paint so Inter never flashes. Follows the browser OS, not the possibly remote server.
+// Set client-mac from the browser OS, not the server, before paint so Inter never flashes.
 try {
   if (/Macintosh/.test(navigator.userAgent)) {
     document.documentElement.classList.add("client-mac");

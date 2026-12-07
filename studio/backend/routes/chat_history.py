@@ -11,11 +11,14 @@ import sqlite3
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.routing import APIRoute
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    TypeAdapter,
     ValidationError,
     field_serializer,
     field_validator,
@@ -25,6 +28,7 @@ from pydantic import (
 from auth.authentication import get_current_subject
 from core import chat_originals
 from auth import policy
+from routes.sidebar_sections import router as sidebar_sections_router
 from routes.chat_generation_runs import cancel_account_run
 from core.inference.llama_server_args import (
     BATCH_MAX,
@@ -37,7 +41,7 @@ from core.inference.llama_server_args import (
 from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
-from utils.account_context import is_owner_context
+from utils.account_context import is_owner_context, via_api_key_context
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
     ChatForkActiveGenerationError,
@@ -49,6 +53,7 @@ from storage.studio_db import (
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
     ProjectWorkspaceError,
+    ProjectWorkspaceUnavailableError,
     build_chat_history_export,
     clear_chat_history,
     clear_chat_history_with_replay_status,
@@ -104,6 +109,7 @@ from storage.studio_db import (
 )
 
 router = APIRouter()
+router.include_router(sidebar_sections_router)
 
 logger = get_logger(__name__)
 
@@ -180,6 +186,11 @@ class ChatThreadSettings(BaseModel):
     minPMode: Optional[Literal["server-default", "custom"]] = None
     repetitionPenalty: Optional[float] = Field(default = None, ge = 1, le = 2)
     presencePenalty: Optional[float] = Field(default = None, ge = 0, le = 2)
+    temperatureEdited: Optional[bool] = None
+    topPEdited: Optional[bool] = None
+    topKEdited: Optional[bool] = None
+    minPEdited: Optional[bool] = None
+    presencePenaltyEdited: Optional[bool] = None
     seed: SamplingSeed = None
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
@@ -260,6 +271,7 @@ def _settings_write_from_patch(patch: dict) -> Optional[dict]:
     merge = "settingsPatch" in patch
     seq = patch.pop("settingsSeq", None)
     writer = patch.pop("settingsWriter", None)
+    defaults = patch.pop("settingsDefaults", None)
     if not (replace or merge):
         return None
     incoming = patch.pop("settingsPatch", None)
@@ -275,6 +287,7 @@ def _settings_write_from_patch(patch: dict) -> Optional[dict]:
         return None
     return {
         "merge": incoming if merge else None,
+        "defaults": defaults if merge else None,
         "replace": None if merge else incoming,
         "seq": seq,
         "writer": writer,
@@ -302,8 +315,9 @@ class ChatThreadPatch(BaseModel):
     anthropicCodeExecContainerId: Optional[str] = None
     # Replaces the whole snapshot, except for anything the client could not read.
     settings: Optional[ChatThreadSettings] = None
-    # settingsPatch applies only the fields it names, for writers that have not read the row yet.
+    # Apply explicit edits, with fallback values for fields this chat has never saved.
     settingsPatch: Optional[ChatThreadSettings] = None
+    settingsDefaults: Optional[ChatThreadSettings] = None
     # Orders this writer's own snapshot writes; never compared across writers.
     settingsSeq: Optional[int] = None
     settingsWriter: Optional[str] = None
@@ -324,6 +338,8 @@ class ChatProject(BaseModel):
     id: str
     name: str
     instructions: str = ""
+    # None inherits account defaults. An empty selection disables MCP servers in this project.
+    mcpServerIds: Optional[list[str]] = None
     rootPath: Optional[str] = None
     sandboxPath: Optional[str] = None
     # Read only: a saved record cannot set the folder.
@@ -331,6 +347,7 @@ class ChatProject(BaseModel):
     workingFolderStatus: Optional[str] = None
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
+    sandboxWorkingFolder: bool = False
     archived: bool = False
     createdAt: SqliteInt
     updatedAt: SqliteInt
@@ -410,6 +427,8 @@ class ChatProjectDeleted(ChatProject):
 class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
+    mcpServerIds: Optional[list[str]] = None
+    sandboxWorkingFolder: Optional[bool] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
@@ -1469,6 +1488,16 @@ def list_projects(
     )
 
 
+def _project_workspace_unavailable_error(exc: ProjectWorkspaceUnavailableError) -> HTTPException:
+    return log_and_http_error(
+        exc,
+        503,
+        str(exc),
+        event = "chat_history.project_workspace_unavailable",
+        log = logger,
+    )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
@@ -1477,6 +1506,7 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
     try:
         project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
         if lease is None:
+            ensure_chat_project_workspace(project["id"])
             return _project_out(upsert_chat_project(project))
         working_folder = _resolve_project_working_folder(lease)
         if payload.reuseExisting:
@@ -1494,14 +1524,16 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
         raise
     except ProjectWorkingFolderConflictError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
     except ProjectWorkspaceError as exc:
         # Only this project path error: the same upsert also opens the database elsewhere.
         raise log_and_http_error(
             exc,
             500,
             f"Could not create the project folder {exc.path}. Check that the "
-            "folder is writable, or set UNSLOTH_STUDIO_PROJECTS_HOME to another "
-            "location.",
+            "folder is available and writable. Change 'Default location for new projects' in "
+            "Settings > System > Storage, or set UNSLOTH_STUDIO_PROJECTS_HOME.",
             event = "chat_history.create_project_workspace_failed",
             log = logger,
         ) from exc
@@ -1519,8 +1551,19 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
 
 
 @router.get("/projects/{project_id}", response_model = ChatProject)
-def get_project(project_id: str, current_subject: str = Depends(get_current_subject)):
-    project = ensure_chat_project_workspace(project_id)
+def get_project(
+    project_id: str,
+    current_subject: str = Depends(get_current_subject),
+    require_workspace: bool = True,
+):
+    try:
+        project = (
+            ensure_chat_project_workspace(project_id)
+            if require_workspace
+            else get_chat_project(project_id)
+        )
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
     if project is None:
         raise HTTPException(
             status_code = 404,
@@ -1545,12 +1588,20 @@ def patch_project(
     current_subject: str = Depends(get_current_subject),
 ):
     patch = payload.model_dump(exclude_unset = True)
-    for field in ("name", "archived", "createdAt", "updatedAt"):
+    for field in ("name", "archived", "sandboxWorkingFolder", "createdAt", "updatedAt"):
         if field in patch and patch[field] is None:
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
-    project = update_chat_project(project_id, patch)
-    if project is not None:
+    # Sandboxed code can reach loopback as a keyless caller; it must not lift its own boundary.
+    if "sandboxWorkingFolder" in patch and via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
+        )
+    try:
         project = ensure_chat_project_workspace(project_id)
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
+    if project is not None:
+        project = update_chat_project(project_id, patch)
     if project is None:
         raise HTTPException(
             status_code = 404,
@@ -1597,7 +1648,12 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
 
 
 def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
+    """Studio's own roots are reserved: they hold every account's data."""
     from core.inference.tools import shared_sandbox_root
+    from utils.project_workspace_settings import (
+        owner_project_workspaces_roots,
+        reserved_project_workspace_roots,
+    )
     from utils.paths.path_utils import is_path_within
     from utils.paths.storage_roots import (
         shared_project_workspaces_root,
@@ -1605,11 +1661,13 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
         studio_root,
     )
 
+    # A saved home may also hold unrelated repositories, so reserve actual workspaces only.
     for reserved in (
         studio_root(),
         shared_project_workspaces_root(),
         shared_sandbox_root(),
         shared_tmp_root(),
+        *reserved_project_workspace_roots(),
     ):
         reserved = os.path.realpath(str(reserved))
         if is_path_within(path, reserved, allow_root = True):
@@ -1624,6 +1682,13 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
                     "This folder contains Unsloth's own data, so it cannot be a project folder. "
                     "Choose a folder inside it instead."
                 ),
+            )
+    # Linking the home itself (or an ancestor) would expose future project workspaces.
+    for home in owner_project_workspaces_roots():
+        if is_path_within(os.path.realpath(str(home)), path, allow_root = True):
+            raise HTTPException(
+                status_code = 400,
+                detail = "Unsloth's own folders cannot be used as a project folder.",
             )
     if not os.access(path, os.W_OK):
         raise HTTPException(status_code = 400, detail = "The folder is not writable.")
@@ -1688,7 +1753,10 @@ def _project_files_root(project_id: str) -> tuple[str, bool]:
     project = get_chat_project(project_id)
     if project is None:
         raise HTTPException(status_code = 404, detail = f"Project {project_id} not found")
-    root = os.path.realpath(resolve_sandbox_workdir(project_session_id(project_id)))
+    try:
+        root = os.path.realpath(resolve_sandbox_workdir(project_session_id(project_id)))
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
     chosen = available_project_working_folder(project)
     return root, bool(chosen) and os.path.normcase(os.path.realpath(chosen)) == os.path.normcase(
         root
@@ -1911,13 +1979,33 @@ async def delete_project(
     return ChatProjectDeleted(**project, sandboxes_kept = sandboxes_kept)
 
 
+_MESSAGE_JSON = TypeAdapter(ChatMessage)
+_KEY_JSON = TypeAdapter(str)
+
+
+def _append_messages_json(parts: list[bytes], messages: list[ChatMessage]) -> None:
+    parts.append(b"[")
+    for i, message in enumerate(messages):
+        if i:
+            parts.append(b",")
+        parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
+    parts.append(b"]")
+
+
+def _json_response(parts: list[bytes]) -> Response:
+    # FastAPI serializes a sync route's model on the event loop in one GIL-holding call; image
+    # chats stalled every stream, so we dump per message in the threadpool instead.
+    return Response(content = b"".join(parts), media_type = "application/json")
+
+
 @router.get("/threads/{thread_id}/messages", response_model = ChatMessageListResponse)
 def get_thread_messages(thread_id: str, current_subject: str = Depends(get_current_subject)):
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
-    return ChatMessageListResponse(
-        messages = [ChatMessage(**m) for m in list_chat_messages(thread_id)]
-    )
+    parts = [b'{"messages":']
+    _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
+    parts.append(b"}")
+    return _json_response(parts)
 
 
 # Part types extractText (frontend use-chat-search-index.ts) reads; a frontend test guards drift.
@@ -2085,7 +2173,15 @@ def batch_thread_messages(
         tid = m["threadId"]
         if tid in by_thread:
             by_thread[tid].append(ChatMessage(**(_search_view_message(m) if search_view else m)))
-    return ChatMessagesBatchResponse(messagesByThreadId = by_thread)
+    parts = [b'{"messagesByThreadId":{']
+    for i, (tid, messages) in enumerate(by_thread.items()):
+        if i:
+            parts.append(b",")
+        parts.append(_KEY_JSON.dump_json(tid))
+        parts.append(b":")
+        _append_messages_json(parts, messages)
+    parts.append(b"}}")
+    return _json_response(parts)
 
 
 @router.post("/messages:counts", response_model = ChatMessageCountsResponse)
@@ -2148,10 +2244,115 @@ def save_thread_message(
     return ChatMessage(**saved)
 
 
-@router.put("/threads/{thread_id}/messages", response_model = ChatMessageListResponse)
+# json.decoder.WHITESPACE: the only characters the decoder skips between tokens.
+_JSON_WS = re.compile(r"[ \t\n\r]*")
+_JSON_DECODER = json.JSONDecoder()
+_SPLIT_JSON_MIN_BYTES = 1 << 20
+_SPLIT_JSON_MAX_DEPTH = 200
+_SPLIT_JSON_FALLBACK = object()
+
+
+def _json_depth_within(value: Any, limit: int) -> bool:
+    stack = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > limit:
+            return False
+        children = node.values() if isinstance(node, dict) else node
+        for child in children:
+            if isinstance(child, (dict, list)):
+                stack.append((child, depth + 1))
+    return True
+
+
+def _split_json_array(s: str, idx: int) -> tuple[list, int]:
+    scan, ws = _JSON_DECODER.scan_once, _JSON_WS.match
+    items: list = []
+    idx = ws(s, idx + 1).end()
+    if s[idx : idx + 1] == "]":
+        return items, idx + 1
+    while True:
+        # One decoder call per element, so the GIL is released between elements.
+        item, idx = scan(s, idx)
+        items.append(item)
+        idx = ws(s, idx).end()
+        char = s[idx : idx + 1]
+        if char == "]":
+            return items, idx + 1
+        if char != ",":
+            raise ValueError("not a JSON array")
+        idx = ws(s, idx + 1).end()
+
+
+def _split_json_loads(body: bytes) -> Any:
+    """json.loads for a top-level object, top-level arrays decoded per element via the same C scanner.
+    Anything else returns the fallback marker so json.loads runs and errors keep their exact form."""
+    try:
+        s = body.decode(json.detect_encoding(body), "surrogatepass")
+        scan, ws = _JSON_DECODER.scan_once, _JSON_WS.match
+        idx = ws(s, 0).end()
+        if s[idx : idx + 1] != "{":
+            return _SPLIT_JSON_FALLBACK
+        obj: dict = {}
+        idx = ws(s, idx + 1).end()
+        if s[idx : idx + 1] == "}":
+            idx += 1
+        else:
+            while True:
+                if s[idx : idx + 1] != '"':
+                    return _SPLIT_JSON_FALLBACK
+                key, idx = scan(s, idx)
+                idx = ws(s, idx).end()
+                if s[idx : idx + 1] != ":":
+                    return _SPLIT_JSON_FALLBACK
+                idx = ws(s, idx + 1).end()
+                if s[idx : idx + 1] == "[":
+                    value, idx = _split_json_array(s, idx)
+                else:
+                    value, idx = scan(s, idx)
+                obj[key] = value
+                idx = ws(s, idx).end()
+                char = s[idx : idx + 1]
+                idx += 1
+                if char == "}":
+                    break
+                if char != ",":
+                    return _SPLIT_JSON_FALLBACK
+                idx = ws(s, idx).end()
+        if ws(s, idx).end() != len(s) or not _json_depth_within(obj, _SPLIT_JSON_MAX_DEPTH):
+            return _SPLIT_JSON_FALLBACK
+        return obj
+    except Exception:
+        return _SPLIT_JSON_FALLBACK
+
+
+class _OffLoopJSONRequest(Request):
+    async def json(self) -> Any:
+        if not hasattr(self, "_json"):
+            body = await self.body()
+            value = _SPLIT_JSON_FALLBACK
+            if len(body) >= _SPLIT_JSON_MIN_BYTES:
+                value = await run_in_threadpool(_split_json_loads, body)
+            self._json = json.loads(body) if value is _SPLIT_JSON_FALLBACK else value
+        return self._json
+
+
+class _OffLoopJSONRoute(APIRoute):
+    """FastAPI decodes JSON on the event loop in one GIL-holding call; big image saves stalled streams."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def off_loop_json_handler(request: Request) -> Response:
+            return await handler(_OffLoopJSONRequest(request.scope, request.receive))
+
+        return off_loop_json_handler
+
+
 def replace_thread_messages(
     thread_id: str,
     payload: ChatMessageSyncRequest,
+    echo_messages: Annotated[bool, Query(alias = "echoMessages")] = True,
     current_subject: str = Depends(get_current_subject),
     response: Response = None,
 ):
@@ -2173,6 +2374,7 @@ def replace_thread_messages(
                 messages,
                 prune_missing = payload.pruneMissing,
                 deleted_message_ids = payload.deletedMessageIds,
+                return_rows = echo_messages,
             )
     except sqlite3.IntegrityError as exc:
         if get_chat_thread(thread_id) is None:
@@ -2189,7 +2391,16 @@ def replace_thread_messages(
         ) from exc
     chat_originals.sweep()
     _set_revision_header(response, probe)
-    return ChatMessageListResponse(messages = [ChatMessage(**m) for m in synced])
+    return ChatMessageListResponse(messages = [ChatMessage(**m) for m in synced or ()])
+
+
+router.add_api_route(
+    "/threads/{thread_id}/messages",
+    replace_thread_messages,
+    methods = ["PUT"],
+    response_model = ChatMessageListResponse,
+    route_class_override = _OffLoopJSONRoute,
+)
 
 
 @router.get("/count", response_model = ChatCountResponse)
@@ -2548,17 +2759,27 @@ def get_thread_fork_counts(thread_id: str, current_subject: str = Depends(get_cu
 
 
 @router.get("/export", response_model = ChatExportResponse)
-def export_history(current_subject: str = Depends(get_current_subject)):
+def export_history(
+    archived: bool = Query(False), current_subject: str = Depends(get_current_subject)
+):
     from datetime import datetime, timezone
-    projects, threads, messages = build_chat_history_export()
-    return ChatExportResponse(
+
+    projects, threads, messages = build_chat_history_export(archived_only = archived)
+    head = ChatExportResponse(
         exportedAt = datetime.now(timezone.utc).isoformat(),
         version = 1,
         threadCount = len(threads),
         projects = [ChatProject(**project) for project in projects],
         threads = [thread_from_row(thread) for thread in threads],
-        messages = [ChatMessage(**message) for message in messages],
-    )
+        messages = [],
+    ).model_dump_json(by_alias = True)
+    # One message per line lets the browser read a backup larger than its longest string.
+    parts = [head.removesuffix("]}").encode()]
+    for i, message in enumerate(messages):
+        parts.append(b",\n" if i else b"\n")
+        parts.append(_MESSAGE_JSON.dump_json(ChatMessage(**message), by_alias = True))
+    parts.append(b"\n]}")
+    return _json_response(parts)
 
 
 @router.get("/memory-context")

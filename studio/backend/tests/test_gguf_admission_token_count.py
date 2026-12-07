@@ -331,7 +331,13 @@ def test_exact_count_endpoint_failover_preserves_short_chat_concurrency(monkeypa
                     reservation.cancel()
 
     asyncio.run(scenario())
-    assert calls.count("/v1/chat/completions/input_tokens") == 3
+    native_calls = calls.count("/v1/chat/completions/input_tokens")
+    if failed_path == "legacy":
+        # A native answer is kept per llama-server process, so identical chats racing here may share it.
+        assert 1 <= native_calls <= 3
+    else:
+        # A failed native count is never kept: every reservation asks the endpoint again.
+        assert native_calls == 3
     assert calls.count("/apply-template") == (0 if failed_path == "legacy" else 3)
 
 
@@ -786,3 +792,31 @@ def test_a_compacting_chat_prices_and_replays_every_tool_picture():
     )
     _messages, capped = inference._openai_llama_admission_messages_for_estimate(history)
     assert (uncapped, capped) == (12, inference._MCP_MAX_TOTAL_MODEL_IMAGES)
+
+
+@pytest.mark.parametrize(
+    ("gguf_name", "stream", "framed"),
+    [
+        ("Marco DeepResearch 8B", True, True),
+        ("Marco DeepResearch 8B", False, False),
+        ("Qwen3 8B", True, False),
+    ],
+    ids = ["marco-stream", "marco-json", "other-stream"],
+)
+def test_streamed_marco_admission_prices_the_answer_frame(gguf_name, stream, framed):
+    from core.inference.llama_cpp import LlamaCppBackend
+    from core.inference.marco_reasoning import _ANSWER_INSTRUCTION
+
+    backend = _backend(30)
+    backend._request_reasoning_kwargs = Mock(return_value = {"enable_thinking": True})
+    backend._gguf_name = gguf_name
+    backend._repair_marco_reasoning = lambda body: LlamaCppBackend._repair_marco_reasoning(
+        backend, body
+    )
+    payload = _payload()
+    payload.stream = stream
+
+    inference._count_gguf_admission_prompt(backend, payload, payload.messages)
+
+    counted = backend.count_chat_tokens.call_args.args[0]
+    assert any(_ANSWER_INSTRUCTION in str(m.get("content")) for m in counted) is framed
