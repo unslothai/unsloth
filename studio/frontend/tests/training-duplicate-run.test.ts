@@ -243,6 +243,7 @@ test("duplicate keeps a run's early stopping patience", async () => {
 for (const [label, optim, adapterRate] of [
   ["an AdamW", "adamw_8bit", 2e-4],
   ["a Muon", "muon", 1e-3],
+  ["a Muon 8-bit", "muon_8bit", 1e-3],
 ] as const) {
   test(`${label} Full run duplicated over a Muon recipe switches to LoRA at its optimizer's rate`, async () => {
     setAuthFetchHandler(() =>

@@ -105,13 +105,13 @@ export function recipeDefaultsForPlatform(patch: ModelDefaultsPatch): ModelDefau
   };
 }
 
-// A draft that kept its own optimizer (a duplicated run) takes the AdamW rate of a Muon recipe.
+// A duplicated run that kept a non-Muon optimizer takes the AdamW rate of a Muon recipe.
 export function recipeAdapterRateForOptimizer(
   recipeOptimizer: string | undefined,
   recipeRate: number | null,
   optimizer: string,
 ): number | null {
-  if (recipeRate === null || recipeOptimizer !== "muon" || optimizer === "muon") {
+  if (recipeRate === null || recipeOptimizer !== "muon" || optimizer === "muon" || optimizer === "muon_8bit") {
     return recipeRate;
   }
   return adamwRateForMuonRecipe(recipeRate);
