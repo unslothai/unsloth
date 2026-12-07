@@ -764,6 +764,9 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
     # torch's own: smart GC's replacement would offload each chunk and drop closed-over expert LoRA grads.
     checkpoint = _tpn()._torch_checkpoint()
     qat_reads, qat_cache = _qat_stack_reads(shard), {}
+    # Rows arrive in source-rank order: sort by local expert so each chunk reads a few experts, not all of them.
+    order = torch.argsort(ic.reshape(-1), stable = True)
+    row, ic, wc = row[order], ic[order], wc[order]
 
     y_got = None
     for start in range(0, row.numel(), rows):
