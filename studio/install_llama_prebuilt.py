@@ -9284,10 +9284,8 @@ def _venv_cuda_runtime_dirs() -> list[str]:
 def _list_devices_env(
     server_path: Path, install_dir: Path, host: HostInfo, runtime_line: str | None
 ) -> dict[str, str]:
-    """binary_env plus, on Linux, the runtime-line's CUDA dirs: ldd never asks for the dlopened backend's libcudart.
-
-    Ordered like the launcher (pip wheels before system CUDA, after it on Jetson), so the check loads
-    the libcudart llama-server will, not a newer system copy."""
+    """ldd never sees the dlopened backend's libcudart, so order the CUDA dirs like the launcher
+    (pip before system CUDA, except on Jetson) to load the same copy llama-server will."""
     env = binary_env(server_path, install_dir, host, runtime_line = runtime_line)
     match = re.fullmatch(r"cuda(\d+)", runtime_line or "")
     if host.is_linux and match is not None:
@@ -9314,8 +9312,7 @@ except OSError as exc:
 
 
 def cuda_backend_load_error(server_path: Path, env: dict[str, str]) -> str | None:
-    """The loader error for libggml-cuda.so beside ``server_path`` under ``env``, or None: release
-    ggml drops a backend that fails dlopen silently."""
+    """Release ggml drops a backend that fails dlopen silently, so ask the loader for the reason."""
     libraries = sorted(server_path.parent.glob("libggml-cuda.so*"))
     if not libraries:
         return None

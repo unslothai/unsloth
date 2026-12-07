@@ -4494,7 +4494,6 @@ def _cuda_list_devices_order(tmp_path, monkeypatch, tegra: bool) -> list[str]:
 
 
 def test_cuda_list_devices_env_puts_the_venv_runtime_before_a_system_toolkit(tmp_path, monkeypatch):
-    """The launcher loads the venv's libcudart (12.6 under cu126 PyTorch) before /usr/local/cuda-*."""
     order = _cuda_list_devices_order(tmp_path, monkeypatch, tegra = False)
     assert "venv" in order[0] and "usr_local" in order[1]
 
