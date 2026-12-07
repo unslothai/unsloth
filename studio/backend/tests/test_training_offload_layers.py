@@ -30,9 +30,9 @@ def _request(**kwargs) -> TrainingStartRequest:
     )
 
 
-def test_offload_fields_default_to_off():
+def test_offload_fields_default_to_unset():
     r = _request()
-    assert r.offload_layers == 0 and r.offload_vram_gb is None and r.prefetch_depth == 2
+    assert r.offload_layers is None and r.offload_vram_gb is None and r.prefetch_depth == 2
 
 
 @pytest.mark.parametrize("value", [0, 14, "auto"])
@@ -85,7 +85,13 @@ def test_worker_config_carries_the_offload_fields():
         "auto",
     )
     off = _build_training_worker_config({"model_name": "org/model"})
-    assert (off["offload_layers"], off["offload_vram_gb"], off["prefetch_depth"]) == (0, None, 2)
+    assert (off["offload_layers"], off["offload_vram_gb"], off["prefetch_depth"]) == (None, None, 2)
+    assert (
+        _build_training_worker_config({"model_name": "org/model", "offload_layers": 0})[
+            "offload_layers"
+        ]
+        == 0
+    )
     assert off["offload_vram_gb_per_device"] is None
     per = _build_training_worker_config(
         {"model_name": "org/model", "offload_vram_gb_per_device": [10.0, None]}
@@ -230,6 +236,15 @@ def test_a_fixed_count_on_several_gpus_waits_for_peft():
         assert _trainer("auto", 2)._offload_load_kwargs(device_map)["offload_layers"] == "auto"
         assert _trainer(8, 2)._offload_peft_kwargs() == {"offload_layers": 8, "prefetch_depth": 2}
     assert _trainer(8, 2)._offload_load_kwargs("sequential")["offload_layers"] == 8
+
+
+def test_a_ddp_rank_loads_a_fixed_count_to_host_like_its_peers(monkeypatch):
+    # Rank 0 keeps the run's gpu_ids (an unsloth_balanced map) while the other ranks get "sequential"; Core pins
+    # either to the rank's own card, so every rank loads the same layers to host RAM.
+    from core.training import parallel_launch
+    monkeypatch.setattr(parallel_launch, "is_multi_process", lambda: True)
+    for device_map in ("unsloth_balanced", "balanced", "sequential"):
+        assert _trainer(8, 2)._offload_load_kwargs(device_map)["offload_layers"] == 8
 
 
 def test_every_offload_capable_load_path_passes_the_kwargs():

@@ -538,6 +538,12 @@ export interface ChatCountTokensResponse {
     tools: number;
     messages: number;
     tool_names: string[];
+    memory_tokens?: number;
+    skill_tokens?: number;
+    mcp_tokens?: number;
+    mcp_names?: string[];
+    mcp_servers?: string[];
+    deferred_mcp_names?: string[];
   };
   context_length?: number | null;
   compaction_budget?: number | null;
@@ -873,9 +879,11 @@ export async function getCachedModelPath(
 export async function revealCachedModel(
   repoId: string,
   variant?: string,
+  cachePath?: string | null,
 ): Promise<void> {
   const payload: Record<string, string> = { repo_id: repoId };
   if (variant) payload.variant = variant;
+  if (cachePath) payload.cache_path = cachePath;
   const response = await authFetch("/api/models/reveal-cached-model", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

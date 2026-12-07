@@ -72,7 +72,8 @@ export {
 export { openFolderAsProject, useOpeningFolder } from "./utils/open-folder-as-project";
 export { requestReplyFinishedPermission } from "./utils/reply-finished-notification";
 export { forgetAgentsMd } from "./utils/agents-md";
-export { refreshContextUsage } from "./utils/refresh-context-usage";
+export { branchSignature, refreshContextUsage } from "./utils/refresh-context-usage";
+export { contextBreakdownKey, contextBreakdownScope } from "./utils/context-breakdown-key";
 export {
   ChatComposerFocusableContext,
   pythonToolRunsInStudio,
@@ -552,6 +553,7 @@ export {
   resolveOpen,
 } from "./utils/display-visibility";
 export { ArtifactCard } from "./artifacts/artifact-card";
+export { SandboxHtmlPreviews } from "./artifacts/sandbox-html-card";
 export { ReactPreview } from "./artifacts/react-preview/react-preview";
 export { ArtifactHtmlFrame } from "./artifacts/html-frame";
 export { ResearchMessage } from "./components/research-message";

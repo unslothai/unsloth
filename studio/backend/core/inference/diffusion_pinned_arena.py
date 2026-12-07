@@ -35,6 +35,35 @@ def _alloc_slab(nbytes: int) -> Any:
     return torch.empty(nbytes, dtype = torch.uint8, pin_memory = True)
 
 
+def _alloc_exact(nbytes: int) -> Any:
+    """One registered slab of exactly ``nbytes`` (page granular), else None: torch's pinned allocator would round it."""
+    from .diffusion_memory import registered_pinned_empty
+    return registered_pinned_empty(nbytes)
+
+
+EXACT_SLAB_BYTES = 256 << 20
+
+
+def exact_slabs(sizes: Any, cap: Optional[int] = None) -> list[int]:
+    cap = EXACT_SLAB_BYTES if cap is None else int(cap)
+    slabs: list[int] = []
+    used = 0
+    for n in sizes:
+        n = int(n)
+        if n <= 0:
+            continue
+        start = (used + _ALIGN - 1) // _ALIGN * _ALIGN
+        if used and start + n <= cap:
+            used = start + n
+            continue
+        if used:
+            slabs.append(used)
+        used = n
+    if used:
+        slabs.append(used)
+    return slabs
+
+
 def _pow2_ceil(n: int) -> int:
     return 1 << max(0, (int(n) - 1).bit_length())
 
@@ -73,15 +102,17 @@ class PinnedArena:
     """First-fit bump allocator over pinned uint8 slabs. Views keep their slab alive, so dropping the
     last tensor that points into a slab returns it to torch's host cache like any pinned tensor.
 
-    ``expected_bytes`` (the packable bytes about to be pinned) shrinks the tail slabs to what is left."""
+    ``exact_slabs``: registered slabs of exactly the sizes ``exact_slabs()`` returns."""
 
     def __init__(
         self,
         slab_bytes: int = DEFAULT_SLAB_BYTES,
         expected_bytes: Optional[int] = None,
+        exact_slabs: Optional[list[int]] = None,
     ) -> None:
         self.slab_bytes = _pow2_ceil(slab_bytes)
         self.expected_bytes = expected_bytes
+        self.exact_slabs = list(exact_slabs or ())
         self._slabs: list[list[Any]] = []  # [slab tensor, used bytes]
         self.payload_bytes = 0
 
@@ -94,6 +125,13 @@ class PinnedArena:
         if hit is not None:
             slab, start = self._slabs[hit[0]][0], hit[1]
             return slab[start : start + nbytes]
+        if self.exact_slabs and nbytes <= self.exact_slabs[0]:
+            slab = _alloc_exact(self.exact_slabs.pop(0))
+            if slab is None:
+                self.exact_slabs = []  # no registered memory: power-of-two slabs from here
+            else:
+                self._slabs.append([slab, nbytes])
+                return slab[:nbytes]
         remaining = (
             None
             if self.expected_bytes is None

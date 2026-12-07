@@ -650,7 +650,13 @@ def xlsx(path: str) -> list[Section]:
                         inline = c.find(_q("s", "is"))
                         value = _xlsx_text(inline) if inline is not None else ""
                     elif kind == "b":
-                        value = "TRUE" if raw == "1" else "FALSE"
+                        norm = raw.strip().lower()
+                        if norm in ("1", "true"):
+                            value = "TRUE"
+                        elif norm in ("0", "false"):
+                            value = "FALSE"
+                        else:
+                            value = ""
                     elif kind == "str":
                         value = _xlsx_unicode(_decode_xstring(raw))
                     elif kind == "e":
@@ -661,14 +667,19 @@ def xlsx(path: str) -> list[Section]:
                         except ValueError:
                             value = raw
                         else:
-                            style = int(c.get("s", "0") or 0)
+                            try:
+                                style = int(c.get("s", "0") or 0)
+                            except ValueError:
+                                style = -1
                             fmt, code = (
-                                style_formats[style] if style < len(style_formats) else (0, "")
+                                style_formats[style] if 0 <= style < len(style_formats) else (0, "")
                             )
                             value = cell_number(number, fmt, code)
-                    cells.extend([""] * (col - len(cells)))
-                    if col == len(cells):
+                    if col >= len(cells):
+                        cells.extend([""] * (col - len(cells)))
                         cells.append(value)
+                    else:
+                        cells[col] = value
                 line = _row(cells)
                 if line:
                     rows.append(line)

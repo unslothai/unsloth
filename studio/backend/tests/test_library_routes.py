@@ -1693,17 +1693,23 @@ def test_listing_many_projects_reads_the_saved_locations_once(client, monkeypatc
 
 
 @pytest.fixture(autouse = True)
-def _temp_folders_are_ordinary(monkeypatch):
-    # macOS tmp lives under /private/var, which the real path checks refuse
+def _temp_folders_are_ordinary(monkeypatch, tmp_path_factory):
+    # Only pytest's own temp folders are exempt (macOS keeps them under /private/var, every OS under
+    # its temp folder); every other path keeps the real verdict on every OS, C:\Windows included.
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
     monkeypatch.setattr(
         _scan_folders,
         "is_denied_system_path",
-        lambda path: path.startswith(("/etc", "/private/etc", "/usr")),
+        lambda path: False if _scan_folders.is_within_any(path, [base]) else _REAL_DENIED(path),
     )
     monkeypatch.setattr(
         library,
         "_scratch_and_system_folders",
-        lambda: [f for f in _REAL_SCRATCH() if f.startswith(("/usr", "/opt", "/Applications"))],
+        lambda: [
+            f
+            for f in _REAL_SCRATCH()
+            if not _scan_folders.is_within_any(base, [os.path.realpath(f)])
+        ],
     )
 
 
@@ -2725,6 +2731,9 @@ def test_a_failed_linux_reveal_answers_with_an_error(client, monkeypatch, tmp_pa
         (r"\\?\C:\Users\me\Studio\library\x", r"C:\Users\me\Studio", True),
         (r"C:\Users\me\Studio\library\x", r"\\?\c:\users\ME\studio", True),
         (r"\\?\UNC\server\share\Studio\x", r"\\server\share\Studio", True),
+        (r"\\server\share\Studio", r"\\server\share", True),
+        (r"\\?\UNC\server\share\x", r"\\server\share", True),
+        (r"\\server\share2\x", r"\\server\share", False),
         (r"C:\Users\me\Studio2\x", r"C:\Users\me\Studio", False),
         (r"D:\Studio\x", r"C:\Studio", False),
         (r"C:\Studio", r"C:\Studio", False),

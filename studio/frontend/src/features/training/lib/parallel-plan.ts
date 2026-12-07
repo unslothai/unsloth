@@ -268,3 +268,27 @@ export function parallelRequestFields(
   }
   return fields;
 }
+
+const NO_OFFLOAD_MODES: readonly string[] = ["fsdp2", "tp", "pp", "cp", "ep"];
+
+/** Block swap runs in one process or with DDP (parallel_plan._offload_refusal). A custom layout
+ * refuses it when it names fsdp or an axis above 1. */
+export function layoutAllowsOffload(fields: ParallelRequestFields): boolean {
+  if (fields.parallel_mode === "custom") {
+    return !(fields.parallel_spec ?? "").split(/[,;]/).some((part) => {
+      const [key, value] = part.split("=").map((x) => x.trim().toLowerCase());
+      if (key === "fsdp" || key === "fsdp2") return value !== "0";
+      return ["tp", "pp", "cp", "ep"].includes(key) && Number(value) > 1;
+    });
+  }
+  return !NO_OFFLOAD_MODES.includes(fields.parallel_mode ?? "");
+}
+
+/** The Auto default must not refuse a layout it cannot run beside: Auto becomes Off there. A layer
+ * count the user typed is left for the backend to refuse. */
+export function offloadForLayout<T extends number | "auto">(
+  offloadLayers: T,
+  fields: ParallelRequestFields,
+): T | 0 {
+  return offloadLayers === "auto" && !layoutAllowsOffload(fields) ? 0 : offloadLayers;
+}

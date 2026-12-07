@@ -27,7 +27,7 @@ import {
 } from "./training-config-policy";
 
 export const TRAINING_CONFIG_PERSISTENCE_NAME = "unsloth_training_config_v1";
-export const TRAINING_CONFIG_PERSISTENCE_VERSION = 24;
+export const TRAINING_CONFIG_PERSISTENCE_VERSION = 25;
 
 const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
   new Set([
@@ -43,6 +43,7 @@ const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
     "manualDatasetOptionsValid",
     "trainOnCompletionsDefaultPendingFor",
     "maxPositionEmbeddings",
+    "trainingGguf",
     "decisionCheckpoints",
     "decisionLayout",
     "s3Config",
@@ -314,6 +315,16 @@ function migrateThroughVersion23(
   );
 }
 
+// Before 25 the default was 0 and nothing recorded who set it, so a saved 0 is almost always the old
+// default; it moves to Auto once (an explicit Off from before 25 too, and is kept after that).
+function migrateThroughVersion25(
+  state: PersistedTrainingConfig,
+  version: number,
+): void {
+  if (version >= 25) return;
+  if (state.offloadLayers === 0) state.offloadLayers = "auto";
+}
+
 function isDatasetFormat(value: unknown): value is DatasetFormat {
   return (
     value === "auto" ||
@@ -415,6 +426,7 @@ export function migrateTrainingConfig(
   migrateThroughVersion21(state, version);
   migrateThroughVersion22(state, version);
   migrateThroughVersion23(state, version);
+  migrateThroughVersion25(state, version);
   return state as unknown as TrainingConfigStore;
 }
 
