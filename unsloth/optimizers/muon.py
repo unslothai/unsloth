@@ -1503,15 +1503,22 @@ class UnslothMuon(torch.optim.Optimizer):
         if len(ladder) == 1:
             # Nothing to split: one weight per owner per round already.
             return ladder[0][2]
-        headroom = _owner_headroom(device, pg)
+        headroom = _owner_headroom(device)
         if headroom is None:
             return ladder[0][2]
-        for size, peak, rounds in ladder:
-            if peak <= headroom:
-                break
-        if size != budget:
+        import torch.distributed as dist
+
+        # Peaks depend on the local stack layout, so agree on which sizes fit on every rank, not on headroom.
+        fits = torch.tensor(
+            [int(peak <= headroom) for _, peak, _ in ladder], dtype = torch.int32, device = device
+        )
+        dist.all_reduce(fits, op = dist.ReduceOp.MIN, group = pg)
+        _SHARDED_CALLS["guards"] += 1
+        fits = fits.tolist()
+        pick = fits.index(1) if 1 in fits else len(ladder) - 1
+        if pick:
             _SHARDED_CALLS["split_steps"] += 1
-        return rounds
+        return ladder[pick][2]
 
     def _owner_ns(self, group, members, lr, sr_steps):
         """Newton-Schulz once per 2-D weight on its owner rank (DTensor NS would run collectives every iteration)."""
@@ -2589,25 +2596,17 @@ def _round_guard_on():
     return os.environ.get(_ROUND_GUARD_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def _owner_headroom(device, pg):
-    """Free memory of the smallest rank for the owner round buffers: CUDA free + cached-but-unused bytes, with 10%
-    kept back for allocator fragmentation. UNSLOTH_MUON_FSDP2_FREE_MB (set on every rank) overrides the local free
-    memory on any device. None: no guard (host memory)."""
+def _owner_headroom(device):
+    """Local free memory for the owner round buffers: CUDA free + cached-but-unused bytes, minus 10% for
+    fragmentation. UNSLOTH_MUON_FSDP2_FREE_MB (set on every rank) overrides it on any device. None: no guard."""
     raw = os.environ.get(_FREE_MB_ENV, "").strip()
     if raw:
-        local = int(float(raw) * (1 << 20))
-    elif device.type == "cuda":
+        return int(float(raw) * (1 << 20))
+    if device.type == "cuda":
         free, _ = torch.cuda.mem_get_info(device)
         cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-        local = int(0.9 * (free + max(0, cached)))
-    else:
-        return None
-    import torch.distributed as dist
-
-    agreed = torch.tensor([local], dtype = torch.int64, device = device)
-    dist.all_reduce(agreed, op = dist.ReduceOp.MIN, group = pg)
-    _SHARDED_CALLS["guards"] += 1
-    return int(agreed.item())
+        return int(0.9 * (free + max(0, cached)))
+    return None
 
 
 def _owner_layout(mine, shapes, device, batched, ns_dtype, dtype, stack_dtype):

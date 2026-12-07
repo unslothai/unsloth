@@ -72,9 +72,12 @@ def _worker(rank, world, port, out, case):
             "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
         )
         M = _load("muon")
+        if case.get("stack_bytes"):
+            M._STACK_BYTES["cpu"] = case["stack_bytes"][rank]
+        shapes = case.get("shapes", SHAPES)
         mesh = init_device_mesh("cpu", (world,))
         g = torch.Generator().manual_seed(0)
-        start = [torch.randn(s, generator = g) * 0.1 for s in SHAPES]
+        start = [torch.randn(s, generator = g) * 0.1 for s in shapes]
         whole = [torch.nn.Parameter(t.clone()) for t in start]
         shards = [torch.nn.Parameter(distribute_tensor(t.clone(), mesh, [Shard(0)])) for t in start]
         kwargs = dict(
@@ -88,7 +91,7 @@ def _worker(rank, world, port, out, case):
         peaks = []
         for step in range(STEPS):
             gen = torch.Generator().manual_seed(100 + step)
-            grads = [torch.randn(s, generator = gen) for s in SHAPES]
+            grads = [torch.randn(s, generator = gen) for s in shapes]
             for p, grad in zip(whole, grads):
                 p.grad = grad.clone()
             for p, grad in zip(shards, grads):
@@ -100,10 +103,10 @@ def _worker(rank, world, port, out, case):
                 sharded.step()
             peaks.append(_allocator_peak(prof))
         estimate = M.owner_gather_peak_bytes(
-            SHAPES, world, "cpu", nesterov = kwargs["nesterov"], batched = kwargs["batched"]
+            shapes, world, "cpu", nesterov = kwargs["nesterov"], batched = kwargs["batched"]
         )
         ladder = M._round_ladder(
-            SHAPES, M._assign_owners(SHAPES, world), world, torch.device("cpu"), torch.float32,
+            shapes, M._assign_owners(shapes, world), world, torch.device("cpu"), torch.float32,
             torch.float32, 0, kwargs["batched"], None, M._round_bytes(),
         )  # fmt: skip
         S = _load("state_size")
@@ -210,6 +213,16 @@ def test_ample_free_memory_keeps_rounds():
     roomy = _launch(2, dict(free_mb = [1e6, 1e6]))
     assert roomy[0]["calls"]["guards"] == STEPS and roomy[0]["calls"]["split_steps"] == 0
     assert roomy[0]["calls"]["rounds"] == default[0]["calls"]["rounds"]
+
+
+def test_ranks_with_different_stack_caps_agree_on_rounds():
+    # Rank 0 stacks 32 weights per Newton-Schulz call, rank 1 one: their own peaks pick 4 vs 1 rounds at 3 MB.
+    case = dict(shapes = [(128, 128)] * 32, stack_bytes = [1 << 27, 1], free_mb = [3e6 / (1 << 20)] * 2)
+    results = _launch(2, case)
+    assert results[0]["calls"]["rounds"] == results[1]["calls"]["rounds"] == 4 * STEPS
+    for r in results:
+        for a, b in zip(r["whole"], r["sharded"]):
+            torch.testing.assert_close(a, b)
 
 
 def test_planner_prices_owner_rounds_only_under_fsdp2():
