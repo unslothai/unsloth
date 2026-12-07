@@ -381,10 +381,13 @@ def test_tools_off_offers_nothing_when_tool_calls_are_switched_off(monkeypatch):
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
-def test_a_hosted_only_search_keeps_the_providers_search_on_an_archived_thread(
-    monkeypatch, provider
-):
+def test_a_hosted_only_search_keeps_the_providers_search_beside_recall(monkeypatch, provider):
     monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: bool(thread_id))
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
     _, sent = _proxy(
         provider,
         [{"role": "user", "content": "Search the news."}],
@@ -395,7 +398,8 @@ def test_a_hosted_only_search_keeps_the_providers_search_on_an_archived_thread(
     tools = sent.get("tools") or []
 
     assert any(tool.get("type", "").startswith("web_search") for tool in tools)
-    assert not any(tool.get("name") == "search_conversation" for tool in tools)
+    names = [tool.get("name") or (tool.get("function") or {}).get("name") for tool in tools]
+    assert "search_conversation" in names
 
 
 class _RecallingProvider(_Handler):
@@ -423,7 +427,10 @@ class _RecallingProvider(_Handler):
         self.wfile.write(sse)
 
 
-def test_tools_off_recall_reaches_an_evicted_turn(archive_ready, monkeypatch):
+@pytest.mark.parametrize("disable_tools", [False, True])
+def test_tools_off_recall_reaches_an_evicted_turn(archive_ready, monkeypatch, disable_tools):
+    if disable_tools:
+        monkeypatch.setattr("state.tool_policy._tool_policy", False)
     messages = _chat()
     _persist(THREAD, messages)
     ri._fit_external_context(messages, _payload(THREAD))
