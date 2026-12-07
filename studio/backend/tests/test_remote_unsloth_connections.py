@@ -428,6 +428,15 @@ def test_switching_peers_mid_chat_keeps_earlier_remote_files_reachable():
     assert got["plot"] == _PNG
 
 
+def test_one_account_never_evicts_another_accounts_remote_sessions():
+    remote_unsloth.remember_session("shared", "owner", "http://a", {})
+    remote_unsloth.remember_session("shared", "member", "http://b", {})
+    for i in range(remote_unsloth._REMOTE_SESSIONS_MAX + 1):
+        remote_unsloth.remember_session(f"s{i}", "member", "http://b", {})
+    assert remote_unsloth.ran_remotely("shared", "owner")
+    assert not remote_unsloth.ran_remotely("shared", "member")
+
+
 def test_a_chat_folder_with_user_files_counts_as_local(tmp_path, monkeypatch):
     monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
     assert not ri._sandbox_has_user_files("s")

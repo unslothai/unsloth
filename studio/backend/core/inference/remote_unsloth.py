@@ -265,28 +265,28 @@ def cancel_remote_run_soon(
     task.add_done_callback(_cancel_tasks.discard)
 
 
-# Keeps several peers per chat, so switching peers mid chat leaves earlier files reachable.
+# account -> session_id -> {base URL: headers}; several peers per chat, so switching peers mid
+# chat leaves earlier files reachable, and per account so one account never evicts another's.
 _REMOTE_SESSIONS_MAX = 512
 _PEERS_PER_SESSION = 4
 _REMOTE_FILE_MAX_BYTES = 64 * 1024 * 1024
-_remote_sessions: dict[str, tuple[str, dict[str, dict]]] = {}
+_remote_sessions: dict[str, dict[str, dict[str, dict]]] = {}
 
 
 def remember_session(session_id: str, account_id: str, base_url: str, headers: dict) -> None:
-    previous = _remote_sessions.pop(session_id, None)
-    peers = previous[1] if previous is not None and previous[0] == account_id else {}
+    sessions = _remote_sessions.setdefault(account_id, {})
+    peers = sessions.pop(session_id, {})
     peers.pop(base_url, None)
     peers[base_url] = dict(headers)
     while len(peers) > _PEERS_PER_SESSION:
         peers.pop(next(iter(peers)))
-    _remote_sessions[session_id] = (account_id, peers)
-    while len(_remote_sessions) > _REMOTE_SESSIONS_MAX:
-        _remote_sessions.pop(next(iter(_remote_sessions)))
+    sessions[session_id] = peers
+    while len(sessions) > _REMOTE_SESSIONS_MAX:
+        sessions.pop(next(iter(sessions)))
 
 
 def ran_remotely(session_id: str, account_id: str) -> bool:
-    target = _remote_sessions.get(session_id)
-    return target is not None and target[0] == account_id
+    return session_id in _remote_sessions.get(account_id, {})
 
 
 # Marks a lookup from a peer, so two Studios relaying to each other never bounce a miss.
@@ -355,7 +355,7 @@ async def fetch_remote_sandbox_file(
         return None
     # The query form: a session id holding "/" would be split by the peer's router in the path.
     path = f"/api/inference/sandbox/_/{quote(filename, safe = '/')}"
-    for base_url, headers in reversed(list(_remote_sessions[session_id][1].items())):
+    for base_url, headers in reversed(list(_remote_sessions[account_id][session_id].items())):
         try:
             async with _peer_stream(
                 http,
