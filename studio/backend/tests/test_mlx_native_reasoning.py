@@ -3,6 +3,8 @@
 
 """Native renderer capabilities survive MLX capture, the real worker reply, and status."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 from types import SimpleNamespace
