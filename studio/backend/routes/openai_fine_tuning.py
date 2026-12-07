@@ -982,12 +982,11 @@ async def _start_batch(group: list[_Queued]) -> Optional[bool]:
     if started is None or any(r.status == "error" or not r.job_id for r in started):
         for member in group:
             member.status = "queued"
-            if member.cancel_requested and member is not head:
+            if member.cancel_requested:
                 _finish(member, "cancelled")
+        if head.status != "queued":
+            return True
         if started is not None and (started[0].error in _BUSY_ERRORS or _training_busy()):
-            if head.cancel_requested:
-                _finish(head, "cancelled")
-                return True
             return False
         return None
     run_ids = [r.job_id for r in started]
