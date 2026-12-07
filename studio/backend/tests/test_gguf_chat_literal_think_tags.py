@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
 from core.inference.llama_cpp import LlamaCppBackend
+from core.inference.marco_reasoning import repair_marco_reasoning_stream
 import routes.inference as inference_route
 from .llama_backend_double import FakeLlamaCppBackend
 
@@ -578,3 +579,17 @@ def test_marco_keeps_the_held_answer_when_the_stream_stops_early(monkeypatch, to
     real._reasoning_always_on = False
 
     assert _post(monkeypatch, _ThinkingGguf(real), tools = tools) == ("Plan.\n", "Partial answer")
+
+
+def test_marco_flushes_the_held_answer_before_a_stream_error():
+    error = 'data: {"error":{"message":"boom"}}\n'
+    frames = [_sse({"reasoning_content": "Plan.\n"}), _sse({"content": "Partial answer"}), error]
+    rows = list(repair_marco_reasoning_stream(frames))
+
+    assert rows[-1] == error
+    answer = "".join(
+        (json.loads(row[6:])["choices"][0]["delta"].get("content") or "")
+        for row in rows[:-1]
+        if row.startswith("data: {") and "choices" in row
+    )
+    assert answer == "Partial answer"

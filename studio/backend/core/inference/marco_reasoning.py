@@ -206,10 +206,7 @@ def repair_marco_reasoning_stream(
                 else:
                     delta["content"] = content
                 row = "data: " + json.dumps(event) + "\n"
-            if event.get("error"):
-                pending.clear()
-                answer_tail = None
-            elif finished:
+            if finished or event.get("error"):
                 yield from flush()
             yield row
     yield from flush()
