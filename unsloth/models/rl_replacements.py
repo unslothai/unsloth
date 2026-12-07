@@ -10562,7 +10562,7 @@ def _unsloth_dpo_hidden_logps(
 
 
 def _unsloth_dpo_nll(chosen_logps, keep):
-    """Mean chosen NLL over the completion mask; legacy TRL's ``ignore_index=0`` wrongly drops completion tokens with id 0."""
+    """Not legacy TRL's ``ignore_index=0``, which wrongly drops completion tokens with id 0."""
     return -(chosen_logps * keep).sum() / keep.sum()
 
 
