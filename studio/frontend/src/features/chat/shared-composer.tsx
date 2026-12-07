@@ -921,6 +921,9 @@ export function SharedComposer({
   const reasoningEffortLevels = useChatRuntimeStore(
     (s) => s.reasoningEffortLevels,
   );
+  const reasoningEffortDefault = useChatRuntimeStore(
+    (s) => s.reasoningEffortDefault,
+  );
   const setReasoningEffort = useChatRuntimeStore((s) => s.setReasoningEffort);
   const supportsPreserveThinking = useChatRuntimeStore(
     (s) => s.supportsPreserveThinking,
@@ -1047,7 +1050,11 @@ export function SharedComposer({
   // Show the stored effort clamped to the current ladder without overwriting the choice.
   const displayedEffort =
     effectiveReasoningEffortLevels.length > 0
-      ? clampReasoningEffortToLevels(reasoningEffort, effectiveReasoningEffortLevels)
+      ? clampReasoningEffortToLevels(
+          reasoningEffort,
+          effectiveReasoningEffortLevels,
+          externalReasoningCaps ? null : reasoningEffortDefault,
+        )
       : reasoningEffort;
   const effectiveReasoningVisualEnabled =
     effectiveReasoningEnabled && displayedEffort !== "none";

@@ -3555,6 +3555,7 @@ export function ChatPage({
       reasoningStyle: reasoningCaps.reasoningStyle,
       supportsReasoningOff: reasoningCaps.supportsReasoningOff,
       reasoningEffortLevels: effortLevels,
+      reasoningEffortDefault: null,
       reasoningEffort: nextReasoningEffort,
       reasoningEnabled: reasoningCaps.supportsReasoning
         ? reasoningCaps.supportsReasoningOff
@@ -4463,6 +4464,7 @@ export function ChatPage({
           reasoningStyle: reasoningCaps.reasoningStyle,
           supportsReasoningOff: reasoningCaps.supportsReasoningOff,
           reasoningEffortLevels: effortLevels,
+          reasoningEffortDefault: null,
           reasoningEffort: nextReasoningEffort,
           reasoningEnabled: reasoningCaps.supportsReasoning
             ? reasoningCaps.supportsReasoningOff
@@ -4742,7 +4744,11 @@ export function ChatPage({
         toast.info("This model has no reasoning effort setting");
         return;
       }
-      const current = levels.indexOf(state.reasoningEffort);
+      const current = levels.indexOf(
+        levels.includes(state.reasoningEffort)
+          ? state.reasoningEffort
+          : (state.reasoningEffortDefault ?? state.reasoningEffort),
+      );
       // The level in force may be gone after a load (indexOf -1); the first press picks the lowest.
       if (current === -1) {
         state.setReasoningEffort(levels[0]);

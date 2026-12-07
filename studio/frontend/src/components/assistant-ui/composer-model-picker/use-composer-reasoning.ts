@@ -61,6 +61,9 @@ export function useComposerReasoning(): ComposerReasoning {
   const reasoningEffortLevels = useChatRuntimeStore(
     (s) => s.reasoningEffortLevels,
   );
+  const reasoningEffortDefault = useChatRuntimeStore(
+    (s) => s.reasoningEffortDefault,
+  );
   const setReasoningEffort = useChatRuntimeStore((s) => s.setReasoningEffort);
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
@@ -108,7 +111,11 @@ export function useComposerReasoning(): ComposerReasoning {
   // The stored effort clamped to this ladder, without overwriting the choice.
   const effort =
     ladder.length > 0
-      ? clampReasoningEffortToLevels(reasoningEffort, ladder)
+      ? clampReasoningEffortToLevels(
+          reasoningEffort,
+          ladder,
+          caps ? null : reasoningEffortDefault,
+        )
       : reasoningEffort;
   const isEffort =
     supports &&
