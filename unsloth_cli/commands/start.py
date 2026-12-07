@@ -59,6 +59,7 @@ start_app = typer.Typer(
 )
 
 _CODEX_PROFILE = "unsloth_api"
+_CODEX_LEAN_PROFILE = "unsloth_api_lean"
 _CODEX_ENV_KEY = "UNSLOTH_STUDIO_AUTH_TOKEN"
 # Codex treats an SSE stream with no bytes for this long as lost, cancels it and reconnects. Its default is 300000 (5 minutes), measured against the WHOLE quiet period, and llama-server sends nothing at all while it processes the prompt. A local CPU host chews through a prompt at low tens of tokens a second and Codex's own preamble is several thousand tokens before the user has typed anything: 16.1 tok/s measured on a 2-core box means ~460s of silence for a ~7300-token first turn, so the default trips before the first token exists. The reconnect is worse than the wait, because llama-server hands the retry a different parallel slot whose KV cache shares no prefix, so each attempt restarts prompt processing from zero and the five retries can never converge. Observed as a request completing in exactly 300056ms with `Reconnecting... 1/5` and no turn ever finishing. 20 minutes here, sized to be longer than a slow local first turn rather than to any server-side budget: nothing here bounds generation, and a genuinely dead stream is still caught, just later.
 _CODEX_STREAM_IDLE_TIMEOUT_MS = 1_200_000
@@ -94,6 +95,9 @@ _DSH_YOLO_PERMISSION_MODE = "danger-full-access"
 _DSH_MIN_CONTEXT = 16384
 # First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1 and OpenCode 1.19 / 2.1. MCP servers and project instructions add to it.
 _CLAUDE_PROMPT_TOKENS = 16_000
+_CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
+# The measured stock project prompt with these tools was about 4,000 tokens.
+_CLAUDE_LEAN_PROMPT_TOKENS = 4_500
 _OPENCODE_PROMPT_TOKENS = 7_500
 _OPENCODE_V2_PROMPT_TOKENS = 5_500
 _PI_PROVIDER = "unsloth"
@@ -494,6 +498,15 @@ _PERSIST_OPTION = typer.Option(
         "session, pass the agent's own resume command through, e.g. "
         "`unsloth start codex --persist resume` or `claude --resume <id>`; those flow to "
         "the agent unchanged."
+    ),
+)
+_LEAN_OPTION = typer.Option(
+    False,
+    "--lean",
+    rich_help_panel = _PANEL_SESSION,
+    help = (
+        "Use a smaller prompt for local coding. Claude Code exposes Bash, Read, Edit and Write. "
+        "Codex uses shorter instructions and fewer optional tools."
     ),
 )
 _AS_SUBAGENT_OPTION = typer.Option(
@@ -3436,6 +3449,23 @@ def _claude_flags(model_id: str, settings: Optional[str] = None) -> list:
     return [_DYNAMIC_SECTIONS_FLAG, *settings_flags]
 
 
+def _claude_forwarded_tools(args: list[str]) -> Optional[list[str]]:
+    tools = None
+    for index, arg in enumerate(args):
+        if arg == "--":
+            break
+        if arg.startswith("--tools="):
+            tools = arg.partition("=")[2].replace(",", " ").split()
+        elif arg == "--tools":
+            values = []
+            for value in args[index + 1 :]:
+                if value.startswith("-"):
+                    break
+                values.extend(value.replace(",", " ").split())
+            tools = values
+    return tools
+
+
 def _claude_local_command(model_id: str, settings: str, yolo: bool, passthrough: list) -> list:
     local_args = [
         "--model",
@@ -3545,9 +3575,13 @@ def _merge_codex_config(
 
 # Keep custom-model behavior aligned with Codex's own unknown-model fallback. This Apache-2.0 prompt is copied from openai/codex rust-v0.144.0 models-manager/prompt.md.
 _CODEX_FALLBACK_PROMPT = Path(__file__).parent.parent / "codex_fallback_prompt.md"
+_CODEX_LEAN_PROMPT = Path(__file__).parent.parent / "codex_lean_prompt.md"
 _CODEX_MODEL_CATALOG_MIN_VERSION = (0, 110, 0)
 _CODEX_PROFILE_FILE_MIN_VERSION = (0, 134, 0)
+# Earlier Codex releases cannot disable view_image and reject the key in strict mode.
+_CODEX_LEAN_MIN_VERSION = (0, 147, 0)
 _CODEX_PATCH_LINE_ENDINGS_MIN_VERSION = (0, 148, 0)
+_CODEX_AGENTS_ENABLED_MIN_VERSION = (0, 173, 0)
 # Older Codex sends no reasoning for a model without reasoning summaries, and older Pi has no samplingParams.
 _CODEX_REASONING_REQUEST_MIN_VERSION = (0, 145, 0)
 _PI_SAMPLING_PARAMS_MIN_VERSION = (0, 84, 0)
@@ -3609,10 +3643,16 @@ def _codex_supports_patch_line_endings() -> bool:
     return version is not None and version >= _CODEX_PATCH_LINE_ENDINGS_MIN_VERSION
 
 
-def _codex_model_catalog(model: dict, visibility: str = "none") -> dict:
+def _codex_model_catalog(
+    model: dict,
+    visibility: str = "none",
+    *,
+    lean: bool = False,
+) -> dict:
     """Return conservative metadata for an Unsloth model unknown to Codex's built-in catalog."""
     model_id = model["id"]
     window = model.get("context_length") or model.get("max_context_length")
+    prompt = _CODEX_LEAN_PROMPT if lean else _CODEX_FALLBACK_PROMPT
     entry = {
         "slug": model_id,
         "display_name": model_id,
@@ -3624,7 +3664,7 @@ def _codex_model_catalog(model: dict, visibility: str = "none") -> dict:
         "priority": 99,
         "availability_nux": None,
         "upgrade": None,
-        "base_instructions": _CODEX_FALLBACK_PROMPT.read_text(encoding = "utf-8"),
+        "base_instructions": prompt.read_text(encoding = "utf-8"),
         "supports_reasoning_summaries": False,
         "supports_reasoning_summary_parameter": False,
         "support_verbosity": False,
@@ -3856,7 +3896,15 @@ def write_codex_config(
     home: Path,
     reasoning_effort: Optional[str] = None,
     keep_mcp_servers: bool = False,
-) -> None:
+    *,
+    lean: bool = False,
+    recipe: bool = False,
+) -> str:
+    profile_name = _CODEX_LEAN_PROFILE if lean else _CODEX_PROFILE
+    prompt = _CODEX_LEAN_PROMPT if lean else _CODEX_FALLBACK_PROMPT
+    has_catalog = prompt.is_file() and ((lean and recipe) or _codex_supports_model_catalog())
+    if lean and not has_catalog:
+        _fail("Codex lean mode needs a current Codex CLI and a complete Unsloth install.")
     home.mkdir(parents = True, exist_ok = True)
 
     config = home / "config.toml"
@@ -3881,9 +3929,9 @@ def write_codex_config(
             "suppress_unstable_features_warning = true\n"
             "features.apply_patch_preserve_line_endings = true\n"
         )
-    if _codex_supports_model_catalog() and _CODEX_FALLBACK_PROMPT.is_file():
-        catalog = home / "model-catalog.json"
-        catalog_text = json.dumps(_codex_model_catalog(model), indent = 2) + "\n"
+    if has_catalog:
+        catalog = home / ("model-catalog-lean.json" if lean else "model-catalog.json")
+        catalog_text = json.dumps(_codex_model_catalog(model, lean = lean), indent = 2) + "\n"
         if not catalog.exists() or catalog.read_text(encoding = "utf-8") != catalog_text:
             catalog.write_text(catalog_text, encoding = "utf-8")
             typer.echo(f"Updated {catalog}")
@@ -3893,12 +3941,19 @@ def write_codex_config(
     window = model.get("context_length") or model.get("max_context_length")
     if window:
         profile_text += f"model_context_window = {int(window)}\n"
+    if lean:
+        profile_text += 'web_search = "disabled"\nfeatures.view_image = false\n'
+        if _agent_version_at_least("codex", _CODEX_AGENTS_ENABLED_MIN_VERSION):
+            profile_text += "agents.enabled = false\nfeatures.multi_agent_v2.enabled = false\n"
+        else:
+            profile_text += "features.multi_agent = false\n"
     if reasoning_effort:
         profile_text += f"model_reasoning_effort = {json.dumps(reasoning_effort)}\n"
-    profile = home / f"{_CODEX_PROFILE}.config.toml"
+    profile = home / f"{profile_name}.config.toml"
     if not profile.exists() or profile.read_text(encoding = "utf-8") != profile_text:
         profile.write_text(profile_text, encoding = "utf-8")
         typer.echo(f"Updated {profile}")
+    return profile_name
 
 
 def write_codex_subagent_bridge(
@@ -6373,6 +6428,7 @@ def _check_agent_context(
     model: Optional[str] = None,
     gguf_variant: Optional[str] = None,
     ctx = None,
+    alternative: str = "",
 ) -> None:
     window = entry.get("context_length") or entry.get("max_context_length")
     if not window:
@@ -6435,7 +6491,7 @@ def _check_agent_context(
         message = (
             f"{entry['id']} {state} with {window:,} tokens of context, too few for {name}: "
             f"its own instructions and tools take about {prompt_tokens:,}, so it would compact "
-            f"on every message. {hint}"
+            f"on every message. {hint}{alternative}"
         )
         if refuse:
             _fail(message)
@@ -8219,6 +8275,7 @@ def claude(
     serve: bool = _SERVE_OPTION,
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
+    lean: bool = _LEAN_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     auto_route: bool = _AUTO_ROUTE_OPTION,
 ):
@@ -8229,6 +8286,13 @@ def claude(
     if auto_route and _wsl_windows_executable(["claude"]):
         _fail("--auto-route needs claude installed inside WSL, not the Windows claude.")
     as_subagent = as_subagent or auto_route
+    if lean and as_subagent:
+        _fail(
+            "--lean is for a local Claude Code session and cannot be combined with --as-subagent or --auto-route."
+        )
+    forwarded_tools = _claude_forwarded_tools(ctx.args)
+    if lean and forwarded_tools is not None:
+        _fail("Use either --lean or Claude Code's --tools option.")
     install_hint = (
         "irm https://claude.ai/install.ps1 | iex"
         if os.name == "nt"
@@ -8248,22 +8312,54 @@ def claude(
         "off",
     )
     refuse_small_context = launch and not simple and _only_resumes(ctx.args, _CLAUDE_RESUME_ARGS)
+
+    def check_context(entry, *, loaded = True):
+        nonlocal lean
+        window = entry.get("context_length") or entry.get("max_context_length")
+        alternative = ""
+        if window and refuse_small_context and not ctx.args and not lean:
+            compact_at = _agent_compacts_at("claude", int(window))
+            if _CLAUDE_LEAN_PROMPT_TOKENS <= compact_at < _CLAUDE_PROMPT_TOKENS:
+                if sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty():
+                    typer.echo(
+                        f"Claude Code's full tool set is too large for {int(window):,} tokens of context.",
+                        err = True,
+                    )
+                    lean = typer.confirm(
+                        "Start with basic coding tools (Bash, Read, Edit and Write)?",
+                        default = True,
+                        err = True,
+                    )
+                    if lean:
+                        # Save the accepted choice for unsloth start --continue.
+                        ctx.params["lean"] = True
+                        ctx.set_parameter_source("lean", click.core.ParameterSource.COMMANDLINE)
+                alternative = " Add --lean to start with basic coding tools."
+        basic_tools = forwarded_tools is not None and set(forwarded_tools) <= set(
+            _CLAUDE_LEAN_TOOLS
+        )
+        _check_agent_context(
+            "claude",
+            "Claude Code",
+            entry,
+            _CLAUDE_LEAN_PROMPT_TOKENS if lean or basic_tools else _CLAUDE_PROMPT_TOKENS,
+            loaded = loaded,
+            model = model,
+            gguf_variant = gguf_variant,
+            ctx = ctx,
+            refuse = refuse_small_context,
+            alternative = alternative,
+        )
+
     context_check = None
     if max_seq_length > 0 and not as_subagent:
         # Before the load, which would evict the resident model only for this to refuse.
         context_check = _early_context_check(
             model,
             functools.partial(
-                _check_agent_context,
-                "claude",
-                "Claude Code",
+                check_context,
                 {"id": model or "The loaded model", "context_length": max_seq_length},
-                _CLAUDE_PROMPT_TOKENS,
                 loaded = False,
-                model = model,
-                gguf_variant = gguf_variant,
-                ctx = ctx,
-                refuse = refuse_small_context,
             ),
         )
     _require_agent_for_launch("claude", install_hint, launch)
@@ -8301,16 +8397,7 @@ def claude(
         if not entry.get("connection"):
             _require_gguf_for_agent(_CLAUDE_GGUF_AGENT, base, key, entry["id"])
         if not as_subagent:
-            _check_agent_context(
-                "claude",
-                "Claude Code",
-                entry,
-                _CLAUDE_PROMPT_TOKENS,
-                refuse = refuse_small_context,
-                model = model,
-                gguf_variant = gguf_variant,
-                ctx = ctx,
-            )
+            check_context(entry)
     except BaseException:
         _shutdown_auto_served()
         raise
@@ -8368,6 +8455,8 @@ def claude(
     # Claude Code auto-compacts against its native context window; the local env above supplies the loaded model's real window and a 90% threshold instead. --yolo (or its aliases) maps to Claude's own --dangerously-skip-permissions. IS_SANDBOX is left unset on purpose: Claude refuses bypass mode as root unless a sandbox is detected, and we do not want to falsely claim one on the user's host. claude keeps its history in ~/.claude/projects, which --settings/env never relocate, so a session already survives exit; resume it with `claude --continue` or `--resume <id>` passed through.
     # Claude keeps only the last --settings, so a forwarded one is merged into ours instead of dropped.
     user_settings, args = _forwarded_claude_settings(ctx.args)
+    if lean:
+        args = ["--tools=" + ",".join(_CLAUDE_LEAN_TOOLS), *args]
     with _session_config("claude", launch, persist = persist) as config:
         settings = _write_claude_settings(config, model_id, env, user_settings)
         command = _claude_local_command(
@@ -8412,6 +8501,7 @@ def codex(
     serve: bool = _SERVE_OPTION,
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
+    lean: bool = _LEAN_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     auto_route: bool = _AUTO_ROUTE_OPTION,
     app: bool = _CODEX_APP_OPTION,
@@ -8421,6 +8511,10 @@ def codex(
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     as_subagent = as_subagent or auto_route
     _check_app_flags(app, ctx.args, as_subagent)
+    if lean and (app or as_subagent):
+        _fail(
+            "--lean is for a local Codex CLI session and cannot be combined with --app, --as-subagent or --auto-route."
+        )
     running = _recover_codex_app()
     if app and running is not None:
         _fail(
@@ -8434,15 +8528,17 @@ def codex(
     )
     executable = _require_agent_for_launch("codex", install_hint, launch and not app)
     version = executable and _codex_executable_version(executable)
-    if version and version < _CODEX_PROFILE_FILE_MIN_VERSION:
+    minimum_version = _CODEX_LEAN_MIN_VERSION if lean else _CODEX_PROFILE_FILE_MIN_VERSION
+    if version and version < minimum_version:
+        mode = " for --lean" if lean else ""
         needed = (
-            f"Codex {'.'.join(map(str, _CODEX_PROFILE_FILE_MIN_VERSION))} or newer is needed, "
+            f"Codex {'.'.join(map(str, minimum_version))} or newer is needed{mode}, "
             f"but {executable} is {'.'.join(map(str, version))}."
         )
         update_hint = _codex_update_hint(executable)
-        updated = update_hint and _install_agent("codex", update_hint, update = True)
+        updated = launch and update_hint and _install_agent("codex", update_hint, update = True)
         version = updated and _codex_executable_version(updated)
-        if not updated or (version and version < _CODEX_PROFILE_FILE_MIN_VERSION):
+        if not updated or (version and version < minimum_version):
             if update_hint:
                 _fail(f"{needed} Update it with `{update_hint}`.")
             _fail(
@@ -8533,16 +8629,24 @@ def codex(
                 install_hint = install_hint,
             )
         return
-    command = [
-        "codex",
-        "--oss",
-        "--profile",
-        _CODEX_PROFILE,
-        *_yolo_command_flags("codex", yolo),
-        *ctx.args,
-    ]
     with _session_config("codex", launch, persist = persist) as home:
-        write_codex_config(base, entry, home, codex_effort, keep_mcp_servers = True)
+        profile = write_codex_config(
+            base, entry, home, codex_effort, keep_mcp_servers = True, lean = lean, recipe = not launch
+        )
+        if lean and not launch:
+            minimum = ".".join(map(str, _CODEX_LEAN_MIN_VERSION))
+            typer.echo(
+                f"Lean recipe requires Codex {minimum} or newer in the shell that runs it.",
+                err = True,
+            )
+        command = [
+            "codex",
+            "--oss",
+            "--profile",
+            profile,
+            *_yolo_command_flags("codex", yolo),
+            *ctx.args,
+        ]
         env = {_CODEX_ENV_KEY: key, "CODEX_HOME": str(home)}
         _run(
             base,
