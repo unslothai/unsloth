@@ -129,7 +129,6 @@ def test_a_verified_peer_reports_its_prompt_and_reply_figures() -> None:
 
 
 def test_a_peer_too_old_for_the_handshake_route_still_reports_its_figures() -> None:
-    """The handshake proves tools, not figures: a 404 there must not silence a peer that answers."""
     frames, chat, _ = _plain_chat(_REMOTE, serves_handshake = False)
 
     assert chat["_headers"].get("x-unsloth-events") == "1"
@@ -163,7 +162,6 @@ def test_a_peer_may_report_figures_and_nothing_else() -> None:
 
 def test_a_peer_off_the_relay_runs_no_tools_and_keeps_the_thinking_controls() -> None:
     _, chat, _ = _plain_chat(_REMOTE, enable_thinking = False, reasoning_effort = "low")
-    # Without this the header would admit a launcher-default tool catalog the sanitizer then hides.
     assert chat["enable_tools"] is False
     assert chat["enabled_tools"] == []
     assert chat["enable_thinking"] is False

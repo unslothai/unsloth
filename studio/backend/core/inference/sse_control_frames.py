@@ -75,7 +75,6 @@ def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
 
 
 UI_EVENTS_HEADER = "X-Unsloth-Events"
-# Only figures get through from a peer: its other control frames are stripped.
 PEER_UI_FRAME_TYPES = frozenset({"generation_progress"})
 
 

@@ -1775,7 +1775,6 @@ class ExternalProviderClient:
         return info.get("openai_compatible", True)
 
     def _peer_reports_generation(self) -> bool:
-        """Remote Unsloth only; decided by the connection type, not a capabilities probe."""
         from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
         return self.provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
 

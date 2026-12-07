@@ -23,7 +23,6 @@ _PROBE_TTL_S = 60.0
 _PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
 # Past the peer's own 20 s deadline for fetching a cold thumbnail from the web.
 _THUMBNAIL_TIMEOUT = httpx.Timeout(30.0, connect = 5.0)
-# A file body can be up to _REMOTE_FILE_MAX_BYTES, so this waits longer than any other peer call.
 _REMOTE_FILE_TIMEOUT = httpx.Timeout(60.0, connect = 5.0)
 _probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
@@ -66,7 +65,6 @@ def build_handshake(*, studio_version: str, tools: bool) -> dict[str, Any]:
 
 
 def handshake_is_peer(body: Any) -> bool:
-    """Proves an Unsloth peer rather than any OpenAI-compatible server, whatever its tools flag says."""
     if not isinstance(body, dict) or body.get("object") != HANDSHAKE_OBJECT:
         return False
     version = body.get("protocol_version")
@@ -81,7 +79,6 @@ def handshake_runs_tools(body: Any) -> bool:
 
 
 async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dict) -> bool:
-    """Cached per (base URL, credential); any failure means this instance keeps running tools."""
     credential = hashlib.sha256(json.dumps(sorted(headers.items())).encode("utf-8")).hexdigest()
     key = (base_url, credential)
     now = time.monotonic()
@@ -92,8 +89,7 @@ async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dic
         response = await _peer_request(http, "GET", handshake_url(base_url), headers = headers)
         runs = response.status_code == 200 and handshake_runs_tools(response.json())
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-        # Can't reach it, its address is unusable, or it answered with junk: not a peer, so tools
-        # stay here. Any other exception is our bug, and swallowing it would hide it.
+        # Anything else is our bug; catching it here would hide it.
         runs = False
     for stale in [k for k, (at, _) in _probe_cache.items() if now - at >= _PROBE_TTL_S]:
         _probe_cache.pop(stale, None)
@@ -134,7 +130,6 @@ def relay_sse_line(
     on_approval: Callable[[str], None],
     deep_research: bool = True,
 ) -> str:
-    """The line to relay, or "" to drop it."""
     if not line.startswith("data:"):
         return line
     raw = line[5:].strip()
@@ -211,7 +206,6 @@ async def stream_remote_chat(
                 yield line
 
 
-# approval_id -> (account, base URL, headers) of the remote run that parked it.
 _pending_approvals: dict[str, tuple[str, str, dict]] = {}
 
 
@@ -271,8 +265,7 @@ def cancel_remote_run_soon(
     task.add_done_callback(_cancel_tasks.discard)
 
 
-# Files a remote tool wrote live in its sandbox: session_id -> (account, {base URL: headers}).
-# Every peer a chat used is kept, so switching peers mid chat leaves earlier files reachable.
+# Keeps several peers per chat, so switching peers mid chat leaves earlier files reachable.
 _REMOTE_SESSIONS_MAX = 512
 _PEERS_PER_SESSION = 4
 _REMOTE_FILE_MAX_BYTES = 64 * 1024 * 1024
@@ -300,10 +293,8 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
 PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
 
 
-# Every request to another Studio goes through _peer_request or _peer_stream. The rule they exist
-# for is follow_redirects=False: a peer must not be able to aim us, Authorization header and all,
-# at a host this request was never made to. Error handling stays with each caller on purpose - a
-# failed probe, a dropped cancel and a missing file mean three different things.
+# Every peer request goes through _peer_request or _peer_stream: follow_redirects=False keeps a
+# peer from redirecting our Authorization header to another host.
 def _peer_transport(headers: dict, json_body: Any, params: Optional[dict], timeout: Any) -> dict:
     kwargs: dict = {"headers": headers, "timeout": timeout, "follow_redirects": False}
     if json_body is not None:
@@ -337,15 +328,12 @@ async def _peer_stream(
     json_body: Any = None,
     params: Optional[dict] = None,
 ):
-    """Streaming sibling of _peer_request; the caller keeps owning the response context."""
     kwargs = _peer_transport(headers, json_body, params, timeout)
     async with http.stream(method, url, **kwargs) as response:
         yield response
 
 
 async def _read_capped(response, limit: int = _REMOTE_FILE_MAX_BYTES) -> Optional[bytes]:
-    """A streamed body, abandoned the moment it passes `limit` so an oversized peer can't make
-    us buffer the whole thing before noticing."""
     data = bytearray()
     async for chunk in response.aiter_bytes():
         data += chunk
@@ -357,7 +345,6 @@ async def _read_capped(response, limit: int = _REMOTE_FILE_MAX_BYTES) -> Optiona
 async def fetch_remote_sandbox_file(
     http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
 ) -> Optional[bytes]:
-    """``None`` unless this account ran ``session_id`` remotely and the remote has the file."""
     from urllib.parse import quote
 
     if (
@@ -385,7 +372,6 @@ async def fetch_remote_sandbox_file(
     return None
 
 
-# account -> recent peers (base URL -> headers), for ids only the peer that minted them knows.
 _PEERS_PER_ACCOUNT = 4
 _remote_peers: dict[str, dict[str, dict]] = {}
 

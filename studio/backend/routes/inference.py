@@ -3965,7 +3965,6 @@ def _caller_may_use_saved_key(request: Any, query_token: Optional[str] = None) -
     header = request.headers.get("authorization") or ""
     credential = (header[7:] if header.lower().startswith("bearer ") else "").strip() or query_token
     if not credential or credential in APPROVED_DUMMY_BEARERS:
-        # Keyless admission: no session behind it.
         return False
     if not credential.startswith(API_KEY_PREFIX):
         # Auth accepted it and it is no API key, so it is a sign-in session.
@@ -32626,7 +32625,6 @@ async def _proxy_to_external_provider(
         and not _selects_only_provider_hosted_tools(payload, provider_type, _enabled_agent_skills())
     )
     codex_studio_tool_loop = studio_tool_loop and provider_type == "openai_codex"
-    # The loop relays the same control frames the local routes gate (see UI_EVENTS_HEADER).
     _ui_events = _ui_stream_events_enabled(request)
     _mcp_image = await _request_mcp_image(payload, _ui_events)
     if not studio_tool_loop:
@@ -33148,12 +33146,10 @@ async def _proxy_to_external_provider(
         and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
         and studio_tool_loop
         and _ui_events
-        # Local documents, attachments, chat-folder files, saved memory and compaction state
-        # live here, so those chats stay local; a chat never mixes local and remote files.
+        # Local files, memory or compaction keep a chat local: a chat never mixes the two.
         and not payload.rag_scope
         and not payload.sandbox_attachments
         and not _memory_tool_requested(payload)
-        # Offered from this machine's loaded image and video models, not the peer's.
         and not set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS
         and not payload.compact_context
         # The peer authenticates as the owner, so a managed account's tools would share its sandbox.
@@ -34130,7 +34126,6 @@ def _relay_to_remote_unsloth(
         CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
     )
 
-    # The peer dates its prompt and searches by the user's clock, not its own.
     zone = {
         name: value
         for name in (CURRENT_DATE_TIMEZONE_HEADER, CURRENT_DATE_TIMEZONE_OFFSET_HEADER)
@@ -34197,7 +34192,6 @@ def _relay_to_remote_unsloth(
             raise
         except Exception as exc:
             logger.error("remote_unsloth.stream_error", error = str(exc))
-            # The peer's own status and detail ("409: model busy") tell the user what to do.
             message = (
                 str(exc)
                 if isinstance(exc, remote_unsloth.RemoteUnslothError)
@@ -35049,11 +35043,7 @@ def _external_cancel_event(request: Request) -> threading.Event:
 
 
 def _ui_stream_events_enabled(request: Optional[Request]) -> bool:
-    """Whether this request opted into Unsloth's UI control frames on an OpenAI stream.
-
-    Those frames lack `choices` and break strict OpenAI clients, so they ride a header, and
-    sse_control_frames owns its one spelling - the same one a Remote Unsloth peer receives.
-    """
+    """Opt-in for UI control frames, which ride a header since they break strict OpenAI clients."""
     if request is None:
         return False
     # A compat route delegating to chat decides, since only it knows whether it relays them.
@@ -35501,7 +35491,6 @@ async def produce_openai_chat_completions(
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     request_image_model.set(payload.image_generator)
-    # Opt-in per request via UI_EVENTS_HEADER; read once so every stream generator shares it.
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -41167,7 +41156,6 @@ async def serve_sandbox_file(
             raise
 
         async def _fetch_remote():
-            # Under the link's account, so its egress-restricted client fetches.
             return await remote_unsloth.fetch_remote_sandbox_file(
                 _external_http_client(), session or session_id, filename, current_account_id()
             )
@@ -56335,7 +56323,6 @@ async def get_search_image_thumbnail(
         and not request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER)
         and _caller_may_use_saved_key(request)
     ):
-        # A relayed web search registered the id on the peer that ran it.
         data = await remote_unsloth.fetch_remote_search_image(
             _external_http_client(), image_id, current_account_id()
         )

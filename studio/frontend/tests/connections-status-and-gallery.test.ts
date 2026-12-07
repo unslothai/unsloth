@@ -365,8 +365,7 @@ test("a Remote Unsloth connection keeps its own backend type", async () => {
   const providers = await vite.ssrLoadModule(
     "/src/features/chat/external-providers.ts",
   );
-  // Flattened to "openai" here, a Remote Unsloth save became an ordinary OpenAI-compatible
-  // server on the wire and nothing Unsloth-specific could apply to it.
+  // Flattening this to "openai" once turned a Remote Unsloth save into a plain OpenAI server.
   assert.equal(
     providers.toExternalBackendProviderType("unsloth_studio"),
     "unsloth_studio",

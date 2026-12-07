@@ -45,8 +45,6 @@ _FRAMES = [
 
 
 def _remote_handler(peer_handshake):
-    """A peer that runs tools, plus the sandbox files and cancel endpoint this suite probes."""
-
     class _Remote(Peer):
         # Named apart from the attribute: a class body cannot read a name it assigns itself.
         handshake = peer_handshake
@@ -67,7 +65,6 @@ def _remote_handler(peer_handshake):
         def do_POST(self) -> None:  # noqa: N802
             body = self.record_post()
             if self.path == "/api/inference/cancel":
-                # record_post already kept this body; the test reads it back off the server.
                 self.send_body(200, b'{"cancelled":1}', "application/json")
                 return
             if body.get("max_tokens") == 11:
@@ -94,8 +91,6 @@ def _remote_handler(peer_handshake):
 
 
 class Relay(NamedTuple):
-    """One relayed chat: what the peer streamed, what we sent it, and the cancels that followed."""
-
     frames: list[dict]
     body: dict
     raw: str
@@ -152,7 +147,6 @@ def test_tools_run_on_a_remote_that_advertises_them():
     assert relay.body["enabled_tools"] == ["python", "web_search"]
     assert relay.body["model"] == "unsloth/Qwen3-0.6B-GGUF"
     assert relay.body["session_id"] == "sess-1"
-    # Unset sampling fields stay unset, so the peer keeps its model's recommended values.
     for unset in ("min_p", "top_k", "top_p", "temperature", "repetition_penalty"):
         assert unset not in relay.body
     for field in ("provider_type", "provider_base_url", "external_model"):
@@ -224,7 +218,6 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, handshake = None) == "local"
     assert _route(monkeypatch, remote, handshake = off) == "local"
     assert _route(monkeypatch, remote, ui_events = False) == "local"
-    # Local documents and attachment originals live on this machine.
     assert _route(monkeypatch, remote, rag_scope = {"kb_id": "kb-1"}) == "local"
     attachment = [{"sha256": "a" * 64, "name": "data.parquet"}]
     assert _route(monkeypatch, remote, sandbox_attachments = attachment) == "local"
@@ -725,13 +718,11 @@ def test_an_api_key_in_the_query_string_gets_no_saved_key_pass(monkeypatch):
     # Auth strips the bearer, so padding must not turn a key into a session.
     padded = ui_request(path, extra = {"authorization": "Bearer   " + key})
     assert not ri._caller_may_use_saved_key(padded, None)
-    # Keyless admission has no session behind it.
     assert not ri._caller_may_use_saved_key(plain, None)
     assert not ri._caller_may_use_saved_key(plain, "not-needed")
 
 
 def test_a_peer_redirect_is_not_followed_with_our_credential():
-    """The peer transport hard-codes follow_redirects=False; pin what that actually prevents."""
     seen: list[str] = []
 
     class _RedirectPeer(Peer):
@@ -761,8 +752,6 @@ def test_a_peer_redirect_is_not_followed_with_our_credential():
 
 
 def test_a_probe_forgives_a_peer_that_cannot_answer_but_not_our_own_bug(monkeypatch):
-    """No answer, a bad address, or junk means not a peer. An exception of ours gets out."""
-
     async def fake_peer_request(*args, **kwargs):
         raise error
 

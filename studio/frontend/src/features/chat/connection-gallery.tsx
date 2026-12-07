@@ -36,8 +36,6 @@ const POPULAR_PROVIDER_TYPES = [
   "deepseek",
 ];
 
-// Another Studio is a first-class setup, not an engine to launch, so it stays with the popular
-// presets rather than the local engines: pinned at the end of that group, just above Custom.
 const LEADING_PRESET_PROVIDER_TYPES = new Set([REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
 // Niche or setup-heavy providers, folded away until asked for or searched.

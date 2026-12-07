@@ -423,7 +423,6 @@ export function externalModelTakesVideo(
   const providerType = provider.backendProviderType ?? provider.providerType;
   return (
     isCustomProviderType(providerType) &&
-    // A peer Studio is reached through neither video path yet.
     providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE &&
     !(providerType === LEGACY_CUSTOM_PROVIDER_TYPE && provider.apiType === "responses")
   );
@@ -715,7 +714,6 @@ export function toExternalBackendProviderType(
   if (providerType === "vllm") return "vllm";
   if (providerType === "ollama") return "ollama";
   if (providerType === "llama_cpp") return "llama_cpp";
-  // Own backend type: the backend relays tools to the remote instead of running them.
   if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.

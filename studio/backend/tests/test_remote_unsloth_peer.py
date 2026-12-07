@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A live stand-in for a remote Unsloth instance, shared by both Remote Unsloth suites."""
-
 from __future__ import annotations
 
 import json
@@ -41,7 +39,6 @@ def ui_request(
 
 
 async def read_sse(response, frames: list[dict], raw: list[str]) -> None:
-    # Comment lines stay in `raw`: tests check that a heartbeat survived the relay.
     async for part in response.body_iterator:
         text = part.decode() if isinstance(part, bytes) else part
         raw.append(text)
