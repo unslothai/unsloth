@@ -3642,9 +3642,7 @@ def _codex_model_catalog(
 ) -> dict:
     """Return conservative metadata for an Unsloth model unknown to Codex's built-in catalog."""
     prompt = _CODEX_LEAN_PROMPT if lean else _CODEX_FALLBACK_PROMPT
-    return _codex_desktop.model_catalog(
-        model, visibility, prompt.read_text(encoding = "utf-8")
-    )
+    return _codex_desktop.model_catalog(model, visibility, prompt.read_text(encoding = "utf-8"))
 
 
 _TOML_KEY_PART = re.compile(
