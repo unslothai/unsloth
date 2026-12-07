@@ -2049,7 +2049,7 @@ _BUFFER_COPY_BYTES = 256 << 20
 
 
 def _snapshot_buffers(model):
-    """(module, name, buffer, version, copy) for every buffer: a forward can update buffers in place (BatchNorm's
+    """Snapshot buffers and their RoPE cache metadata: a forward can update buffers in place (BatchNorm's
     running statistics) or rebind them. Inference tensors are skipped: they cannot be updated in place. Copies are kept up to _BUFFER_COPY_BYTES in total (LLM buffers are a few
     MB: rotary frequencies, masks)."""
     out, budget = [], _BUFFER_COPY_BYTES
@@ -2068,14 +2068,25 @@ def _snapshot_buffers(model):
             if version is not None and nbytes <= budget:
                 copy = buffer.detach().clone()
                 budget -= nbytes
-            out.append((module, name, buffer, version, copy))
+            cache = {}
+            if name == "inv_freq" or name.endswith("_inv_freq"):
+                # RoPE growth/reset changes inv_freq and the attrs that gate its rebuild.
+                prefix = name[: -len("inv_freq")]
+                for attr in {
+                    "max_seq_len_cached",
+                    "attention_scaling",
+                    f"{prefix}max_seq_len_cached",
+                    f"{prefix}attention_scaling",
+                }:
+                    cache[attr] = (hasattr(module, attr), getattr(module, attr, None))
+            out.append((module, name, buffer, version, copy, cache))
     return out
 
 
 def _restore_buffers(saved):
     """Put every buffer back as it was. False when one changed in place without a copy to restore it from."""
     complete = True
-    for module, name, buffer, version, copy in saved:
+    for module, name, buffer, version, copy, cache in saved:
         if module._buffers.get(name) is not buffer:
             module._buffers[name] = buffer
         if copy is not None:
@@ -2084,6 +2095,11 @@ def _restore_buffers(saved):
                 buffer.copy_(copy)
         elif version is not None and buffer._version != version:
             complete = False
+        for attr, (existed, value) in cache.items():
+            if existed:
+                setattr(module, attr, value)
+            elif hasattr(module, attr):
+                delattr(module, attr)
     return complete
 
 
