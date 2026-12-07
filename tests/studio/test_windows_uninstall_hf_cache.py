@@ -138,5 +138,14 @@ def test_uninstall_removes_hf_cache_only_when_ticked(harness, tmp_path, flags, d
     assert (tmp_path / "outside" / "keep.txt").exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason = "runs the uninstaller")
+def test_uninstall_skips_unexpanded_dollar_path(harness, tmp_path) -> None:
+    # huggingface_hub would expand $USERNAME, so this literal folder is not the real cache.
+    home, _ = _seed(tmp_path / "$USERNAME")
+    _run(harness, str(home), "/TICK")
+    assert (home / "hub" / "models--a" / "f").exists()
+    assert (home / "xet").exists()
+
+
 def test_harness_compiles(harness) -> None:
     assert (harness / "harness.exe").is_file()
