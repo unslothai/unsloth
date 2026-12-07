@@ -256,3 +256,59 @@ def test_other_hybrid_names_stay_off_the_npu(name, monkeypatch):
 )
 def test_onnx_execution(checkpoint, expected):
     assert nb.onnx_execution(checkpoint) == expected
+
+
+def test_onnx_rows_offer_no_image_input(npu):
+    rows = [
+        {
+            "id": "Gemma-3-4b-it-mm-NPU",
+            "recipe": nb.ONNX_RECIPE,
+            "checkpoint": "amd/Gemma-3-4b-it-mm-onnx-ryzenai-npu",
+            "labels": ["chat", "vision"],
+            "size": 4.0,
+        }
+    ]
+    (model,) = npu._onnx_models(rows, None)
+    assert model.labels == ("chat",) and not model.vision
+
+
+def test_a_cancel_during_the_ryzenai_server_install_is_a_cancel(npu, monkeypatch):
+    from core.inference.lemonade_server import LemonadeServer, LemonadeUnavailable
+
+    list(npu.download("Qwen3-4B-Hybrid"))
+    real = LemonadeServer.request
+
+    def request(self, method, path, *args, **kwargs):
+        if path == "/v1/install":
+            npu._load_cancelled.set()
+            raise LemonadeUnavailable("lemond stopped")
+        return real(self, method, path, *args, **kwargs)
+
+    monkeypatch.setattr(LemonadeServer, "request", request)
+    with pytest.raises(nb.NpuLoadCancelled):
+        npu.load("Qwen3-4B-Hybrid")
+
+
+@pytest.mark.parametrize("recipe, always_on", [(nb.ONNX_RECIPE, True), (nb.FLM_RECIPE, False)])
+def test_onnx_reasoning_is_always_on(recipe, always_on):
+    from routes import inference as routes
+
+    model = nb.NpuModel(
+        id = "m",
+        checkpoint = "amd/Qwen3-4B-awq-quant-onnx-ryzenai-1.7-hybrid",
+        size_gb = 5.0,
+        downloaded = True,
+        labels = ("chat", "reasoning"),
+        max_context_length = None,
+        recipe = recipe,
+    )
+    resident = nb.NpuResident(
+        model = model,
+        context_length = 4096,
+        requested_context_length = None,
+        base_url = "http://127.0.0.1:1",
+        api_key = "key",
+    )
+    response = routes._npu_load_response(resident, "loaded")
+    assert response.supports_reasoning is True
+    assert response.reasoning_always_on is always_on

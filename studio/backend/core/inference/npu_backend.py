@@ -993,7 +993,8 @@ class LemonadeNpuBackend:
         """The ONNX Runtime GenAI chat models; lemond downloads them from Hugging Face itself."""
         models = []
         for row in rows:
-            labels = tuple(str(label) for label in row.get("labels") or ())
+            # ryzenai-server takes string message content only, so no image input.
+            labels = tuple(str(label) for label in row.get("labels") or () if label != "vision")
             if "chat" not in labels or _EXCLUDED_LABELS.intersection(labels):
                 continue
             size = row.get("size")
@@ -1027,7 +1028,8 @@ class LemonadeNpuBackend:
             # A registered conversion is listed from the acting account's exports below.
             if local_q4nx.is_local_checkpoint(str(row.get("checkpoint") or "")):
                 continue
-            labels = tuple(str(label) for label in row.get("labels") or ())
+            # ryzenai-server takes string message content only, so no image input.
+            labels = tuple(str(label) for label in row.get("labels") or () if label != "vision")
             if "chat" not in labels or _EXCLUDED_LABELS.intersection(labels):
                 continue
             if str(row.get("checkpoint") or "").partition(":")[0].endswith(_GPU_FAMILY_SUFFIX):
@@ -1540,7 +1542,7 @@ class LemonadeNpuBackend:
                     self._raise_if_load_cancelled(model_id)
                 server = self._ensure_running()
                 if not model.uses_flm:
-                    self._install_onnx_runtime(server)
+                    self._install_onnx_runtime(server, model_id)
                     self._raise_if_load_cancelled(model_id)
                 ctx, fits = self._context_for(model, files, context_length)
                 replaced = True
@@ -1615,7 +1617,7 @@ class LemonadeNpuBackend:
         limit = model.max_context_length
         return (min(requested, limit) if limit else requested), None
 
-    def _install_onnx_runtime(self, server: LemonadeServer) -> None:
+    def _install_onnx_runtime(self, server: LemonadeServer, model_id: str) -> None:
         """Install ryzenai-server (ONNX Runtime GenAI) before the first ONNX load. lemond would
         otherwise download it inside /v1/load, where a slow link looks like a hung load."""
         previous, self._state = self._state, "installing_onnx"
@@ -1627,9 +1629,11 @@ class LemonadeNpuBackend:
                 timeout = 900.0,
             )
         except LemonadeUnavailable as exc:
+            self._raise_if_load_cancelled(model_id)
             raise NpuError(f"Installing the ONNX Runtime GenAI server failed: {exc}") from exc
         finally:
             self._state = previous
+        self._raise_if_load_cancelled(model_id)
         if _failed(response):
             raise NpuError(
                 f"Installing the ONNX Runtime GenAI server failed: {_error_message(response)}"
