@@ -6614,6 +6614,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       ) {
         nextState.permissionMode = "full";
         nextState.bypassPermissions = true;
+        nextState.deepResearchEnabled = false;
         nextState.chatFullAccessPreviousMode = null;
         nextState.codeToolsDeclinedUnderFullAccess = codeDeclinedOnEnteringFullAccess(state);
       }

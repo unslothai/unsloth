@@ -3426,7 +3426,9 @@ export function ChatPage({
     // Consumed only by its own checkpoint: an adoption can land before this effect runs for the previous one.
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
     if (adopted) adoptedExternalCheckpointRef.current = null;
-    const keepsChatValues = adopted || pickedExternalCheckpointRef.current !== inferenceCheckpoint;
+    const picked = pickedExternalCheckpointRef.current === inferenceCheckpoint;
+    if (picked) pickedExternalCheckpointRef.current = null;
+    const keepsChatValues = adopted || !picked;
     if (!selection) return;
     const provider = externalProvidersForChat.find(
       (p) => p.id === selection.providerId,
@@ -4424,7 +4426,8 @@ export function ChatPage({
             selectedExternal?.modelId,
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
-        pickedExternalCheckpointRef.current = meta?.adoptOnly ? null : value;
+        pickedExternalCheckpointRef.current =
+          !meta?.adoptOnly && store.params.checkpoint !== value ? value : null;
         const adoptedThinking = meta?.adoptOnly
           ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
           : store.reasoningEnabled;
