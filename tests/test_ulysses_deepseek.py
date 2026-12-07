@@ -674,7 +674,7 @@ def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
 
     sparse_attention = pytest.importorskip("unsloth_zoo.sparse_attention")
     if not hasattr(sparse_attention, "sparse_gqa_attn"):
-        pytest.skip("unsloth_zoo without sparse_gqa_attn")
+        pytest.skip(reason = "installed unsloth_zoo predates sparse_gqa_attn, the kernel under test")
     monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", chunk)
     g = torch.Generator().manual_seed(0)
     q = torch.randn(1, 2, 12, 8, generator = g)
@@ -715,7 +715,7 @@ def test_sparse_mla_kernel_failure_falls_back_to_chunked(monkeypatch):
 
     sa = pytest.importorskip("unsloth_zoo.sparse_attention")
     if not hasattr(sa, "sparse_gqa_attn"):
-        pytest.skip("unsloth_zoo without sparse_gqa_attn")
+        pytest.skip(reason = "installed unsloth_zoo predates sparse_gqa_attn, the kernel under test")
     monkeypatch.delenv("UNSLOTH_SPARSE_ATTN_BACKEND", raising = False)
     monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", "4")
     monkeypatch.setattr(sa, "_FAILED", {})
