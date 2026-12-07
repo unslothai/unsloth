@@ -4705,13 +4705,16 @@ def _detect_safetensors_features(
         model_identifier = model_id,
         log_source = "safetensors",
     )
-    if not chat_template and not flags.get("supports_reasoning"):
+    if not chat_template:
         # A Python chat renderer has no template text; the worker probed it instead.
         models = getattr(backend, "models", None)
         info = models.get(model_id) if isinstance(models, dict) else None
-        probed = ((info or {}).get("chat_template_info") or {}).get("renderer_reasoning")
-        if probed:
+        probed_info = (info or {}).get("chat_template_info") or {}
+        probed = probed_info.get("renderer_reasoning")
+        if probed and not flags.get("supports_reasoning"):
             flags = dict(probed)
+        if (probed_info.get("renderer_tools") or {}).get("supports_tools") is True:
+            flags["supports_tools"] = True
     # The fallback widens to the tokenizer body, wrong when ONE body was asked about.
     if not flags.get("supports_reasoning") and reasoning_fallback:
         try:

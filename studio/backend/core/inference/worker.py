@@ -1013,6 +1013,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         # The body a text render installs at generate time, when the model is mapped.
                         "mapped_template": _mapped_tpl,
                         "renderer_reasoning": _tpl_info.get("renderer_reasoning"),
+                        "renderer_tools": _tpl_info.get("renderer_tools"),
                     }
             except Exception as _tpl_exc:
                 logger.warning("chat_template_info forward failed: %s", _tpl_exc)
