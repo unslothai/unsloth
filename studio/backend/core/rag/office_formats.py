@@ -650,7 +650,13 @@ def xlsx(path: str) -> list[Section]:
                         inline = c.find(_q("s", "is"))
                         value = _xlsx_text(inline) if inline is not None else ""
                     elif kind == "b":
-                        value = "TRUE" if raw == "1" else "FALSE"
+                        norm = raw.strip().lower()
+                        if norm in ("1", "true"):
+                            value = "TRUE"
+                        elif norm in ("0", "false"):
+                            value = "FALSE"
+                        else:
+                            value = ""
                     elif kind == "str":
                         value = _xlsx_unicode(_decode_xstring(raw))
                     elif kind == "e":
@@ -661,14 +667,19 @@ def xlsx(path: str) -> list[Section]:
                         except ValueError:
                             value = raw
                         else:
-                            style = int(c.get("s", "0") or 0)
+                            try:
+                                style = int(c.get("s", "0") or 0)
+                            except ValueError:
+                                style = -1
                             fmt, code = (
-                                style_formats[style] if style < len(style_formats) else (0, "")
+                                style_formats[style] if 0 <= style < len(style_formats) else (0, "")
                             )
                             value = cell_number(number, fmt, code)
-                    cells.extend([""] * (col - len(cells)))
-                    if col == len(cells):
+                    if col >= len(cells):
+                        cells.extend([""] * (col - len(cells)))
                         cells.append(value)
+                    else:
+                        cells[col] = value
                 line = _row(cells)
                 if line:
                     rows.append(line)
@@ -1045,9 +1056,19 @@ def epub(path: str, html_text) -> list[Section]:
                     encrypted.add(posixpath.normpath(unquote(node.get("URI")).lstrip("/")))
         manifest = {item.get("id"): item for item in opf.iter(_q("opf", "item")) if item.get("id")}
         sections: list[Section] = []
+        # Manifest id -> first HTML item on its fallback chain; shared so each id is walked once.
+        resolved = {}
         for ref in opf.iter(_q("opf", "itemref")):
-            item = manifest.get(ref.get("idref"))
-            if item is None or "html" not in (item.get("media-type") or ""):
+            item_id, chain = ref.get("idref"), set()
+            while item_id in manifest and item_id not in resolved and item_id not in chain:
+                chain.add(item_id)
+                if "html" in (manifest[item_id].get("media-type") or ""):
+                    resolved[item_id] = manifest[item_id]
+                    break
+                item_id = manifest[item_id].get("fallback")
+            item = resolved.get(item_id)
+            resolved.update(dict.fromkeys(chain, item))
+            if item is None:
                 continue
             # The navigation document only repeats the chapter titles.
             if "nav" in (item.get("properties") or "").split():

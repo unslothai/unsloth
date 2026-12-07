@@ -30,6 +30,13 @@ try:
 except Exception:
     pass
 
+# Must run before torch is imported (Inductor reads the env var on import).
+try:
+    from utils.inductor_pool_env import default_quiesce_env as _default_quiesce_env
+    _default_quiesce_env()
+except Exception:
+    pass
+
 # Triton-only flash-attn (RDNA3/4) imports only with its backend switch; set before any flash_attn import.
 try:
     from utils.rocm_flash_attn import default_triton_amd_env as _default_triton_amd_env
@@ -84,23 +91,32 @@ _system_gpu_probe_s = 0.0
 _CPU_PERCENT_MIN_WINDOW_S = 1.0
 _cpu_percent_lock = threading.Lock()
 _cpu_percent_reading: Optional[tuple[float, Optional[float]]] = None
+_cpu_times_sample: Optional[tuple[float, float]] = None
+
+
+def _cpu_busy_and_total() -> tuple[float, float]:
+    import psutil
+
+    times = psutil.cpu_times()
+    # Linux counts guest time inside user and nice.
+    total = sum(times) - getattr(times, "guest", 0.0) - getattr(times, "guest_nice", 0.0)
+    return total - times.idle - getattr(times, "iowait", 0.0), total
 
 
 def _prime_cpu_percent() -> None:
-    global _cpu_percent_reading
+    global _cpu_percent_reading, _cpu_times_sample
     try:
-        import psutil
-        psutil.cpu_percent(interval = None)
+        sample = _cpu_busy_and_total()
     except Exception:
         return
     with _cpu_percent_lock:
+        _cpu_times_sample = sample
         _cpu_percent_reading = (time.monotonic(), None)
 
 
 def _cpu_usage_percent() -> float:
-    """cpu_percent(None) measures since anyone's last call: sample at most once per window."""
-    global _cpu_percent_reading
-    import psutil
+    """Not psutil.cpu_percent(None): its baseline is per thread, so a pool worker's first call reads 0."""
+    global _cpu_percent_reading, _cpu_times_sample
 
     with _cpu_percent_lock:
         now = time.monotonic()
@@ -111,12 +127,33 @@ def _cpu_usage_percent() -> float:
             and now - reading[0] < _CPU_PERCENT_MIN_WINDOW_S
         ):
             return reading[1]
-        value = psutil.cpu_percent(interval = None)
+        busy, total = _cpu_busy_and_total()
+        previous = _cpu_times_sample
+        last = reading[1] if reading is not None and reading[1] is not None else 0.0
+        if previous is None or total <= previous[1]:
+            value = last
+        else:
+            share = (busy - previous[0]) / (total - previous[1]) * 100
+            value = round(max(0.0, min(100.0, share)), 1)
+        _cpu_times_sample = (busy, total)
         _cpu_percent_reading = (now, value)
         return value
 
 
 _prime_cpu_percent()
+
+
+def _swap_usage_gb() -> dict[str, float]:
+    try:
+        import psutil
+        swap = psutil.swap_memory()
+        return {
+            "swap_total_gb": round(swap.total / 1024**3, 2),
+            "swap_used_gb": round(swap.used / 1024**3, 2),
+        }
+    except Exception as e:
+        logger.debug(f"Failed to read swap usage: {e}")
+        return {}
 
 
 _PACKAGE_VERSIONS_TTL_S = 60.0
@@ -1321,6 +1358,10 @@ logger = LogConfig.setup_logging(
 )
 
 app.add_middleware(LoggingMiddleware)
+
+from core.inference.diffusion_gc_settle import HeapSettleMiddleware  # noqa: E402
+
+app.add_middleware(HeapSettleMiddleware)
 
 from utils.first_response_gate import FirstResponseGateMiddleware  # noqa: E402
 
@@ -3122,9 +3163,45 @@ def _checkpoint_quant_formats() -> list[str]:
         from utils.hardware.nvidia import get_checkpoint_quant_formats
 
         if _backend_label(get_device()) != "cuda":
-            return []
-        return get_checkpoint_quant_formats()
+            return _engine_checkpoint_formats()
+        return [*get_checkpoint_quant_formats(), *_engine_checkpoint_formats()]
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        return []
+
+
+def _int8_full_finetuning() -> bool:
+    """Whether Full Finetuning may offer full_finetuning_precision 'int8'. Torch-free: an NVIDIA (not ROCm)
+    backend, every card compute capability 8.0+, and a Core that ships the int8 training kernels."""
+    try:
+        from core.training.low_precision import core_has_int8_full_finetuning
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        from utils.hardware.nvidia import int8_full_finetuning_hardware
+
+        return (
+            _backend_label(get_device()) == "cuda"
+            and int8_full_finetuning_hardware()
+            and core_has_int8_full_finetuning()
+        )
+    except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        return False
+
+
+def _engine_checkpoint_formats() -> list[str]:
+    """Checkpoint formats only a managed engine loads here (EXL3), so the Hub lists those models."""
+    try:
+        from core.inference.engine_install import support_reason
+        from core.inference.engine_specs import managed_server_engines
+        return sorted(
+            {
+                model_format
+                for name, engine in managed_server_engines().items()
+                if support_reason(name, wait = False) is None
+                for model_format in engine.formats
+                if model_format not in ("gguf", "safetensors")
+            }
+        )
+    except Exception:  # noqa: BLE001
         return []
 
 
@@ -3227,6 +3304,8 @@ def get_system_info(
     except Exception as e:
         logger.debug(f"Failed to read the cgroup memory limit: {e}")
 
+    swap_gb = _swap_usage_gb()
+
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
     cpu_freq_mhz = cpu_frequency_mhz()
 
@@ -3285,6 +3364,7 @@ def get_system_info(
             "percent_used": memory_percent,
             "process_used_mb": process_used_mb,
             "process_tree_used_mb": process_tree_used_mb,
+            **swap_gb,
         },
         "disk": {
             "total_gb": round(disk.total / 1e9, 2) if disk else 0,
@@ -3313,6 +3393,8 @@ def get_system_info(
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),
         # FP8 kinds this torch runs dequantized: fp8_rowwise without a row-wise or tensorwise fp8 GEMM. Additive key.
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
+        # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
+        "int8_full_finetuning": _int8_full_finetuning(),
         # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
     }

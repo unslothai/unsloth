@@ -159,7 +159,13 @@ class _Engine:
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    for var in (mg.MULTIGPU_ENV, mg.CFG_PARALLEL_ENV, lsp.LAYER_SPLIT_ENV, "CUDA_VISIBLE_DEVICES"):
+    for var in (
+        mg.MULTIGPU_ENV,
+        mg.CFG_PARALLEL_ENV,
+        lsp.LAYER_SPLIT_ENV,
+        mg.PARK_ENCODERS_ENV,
+        "CUDA_VISIBLE_DEVICES",
+    ):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(mg, "models_kept_loaded", lambda: False)
     # The fake cards below are sized against the Linux per-card reserve (1200 MiB). Windows keeps 300 MiB more,
@@ -186,6 +192,13 @@ def _sizes(
     out["text_encoder"] = (te, "text_encoder")
     out["vae"] = (vae, "other")
     return out
+
+
+def _unparked(plan: dm.MemoryPlan, one_card: dm.MemoryPlan) -> dm.MemoryPlan:
+    """``plan`` without the encoder park (#21551): the one-card plan it was refined from, if nothing else moved."""
+    return dataclasses.replace(
+        plan, parked_ordinal = None, parked_components = None, reasons = one_card.reasons
+    )
 
 
 @dataclasses.dataclass
@@ -336,11 +349,22 @@ def test_c_denoiser_too_big_for_one_card_is_layer_split(monkeypatch, _env):
     assert rejected[0] == "one_card" and "companion_split" in rejected
 
 
-# D: nothing fits -> one-card offload, with the layer split's reason.
-def test_d_nothing_fits_offloads_on_one_card(monkeypatch, _env):
+# D: nothing fits -> one-card offload, with the layer split's reason. The idle second card keeps the text encoder
+# resident (#21551); with the park off the plan is the one-card plan itself.
+@pytest.mark.parametrize("park", [True, False])
+def test_d_nothing_fits_offloads_on_one_card(monkeypatch, _env, park):
+    if not park:
+        monkeypatch.setenv(mg.PARK_ENCODERS_ENV, "0")
     host = Host([Card(0, T4, 300), Card(1, T4, 300)])
     d = decide(monkeypatch, host, _sizes(dit = 32000, te = 7600))
-    assert d.plan is d.one_card and d.plan.offload_policy != dm.OFFLOAD_NONE
+    assert d.plan.offload_policy != dm.OFFLOAD_NONE
+    assert d.plan.secondary_ordinal is None and d.plan.layer_split is None
+    if park:
+        assert d.plan.parked_ordinal == 1 and "text_encoder" in d.plan.parked_components
+        assert "transformer" not in d.plan.parked_components
+        assert _unparked(d.plan, d.one_card) == d.one_card
+    else:
+        assert d.plan is d.one_card
     assert not _env.placed
     p = _placement(d)
     assert p["chosen"] == "offload"
@@ -464,8 +488,10 @@ def test_unet_family_keeps_todays_refinement(monkeypatch):
         "vae": (160, "other"),
     }
     d = decide(monkeypatch, host, sdxl, headroom = 1200, preload_split = False)
-    assert d.plan is d.one_card
+    # The U-Net stays on the primary, unsplit; only encoders / VAE may park on the idle card (#21551).
+    assert _unparked(d.plan, d.one_card) == d.one_card
     assert d.plan.secondary_ordinal is None and d.plan.layer_split is None
+    assert "unet" not in (d.plan.parked_components or ())
 
 
 def test_video_umt5_text_encoder_moves_to_a_second_t4(monkeypatch):

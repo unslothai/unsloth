@@ -153,6 +153,53 @@ def _probe_cache_dir():
     return os.path.join(base, "unsloth", "bnb_shim")
 
 
+def _driver_identity(rocm):
+    """API version plus driver build, or None: an API version alone misses upgrades that keep it, so a stale
+    verdict would outlive the fix. torch has no driver API."""
+    import ctypes
+
+    if rocm:
+        names = (
+            ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
+            if os.name == "nt"
+            else ("libamdhip64.so", "libamdhip64.so.7", "libamdhip64.so.6")
+        )
+        symbol, modules = (
+            "hipDriverGetVersion",
+            ("/sys/module/amdgpu/version", "/sys/module/amdgpu/srcversion"),
+        )
+    else:
+        names = ("nvcuda.dll",) if os.name == "nt" else ("libcuda.so.1", "libcuda.so")
+        symbol, modules = "cuDriverGetVersion", ("/proc/driver/nvidia/version",)
+    api = build = None
+    for name in names:
+        try:
+            library = ctypes.CDLL(name)
+            version = ctypes.c_int(0)
+            if getattr(library, symbol)(ctypes.byref(version)) != 0 or version.value <= 0:
+                continue
+            api = f"api{version.value}"
+            if os.name == "nt":
+                path = ctypes.create_unicode_buffer(32768)
+                if ctypes.windll.kernel32.GetModuleFileNameW(
+                    ctypes.c_void_p(library._handle), path, 32768
+                ):
+                    stat = os.stat(path.value)
+                    build = f"{path.value}:{stat.st_size}:{stat.st_mtime_ns}"
+            break
+        except Exception:
+            continue
+    for module in modules if os.name != "nt" else ():
+        try:
+            with open(module, encoding = "utf-8", errors = "replace") as handle:
+                build = handle.readline().strip() or None
+        except OSError:
+            continue
+        if build:
+            break
+    return f"{api}|{build}" if api and build else None
+
+
 def _probe_key(torch):
     """What the probe's verdict depends on, or None (probe, and cache nothing): the installed bitsandbytes
     (version, package directory, its files' mtimes), torch and its CUDA / HIP runtime, the driver, every
@@ -176,9 +223,8 @@ def _probe_key(torch):
             version = importlib.metadata.version(_NAME)
         except Exception:
             version = None
-        driver = getattr(torch._C, "_cuda_getDriverVersion", None)
         # Without a driver identity a driver upgrade that fixes the native library would keep the old verdict.
-        driver = driver() if driver is not None else None
+        driver = _driver_identity(_is_rocm_torch(torch))
         if not driver:
             return None
         return {
@@ -381,8 +427,9 @@ def install():
     if os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
         print(
             f"Unsloth: bitsandbytes is unavailable ({reason}) - 4bit QLoRA uses Unsloth's own NF4 "
-            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW keep blockwise "
-            "8-bit state on Unsloth's Triton kernels, LLM.int8 is unsupported."
+            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW, Lion and "
+            "AdEMAMix keep blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 is "
+            "unsupported."
         )
     return True
 

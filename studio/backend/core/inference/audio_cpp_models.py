@@ -3605,12 +3605,27 @@ def _variants_matching(
     return found, quant is not None
 
 
-def folder_snapshot_dir(identifier: Optional[str]) -> Optional[Path]:
+def _repo_id_cased_in(repo_id: str, hub_cache: Path) -> str:
+    """``repo_id`` as its cache dir under ``hub_cache`` spells it, when only another casing exists."""
+    name = "models--" + repo_id.replace("/", "--")
+    if (hub_cache / name).is_dir():
+        return repo_id
+    try:
+        match = next((p for p in hub_cache.iterdir() if p.name.lower() == name.lower()), None)
+    except OSError:
+        return repo_id
+    return match.name[len("models--") :].replace("--", "/") if match else repo_id
+
+
+def folder_snapshot_dir(
+    identifier: Optional[str], hub_cache: Optional[Path] = None
+) -> Optional[Path]:
     """``<snapshot>/<Folder>`` of the first cached snapshot holding an umbrella folder row."""
     ref = parse_identifier(split_variant_ref(str(identifier or ""))[0])
     if ref is None or not ref.folder or not ref.repo_id or ":" in ref.folder:
         return None
-    snapshots = [s for s in snapshot_dirs(ref.repo_id) if (s / ref.folder).is_dir()]
+    repo_id = ref.repo_id if hub_cache is None else _repo_id_cased_in(ref.repo_id, hub_cache)
+    snapshots = [s for s in snapshot_dirs(repo_id, hub_cache) if (s / ref.folder).is_dir()]
     # The snapshot holding a variant's weights, not a newer metadata-only or partial one.
     from core.inference.audio_cpp_files import _file_complete
 

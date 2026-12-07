@@ -21,10 +21,11 @@ on:
       - 'tests/test_pp*.py'
       - 'tests/test_parallel*.py'
       - 'tests/test_block_swap_auto_ddp.py'
-      - 'tests/test_context_parallel_rl.py'
+      - 'tests/test_cp_*.py'
+      - 'tests/test_context_parallel*.py'
+      - 'tests/test_ulysses*.py'
       - 'tests/test_gc_skip_auto.py'
       - 'tests/test_native_resume_old_torch.py'
-      - 'tests/test_ulysses_hybrid.py'
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
@@ -48,10 +49,11 @@ on:
       - 'tests/test_pp*.py'
       - 'tests/test_parallel*.py'
       - 'tests/test_block_swap_auto_ddp.py'
-      - 'tests/test_context_parallel_rl.py'
+      - 'tests/test_cp_*.py'
+      - 'tests/test_context_parallel*.py'
+      - 'tests/test_ulysses*.py'
       - 'tests/test_gc_skip_auto.py'
       - 'tests/test_native_resume_old_torch.py'
-      - 'tests/test_ulysses_hybrid.py'
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
@@ -156,6 +158,7 @@ jobs:
           # took gloo to its cap again on main (ddfe1bcd97, 70% at 2100 s); its passing runs were up
           # to 1588 s. They are 959 of the shard's 1889 s measured one file at a time, so they get
           # gloo-ep. test_lo* stays in gloo; a test_l[!ao]* gloo file matches neither and is reported dropped.
+          # test_po* (test_portable_resume_slice_maps_gloo.py, #20743) is gloo's too.
           - shard: gloo-1
             split: 1/3
             selection: >-
@@ -164,6 +167,7 @@ jobs:
               tests/test_f[!s]*gloo*.py
               tests/test_lo*gloo*.py
               tests/test_parallel_[!c]*gloo*.py
+              tests/test_po*gloo*.py
           - shard: gloo-2
             split: 2/3
             selection: >-
@@ -172,6 +176,7 @@ jobs:
               tests/test_f[!s]*gloo*.py
               tests/test_lo*gloo*.py
               tests/test_parallel_[!c]*gloo*.py
+              tests/test_po*gloo*.py
           - shard: gloo-3
             split: 3/3
             selection: >-
@@ -180,6 +185,7 @@ jobs:
               tests/test_f[!s]*gloo*.py
               tests/test_lo*gloo*.py
               tests/test_parallel_[!c]*gloo*.py
+              tests/test_po*gloo*.py
           - shard: gloo-ep-1
             split: 1/3
             selection: >-
@@ -379,3 +385,74 @@ jobs:
         # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
+
+  # The shards only install transformers <=5.18.0, so 43 CP tests went stale on 4.57.6 + TRL 0.22 unnoticed (#20654).
+  cp-floor-pins:
+    name: CP tests at the floor pins (transformers 4.57.6, TRL 0.22.2, ${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      UNSLOTH_TEST_RANK_ZYGOTE: '1'
+      UNSLOTH_TEST_SPLIT: ${{ matrix.part }}
+      UNSLOTH_TEST_RANK_ZYGOTE_STATS: /tmp/unsloth_rank_zygote_stats
+      PYTEST_ADDOPTS: --durations=40
+    strategy:
+      fail-fast: false
+      # Two workers (-n 2): four, each spawning 2 to 8 gloo ranks, come close to the runner's 16 GB.
+      matrix:
+        part: ['1/5', '2/5', '3/5', '4/5', '5/5']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install uv (the installer of the next step)
+        run: pip install uv
+
+      - name: Install deps (distributed-cpu-tests' install, then the floor pins)
+        env:
+          UV_INDEX_STRATEGY: unsafe-best-match
+          UV_COMPILE_BYTECODE: '1'
+          UV_LINK_MODE: copy
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          UV_NO_CONFIG: '1'
+        run: |
+          python -m pip install --upgrade pip
+          uv pip install --system -r studio/backend/requirements/studio.txt
+          uv pip install --system \
+            python-multipart aiofiles sqlalchemy cryptography psutil \
+            pyyaml jinja2 mammoth unpdf requests typer \
+            'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx
+          uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
+          uv pip install --system 'bitsandbytes>=0.45'
+          for attempt in 1 2 3; do
+            if uv pip install --system "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && { echo "::error::unsloth_zoo install failed after 3 attempts"; exit 1; }
+            sleep $((5 * attempt))
+          done
+          uv pip install --system -e . --no-deps
+          # Last, so nothing above can move them.
+          uv pip install --system 'transformers==4.57.6' 'trl==0.22.2'
+          python -c "import transformers, trl; assert (transformers.__version__, trl.__version__) == ('4.57.6', '0.22.2'), (transformers.__version__, trl.__version__); print('transformers', transformers.__version__, 'trl', trl.__version__)"
+
+      - name: CP and Ulysses tests (CPU, floor pins)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        run: |
+          timeout --signal=INT --kill-after=60 1500 \
+          python -m pytest tests/test_cp_*.py tests/test_context_parallel*.py tests/test_ulysses*.py \
+            tests/test_parallel_env*.py tests/test_parallel_capabilities*.py tests/test_parallel_cp_*gloo*.py \
+            -q -rs --tb=short -n 2 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            -m 'not server and not e2e'
+
+      - name: Processes the kernel killed for memory
+        if: failure()
+        run: sudo dmesg -T | grep -iE "out of memory|oom-kill|killed process" | tail -20 || true
