@@ -4461,6 +4461,47 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 
 
+# TRL 0.26-1.14.0 tool regen: vLLM server keeps only prompts[::num_generations], so distinct histories need num_generations=1.
+_TOOL_REGEN_CALL = re.compile(
+    r"^(?P<call>(?P<indent>[ \t]*)(?:prompt_completion_tool_ids, )?post_tool_ids, post_tool_logprobs(?:, _)? = "
+    r"self\._generate_single_turn\(\n)"
+    r"(?P<args>.*?)(?P=indent)\)",
+    re.MULTILINE | re.DOTALL,
+)
+_TOOL_REGEN_SIGNATURE = re.compile(
+    r"^(?P<signature>[ \t]*def _generate_single_turn\(self, "
+    r"(?:prompts: list|prompt_ids, images, multimodal_fields(?:, has_tool_images=False)?))\):",
+    re.MULTILINE,
+)
+_TOOL_REGEN_DEFAULT = 'self.num_generations if mode == "train" else self.num_generations_eval'
+
+
+def grpo_trainer__tool_regen_one_per_sample(function_name, function):
+    if function_name == "_tool_call_loop" and "num_generations=1" not in function:
+        return _TOOL_REGEN_CALL.sub(
+            lambda m: (
+                f"{m.group('call')}{m.group('args').rstrip().removesuffix(',')},\n"
+                f"{m.group('indent')}    num_generations=1,\n{m.group('indent')})"
+            ),
+            function,
+            count = 1,
+        )
+    if function_name == "_generate_single_turn" and _TOOL_REGEN_DEFAULT in function:
+        function, changed = _TOOL_REGEN_SIGNATURE.subn(
+            r"\g<signature>, *, num_generations=None):", function, count = 1
+        )
+        if changed:
+            function = function.replace(
+                f"num_generations = {_TOOL_REGEN_DEFAULT}",
+                f"num_generations = ({_TOOL_REGEN_DEFAULT}) if num_generations is None else num_generations",
+                1,
+            )
+    return function
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tool_regen_one_per_sample)
+
+
 def _unsloth_vllm_gguf_packed(module):
     return getattr(module, "_unsloth_gguf_packed_linear", False) and isinstance(
         getattr(module, "_parameters", {}).get("weight_packed"), torch.Tensor

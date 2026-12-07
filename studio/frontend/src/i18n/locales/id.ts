@@ -131,6 +131,10 @@ export const id = {
     removeFromMessage: "Hapus dari pesan",
   },
   browser: {
+    lanGrant: {
+      title: "Izinkan situs jaringan pribadi ini?",
+      description: "Penggunaan browser dapat membaca dan berinteraksi dengan {origin} di tab ini. Akses berakhir saat Anda meninggalkan situs atau menutup tab.",
+    },
     drafts: {
       title: "Lepas halaman yang berisi teks yang dimasukkan?",
       description:
@@ -1540,7 +1544,7 @@ export const id = {
       personalization: "Personalisasi",
       voice: "Suara",
       connections: "Koneksi",
-      data: "Data",
+      data: "Data & Arsip",
       knowledge: "Pengetahuan",
       apiKeys: "API",
       remoteLan: "Jarak jauh & LAN",
@@ -3909,7 +3913,7 @@ export const id = {
           "{count} chat yang diarsipkan dan pesannya akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan.",
         deleting: "Menghapus...",
       },
-      title: "Data",
+      title: "Data & Arsip",
       backToData: "Kembali ke Data",
       exportFailed: "Tidak dapat mengekspor chat",
       description:
@@ -5412,6 +5416,8 @@ export const id = {
     sectionBundled: "Bawaan",
     sectionBundledHint: "Disertakan dengan Unsloth. Hanya-baca.",
     linked: "Tautan",
+    agentOnly: "Khusus agen",
+    agentOnlyHint: "user-invocable: false. Model dapat memuat skill ini, tetapi skill ini tidak ditawarkan di menu @.",
     discardTitle: "Buang perubahan?",
     discardDescription:
       "Pengeditan pada {name} yang belum disimpan akan hilang.",

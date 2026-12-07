@@ -2,7 +2,7 @@
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
 import {
   canQueueTextAttachment,
@@ -508,7 +508,6 @@ import {
   VolumeMute02Icon,
   WorkflowCircle05Icon,
   Clock01Icon,
-  SlidersHorizontalIcon,
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
@@ -7742,7 +7741,7 @@ const ComposerToolsMenu: FC<{
                 scrollTarget: "chat-composer",
               })}
             >
-              <HugeiconsIcon icon={SlidersHorizontalIcon} className="size-4" />
+              <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
               {t("composerSettings.settings")}
             </DropdownMenuItem>
           </DropdownMenuSubContent>

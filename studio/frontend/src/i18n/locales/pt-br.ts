@@ -131,6 +131,10 @@ export const ptBR = {
     removeFromMessage: "Remover da mensagem",
   },
   browser: {
+    lanGrant: {
+      title: "Permitir este site da rede privada?",
+      description: "O uso do navegador pode ler {origin} e interagir com ele nesta aba. O acesso termina quando você sai do site ou fecha a aba.",
+    },
     drafts: {
       title: "Descarregar uma página com texto inserido?",
       description: "Para manter o chat responsivo, apenas três páginas ocultas com texto inserido continuam em execução. Continuar descarregará {pages}, podendo perder texto não salvo. Cancelar volta à aba anterior.",
@@ -1418,7 +1422,7 @@ export const ptBR = {
       remoteLan: "Remoto e LAN",
       about: "Sobre",
       voice: "Voz",
-      data: "Dados",
+      data: "Dados e arquivo",
       knowledge: "Conhecimento",
       agents: "Agentes",
       debugging: "Registros",
@@ -3653,7 +3657,7 @@ export const ptBR = {
         deleteArchivedWarning: "{count} chats arquivados e suas mensagens serão excluídos permanentemente. Essa ação não pode ser desfeita.",
         deleting: "Excluindo...",
       },
-      title: "Dados",
+      title: "Dados e arquivo",
       backToData: "Voltar para Dados",
       exportFailed: "Não foi possível exportar os chats",
       description:
@@ -5101,6 +5105,8 @@ export const ptBR = {
     sectionBundled: "Incluídas",
     sectionBundledHint: "Vêm com o Unsloth. Somente leitura.",
     linked: "Link",
+    agentOnly: "Somente agente",
+    agentOnlyHint: "user-invocable: false. O modelo pode carregar esta habilidade, mas ela não aparece no menu @.",
     discardTitle: "Descartar as alterações?",
     discardDescription: "As alterações não salvas em {name} serão perdidas.",
     discard: "Descartar",

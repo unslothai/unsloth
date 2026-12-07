@@ -132,6 +132,10 @@ export const ja = {
     removeFromMessage: "メッセージから削除",
   },
   browser: {
+    lanGrant: {
+      title: "このプライベートネットワークのサイトを許可しますか？",
+      description: "ブラウザ操作はこのタブで {origin} を読み取り、操作できます。サイトを離れるかタブを閉じるとアクセスは終了します。",
+    },
     drafts: {
       title: "入力したテキストがあるページを終了しますか？",
       description: "チャットの応答性を保つため、入力したテキストがある非表示ページは3つまで実行を続けます。続行すると {pages} を終了し、未保存のテキストが失われる可能性があります。キャンセルすると前のタブに戻ります。",
@@ -1417,7 +1421,7 @@ export const ja = {
       remoteLan: "リモートとLAN",
       about: "情報",
       voice: "音声",
-      data: "データ",
+      data: "データとアーカイブ",
       knowledge: "ナレッジ",
       agents: "エージェント",
       debugging: "ログ",
@@ -3613,7 +3617,7 @@ export const ja = {
         deleteArchivedWarning: "アーカイブ済みの {count} 件のチャットとそのメッセージは完全に削除されます。この操作は取り消せません。",
         deleting: "削除中...",
       },
-      title: "データ",
+      title: "データとアーカイブ",
       backToData: "データに戻る",
       exportFailed: "チャットをエクスポートできませんでした",
       description:
@@ -5020,6 +5024,8 @@ export const ja = {
     sectionBundled: "同梱",
     sectionBundledHint: "Unsloth に同梱。読み取り専用です。",
     linked: "リンク",
+    agentOnly: "エージェント専用",
+    agentOnlyHint: "user-invocable: false。モデルはこのスキルを読み込めますが、@ メニューには表示されません。",
     discardTitle: "変更を破棄しますか？",
     discardDescription: "{name} の保存されていない変更は失われます。",
     discard: "破棄",

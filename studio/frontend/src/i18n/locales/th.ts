@@ -130,6 +130,10 @@ export const th = {
     removeFromMessage: "นำออกจากข้อความ",
   },
   browser: {
+    lanGrant: {
+      title: "อนุญาตเว็บไซต์ในเครือข่ายส่วนตัวนี้หรือไม่",
+      description: "การใช้เบราว์เซอร์สามารถอ่านและโต้ตอบกับ {origin} ในแท็บนี้ได้ การเข้าถึงจะสิ้นสุดเมื่อคุณออกจากเว็บไซต์หรือปิดแท็บ",
+    },
     drafts: {
       title: "ยกเลิกการโหลดหน้าที่มีข้อความที่ป้อนไว้หรือไม่",
       description:
@@ -1478,7 +1482,7 @@ export const th = {
       personalization: "การปรับให้เป็นส่วนตัว",
       voice: "เสียงพูด",
       connections: "การเชื่อมต่อ",
-      data: "ข้อมูล",
+      data: "ข้อมูลและที่เก็บถาวร",
       knowledge: "ความรู้",
       apiKeys: "API",
       remoteLan: "ระยะไกลและ LAN",
@@ -3758,7 +3762,7 @@ export const th = {
           "แชทที่เก็บถาวร {count} รายการและข้อความทั้งหมดจะถูกลบอย่างถาวร การดำเนินการนี้ไม่สามารถย้อนกลับได้",
         deleting: "กำลังลบ...",
       },
-      title: "ข้อมูล",
+      title: "ข้อมูลและที่เก็บถาวร",
       backToData: "กลับไปที่ข้อมูล",
       exportFailed: "ไม่สามารถส่งออกแชทได้",
       description: "จัดการประวัติแชทและไฟล์ที่อัปโหลดซึ่งจัดเก็บไว้บนอุปกรณ์นี้",
@@ -5183,6 +5187,8 @@ export const th = {
     sectionBundled: "มาพร้อมแอป",
     sectionBundledHint: "มาพร้อมกับ Unsloth อ่านอย่างเดียว",
     linked: "ลิงก์",
+    agentOnly: "เฉพาะเอเจนต์",
+    agentOnlyHint: "user-invocable: false โมเดลโหลดสกิลนี้ได้ แต่จะไม่แสดงในเมนู @",
     discardTitle: "ละทิ้งการเปลี่ยนแปลงหรือไม่",
     discardDescription: "การแก้ไข {name} ที่ยังไม่ได้บันทึกจะหายไป",
     discard: "ละทิ้ง",

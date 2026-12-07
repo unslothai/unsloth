@@ -130,6 +130,10 @@ export const zhTW = {
     removeFromMessage: "從訊息中移除",
   },
   browser: {
+    lanGrant: {
+      title: "允許這個私人網路網站嗎？",
+      description: "瀏覽器操作可以在此分頁中讀取 {origin} 並與其互動。離開該網站或關閉分頁後，存取即結束。",
+    },
     drafts: {
       title: "要卸載含有已輸入文字的頁面嗎？",
       description:
@@ -1473,7 +1477,7 @@ export const zhTW = {
       personalization: "個人化",
       voice: "語音",
       connections: "連線",
-      data: "資料",
+      data: "資料與封存",
       knowledge: "知識",
       apiKeys: "API",
       remoteLan: "遠端與區域網路",
@@ -3736,7 +3740,7 @@ export const zhTW = {
           "{count} 個已封存聊天及其訊息將被永久刪除。此動作無法復原。",
         deleting: "正在刪除...",
       },
-      title: "資料",
+      title: "資料與封存",
       backToData: "返回資料",
       exportFailed: "無法匯出聊天",
       description: "管理儲存在此裝置上的聊天記錄與上傳的檔案。",
@@ -5140,6 +5144,8 @@ export const zhTW = {
     sectionBundled: "內建",
     sectionBundledHint: "隨 Unsloth 提供。唯讀。",
     linked: "連結",
+    agentOnly: "僅限代理",
+    agentOnlyHint: "user-invocable: false。模型可以載入此技能，但它不會出現在 @ 選單中。",
     discardTitle: "要捨棄變更嗎？",
     discardDescription: "{name} 未儲存的編輯內容將會遺失。",
     discard: "捨棄",

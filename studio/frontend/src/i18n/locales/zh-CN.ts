@@ -131,6 +131,10 @@ export const zhCN = {
     removeFromMessage: "从消息中移除",
   },
   browser: {
+    lanGrant: {
+      title: "允许这个私有网络站点吗？",
+      description: "浏览器操作可以在此标签页中读取 {origin} 并与之交互。离开该站点或关闭标签页后，访问即结束。",
+    },
     drafts: {
       title: "卸载含有已输入文本的页面？",
       description: "为保持聊天响应流畅，最多仅保留三个含有已输入文本的隐藏页面继续运行。继续将卸载 {pages}，其中未保存的文本可能丢失。取消将返回上一个标签页。",
@@ -1413,7 +1417,7 @@ export const zhCN = {
       remoteLan: "远程与局域网",
       about: "关于",
       voice: "语音",
-      data: "数据",
+      data: "数据与归档",
       knowledge: "知识",
       agents: "智能体",
       debugging: "日志",
@@ -3590,7 +3594,7 @@ export const zhCN = {
         deleteArchivedWarning: "{count} 个已归档聊天及其消息将被永久删除。此操作无法撤销。",
         deleting: "正在删除...",
       },
-      title: "数据",
+      title: "数据与归档",
       backToData: "返回数据",
       exportFailed: "无法导出聊天",
       description: "管理此设备上保存的聊天记录和上传的文件。",
@@ -4970,6 +4974,8 @@ export const zhCN = {
     sectionBundled: "内置",
     sectionBundledHint: "随 Unsloth 提供。只读。",
     linked: "链接",
+    agentOnly: "仅限智能体",
+    agentOnlyHint: "user-invocable: false。模型可以加载此技能，但它不会出现在 @ 菜单中。",
     discardTitle: "放弃更改？",
     discardDescription: "对 {name} 未保存的修改将会丢失。",
     discard: "放弃",

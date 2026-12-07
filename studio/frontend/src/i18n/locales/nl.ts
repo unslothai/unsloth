@@ -131,6 +131,10 @@ export const nl = {
     removeFromMessage: "Verwijderen uit bericht",
   },
   browser: {
+    lanGrant: {
+      title: "Deze site in het privénetwerk toestaan?",
+      description: "Browsergebruik kan {origin} in dit tabblad lezen en bedienen. De toegang stopt wanneer je de site verlaat of het tabblad sluit.",
+    },
     drafts: {
       title: "Pagina met ingevoerde tekst ontladen?",
       description:
@@ -1557,7 +1561,7 @@ export const nl = {
       personalization: "Personalisatie",
       voice: "Spraak",
       connections: "Verbindingen",
-      data: "Gegevens",
+      data: "Gegevens & archief",
       knowledge: "Kennis",
       apiKeys: "API",
       remoteLan: "Extern en LAN",
@@ -3951,7 +3955,7 @@ export const nl = {
           "Hiermee worden {count} gearchiveerde chats en hun berichten definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
         deleting: "Verwijderen...",
       },
-      title: "Gegevens",
+      title: "Gegevens & archief",
       backToData: "Terug naar Gegevens",
       exportFailed: "Kan chats niet exporteren",
       description:
@@ -5460,6 +5464,8 @@ export const nl = {
     sectionBundled: "Meegeleverd",
     sectionBundledHint: "Meegeleverd met Unsloth. Alleen-lezen.",
     linked: "Link",
+    agentOnly: "Alleen agent",
+    agentOnlyHint: "user-invocable: false. Het model kan deze skill laden, maar hij wordt niet aangeboden in het @-menu.",
     discardTitle: "Wijzigingen negeren?",
     discardDescription: "Niet-opgeslagen wijzigingen in {name} gaan verloren.",
     discard: "Negeren",

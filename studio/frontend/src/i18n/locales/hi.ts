@@ -131,6 +131,10 @@ export const hi = {
     removeFromMessage: "मैसेज से हटाएँ",
   },
   browser: {
+    lanGrant: {
+      title: "इस निजी नेटवर्क साइट को अनुमति दें?",
+      description: "ब्राउज़र उपयोग इस टैब में {origin} को पढ़ और उससे इंटरैक्ट कर सकता है। साइट छोड़ने या टैब बंद करने पर एक्सेस खत्म हो जाता है।",
+    },
     drafts: {
       title: "दर्ज किए गए टेक्स्ट वाला पेज अनलोड करें?",
       description: "चैट को तेज़ बनाए रखने के लिए दर्ज किए गए टेक्स्ट वाले केवल तीन छिपे पेज चलते रहते हैं। जारी रखने पर {pages} अनलोड होगा और बिना सहेजा टेक्स्ट खो सकता है। रद्द करने पर पिछले टैब पर लौटेंगे।",
@@ -1418,7 +1422,7 @@ export const hi = {
       apiKeys: "API",
       remoteLan: "रिमोट और LAN",
       about: "परिचय",
-      data: "डेटा",
+      data: "डेटा और संग्रह",
       knowledge: "ज्ञान",
       agents: "एजेंट",
       debugging: "लॉग",
@@ -3648,7 +3652,7 @@ export const hi = {
         deleteArchivedWarning: "{count} संग्रहीत चैट और उनके संदेश स्थायी रूप से मिटा दिए जाएँगे। इसे पूर्ववत नहीं किया जा सकता।",
         deleting: "मिटाया जा रहा है...",
       },
-      title: "डेटा",
+      title: "डेटा और संग्रह",
       backToData: "डेटा पर वापस जाएँ",
       exportFailed: "चैट एक्सपोर्ट नहीं की जा सकीं",
       description:
@@ -5083,6 +5087,8 @@ export const hi = {
     sectionBundled: "बंडल्ड",
     sectionBundledHint: "Unsloth के साथ आते हैं। केवल पढ़ने के लिए।",
     linked: "लिंक",
+    agentOnly: "केवल एजेंट",
+    agentOnlyHint: "user-invocable: false. मॉडल इस कौशल को लोड कर सकता है, लेकिन यह @ मेनू में नहीं दिखाया जाता।",
     discardTitle: "बदलाव छोड़ दें?",
     discardDescription: "{name} में बिना सहेजे बदलाव खो जाएँगे।",
     discard: "छोड़ें",

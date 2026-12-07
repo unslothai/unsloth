@@ -131,6 +131,10 @@ export const vi = {
     removeFromMessage: "Xóa khỏi tin nhắn",
   },
   browser: {
+    lanGrant: {
+      title: "Cho phép trang web trong mạng riêng này?",
+      description: "Sử dụng trình duyệt có thể đọc và tương tác với {origin} trong thẻ này. Quyền truy cập kết thúc khi bạn rời trang web hoặc đóng thẻ.",
+    },
     drafts: {
       title: "Gỡ một trang có văn bản đã nhập?",
       description:
@@ -1542,7 +1546,7 @@ export const vi = {
       personalization: "Cá nhân hóa",
       voice: "Giọng nói",
       connections: "Kết nối",
-      data: "Dữ liệu",
+      data: "Dữ liệu & lưu trữ",
       knowledge: "Tri thức",
       apiKeys: "API",
       remoteLan: "Từ xa & LAN",
@@ -3908,7 +3912,7 @@ export const vi = {
           "{count} cuộc trò chuyện đã lưu trữ và các tin nhắn của chúng sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.",
         deleting: "Đang xóa...",
       },
-      title: "Dữ liệu",
+      title: "Dữ liệu & lưu trữ",
       backToData: "Quay lại Dữ liệu",
       exportFailed: "Không thể xuất cuộc trò chuyện",
       description:
@@ -5408,6 +5412,8 @@ export const vi = {
     sectionBundled: "Đi kèm",
     sectionBundledHint: "Được cung cấp cùng Unsloth. Chỉ đọc.",
     linked: "Liên kết",
+    agentOnly: "Chỉ dành cho tác tử",
+    agentOnlyHint: "user-invocable: false. Mô hình có thể tải kỹ năng này, nhưng kỹ năng không xuất hiện trong menu @.",
     discardTitle: "Hủy bỏ thay đổi?",
     discardDescription: "Các chỉnh sửa chưa lưu của {name} sẽ bị mất.",
     discard: "Hủy bỏ",

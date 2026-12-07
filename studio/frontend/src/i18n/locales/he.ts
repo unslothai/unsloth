@@ -132,6 +132,10 @@ export const he = {
     removeFromMessage: "הסר מההודעה",
   },
   browser: {
+    lanGrant: {
+      title: "לאפשר את האתר הזה ברשת הפרטית?",
+      description: "שימוש בדפדפן יכול לקרוא את {origin} ולפעול בו בכרטיסייה הזו. הגישה מסתיימת כשיוצאים מהאתר או סוגרים את הכרטיסייה.",
+    },
     drafts: {
       title: "לפרוק דף עם טקסט שהוזן?",
       description: "כדי לשמור על תגובתיות הצ׳אט, רק שלושה דפים מוסתרים עם טקסט שהוזן ממשיכים לפעול. המשך יפרוק את {pages}, וטקסט שלא נשמר עלול ללכת לאיבוד. ביטול מחזיר לכרטיסייה הקודמת.",
@@ -1461,7 +1465,7 @@ export const he = {
       personalization: "התאמה אישית",
       voice: "קול",
       connections: "חיבורים",
-      data: "נתונים",
+      data: "נתונים וארכיון",
       knowledge: "ידע",
       apiKeys: "API",
       remoteLan: "שליטה מרחוק ורשת מקומית",
@@ -3722,7 +3726,7 @@ export const he = {
           "{count} צ'אטים בארכיון וההודעות שלהם יימחקו לצמיתות. לא ניתן לבטל פעולה זו.",
         deleting: "מוחק...",
       },
-      title: "נתונים",
+      title: "נתונים וארכיון",
       backToData: "חזרה לנתונים",
       exportFailed: "לא ניתן לייצא צ'אטים",
       description: "נהל היסטוריית צ'אט וקבצים שהועלו המאוחסנים במכשיר זה.",
@@ -5152,6 +5156,8 @@ export const he = {
     sectionBundled: "מובנות",
     sectionBundledHint: "מגיעות עם Unsloth. קריאה בלבד.",
     linked: "קישור",
+    agentOnly: "לסוכן בלבד",
+    agentOnlyHint: "user-invocable: false. המודל יכול לטעון את המיומנות הזו, אבל היא לא מוצעת בתפריט @.",
     discardTitle: "לבטל את השינויים?",
     discardDescription: "עריכות ב-{name} שלא נשמרו יאבדו.",
     discard: "ביטול שינויים",

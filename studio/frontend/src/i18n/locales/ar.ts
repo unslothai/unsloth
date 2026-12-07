@@ -131,6 +131,10 @@ export const ar = {
     removeFromMessage: "إزالة من الرسالة",
   },
   browser: {
+    lanGrant: {
+      title: "هل تسمح بموقع الشبكة الخاصة هذا؟",
+      description: "يمكن لاستخدام المتصفح قراءة {origin} والتفاعل معه في علامة التبويب هذه. ينتهي الوصول عند مغادرة الموقع أو إغلاق علامة التبويب.",
+    },
     drafts: {
       title: "إلغاء تحميل صفحة تحتوي على نص مُدخل؟",
       description: "للحفاظ على سرعة استجابة الدردشة، يستمر تشغيل ثلاث صفحات مخفية فقط تحتوي على نص مُدخل. ستؤدي المتابعة إلى إلغاء تحميل {pages}، وقد يُفقد النص غير المحفوظ. يعيدك الإلغاء إلى علامة التبويب السابقة.",
@@ -1414,7 +1418,7 @@ export const ar = {
       apiKeys: "API",
       remoteLan: "الوصول عن بُعد والشبكة المحلية",
       about: "حول",
-      data: "البيانات",
+      data: "البيانات والأرشيف",
       knowledge: "المعرفة",
       agents: "الوكلاء",
       debugging: "السجلات",
@@ -3640,7 +3644,7 @@ export const ar = {
         deleteArchivedWarning: "سيتم حذف المحادثات المؤرشفة ({count}) ورسائلها نهائيًا. لا يمكن التراجع عن هذا الإجراء.",
         deleting: "جارٍ الحذف...",
       },
-      title: "البيانات",
+      title: "البيانات والأرشيف",
       backToData: "العودة إلى البيانات",
       exportFailed: "تعذّر تصدير المحادثات",
       description:
@@ -5072,6 +5076,8 @@ export const ar = {
     sectionBundled: "مضمّنة",
     sectionBundledHint: "تأتي مع Unsloth. للقراءة فقط.",
     linked: "رابط",
+    agentOnly: "للوكيل فقط",
+    agentOnlyHint: "user-invocable: false. يمكن للنموذج تحميل هذه المهارة، لكنها لا تظهر في قائمة @.",
     discardTitle: "هل تريد تجاهل التغييرات؟",
     discardDescription: "ستُفقد التعديلات غير المحفوظة على {name}.",
     discard: "تجاهل",

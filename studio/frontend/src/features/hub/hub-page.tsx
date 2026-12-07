@@ -521,6 +521,13 @@ export function ModelsPage() {
             },
             {
               setCheckpoint: (checkpointId, ggufVariant) => {
+                // Another model's file grant would reload that file instead.
+                if (checkpointId !== store.params.checkpoint) {
+                  useChatRuntimeStore.setState({
+                    activeNativePathToken: null,
+                    activeNativePathExpiresAtMs: null,
+                  });
+                }
                 store.setCheckpoint(checkpointId, ggufVariant);
               },
               clearCheckpoint: () => {
