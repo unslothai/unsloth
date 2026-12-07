@@ -104,29 +104,11 @@ def _round_mode():
 
 
 def _round(W, dtype, key):
-    """Stochastic rounding of the float32 merge, seeded by the module name so a merge is reproducible."""
     try:
         from unsloth_zoo.saving_utils import _stochastic_round
-        return _stochastic_round(W, dtype, key)
     except ImportError:
-        pass
-    if dtype != torch.bfloat16:
         return W.to(dtype)
-    import zlib
-
-    gen = torch.Generator(device = W.device)
-    gen.manual_seed(zlib.crc32(str(key).encode("utf-8")) ^ 0x2B7E1516)
-    flat = W.reshape(-1)
-    out = torch.empty(flat.shape, dtype = dtype, device = W.device)
-    chunk = 1 << 24
-    for start in range(0, flat.numel(), chunk):
-        x = flat[start : start + chunk]
-        noise = torch.randint(
-            0, 1 << 16, x.shape, device = x.device, dtype = torch.int32, generator = gen
-        )
-        y = ((x.view(torch.int32) + noise) & -65536).view(torch.float32)
-        out[start : start + chunk] = torch.where(torch.isfinite(x), y, x).to(dtype)
-    return out.view(W.shape)
+    return _stochastic_round(W, dtype, key)
 
 
 def _plain_weight(base):
@@ -168,8 +150,14 @@ def patch_peft_lora_merge() -> bool:
                 if weight.dtype not in _HALF:
                     weight = None
                 else:
-                    dtype = weight.dtype
-                    weight.data = weight.data.float()
+                    try:
+                        upcast = weight.data.float()
+                    except torch.OutOfMemoryError:
+                        # No room for the float32 copy: PEFT's round to nearest merge still fits.
+                        weight = None
+                    else:
+                        dtype = weight.dtype
+                        weight.data = upcast
         try:
             out = original_merge(self, *args, **kwargs)
         except BaseException:
