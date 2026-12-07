@@ -239,3 +239,35 @@ test("duplicate keeps a run's early stopping patience", async () => {
   await settle();
   assert.equal(store.getState().earlyStoppingPatience, 0);
 });
+
+for (const [label, optim, adapterRate] of [
+  ["an AdamW", "adamw_8bit", 2e-4],
+  ["a Muon", "muon", 1e-3],
+] as const) {
+  test(`${label} Full run duplicated over a Muon recipe switches to LoRA at its optimizer's rate`, async () => {
+    setAuthFetchHandler(() =>
+      Response.json({
+        id: "org/model",
+        model_type: "text",
+        is_vision: false,
+        is_audio: false,
+        is_embedding: false,
+        is_lora: false,
+        config: { training: { optim: "muon", learning_rate: 1e-3 } },
+      }),
+    );
+    store.getState().restoreRunConfig({
+      model_name: "org/model",
+      hf_dataset: "org/data",
+      training_type: "Full Finetuning",
+      optim,
+      learning_rate: "0.00002",
+    });
+    await settle();
+    assert.equal(store.getState().trainingMethod, "full");
+    store.getState().setTrainingMethod("lora");
+    const state = store.getState();
+    assert.equal(state.optimizerType, optim);
+    assert.equal(state.learningRate, adapterRate);
+  });
+}

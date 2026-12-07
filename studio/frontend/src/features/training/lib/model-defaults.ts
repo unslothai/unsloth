@@ -88,6 +88,10 @@ function toGradientCheckpointing(
 // Unsloth's CUDA Muon, so on a Mac a Muon recipe trains with AdamW 8-bit at the AdamW rate.
 const MUON_RECIPE_LR_MULTIPLIER = 5;
 
+function adamwRateForMuonRecipe(learningRate: number): number {
+  return Number((learningRate / MUON_RECIPE_LR_MULTIPLIER).toPrecision(6));
+}
+
 export function recipeDefaultsForPlatform(patch: ModelDefaultsPatch): ModelDefaultsPatch {
   if (patch.optimizerType !== "muon" || usePlatformStore.getState().deviceType !== "mac") {
     return patch;
@@ -97,8 +101,20 @@ export function recipeDefaultsForPlatform(patch: ModelDefaultsPatch): ModelDefau
     optimizerType: "adamw_8bit",
     ...(patch.learningRate === undefined
       ? {}
-      : { learningRate: Number((patch.learningRate / MUON_RECIPE_LR_MULTIPLIER).toPrecision(6)) }),
+      : { learningRate: adamwRateForMuonRecipe(patch.learningRate) }),
   };
+}
+
+// A draft that kept its own optimizer (a duplicated run) takes the AdamW rate of a Muon recipe.
+export function recipeAdapterRateForOptimizer(
+  recipeOptimizer: string | undefined,
+  recipeRate: number | null,
+  optimizer: string,
+): number | null {
+  if (recipeRate === null || recipeOptimizer !== "muon" || optimizer === "muon") {
+    return recipeRate;
+  }
+  return adamwRateForMuonRecipe(recipeRate);
 }
 
 export function mapBackendModelConfigToTrainingPatch(

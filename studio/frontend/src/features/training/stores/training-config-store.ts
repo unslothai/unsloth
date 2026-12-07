@@ -37,6 +37,7 @@ import { requiresExplicitCachedDatasetSplit } from "../lib/dataset-split-policy"
 import { isMissingLocalDatasetCacheError } from "../lib/local-cache-errors";
 import {
   mapBackendModelConfigToTrainingPatch,
+  recipeAdapterRateForOptimizer,
   recipeDefaultsForPlatform,
 } from "../lib/model-defaults";
 import {
@@ -635,7 +636,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             // any method transition the user made while this request was pending.
             const fallbackProvenanceRefresh = options?.fillMethodProvenance
               ? {
-                  modelAdapterLearningRate,
+                  modelAdapterLearningRate: recipeAdapterRateForOptimizer(
+                    modelDefaultsPatch.optimizerType,
+                    modelAdapterLearningRate,
+                    get().optimizerType,
+                  ),
                   ...(requestState.trainingMethod === "cpt" &&
                   _trainingMethodEditGeneration === trainingMethodEditGeneration
                     ? cptProvenanceRefresh
