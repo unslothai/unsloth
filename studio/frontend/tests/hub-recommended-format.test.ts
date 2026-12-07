@@ -366,7 +366,7 @@ test("a CPU PyTorch install is recommended BF16 and bitsandbytes checkpoints, no
   );
 });
 
-test("the picker's MLX filter lists MLX where it cannot run, and picking one warns first", async () => {
+test("the picker's MLX filter lists MLX where it cannot run, and picking one downloads it with a note", async () => {
   const picker = await readSrcAsync(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
@@ -377,7 +377,12 @@ test("the picker's MLX filter lists MLX where it cannot run, and picking one war
   assert.match(picker, /\)\)\)\) \|\|\s*mlxAnyway\(r\)\) &&/);
   assert.match(
     picker,
-    /const pick = async \(row: Row\) => \{\s*if \(!source\) \{\s*return;\s*\}\s*if \(row\.format === "mlx" && !servesMlx\) \{\s*setMlxWarning\(row\);\s*return;\s*\}/,
+    /const pick = async \(row: Row\) => \{\s*if \(!source\) \{\s*return;\s*\}\s*if \(row\.format === "mlx" && !servesMlx\) \{\s*downloadUnloadableMlx\(row\);\s*return;\s*\}/,
   );
-  assert.match(picker, /<AlertDialogTitle>This model needs a Mac<\/AlertDialogTitle>/);
+  // Never blocks: the download starts and one toast says why it won't load.
+  assert.match(
+    picker,
+    /requestStart\(\{\s*kind: "model",\s*repoId: row\.id,\s*variant: null,[\s\S]{0,120}callerToast: \{ title: `Downloading \$\{row\.label\}`, description: note \}/,
+  );
+  assert.doesNotMatch(picker, /This model needs a Mac/);
 });

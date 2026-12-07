@@ -2,16 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ModelMemoryBarFor } from "@/components/model-memory-bar";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
@@ -1694,7 +1684,6 @@ export function ComposerModelPicker({
   const [updateConflictKey, setUpdateConflictKey] = useState<string | null>(
     null,
   );
-  const [mlxWarning, setMlxWarning] = useState<Row | null>(null);
   const updateConflict = useDownloadManagerStore((state) =>
     updateConflictKey
       ? (state.conflicts[updateConflictKey]?.info ?? null)
@@ -3572,12 +3561,40 @@ export function ComposerModelPicker({
     quantsEpoch,
   ]);
 
+  // MLX loads only on Apple Silicon: elsewhere picking one still downloads it and says why it won't load.
+  const downloadUnloadableMlx = (row: Row) => {
+    const note =
+      "MLX models run only on Macs with Apple Silicon, so it can't load on this computer.";
+    resetView();
+    if (row.onDevice) {
+      toast.info(`${row.label} is already downloaded`, { description: note });
+      return;
+    }
+    void downloadManager
+      .requestStart({
+        kind: "model",
+        repoId: row.id,
+        variant: null,
+        expectedBytes: hubSizeOf(row.id) ?? 0,
+        callerToast: { title: `Downloading ${row.label}`, description: note },
+      })
+      .then((outcome) => {
+        if (outcome === "busy") {
+          toast.info(`${row.label} is already downloading`, {
+            description: note,
+          });
+        } else if (outcome === "error") {
+          toast.error(`Couldn't start downloading ${row.label}`);
+        }
+      });
+  };
+
   const pick = async (row: Row) => {
     if (!source) {
       return;
     }
     if (row.format === "mlx" && !servesMlx) {
-      setMlxWarning(row);
+      downloadUnloadableMlx(row);
       return;
     }
     const seq = supersede();
@@ -6304,48 +6321,6 @@ export function ComposerModelPicker({
       {connectedSettings && pageActive
         ? renderConnectedSettings(connectedSettings.row, connectedSettings.view)
         : null}
-      <AlertDialog
-        open={mlxWarning !== null}
-        onOpenChange={(next) => {
-          if (!next) setMlxWarning(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>This model needs a Mac</AlertDialogTitle>
-            <AlertDialogDescription>
-              {mlxWarning?.label} is an MLX model. MLX runs only on Macs with
-              Apple Silicon, so it can&apos;t load on this computer.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            {mlxWarning && !mlxWarning.onDevice ? (
-              <AlertDialogAction
-                onClick={() => {
-                  const repoId = mlxWarning.id;
-                  void downloadManager
-                    .requestStart({
-                      kind: "model",
-                      repoId,
-                      variant: null,
-                      expectedBytes: hubSizeOf(repoId) ?? 0,
-                    })
-                    .then((outcome) => {
-                      if (outcome === "busy") {
-                        toast.info("This model is already downloading");
-                      } else if (outcome === "error") {
-                        toast.error("Couldn't start the download");
-                      }
-                    });
-                }}
-              >
-                Download anyway
-              </AlertDialogAction>
-            ) : null}
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
       <TransportConflictDialog
         conflict={updateConflict}
         onCancel={() => {
