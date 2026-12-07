@@ -32,11 +32,12 @@ _COMMIT = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_COMMIT = re.compile(r"^git: ([0-9a-f]{7,40})\b", re.MULTILINE)
 _backfill_started = False
 _backfill_lock = threading.Lock()
-# The status is polled, so the manifest is fetched off the poll and a failed lookup is retried at most once a minute.
+# The idle UI checks once an hour, so a status read waits briefly for the manifest; slower lookups fail open and a failed one is retried at most once a minute.
+_MANIFEST_WAIT_SECONDS = 5.0
 _manifests: dict[tuple[str, Optional[str]], dict] = {}
 _manifest_failed_at: dict[tuple[str, Optional[str]], float] = {}
 _manifest_fetching: set[tuple[str, Optional[str]]] = set()
-_manifest_lock = threading.Lock()
+_manifest_lock = threading.Condition()
 
 
 class _AudioPhaseError(RuntimeError):
@@ -129,6 +130,7 @@ def _fetch_manifest(installer, key: tuple[str, Optional[str]]) -> None:
     finally:
         with _manifest_lock:
             _manifest_fetching.discard(key)
+            _manifest_lock.notify_all()
 
 
 def _below_every_glibc_floor(
@@ -145,18 +147,25 @@ def _below_every_glibc_floor(
     release = _manifests.get(key)
     if release is None:
         with _manifest_lock:
-            failed = _manifest_failed_at.get(key)
-            if key in _manifest_fetching or (
-                not force_refresh
-                and failed is not None
-                and time.monotonic() - failed < RELEASE_FAILURE_CACHE_TTL_SECONDS
-            ):
-                return False
-            _manifest_fetching.add(key)
-        threading.Thread(
-            target = _fetch_manifest, args = (installer, key), daemon = True, name = "audio-cpp-manifest"
-        ).start()
-        return False
+            if key not in _manifest_fetching:
+                failed = _manifest_failed_at.get(key)
+                if (
+                    not force_refresh
+                    and failed is not None
+                    and time.monotonic() - failed < RELEASE_FAILURE_CACHE_TTL_SECONDS
+                ):
+                    return False
+                _manifest_fetching.add(key)
+                threading.Thread(
+                    target = _fetch_manifest,
+                    args = (installer, key),
+                    daemon = True,
+                    name = "audio-cpp-manifest",
+                ).start()
+            _manifest_lock.wait_for(lambda: key not in _manifest_fetching, _MANIFEST_WAIT_SECONDS)
+        release = _manifests.get(key)
+        if release is None:
+            return False
     host = {
         name
         for name in names

@@ -420,8 +420,6 @@ def test_a_host_below_the_manifest_glibc_floor_is_not_offered_the_runtime(
     if not installed:
         monkeypatch.setattr(audio_cpp_server, "find_audio_cpp_server_binary", lambda: None)
     _write_record(managed.tree, accelerator = "vulkan", accelerator_request = "auto")
-    aupd.chained_phase_plan()
-    _manifest_settled()
     plan = aupd.chained_phase_plan()
     assert plan["update_available"] is offered
     assert (plan["phase"] is not None) is offered
@@ -448,8 +446,6 @@ def test_the_offer_needs_only_one_bundle_this_host_can_run(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(aupd.platform, "libc_ver", lambda: ("glibc", glibc))
     _write_record(managed.tree, accelerator = accelerator, accelerator_request = request_)
-    aupd.chained_phase_plan()
-    _manifest_settled()
     assert aupd.chained_phase_plan()["update_available"] is offered
 
 
@@ -478,6 +474,7 @@ def test_the_manifest_lookup_never_blocks_the_status_poll(managed, monkeypatch, 
         raise OSError("timed out")
 
     monkeypatch.setattr(aupd._installer(), "_release_index", unreachable)
+    monkeypatch.setattr(aupd, "_MANIFEST_WAIT_SECONDS", 0.05)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(aupd.platform, "libc_ver", lambda: ("glibc", "2.31"))
     try:
