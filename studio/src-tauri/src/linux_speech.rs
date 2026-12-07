@@ -88,6 +88,17 @@ pub struct Speech {
     volume: f32,
 }
 
+// Web Speech uses 1.0 as normal rate/pitch but full volume; SSIP VOLUME +100 is
+// the synthesizer default (speechd.conf DefaultVolume), so volume maps 0..1 to -100..100.
+fn levels(speech: &Speech) -> [(&'static str, i32); 3] {
+    let level = |v: f32| v.round().clamp(-100.0, 100.0) as i32;
+    [
+        ("RATE", level((speech.rate - 1.0) * 100.0)),
+        ("PITCH", level((speech.pitch - 1.0) * 100.0)),
+        ("VOLUME", level(speech.volume * 200.0 - 100.0)),
+    ]
+}
+
 async fn prepare(speech: &Speech) -> io::Result<Connection> {
     let mut conn = connect().await?;
     command(&mut conn, "SET SELF CLIENT_NAME unsloth:studio:read-aloud").await?;
@@ -101,12 +112,7 @@ async fn prepare(speech: &Speech) -> io::Result<Connection> {
     {
         command(&mut conn, &format!("SET SELF LANGUAGE {lang}")).await?;
     }
-    for (setting, value) in [
-        ("RATE", speech.rate),
-        ("PITCH", speech.pitch),
-        ("VOLUME", speech.volume),
-    ] {
-        let level = ((value - 1.0) * 100.0).round().clamp(-100.0, 100.0) as i32;
+    for (setting, level) in levels(speech) {
         command(&mut conn, &format!("SET SELF {setting} {level}")).await?;
     }
     command(&mut conn, "SPEAK").await?;
@@ -224,6 +230,26 @@ mod tests {
             speech_data("Hello\r\n.\rCANCEL ALL\n..abc"),
             "Hello\r\n..\r\nCANCEL ALL\r\n...abc\r\n."
         );
+    }
+
+    #[test]
+    fn default_settings_keep_the_synthesizer_default_volume() {
+        let speech = |rate, pitch, volume| Speech {
+            text: String::new(),
+            lang: None,
+            rate,
+            pitch,
+            volume,
+        };
+        assert_eq!(
+            levels(&speech(1.0, 1.0, 1.0)),
+            [("RATE", 0), ("PITCH", 0), ("VOLUME", 100)]
+        );
+        assert_eq!(
+            levels(&speech(0.5, 0.0, 0.0)),
+            [("RATE", -50), ("PITCH", -100), ("VOLUME", -100)]
+        );
+        assert_eq!(levels(&speech(2.0, 2.0, 0.5))[2], ("VOLUME", 0));
     }
 
     #[tokio::test]
