@@ -4955,6 +4955,13 @@ _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
+# unslothai/llama.cpp#501 (first shipped in b13029-mix-3d14997): CUDA sparse FA decode over a q8_0 KV
+# cache converts only the selected rows, so q8_0 decodes within ~1-4% of f16 at depth on sm_75+ and
+# the floor above is dropped there. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+_QWEN4_KV_CUDA_STEP_ENV = "UNSLOTH_QWEN4_KV_CUDA_STEP"
+_CUDA_SPARSE_QUANT_KV_BUILD = 13029
+_CUDA_SPARSE_QUANT_KV_REPO = "unslothai/llama.cpp"
+_CUDA_SPARSE_QUANT_KV_MIN_SM = 75
 
 
 def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
@@ -12521,6 +12528,50 @@ class LlamaCppBackend:
             if ran < floor:
                 return False
         return True
+
+    @classmethod
+    def _cuda_quant_kv_decodes_near_f16(
+        cls,
+        binary: Optional[str] = None,
+        gpu_ids: Optional[Iterable[int]] = None,
+    ) -> bool:
+        """A managed unslothai CUDA prebuilt carrying #501, every planned card (and the arch the bundle
+        runs on it) sm_75+. Unknown marker, build, backend or caps: False. Never raises."""
+        switch = _moe_switch(_QWEN4_KV_CUDA_STEP_ENV)
+        if switch != "auto":
+            return switch == "on"
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+            from utils.prebuilt.llama_backend import marker_backend
+
+            binary = binary or cls._find_llama_server_binary()
+            if not binary:
+                return False
+            marker = read_install_marker(binary) or {}
+            repo = marker.get("binary_repo") or marker.get("published_repo")
+            tag = str(marker.get("binary_release_tag") or marker.get("release_tag") or "")
+            match = re.match(r"b(\d+)-mix-", tag)
+            if (
+                repo != _CUDA_SPARSE_QUANT_KV_REPO
+                or not match
+                or int(match.group(1)) < _CUDA_SPARSE_QUANT_KV_BUILD
+                or marker_backend(marker) != "cuda"
+            ):
+                return False
+            caps = cls._cuda_compute_caps()
+            ids = list(caps) if gpu_ids is None else [int(i) for i in gpu_ids]
+            if not ids or any(i not in caps for i in ids):
+                return False
+            sms = cls._installed_llama_cuda_sms(binary)
+            for i in ids:
+                sm = caps[i]
+                ran = max((s for s in sms if s <= sm), default = 0) if sms else sm
+                if ran < _CUDA_SPARSE_QUANT_KV_MIN_SM:
+                    return False
+            return True
+        except Exception as exc:  # noqa: BLE001 -- unknown keeps the f16 floor
+            logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
+            return False
 
     def _inkling2_banded(self) -> "_Inkling2BandedSupport":
         support = getattr(self, "_inkling2_banded_support", _INKLING2_BANDED_LEGACY)
@@ -32400,6 +32451,18 @@ class LlamaCppBackend:
                                     ) = _kv_step_saved
                                     cache_type_kv, _scratch_cache_type_kv = _kv_step_base_types
 
+                            # #501 covers one KV stream only: per-slot streams keep the f16 floor.
+                            _kv_step_cuda_q8 = (
+                                _qwen4_ctx_policy
+                                and not explicit_ctx
+                                and (
+                                    planned_kv_unified
+                                    or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
+                                )
+                                and self._cuda_quant_kv_decodes_near_f16(
+                                    binary, gpu_ids = [g[0] for g in gpus]
+                                )
+                            )
                             _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
                                 _kv_step_reach,
                                 _kv_step_target,
@@ -32412,10 +32475,24 @@ class LlamaCppBackend:
                                 ),
                                 f16_enough = (
                                     _QWEN4_KV_F16_ENOUGH_CTX
-                                    if _qwen4_ctx_policy and not explicit_ctx
+                                    if _qwen4_ctx_policy
+                                    and not explicit_ctx
+                                    and not _kv_step_cuda_q8
                                     else 0
                                 ),
                             )
+                            if (
+                                _kv_step_cuda_q8
+                                and _kv_step_chosen is not None
+                                and _kv_step_reaches[0][1] >= _QWEN4_KV_F16_ENOUGH_CTX
+                            ):
+                                logger.info(
+                                    f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens, past the "
+                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but this CUDA build "
+                                    "(unslothai/llama.cpp#501) decodes q8_0 near f16 speed on sm_75+, "
+                                    f"so the step aims at {_kv_step_target:,} "
+                                    f"({_QWEN4_KV_CUDA_STEP_ENV}=off keeps the floor)."
+                                )
                             if (
                                 _qwen4_ctx_policy
                                 and not explicit_ctx
