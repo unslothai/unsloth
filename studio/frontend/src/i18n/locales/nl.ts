@@ -1557,7 +1557,7 @@ export const nl = {
       personalization: "Personalisatie",
       voice: "Spraak",
       connections: "Verbindingen",
-      data: "Gegevens",
+      data: "Gegevens & archief",
       knowledge: "Kennis",
       apiKeys: "API",
       remoteLan: "Extern en LAN",
@@ -3951,7 +3951,7 @@ export const nl = {
           "Hiermee worden {count} gearchiveerde chats en hun berichten definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
         deleting: "Verwijderen...",
       },
-      title: "Gegevens",
+      title: "Gegevens & archief",
       backToData: "Terug naar Gegevens",
       exportFailed: "Kan chats niet exporteren",
       description:

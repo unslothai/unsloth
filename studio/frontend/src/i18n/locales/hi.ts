@@ -1418,7 +1418,7 @@ export const hi = {
       apiKeys: "API",
       remoteLan: "रिमोट और LAN",
       about: "परिचय",
-      data: "डेटा",
+      data: "डेटा और संग्रह",
       knowledge: "ज्ञान",
       agents: "एजेंट",
       debugging: "लॉग",
@@ -3648,7 +3648,7 @@ export const hi = {
         deleteArchivedWarning: "{count} संग्रहीत चैट और उनके संदेश स्थायी रूप से मिटा दिए जाएँगे। इसे पूर्ववत नहीं किया जा सकता।",
         deleting: "मिटाया जा रहा है...",
       },
-      title: "डेटा",
+      title: "डेटा और संग्रह",
       backToData: "डेटा पर वापस जाएँ",
       exportFailed: "चैट एक्सपोर्ट नहीं की जा सकीं",
       description:

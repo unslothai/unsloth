@@ -1417,7 +1417,7 @@ export const ru = {
       apiKeys: "API",
       remoteLan: "Удалённый доступ и LAN",
       about: "О программе",
-      data: "Данные",
+      data: "Данные и архив",
       knowledge: "Знания",
       agents: "Агенты",
       debugging: "Журналы",
@@ -3650,7 +3650,7 @@ export const ru = {
         deleteArchivedWarning: "Архивные чаты ({count}) и их сообщения будут удалены навсегда. Это действие нельзя отменить.",
         deleting: "Удаление...",
       },
-      title: "Данные",
+      title: "Данные и архив",
       backToData: "Вернуться к данным",
       exportFailed: "Не удалось экспортировать чаты",
       description:

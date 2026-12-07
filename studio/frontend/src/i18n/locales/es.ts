@@ -1418,7 +1418,7 @@ export const es = {
       apiKeys: "API",
       remoteLan: "Remoto y LAN",
       about: "Acerca de",
-      data: "Datos",
+      data: "Datos y archivo",
       knowledge: "Conocimiento",
       agents: "Agentes",
       debugging: "Registros",
@@ -3675,7 +3675,7 @@ export const es = {
         deleteArchivedWarning: "Se eliminarán permanentemente {count} chats archivados y sus mensajes. Esta acción no se puede deshacer.",
         deleting: "Eliminando...",
       },
-      title: "Datos",
+      title: "Datos y archivo",
       backToData: "Volver a Datos",
       exportFailed: "No se pudieron exportar los chats",
       description:

@@ -1538,7 +1538,7 @@ export const tr = {
       personalization: "Kişiselleştirme",
       voice: "Ses",
       connections: "Bağlantılar",
-      data: "Veriler",
+      data: "Veriler ve Arşiv",
       knowledge: "Bilgi",
       apiKeys: "API",
       remoteLan: "Uzak ve LAN",
@@ -3906,7 +3906,7 @@ export const tr = {
           "Arşivlenmiş {count} sohbet ve mesajları kalıcı olarak silinecek. Bu işlem geri alınamaz.",
         deleting: "Siliniyor...",
       },
-      title: "Veriler",
+      title: "Veriler ve Arşiv",
       backToData: "Verilere dön",
       exportFailed: "Sohbetler dışa aktarılamadı",
       description:

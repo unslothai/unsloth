@@ -1419,7 +1419,7 @@ export const fr = {
       apiKeys: "API",
       remoteLan: "Accès distant et LAN",
       about: "À propos",
-      data: "Données",
+      data: "Données et archives",
       knowledge: "Connaissances",
       agents: "Agents",
       debugging: "Journaux",
@@ -3680,7 +3680,7 @@ export const fr = {
         deleteArchivedWarning: "{count} chats archivés et leurs messages seront définitivement supprimés. Cette action est irréversible.",
         deleting: "Suppression...",
       },
-      title: "Données",
+      title: "Données et archives",
       backToData: "Retour aux données",
       exportFailed: "Impossible d’exporter les chats",
       description:

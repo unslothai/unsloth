@@ -1414,7 +1414,7 @@ export const ko = {
       apiKeys: "API",
       remoteLan: "원격 및 LAN",
       about: "정보",
-      data: "데이터",
+      data: "데이터 및 보관함",
       knowledge: "지식",
       agents: "에이전트",
       debugging: "로그",
@@ -3630,7 +3630,7 @@ export const ko = {
         deleteArchivedWarning: "보관된 채팅 {count}개와 메시지가 영구적으로 삭제됩니다. 이 작업은 취소할 수 없습니다.",
         deleting: "삭제 중...",
       },
-      title: "데이터",
+      title: "데이터 및 보관함",
       backToData: "데이터로 돌아가기",
       exportFailed: "채팅을 내보내지 못했습니다",
       description:

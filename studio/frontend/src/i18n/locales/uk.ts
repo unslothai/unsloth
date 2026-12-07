@@ -1550,7 +1550,7 @@ export const uk = {
       personalization: "Персоналізація",
       voice: "Голос",
       connections: "Підключення",
-      data: "Дані",
+      data: "Дані та архів",
       knowledge: "Знання",
       apiKeys: "API",
       remoteLan: "Віддалений доступ і LAN",
@@ -3938,7 +3938,7 @@ export const uk = {
           "Архівні чати ({count}) і їхні повідомлення буде видалено назавжди. Цю дію не можна скасувати.",
         deleting: "Видалення...",
       },
-      title: "Дані",
+      title: "Дані та архів",
       backToData: "Назад до даних",
       exportFailed: "Не вдалося експортувати чати",
       description:
