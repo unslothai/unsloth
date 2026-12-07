@@ -7971,7 +7971,13 @@ if [ "$_MIGRATED" = true ]; then
     fi
 elif [ -n "$TORCH_INDEX_URL" ]; then
     if [ "$SKIP_TORCH" = true ]; then
-        substep "skipping PyTorch (--no-torch or Intel Mac x86_64)." "$C_WARN"
+        if [ "$_NO_TORCH_FLAG" != true ]; then
+            substep "skipping PyTorch (Intel Mac x86_64)." "$C_WARN"
+        elif [ "$TAURI_MODE" = true ]; then
+            substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "$C_WARN"
+        else
+            substep "Chat only (no training) install: skipping PyTorch (--no-torch)." "$C_WARN"
+        fi
     elif [ "$_amd_gpu_radeon" = true ]; then
         _radeon_url=$(get_radeon_wheel_url "$_torch_index_leaf")
         if [ -n "$_radeon_url" ]; then
