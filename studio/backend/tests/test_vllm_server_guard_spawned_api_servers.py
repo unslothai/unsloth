@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Data parallel vLLM serves HTTP from API server processes started with the spawn method
-(APIServerProcessManager). Each one must keep the guard vllm_server.py widens to every route.
-The stub vLLM below spawns one such child; no vLLM install is needed."""
+"""Data parallel vLLM serves HTTP from spawned API servers; each must keep the widened guard."""
 
 import json
 import os
