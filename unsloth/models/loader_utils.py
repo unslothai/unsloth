@@ -2669,6 +2669,11 @@ def _keep_fp8_checkpoint_for_int8(
             fast_inference = fast_inference,
         ):
             return False
+        # Below sm_89 transformers refuses (4.x) or dequantizes the whole model at load (5.x) an FP8 checkpoint.
+        import torch
+
+        if tuple(torch.cuda.get_device_capability(torch.cuda.current_device())) < (8, 9):
+            return False
         from transformers import AutoConfig
 
         config = AutoConfig.from_pretrained(

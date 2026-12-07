@@ -158,7 +158,13 @@ def test_load_expectation_follows_the_auto_gates(geforce, monkeypatch):
 
 @pytest.fixture
 def fp8_repo(monkeypatch):
-    state = {"expected": True, "quant": {"quant_method": "fp8", "weight_block_size": [128, 128]}}
+    state = {
+        "expected": True,
+        "cap": (12, 0),
+        "quant": {"quant_method": "fp8", "weight_block_size": [128, 128]},
+    }
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: state["cap"])
     monkeypatch.setattr(f8t, "int8_lora_auto_expected", lambda **kwargs: state["expected"])
     import transformers
 
@@ -180,6 +186,11 @@ def test_mapper_swap_to_16bit_is_undone_only_for_the_int8_base(fp8_repo):
     fp8_repo["expected"] = False
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     fp8_repo["expected"] = True
+    # RTX 3090 (sm_86): transformers 4.x refuses an FP8 checkpoint, 5.x dequantizes all of it at load.
+    fp8_repo["cap"] = (8, 6)
+    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
+    fp8_repo["cap"] = (8, 9)
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     # Per-tensor / row FP8 is not what the layer conversion takes.
     fp8_repo["quant"] = {"quant_method": "fp8"}
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
