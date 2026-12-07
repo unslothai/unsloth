@@ -907,7 +907,6 @@ def _counted_overflow(
         )
         if proven > target:
             return window, dropped, tokens
-        # Size the next window from the density just measured, so a dense tokenizer costs one more count.
         density = tokens / max(1, sum(estimate_message(m) for m in window))
         span = max(span * 1.5, 1.25 * target / max(density, 1e-6))
     return None
@@ -1032,8 +1031,7 @@ def fit_rolling_context(
         dropped_total += dropped
         current_tokens = count_tokens(fitted)
     if adopted and current_tokens <= trim_target:
-        # Bites price turns by the window's density, which a mixed history can over-cut: refill the
-        # deepest cut that still fits, between the overfull window and this cut (fewer cut, more tokens).
+        # Bites price turns by window density, which over-cuts a mixed history: refill the deepest cut that fits.
         # Cuts snap to whole turns, so `upper` bounds the cut sizes not yet tried.
         lo, upper = window_dropped, dropped_total
         mid = upper - 1

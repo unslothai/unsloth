@@ -725,7 +725,7 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = replayed
     restate = bool(dropped) and not sticky_manual
-    # Over target with nothing replayed: the reset below measures what it keeps, so the whole history is never rendered.
+    # Nothing replayed: the reset below measures what it keeps, so the whole history is never rendered.
     skip_settle = (
         replay_only or (proof is not None and (force_reset or _resolved(can_reset)))
     ) and not dropped
