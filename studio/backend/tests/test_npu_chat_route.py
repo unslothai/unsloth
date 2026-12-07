@@ -384,6 +384,18 @@ def test_text_parts_reach_onnx_as_one_string(flm, text_only, expected):
         assert content == expected
 
 
+def test_onnx_text_parts_join_around_a_provider_only_part(flm):
+    recorded = flm(text_content_only = True)
+    parts = [
+        {"type": "text", "text": "first"},
+        {"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "why"}]},
+        {"type": "text", "text": "second"},
+    ]
+    status, _ = _call(stream = False, messages = [{"role": "user", "content": parts}])
+    assert status == 200
+    assert recorded[-1]["body"]["messages"][-1]["content"] == "first\nsecond"
+
+
 def test_the_body_fastflowlm_receives(flm):
     recorded = flm(reasoning = True)
     _call(stream = False, temperature = 0.3, min_p = 0.05)

@@ -33916,13 +33916,15 @@ def _refuse_npu_chat_request(payload, *, supports_vision: bool, supports_tools: 
 
 
 def _join_text_parts(message):
-    """A text-only content array as one string, joined as vLLM joins text parts."""
+    """Content parts as one string of their text, joined as vLLM joins text parts; the lemonade
+    proxy drops every other part kind an ONNX model can be sent."""
     content = message.content
-    if not isinstance(content, list) or not all(
-        getattr(part, "type", None) == "text" for part in content
-    ):
+    if not isinstance(content, list):
         return message
-    return message.model_copy(update = {"content": "\n".join(part.text for part in content)})
+    texts = [part.text for part in content if getattr(part, "type", None) == "text"]
+    if not texts:
+        return message
+    return message.model_copy(update = {"content": "\n".join(texts)})
 
 
 async def _npu_chat_completions(payload, request: Request, current_subject: str):
