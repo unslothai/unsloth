@@ -3512,6 +3512,15 @@ export const ja = {
       sourceUpdated: "{source} から {count} 件の新しいメッセージを追加しました。",
       sourceUpToDate: "{source} の会話はすでに最新です。",
       importedSourcePartial: "一部の {source} の会話をインポートできませんでした。",
+      importFromUnsloth: "別の Unsloth からインポート",
+      importFromUnslothDescription: "古いインストールや別のコンピューターからのコピーなど、別の Unsloth のチャットとプロジェクトを統合します。",
+      importFromUnslothDialogDescription:
+        "チャットとプロジェクトは現在のものに追加でコピーされます。同じフォルダーを再度インポートしても、新しいものだけが追加されます。",
+      importFromUnslothFolder: "Unsloth フォルダー",
+      importFromUnslothFolderHint:
+        "studio.db が入っているフォルダーです。通常は、もう一方のインストールのホームフォルダーにある .unsloth/studio です。",
+      importFromUnslothFound: "このコンピューターで見つかりました",
+      importFromUnslothChatCount: "{count} 件のチャット",
       clearHistory: "チャット履歴を消去",
       clearHistoryDescription: "このデバイスからチャット履歴を削除します。",
       clearAction: "消去",
@@ -4238,6 +4247,7 @@ export const ja = {
       advancedSettings: "詳細設定",
       defaultAdvancedSettings: "デフォルト",
       nonDefaultAdvancedSettings: "デフォルト以外の設定: {count} 件",
+      ggufQuant: "GGUF の量子化",
     },
     datasetPicker: {
       noun: "データセット",
@@ -4565,6 +4575,8 @@ export const ja = {
       drafterDraftSteps: "ドラフトトークン数",
       maxSteps: "最大ステップ数",
       epochs: "エポック数",
+      modelDefaultsReplacedEdits:
+        "{model} の推奨設定を適用しました。置き換えた項目: {fields}。",
       useMaxSteps: "最大ステップ数を使用",
       useEpochs: "エポック数を使用",
       stepGuidancePass: "約 {steps} ステップで、実効バッチ {batch} のとき {rows} 行を 1 周します。",

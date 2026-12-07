@@ -3842,6 +3842,16 @@ export const es419 = {
       sourceUpToDate: "Las conversaciones de {source} ya están actualizadas.",
       importedSourcePartial:
         "No se pudieron importar algunas conversaciones de {source}.",
+      importFromUnsloth: "Importar desde otra instalación de Unsloth",
+      importFromUnslothDescription:
+        "Combina chats y proyectos de otra instalación de Unsloth, como una más antigua o una copia de otra computadora.",
+      importFromUnslothDialogDescription:
+        "Los chats y proyectos se copian junto a los tuyos. Al importar de nuevo la misma carpeta solo se agrega lo nuevo.",
+      importFromUnslothFolder: "Carpeta de Unsloth",
+      importFromUnslothFolderHint:
+        "La carpeta que contiene studio.db, normalmente .unsloth/studio en la carpeta personal de la otra instalación.",
+      importFromUnslothFound: "Encontrado en esta computadora",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Borrar historial de chat",
       clearHistoryDescription:
         "Elimina el historial de chat de este dispositivo.",
@@ -4633,6 +4643,7 @@ export const es419 = {
       advancedSettings: "Configuración avanzada",
       defaultAdvancedSettings: "Valores predeterminados",
       nonDefaultAdvancedSettings: "{count} no predeterminados",
+      ggufQuant: "Cuantización GGUF",
     },
     datasetPicker: {
       noun: "conjuntos de datos",
@@ -4985,6 +4996,8 @@ export const es419 = {
       drafterDraftSteps: "Tokens de borrador",
       maxSteps: "Pasos máximos",
       epochs: "Épocas",
+      modelDefaultsReplacedEdits:
+        "Se aplicó la configuración recomendada para {model}. Se reemplazó: {fields}.",
       useMaxSteps: "Usar pasos máximos",
       useEpochs: "Usar épocas",
       stepGuidancePass: "Unos {steps} pasos son una pasada por tus {rows} filas con un lote efectivo de {batch}.",

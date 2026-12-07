@@ -3612,6 +3612,16 @@ export const he = {
       sourceUpdated: "נוספו {count} הודעות חדשות מ-{source}.",
       sourceUpToDate: "השיחות מ-{source} כבר מעודכנות.",
       importedSourcePartial: "לא ניתן היה לייבא חלק מהשיחות מ-{source}.",
+      importFromUnsloth: "ייבוא מהתקנת Unsloth אחרת",
+      importFromUnslothDescription:
+        "מיזוג צ'אטים ופרויקטים מהתקנת Unsloth אחרת, למשל התקנה ישנה יותר או עותק ממחשב אחר.",
+      importFromUnslothDialogDescription:
+        "הצ'אטים והפרויקטים מועתקים לצד אלה שלך. ייבוא חוזר של אותה תיקייה מוסיף רק את מה שחדש.",
+      importFromUnslothFolder: "תיקיית Unsloth",
+      importFromUnslothFolderHint:
+        "התיקייה שמכילה את studio.db, בדרך כלל .unsloth/studio בתיקיית הבית של ההתקנה האחרת.",
+      importFromUnslothFound: "נמצא במחשב זה",
+      importFromUnslothChatCount: "{count} צ'אטים",
       clearHistory: "ניקוי היסטוריית צ'אט",
       clearHistoryDescription: "מחק את היסטוריית הצ'אט ממכשיר זה.",
       clearAction: "נקה",
@@ -4350,6 +4360,7 @@ export const he = {
       advancedSettings: "הגדרות מתקדמות",
       defaultAdvancedSettings: "ברירות מחדל",
       nonDefaultAdvancedSettings: "{count} שאינם ברירת מחדל",
+      ggufQuant: "קוונטיזציה של GGUF",
     },
     datasetPicker: {
       noun: "מערכי נתונים",
@@ -4675,6 +4686,8 @@ export const he = {
       drafterDraftSteps: "טוקני טיוטה",
       maxSteps: "מקסימום צעדים (Max Steps)",
       epochs: "תקופות (Epochs)",
+      modelDefaultsReplacedEdits:
+        "ההגדרות המומלצות עבור {model} הוחלו. הוחלפו: {fields}.",
       useMaxSteps: "השתמש ב-Max Steps",
       useEpochs: "השתמש ב-Epochs",
       stepGuidancePass: "כ-{steps} צעדים הם מעבר אחד על {rows} השורות שלך באצווה אפקטיבית של {batch}.",

@@ -3647,6 +3647,16 @@ export const th = {
       sourceUpdated: "เพิ่มข้อความใหม่ {count} ข้อความจาก {source} แล้ว",
       sourceUpToDate: "การสนทนาจาก {source} เป็นปัจจุบันอยู่แล้ว",
       importedSourcePartial: "ไม่สามารถนำเข้าการสนทนาบางรายการจาก {source} ได้",
+      importFromUnsloth: "นำเข้าจาก Unsloth อีกชุดหนึ่ง",
+      importFromUnslothDescription:
+        "รวมแชตและโปรเจกต์จาก Unsloth ที่ติดตั้งไว้อีกชุดหนึ่ง เช่น ชุดที่เก่ากว่าหรือสำเนาจากคอมพิวเตอร์เครื่องอื่น",
+      importFromUnslothDialogDescription:
+        "แชตและโปรเจกต์จะถูกคัดลอกเข้ามาไว้ร่วมกับของคุณ การนำเข้าโฟลเดอร์เดิมอีกครั้งจะเพิ่มเฉพาะสิ่งที่ใหม่เท่านั้น",
+      importFromUnslothFolder: "โฟลเดอร์ Unsloth",
+      importFromUnslothFolderHint:
+        "โฟลเดอร์ที่มี studio.db โดยปกติคือ .unsloth/studio ในโฟลเดอร์หลักของการติดตั้งอีกชุดหนึ่ง",
+      importFromUnslothFound: "พบในคอมพิวเตอร์เครื่องนี้",
+      importFromUnslothChatCount: "{count} แชต",
       clearHistory: "ล้างประวัติแชท",
       clearHistoryDescription: "ลบประวัติแชทออกจากอุปกรณ์นี้",
       clearAction: "ล้าง",
@@ -4392,6 +4402,7 @@ export const th = {
       advancedSettings: "การตั้งค่าขั้นสูง",
       defaultAdvancedSettings: "ค่าเริ่มต้น",
       nonDefaultAdvancedSettings: "ไม่ใช่ค่าเริ่มต้น {count} รายการ",
+      ggufQuant: "การควอนไทซ์ GGUF",
     },
     datasetPicker: {
       noun: "ชุดข้อมูล",
@@ -4712,6 +4723,8 @@ export const th = {
       drafterDraftSteps: "โทเค็นร่าง",
       maxSteps: "สเต็ปสูงสุด",
       epochs: "อีพ็อก",
+      modelDefaultsReplacedEdits:
+        "ใช้การตั้งค่าที่แนะนำสำหรับ {model} แล้ว แทนที่: {fields}",
       useMaxSteps: "ใช้สเต็ปสูงสุด",
       useEpochs: "ใช้อีพ็อก",
       stepGuidancePass: "ประมาณ {steps} สเต็ปคือการวนหนึ่งรอบผ่าน {rows} แถวของคุณ ที่ effective batch {batch}",

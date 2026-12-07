@@ -3530,6 +3530,16 @@ export const ar = {
       sourceUpdated: "تمت إضافة {count} رسالة جديدة من {source}.",
       sourceUpToDate: "محادثات {source} محدَّثة بالفعل.",
       importedSourcePartial: "تعذّر استيراد بعض محادثات {source}.",
+      importFromUnsloth: "الاستيراد من تثبيت Unsloth آخر",
+      importFromUnslothDescription:
+        "ادمج المحادثات والمشاريع من تثبيت Unsloth آخر، مثل تثبيت أقدم أو نسخة من حاسوب آخر.",
+      importFromUnslothDialogDescription:
+        "تُنسخ المحادثات والمشاريع إلى جانب ما لديك. إعادة استيراد المجلد نفسه تضيف الجديد فقط.",
+      importFromUnslothFolder: "مجلد Unsloth",
+      importFromUnslothFolderHint:
+        "المجلد الذي يحتوي على studio.db، وعادةً يكون .unsloth/studio في المجلد الرئيسي للتثبيت الآخر.",
+      importFromUnslothFound: "عُثر عليه على هذا الحاسوب",
+      importFromUnslothChatCount: "{count} محادثة",
       clearHistory: "مسح سجل المحادثات",
       clearHistoryDescription: "حذف سجل المحادثات من هذا الجهاز.",
       clearAction: "مسح",
@@ -4271,6 +4281,7 @@ export const ar = {
       advancedSettings: "الإعدادات المتقدمة",
       defaultAdvancedSettings: "الإعدادات الافتراضية",
       nonDefaultAdvancedSettings: "{count} غير افتراضي",
+      ggufQuant: "تكميم GGUF",
     },
     datasetPicker: {
       noun: "مجموعات البيانات",
@@ -4603,6 +4614,8 @@ export const ar = {
       drafterDraftSteps: "رموز المسودة",
       maxSteps: "الحد الأقصى للخطوات",
       epochs: "الحقب (Epochs)",
+      modelDefaultsReplacedEdits:
+        "تم تطبيق الإعدادات الموصى بها لـ {model}. تم استبدال: {fields}.",
       useMaxSteps: "استخدام الحد الأقصى للخطوات",
       useEpochs: "استخدام الحقب",
       stepGuidancePass: "حوالي {steps} خطوة تعني مرورًا واحدًا على صفوفك البالغة {rows} بدفعة فعلية قدرها {batch}.",

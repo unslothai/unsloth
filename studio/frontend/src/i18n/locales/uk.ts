@@ -3822,6 +3822,16 @@ export const uk = {
       sourceUpdated: "Нових повідомлень додано з {source}: {count}.",
       sourceUpToDate: "Розмови з {source} уже актуальні.",
       importedSourcePartial: "Деякі розмови з {source} не вдалося імпортувати.",
+      importFromUnsloth: "Імпорт з іншої інсталяції Unsloth",
+      importFromUnslothDescription:
+        "Об'єднайте чати та проєкти з іншої інсталяції Unsloth, наприклад старішої або копії з іншого комп'ютера.",
+      importFromUnslothDialogDescription:
+        "Чати та проєкти копіюються поруч із вашими. Повторний імпорт тієї самої папки додає лише нове.",
+      importFromUnslothFolder: "Папка Unsloth",
+      importFromUnslothFolderHint:
+        "Папка, що містить studio.db, зазвичай .unsloth/studio в домашній папці іншої інсталяції.",
+      importFromUnslothFound: "Знайдено на цьому комп'ютері",
+      importFromUnslothChatCount: "Чатів: {count}",
       clearHistory: "Очистити історію чатів",
       clearHistoryDescription: "Видалити історію чатів із цього пристрою.",
       clearAction: "Очистити",
@@ -4601,6 +4611,7 @@ export const uk = {
       advancedSettings: "Розширені налаштування",
       defaultAdvancedSettings: "Стандартні",
       nonDefaultAdvancedSettings: "Змінено: {count}",
+      ggufQuant: "Квантування GGUF",
     },
     datasetPicker: {
       noun: "набори даних",
@@ -4954,6 +4965,8 @@ export const uk = {
       drafterDraftSteps: "Чорнові токени",
       maxSteps: "Макс. кроків",
       epochs: "Епохи",
+      modelDefaultsReplacedEdits:
+        "Застосовано рекомендовані налаштування для {model}. Замінено: {fields}.",
       useMaxSteps: "Використовувати макс. кроків",
       useEpochs: "Використовувати епохи",
       stepGuidancePass: "Близько {steps} кроків це один прохід вашими {rows} рядками при ефективному батчі {batch}.",

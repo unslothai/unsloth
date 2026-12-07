@@ -3539,6 +3539,16 @@ export const hi = {
       sourceUpdated: "{source} से {count} नए संदेश जोड़े गए।",
       sourceUpToDate: "{source} वार्तालाप पहले से अद्यतित हैं।",
       importedSourcePartial: "कुछ {source} वार्तालाप इंपोर्ट नहीं हो सके।",
+      importFromUnsloth: "किसी दूसरे Unsloth से आयात करें",
+      importFromUnslothDescription:
+        "किसी दूसरे Unsloth इंस्टॉल से चैट और प्रोजेक्ट मिलाएँ, जैसे कोई पुराना इंस्टॉल या किसी दूसरे कंप्यूटर से ली गई कॉपी।",
+      importFromUnslothDialogDescription:
+        "चैट और प्रोजेक्ट आपके मौजूदा डेटा के साथ कॉपी किए जाते हैं। वही फ़ोल्डर दोबारा आयात करने पर केवल नई चीज़ें जुड़ती हैं।",
+      importFromUnslothFolder: "Unsloth फ़ोल्डर",
+      importFromUnslothFolderHint:
+        "वह फ़ोल्डर जिसमें studio.db है, आम तौर पर दूसरे इंस्टॉल के होम फ़ोल्डर में .unsloth/studio।",
+      importFromUnslothFound: "इस कंप्यूटर पर मिला",
+      importFromUnslothChatCount: "{count} चैट",
       clearHistory: "चैट इतिहास साफ़ करें",
       clearHistoryDescription: "इस डिवाइस से चैट इतिहास हटाएं।",
       clearAction: "साफ़ करें",
@@ -4281,6 +4291,7 @@ export const hi = {
       advancedSettings: "उन्नत सेटिंग्स",
       defaultAdvancedSettings: "डिफ़ॉल्ट",
       nonDefaultAdvancedSettings: "{count} गैर-डिफ़ॉल्ट",
+      ggufQuant: "GGUF क्वांटाइज़ेशन",
     },
     datasetPicker: {
       noun: "डेटासेट",
@@ -4613,6 +4624,8 @@ export const hi = {
       drafterDraftSteps: "ड्राफ्ट टोकन",
       maxSteps: "अधिकतम स्टेप्स",
       epochs: "एपॉक",
+      modelDefaultsReplacedEdits:
+        "{model} के लिए अनुशंसित सेटिंग्स लागू की गईं। बदला गया: {fields}।",
       useMaxSteps: "अधिकतम स्टेप्स का उपयोग करें",
       useEpochs: "एपॉक का उपयोग करें",
       stepGuidancePass: "लगभग {steps} स्टेप्स, {batch} के प्रभावी बैच पर आपकी {rows} पंक्तियों का एक पूरा पास है।",

@@ -3544,6 +3544,16 @@ export const ptBR = {
       sourceUpdated: "{count} novas mensagens adicionadas do {source}.",
       sourceUpToDate: "As conversas do {source} já estão atualizadas.",
       importedSourcePartial: "Algumas conversas do {source} não puderam ser importadas.",
+      importFromUnsloth: "Importar de outra instalação do Unsloth",
+      importFromUnslothDescription:
+        "Mescle chats e projetos de outra instalação do Unsloth, como uma mais antiga ou uma cópia de outro computador.",
+      importFromUnslothDialogDescription:
+        "Os chats e projetos são copiados junto aos seus. Importar a mesma pasta novamente adiciona apenas o que é novo.",
+      importFromUnslothFolder: "Pasta do Unsloth",
+      importFromUnslothFolderHint:
+        "A pasta que contém studio.db, geralmente .unsloth/studio na pasta pessoal da outra instalação.",
+      importFromUnslothFound: "Encontrado neste computador",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Limpar histórico de chat",
       clearHistoryDescription: "Exclui o histórico de chat deste dispositivo.",
       clearAction: "Limpar",
@@ -4289,6 +4299,7 @@ export const ptBR = {
       advancedSettings: "Configurações avançadas",
       defaultAdvancedSettings: "Padrões",
       nonDefaultAdvancedSettings: "{count} fora do padrão",
+      ggufQuant: "Quantização GGUF",
     },
     datasetPicker: {
       noun: "datasets",
@@ -4625,6 +4636,8 @@ export const ptBR = {
       drafterDraftSteps: "Tokens de rascunho",
       maxSteps: "Passos Máximos (Max Steps)",
       epochs: "Épocas (Epochs)",
+      modelDefaultsReplacedEdits:
+        "Configurações recomendadas aplicadas para {model}. Substituído: {fields}.",
       useMaxSteps: "Usar Passos Máximos",
       useEpochs: "Usar Épocas",
       stepGuidancePass: "Cerca de {steps} passos é uma passada pelas suas {rows} linhas com um lote efetivo de {batch}.",

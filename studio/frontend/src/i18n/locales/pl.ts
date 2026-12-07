@@ -3831,6 +3831,16 @@ export const pl = {
       sourceUpToDate: "Rozmowy z {source} są już aktualne.",
       importedSourcePartial:
         "Nie udało się zaimportować niektórych rozmów z {source}.",
+      importFromUnsloth: "Importuj z innej instalacji Unsloth",
+      importFromUnslothDescription:
+        "Scal czaty i projekty z innej instalacji Unsloth, na przykład starszej lub kopii z innego komputera.",
+      importFromUnslothDialogDescription:
+        "Czaty i projekty są kopiowane obok Twoich. Ponowny import tego samego folderu dodaje tylko to, co nowe.",
+      importFromUnslothFolder: "Folder Unsloth",
+      importFromUnslothFolderHint:
+        "Folder zawierający studio.db, zwykle .unsloth/studio w folderze domowym drugiej instalacji.",
+      importFromUnslothFound: "Znaleziono na tym komputerze",
+      importFromUnslothChatCount: "Czaty: {count}",
       clearHistory: "Wyczyść historię czatów",
       clearHistoryDescription: "Usuń historię czatów z tego urządzenia.",
       clearAction: "Wyczyść",
@@ -4616,6 +4626,7 @@ export const pl = {
       advancedSettings: "Ustawienia zaawansowane",
       defaultAdvancedSettings: "Domyślne",
       nonDefaultAdvancedSettings: "Niedomyślne: {count}",
+      ggufQuant: "Kwantyzacja GGUF",
     },
     datasetPicker: {
       noun: "zbiory danych",
@@ -4963,6 +4974,8 @@ export const pl = {
       drafterDraftSteps: "Tokeny szkicu",
       maxSteps: "Maks. liczba kroków",
       epochs: "Epoki",
+      modelDefaultsReplacedEdits:
+        "Zastosowano zalecane ustawienia dla {model}. Zastąpiono: {fields}.",
       useMaxSteps: "Użyj maks. liczby kroków",
       useEpochs: "Użyj epok",
       stepGuidancePass: "Około {steps} kroków to jedno przejście przez Twoje {rows} wierszy przy efektywnym batchu {batch}.",

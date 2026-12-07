@@ -3567,6 +3567,16 @@ export const fr = {
       sourceUpdated: "{count} nouveaux messages ajoutés depuis {source}.",
       sourceUpToDate: "Les conversations {source} sont déjà à jour.",
       importedSourcePartial: "Certaines conversations {source} n'ont pas pu être importées.",
+      importFromUnsloth: "Importer depuis une autre installation d'Unsloth",
+      importFromUnslothDescription:
+        "Fusionnez les discussions et les projets d'une autre installation d'Unsloth, par exemple une ancienne ou une copie provenant d'un autre ordinateur.",
+      importFromUnslothDialogDescription:
+        "Les discussions et les projets sont copiés à côté des vôtres. Réimporter le même dossier n'ajoute que les nouveautés.",
+      importFromUnslothFolder: "Dossier Unsloth",
+      importFromUnslothFolderHint:
+        "Le dossier qui contient studio.db, généralement .unsloth/studio dans le dossier personnel de l'autre installation.",
+      importFromUnslothFound: "Trouvé sur cet ordinateur",
+      importFromUnslothChatCount: "{count} discussions",
       clearHistory: "Effacer l'historique des discussions",
       clearHistoryDescription:
         "Supprimer l'historique des discussions de cet appareil.",
@@ -4323,6 +4333,7 @@ export const fr = {
       advancedSettings: "Paramètres avancés",
       defaultAdvancedSettings: "Valeurs par défaut",
       nonDefaultAdvancedSettings: "{count} non standard",
+      ggufQuant: "Quantification GGUF",
     },
     datasetPicker: {
       noun: "jeux de données",
@@ -4667,6 +4678,8 @@ export const fr = {
       drafterDraftSteps: "Tokens de brouillon",
       maxSteps: "Nombre max d'étapes",
       epochs: "Époques",
+      modelDefaultsReplacedEdits:
+        "Paramètres recommandés appliqués pour {model}. Remplacé : {fields}.",
       useMaxSteps: "Utiliser le nombre max d'étapes",
       useEpochs: "Utiliser les époques",
       stepGuidancePass: "Environ {steps} étapes correspondent à un passage sur vos {rows} lignes avec un lot effectif de {batch}.",
