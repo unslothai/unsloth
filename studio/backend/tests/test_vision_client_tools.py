@@ -615,7 +615,7 @@ def test_a_processor_body_that_cannot_advertise_empties_the_healing_catalog():
 def test_the_worker_forwards_template_info_to_the_parent(key):
     """This whitelist is the ONLY way the body reaches the route; omitting the key
     profiles image turns from the tokenizer template (#10092), and hides a Python
-    renderer's reasoning controls."""
+    renderer's reasoning and tool controls."""
     import ast
     import pathlib
 

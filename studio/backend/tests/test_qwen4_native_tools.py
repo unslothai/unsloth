@@ -57,8 +57,10 @@ class Qwen4LikeRenderer:
         call_xml = True,
         schemas = True,
         results = True,
+        reasoning = True,
     ):
         self.call_xml = call_xml
+        self.reasoning = reasoning
         self.schemas = schemas
         self.results = results
         self.tools_seen = []
@@ -81,7 +83,9 @@ class Qwen4LikeRenderer:
             role = message["role"]
             prompt += f"<|im_start|>{role}\n"
             if role == "assistant":
-                prompt += f"<think>{message.get('reasoning_content') or ''}</think>"
+                prompt += (
+                    f"<think>{(self.reasoning and message.get('reasoning_content')) or ''}</think>"
+                )
             if role != "tool" or self.results:
                 prompt += message.get("content") or ""
             for call in message.get("tool_calls") or []:
@@ -144,6 +148,17 @@ def test_probe_offers_no_tools_the_loop_cannot_parse(renderer):
     assert renderer_tool_flags(renderer) is None
 
 
+def test_probe_rejects_non_text_output_and_reads_a_renderer_without_field_replay():
+    from core.inference.chat_template_helpers import renderer_tool_flags
+
+    silent = SimpleNamespace(chat_template = None, apply_chat_template = lambda *a, **k: None)
+    assert renderer_tool_flags(silent) is None
+    assert renderer_tool_flags(Qwen4LikeRenderer(reasoning = False)) == {
+        "supports_tools": True,
+        "replays_reasoning_content": False,
+    }
+
+
 def test_mlx_capture_records_renderer_tools():
     from core.inference import mlx_inference
 
@@ -158,9 +173,29 @@ def test_mlx_capture_records_renderer_tools():
     assert backend.models["jinja"]["chat_template_info"]["renderer_tools"] is None
 
 
-def _backend(template = None, renderer_tools = RENDERER_TOOLS):
+def test_mlx_capture_keeps_flags_probed_before_an_override_was_installed():
+    """An override on a template-less tokenizer must not be read as the model's own renderer."""
+    from core.inference import mlx_inference
+
+    backend = mlx_inference.MLXInferenceBackend.__new__(mlx_inference.MLXInferenceBackend)
+    overridden = Qwen4LikeRenderer()
+    overridden.chat_template = "{{ messages }}"
+    backend.models = {"m": {"tokenizer": overridden, "processor": None}}
+    probed = mlx_inference._python_renderer_flags(SimpleNamespace(chat_template = None))
+    backend._populate_chat_template_info("m", None, probed)
+
+    info = backend.models["m"]["chat_template_info"]
+    assert (info["renderer_tools"], info["renderer_reasoning"]) == (None, None)
+
+
+def _backend(
+    template = None,
+    renderer_tools = RENDERER_TOOLS,
+    renderer_reasoning = None,
+):
     info = {"template": template, "has_template": template is not None}
     info["renderer_tools"] = renderer_tools
+    info["renderer_reasoning"] = renderer_reasoning
     return SimpleNamespace(
         active_model_name = "m", models = {"m": {"is_vision": False, "chat_template_info": info}}
     )
@@ -174,6 +209,14 @@ def test_route_advertises_tools_of_a_python_renderer():
     assert (
         _detect_safetensors_features(_backend(renderer_tools = None), None)["supports_tools"] is False
     )
+    # Qwen4 records both; the reasoning flags must not clear tool support.
+    reasoning = {
+        "supports_reasoning": True,
+        "reasoning_style": "enable_thinking",
+        "supports_tools": False,
+    }
+    both = _detect_safetensors_features(_backend(renderer_reasoning = reasoning), None)
+    assert (both["supports_reasoning"], both["supports_tools"]) == (True, True)
 
 
 def test_route_prefers_template_text_over_renderer_tools():
@@ -190,6 +233,8 @@ def test_replay_follows_renderer_metadata_only_without_template_text():
     assert replays_reasoning_content(None, info, template = "{{ messages }}") is False
     assert replays_reasoning_content(None, _backend(template = "{{ messages }}").models["m"]) is False
     assert replays_reasoning_content(None, _backend(renderer_tools = None).models["m"]) is False
+    no_field = {"supports_tools": True, "replays_reasoning_content": False}
+    assert replays_reasoning_content(None, _backend(renderer_tools = no_field).models["m"]) is False
 
 
 class _OutputTokenizer:

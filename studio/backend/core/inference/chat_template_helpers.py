@@ -1917,7 +1917,7 @@ def replays_reasoning_content(
     tools = None,
     template = None,
 ) -> bool:
-    """Inkling's thought replays as a field; read the rendering template, not the cached native one an override hides."""
+    """Inkling's thought, and a Python renderer's, replays as a field; read the rendering template, not the cached native one an override hides."""
     info = (model_info.get("chat_template_info") or {}) if isinstance(model_info, dict) else {}
     if template is None and tokenizer is None:
         template = info.get("template")

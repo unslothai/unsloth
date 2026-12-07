@@ -2625,27 +2625,23 @@ def test_inkling_nudge_retry_keeps_literal_think_tags(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "tool_choice", ["required", {"type": "function", "function": {"name": "lookup"}}]
+    "tool_choice, offered",
+    [
+        ("auto", ["lookup", "search"]),
+        ("required", ["lookup", "search"]),
+        ({"type": "function", "function": {"name": "search"}}, ["search"]),
+    ],
 )
-def test_native_python_renderer_refuses_a_forced_tool_choice(monkeypatch, tool_choice):
-    from fastapi import HTTPException
-
-    backend = _ScriptedBackend(_model_that_answers_in_prose)
+def test_python_renderer_forces_a_call_best_effort(monkeypatch, tool_choice, offered):
+    """No template text means no call prefix, as for templates without a known call opener."""
+    backend = _ScriptedBackend(_fixed(_SEARCH_XML))
     backend.models["sf-model"]["chat_template_info"] = {
         "template": None,
         "renderer_tools": {"supports_tools": True},
     }
-    payload = _request(tools = [LOOKUP_TOOL], tool_choice = tool_choice, stream = False)
-    with pytest.raises(HTTPException) as exc:
-        _call(payload, monkeypatch, backend)
-    assert exc.value.status_code == 400
+    payload = _request(tools = [LOOKUP_TOOL, SEARCH_TOOL], tool_choice = tool_choice, stream = False)
+    choice = _json_body(_call(payload, monkeypatch, backend))["choices"][0]
 
-
-def test_native_python_renderer_keeps_auto_tool_choice(monkeypatch):
-    backend = _ScriptedBackend(_model_that_answers_in_prose)
-    backend.models["sf-model"]["chat_template_info"] = {
-        "template": None,
-        "renderer_tools": {"supports_tools": True},
-    }
-    payload = _request(tools = [LOOKUP_TOOL], tool_choice = "auto", stream = False)
-    assert _json_body(_call(payload, monkeypatch, backend))["choices"][0]["finish_reason"] == "stop"
+    assert [t["function"]["name"] for t in backend.calls[0]["tools"]] == offered
+    assert backend.calls[0]["messages"][-1]["role"] == "user"
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "search"
