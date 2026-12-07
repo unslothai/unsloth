@@ -159,7 +159,7 @@ test("llama.cpp on a separate, other-vendor inference GPU is not billed to the d
 test("a combined inference inventory that includes the displayed backend is not elsewhere", () => {
   // get_mixed_vulkan_inference_gpu_info: llama.cpp built with CUDA and Vulkan reports the CUDA cards too.
   const gpu = (backend: string | null | undefined) => ({ backend, devices: [] });
-  const none = { displayed: new Set(), elsewhere: new Set(), unplaced: new Set() };
+  const none = { displayed: new Set(), elsewhere: new Set(), unplaced: new Set(), enumerated: false };
   assert.equal(displayedInferenceCards(gpu("cuda"), gpu("cuda+vulkan")), null);
   assert.deepEqual(displayedInferenceCards(gpu("cuda"), gpu("vulkan")), none);
   assert.deepEqual(displayedInferenceCards(gpu("cuda"), gpu("rocm")), none);
@@ -181,7 +181,7 @@ test("a Vulkan model is billed to the displayed cards its buffers sit on, and on
     ],
   };
   const cards = displayedInferenceCards(rocm, vulkan);
-  assert.deepEqual(cards, { displayed: new Set([0]), elsewhere: new Set([1]), unplaced: new Set([2]) });
+  assert.deepEqual(cards, { displayed: new Set([0]), elsewhere: new Set([1]), unplaced: new Set([2]), enumerated: true });
   const split = (sizes: Record<string, number> | undefined, vramUsedGb: number, residentMib?: number) =>
     poolSplit({
       entries: [{
@@ -222,6 +222,64 @@ test("two identical cards, one displayed: an unplaceable model leaves the bar un
   assert.equal(split.vram, null);
   // The RAM bar is unaffected.
   assert.ok(split.ram);
+});
+
+test("a Vulkan inventory that listed nothing is no evidence about the displayed cards", () => {
+  // The inference probe failed: llama.cpp's cards are unknown, and status fell back to RSS.
+  const cards = displayedInferenceCards(
+    { backend: "cuda", devices: [{ index: 0 }] },
+    { backend: "vulkan", available: false, devices: [] },
+  );
+  assert.equal(cards?.enumerated, false);
+  const entries = [
+    { id: "chat:gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 2441 },
+    // Even with per-card sizes, nothing says which card ordinal 0 is.
+    { id: "chat:sized", name: "a/Sized-GGUF", source: "chat", residentMib: 1832, residentOnGpu: true, residentVulkanMib: { "0": 1832 } },
+  ];
+  for (const entry of entries) {
+    const split = poolSplit({
+      entries: [entry], showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
+      processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 3, vramTotalGb: 24,
+    });
+    assert.equal(split.vram, null, entry.id);
+  }
+});
+
+test("buffers on a card of unread memory type make the Vulkan sizes partial", () => {
+  const cards = displayedInferenceCards(
+    { backend: "cuda", devices: [{ index: 0 }] },
+    { backend: "vulkan", devices: [{ index: 0, is_displayed_gpu: false }, { index: 1, is_displayed_gpu: true }] },
+  );
+  const split = (residentVulkanUntyped: number[]) =>
+    poolSplit({
+      entries: [{
+        id: "chat:gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 1024, residentOnGpu: true,
+        residentVulkanMib: { "0": 1024 }, residentVulkanUntyped,
+      }],
+      showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
+      processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 9, vramTotalGb: 24,
+    }).vram?.map((segment) => [segment.kind, segment.gb]) ?? null;
+  // 1 GiB sized on an undisplayed card, 8 GiB of unknown type on the displayed one: unsplit, not 0.
+  assert.equal(split([1]), null);
+  // Untyped buffers on a card known to be elsewhere leave the displayed measurement complete.
+  assert.deepEqual(split([0]), [["unsloth", 0], ["unattributed", 9], ["free", 15]]);
+});
+
+test("a model known to be in RAM adds no VRAM and does not hide the VRAM split", () => {
+  const cards = displayedInferenceCards(
+    { backend: "cuda", devices: [{ index: 0 }] },
+    { backend: "vulkan", devices: [{ index: 0, is_displayed_gpu: true }] },
+  );
+  const split = poolSplit({
+    entries: [
+      // An NPU chat model, reported in RAM.
+      { id: "npu", name: "a/Npu-Chat", source: "chat", residentMib: 3072, residentOnGpu: false },
+      { id: "img", name: "a/Image", source: "image", residentMib: 4096, residentOnGpu: true },
+    ],
+    showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: cards,
+    processGb: 6, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 5, vramTotalGb: 24,
+  });
+  assert.deepEqual(split.vram?.map((segment) => [segment.kind, segment.gb]), [["model", 4], ["unattributed", 1], ["free", 19]]);
 });
 
 test("CPU is a core row, so Detailed view offers no CPU load option that would do nothing", async () => {

@@ -426,6 +426,8 @@ export interface InferenceStatusResponse {
   resident_on_gpu?: boolean | null;
   /** A Vulkan llama.cpp's buffers on discrete cards, MiB by Vulkan ordinal. */
   resident_vulkan_mib?: Record<string, number> | null;
+  /** Vulkan ordinals holding buffers of an unread device type, left out of resident_vulkan_mib. */
+  resident_vulkan_untyped?: number[] | null;
   /** Keep multiple models loaded, as saved on the server. Absent from older servers. */
   multi_model_mode?: "off" | "fit" | "always";
   inference?: {

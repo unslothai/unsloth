@@ -239,9 +239,15 @@ _VULKAN_LOAD = [
 ]
 
 
+def _types(discrete = (), integrated = ()):
+    from core.inference.llama_cpp import _VulkanCardTypes
+
+    return _VulkanCardTypes(frozenset(discrete), frozenset(integrated))
+
+
 def test_vulkan_buffers_size_the_model_on_its_card():
     backend = _backend(_Alive())
-    backend._vulkan_child_discrete_ids = frozenset({0, 1})
+    backend._vulkan_child_card_types = _types(discrete = {0, 1})
     backend._stdout_lines = list(_VULKAN_LOAD)
     assert backend.vulkan_gpu_footprint_gb() == {1: (1407.73 + 24 + 30 + 91.18) / 1024}
     assert backend.resident_memory_mib() == 1553
@@ -255,12 +261,37 @@ def test_vulkan_buffers_count_only_on_cards_known_to_be_discrete():
     backend._stdout_lines = list(_VULKAN_LOAD)
     # Not a Vulkan launch (or a CUDA + Vulkan build, which the CUDA scan owns).
     assert backend.vulkan_gpu_footprint_gb() is None
-    # An iGPU (host RAM), or a device the probe could not type (a failed or older probe).
-    backend._vulkan_child_discrete_ids = frozenset({0})
+    # An iGPU's buffers are host RAM: neither sized nor unknown.
+    backend._vulkan_child_card_types = _types(discrete = {0}, integrated = {1})
     assert backend.vulkan_gpu_footprint_gb() is None
-    backend._vulkan_footprint_cache = None
-    backend._vulkan_child_discrete_ids = frozenset()
+    assert backend.vulkan_untyped_ordinals() == frozenset()
+    # A device the probe could not type (a failed or older probe): reported as unknown.
+    backend._vulkan_child_card_types = _types()
     assert backend.vulkan_gpu_footprint_gb() is None
+    assert backend.vulkan_untyped_ordinals() == frozenset({1})
+
+
+def test_untyped_buffers_beside_sized_ones_are_reported(monkeypatch):
+    # 1 GiB on a typed card, 8 GiB on one whose type lookup failed.
+    backend = _backend(_Alive())
+    backend._vulkan_child_card_types = _types(discrete = {0})
+    backend._stdout_lines = [
+        "load_tensors:      Vulkan0 model buffer size =  1024.00 MiB",
+        "load_tensors:      Vulkan1 model buffer size =  8192.00 MiB",
+    ]
+    assert backend.vulkan_gpu_footprint_gb() == {0: 1.0}
+    assert backend.vulkan_untyped_ordinals() == frozenset({1})
+    monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: False))
+    loaded = SimpleNamespace(
+        is_loaded = True,
+        resident_memory_mib = backend.resident_memory_mib,
+        reclaimable_gpu_memory_gb = backend.reclaimable_gpu_memory_gb,
+        vulkan_gpu_footprint_gb = backend.vulkan_gpu_footprint_gb,
+        vulkan_untyped_ordinals = backend.vulkan_untyped_ordinals,
+    )
+    status = _run_status(monkeypatch, loaded)
+    assert (status.resident_mib, status.resident_on_gpu) == (1024, True)
+    assert (status.resident_vulkan_mib, status.resident_vulkan_untyped) == ({0: 1024}, [1])
 
 
 _TYPED_ROWS = [
@@ -271,16 +302,16 @@ _TYPED_ROWS = [
 ]
 
 
-def test_discrete_ordinals_need_a_read_device_type():
+def test_card_types_need_a_read_device_type():
     from core.inference import llama_cpp
 
     with llama_cpp._load_probe_memo_scope():
         llama_cpp._load_probe_memo_put("vulkan", "/bin/llama-server", _TYPED_ROWS)
-        assert LlamaCppBackend._vulkan_discrete_ordinals("/bin/llama-server") == frozenset({0})
-        # No probe of this binary in this load: nothing is known to be discrete.
-        assert LlamaCppBackend._vulkan_discrete_ordinals("/other/llama-server") == frozenset()
+        assert LlamaCppBackend._vulkan_card_types("/bin/llama-server") == _types({0}, {1})
+        # No probe of this binary in this load: nothing is typed.
+        assert LlamaCppBackend._vulkan_card_types("/other/llama-server") == _types()
     # Nor outside a load: an earlier load's enumeration may no longer hold.
-    assert LlamaCppBackend._vulkan_discrete_ordinals("/bin/llama-server") == frozenset()
+    assert LlamaCppBackend._vulkan_card_types("/bin/llama-server") == _types()
 
 
 def test_a_failed_probe_in_this_load_classifies_nothing(monkeypatch, tmp_path):
@@ -289,11 +320,11 @@ def test_a_failed_probe_in_this_load_classifies_nothing(monkeypatch, tmp_path):
     binary = str(tmp_path / "llama-server")
     with llama_cpp._load_probe_memo_scope():
         llama_cpp._load_probe_memo_put("vulkan", binary, _TYPED_ROWS)
-        assert LlamaCppBackend._vulkan_discrete_ordinals(binary) == frozenset({0})
+        assert LlamaCppBackend._vulkan_card_types(binary) == _types({0}, {1})
         # The same binary probed again and failing (here: its Vulkan lib is gone) returns no rows.
         monkeypatch.setattr(llama_cpp, "_lib_dir_has_ggml_backend", lambda *_a: False)
         assert LlamaCppBackend._run_vulkan_probe(binary) == []
-        assert LlamaCppBackend._vulkan_discrete_ordinals(binary) == frozenset()
+        assert LlamaCppBackend._vulkan_card_types(binary) == _types()
 
 
 def test_every_spawn_records_the_vulkan_cards(monkeypatch, tmp_path):
@@ -305,23 +336,24 @@ def test_every_spawn_records_the_vulkan_cards(monkeypatch, tmp_path):
     # Stops right before Popen, after the launch records are written.
     monkeypatch.setattr(backend, "_spawn_is_stale", lambda: True)
     assert not backend._start_llama_process(
-        ["llama-server"], {}, child_gpu_physical_ids = None, vulkan_discrete_ids = frozenset({0})
+        ["llama-server"], {}, child_gpu_physical_ids = None, vulkan_card_types = _types({0})
     )
-    assert backend._vulkan_child_discrete_ids == frozenset({0})
+    assert backend._vulkan_child_card_types == _types({0})
     # The text-only retry, which spawns through this helper, hands over the load's cards.
     src = Path(llama_cpp.__file__).read_text()
     retry = src[src.index("if not self._start_llama_process(") :][:400]
-    assert "vulkan_discrete_ids = _vulkan_discrete_ids" in retry
+    assert "vulkan_card_types = _vulkan_card_types" in retry
 
 
 def test_vulkan_scan_runs_once_per_healthy_process():
     backend = _backend(_Alive())
-    backend._vulkan_child_discrete_ids = frozenset({1})
+    backend._vulkan_child_card_types = _types({1})
     backend._healthy = True
     _CountingLines.copies = 0
     backend._stdout_lines = _CountingLines(_VULKAN_LOAD)
     for _ in range(5):
         assert backend.vulkan_gpu_footprint_gb()
+        assert backend.vulkan_untyped_ordinals() == frozenset()
     assert _CountingLines.copies == 1
 
 
@@ -447,6 +479,7 @@ def test_status_says_whether_the_size_is_gpu_buffers_or_unknown(monkeypatch):
     assert (status.resident_mib, status.resident_on_gpu) == (1553, True)
     # Per Vulkan ordinal, so the monitor bills only the displayed cards among them.
     assert status.resident_vulkan_mib == {1: 1556}
+    assert status.resident_vulkan_untyped is None
     assert _run_status(monkeypatch, on_gpu).resident_vulkan_mib is None
 
 

@@ -2647,6 +2647,10 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         None,
         description = "A Vulkan llama.cpp build's buffers on discrete cards, in MiB by Vulkan ordinal (the index of /api/system's inference_gpu devices); null off Vulkan or when unknown.",
     )
+    resident_vulkan_untyped: Optional[list[int]] = Field(
+        None,
+        description = "Vulkan ordinals holding buffers whose device type the probe could not read, so resident_vulkan_mib leaves them out; null when there are none.",
+    )
     active_model: Optional[str] = Field(
         None, description = "Currently active model display identifier"
     )

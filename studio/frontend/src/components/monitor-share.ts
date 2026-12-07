@@ -37,6 +37,7 @@ export function memoryShare(
 
 interface GpuInventory {
   backend?: string | null;
+  available?: boolean;
   devices?: readonly { index?: number; is_displayed_gpu?: boolean | null }[];
 }
 
@@ -48,6 +49,8 @@ export interface InferenceCards {
   elsewhere: ReadonlySet<number>;
   /** Marked null: the backend could not tell (one name, more Vulkan cards than displayed ones). */
   unplaced: ReadonlySet<number>;
+  /** False when the inventory probe failed or listed nothing: no evidence about any card. */
+  enumerated: boolean;
 }
 
 /** Null when llama.cpp's GPUs are the displayed inventory ("cuda+vulkan" includes "cuda"). */
@@ -59,8 +62,14 @@ export function displayedInferenceCards(
   const inferenceBackend = inferenceGpu?.backend;
   if (!systemBackend || !inferenceBackend) return null;
   if (inferenceBackend.split("+").includes(systemBackend)) return null;
-  const cards = { displayed: new Set<number>(), elsewhere: new Set<number>(), unplaced: new Set<number>() };
-  for (const device of inferenceGpu?.devices ?? []) {
+  const devices = inferenceGpu?.devices ?? [];
+  const cards = {
+    displayed: new Set<number>(),
+    elsewhere: new Set<number>(),
+    unplaced: new Set<number>(),
+    enumerated: inferenceGpu?.available !== false && devices.length > 0,
+  };
+  for (const device of devices) {
     if (typeof device.index !== "number") continue;
     const placement = device.is_displayed_gpu;
     (placement === true ? cards.displayed : placement === null ? cards.unplaced : cards.elsewhere).add(device.index);
@@ -77,12 +86,18 @@ type ShareEntry = {
   residentOnGpu?: boolean;
   /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
   residentVulkanMib?: Readonly<Record<string, number>>;
+  /** Vulkan ordinals holding buffers of a device type the probe could not read. */
+  residentVulkanUntyped?: readonly number[];
 };
 
 /** MiB of a chat model on llama.cpp's separate inventory that sits on displayed cards; null when
- * that cannot be told: it may sit on one, but it has no per-card sizes (a size from RSS) or some
- * sit on a card the backend could not place or the inventory does not list. */
+ * that cannot be told: the inventory listed nothing, or the model may sit on a displayed card but
+ * has no per-card sizes (a size from RSS), or some sit on a card the backend could not place, the
+ * inventory does not list, or whose memory type is unknown. */
 function displayedVulkanMib(entry: ShareEntry, cards: InferenceCards): number | null {
+  if (!cards.enumerated) return null;
+  // Buffers left out of the sizes as untyped make them partial, unless the card is known elsewhere.
+  if ((entry.residentVulkanUntyped ?? []).some((index) => !cards.elsewhere.has(index))) return null;
   const sizes = entry.residentVulkanMib;
   if (!sizes) {
     // Every listed card is elsewhere (another vendor, an older backend): none of it is displayed.
@@ -237,9 +252,11 @@ export function poolSplit(input: PoolSplitInput): PoolSplit {
   const unsized = input.entries.some(
     (entry) =>
       !((entry.residentMib ?? 0) > 0) ||
-      (cards && entry.source === "chat"
-        ? displayedVulkanMib(entry, cards) === null
-        : typeof entry.residentOnGpu !== "boolean"),
+      // Known to be in RAM (a CPU build, an NPU): no VRAM, whatever llama.cpp's inventory says.
+      (entry.residentOnGpu !== false &&
+        (cards && entry.source === "chat"
+          ? displayedVulkanMib(entry, cards) === null
+          : typeof entry.residentOnGpu !== "boolean")),
   );
   const vramShare =
     modelsInVram && !unsized && input.vramUsedGb !== null

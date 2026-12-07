@@ -7770,7 +7770,9 @@ def mark_displayed_vulkan_devices(
     is one of ``gpu_info``'s cards reached through another API (CUDA or ROCm torch beside a Vulkan
     llama.cpp), False when it is not, None when that cannot be told. The PCI bus id decides on
     NVIDIA when every displayed card has one; otherwise the name, driver tag dropped, and only when
-    it names no more Vulkan cards than displayed ones. An iGPU's shared memory is never a card here."""
+    it names no more Vulkan cards than displayed ones. Under GGML_VK_VISIBLE_DEVICES the Vulkan list
+    is a subset, so a same-named displayed card may be another physical one: a name then proves
+    only a mismatch. An iGPU's shared memory is never a card here."""
     from utils.card_names import card_name_key
 
     displayed = [d for d in gpu_info.get("devices") or [] if not d.get("shared_memory")]
@@ -7816,12 +7818,13 @@ def mark_displayed_vulkan_devices(
         name = card_name_key(d.get("name") or "")
         if name:
             displayed_names[name] = displayed_names.get(name, 0) + 1
+    vulkan_masked = bool(str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip())
     for name, devs in by_name.items():
         count = displayed_names.get(name, 0)
         if count == 0:
             for dev in devs:
                 dev["is_displayed_gpu"] = False
-        elif len(devs) <= count:
+        elif len(devs) <= count and not vulkan_masked:
             for dev in devs:
                 dev["is_displayed_gpu"] = True
 

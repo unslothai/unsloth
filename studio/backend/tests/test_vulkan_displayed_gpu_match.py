@@ -48,6 +48,19 @@ def test_more_same_named_vulkan_cards_than_displayed_ones_cannot_be_told():
     assert _marks(info) == [None, None]
 
 
+def test_a_masked_vulkan_list_cannot_prove_a_name_match(monkeypatch):
+    # ROCm shows one Radeon, GGML_VK_VISIBLE_DEVICES shows Vulkan another of the same model.
+    monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "1")
+    rocm = {"backend": "rocm", "devices": [{"index": 0, "name": "AMD Radeon RX 7900 XTX"}]}
+    info = _vulkan(
+        {"index": 0, "name": "AMD Radeon RX 7900 XTX", "shared_memory": False},
+        {"index": 1, "name": "NVIDIA GeForce RTX 3090", "shared_memory": False},
+    )
+    mark_displayed_vulkan_devices(rocm, info)
+    # A name no displayed card has still proves a mismatch.
+    assert _marks(info) == [None, False]
+
+
 def test_nvidia_matches_by_pci_bus_id_when_every_card_has_one(monkeypatch):
     monkeypatch.setattr(
         nvidia, "get_pci_bus_ids", lambda: {0: (0, "01:00.0"), 1: (0, "02:00.0")}
