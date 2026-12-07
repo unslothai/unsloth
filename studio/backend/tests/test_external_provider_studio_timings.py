@@ -68,7 +68,8 @@ def test_usage_chunk_gets_studio_timings(clock):
     assert t["source"] == "studio"
     assert t["predicted_n"] == 40
     assert t["predicted_ms"] == pytest.approx(2000.0)
-    assert t["predicted_per_second"] == pytest.approx(20.0)
+    # "Hi" was generated before the window opened: 6 of 8 characters, 30 tokens over 2 s.
+    assert t["predicted_per_second"] == pytest.approx(15.0)
     assert t["cache_n"] == 9
     assert t["prompt_n"] == 100
     assert t["prompt_ms"] == pytest.approx(500.0)
@@ -138,7 +139,25 @@ def test_anthropic_cache_read_and_hidden_reasoning(clock):
     assert t["cache_n"] == 10 and t["prompt_n"] == 20
     # Reasoning never streamed, so it ran before the first delta and is left out of the rate.
     assert t["predicted_n"] == 20
-    assert t["predicted_per_second"] == pytest.approx(10.0)
+    assert t["predicted_per_second"] == pytest.approx(5.0)
+    # Time to first token spans the hidden reasoning, so it is not reported as prompt time.
+    assert "prompt_ms" not in t and "prompt_per_second" not in t
+
+
+def test_multi_token_chunks_rate_only_tokens_inside_the_window(clock):
+    # 3 chunks of 100 tokens 1 s apart: decoding took 3 s, the window from first to last delta 2 s.
+    clock.extend([0.0, 1.0, 2.0, 3.0])
+    chunks = _run(
+        [
+            _delta(content = "a" * 400),
+            _delta(content = "b" * 400),
+            _delta(content = "c" * 400),
+            _usage(prompt_tokens = 50, completion_tokens = 300),
+        ]
+    )
+    t = chunks[-1]["timings"]
+    assert t["predicted_n"] == 300
+    assert t["predicted_per_second"] == pytest.approx(100.0)
 
 
 def test_streamed_reasoning_counts_as_generated(clock):
