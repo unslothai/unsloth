@@ -1649,3 +1649,24 @@ def test_initial_rolling_compaction_never_recounts_the_untrimmed_long_history():
     assert truncation["fits"] is True
     assert truncation["prompt_tokens_after"] == _recount_count(fitted)
     assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_estimated_rolling_cut_keeps_what_a_full_count_keeps_on_a_dense_tokenizer(monkeypatch):
+    # 8 chars per token against the chars/4 estimate: an uncalibrated cut keeps about half the turns.
+    messages = _huge_recount_thread()
+    call_sizes = []
+
+    def dense(candidate):
+        call_sizes.append(len(candidate))
+        return sum(max(1, len(str(message.get("content", ""))) // 8) for message in candidate)
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = dense)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+
+    import core.inference.context_window as context_window
+
+    monkeypatch.setattr(context_window, "_provably_exceeds_target", lambda *_a: False)
+    reference, reference_truncation = fit_rolling_context(messages, **kwargs)
+    assert fitted == reference
+    assert truncation["prompt_tokens_after"] == reference_truncation["prompt_tokens_after"]

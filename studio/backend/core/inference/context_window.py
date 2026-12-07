@@ -924,6 +924,13 @@ def _provably_exceeds_target(messages: list[dict], target: int) -> bool:
     return False
 
 
+def _calibrated_total(
+    total_estimate: int, window: list[dict], window_tokens: int, estimate_message
+) -> int:
+    """Whole-history estimate scaled by the window's real tokens per estimated token."""
+    return int(total_estimate * window_tokens / max(1, sum(estimate_message(m) for m in window)))
+
+
 def fit_rolling_context(
     messages: list[dict],
     *,
@@ -946,14 +953,12 @@ def fit_rolling_context(
     prompt_target = prompt_budget(context_length, max_tokens)
     fitted = list(messages)
     dropped_total = 0
-    evicted_estimate = 0
-    initial_estimated = False
-    sticky_replay_attempted = False
+    # Counting a provably overfull history renders and tokenizes turns about to be cut (#21257).
     provably_over = _provably_exceeds_target(fitted, prompt_target)
+    estimated = False
 
     # Over budget: a saved boundary is branch-specific; rollback would evict a fitting chat.
     if sticky_dropped > 0 and provably_over:
-        sticky_replay_attempted = True
         candidate, dropped = truncate_oldest_messages(
             fitted,
             1.0,
@@ -962,36 +967,35 @@ def fit_rolling_context(
             estimate_message = estimate_message,
         )
         if dropped:
-            alive = {id(m) for m in candidate}
-            evicted_estimate = sum(estimate_message(m) for m in fitted if id(m) not in alive)
+            total_estimate = sum(estimate_message(m) for m in fitted)
             fitted = candidate
             dropped_total = dropped
             current_tokens = count_tokens(fitted)
-            initial_tokens = max(prompt_target + 1, current_tokens + evicted_estimate)
-            initial_estimated = True
+            initial_tokens = max(
+                prompt_target + 1,
+                _calibrated_total(total_estimate, fitted, current_tokens, estimate_message),
+            )
         else:
-            initial_tokens = count_tokens(fitted)
-            current_tokens = initial_tokens
+            initial_tokens = current_tokens = count_tokens(fitted)
     elif sticky_dropped <= 0 and not replay_only and provably_over:
-        initial_tokens = max(prompt_target + 1, sum(estimate_message(m) for m in fitted))
-        current_tokens = initial_tokens
-        initial_estimated = True
-    else:
-        initial_tokens = count_tokens(fitted)
-        current_tokens = initial_tokens
-
-    if sticky_dropped > 0 and not sticky_replay_attempted and initial_tokens > prompt_target:
-        candidate, dropped = truncate_oldest_messages(
-            fitted,
-            1.0,
-            protected_message_ids = protected_message_ids,
-            min_dropped = sticky_dropped,
-            estimate_message = estimate_message,
+        initial_tokens = current_tokens = max(
+            prompt_target + 1, sum(estimate_message(m) for m in fitted)
         )
-        if dropped:
-            fitted = candidate
-            dropped_total = dropped
-            current_tokens = count_tokens(fitted)
+        estimated = True
+    else:
+        initial_tokens = current_tokens = count_tokens(fitted)
+        if sticky_dropped > 0 and initial_tokens > prompt_target:
+            candidate, dropped = truncate_oldest_messages(
+                fitted,
+                1.0,
+                protected_message_ids = protected_message_ids,
+                min_dropped = sticky_dropped,
+                estimate_message = estimate_message,
+            )
+            if dropped:
+                fitted = candidate
+                dropped_total = dropped
+                current_tokens = count_tokens(fitted)
 
     if replay_only:
         return fitted, {
@@ -1016,33 +1020,40 @@ def fit_rolling_context(
         headroom = int(prompt_target * ratio) if keeps_boundary else 0
         trim_target = max(1, prompt_target - reserve_tokens - headroom)
 
-    if on_evict is not None and current_tokens > trim_target:
-        on_evict()
-    while current_tokens > trim_target:
-        keep_ratio = trim_target / max(1, current_tokens)
-        if min_bite:
-            keep_ratio = min(0.95, keep_ratio)
-        candidate, dropped = truncate_oldest_messages(
+    def _bite(total: int) -> tuple[list[dict], int]:
+        keep_ratio = trim_target / max(1, total)
+        return truncate_oldest_messages(
             fitted,
-            keep_ratio,
+            min(0.95, keep_ratio) if min_bite else keep_ratio,
             protected_message_ids = protected_message_ids,
             estimate_message = estimate_message,
         )
+
+    if on_evict is not None and current_tokens > trim_target:
+        on_evict()
+    if estimated:
+        probe, probe_dropped = _bite(current_tokens)
+        if probe_dropped:
+            probe_tokens = count_tokens(probe)
+            initial_tokens = max(
+                prompt_target + 1,
+                _calibrated_total(current_tokens, probe, probe_tokens, estimate_message),
+            )
+            if probe_tokens < trim_target:
+                # chars/4 priced the cut; a denser tokenizer fits more turns, so re-cut on the calibrated total.
+                candidate, dropped = _bite(initial_tokens)
+                if dropped and len(candidate) > len(probe):
+                    probe, probe_dropped, probe_tokens = candidate, dropped, count_tokens(candidate)
+            fitted, dropped_total, current_tokens = probe, probe_dropped, probe_tokens
+        else:
+            initial_tokens = current_tokens = count_tokens(fitted)
+    while current_tokens > trim_target:
+        candidate, dropped = _bite(current_tokens)
         if dropped == 0:
-            if initial_estimated:
-                current_tokens = count_tokens(fitted)
             break
-        alive = {id(m) for m in candidate}
-        evicted_estimate += sum(estimate_message(m) for m in fitted if id(m) not in alive)
         fitted = candidate
         dropped_total += dropped
-        if initial_estimated and _provably_exceeds_target(fitted, prompt_target):
-            current_tokens = max(prompt_target + 1, sum(estimate_message(m) for m in fitted))
-        else:
-            current_tokens = count_tokens(fitted)
-
-    if dropped_total > 0 and initial_estimated:
-        initial_tokens = max(initial_tokens, current_tokens + evicted_estimate)
+        current_tokens = count_tokens(fitted)
 
     if current_tokens > prompt_target:
         # Stay strictly under n_ctx (llama-server refuses at it); one token over loses history and answer.
