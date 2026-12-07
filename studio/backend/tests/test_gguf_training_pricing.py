@@ -205,6 +205,35 @@ def test_plan_does_not_warn_off_an_accelerator():
     assert pp.plan({"offload_layers": 0}, _host(device = "mps"), _model(99.0))["warnings"] == []
 
 
+def test_plan_does_not_warn_when_unset_resolves_to_auto():
+    assert pp.plan({"offload_layers": None}, _host(), _model(33.3))["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    "request_, host, model",
+    [
+        ({}, _host(), _model(40.0, mode = "full")),
+        ({"gradient_checkpointing": "false"}, _host(), _model(33.3)),
+        ({"is_dataset_audio": True}, _host(), _model(33.3)),
+        ({"is_embedding": True}, _host(), _model(33.3)),
+        ({}, _host(device = "rocm"), _model(33.3)),
+        ({}, _host(device = "xpu"), _model(33.3)),
+    ],
+)
+def test_plan_warns_when_unset_resolves_to_off(request_, host, model):
+    warnings = pp.plan(request_, host, model)["warnings"]
+    assert len(warnings) == 1 and f"{model['required_gb']:.1f} GB" in warnings[0]
+
+
+def test_plan_warning_with_checkpointing_off_says_to_turn_it_on():
+    warnings = pp.plan({"gradient_checkpointing": "false"}, _host(), _model(33.3))["warnings"]
+    assert "turn on gradient checkpointing" in warnings[0]
+
+
+def test_plan_warns_for_an_empty_string_offload_as_the_worker_runs_it_off():
+    assert len(pp.plan({"offload_layers": ""}, _host(), _model(33.3))["warnings"]) == 1
+
+
 _QWEN3_8B = {
     "held_bytes": 5 * GIB,
     "elements": 8_190_735_360,
