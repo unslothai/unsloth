@@ -8396,6 +8396,8 @@ def _monitor_openai_chunk(
                     delta.get("function_call"),
                 )
         content = _delta_text(raw_content)
+        if isinstance(delta, dict) and isinstance(delta.get("refusal"), str):
+            content += delta["refusal"]
         if content:
             if streaming:
                 _flush_monitor_stream_tool_calls(
@@ -48512,7 +48514,7 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
     choices = chunk.get("choices") or []
     if not any(
         isinstance(choice.get("delta"), dict)
-        and (choice["delta"].get("content") or choice["delta"].get("reasoning_content"))
+        and any(choice["delta"].get(k) for k in ("content", "reasoning_content", "refusal"))
         for choice in choices
     ):
         return chunk
@@ -48520,6 +48522,8 @@ def _split_connection_text(chunk: dict, think: Any, stop: _StopSequenceFilter) -
     for choice in choices:
         delta = dict(choice.get("delta") or {})
         text = delta.get("content") if isinstance(delta.get("content"), str) else ""
+        refusal = delta.pop("refusal", None)
+        text += refusal if isinstance(refusal, str) else ""
         if think is not None:
             reasoning, text = think.feed(text, delta.get("reasoning_content"))
             delta["reasoning_content"] = reasoning or None

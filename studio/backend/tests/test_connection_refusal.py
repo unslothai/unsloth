@@ -297,3 +297,34 @@ def test_absent_or_empty_refusal_retains_existing_message_shape(delta):
     )
 
     assert body["choices"][0]["message"] == {"role": "assistant", "content": "Hello"}
+
+
+def test_anthropic_relay_keeps_refusal_text():
+    async def lines():
+        for line in _wire(_refusal_events()).splitlines(keepends = True):
+            yield line
+
+    async def run():
+        return [
+            event
+            async for event in inference._anthropic_events_from_openai_sse(lines(), "msg_1", "m")
+        ]
+
+    message = inference._anthropic_message_from_events(asyncio.run(run()))
+    assert message["content"] == [{"type": "text", "text": "The provider declined this response."}]
+
+
+def test_monitor_records_streamed_refusal(monkeypatch):
+    from core.inference.api_monitor import ApiMonitor
+
+    monitor = ApiMonitor(max_entries = 3)
+    monkeypatch.setattr(inference, "api_monitor", monitor)
+    monitor_id = monitor.start(
+        endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi"
+    )
+    for chunk in _refusal_events():
+        inference._monitor_openai_chunk(monitor_id, chunk, streaming = True)
+
+    entry = monitor.get(monitor_id)
+    assert entry["reply"] == "The provider declined this response."
+    assert entry["ttft_ms"] is not None
