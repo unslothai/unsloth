@@ -50,7 +50,7 @@ test("hub README badge rows are marked, not matched with :has()", () => {
   assert.doesNotMatch(hub, /:has\(> a:nth-of-type/);
   assert.equal(
     hub.match(/\.hub-readme-prose :is\(p, div\)\[data-badge-row\]/g)?.length,
-    4,
+    5,
   );
   assert.match(
     readSrc("features/hub/lib/badge-rows.ts"),

@@ -2431,9 +2431,8 @@ def mirror_vulkan_preferred(
 
 
 def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
-    """Whether a Windows ROCm request for MiniMax-H3 video takes the mirror's Vulkan build: upstream lacks the H3
-    patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Linux keeps ROCm: upstream still runs H3 video there."""
-    return mirror_vulkan_preferred(accelerator, card, systems = ("Windows",))
+    """ROCm uses the mirror's Vulkan build: upstream's lacks H3 patches (leejet/stable-diffusion.cpp#1861-1863)."""
+    return mirror_vulkan_preferred(accelerator, card, systems = ("Windows", "Linux"))
 
 
 def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
@@ -2445,8 +2444,8 @@ def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
         _h3_mirror_vulkan_logged = True
         logger.info(
             "sd_cpp.h3_mirror_vulkan: using the Unsloth Vulkan stable-diffusion.cpp build for MiniMax-H3; the "
-            "pinned release has no Windows ROCm build, and the upstream one lacks the MiniMax-H3 fixes "
-            "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+            "pinned release has no ROCm build for this host, and the upstream one lacks the MiniMax-H3 fixes "
+            "(UNSLOTH_SD_CPP_H3_MIRROR_VULKAN=0 to use it anyway; on Windows also UNSLOTH_SD_CPP_WINDOWS_ROCM=1)"
         )
     return "vulkan"
 

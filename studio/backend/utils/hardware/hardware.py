@@ -7323,6 +7323,7 @@ def auto_select_gpu_ids(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     required_override_gb: Optional[float] = None,
+    required_override_source: str = "override",
     max_gpus: Optional[int] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """``max_gpus`` caps how many cards may be pooled; past it the result is ``fallback_all``."""
@@ -7350,7 +7351,7 @@ def auto_select_gpu_ids(
         required_gb = float(required_override_gb)
         estimate_metadata = {
             "mode": "inference" if training_type is None else "training",
-            "model_size_source": "override",
+            "model_size_source": required_override_source,
             "required_gb": round(required_gb, 3),
         }
     metadata.update(estimate_metadata)
@@ -7536,6 +7537,7 @@ def prepare_gpu_selection(
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
     required_override_gb: Optional[float] = None,
+    required_override_source: str = "override",
     max_gpus: Optional[int] = None,
 ) -> tuple[Optional[list[int]], Dict[str, Any]]:
     """Resolve which physical GPUs to use for a model load. Explicit (gpu_ids=[5, 6, 7]) uses exactly those, sharded via device_map="balanced" even if fewer would do, validated against the parent-visible set; auto (None or []) lets auto_select_gpu_ids estimate VRAM and pick the minimum, preferring the most free memory. The result is passed to get_device_map() and to apply_gpu_ids() in the worker, which narrows CUDA_VISIBLE_DEVICES before torch init."""
@@ -7566,6 +7568,7 @@ def prepare_gpu_selection(
         gradient_checkpointing = gradient_checkpointing,
         optimizer = optimizer,
         required_override_gb = required_override_gb,
+        required_override_source = required_override_source,
         max_gpus = max_gpus,
     )
     return selected_gpu_ids, metadata

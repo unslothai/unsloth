@@ -30,19 +30,21 @@ test("the header ring shows the /context split while it still matches the ring's
   assert.match(page, /contextBreakdown\.window ===/);
 });
 
-test("clicking the header ring pins its details open until an outside click", () => {
-  const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /<LiveContextUsageBar[\s\S]*?\n\s*pinOnClick\n/);
+test("clicking the header ring opens the panel and hides the hover preview", () => {
+  const bar = readSrc("features/chat/components/context-usage-bar.tsx");
+  assert.match(bar, /<TooltipTrigger asChild disableClickToggle=\{!!renderPanel\}>[\s\S]*?<PopoverTrigger asChild>/);
+  assert.match(bar, /\{!panelOpen && \(\s*<TooltipContent/);
 });
 
 test("opening the ring counts the split on demand, so /context need not be typed", () => {
   const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /onOpen=\{\(\) => void refreshContextBreakdown\(\)\}/);
+  assert.match(page, /onOpen=\{refreshContextBreakdown\}/);
+  assert.match(page, /onClose=\{cancelContextBreakdownRefresh\}/);
   const api = readSrc("features/chat/api/context-breakdown-refresh.ts");
   assert.match(api, /export function refreshContextBreakdown/);
   assert.match(api, /setBreakdown\(view, key\)/);
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
-  assert.match(bar, /if \(open\) onOpen\?\.\(\)/);
+  assert.match(bar, /if \(open && !panelOpen\) onOpen\?\.\(\)/);
 });
 
 test("the memory estimate for the loaded model prices its real context and slots, not the native window", () => {
