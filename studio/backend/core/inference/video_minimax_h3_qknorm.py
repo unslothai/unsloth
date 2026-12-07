@@ -306,11 +306,6 @@ _ROWS = 16
 _WARPS = 4
 
 
-def _kernel() -> Any:
-    """The batch-1 kernel (one batch row)."""
-    return _kernels()[0]
-
-
 def _launch(
     x: Any,
     weight: Any,
@@ -334,11 +329,32 @@ def _launch(
     sin = sin.contiguous()
     rows = seq * heads
     block = int(rows_per_program or _ROWS)
-    kernel, grid, extra = _kernel(), (triton_cdiv(rows, block),), ()
-    if batch > 1:
-        kernel, grid, extra = _kernels()[1], (triton_cdiv(rows, block), batch), (x.stride(0),)
     with torch.cuda.device(x.device):
-        kernel[grid](
+        if batch > 1:
+            # one launch over the batch: grid axis 1 is the batch row, x moves by its batch stride
+            _kernels()[1][(triton_cdiv(rows, block), batch)](
+                x,
+                weight.contiguous() if norm else x,
+                cos,
+                sin,
+                out,
+                rows,
+                heads,
+                x.stride(1),
+                x.stride(2),
+                cos.stride(0),
+                float(eps),
+                x.stride(0),
+                D = dim,
+                HALF = half,
+                ROWS = block,
+                NORM = bool(norm),
+                G = max(1, dim // 128),
+                ONCE = rounding == ROUNDING_ONCE,
+                num_warps = int(warps or _WARPS),
+            )
+            return out
+        _kernels()[0][(triton_cdiv(rows, block),)](
             x,
             weight.contiguous() if norm else x,
             cos,
@@ -350,7 +366,6 @@ def _launch(
             x.stride(2),
             cos.stride(0),
             float(eps),
-            *extra,
             D = dim,
             HALF = half,
             ROWS = block,
