@@ -1544,32 +1544,30 @@ class UnslothMuon(torch.optim.Optimizer):
                 and _spec_covers(spec, p.shape)
             ):
                 if compiling:
-                    # data_ptr / storage_offset break the graph; the offset only matters for rounding.
-                    if id(p) not in sr_steps:
-                        views = _block_views(p, spec)
-                        for v, gv, bv in zip(views, _block_views(g, spec), _block_views(buf, spec)):
-                            for row, t in zip(out, (v, gv, bv, p, 0)):
-                                row.append(t)
-                        continue
-                    for row, t in zip(out, (p, g, buf, p, 0)):
-                        row.append(t)
-                    continue
-                hit = cache.get(id(p))
-                if hit is None or hit[0] is not p or hit[1] != (p.data_ptr(), p.shape, p.stride()):
-                    hit = cache[id(p)] = (
-                        p,
-                        (p.data_ptr(), p.shape, p.stride()),
-                        _block_views(p, spec),
-                    )
-                views = hit[2]
+                    views = _block_views(p, spec)  # no data_ptr: it breaks the graph
+                else:
+                    hit = cache.get(id(p))
+                    if (
+                        hit is None
+                        or hit[0] is not p
+                        or hit[1] != (p.data_ptr(), p.shape, p.stride())
+                    ):
+                        hit = cache[id(p)] = (
+                            p,
+                            (p.data_ptr(), p.shape, p.stride()),
+                            _block_views(p, spec),
+                        )
+                    views = hit[2]
                 if id(p) in sr_steps and not all(v.is_contiguous() for v in views):
                     views = None  # stochastic rounding needs contiguous spans
             if views is None:
                 for row, t in zip(out, (p, g, buf, p, 0)):
                     row.append(t)
                 continue
-            for v, gv, bv in zip(views, _block_views(g, spec), _block_views(buf, spec)):
-                for row, t in zip(out, (v, gv, bv, p, v.storage_offset() - p.storage_offset())):
+            axis, slices = spec
+            n, stride = p.shape[axis], p.stride(axis)
+            for v, gv, bv, s in zip(views, _block_views(g, spec), _block_views(buf, spec), slices):
+                for row, t in zip(out, (v, gv, bv, p, s.indices(n)[0] * stride)):
                     row.append(t)
         return out
 
