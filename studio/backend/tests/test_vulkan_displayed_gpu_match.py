@@ -69,6 +69,25 @@ def test_the_probe_ordinal_label_is_not_a_name():
     assert _marks(info) == [None]
 
 
+def test_an_unnamed_vulkan_card_keeps_a_named_twin_from_matching():
+    # Two RX 7900 XTX, torch shows one; the probe named only the second Vulkan card. Either may be
+    # the displayed one, so neither is proven, and a model pinned to the second is not billed to it.
+    rocm = {"backend": "rocm", "devices": [{"index": 0, "name": "AMD Radeon RX 7900 XTX"}]}
+    info = _vulkan(
+        {"index": 0, "name": "Vulkan0", "shared_memory": False},
+        {"index": 1, "name": "AMD Radeon RX 7900 XTX", "shared_memory": False},
+    )
+    mark_displayed_vulkan_devices(rocm, info)
+    assert _marks(info) == [None, None]
+    # An iGPU is never a candidate, so it does not block a match.
+    info = _vulkan(
+        {"index": 0, "name": "Vulkan0", "shared_memory": True},
+        {"index": 1, "name": "AMD Radeon RX 7900 XTX", "shared_memory": False},
+    )
+    mark_displayed_vulkan_devices(rocm, info)
+    assert _marks(info) == [False, True]
+
+
 def test_a_mismatch_needs_every_displayed_card_named():
     # A displayed card torch could not name may be the Vulkan card, whatever its name.
     rocm = {"backend": "rocm", "devices": [{"index": 0, "name": ""}]}

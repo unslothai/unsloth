@@ -7771,9 +7771,9 @@ def mark_displayed_vulkan_devices(
     beside a Vulkan llama.cpp), False when proven not to be, None otherwise. Only real identifiers
     count as proof: the PCI bus id on NVIDIA when every displayed card has one, else the card name
     with the driver tag dropped. A name proves a match only when it names no more Vulkan cards than
-    displayed ones and GGML_VK_VISIBLE_DEVICES does not mask the Vulkan list (a masked list may hold
-    another physical card of that model), and a mismatch only when every displayed card it could be
-    has a real name. The probe's ``Vulkan<i>`` fallback is a label, not a name. An iGPU's shared
+    displayed ones, counting every unidentified Vulkan card as possibly one of them, and
+    GGML_VK_VISIBLE_DEVICES does not mask the Vulkan list (a masked list may hold another physical
+    card of that model); and a mismatch only when every displayed card it could be has a real name. The probe's ``Vulkan<i>`` fallback is a label, not a name. An iGPU's shared
     memory is never a displayed card."""
     displayed = [d for d in gpu_info.get("devices") or [] if not d.get("shared_memory")]
     vulkan = inference_info.get("devices") or []
@@ -7798,6 +7798,8 @@ def mark_displayed_vulkan_devices(
             displayed_bus = {}
     matched_bus: set = set()
     by_name: dict = {}
+    # Vulkan cards with no identifier: any of them may be the displayed card a name points at.
+    unidentified = 0
     for dev in vulkan:
         if dev.get("shared_memory"):
             continue
@@ -7810,6 +7812,8 @@ def mark_displayed_vulkan_devices(
         name = _real_card_name(dev)
         if name:
             by_name.setdefault(name, []).append(dev)
+        else:
+            unidentified += 1
     # A displayed card the bus id already paired is not left for a name to claim again.
     unpaired = [d for d in displayed if displayed_bus.get(d.get("index")) not in matched_bus]
     displayed_names: dict = {}
@@ -7825,7 +7829,7 @@ def mark_displayed_vulkan_devices(
             if every_named or not unpaired:
                 for dev in devs:
                     dev["is_displayed_gpu"] = False
-        elif len(devs) <= count and not vulkan_masked:
+        elif len(devs) + unidentified <= count and not vulkan_masked:
             for dev in devs:
                 dev["is_displayed_gpu"] = True
 
