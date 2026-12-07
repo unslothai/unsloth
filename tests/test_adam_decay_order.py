@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Decoupled weight decay order of the bitsandbytes stand-in's Adam / AdamW / AdEMAMix (CPU): the weight is decayed
-before the step, p * (1 - lr * wd) + step, as torch.optim.AdamW and bitsandbytes >= 0.51 (#2040);
+before the step, p * (1 - lr * wd) + step, as torch.optim.AdamW and bitsandbytes >= 0.51;
 UNSLOTH_BNB_DECAY_AFTER_STEP=1 keeps bitsandbytes 0.50's (p + step) * (1 - lr * wd). Routing an installed
 bitsandbytes onto Unsloth's kernels picks the installed one's order (unsloth/optimizers/own_8bit.py)."""
 

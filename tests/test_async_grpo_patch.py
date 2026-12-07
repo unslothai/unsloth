@@ -576,6 +576,54 @@ def test_fast_inference_refusals(fast_inference_trl):
         )
 
 
+def _engine(
+    tp = 1,
+    pp = 1,
+    ep = None,
+):
+    parallel = types.SimpleNamespace(tensor_parallel_size = tp, pipeline_parallel_size = pp)
+    llm = types.SimpleNamespace(
+        llm_engine = types.SimpleNamespace(
+            vllm_config = types.SimpleNamespace(parallel_config = parallel)
+        )
+    )
+    if ep is not None:
+        llm._unsloth_expert_parallel = ep
+    return llm
+
+
+@pytest.mark.parametrize(
+    "engine, spans",
+    [
+        (dict(ep = 2), "expert parallel over 2 ranks"),
+        (dict(tp = 2), "tensor parallel over 2 ranks"),
+        (dict(pp = 2), "pipeline parallel over 2 ranks"),
+    ],
+)
+def test_engine_spanning_ranks_is_refused_before_any_server_starts(
+    fast_inference_trl, engine, spans
+):
+    mod, _ = fast_inference_trl
+    peft = _fast_inference_peft(CausalLM(FastBackbone()))
+    peft.vllm_engine = _engine(**engine)
+    with pytest.raises(ValueError, match = spans + ".*would hang"):
+        mod.AsyncGRPOTrainer(
+            peft, None, args = mod.AsyncGRPOConfig("o"), train_dataset = [{"prompt": "hi"}]
+        )
+    assert _FakeServer.started == [] and mod._calls["init"] == []
+
+
+def test_per_rank_engine_still_gets_the_in_process_server(fast_inference_trl):
+    mod, _ = fast_inference_trl
+    for engine in (_engine(), _engine(ep = 1)):
+        peft = _fast_inference_peft(CausalLM(FastBackbone()))
+        peft.vllm_engine = engine
+        mod.AsyncGRPOTrainer(
+            peft, None, args = mod.AsyncGRPOConfig("o"), train_dataset = [{"prompt": "hi"}]
+        )
+    assert len(_FakeServer.started) == 2
+
+
 def _vlm(copy_text_config):
     from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 

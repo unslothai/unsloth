@@ -2287,10 +2287,9 @@ def test_the_route_tells_the_selection_which_card_it_picked(fake_settings):
 
     body = inspect.getsource(router.select_and_activate_engine)
     assert "_selected_card(gpu_ordinal)" in body
-    assert (
-        "preferred_accelerator(\n            image_install_accelerator(backend), selected_card\n        )"
-        in body
-    )
+    assert "image_build_accelerator(backend, selected_card, fam)" in body
+    funnel = inspect.getsource(router.image_build_accelerator)
+    assert "preferred_accelerator(image_install_accelerator(backend), card)" in funnel
 
     import routes.inference as inference_routes
 
