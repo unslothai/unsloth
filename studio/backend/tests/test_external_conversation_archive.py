@@ -470,3 +470,62 @@ def test_tools_off_recall_reaches_an_evicted_turn(archive_ready, monkeypatch, di
     )
 
     assert "055 794 3321" in reply
+
+
+class _NoToolsProvider(_Handler):
+    """Refuses any request carrying tools, as Ollama does for a model without tool support."""
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        self.server.recorded.append(body)  # type: ignore[attr-defined]
+        if body.get("tools"):
+            error = {"error": {"message": "a-model does not support tools", "code": 400}}
+            raw = json.dumps(error).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+        else:
+            prompt = json.dumps(body["messages"])
+            text = "055 794 3321" if "055 794 3321" in prompt else "not in my prompt"
+            chunks = [{"choices": [{"index": 0, "delta": {"content": text}}]}]
+            chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+            raw = (
+                "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+@pytest.mark.parametrize("provider", ["vllm", "ollama"])
+def test_a_model_that_refuses_tools_falls_back_to_inline_recall(
+    archive_ready, monkeypatch, provider
+):
+    messages = _chat()
+    _persist(THREAD, messages)
+    ri._fit_external_context(messages, _payload(THREAD))
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    chunks, sent = _proxy(
+        provider,
+        messages,
+        handler = _NoToolsProvider,
+        thread_id = THREAD,
+        enable_tools = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 3_000,
+        context_window = 4_000,
+    )
+    reply = "".join(
+        str(c["choices"][0].get("delta", {}).get("content") or "")
+        for c in chunks
+        if c.get("choices")
+    )
+
+    assert not sent.get("tools")
+    assert not [c for c in chunks if "error" in c]
+    assert "055 794 3321" in reply
