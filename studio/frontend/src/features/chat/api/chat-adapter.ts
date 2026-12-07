@@ -8450,7 +8450,9 @@ export function createOpenAIStreamAdapter(
                   }
                 }
               }
-              const rawDelta = chunk.choices?.[0]?.delta?.content;
+              const rawDelta =
+                chunk.choices?.[0]?.delta?.content ||
+                chunk.choices?.[0]?.delta?.refusal;
               // Normalize structured delta.content (mistral magistral).
               const {
                 text: delta,

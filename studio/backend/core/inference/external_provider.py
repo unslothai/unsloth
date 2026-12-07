@@ -6612,14 +6612,14 @@ class ExternalProviderClient:
                                 return _extract_reasoning_text(payload.get("text"))
                         return ""
 
-                    def _chunk_with_text(text: str) -> str:
+                    def _chunk_with_text(text: str, field: str = "content") -> str:
                         chunk = {
                             "id": completion_id,
                             "object": "chat.completion.chunk",
                             "choices": [
                                 {
                                     "index": 0,
-                                    "delta": {"content": text},
+                                    "delta": {field: text},
                                     "finish_reason": None,
                                 }
                             ],
@@ -6732,7 +6732,7 @@ class ExternalProviderClient:
                                     if reasoning_open:
                                         yield _chunk_with_text("</think>")
                                         reasoning_open = False
-                                    yield _chunk_with_text(refusal_delta)
+                                    yield _chunk_with_text(refusal_delta, "refusal")
 
                             elif event_type == "response.output_text.annotation.added":
                                 ann = event.get("annotation")
