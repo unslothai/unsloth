@@ -2247,6 +2247,14 @@ def _run_attention(
         XFORMERS,
     ):
         backend = SDPA
+    # xformers' fp16 / bf16 kernels need head_dim % 8 == 0 on every card (tiny test models have
+    # head_dim 2) and raise NotImplementedError otherwise: SDPA runs those shapes.
+    if (
+        backend == XFORMERS
+        and Q.shape[-1] % 8 != 0
+        and _sdpa_replaces_half_kernel(config, context)
+    ):
+        backend = SDPA
 
     int32_groups = None
     # Both varlen backends hit the flash-attn 2 backward kernel, so guard both.
