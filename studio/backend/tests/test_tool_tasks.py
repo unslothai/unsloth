@@ -233,7 +233,6 @@ def test_per_chat_cap(thread_id, monkeypatch):
 
 @posix_only
 def test_lenient_ids_list_and_errors(thread_id):
-    # Keeps printing, so no status is held back by the no-new-output pacing.
     result, _ = _run(
         "terminal", {"command": "while true; do echo y; sleep 0.1; done"}, thread_id, timeout = 1
     )
