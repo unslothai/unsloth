@@ -611,7 +611,7 @@ class UnslothTrainer(_SFTTrainer):
                 self.optimizer,
                 previous_layouts = {None: previous_layout, True: previous_layout},
             )
-        # Apply the CPU stochastic-rounding wrapper to this optimizer.
+        # super() returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
         return super().create_optimizer(*args, **kwargs)
 
     def create_scheduler(

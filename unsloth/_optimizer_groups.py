@@ -5,8 +5,7 @@ from functools import wraps
 
 
 def _embedding_module_weight_ids(model):
-    # Only embeddings that are themselves a modules_to_save copy: position or vision
-    # embeddings, including ones nested in a saved block, keep the base lr.
+    # Only a modules_to_save copy of an Embedding counts; position/vision embeddings keep base lr.
     from torch.nn import Embedding
     return {
         id(module.weight)
@@ -31,7 +30,6 @@ _LEGACY_ROLE_ORDER = ("non_embeddings", "embeddings")
 def _migrate_legacy_optimizer_state(
     state_dict, optimizer, legacy_params, legacy_sizes, group_roles
 ):
-    """Rebuild the pre-decay-split parameter order before pairing saved moments."""
     saved_groups = state_dict.get("param_groups") or []
     if len(saved_groups) != len(_LEGACY_ROLE_ORDER):
         return None
@@ -80,7 +78,6 @@ _MODULE_IDENTITY_SPLIT = "module_identity"
 def _migrate_previous_layout_state(
     state_dict, optimizer, previous_params, previous_sizes, previous_lrs
 ):
-    """Retain each parameter's moments and the scheduler’s progress."""
     saved_groups = state_dict.get("param_groups") or []
     if [len(g["params"]) for g in saved_groups] != list(previous_sizes):
         return None
@@ -125,7 +122,6 @@ def _migrate_previous_layout_state(
 
 
 def _unsloth_base_optimizer(optimizer):
-    """Find the optimizer through wrappers such as AcceleratedOptimizer."""
     seen = 0
     while optimizer is not None and seen < 8:
         if "_unsloth_group_roles" in optimizer.__dict__:
@@ -136,7 +132,6 @@ def _unsloth_base_optimizer(optimizer):
 
 
 def _install_legacy_scheduler_resume(scheduler, optimizer):
-    """Keep scheduler group lists aligned with the restored optimizer."""
     built = _unsloth_base_optimizer(optimizer)
     if built is None:
         return scheduler

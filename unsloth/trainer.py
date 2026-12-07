@@ -1605,7 +1605,6 @@ def _create_unsloth_optimizer(
         )
 
     if require_embedding_match and not param_groups["embeddings"] and not base_groups["embeddings"]:
-        # FSDP1 can hide the trainable embedding weights.
         raise ValueError(
             "Unsloth: embedding_learning_rate was requested but no embedding parameter "
             "matched after the model was wrapped, so the embeddings would train at the "
@@ -1613,7 +1612,7 @@ def _create_unsloth_optimizer(
             "without FSDP, or drop embedding_learning_rate."
         )
 
-    # AdafactorSchedule reads the first parameter of each group.
+    # Empty groups are skipped: AdafactorSchedule reads each group's first parameter.
     def _layout(groups):
         grouped_parameters, roles = [], []
         for group, source, group_lr in (

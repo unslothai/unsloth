@@ -248,7 +248,6 @@ def test_lm_head_without_an_output_getter_still_gets_embedding_learning_rate():
 
 
 def test_other_embedding_modules_keep_the_base_learning_rate():
-    # A learned position (or vision) nn.Embedding is not the token embedding.
     torch = pytest.importorskip("torch")
     model = _model(torch.nn, tied = False)
     model.model.position_embedding = torch.nn.Embedding(6, 4)
