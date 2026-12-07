@@ -199,9 +199,11 @@ from .diffusion_flux3 import (
     FLUX3_COMPONENTS,
     FLUX3_COMPONENT_FOLDERS,
     FLUX3_INDEX,
+    close_reference_scope as close_flux3_reference_scope,
     flux3_storage_dtype,
     is_flux3_family,
     load_flux3_pipeline,
+    open_reference_scope as open_flux3_reference_scope,
 )
 from .diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
 from .diffusion_small_host import (
@@ -6887,8 +6889,6 @@ class DiffusionBackend:
             local_files_only = local_files_only,
         )
 
-        cancel = cancel_event if cancel_event is not None else self._cancel_event
-
         def _resolve_hub(ref: Any, event: threading.Event) -> str:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
             return hf_hub_download_with_xet_fallback(
@@ -6903,7 +6903,8 @@ class DiffusionBackend:
         def _resolve_hub_all(refs: Sequence[Any]) -> list[str]:
             from core.inference.diffusion_download_pool import download_workers, run_downloads
 
-            # The picked encoders and VAE download together, like the base repo's files.
+            # Read here, not at plan time: a plan (download = False) must not touch the backend's cancel state.
+            cancel = cancel_event if cancel_event is not None else self._cancel_event
             return run_downloads(
                 [functools.partial(_resolve_hub, ref) for ref in refs],
                 cancel = cancel,
@@ -19233,6 +19234,7 @@ class DiffusionBackend:
                 if peak_probe is None and state.speed_deferred:
                     _open_deferred_peak_window(state)
                 decode_restores: list = []
+                flux3_reference_scope = open_flux3_reference_scope()
                 try:
                     previewer = _start_previewer()
                     pending = list(chunks)
@@ -19514,6 +19516,8 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - bookkeeping must not mask the render's own error
                         pass
                     raise
+                finally:
+                    close_flux3_reference_scope(flux3_reference_scope)
                 if previewer is not None:
                     previewer.finish()
                 # A denoiser whose text length follows the prompt records no new prompt length after this render.

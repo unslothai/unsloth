@@ -5199,6 +5199,8 @@ export const es419 = {
       lrSchedulerOptions: {
         linear: "Lineal",
         cosine: "Coseno",
+        constantWithWarmup: "Constante + calentamiento",
+        constant: "Constante",
       },
       batchSize: "Tamaño de lote",
       batchSizeTooltip:
