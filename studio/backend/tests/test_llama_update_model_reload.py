@@ -149,10 +149,16 @@ def test_failed_chain_still_restores_the_model(server_loop, monkeypatch):
     phases = [{"name": "llama", "run": llama}, {"name": "whisper", "run": whisper}]
     update._job.clear()
     update._job.update(state = "running", message = "")
-    flow.run_chained_update(phases, job = update._job, job_lock = update._job_lock)
-    assert update._job["state"] == "error" and update._pending_reload is not None
-    update._restore_model_after_failed_job()
-    assert update._pending_reload is None
+    seen = []
+
+    def restore():
+        # Pollers stop at the terminal state, so the restore must finish before it is published.
+        seen.append(update._job["state"])
+        return update._restore_model_after_failed_job()
+
+    flow.run_chained_update(phases, job = update._job, job_lock = update._job_lock, on_failure = restore)
+    assert seen == ["running"]
+    assert update._job["state"] == "error" and update._pending_reload is None
     assert update._job["message"].endswith(f"Reloaded {MODEL}.")
 
 

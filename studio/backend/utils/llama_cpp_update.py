@@ -1476,28 +1476,26 @@ def _finish_planning_refusal(reason: str, message: str) -> dict:
     return {"started": False, "reason": reason, "message": message, "job": job}
 
 
-def _restore_model_after_failed_job() -> None:
+def _restore_model_after_failed_job() -> Optional[str]:
     """A phase failed after the model was unloaded: put it back (the previous install is normally still in place)."""
     snap = _take_pending_reload()
     if snap is None:
-        return
+        return None
     name = _reload_snapshot_model(snap)
     error = _reload_after_update(snap)
     if error is None:
         logger.info("llama update: model reloaded after a failed update", model = name)
-        note = f"Reloaded {name}."
-    else:
-        logger.warning("llama update: automatic reload failed", model = name, error = error)
-        note = f"Could not restore {name} automatically. Reload your model to use it."
-    with _job_lock:
-        _job["message"] = f"{_job.get('message') or ''} {note}".strip()
+        return f"Reloaded {name}."
+    logger.warning("llama update: automatic reload failed", model = name, error = error)
+    return f"Could not restore {name} automatically. Reload your model to use it."
 
 
 def _run_claimed_job(phases: list[dict]) -> None:
     """Run a planned job and always release its full-operation reservation."""
     try:
-        _flow.run_chained_update(phases, job = _job, job_lock = _job_lock)
-        _restore_model_after_failed_job()
+        _flow.run_chained_update(
+            phases, job = _job, job_lock = _job_lock, on_failure = _restore_model_after_failed_job
+        )
     except Exception as exc:  # pragma: no cover - phase failures are handled inside the runner
         logger.exception("llama update: job runner failed", error = str(exc))
         with _job_lock:
