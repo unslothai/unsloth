@@ -108,6 +108,11 @@ _VARIANT_REQUIREMENT_NEG_TTL = 60.0
 # Fail fast on a slow link so the variant render isn't blocked for seconds.
 _GGUF_METADATA_TIMEOUT_SECONDS = 5.0
 _VARIANT_HASH_LOCK = threading.Lock()
+# Update checks under the ModelScope source: Hugging Face's hashes per repo, kept briefly. None marks a failed lookup.
+_HF_UPDATE_REQUIREMENTS: "OrderedDict[str, tuple[Optional[dict], float]]" = OrderedDict()
+_HF_UPDATE_POS_TTL = 300.0
+_HF_UPDATE_NEG_TTL = 120.0
+_HF_UPDATE_TIMEOUT_SECONDS = 3.0
 
 
 class VariantIncompleteDeleteResult(NamedTuple):
@@ -372,6 +377,49 @@ def _gguf_all_variant_requirements(
     siblings: Optional[list] = None,
 ) -> dict[str, _GgufVariantRequirement]:
     return _fetch_gguf_variant_requirements(repo_id, hf_token, siblings = siblings)
+
+
+def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequirement]]:
+    """Hugging Face's file hashes for the update check while ModelScope serves the downloads.
+
+    The ModelScope mirror lags Hugging Face, so its hashes still match an old download and an update
+    would never show. None: the source is Hugging Face, so the normal requirements apply. An empty dict:
+    the lookup failed or the repo is private, so no update is claimed. Read anonymously, so a ModelScope
+    token never reaches another host; one short request per repo, then kept for minutes."""
+    try:
+        from utils.hub_settings import active_source, hugging_face_endpoint, MODELSCOPE
+
+        if active_source() != MODELSCOPE:
+            return None
+        endpoint = hugging_face_endpoint()
+    except Exception:
+        return None
+    key = repo_id.lower()
+    now = time.monotonic()
+    with _VARIANT_HASH_LOCK:
+        cached = _HF_UPDATE_REQUIREMENTS.get(key)
+    if cached is not None:
+        known, stamp = cached
+        if now - stamp < (_HF_UPDATE_POS_TTL if known is not None else _HF_UPDATE_NEG_TTL):
+            return known or {}
+    try:
+        from huggingface_hub import HfApi
+
+        info = HfApi(endpoint = endpoint, token = False).model_info(
+            repo_id,
+            files_metadata = True,
+            timeout = _HF_UPDATE_TIMEOUT_SECONDS,
+        )
+        found: Optional[dict] = _build_gguf_variant_requirements(list(info.siblings)) or {}
+    except Exception as e:
+        logger.debug("Hugging Face hashes for the update check of %s unavailable: %s", repo_id, e)
+        found = None
+    with _VARIANT_HASH_LOCK:
+        _HF_UPDATE_REQUIREMENTS[key] = (found, now)
+        _HF_UPDATE_REQUIREMENTS.move_to_end(key)
+        while len(_HF_UPDATE_REQUIREMENTS) > _VARIANT_HASH_MAX:
+            _HF_UPDATE_REQUIREMENTS.popitem(last = False)
+    return found or {}
 
 
 def _manifest_variant_blob_hashes(
@@ -2963,12 +3011,21 @@ async def get_gguf_variants_answer(
                     continue
             return False
 
+        # Only a download on disk can be out of date, so a repo with none costs no extra request.
+        hf_update_requirements = (
+            _hf_update_requirements(repo_id)
+            if local_blobs_by_quant and not (prefer_local_cache or offline)
+            else None
+        )
+
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
             requirement = requirements_by_quant.get(v.quant.lower())
             has_update = not is_partial and _variant_update_available_from_requirement(
                 local_blobs_by_quant.get(v.quant.lower(), {}),
-                requirement,
+                requirement
+                if hf_update_requirements is None
+                else hf_update_requirements.get(v.quant.lower()),
                 v.quant,
                 alternates,
             )
