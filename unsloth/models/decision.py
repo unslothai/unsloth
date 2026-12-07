@@ -1372,8 +1372,7 @@ class DecisionTrainer(Trainer):
             world = 1
         if not (self.ordinal_weight and batches and (len(batches) > 1 or world > 1)):
             return batches, num_items
-        # Trainer averages microbatch losses and DDP averages ranks: one shared denominator makes
-        # the score term a mean over every score row of the optimizer step (#21279).
+        # Mean over the step's score rows: Trainer and DDP each average, so cancel both (#21279).
         count = torch.zeros((), dtype = torch.long, device = device)
         for batch in batches:
             if batch.get("ordinal") is not None:
