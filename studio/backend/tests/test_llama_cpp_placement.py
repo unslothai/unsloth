@@ -5357,6 +5357,8 @@ def _moe_cache_host(monkeypatch, _discrete_linux_host):
 
     # A discrete CUDA host on every runner: macOS CI is Apple Silicon.
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
+    # Linux here too: Windows keeps the expert cache off a memory-mapped load.
+    monkeypatch.setattr(llama_cpp_module, "_mapped_moe_cache_reads_on_device", lambda: True)
 
     monkeypatch.setattr(mm, "get_model_memory_settings", lambda: (False, False))
     monkeypatch.setattr(mm, "get_keep_resident", lambda: False)
