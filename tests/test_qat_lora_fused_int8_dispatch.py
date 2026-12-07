@@ -38,7 +38,7 @@ def _quantizer(monkeypatch, scheme):
     )
     try:
         model = _prepare_model_for_qat(model, scheme, lora_mode = "merged")
-    except (ImportError, NotImplementedError, RuntimeError) as exc:
+    except (ImportError, NotImplementedError) as exc:  # a RuntimeError is a setup regression
         pytest.skip(f"{scheme} QAT unavailable here: {exc}")
     layer = next(m for m in model.modules() if isinstance(m, peft.tuners.lora.Linear))
     wrapper = layer.get_base_layer().weight_fake_quantizer
@@ -72,3 +72,41 @@ def test_int8_recipes_take_the_fused_residual(scheme, group, monkeypatch):
     assert calls == [(group, True, 8, False), (group, True, 8, True)]
     monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", "0")
     assert qlm._fused_tail(torch.zeros(4, 64), W, quantizer) is None
+
+
+def test_symmetric_reciprocal_traces_in_one_graph():
+    pytest.importorskip("triton")
+    from unsloth.kernels import qat_int4
+
+    def f(x):
+        return x * qat_int4._symmetric_rcp(8) + qat_int4._symmetric_rcp(4)
+
+    torch._dynamo.reset()
+    with torch._dynamo.config.patch(capture_scalar_outputs = False):
+        explain = torch._dynamo.explain(f)(torch.randn(4))
+    torch._dynamo.reset()
+    assert explain.graph_break_count == 0 and explain.graph_count == 1
+    assert qat_int4._symmetric_rcp(8) == float(torch.tensor(1.0) / torch.tensor(127.5))
+
+
+def test_per_row_kernel_needs_two_columns_like_torchao(monkeypatch):
+    pytest.importorskip("triton")
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    from unsloth.kernels import qat_int4
+
+    monkeypatch.setattr(
+        qat_int4, "is_rocm_torch", lambda torch: False
+    )  # the NVIDIA shape predicate
+    with FakeTensorMode():
+        cases = {
+            cols: (
+                torch.empty(8, cols, device = "cuda"),
+                torch.empty(8, cols, device = "cuda", dtype = torch.float16),
+            )
+            for cols in (1, 2)
+        }
+    assert not qat_int4.supported(*cases[1], 0)
+    assert qat_int4.supported(*cases[2], 0)
+    monkeypatch.setattr(qat_int4, "is_rocm_torch", lambda torch: True)  # ROCm keeps the eager path
+    assert not qat_int4.supported(*cases[2], 0)

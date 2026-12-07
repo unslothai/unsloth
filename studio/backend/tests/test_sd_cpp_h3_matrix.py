@@ -63,6 +63,10 @@ def h3_host(monkeypatch, tmp_path):
     """Drive `_run_load_h3_native` on a chosen host with a chosen binary, recording downloads."""
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
+    from core.inference import video_minimax_h3
+
+    # Ample host RAM unless a test sets its own: the runner's real free RAM (3 GiB on macOS) must not decide routing.
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (256 << 30, 0))
 
     def _setup(
         *,

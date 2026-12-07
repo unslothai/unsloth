@@ -2457,6 +2457,10 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             **({"layout": layout} if layout is not None else {}),
         )
         _check_native_fsdp2_reduces_over_cp(self.model, manager)
+        if backend == "ulysses":
+            # Also covers context_parallel_size in the config alone (no UNSLOTH_CP_SIZE at import).
+            from .nccl_env import apply_ulysses_graph_register_env
+            apply_ulysses_graph_register_env(ulysses = True)
         _install_cp_router_aux(self, manager)
         self._context_parallel_manager = manager
         if "_unsloth_cp_bound_methods" not in self.__dict__:
@@ -3390,43 +3394,7 @@ def _check_same_prompts(prompts, manager) -> None:
         )
 
 
-# packed_seq_lengths: the segment boundaries of a packed row when no position_ids carry them.
-_BATCH_DIGEST_KEYS = (
-    "input_ids",
-    "labels",
-    "attention_mask",
-    "position_ids",
-    "token_type_ids",
-    "packed_seq_lengths",
-)
-_BATCH_DIGEST_MODALITY = ("pixel_", "image_", "video_", "audio_", "input_features", "aspect_ratio")
-
-
-def _batch_digest_keys(inputs):
-    if not hasattr(inputs, "get") or not hasattr(inputs, "keys"):
-        return []
-    return sorted(
-        key
-        for key in inputs.keys()
-        if isinstance(key, str)
-        and (key in _BATCH_DIGEST_KEYS or key.startswith(_BATCH_DIGEST_MODALITY))
-    )
-
-
-def batch_digest(inputs) -> str:
-    import hashlib
-
-    digest = hashlib.sha256()
-    for name in _batch_digest_keys(inputs):
-        tensor = inputs.get(name)
-        if isinstance(tensor, (list, tuple)) and all(isinstance(v, int) for v in tensor):
-            tensor = torch.tensor(tensor, dtype = torch.int64)
-        if isinstance(tensor, torch.Tensor):
-            digest.update(f"{name}:{tuple(tensor.shape)}:{tensor.dtype}".encode())
-            # A byte view hashes bf16 / fp16 pixels too (numpy has no bfloat16).
-            flat = tensor.detach().cpu().contiguous().reshape(-1)
-            digest.update(flat.view(torch.uint8).numpy().tobytes())
-    return digest.hexdigest()
+from .batch_digest import batch_digest
 
 
 def _check_same_batch(inputs, manager) -> None:
@@ -3681,6 +3649,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         ref_model = getattr(self, "ref_model", None)
         _check_cp_trainer(self, size, backend, [self.model, ref_model])
         manager = ContextParallelManager(size, backend)
+        # context_parallel_size in DPOConfig / GRPOConfig alone (no UNSLOTH_CP_SIZE at import), as for SFT.
+        from .nccl_env import apply_ulysses_graph_register_env
+
+        apply_ulysses_graph_register_env(ulysses = True)
         self._context_parallel_manager = manager
         if "_unsloth_cp_bound_methods" not in self.__dict__:
             _bind_instance_methods(self, cp_methods)

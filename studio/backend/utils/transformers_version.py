@@ -466,6 +466,11 @@ def gguf_training_transformers_ready() -> tuple[bool, str]:
     return True, TRANSFORMERS_GGUF_VERSION
 
 
+def _disable_hub_kernels() -> None:
+    # With the kernels pin, every load kernelizes and train() fetches Hub kernel code, which can 429.
+    os.environ.setdefault("USE_HUB_KERNELS", "NO")
+
+
 def _activate_latest_sidecar() -> None:
     pinned = latest_venv_pinned_version()
     if pinned is None or not _ensure_venv_t5_latest_exists():
@@ -473,6 +478,7 @@ def _activate_latest_sidecar() -> None:
             f"Cannot activate the latest-transformers sidecar: "
             f".venv_t5_latest missing or unpinned at {_VENV_T5_LATEST_DIR}"
         )
+    _disable_hub_kernels()
     if _VENV_T5_LATEST_DIR not in sys.path:
         sys.path.insert(0, _VENV_T5_LATEST_DIR)
     logger.info(
@@ -1292,6 +1298,17 @@ def _remote_code_min_version(cfg: dict | None) -> tuple[int, int, int] | None:
         return None
     # Patch releases keep remote-code APIs: 5.5.9 still fits the 5.5.4 default.
     return (v[0], v[1], 0)
+
+
+def config_maps_custom_config(cfg: dict | None) -> bool:
+    """Whether config.json or a sub-config maps AutoConfig (a tokenizer- or processor-only auto_map does not)."""
+    if not isinstance(cfg, dict):
+        return False
+    for level in (cfg, *(sub for sub in cfg.values() if isinstance(sub, dict))):
+        auto_map = level.get("auto_map")
+        if isinstance(auto_map, dict) and "AutoConfig" in auto_map:
+            return True
+    return False
 
 
 def _remote_code_tier(cfg: dict | None) -> str | None:
@@ -3340,19 +3357,23 @@ def _is_valid_version_string(version: str) -> bool:
     return isinstance(version, str) and re.fullmatch(_LATEST_VERSION_RE, version) is not None
 
 
-# Only plain recipe package specs may come from the on-disk pin; anything else is rebuilt.
-_PIN_SPEC_RE = re.compile(r"^[A-Za-z0-9_.-]+(==[A-Za-z0-9_.+-]+)?$")
-_PIN_ALLOWED_NAMES = frozenset(
+LATEST_SIDECAR_SHADOW_DEPS = frozenset(
     {
-        "transformers",
-        "huggingface_hub",
         "huggingface-hub",
-        "hf_xet",
         "hf-xet",
-        "tiktoken",
         "tokenizers",
         "safetensors",
+        "kernels",
+        "tomlkit",
+        "click",
+        "httpx2",
+        "httpcore2",
     }
+)
+
+_PIN_SPEC_RE = re.compile(r"^[A-Za-z0-9_.-]+(==[A-Za-z0-9_.+-]+)?$")
+_PIN_ALLOWED_NAMES = frozenset(
+    {"transformers", "huggingface_hub", "hf_xet", "tiktoken"} | LATEST_SIDECAR_SHADOW_DEPS
 )
 
 
@@ -4059,6 +4080,7 @@ def ensure_transformers_version(model_name: str) -> None:
         target_version = pinned
         venv_dir = _VENV_T5_LATEST_DIR
         ensure_fn = _ensure_venv_t5_latest_exists
+        _disable_hub_kernels()
     elif tier == "510":
         target_version = TRANSFORMERS_510_VERSION
         venv_dir = _VENV_T5_510_DIR

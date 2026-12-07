@@ -1081,6 +1081,18 @@ def _bitsandbytes_embedding_ids(model):
     return ids
 
 
+def _optimizer_label(optim_name, optimizer_cls):
+    """optim name + class name, lowercased; a class from bitsandbytes gets a "bnb" marker (priced as its state)."""
+    torchao = _state_size().torchao_layout_name(optimizer_cls)
+    if torchao is not None:
+        return torchao
+    cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
+    label = ((optim_name or "") + " " + cls_name).lower()
+    if str(getattr(optimizer_cls, "__module__", "") or "").startswith("bitsandbytes"):
+        label += " bnb"
+    return label
+
+
 def _state_bytes(
     optim_name,
     optimizer_cls,
@@ -1091,17 +1103,25 @@ def _state_bytes(
     options = None,
 ):
     """GPU bytes the optimizer state takes for `params` (paged state can live in host RAM: counted as 0)."""
-    name = (optim_name or "").lower()
-    cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
-    label = (name + " " + cls_name).lower()
-    if "paged" in label:
-        # Paged state lives in managed memory; bitsandbytes keeps tensors under 1e5 elements on the device.
-        return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
+    label = _optimizer_label(optim_name, optimizer_cls)
     if "lomo" in label or "sgd" in label or "adafactor" in label:
         return 0
+    state_size = _state_size()
+    if state_size.bnb_layout(label) is not None:
+        return state_size.total_state_bytes(
+            label, params, model, args, world, options, paged_on_host = True
+        )
+    if "paged" in label:
+        return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
     # Unsloth Muon / 4-bit AdamW and torchao low-bit AdamW: their own state layouts (optimizers/state_size.py).
-    total_state_bytes = _state_size().total_state_bytes
-    for known in ("muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"):
+    total_state_bytes = state_size.total_state_bytes
+    for known in (
+        "muon",
+        "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        "adamw_torch_4bit",
+        "adamw_torch_fp8",
+    ):
         if known in label or (known == "muon" and "unslothmuon" in label):
             return total_state_bytes(known, params, model, args, world, options)
     if "adamw4bit" in label:  # AdamW4bit / AdamW4bitFromTrainer passed as optimizer_cls
@@ -1116,8 +1136,6 @@ def _state_bytes(
             else:
                 total += n * 2 + (n // 256 + 1) * 8
         return total
-    if "lion" in label:
-        return sum(p.numel() * p.element_size() for p in params)
     if "bnb" in label or "32bit" in label:
         return sum(p.numel() * 8 for p in params)
     if "adam" in label:
@@ -1165,15 +1183,18 @@ def _activation_bytes(model, seq, batch):
 
 
 def _loop_layer_ids(model):
-    """Decoder layers a looped model (a text config with loop_config.num_passes > 1, as Inkling-2) runs again."""
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     loop = getattr(text, "loop_config", None)
     if isinstance(loop, dict):
         passes, start, end = loop.get("num_passes", 1), loop.get("core_start"), loop.get("core_end")
-    else:
+    elif loop is not None:
         passes = getattr(loop, "num_passes", 1)
         start, end = getattr(loop, "core_start", None), getattr(loop, "core_end", None)
+    else:
+        passes = getattr(text, "loop_num_passes", 1)
+        start = getattr(text, "loop_layer_index_start", None)
+        end = getattr(text, "loop_layer_index_end", None)
     try:
         if int(passes or 1) <= 1 or start is None or end is None:
             return set()
@@ -1245,22 +1266,26 @@ def plan_auto_fit(
     states = (
         _state_bytes(optim_name, optimizer_cls, params, model, priced_args, world, options) // world
     )
-    label = (optim_name + " " + getattr(optimizer_cls, "__name__", "")).lower()
+    label = _optimizer_label(optim_name, optimizer_cls)
     # Measured on Llama-3.2-3B and Qwen3-0.6B / Qwen3-4B full finetuning (adamw_8bit, Unsloth checkpointing):
     # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
     # bfloat16 one-pass kernel) also holds a moment-sized temporary over the whole tensor list.
+    # bitsandbytes steps weight by weight, so any layout it prices (ademamix, lion_32bit) has no foreach temporary.
+    bnb = _state_size().bnb_layout(label) is not None
     per_weight = (
-        "8bit" in label
+        bnb
+        or "8bit" in label
         or "bnb" in label
         or "paged" in label
         or "fused" in label
         or "4bit" in label
+        or "fp8" in label  # torchao low-bit Adam steps weight by weight
         or "muon" in label
         or _sr_on(params)
     )
     step_temp = 0 if per_weight else states // 2
     if "muon" in label:
-        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options)
+        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options, world)
     # In backward: the batch of ready gradients being stepped (at most the largest weight's size) and the
     # gradient that arrived while it waited. A multi-tensor update without a one-pass kernel (torch foreach
     # AdamW on float32 weights, or with stochastic rounding off) also holds a moment-sized temporary over that
@@ -1381,11 +1406,13 @@ def _cpu_step_host_bytes(model, owned = None):
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
     numel = sum(p.numel() for p in owned)
     try:
-        from .cpu_offload_step import _moment_dtype, _zoo_sr
-        moments = 8 if _moment_dtype(_zoo_sr(), numel) == torch.float32 else 4
+        from .cpu_offload_step import _moment_dtype, _slot_dtype, _zoo_sr, moment_bytes
+        dtype = _moment_dtype(_zoo_sr(), numel)
+        # per weight: 4-bit falls back to 8-bit on a weight not a whole number of its blocks
+        moments = sum(p.numel() * moment_bytes(_slot_dtype(p.shape, dtype)) for p in owned)
     except Exception:
-        moments = 4
-    return numel * (4 + moments)
+        moments = 4 * numel
+    return int(numel * 4 + moments)
 
 
 def _cpu_step_tier(
@@ -2032,7 +2059,7 @@ _BUFFER_COPY_BYTES = 256 << 20
 
 
 def _snapshot_buffers(model):
-    """(module, name, buffer, version, copy) for every buffer: a forward can update buffers in place (BatchNorm's
+    """Snapshot buffers and their RoPE cache metadata: a forward can update buffers in place (BatchNorm's
     running statistics) or rebind them. Inference tensors are skipped: they cannot be updated in place. Copies are kept up to _BUFFER_COPY_BYTES in total (LLM buffers are a few
     MB: rotary frequencies, masks)."""
     out, budget = [], _BUFFER_COPY_BYTES
@@ -2051,14 +2078,25 @@ def _snapshot_buffers(model):
             if version is not None and nbytes <= budget:
                 copy = buffer.detach().clone()
                 budget -= nbytes
-            out.append((module, name, buffer, version, copy))
+            cache = {}
+            if name == "inv_freq" or name.endswith("_inv_freq"):
+                # RoPE growth/reset changes inv_freq and the attrs that gate its rebuild.
+                prefix = name[: -len("inv_freq")]
+                for attr in {
+                    "max_seq_len_cached",
+                    "attention_scaling",
+                    f"{prefix}max_seq_len_cached",
+                    f"{prefix}attention_scaling",
+                }:
+                    cache[attr] = (hasattr(module, attr), getattr(module, attr, None))
+            out.append((module, name, buffer, version, copy, cache))
     return out
 
 
 def _restore_buffers(saved):
     """Put every buffer back as it was. False when one changed in place without a copy to restore it from."""
     complete = True
-    for module, name, buffer, version, copy in saved:
+    for module, name, buffer, version, copy, cache in saved:
         if module._buffers.get(name) is not buffer:
             module._buffers[name] = buffer
         if copy is not None:
@@ -2067,6 +2105,11 @@ def _restore_buffers(saved):
                 buffer.copy_(copy)
         elif version is not None and buffer._version != version:
             complete = False
+        for attr, (existed, value) in cache.items():
+            if existed:
+                setattr(module, attr, value)
+            elif hasattr(module, attr):
+                delattr(module, attr)
     return complete
 
 
