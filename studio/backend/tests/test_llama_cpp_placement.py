@@ -1500,14 +1500,24 @@ def test_auto_drops_a_sidecar_that_leaves_a_spilled_moe_few_experts(tmp_path):
     assert backend.mtp_draft_path == str(sidecar)
 
 
-def test_auto_keeps_a_sidecar_when_a_spilled_moe_keeps_most_experts(tmp_path):
-    """A shallow spill keeps most experts on the GPU, where DSpark still wins."""
+def test_auto_drops_a_sidecar_on_a_shallow_spill_too(tmp_path):
+    """#21204: UD-IQ3_XXS keeping 86% of its experts decoded 0.44x of off with DSpark on an L4."""
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 16 * 1024)
 
     result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
 
     cmd = result["cmd"]
     assert cmd[cmd.index("--fit") + 1] == "on"
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_a_target_that_fits_keeps_its_sidecar(tmp_path):
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 24 * 1024)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
     assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
     assert backend.spec_fallback_reason is None
 
@@ -1586,6 +1596,7 @@ def test_the_share_is_bounded_at_the_micro_batch_set_before_the_check(
     tmp_path, monkeypatch, how, dropped
 ):
     """At 14 GB the experts look resident enough at 512 and not at a user-set 2048."""
+    monkeypatch.setattr(llama_cpp_module, "_SIDECAR_SPILL_MIN_RESIDENT_SHARE", 0.65)
     mib = 1024 * 1024
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
     # A compute buffer of 1 MiB per micro-batch row: 0.5 GB at 512, 2 GB at 2048.
@@ -8191,8 +8202,11 @@ def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
 
 
 @pytest.mark.parametrize("cache_type_kv,keeps", [(None, True), ("f16", False)])
-def test_the_spill_share_is_priced_at_the_auto_kv_step_type(tmp_path, cache_type_kv, keeps):
+def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
+    tmp_path, monkeypatch, cache_type_kv, keeps
+):
     """Auto may step f16 KV to q8_0 after the check; a user-set type is never stepped."""
+    monkeypatch.setattr(llama_cpp_module, "_SIDECAR_SPILL_MIN_RESIDENT_SHARE", 0.65)
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
     backend._estimate_kv_cache_bytes = lambda ctx, kv = None, *a, **k: int(
         (2 if (kv or "f16") == "q8_0" else 4) * 1024**3
