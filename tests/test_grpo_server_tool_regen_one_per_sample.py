@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import ast
-import inspect
 import re
 import textwrap
 from pathlib import Path
@@ -142,11 +141,19 @@ def test_rewrite_matches_the_installed_trl():
     import trl
 
     rewrite = _rewrite()
-    cls = trl_grpo.GRPOTrainer
-    if not hasattr(cls, "_tool_call_loop"):
+    # Read TRL's file: importing unsloth swaps in an already rewritten GRPOTrainer.
+    source = Path(trl_grpo.__file__).read_text(encoding = "utf-8")
+    cls = next(
+        n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "GRPOTrainer"
+    )
+    methods = {
+        n.name: textwrap.dedent(ast.get_source_segment(source, n, padded = True))
+        for n in cls.body
+        if isinstance(n, ast.FunctionDef)
+    }
+    if "_tool_call_loop" not in methods:
         pytest.skip(reason = "This TRL release has no GRPO tool loop to inspect")
-    single = textwrap.dedent(inspect.getsource(cls._generate_single_turn))
-    loop = textwrap.dedent(inspect.getsource(cls._tool_call_loop))
+    single, loop = methods["_generate_single_turn"], methods["_tool_call_loop"]
     affected = Version("0.26.0") <= Version(trl.__version__) < Version("1.14.1")
     assert (rewrite("_generate_single_turn", single) != single) == affected
     assert (rewrite("_tool_call_loop", loop) != loop) == affected
