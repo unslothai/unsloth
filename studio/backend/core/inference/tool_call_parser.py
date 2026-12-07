@@ -196,17 +196,23 @@ NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 
 # A "?" closed by a quote, backtick or bracket is a query the model is about to run, not a question to the user.
 _ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
+_SENTENCE_END = re.compile(r"[.!?。！？\n]")
+# A closing sentence that plans a lookup ("Let me search for: why 502?") names its query, not a question to the user.
+_LOOKUP_VERB = re.compile(r"(?i)\b(?:search|look(?:ing)?\s+up|google|query|browse|check)\b")
 
 
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
-    return (
-        0 < len(stripped) < REPROMPT_MAX_CHARS
-        # A nudge would answer the question for the user, and the model takes it as a yes (#21660).
-        # A question left in private reasoning reached no one, so that stall is still nudged.
-        and not (shown and _ENDS_WITH_QUESTION.search(stripped))
-        and INTENT_SIGNAL.search(stripped) is not None
-    )
+    if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
+        return False
+    # A nudge would answer the question for the user, and the model takes it as a yes (#21660).
+    # A question left in private reasoning reached no one, so that stall is still nudged.
+    question = _ENDS_WITH_QUESTION.search(stripped) if shown else None
+    if question is not None:
+        last = _SENTENCE_END.split(stripped[: question.start()])[-1]
+        if not (INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last)):
+            return False
+    return INTENT_SIGNAL.search(stripped) is not None
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.

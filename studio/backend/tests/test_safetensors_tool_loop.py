@@ -3451,6 +3451,8 @@ class TestGGUFSafetensorsHealingParity:
             "I'll update the compose file. _Should I?_",
             "I'll edit it now, ok？",
             "I'll edit the stacks. Proceed?   \n",
+            "Let me search for that. What's the best query to use?",
+            "I'll search the docs next. Want me to go ahead?",
         ):
             assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
             assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
@@ -3464,6 +3466,8 @@ class TestGGUFSafetensorsHealingParity:
             'Let me search for "how do I fix docker port binding?"',
             "I'll look up `why does nginx return 502?`",
             "I'll run the query (SELECT * FROM t WHERE x = ?)",
+            "Let me search for: how do I fix docker port binding?",
+            "I'll look up what the latest Python version is?",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 
