@@ -109,4 +109,11 @@ test("the quant chip ellipsizes long labels and shows the full label on hover", 
     /title=\{label\}[\s\S]{0,600}<span className="cap-centered min-w-0 truncate">\{label\}<\/span>/,
   );
   assert.match(pickers, /title=\{quantChip\}[\s\S]{0,600}truncate/);
+  const composer = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    composer,
+    /function QuantPill[\s\S]{0,120}title=\{quant\}[\s\S]{0,500}\{ggufQuantChipLabel\(quant\)\}/,
+  );
 });

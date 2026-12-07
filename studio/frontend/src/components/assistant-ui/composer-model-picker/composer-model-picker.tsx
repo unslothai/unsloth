@@ -89,6 +89,7 @@ import {
   AUDIO_CATALOG,
   ConnectedModelInfoDialog,
   ConnectedModelSettingsDialog,
+  ggufQuantChipLabel,
   type LoraModelOption,
   type ModelConfigFocus,
   ModelConfigPage,
@@ -1025,8 +1026,13 @@ const NPU_QUANT = "Q4NX";
 
 function QuantPill({ quant }: { quant: string }) {
   return (
-    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center overflow-hidden rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
-      <span className="cap-centered min-w-0 truncate">{quant}</span>
+    <span
+      title={quant}
+      className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center overflow-hidden rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted"
+    >
+      <span className="cap-centered min-w-0 truncate">
+        {ggufQuantChipLabel(quant)}
+      </span>
     </span>
   );
 }
