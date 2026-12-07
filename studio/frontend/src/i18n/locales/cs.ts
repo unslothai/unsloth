@@ -838,8 +838,6 @@ export const cs = {
       "Příkaz byl zkopírován. Spusťte ho v terminálu na počítači, na kterém běží Unsloth, a potom přepněte na úroveň Vysoká.",
     ownerOnly:
       "Nainstalovat ho může pouze vlastník, a to z počítače, na kterém běží Unsloth.",
-    windowsNote:
-      "Po každém restartu vyžaduje krok s oprávněním správce. MXC je jen ve verzi preview a nepředstavuje bezpečnostní hranici.",
     running:
       "Probíhá nastavení. Na počítači, na kterém běží Unsloth, potvrďte výzvu k zadání hesla nebo k udělení oprávnění správce…",
     succeeded:

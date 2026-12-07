@@ -1280,6 +1280,57 @@ def _vocabulary_of(tokenizer) -> Optional[list]:
     return _tokenizer_strings(inner)
 
 
+_RENDERER_PROBE_TURN = ({"role": "user", "content": "hi"},)
+_RENDERER_PROBE_HISTORY = (
+    {"role": "user", "content": "hi"},
+    {"role": "assistant", "content": "a", "reasoning_content": "r"},
+    {"role": "user", "content": "again"},
+)
+
+
+def renderer_reasoning_flags(target) -> Optional[dict]:
+    """detect_reasoning_flags for a renderer with no template text, found by rendering since its
+    signature may be ``**kwargs``; None when enable_thinking changes nothing."""
+    from core.inference.llama_cpp import _REASONING_EFFORT_SCALE, detect_reasoning_flags
+
+    def render(messages = _RENDERER_PROBE_TURN, **kwargs):
+        try:
+            out = target.apply_chat_template(
+                [dict(m) for m in messages], tokenize = False, add_generation_prompt = True, **kwargs
+            )
+        except Exception:
+            return None
+        return out if isinstance(out, str) else None
+
+    on = render(enable_thinking = True)
+    off = render(enable_thinking = False)
+    if on is None or off is None or on == off:
+        return None
+    flags = dict(detect_reasoning_flags(None), supports_reasoning = True)
+    accepted = {
+        level: out
+        for level in _REASONING_EFFORT_SCALE
+        if level != "none"
+        and (out := render(enable_thinking = True, reasoning_effort = level)) is not None
+    }
+    # A renderer that accepts any string never told us which levels it supports.
+    checks_level = render(enable_thinking = True, reasoning_effort = "not-a-level") is None
+    if checks_level and len(set(accepted.values())) > 1:
+        flags["reasoning_style"] = "enable_thinking_effort"
+        flags["reasoning_effort_levels"] = list(accepted)
+        flags["reasoning_effort_default"] = next(
+            (level for level, out in accepted.items() if out == on), None
+        )
+    kept = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = True)
+    dropped = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = False)
+    if kept is not None and dropped is not None and kept != dropped:
+        flags["supports_preserve_thinking"] = True
+        flags["preserve_thinking_default"] = (
+            render(_RENDERER_PROBE_HISTORY, enable_thinking = True) == kept
+        )
+    return flags
+
+
 def mapped_chat_template(model_info: dict, active_model_name):
     """Resolved on a copy, since get_chat_template mutates the tokenizer and other requests render it."""
     if not isinstance(model_info, dict):

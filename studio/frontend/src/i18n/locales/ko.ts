@@ -760,7 +760,6 @@ export const ko = {
     copyFailed: "명령을 복사하지 못했습니다",
     copiedRunIt: "명령을 복사했습니다. Unsloth가 실행 중인 컴퓨터의 터미널에서 실행한 뒤 높음으로 전환하세요.",
     ownerOnly: "Unsloth가 실행 중인 컴퓨터에서 소유자만 설치할 수 있습니다.",
-    windowsNote: "재시작할 때마다 관리자 단계가 필요합니다. MXC는 미리 보기이며 보안 경계가 아닙니다.",
     running: "설정 중입니다. Unsloth가 실행 중인 컴퓨터에서 암호 또는 관리자 확인을 승인하세요…",
     succeeded: "OS 샌드박스가 준비되었습니다. 샌드박스 높음이 켜졌습니다.",
     stillUnavailable: "설정은 끝났지만 OS 샌드박스가 아직 검사를 통과하지 못했습니다.",

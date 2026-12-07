@@ -760,7 +760,6 @@ export const ptBR = {
     copyFailed: "Não foi possível copiar o comando",
     copiedRunIt: "Comando copiado. Execute-o em um terminal no computador onde o Unsloth roda e mude para Alto.",
     ownerOnly: "Somente o proprietário pode instalar, a partir do computador onde o Unsloth roda.",
-    windowsNote: "Precisa de uma etapa de administrador após cada reinício. O MXC é uma prévia, não uma barreira de segurança.",
     running: "Configurando. Aprove o pedido de senha ou de administrador no computador onde o Unsloth roda…",
     succeeded: "O sandbox do sistema está pronto. Sandbox Alto está ativado.",
     stillUnavailable: "A configuração terminou, mas o sandbox do sistema ainda não passa na verificação.",

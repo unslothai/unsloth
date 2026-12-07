@@ -51,6 +51,7 @@ from .float8_training import (
     resolve_float8_training,
     resolve_fp8_lora,
     int8_lora_from_env,
+    fp8_checkpoint_kept_for_int8,
 )
 from .mistral_format import (
     MistralFormatRedirect,
@@ -1783,6 +1784,7 @@ class FastLanguageModel(FastLlamaModel):
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
+        fp8_kept_for_int8 = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
                 model_name,
@@ -1843,6 +1845,10 @@ class FastLanguageModel(FastLlamaModel):
                     fast_inference = fast_inference,
                     full_finetuning = full_finetuning,
                     fp8_lora = fp8_lora,
+                    dtype = dtype,
+                    device_map = device_map,
+                    cache_dir = kwargs.get("cache_dir", None),
+                    local_files_only = kwargs.get("local_files_only", False),
                 )
             ):
                 print(
@@ -1850,6 +1856,7 @@ class FastLanguageModel(FastLlamaModel):
                     f"`{new_model_name}`: the int8 LoRA base converts it layer by layer."
                 )
                 new_model_name = old_model_name
+                fp8_kept_for_int8 = True
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:
@@ -2541,6 +2548,8 @@ class FastLanguageModel(FastLlamaModel):
             fp8_lora = int8_lora_from_env(
                 model, qat_scheme = qat_scheme, fast_inference = fast_inference
             )
+        if fp8_kept_for_int8:
+            model = fp8_checkpoint_kept_for_int8(model, fp8_lora)
         model = mark_fp8_lora(model, fp8_lora)
         from .moe_router_aux import install_statistics_load_balancing_loss
 
@@ -2887,6 +2896,7 @@ class FastModel(FastBaseModel):
         device_map = inkling2_default_load_device_map(device_map)
         old_model_name = model_name
         fp8_mode = None
+        fp8_kept_for_int8 = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
                 model_name,
@@ -2945,6 +2955,10 @@ class FastModel(FastBaseModel):
                     fast_inference = fast_inference,
                     full_finetuning = full_finetuning,
                     fp8_lora = fp8_lora,
+                    dtype = dtype,
+                    device_map = device_map,
+                    cache_dir = kwargs.get("cache_dir", None),
+                    local_files_only = kwargs.get("local_files_only", False),
                 )
             ):
                 print(
@@ -2952,6 +2966,7 @@ class FastModel(FastBaseModel):
                     f"`{new_model_name}`: the int8 LoRA base converts it layer by layer."
                 )
                 new_model_name = old_model_name
+                fp8_kept_for_int8 = True
             model_name = new_model_name
             # If the mapper resolved to a pre-quantized FP8 model, disable on-the-fly quantization to avoid quantizing twice.
             if load_in_fp8 != False and new_model_name != old_model_name:
@@ -4263,6 +4278,8 @@ class FastModel(FastBaseModel):
                 qat_scheme = qat_scheme,
                 fast_inference = fast_inference,
             )
+        if fp8_kept_for_int8:
+            model = fp8_checkpoint_kept_for_int8(model, fp8_lora)
         model = mark_fp8_lora(model, fp8_lora)
         from .moe_router_aux import install_statistics_load_balancing_loss
 
