@@ -30,7 +30,6 @@ export interface ExternalProviderConfig {
   baseUrl: string;
   apiType?: ProviderApiType;
   reasoningConfig?: CustomReasoningConfig;
-  /** Custom only: ask the endpoint for streamed usage (stream_options.include_usage). */
   requestUsage?: boolean;
   decisionsOnly?: boolean;
   models: string[];

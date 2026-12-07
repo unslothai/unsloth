@@ -52,7 +52,7 @@ _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
 CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
 
-# custom may reject include_usage (opt-in: request_usage); OpenAI Responses returns usage without it; listed streams need it.
+# Custom may reject include_usage, so it is left out (request_usage opts in).
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
     {
         "vllm",
@@ -134,7 +134,6 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
 
 
 def _listed_window(entry: dict[str, Any]) -> Optional[int]:
-    # Hosted gateways' catalogue keys (OpenRouter-style, Mistral max_context_length).
     top = entry.get("top_provider")
     return (
         _positive_int(entry.get("context_length"))

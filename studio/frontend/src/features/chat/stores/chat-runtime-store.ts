@@ -3225,7 +3225,6 @@ type ChatRuntimeStore = {
   pendingImageEditReference: PendingImageEditReference | null;
   contextUsage: ContextUsageSnapshot | null;
   contextUsageByThreadId: Record<string, ContextUsageSnapshot>;
-  // Server-reported API model windows by checkpoint; session-only.
   externalContextWindows: Record<string, number>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;

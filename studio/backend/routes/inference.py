@@ -32536,7 +32536,7 @@ async def _proxy_to_external_provider(
         or payload.provider_reasoning_config is not None
         or payload.provider_request_usage
     ):
-        # Legacy explicit-key requests retain editable routing; reasoning and usage opt-ins use the saved contract.
+        # Explicit-key requests keep editable routing; opt-ins use the saved contract.
         config = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
         if config is None:
             raise HTTPException(
@@ -33308,7 +33308,6 @@ async def _proxy_to_external_provider(
                 }
             )
 
-    # The meter's total for a server the frontend catalogue does not know; read only with auto-compact on.
     _meter_window = None
     if (
         managed is None

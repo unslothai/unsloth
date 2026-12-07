@@ -3368,7 +3368,6 @@ export function ChatPage({
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
   );
-  // A cloud model's window: the one the server reported, else the catalogue's.
   const cloudContextWindow = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection || !activeExternalProviderType) return null;

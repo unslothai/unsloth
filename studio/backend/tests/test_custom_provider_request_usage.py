@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Custom endpoints get stream_options.include_usage only when the connection opts in (request_usage)."""
-
 import asyncio
 import json
 
@@ -12,7 +10,6 @@ import pytest
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient, _listed_window
 
-# The final chunk Inception's /v1/chat/completions sends when include_usage is set.
 _INCEPTION_SSE = (
     'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,'
     '"delta":{"role":"assistant","content":"Hi"},"finish_reason":null}]}\n\n'
@@ -119,7 +116,6 @@ def test_listed_window_fields(entry, window):
 
 
 def test_a_gateway_listed_window_does_not_turn_on_include_usage(monkeypatch):
-    # Mistral lists max_context_length and rejects stream_options.
     async def models_payload(self, timeout):
         return None, [{"id": "m", "max_context_length": 32768}]
 
@@ -207,7 +203,6 @@ def test_the_served_window_reaches_the_ui_meter(monkeypatch):
 
 
 def test_no_served_window_read_without_auto_compact(monkeypatch):
-    # the meter asks the server only under the same opt-in as compaction
     assert _window_frames(_route_chunks(monkeypatch, 260000, ui_events = True)) == []
 
 
