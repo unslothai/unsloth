@@ -549,6 +549,35 @@ def test_dilated_tree_conv_matches_per_row_conv():
             torch.testing.assert_close(out[..., a:b], ref(row)[..., pb - pa :], rtol = 0, atol = 1e-12)
 
 
+def _swap_ple_conv_class(
+    model,
+    name,
+    base = torch.nn.Conv1d,
+):
+    cls = type(name, (base,), {"forward": lambda self, x: base.forward(self, x)})
+    plas = [m for m in model.modules() if type(m).__name__ in pghf._PLE_FAMILIES]
+    assert plas
+    for m in plas:
+        m.conv1d.__class__ = cls
+    return model
+
+
+def test_zoo_dilated_conv_subclass_keeps_qwen4_on(exact_ops):
+    # unsloth_zoo turns the PLE conv into UnslothDilatedDepthwiseConv1d on CUDA; the gate must still pass.
+    model = _swap_ple_conv_class(_model("qwen4_moe"), "UnslothDilatedDepthwiseConv1d")
+    assert pg.prefix_seg_info_applied(model) is True
+    groups = _groups(seed = 3, spec = SPECS[0])
+    _use_dense(exact_ops, groups)
+    worst_lp, worst_grad, _ = _parity(model, groups)
+    assert worst_lp < 1e-10
+    assert worst_grad < 1e-10
+
+
+def test_unknown_ple_conv_subclass_keeps_qwen4_off():
+    model = _swap_ple_conv_class(_model("qwen4_moe"), "SomeOtherConv1d")
+    assert pg.prefix_seg_info_applied(model) is False
+
+
 def test_kill_switch_keeps_qwen4_off(monkeypatch):
     monkeypatch.setenv(pghf.GDN_ENV, "0")
     assert pg.prefix_seg_info_applied(_model("qwen4_moe")) is False

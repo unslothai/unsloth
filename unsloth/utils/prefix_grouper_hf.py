@@ -595,10 +595,23 @@ def _gdn_tree_post_hook(module, args, kwargs, output):
     return None
 
 
+# unsloth_zoo swaps the PLE conv's class for this Conv1d subclass on CUDA (a compile-only forward); the tree path
+# never calls the conv's forward, only its weight, bias and dilation, so it is the same layer here.
+_PLE_CONV_SUBCLASSES = frozenset(("UnslothDilatedDepthwiseConv1d",))
+
+
+def _plain_ple_conv(conv) -> bool:
+    cls = type(conv)
+    if cls is torch.nn.Conv1d:
+        return True
+    return cls.__name__ in _PLE_CONV_SUBCLASSES and cls.__bases__ == (torch.nn.Conv1d,)
+
+
 def _ple_ok(module) -> bool:
     conv, embedding = getattr(module, "conv1d", None), getattr(module, "ple_embedding", None)
     return (
-        type(conv) is torch.nn.Conv1d
+        _plain_ple_conv(conv)
+        and conv.padding_mode == "zeros"
         and conv.groups == conv.in_channels == conv.out_channels
         and conv.weight.shape[1] == 1
         and tuple(conv.stride) == (1,)
