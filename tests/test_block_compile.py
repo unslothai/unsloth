@@ -1858,10 +1858,13 @@ def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
     mod = _load()
 
     class Gemma4TextAttention:
-        head_dim, is_sliding = 512, False
+        head_dim, is_sliding, is_causal = 512, False, True
 
     layer = types.SimpleNamespace(self_attn = Gemma4TextAttention())
     hidden = torch.zeros(2, 12, 8)
+    rebuilt = torch.ones(2, 1, 12, 12, dtype = torch.bool).tril()
+    setattr(rebuilt, mod._PLAIN_CAUSAL_ATTR, False)
+    setattr(rebuilt, mod._MATERIALISED_ATTR, True)
     mask = torch.ones(2, 1, 12, 12, dtype = torch.bool).tril()
     setattr(mask, mod._PLAIN_CAUSAL_ATTR, False)
     kwargs = {"attention_mask": mask}
@@ -1871,10 +1874,19 @@ def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
         _is_capturing = lambda device: False,
         intervals_from_mask = lambda mask, batch, length, _rows: (
             torch.zeros(batch, length, dtype = torch.int32),
-            mask[:, 0].sum(-1) - 1,
+            mask[:, 0].sum(-1, dtype = torch.int32) - 1,
+        ),
+        _dense_intervals = lambda batch, length, causal, device: (
+            torch.zeros(batch, length, dtype = torch.int32),
+            torch.arange(length, dtype = torch.int32).expand(batch, length).contiguous(),
         ),
     )
     monkeypatch.setitem(sys.modules, mod._LH_MODULE, kernel)
+    # A rebuilt (unpadded) mask takes causal bounds only once a real mask of the layer had intervals.
+    assert (
+        mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})["attention_mask"]
+        is rebuilt
+    )
     from torch._dynamo.testing import CompileCounter
 
     counter = CompileCounter()
@@ -1886,10 +1898,23 @@ def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
         prepared = mod._global_interval_mask(layer, hidden, kwargs)["attention_mask"]
         assert prepared.data_ptr() == mask.data_ptr()
         assert not hasattr(mask, "_unsloth_block_intervals")
-        torch.testing.assert_close(read_bounds(prepared), mask[:, 0].sum(-1))
+        torch.testing.assert_close(read_bounds(prepared), mask[:, 0].sum(-1, dtype = torch.int32))
     assert counter.frame_count == 1
+    prepared = mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})[
+        "attention_mask"
+    ]
+    torch.testing.assert_close(
+        read_bounds(prepared), torch.arange(1, 13).expand(2, 12).to(torch.int32)
+    )
+    assert counter.frame_count == 1
+    packed = {**kwargs, "packed_seq_lengths": torch.tensor([6, 6])}
+    assert mod._global_interval_mask(layer, hidden, packed) is packed
     monkeypatch.setattr(kernel, "intervals_from_mask", lambda *args, **kwargs: None)
     assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    assert (
+        mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})["attention_mask"]
+        is rebuilt
+    )
 
 
 def _sliding_layer(window = 64, head_dim = 256):

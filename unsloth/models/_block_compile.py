@@ -2988,6 +2988,9 @@ def _sliding_window(layer):
 
 
 _INTERVALS_ATTR = "_unsloth_block_intervals"
+# Whether the layer's last real mask got intervals: a rebuilt mask (its unpadded stand-in) then
+# takes the causal bounds, keeping the graph its flags were settled to.
+_INTERVALS_SEEN = "_unsloth_block_intervals_seen"
 
 
 def _block_intervals(kwargs):
@@ -3005,9 +3008,15 @@ def _global_interval_mask(layer, hidden_states, kwargs):
         or not type(attn).__name__.startswith("Gemma4")
         or getattr(attn, "head_dim", None) != 512
         or getattr(attn, "is_sliding", True)
-        or getattr(mask, _MATERIALISED_ATTR, False)
         or mask.requires_grad
         or mask.is_inference()
+        # Packed rows reach the kernel through cu_seqlens; a view would also miss its per-step cache.
+        or _packed_kwargs(kwargs)
+    ):
+        return kwargs
+    materialised = getattr(mask, _MATERIALISED_ATTR, False)
+    if materialised and not (
+        layer.__dict__.get(_INTERVALS_SEEN, False) and _layer_is_causal(layer) is True
     ):
         return kwargs
     lh = sys.modules.get(_LH_MODULE)
@@ -3019,11 +3028,15 @@ def _global_interval_mask(layer, hidden_states, kwargs):
     ):
         return kwargs
     batch, length = hidden_states.shape[:2]
-    rows = max(1, min(1024, (1 << 24) // max(1, mask.shape[0] * length)))
-    try:
-        intervals = lh.intervals_from_mask(mask, batch, length, _rows = rows)
-    except torch.cuda.OutOfMemoryError:
-        return kwargs
+    if materialised:
+        intervals = lh._dense_intervals(batch, length, True, hidden_states.device)
+    else:
+        rows = max(1, min(1024, (1 << 24) // max(1, mask.shape[0] * length)))
+        try:
+            intervals = lh.intervals_from_mask(mask, batch, length, _rows = rows)
+        except torch.cuda.OutOfMemoryError:
+            return kwargs
+        layer.__dict__[_INTERVALS_SEEN] = intervals is not None
     if intervals is None:
         return kwargs
     prepared = mask.view_as(mask)
