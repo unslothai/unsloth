@@ -850,6 +850,9 @@ def test_a_failed_replacement_puts_the_serving_connector_back(monkeypatch):
         assert cloudflare_tunnel.get_studio_tunnel_status()["state"] == "online"
         assert cloudflare_tunnel.get_studio_tunnel_status()["url"] == old.url
         assert closed == []
+        assert cloudflare_tunnel.get_studio_tunnel_status()["error"] == (
+            "cloudflared did not produce a URL"
+        )
     finally:
         cloudflare_tunnel._active_tunnel = saved["active"]
         cloudflare_tunnel._tunnel_state = saved["state"]

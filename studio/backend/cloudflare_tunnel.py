@@ -1056,6 +1056,7 @@ def _restore_displaced_tunnel(tunnel) -> None:
             return
         _detached_tunnels.remove(tunnel)
         url = getattr(tunnel, "url", None)
+        failure = _tunnel_error
         # "online" with its URL still published: the start refused before touching the state
         untouched = _tunnel_state == "online" and _tunnel_url == url
         if (
@@ -1073,6 +1074,9 @@ def _restore_displaced_tunnel(tunnel) -> None:
             else:
                 _set_online_locked(url)
                 restored = True
+            if restored and failure:
+                # keep why the replacement failed, else the card silently shows the old URL
+                _tunnel_error = failure
             if not restored:
                 _active_tunnel = None
                 if untouched:
