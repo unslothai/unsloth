@@ -725,3 +725,52 @@ def test_compact_survives_a_server_that_refuses_the_recall_tool(
     turns = [m for m in resent["messages"] if m["role"] != "system"]
     assert len(turns) < len(chat) - 1
     assert not [c for c in chunks if "error" in c]
+
+
+def test_a_replayed_checkpoint_recalls_inline_when_the_server_refuses_the_tool(
+    rag_home, rag_conn, stub_embeddings, _tool_loop_runs
+):
+    thread = "thread-evict-replay-refused-tools"
+    chat = _recall_chat(thread)
+    chunks, _, _ = _bodies(
+        _SummarisingHandler,
+        messages = chat,
+        thread_id = thread,
+        compact_context = True,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 200_000,
+        context_window = 256_000,
+        **_EVICT,
+    )
+    [truncation] = _truncations(chunks)
+    count = len(chat) - 1
+    studio_db.upsert_chat_message(
+        {
+            "id": f"{thread}-{count}",
+            "threadId": thread,
+            "role": "assistant",
+            "content": [{"type": "text", "text": "ok"}],
+            "metadata": {"custom": {"contextTruncation": truncation}},
+            "createdAt": count + 2,
+        }
+    )
+    later = [
+        *chat,
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "What was the phone number on that cardiology report?"},
+    ]
+    chunks, _, chats = _bodies(
+        _RefusesToolsHandler,
+        messages = later,
+        thread_id = thread,
+        enable_tools = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 200_000,
+        context_window = 256_000,
+        **_EVICT,
+    )
+    refused, resent = chats
+    assert refused.get("tools") and not resent.get("tools")
+    assert len([m for m in resent["messages"] if m["role"] != "system"]) < len(later) - 1
+    assert "055 794 3321" in json.dumps(resent["messages"])
+    assert not [c for c in chunks if "error" in c]

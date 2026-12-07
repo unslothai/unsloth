@@ -33548,7 +33548,10 @@ async def _proxy_to_external_provider(
         if not _fit_active:
             yield messages, _external_max_tokens, None
             return
-        # A reset fit this request (manual /compact included) already recalled inline: reuse it.
+        # Only a reset started this request (manual /compact included) recalled inline; a replayed
+        # checkpoint was fit with the tool on, so it is rebuilt.
+        if (_external_truncation or {}).get("checkpoint_started") is not True:
+            _checkpoint_pass.clear()
         async for step in _external_fit_steps(messages, None):
             yield step
 
