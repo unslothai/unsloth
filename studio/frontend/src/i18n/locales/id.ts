@@ -837,8 +837,6 @@ export const id = {
       "Perintah disalin. Jalankan di terminal pada komputer yang menjalankan Unsloth, lalu beralih ke Tinggi.",
     ownerOnly:
       "Hanya pemilik yang dapat menginstalnya, dari komputer yang menjalankan Unsloth.",
-    windowsNote:
-      "Memerlukan langkah administrator setiap kali komputer dimulai ulang. MXC adalah pratinjau, bukan batas keamanan.",
     running:
       "Menyiapkan. Setujui permintaan kata sandi atau izin administrator di komputer yang menjalankan Unsloth…",
     succeeded: "Sandbox OS siap. Sandbox Tinggi aktif.",
@@ -3793,6 +3791,16 @@ export const id = {
       sourceUpToDate: "Percakapan {source} sudah yang terbaru.",
       importedSourcePartial:
         "Beberapa percakapan {source} tidak dapat diimpor.",
+      importFromUnsloth: "Impor dari instalasi Unsloth lain",
+      importFromUnslothDescription:
+        "Gabungkan obrolan dan proyek dari instalasi Unsloth lain, misalnya yang lebih lama atau salinan dari komputer lain.",
+      importFromUnslothDialogDescription:
+        "Obrolan dan proyek disalin berdampingan dengan milik Anda. Mengimpor folder yang sama lagi hanya menambahkan yang baru.",
+      importFromUnslothFolder: "Folder Unsloth",
+      importFromUnslothFolderHint:
+        "Folder yang berisi studio.db, biasanya .unsloth/studio di folder beranda instalasi lain tersebut.",
+      importFromUnslothFound: "Ditemukan di komputer ini",
+      importFromUnslothChatCount: "{count} obrolan",
       clearHistory: "Hapus riwayat chat",
       clearHistoryDescription: "Hapus riwayat chat dari perangkat ini.",
       clearAction: "Hapus",
@@ -4566,6 +4574,7 @@ export const id = {
       advancedSettings: "Pengaturan lanjutan",
       defaultAdvancedSettings: "Default",
       nonDefaultAdvancedSettings: "{count} bukan default",
+      ggufQuant: "Kuantisasi GGUF",
     },
     datasetPicker: {
       noun: "dataset",
@@ -4912,6 +4921,8 @@ export const id = {
       drafterDraftSteps: "Token draf",
       maxSteps: "Langkah Maks",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "Pengaturan yang direkomendasikan untuk {model} diterapkan. Diganti: {fields}.",
       useMaxSteps: "Gunakan Langkah Maks",
       useEpochs: "Gunakan Epoch",
       stepGuidancePass: "Sekitar {steps} langkah adalah satu putaran atas {rows} baris Anda dengan batch efektif {batch}.",

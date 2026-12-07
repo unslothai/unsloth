@@ -22,7 +22,7 @@ import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/l
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
-  ArrowDataTransferHorizontalIcon,
+  Download01Icon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -300,7 +300,7 @@ const TABS: TabDef[] = [
   {
     id: "import-export",
     labelKey: "settings.tabs.importExport",
-    icon: ArrowDataTransferHorizontalIcon,
+    icon: Download01Icon,
   },
   {
     id: "data",

@@ -4690,6 +4690,13 @@ def _detect_safetensors_features(
         model_identifier = model_id,
         log_source = "safetensors",
     )
+    if not chat_template and not flags.get("supports_reasoning"):
+        # A Python chat renderer has no template text; the worker probed it instead.
+        models = getattr(backend, "models", None)
+        info = models.get(model_id) if isinstance(models, dict) else None
+        probed = ((info or {}).get("chat_template_info") or {}).get("renderer_reasoning")
+        if probed:
+            flags = dict(probed)
     # The fallback widens to the tokenizer body, wrong when ONE body was asked about.
     if not flags.get("supports_reasoning") and reasoning_fallback:
         try:
@@ -4845,6 +4852,22 @@ def _sf_reasoning_prefill_mode(
     if features.get("reasoning_style") == "enable_thinking_effort" and reasoning_effort == "none":
         return False
     return _generation_prompt_opens_think(tpl, enable_thinking, reasoning_effort, messages)
+
+
+def _fit_reasoning_effort_to_features(
+    enable_thinking: Optional[bool], effort: Optional[str], features: dict, template
+) -> tuple[Optional[bool], Optional[str]]:
+    """For a Python renderer, whose levels were probed as the only ones it accepts; template text
+    keeps its own handling of other levels (GLM-5.2 renders medium as max)."""
+    if template or features.get("reasoning_style") != "enable_thinking_effort" or effort is None:
+        return enable_thinking, effort
+    if effort == "none" or enable_thinking is False:
+        return False, None
+    levels = features.get("reasoning_effort_levels") or []
+    if levels and effort not in levels:
+        from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
+        effort = _clamp_reasoning_effort_to_levels(effort, levels)
+    return enable_thinking, effort
 
 
 def _sf_parse_think_markers(
@@ -31942,17 +31965,14 @@ def _fit_external_context(
     force_reset = first_pass and can_reset and getattr(payload, "compact_context", None) is True
     sticky, sticky_is_checkpoint = (None, None) if first_pass else (0, True)
     sticky_manual = False
-    sticky_tool_answer = False
     if (can_reset or replays_manual) and first_pass:
         # Read before the fits check: a /compact epoch replays while the chat still fits.
-        sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
-            _sticky_compaction_details(
-                thread_id,
-                messages,
-                context_policy = policy,
-                can_reset = can_reset,
-                compaction_headroom_ratio = ratio,
-            )
+        sticky, sticky_is_checkpoint, sticky_manual = _sticky_compaction_details(
+            thread_id,
+            messages,
+            context_policy = policy,
+            can_reset = can_reset,
+            compaction_headroom_ratio = ratio,
         )
     if (
         prompt_tokens <= prompt_budget(context_length, max_tokens)
@@ -31962,7 +31982,7 @@ def _fit_external_context(
         return messages, None, max_tokens
     if not (can_reset or replays_manual) and first_pass:
         # Recall below is inline and rolling (every evicting fit), so a checkpoint reset may not start.
-        sticky, sticky_is_checkpoint, _, sticky_tool_answer = _sticky_compaction_details(
+        sticky, sticky_is_checkpoint, _ = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -32001,7 +32021,6 @@ def _fit_external_context(
         sticky_dropped = sticky,
         sticky_is_checkpoint = sticky_is_checkpoint,
         sticky_manual = sticky_manual,
-        sticky_tool_answer = sticky_tool_answer,
         checkpoint_source = branch,
         force_reset = force_reset,
         can_reset = can_reset,
@@ -38619,6 +38638,8 @@ async def produce_openai_chat_completions(
     except Exception:
         _sf_probe_messages = None
 
+    _sf_requested_reasoning = (payload.enable_thinking, payload.reasoning_effort)
+
     def _sf_response_protocol(
         tools = None,
         template = None,
@@ -38633,6 +38654,12 @@ async def produce_openai_chat_completions(
             # One specific body, so no reasoning rescue from an unselected branch.
             _pref["reasoning_fallback"] = False
             features = _detect_safetensors_features(backend, body, tools = tools, **_pref)
+        # From the request's values each time, so a later reclassification is not bound by an earlier one.
+        # A managed engine hands the effort to its own template unchanged.
+        if not is_managed_engine(_sf_model_info.get("engine")):
+            payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
+                *_sf_requested_reasoning, features, body
+            )
         # The prefill probe needs the ONE body that renders, not the collection (#10092).
         try:
             from core.inference.chat_template_helpers import (
@@ -47461,6 +47488,12 @@ async def _mlx_count_chat_tokens(
         )
     # The same normalization the completion applies before it renders.
     _normalize_chat_reasoning_controls(payload)
+    if not managed:
+        payload.enable_thinking, payload.reasoning_effort = _fit_reasoning_effort_to_features(
+            payload.enable_thinking,
+            payload.reasoning_effort,
+            *_sf_rendered_features(backend, entry, tools = _tools_to_use),
+        )
     # Re-check right before taking the orchestrator lock: a chat may have started since entry.
     if model_slots.routed_generation_count() > 0:
         raise HTTPException(
@@ -47625,7 +47658,7 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
             backend.supports_tools,
             tools_withheld = _memory_tool_withheld(thread_id, tools),
         )
-        sticky, checkpoint, manual, tool_answer = _sticky_compaction_details(
+        sticky, checkpoint, manual = _sticky_compaction_details(
             thread_id,
             messages,
             context_policy = policy,
@@ -47641,7 +47674,6 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = checkpoint,
                 sticky_manual = manual,
-                sticky_tool_answer = tool_answer,
                 reserve_tokens = _conversation_recall_reserve(thread_id),
                 can_reset = can_reset,
                 keeps_boundary = True,

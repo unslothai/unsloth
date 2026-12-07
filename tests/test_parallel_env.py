@@ -290,6 +290,38 @@ def test_parallelize_after_a_load_refuses_any_layout_change(clean_env, first, se
         u.parallelize(**second)
 
 
+def test_parallelize_undoes_its_nccl_graph_register(clean_env):
+    """NCCL_GRAPH_REGISTER=0 written for a Ulysses layout is undone by a later non-Ulysses parallelize(); a user
+    value is never touched."""
+    import os
+
+    import unsloth as u
+    from unsloth import nccl_env
+    from unsloth.models import tp_env
+
+    clean_env.setattr(nccl_env, "_nccl_version", lambda: (2, 30, 7))
+    clean_env.delenv("NCCL_GRAPH_REGISTER", raising = False)
+    clean_env.setenv("WORLD_SIZE", "4")
+    tp_env._reset_env_layout()
+    try:
+        u.parallelize(cp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "0"
+        u.parallelize(cp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "0"
+        u.parallelize(cp = 2, cp_backend = "ring")
+        assert "NCCL_GRAPH_REGISTER" not in os.environ
+        u.parallelize(cp = 2)
+        u.parallelize(tp = 2)
+        assert "NCCL_GRAPH_REGISTER" not in os.environ
+        clean_env.setenv("NCCL_GRAPH_REGISTER", "1")
+        u.parallelize(cp = 2)
+        u.parallelize(tp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "1"
+    finally:
+        os.environ.pop("NCCL_GRAPH_REGISTER", None)
+        tp_env._reset_env_layout()
+
+
 def test_parallelize_before_a_load_can_still_change_the_layout(clean_env):
     import unsloth as u
     from unsloth.models import tp_env

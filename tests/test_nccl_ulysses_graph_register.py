@@ -106,9 +106,32 @@ def test_explicit_backend_overrides_the_env(ulysses, expected):
     assert env[_NAME] == "1"
 
 
+def _top_level_functions_calling(path, name):
+    """Names of the module-level functions with a nested `name(..., ulysses = True)` call."""
+    found = set()
+    for fn in ast.parse(path.read_text(encoding = "utf-8")).body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        for sub in ast.walk(fn):
+            if (
+                isinstance(sub, ast.Call)
+                and getattr(sub.func, "id", getattr(sub.func, "attr", None)) == name
+                and any(
+                    kw.arg == "ulysses" and getattr(kw.value, "value", None) is True
+                    for kw in sub.keywords
+                )
+            ):
+                found.add(fn.name)
+    return found
+
+
 def test_config_only_ulysses_trainer_applies_it():
-    src = (_UNSLOTH / "context_parallel.py").read_text(encoding = "utf-8")
-    assert "apply_ulysses_graph_register_env(ulysses = True)" in src
+    # SFTTrainer and DPOTrainer / GRPOTrainer all enable Ulysses from context_parallel_size in the config alone,
+    # with no UNSLOTH_CP_SIZE at import.
+    found = _top_level_functions_calling(
+        _UNSLOTH / "context_parallel.py", "apply_ulysses_graph_register_env"
+    )
+    assert {"patch_sft_trainer", "patch_rl_trainer"} <= found, found
 
 
 def test_nccl_version_does_not_start_cuda():
@@ -148,5 +171,7 @@ def test_import_unsloth_applies_it_after_the_layout_variables():
                 calls.setdefault(name, sub.lineno)
     assert calls["_apply_parallel_env"] < calls["_apply_ulysses_graph_register_env"]
     assert calls["_apply_ulysses_graph_register_env"] < calls["_bind_local_cuda_device"]
+    # _nccl_version imports torch: ROCm's AMDGPU_ASIC_ID_TABLE_PATH must already be set (libdrm reads it then).
+    assert calls["_configure_amdgpu_ids"] < calls["_apply_ulysses_graph_register_env"]
     parallel_env = (_UNSLOTH / "parallel_env.py").read_text(encoding = "utf-8")
     assert "apply_ulysses_graph_register_env()" in parallel_env
