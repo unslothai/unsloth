@@ -23,7 +23,6 @@ def test_default_recipe_is_muon_at_its_muon_rate():
         ("unsloth/gemma-4-E2B-it", "muon", 1e-3),
         ("unsloth/Qwen3-0.6B", "muon", 2.5e-4),
         ("unsloth/embeddinggemma-300m", "muon", 1e-4),
-        # Muon lost to AdamW 8-bit on Whisper and on image training.
         ("unsloth/whisper-large-v3", "adamw_8bit", 1e-4),
         ("unsloth/Qwen2.5-VL-7B-Instruct-bnb-4bit", "adamw_8bit", 2e-4),
     ],
