@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Compile the shipped uninstall hooks plus the template's confirm-page code into a test
+uninstaller (any host with makensis), and on Windows run it against a throwaway HF cache."""
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+REPO = Path(__file__).resolve().parents[2]
+WIN = REPO / "studio/src-tauri/windows"
+
+
+def _makensis() -> str | None:
+    found = shutil.which("makensis")
+    if found or sys.platform != "win32":
+        return found
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        candidate = Path(base or "") / "NSIS/makensis.exe"
+        if base and candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _confirm_page_block() -> tuple[str, str]:
+    template = (WIN / "installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Var DeleteAppDataCheckbox\n")
+    end = template.index("!insertmacro MUI_UNPAGE_CONFIRM", start)
+    lang = next(l for l in template.splitlines() if l.startswith("LangString deleteHfCache"))
+    return template[start:end] + "!insertmacro MUI_UNPAGE_CONFIRM\n", lang
+
+
+@pytest.fixture(scope="module")
+def harness(tmp_path_factory) -> Path:
+    makensis = _makensis()
+    if makensis is None:
+        pytest.skip("makensis not installed")
+    out = tmp_path_factory.mktemp("nsis")
+    block, lang = _confirm_page_block()
+    script = f"""Unicode true
+!include MUI2.nsh
+!include nsDialogs.nsh
+!include FileFunc.nsh
+!include WordFunc.nsh
+Name "hfcache"
+OutFile "{out / 'harness.exe'}"
+RequestExecutionLevel user
+Var PassiveMode
+Var UpdateMode
+!include "{WIN / 'hooks.nsh'}"
+!insertmacro MUI_PAGE_INSTFILES
+{block}
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+LangString deleteAppData ${{LANG_ENGLISH}} "Delete the application data"
+{lang}
+Function un.SkipIfPassive
+  ${{IfThen}} $PassiveMode = 1 ${{|}} Abort ${{|}}
+FunctionEnd
+Function un.onInit
+  ${{GetOptions}} $CMDLINE "/P" $0
+  ${{IfNot}} ${{Errors}}
+    StrCpy $PassiveMode 1
+  ${{EndIf}}
+  ${{GetOptions}} $CMDLINE "/UPDATE" $0
+  ${{IfNot}} ${{Errors}}
+    StrCpy $UpdateMode 1
+  ${{EndIf}}
+  ${{GetOptions}} $CMDLINE "/TICK" $0
+  ${{IfNot}} ${{Errors}}
+    StrCpy $DeleteHfCacheCheckboxState 1
+  ${{EndIf}}
+FunctionEnd
+Section
+  WriteUninstaller "$EXEDIR\\un.exe"
+SectionEnd
+Section Uninstall
+  !insertmacro NSIS_HOOK_POSTUNINSTALL
+SectionEnd
+"""
+    (out / "harness.nsi").write_text(script, encoding="utf-8")
+    flag = "/WX" if sys.platform == "win32" else "-WX"
+    subprocess.run([makensis, flag, str(out / "harness.nsi")], check=True)
+    return out
+
+
+def _run(harness: Path, hf_home: str, *flags: str) -> None:
+    if not (harness / "un.exe").exists():
+        subprocess.run([str(harness / "harness.exe"), "/S"], check=True)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_XET_CACHE", "XDG_CACHE_HOME")
+    }
+    env["HF_HOME"] = hf_home
+    subprocess.run([str(harness / "un.exe"), "/S", *flags, f"_?={harness}"], env=env, check=True)
+
+
+def _seed(root: Path) -> tuple[Path, dict[str, bool]]:
+    home = root / "hf"
+    hub = home / "hub"
+    outside = root / "outside"
+    outside.mkdir(parents=True)
+    (outside / "keep.txt").write_text("x")
+    for name in ("models--a", "datasets--b", "spaces--c", "kernels--d", ".locks", "other"):
+        (hub / name).mkdir(parents=True)
+        (hub / name / "f").write_text("x")
+    (hub / "blobs").mkdir()
+    (hub / "blobs" / ".huggingface-shared-blobs").write_text("")
+    (hub / "models--file").write_text("x")
+    (home / "token").write_text("t")
+    (home / "xet" / "chunks").mkdir(parents=True)
+    junctions = [(hub / "models--a" / "link", outside), (hub / "models--j", outside)]
+    for link, target in junctions:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True)
+    removed = {n: True for n in ("models--a", "datasets--b", "spaces--c", "kernels--d", ".locks")}
+    removed.update({"models--j": True, "blobs": True, "other": False, "models--file": False})
+    return home, removed
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the uninstaller")
+@pytest.mark.parametrize(
+    "flags, deletes", [(("/TICK",), True), ((), False), (("/TICK", "/UPDATE"), False)]
+)
+def test_uninstall_removes_hf_cache_only_when_ticked(harness, tmp_path, flags, deletes) -> None:
+    home, removed = _seed(tmp_path)
+    # Forward slashes: NSIS would otherwise drop them and act on a different folder.
+    _run(harness, home.as_posix(), *flags)
+    for name, goes in removed.items():
+        assert (home / "hub" / name).exists() != (goes and deletes), name
+    assert (home / "xet").exists() != deletes
+    assert (home / "token").exists()
+    assert (tmp_path / "outside" / "keep.txt").exists()
+
+
+def test_harness_compiles(harness) -> None:
+    assert (harness / "harness.exe").is_file()
