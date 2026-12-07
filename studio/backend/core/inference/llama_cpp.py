@@ -46369,6 +46369,7 @@ class LlamaCppBackend:
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
+            full_result_tokens,
             build_rag_autoinject,
             compaction_receipt_field,
             execute_tool,
@@ -49441,7 +49442,11 @@ class LlamaCppBackend:
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
                                     ):
-                                        _wanted = _MIN_USEFUL_RESULT_TOKENS * (len(_pending) + 1)
+                                        # A full result, not the 64-token floor: that cut a result main kept whole to a few hundred tokens.
+                                        _wanted = max(
+                                            _MIN_USEFUL_RESULT_TOKENS,
+                                            full_result_tokens(self._effective_context_length),
+                                        ) * (len(_pending) + 1)
                                         _roomier, _n_roomier = compact_newest_tool_arguments(
                                             conversation,
                                             protect_last = 1,

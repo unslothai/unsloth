@@ -425,6 +425,7 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
     backend._effective_context_length = 65536
     monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
     monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
+    monkeypatch.setattr("core.inference.tools._tool_result_max_chars", lambda: 16000)
     received: list[object] = []
 
     def _record(*_args, **kwargs):
@@ -444,7 +445,10 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
         )
     )
 
-    assert received and received[0] >= _lc._MIN_USEFUL_RESULT_TOKENS, received
+    from core.inference.tools import full_result_tokens
+
+    # A full result's room, not the 64-token floor, which left this result 2,532 tokens.
+    assert received and received[0] >= full_result_tokens(65536) == 4000, received
     sent = {
         call["id"]: call["function"]["arguments"]
         for message in payloads[-1]["messages"]
@@ -455,7 +459,7 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
         for message in thread
         for call in message.get("tool_calls") or []
     }
-    assert [sent[f"c{i}"] == originals[f"c{i}"] for i in range(4)] == [True, True, True, False]
+    assert [sent[f"c{i}"] == originals[f"c{i}"] for i in range(4)] == [True, True, False, False]
 
 
 def test_the_compaction_log_names_where_the_prompt_first_changes():
