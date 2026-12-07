@@ -307,3 +307,72 @@ def test_a_tool_result_found_this_turn_stays_in_the_prompt(archive_ready):
     assert truncation is None
     assert any(m["role"] == "tool" and finding in m["content"] for m in fitted)
     assert fitted[3] is loop[3]
+
+
+def _tools_off_proxy(
+    monkeypatch,
+    *,
+    archive: bool = True,
+    **fields,
+):
+    """A connection chat sent the way the chat tab sends it with Tools off: enable_tools false."""
+    monkeypatch.setattr(
+        ri, "_thread_has_conversation_archive", lambda thread_id: archive and bool(thread_id)
+    )
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    _, sent = _proxy(
+        "openrouter",
+        [{"role": "user", "content": "What was my first message in this chat?"}],
+        thread_id = fields.pop("thread_id", THREAD),
+        enable_tools = False,
+        **fields,
+    )
+    names = [tool["function"]["name"] for tool in sent.get("tools") or []]
+    system = " ".join(str(m.get("content")) for m in sent["messages"] if m.get("role") == "system")
+    return names, system
+
+
+def test_tools_off_still_offers_search_conversation_alone_once_the_thread_has_an_archive(
+    monkeypatch,
+):
+    names, system = _tools_off_proxy(monkeypatch)
+
+    assert names == ["search_conversation"]
+    assert "call search_conversation before answering" in system
+
+
+def test_tools_off_offers_nothing_before_the_thread_has_an_archive(monkeypatch):
+    names, system = _tools_off_proxy(monkeypatch, archive = False)
+
+    assert names == []
+    assert "search_conversation" not in system
+
+
+def test_tools_off_offers_nothing_without_a_saved_thread(monkeypatch):
+    names, _ = _tools_off_proxy(monkeypatch, thread_id = None)
+
+    assert names == []
+
+
+def test_tools_off_keeps_tool_choice_none(monkeypatch):
+    names, system = _tools_off_proxy(monkeypatch, tool_choice = "none")
+
+    assert names == []
+    assert "search_conversation" not in system
+
+
+def test_tools_off_leaves_a_callers_own_tools_alone(monkeypatch):
+    lookup = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
+    names, _ = _tools_off_proxy(monkeypatch, tools = [lookup])
+
+    assert names == ["lookup"]
+
+
+def test_tools_off_offers_nothing_when_tool_calls_are_switched_off(monkeypatch):
+    names, _ = _tools_off_proxy(monkeypatch, max_tool_calls_per_message = 0)
+
+    assert names == []
