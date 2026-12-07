@@ -1911,6 +1911,21 @@ class TrainingBackend:
             optimizer = config.get("optim", DEFAULT_TRAINING_OPTIMIZER),
         )
 
+        # A GGUF has no config.json or safetensors to size, so price it from its own header.
+        if config.get("gguf_file"):
+            try:
+                from .parallel_plan import gguf_required_gb
+                gguf_gb = gguf_required_gb(
+                    config["gguf_file"],
+                    gpu_selection_kwargs["batch_size"],
+                    gpu_selection_kwargs["max_seq_length"],
+                )
+            except Exception:  # noqa: BLE001 -- an unreadable header leaves the run unpriced, as before
+                gguf_gb = None
+            if gguf_gb is not None:
+                gpu_selection_kwargs["required_override_gb"] = gguf_gb
+                gpu_selection_kwargs["required_override_source"] = "gguf_file"
+
         defer_auto_selection = False
         if should_use_mlx_training_backend(device = _hw.DEVICE):
             config["resolved_gpu_ids"] = None
