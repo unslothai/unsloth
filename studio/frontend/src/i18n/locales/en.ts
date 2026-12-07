@@ -128,6 +128,10 @@ export const en = {
     removeFromMessage: "Remove from message",
   },
   browser: {
+    lanGrant: {
+      title: "Allow this private network site?",
+      description: "Browser use can read and interact with {origin} in this tab. Access ends when you leave the site or close the tab.",
+    },
     drafts: {
       title: "Unload a page with entered text?",
       description: "To keep the chat responsive, only three hidden pages with entered text stay running. Continuing will unload {pages}, which may lose unsaved text. Cancel returns to the previous tab.",
@@ -1422,7 +1426,7 @@ export const en = {
       personalization: "Personalization",
       voice: "Voice",
       connections: "Connections",
-      data: "Data",
+      data: "Data & Archive",
       knowledge: "Knowledge",
       apiKeys: "API",
       remoteLan: "Remote & LAN",
@@ -2866,6 +2870,14 @@ export const en = {
         autoOpenDescription: "Opens a small panel when API traffic arrives.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Processor load across all cores.",
+        ramHint: "System memory in use, out of the total.",
+        swapHint: "Memory moved to disk because RAM ran short. Heavy use slows models down.",
+        vramHint: "GPU memory in use, out of the total.",
+        gpuLoadHint: "How busy the GPU is.",
+        temperatureHint: "GPU temperature. A card slows down when it gets too hot.",
+        powerHint: "Power the GPU is drawing, out of its limit.",
         disk: "Disk",
         modelsDisk: "Models disk",
         vram: "VRAM",
@@ -3542,6 +3554,16 @@ export const en = {
       sourceUpdated: "Added {count} new messages from {source}.",
       sourceUpToDate: "{source} conversations are already up to date.",
       importedSourcePartial: "Some {source} conversations could not be imported.",
+      importFromUnsloth: "Import from another Unsloth",
+      importFromUnslothDescription:
+        "Merge chats and projects from another Unsloth install, like an older one or a copy from another computer.",
+      importFromUnslothDialogDescription:
+        "Chats and projects are copied in alongside yours. Importing the same folder again only adds what is new.",
+      importFromUnslothFolder: "Unsloth folder",
+      importFromUnslothFolderHint:
+        "The folder that holds studio.db, usually .unsloth/studio in the other install's home folder.",
+      importFromUnslothFound: "Found on this computer",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Clear chat history",
       clearHistoryDescription: "Delete chat history from this device.",
       clearAction: "Clear",
@@ -3655,7 +3677,7 @@ export const en = {
         deleteArchivedWarning: "This permanently deletes {count} archived chats and their messages. This cannot be undone.",
         deleting: "Deleting...",
       },
-      title: "Data",
+      title: "Data & Archive",
       backToData: "Back to Data",
       exportFailed: "Could not export chats",
       description:
@@ -5083,6 +5105,8 @@ export const en = {
     sectionBundled: "Bundled",
     sectionBundledHint: "Shipped with Unsloth. Read-only.",
     linked: "Link",
+    agentOnly: "Agent-only",
+    agentOnlyHint: "user-invocable: false. The model can load this skill, but it is not offered in the @ menu.",
     discardTitle: "Discard changes?",
     discardDescription: "Edits to {name} that are not saved will be lost.",
     discard: "Discard",
@@ -5903,7 +5927,8 @@ export const en = {
       dragHandleLabel:
         "Move the live monitor. Arrow keys nudge it, double-click resets it.",
       reconnecting: "Reconnecting...",
-      resizeHint: "Drag a side or corner to change the width. Double-click resets it.",
+      dragHint: "Drag to move. Double-click to reset position.",
+      resizeHint: "Drag a side or corner to make it bigger or smaller. Double-click resets it.",
     },
   },
   projectsPage: {

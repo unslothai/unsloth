@@ -559,6 +559,7 @@ export interface ApiMonitorEntry {
   context_length?: number | null;
   context_usage?: number | null;
   prompt_tokens?: number | null;
+  cached_prompt_tokens?: number | null;
   completion_tokens?: number | null;
   total_tokens?: number | null;
   error?: string | null;

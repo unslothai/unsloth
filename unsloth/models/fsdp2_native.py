@@ -1000,11 +1000,10 @@ def _drop_packed_state_caches(model, params):
             # Offloaded before sharding: a rollout must not copy the GPU shard back to host RAM.
             module.__dict__.pop("_unsloth_gguf_packed_home", None)
             module.__dict__.pop("_unsloth_gguf_packed_host", None)
-            try:
-                from .gguf_packed import _GGUF_OFFLOADED_LAYERS
-                _GGUF_OFFLOADED_LAYERS.discard(module)
-            except ImportError:
-                pass
+            # sys.modules, not an import: gguf_packed pulls in the device probe, which raises on CPU-only ranks.
+            gguf_packed = sys.modules.get(__name__.rpartition(".")[0] + ".gguf_packed")
+            if gguf_packed is not None:
+                gguf_packed._GGUF_OFFLOADED_LAYERS.discard(module)
 
 
 def _restore_offloaded_replicated(

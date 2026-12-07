@@ -334,7 +334,10 @@ def _pretuned_moe_configs(
     device = None,
 ):
     try:
-        from .grouped_gemm.kernels.autotuning import pretuned_configs
+        from .grouped_gemm.kernels.autotuning import (
+            pretuned_configs,
+            pretuned_tiles_launch_as_measured,
+        )
         from .grouped_gemm.kernels.tuning import (
             KernelConfigForward,
             KernelConfigBackward_dX,
@@ -361,9 +364,12 @@ def _pretuned_moe_configs(
                 )
             )
         configs = _fit_configs_to_dims(tuple(configs), 2 * intermediate_dim, hidden_dim)
-        # Measured on this arch at these shapes: the LDS model over-counts there, as for a cache hit.
         configs = _fit_configs_to_smem(
-            configs, dtype, weight_dtype, fit_rocm = False, **_device_kwargs(device)
+            configs,
+            dtype,
+            weight_dtype,
+            fit_rocm = not pretuned_tiles_launch_as_measured(),
+            **_device_kwargs(device),
         )
         logger.info(
             f"Using pretuned MoE kernel configs: {num_experts} experts, {hidden_dim} hidden, "

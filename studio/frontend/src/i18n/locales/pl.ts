@@ -131,6 +131,10 @@ export const pl = {
     removeFromMessage: "Usuń z wiadomości",
   },
   browser: {
+    lanGrant: {
+      title: "Zezwolić na tę witrynę w sieci prywatnej?",
+      description: "Korzystanie z przeglądarki może odczytywać {origin} i wykonywać na niej działania w tej karcie. Dostęp kończy się po opuszczeniu witryny lub zamknięciu karty.",
+    },
     drafts: {
       title: "Zwolnić stronę z wpisanym tekstem?",
       description:
@@ -1552,7 +1556,7 @@ export const pl = {
       personalization: "Personalizacja",
       voice: "Głos",
       connections: "Połączenia",
-      data: "Dane",
+      data: "Dane i archiwum",
       knowledge: "Wiedza",
       apiKeys: "API",
       remoteLan: "Zdalnie i LAN",
@@ -3093,6 +3097,14 @@ export const pl = {
         autoOpenDescription: "Otwiera mały panel, gdy pojawia się ruch API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Obciążenie procesora na wszystkich rdzeniach.",
+        ramHint: "Używana pamięć systemowa z całości.",
+        swapHint: "Pamięć przeniesiona na dysk z powodu braku RAM. Duże użycie spowalnia modele.",
+        vramHint: "Używana pamięć GPU z całości.",
+        gpuLoadHint: "Jak bardzo zajęte jest GPU.",
+        temperatureHint: "Temperatura GPU. Zbyt gorąca karta zwalnia.",
+        powerHint: "Moc pobierana przez GPU względem limitu.",
         disk: "Dysk",
         modelsDisk: "Dysk modeli",
         vram: "VRAM",
@@ -3943,7 +3955,7 @@ export const pl = {
           "Zarchiwizowane czaty ({count}) i ich wiadomości zostaną trwale usunięte. Tej operacji nie można cofnąć.",
         deleting: "Usuwanie...",
       },
-      title: "Dane",
+      title: "Dane i archiwum",
       backToData: "Wróć do Danych",
       exportFailed: "Nie udało się wyeksportować czatów",
       description:
@@ -5456,6 +5468,8 @@ export const pl = {
     sectionBundled: "Dołączone",
     sectionBundledHint: "Dostarczane z Unsloth. Tylko do odczytu.",
     linked: "Link",
+    agentOnly: "Tylko dla agenta",
+    agentOnlyHint: "user-invocable: false. Model może wczytać tę umiejętność, ale nie jest ona dostępna w menu @.",
     discardTitle: "Odrzucić zmiany?",
     discardDescription: "Niezapisane zmiany w {name} zostaną utracone.",
     discard: "Odrzuć",
@@ -6293,7 +6307,8 @@ export const pl = {
     monitor: {
       dragHandleLabel:
         "Przesuń monitor na żywo. Klawisze strzałek lekko go przesuwają, dwukrotne kliknięcie przywraca położenie.",
-      resizeHint: "Przeciągnij krawędź lub róg, aby zmienić szerokość. Dwuklik przywraca domyślną.",
+      dragHint: "Przeciągnij, aby przenieść. Dwuklik przywraca położenie.",
+      resizeHint: "Przeciągnij krawędź lub róg, aby zmienić rozmiar. Dwuklik przywraca domyślny.",
       reconnecting: "Ponowne łączenie...",
     },
   },
