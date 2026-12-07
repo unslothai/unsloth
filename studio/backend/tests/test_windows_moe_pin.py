@@ -230,10 +230,16 @@ _VULKAN = ["libggml-base.so", "libggml-cpu.so", "libggml-vulkan.so"]
         (_VULKAN, False, False),
         (_VULKAN, True, False),
         (["libggml-base.so", "libggml-cpu.so"], False, False),
+        (["libggml-base.so", "libggml-cpu.so"], True, False),
+        ([], False, True),  # a static build on an AMD-only host
     ],
 )
 def test_linux_the_build_decides(monkeypatch, tmp_path, libs, torch_rocm, pins):
     _linux_build(monkeypatch, tmp_path, libs, torch_rocm = torch_rocm)
+    # Every case runs on an AMD-only host, so only the build decides.
+    import utils.llama_cpp_path_settings as path_settings
+
+    monkeypatch.setattr(path_settings, "host_gpu_vendors", lambda *a, **k: {"amd"})
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._n_experts = 256
     assert b._rocm_moe_pin_ignores_share([(0, 30000)]) is pins

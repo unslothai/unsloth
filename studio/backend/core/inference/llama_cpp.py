@@ -19485,9 +19485,10 @@ class LlamaCppBackend:
         ):
             return False
         try:
-            # CUDA, Vulkan and SYCL builds keep the share cap (a ROCm torch beside them does not count).
+            # Only an unscanned (static) build falls back to the host probe; a ROCm torch or an AMD
+            # host beside a CUDA, Vulkan, SYCL or CPU-only build does not make it HIP.
             backends = LlamaCppBackend._installed_ggml_backends()
-            if "hip" not in backends and backends & {"cuda", "vulkan", "sycl"}:
+            if backends and "hip" not in backends:
                 return False
             if not LlamaCppBackend._llama_server_runs_on_rocm():
                 return False
