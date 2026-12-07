@@ -373,8 +373,21 @@ class SubagentSpawner:
             model = None if model == self.parent_model else model[:200]
 
         from core.inference.browser_agent import BROWSER_TOOL_NAMES
+        from core.inference.computer_use.tool import COMPUTER_TOOL_NAMES
 
-        blocked = {SUBAGENT_TOOL_NAME, *_CLIENT_DRIVEN_TOOLS, *BROWSER_TOOL_NAMES}
+        # Computer use: its emergency stop is keyed on the chat, which a child does not share.
+        blocked = {
+            SUBAGENT_TOOL_NAME,
+            *_CLIENT_DRIVEN_TOOLS,
+            *BROWSER_TOOL_NAMES,
+            *COMPUTER_TOOL_NAMES,
+        }
+        # Another model's vision is unknown, so a child on one gets no image tools or pixels.
+        child_supports_vision = (
+            bool(getattr(parent_run, "supports_vision", False)) and model is None
+        )
+        if not child_supports_vision:
+            blocked.add("view_image")
         available = [
             tool
             for tool in parent_policy.tools
@@ -408,7 +421,12 @@ class SubagentSpawner:
             "finishedAt": None,
             "transcript": [],
         }
-        run = _Run(record = record, account_id = current_account_id(), cancel_event = threading.Event())
+        cancel_event = threading.Event()
+        # A durable parent parks unattended approvals and renews its lease; its children do too.
+        for attr in ("durable", "durable_run_id", "durable_account_id", "renew_lease"):
+            if hasattr(parent_cancel, attr):
+                setattr(cancel_event, attr, getattr(parent_cancel, attr))
+        run = _Run(record = record, account_id = current_account_id(), cancel_event = cancel_event)
         with _lock:
             _evict_finished_locked()
             _runs[subagent_id] = run
@@ -637,6 +655,10 @@ def _save_child_chat(record: dict[str, Any], provider: Optional[dict[str, Any]])
     try:
         from storage import studio_db
 
+        if record.get("parentThreadId") and studio_db.is_chat_thread_deleted(
+            record["parentThreadId"]
+        ):
+            return
         thread_id = record["childThreadId"]
         started_at = int(record["startedAt"])
         finished_at = max(int(record.get("finishedAt") or started_at), started_at + 1)

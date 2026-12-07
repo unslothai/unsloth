@@ -126,6 +126,15 @@ _SUMMARY_COLUMNS = (
 def upsert_subagent(record: dict) -> None:
     transcript = record.get("transcript")
     with _connect("BEGIN IMMEDIATE") as conn:
+        # A run still finishing after its chat was deleted must not bring the row back.
+        parent = record.get("parentThreadId")
+        if (
+            parent
+            and conn.execute(
+                "SELECT 1 FROM chat_thread_tombstones WHERE id = ?", (parent,)
+            ).fetchone()
+        ):
+            return
         conn.execute(
             """
             INSERT OR REPLACE INTO subagents (

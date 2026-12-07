@@ -2402,6 +2402,19 @@ def _raise_if_chat_thread_deleted(conn: sqlite3.Connection, thread_id: str) -> N
         raise ChatThreadDeletedError(thread_id)
 
 
+def is_chat_thread_deleted(thread_id: str) -> bool:
+    conn = get_connection()
+    try:
+        return (
+            conn.execute(
+                "SELECT 1 FROM chat_thread_tombstones WHERE id = ?", (thread_id,)
+            ).fetchone()
+            is not None
+        )
+    finally:
+        conn.close()
+
+
 def _chat_thread_upsert_values(thread: dict) -> dict:
     """The INSERT values of upsert_chat_thread, keyed by column, in its column order."""
     return {

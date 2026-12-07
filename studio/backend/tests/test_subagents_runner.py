@@ -181,6 +181,7 @@ def _drive(
     tools = None,
     on_line = None,
     deadline = 20.0,
+    supports_vision = False,
     **policy_overrides,
 ):
     """Run the parent loop to the end, then let every child task finish its saving."""
@@ -195,6 +196,7 @@ def _drive(
                 session_id = "sess-1",
                 thread_id = "parent-1",
                 model = "parent/model",
+                supports_vision = supports_vision,
             ),
             policy = _policy(spawner, tools, **policy_overrides),
             cancel_event = cancel_event,
@@ -865,3 +867,79 @@ def test_malformed_spawn_arguments_reach_the_normal_error_path(executed):
     )
     _drive(parent, _spawner(lambda model: AnsweringTransport()))
     assert sa._runs == {}
+
+
+def test_children_never_get_computer_use_and_other_models_no_view_image(executed):
+    computer = _tool("computer")
+    view = _tool("view_image")
+    parent = ScriptedTransport(
+        [
+            _tool_turn(
+                ("p1", "spawn_subagent", _spawn_args("Same model", "a")),
+                ("p2", "spawn_subagent", _spawn_args("Other model", "b", model = "vendor/small")),
+            ),
+            _answer_turn("ok"),
+        ]
+    )
+    children: dict[str, AnsweringTransport] = {}
+
+    def make_transport(model):
+        children[model or "parent"] = AnsweringTransport()
+        return children[model or "parent"]
+
+    _drive(
+        parent,
+        _spawner(make_transport),
+        tools = [sa.SUBAGENT_TOOL, WEB, computer, view],
+        supports_vision = True,
+    )
+    assert _names(children["parent"].requests[0]["tools"]) == ["web_search", "view_image"]
+    assert _names(children["vendor/small"].requests[0]["tools"]) == ["web_search"]
+
+
+def test_a_child_inherits_the_durable_run_of_its_parent():
+    parent_cancel = threading.Event()
+    parent_cancel.durable = True
+    parent_cancel.durable_run_id = "run-1"
+    parent_cancel.renew_lease = lambda: None
+
+    async def _main():
+        spawner = _spawner(lambda model: AnsweringTransport())
+        handle = spawner.start(
+            _spawn_args("Durable", "x"),
+            parent_run = None,
+            parent_policy = _policy(spawner),
+            parent_cancel = parent_cancel,
+        )
+        await handle.task
+        return handle.run.cancel_event
+
+    child_cancel = asyncio.run(_main())
+    assert child_cancel.durable is True and child_cancel.durable_run_id == "run-1"
+    assert child_cancel.renew_lease is parent_cancel.renew_lease
+
+
+def test_a_child_finishing_after_its_chat_was_deleted_leaves_nothing_behind(executed):
+    studio_db.upsert_chat_thread(
+        {
+            "id": "parent-1",
+            "title": "p",
+            "modelType": "base",
+            "modelId": "",
+            "createdAt": 1,
+            "updatedAt": 1,
+        }
+    )
+    parent = ScriptedTransport(
+        [_tool_turn(("p1", "spawn_subagent", _spawn_args("Orphan", "x"))), _answer_turn("ok")]
+    )
+    child = AnsweringTransport(delay = 1.0)
+
+    def on_line(line):
+        if '"tool_start"' in line:
+            threading.Timer(0.2, studio_db.delete_chat_threads, args = (["parent-1"],)).start()
+
+    _drive(parent, _spawner(lambda model: child), on_line = on_line)
+    (run,) = sa._runs.values()
+    assert subagents_db.get_subagent(run.record["id"]) is None
+    assert studio_db.get_chat_thread(run.record["childThreadId"]) is None
