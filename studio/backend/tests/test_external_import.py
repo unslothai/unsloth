@@ -2032,3 +2032,39 @@ def test_a_cyclic_parent_chain_reimports_instead_of_looping(claude_home):
     assert summary.messages == 2
     assert {"cycle-x", "cycle-y"} <= set(rows)
     assert all(m["parentId"] is None or m["parentId"] in rows for m in rows.values())
+
+
+def test_merging_homes_keeps_project_migration_details(tmp_path):
+    from core.external_import import SourceProject
+
+    mine, managed = tmp_path / "mine", tmp_path / "managed"
+    for home in (mine, managed):
+        (home / "a.jsonl").parent.mkdir(parents = True)
+        (home / "a.jsonl").write_text("{}")
+    listings = {
+        mine: [
+            SourceProject(
+                "app",
+                "Codex · app",
+                [mine / "a.jsonl"],
+                moved_from = {mine / "a.jsonl": "old-slug"},
+                legacy_name = "Codex · -Users-me-app",
+            )
+        ],
+        managed: [SourceProject("other", "Codex · other", [managed / "b.jsonl"])],
+    }
+    (managed / "b.jsonl").write_text("{}")
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listings[home],
+        session_key = lambda path: path.name,
+        managed_homes = lambda: [managed],
+    )
+    projects = {p.slug: p for p in source.projects(mine)}  # override: one home
+    assert projects["app"].moved_from == {mine / "a.jsonl": "old-slug"}
+    merged = {
+        p.slug: p for p in dataclasses.replace(source, locate = lambda: mine, home_env = ()).projects()
+    }
+    assert merged["app"].moved_from == {mine / "a.jsonl": "old-slug"}
+    assert merged["app"].legacy_name == "Codex · -Users-me-app"
+    assert merged["other"].sessions == [managed / "b.jsonl"]

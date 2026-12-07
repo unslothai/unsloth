@@ -1740,16 +1740,17 @@ def _efficient_compiles(query, key, value, cu_seqlens, longest, scale, eager_out
 def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_heads):
     """aten's memory-efficient varlen matches a per-document fp32 reference (forward and backward) for
     this shape, also through a compile, and the op's fake kernel promises the shapes and strides it returns."""
+    # The opt-in switch and the SDPA mem-efficient policy can change mid process: read them on every
+    # call, so only the device / shape verdict is cached.
+    if not (
+        os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower() in ("1", "true", "yes", "on")
+        and torch.backends.cuda.mem_efficient_sdp_enabled()
+    ):
+        return False
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads)
     if key not in _PACKED_EFFICIENT_OK:
         ok = False
-        if (
-            os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower() in ("1", "true", "yes", "on")
-            and _EFFICIENT_OPS is not None
-            and torch.version.hip is None
-            and head_dim % 8 == 0
-            and torch.backends.cuda.mem_efficient_sdp_enabled()
-        ):
+        if _EFFICIENT_OPS is not None and torch.version.hip is None and head_dim % 8 == 0:
             from torch._subclasses.fake_tensor import FakeTensorMode
             from .hf_packed_attention import _document_reference, _no_saved_tensor_hooks
             with torch.inference_mode(False), torch.enable_grad(), _no_saved_tensor_hooks():
@@ -1802,6 +1803,9 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
                             tuple(r.shape) == tuple(f.shape) and r.stride() == f.stride()
                             for r, f in zip(real, fake)
                         )
+                except torch.OutOfMemoryError:
+                    # Memory pressure is not a verdict on the kernel: decline now, probe again later.
+                    return False
                 except Exception:
                     ok = False
         _PACKED_EFFICIENT_OK[key] = bool(ok)
@@ -1872,11 +1876,15 @@ def prepare_packed_block(layer, hidden_states, kwargs):
         or kwargs.get("prefix_seg_info") is not None
         or kwargs.get("attention_mask") is not None
         or torch.is_inference(seq_lengths)  # no version counter to key the cache on
+        # One token: the carrier below would claim max_seqlen 2 > total, which the memory-efficient
+        # backward rejects ("Invalid max_seqlen_k"); the stock forward handles it.
+        or hidden_states.shape[1] < 2
     ):
         return None
     total = hidden_states.shape[1]
     device = hidden_states.device
-    # The SDPA flash switch and deterministic mode decide eligibility, so a cache hit must see them too.
+    # The SDPA flash / mem-efficient switches, the efficient opt-in and deterministic mode decide
+    # eligibility, so a cache hit must see them too.
     key = (
         seq_lengths,
         seq_lengths._version,
@@ -1885,6 +1893,8 @@ def prepare_packed_block(layer, hidden_states, kwargs):
         type(layer),
         hidden_states.dtype,
         torch.backends.cuda.flash_sdp_enabled(),
+        torch.backends.cuda.mem_efficient_sdp_enabled(),
+        os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower(),
         torch.are_deterministic_algorithms_enabled(),
     )
     entry = _PACKED_BLOCK_PREP[0]
