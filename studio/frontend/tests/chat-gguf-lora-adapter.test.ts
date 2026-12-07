@@ -126,11 +126,7 @@ test("the composer model chip shows an attached adapter", () => {
   );
   assert.match(picker, /attachedLoraAdapters\(loadedLlamaExtraArgs\)/);
   assert.match(picker, /data-composer-lora-indicator/);
-  assert.equal(
-    picker.split("{loraChip}").length - 1,
-    1,
-    "the chip renders it",
-  );
+  assert.equal(picker.split("{loraChip}").length - 1, 1, "the chip renders it");
 });
 
 test("a --lora-scaled comma list is one adapter per entry, and detaching keeps the others", () => {
