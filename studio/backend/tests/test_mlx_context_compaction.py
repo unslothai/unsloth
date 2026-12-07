@@ -262,6 +262,26 @@ def test_a_checkpoint_reset_restates_the_previous_turn(archive_calls):
     assert truncation["boundary_messages"] == len(messages) - 1
 
 
+def test_a_checkpoint_reset_restates_an_older_picture_turn(archive_calls):
+    backend, messages = _backend(), _thread()
+    backend.count_chat_tokens = _count_pictures
+    messages[2] = _pictured("The depot sign.")
+
+    result = _fit(
+        backend,
+        messages,
+        context_policy = "checkpoint",
+        thread_id = "thread-1",
+        tool_loop = True,
+        tools = [WEB, SEARCH],
+        images = [PICTURE],
+    )
+
+    truncation = result["events"][-1]
+    assert truncation["checkpoint_started"] is True and truncation["kept_turns"] == 2
+    assert result["messages"][1:3] == messages[2:4] and result["dropped_images"] == []
+
+
 QUESTION = {"role": "user", "content": "What changed in release 4?"}
 ANSWERED = {"role": "assistant", "content": "OK."}
 CALL = '<tool_call>{"name":"web_search","arguments":{"query":"release %d"}}</tool_call>'

@@ -388,8 +388,7 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
 
 
 def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]:
-    """Positions of the turn just before ``end`` as it is restated, if it has a final text answer:
-    its request, its newest tool exchange if it used tools, and the answer."""
+    """Request, newest tool exchange and final text answer of the turn ending before ``end``."""
     answer = end - 1
     if answer < 1:
         return None
@@ -420,16 +419,18 @@ def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]
 
 def _has_image(message: dict) -> bool:
     content = message.get("content")
+    # MLX carries pictures as bare {"type": "image"} markers.
     return isinstance(content, list) and any(
-        isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES for part in content
+        isinstance(part, dict) and part.get("type") in (*_IMAGE_PART_TYPES, "image")
+        for part in content
     )
 
 
 def _recap_turns(
     messages: list[dict], kept: list[dict], source: Optional[list[dict]]
 ) -> list[tuple[int, ...]]:
-    """Compacted turns to restate, in order: the one cut last, then the newest image.
-    Anchored on the compaction edge, not the newest message, so a replay picks the same turns."""
+    """The turn cut last, then the newest image turn. Anchored on the compaction edge, not the
+    newest message, so a replay picks the same turns."""
     alive = {id(message) for message in kept}
     followup = _followup_index(messages, source)
     if followup is None or id(messages[followup]) not in alive or has_unpriced_media(kept):
