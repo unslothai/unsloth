@@ -369,7 +369,6 @@ def maybe_auto_start_remote_access(app_state) -> bool:
 
 
 def _settings_tunnel_origin(app_state) -> tuple[int, str]:
-    """Port and host cloudflared dials. A TLS launch uses the loopback self-call listener."""
     port = getattr(app_state, "remote_access_port", None)
     if not isinstance(port, int) or port <= 0:
         raise RuntimeError("server_port_unavailable")
@@ -385,12 +384,6 @@ def _settings_tunnel_origin(app_state) -> tuple[int, str]:
 
 
 def restart_remote_access(app_state) -> dict:
-    """Cycle the tunnel and return the new URL before the previous connection closes.
-
-    An online tunnel is handed off: the replacement is published first, and the connector
-    this request arrived on stays up long enough for the response to reach that browser.
-    Anything not currently online still stops, then starts.
-    """
     from cloudflare_tunnel import (
         capture_studio_tunnel_start_admission,
         get_studio_tunnel_control_token,
@@ -417,8 +410,7 @@ def restart_remote_access(app_state) -> dict:
         if url:
             logger.info("Secure link access via Cloudflare: %s", url)
             return remote_access_status(app_state)
-        # The working connector is still up. Do not fall through into Stop: that would
-        # close the browser that is waiting for this response.
+        # the old connector still carries this request: Stop would cut it off
         status = remote_access_status(app_state)
         if status["state"] == "online":
             raise RuntimeError(status["error"] or "cloudflared did not produce a URL")
@@ -427,7 +419,6 @@ def restart_remote_access(app_state) -> dict:
         _wait_until_remote_access(app_state, "off", "error")
         status = remote_access_status(app_state)
     if not status["can_start"]:
-        # still starting/stopping, or a block appeared
         if status["state"] in {"starting", "online"}:
             return status
         raise RuntimeError(status["block_reason"] or "operation_in_progress")
@@ -441,7 +432,6 @@ def _wait_until_remote_access(
     *states: str,
     timeout: float = 20.0,
 ) -> dict:
-    """Poll until the tunnel reports one of ``states``, or ``timeout`` elapses."""
     deadline = time.monotonic() + timeout
     status = remote_access_status(app_state)
     while time.monotonic() < deadline:

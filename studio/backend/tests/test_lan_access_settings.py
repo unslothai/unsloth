@@ -70,6 +70,7 @@ def stored_settings(monkeypatch):
     lan_settings._automatic_refresh_generation = 0
     lan_settings._automatic_refresh_token = None
     lan_settings._address_refresh_thread = None
+    lan_settings._unbindable_addresses.clear()
     yield stored
     lan_settings._stop_automatic_address_refresh()
     lan_access.stop_lan_listener()
@@ -2007,6 +2008,43 @@ def test_automatic_refresh_leaves_a_healthy_listener_when_the_new_port_is_busy(m
 
     assert lan_settings.refresh_automatic_lan_access(app) is False
     assert restarts == []
+
+
+def test_automatic_refresh_does_not_loop_on_an_address_the_restart_could_not_bind(monkeypatch):
+    app = _app()
+    detected = ["10.0.0.7", "100.64.1.8"]
+    restarts = []
+    monkeypatch.setattr(
+        lan_access,
+        "detect_lan_addresses",
+        lambda ip_version = 4: list(detected) if ip_version == 4 else [],
+    )
+    monkeypatch.setattr(
+        lan_access,
+        "lan_listener_status",
+        lambda: {"running": True, "addresses": ["10.0.0.7"], "port": 8888, "error": None},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "lan_access_status",
+        lambda _app: {"state": "online", "managed_by": "settings"},
+    )
+    monkeypatch.setattr(
+        lan_settings,
+        "restart_lan_access",
+        lambda _app: restarts.append(True) or {"state": "online"},
+    )
+    monkeypatch.setattr(lan_access, "_already_served", lambda address, port: False)
+
+    assert lan_settings.refresh_automatic_lan_access(app) is True
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+    assert restarts == [True]
+
+    detected.remove("100.64.1.8")
+    assert lan_settings.refresh_automatic_lan_access(app) is False
+    detected.append("100.64.1.8")
+    assert lan_settings.refresh_automatic_lan_access(app) is True
+    assert restarts == [True, True]
 
 
 def test_a_pending_automatic_refresh_cannot_undo_stop(monkeypatch):
