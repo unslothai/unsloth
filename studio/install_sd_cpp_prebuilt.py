@@ -347,6 +347,21 @@ def resolve_release_asset(
     return sel[0] if sel else None
 
 
+# MiniMax-H3-Image: leejet/stable-diffusion.cpp#2324, first released in master-1088.
+UPSTREAM_MARKER_FIRST_BUILD: dict[str, int] = {"MiniMax-H3-Image": 1088}
+
+_UPSTREAM_BUILD_RE = re.compile(r"^master-(\d+)-")
+
+
+def upstream_fallback_lacks_marker(marker: Optional[str], tag: Optional[str] = None) -> bool:
+    """Whether ``tag``'s upstream base predates ``marker``; unknown markers or tags answer False."""
+    first = UPSTREAM_MARKER_FIRST_BUILD.get(marker or "")
+    if first is None:
+        return False
+    match = _UPSTREAM_BUILD_RE.match(upstream_tag_for(tag or DEFAULT_TAG) or "")
+    return bool(match) and int(match.group(1)) < first
+
+
 def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
     """Whether the pinned release ships this host's bundle (offline); None (unknown) if repo or tag is overridden."""
     tag = _pinned_tag()
