@@ -164,3 +164,33 @@ def test_bnb_stand_in_traced_step_uses_the_live_weight_and_no_kernel_under_funct
         cwd = REPO,
     )
     assert proc.returncode == 0 and "OK" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_rounding_with_a_generator_traces_on_any_torch():
+    # make_fx on torch 2.6 / 2.10 cannot record a torch.Generator argument; the traced draw falls back.
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    spec = importlib.util.spec_from_file_location(
+        "_sr_traced_generator",
+        os.path.join(REPO, "unsloth", "optimizers", "bf16_stochastic_rounding.py"),
+    )
+    sr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sr)
+    generator = torch.Generator().manual_seed(3)
+
+    def step(src):
+        dst = torch.empty(src.shape, dtype = torch.bfloat16)
+        return sr.stochastic_round_to_bf16_(dst, src, generator)
+
+    src = torch.linspace(-2, 2, 64)
+    graph = make_fx(step)(src)
+    out = graph(src)
+    assert out.dtype == torch.bfloat16 and torch.allclose(out.float(), src, atol = 2e-2)
+    # Eager keeps its generator: two draws from one seed agree bit for bit.
+    a = sr.stochastic_round_to_bf16_(
+        torch.empty(64, dtype = torch.bfloat16), src, torch.Generator().manual_seed(3)
+    )
+    b = sr.stochastic_round_to_bf16_(
+        torch.empty(64, dtype = torch.bfloat16), src, torch.Generator().manual_seed(3)
+    )
+    assert torch.equal(a, b)

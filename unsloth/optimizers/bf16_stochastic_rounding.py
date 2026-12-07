@@ -626,6 +626,20 @@ def _bnb_fused_step(
     return True
 
 
+def _rounding_noise(bits, generator):
+    """16 random low bits per element. make_fx on older torch (2.6, 2.10) cannot record a torch.Generator argument
+    (NotImplementedError from fx create_arg, raised before any node is added): a traced step draws from the
+    default generator instead, as the replayed graph would anyway."""
+    try:
+        return torch.randint(
+            0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device, generator = generator
+        )
+    except NotImplementedError:
+        if generator is None or not _tracing():
+            raise
+    return torch.randint(0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device)
+
+
 def stochastic_round_to_bf16_(
     dst,
     src,
@@ -638,9 +652,7 @@ def stochastic_round_to_bf16_(
     flat_dst = dst_local.view(-1)
     for start in range(0, flat_src.numel(), _CHUNK):
         bits = flat_src[start : start + _CHUNK].contiguous().view(torch.int32)
-        noise = torch.randint(
-            0, 1 << 16, bits.shape, dtype = torch.int32, device = bits.device, generator = generator
-        )
+        noise = _rounding_noise(bits, generator)
         rounded = (bits + noise) & -65536
         special = (bits & 0x7F800000) == 0x7F800000
         rounded = torch.where(special, bits, rounded)
