@@ -31,6 +31,7 @@ class _FP8Linear(torch.nn.Linear):
         )
         self.weight_scale_inv = torch.nn.Parameter(scale, requires_grad = False)
         self.activation_scale = None
+        self.block_size = (block, block)
 
 
 def _fp8_model(dtype = torch.bfloat16, extra = None):
@@ -116,6 +117,17 @@ def test_layer_conversion_dequantizes_in_place():
     torch.testing.assert_close(layer.weight.data, expected)
 
 
+def test_layer_conversion_uses_the_layer_block_size():
+    # A 64x64 checkpoint read on the default 128x128 grid would pair most blocks with the wrong scale.
+    layer = _FP8Linear(256, 384, block = 64)
+    expected = (
+        layer.weight.float()
+        * layer.weight_scale_inv.repeat_interleave(64, 0).repeat_interleave(64, 1)
+    ).to(torch.bfloat16)
+    f8t._fp8_linear_to_16bit(layer, torch.bfloat16)
+    torch.testing.assert_close(layer.weight.data, expected)
+
+
 def test_quantization_config_is_dropped_after_conversion():
     from transformers import PretrainedConfig, PreTrainedModel
 
@@ -179,6 +191,9 @@ def test_mapper_swap_to_16bit_is_undone_only_for_the_int8_base(fp8_repo):
     fp8_repo["expected"] = False
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     fp8_repo["expected"] = True
+    # An explicit FP8 LoRA recipe takes no FP8Linear base; the int8 recipe converts them.
+    assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", fp8_lora = f8t.FP8_LORA_RECIPE)
+    assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", fp8_lora = f8t.INT8_LORA_RECIPE)
     fp8_repo["cap"] = (8, 6)
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     fp8_repo["cap"] = (8, 9)

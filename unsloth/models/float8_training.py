@@ -959,10 +959,17 @@ def _fp8_compute_dtype(model):
 
 
 def _fp8_linear_to_16bit(module, dtype):
-    from ..kernels.fp8 import weight_dequant
+    from ..kernels.fp8 import _blockwise_weight_dequant_any_shape, weight_dequant
 
     with torch.inference_mode(False), torch.no_grad():
-        dense = weight_dequant(module.weight, module.weight_scale_inv, dtype)
+        # weight_dequant assumes 128x128 unless a forward tagged the scale; FP8Linear keeps its own block_size.
+        block = getattr(module, "block_size", None)
+        if block is not None:
+            dense = _blockwise_weight_dequant_any_shape(
+                module.weight, module.weight_scale_inv, [int(block[0]), int(block[1])], dtype
+            )
+        else:
+            dense = weight_dequant(module.weight, module.weight_scale_inv, dtype)
         for name in ("weight_scale_inv", "activation_scale"):
             module._parameters.pop(name, None)
             module._buffers.pop(name, None)

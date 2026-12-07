@@ -2648,6 +2648,7 @@ def _keep_fp8_checkpoint_for_int8(
     qat_scheme = None,
     fast_inference = False,
     full_finetuning = False,
+    fp8_lora = None,
 ):
     if not isinstance(old_model_name, str) or not isinstance(new_model_name, str):
         return False
@@ -2658,8 +2659,11 @@ def _keep_fp8_checkpoint_for_int8(
     if block is None or block.lower() != lower:
         return False
     try:
-        from .float8_training import int8_lora_auto_expected
+        from .float8_training import INT8_LORA_RECIPE, int8_lora_auto_expected
 
+        # Another float8_training recipe takes no FP8Linear base.
+        if fp8_lora is not None and fp8_lora != INT8_LORA_RECIPE:
+            return False
         if not int8_lora_auto_expected(
             full_finetuning = full_finetuning,
             qat_scheme = qat_scheme,

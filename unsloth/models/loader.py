@@ -1839,6 +1839,7 @@ class FastLanguageModel(FastLlamaModel):
                     qat_scheme = qat_scheme,
                     fast_inference = fast_inference,
                     full_finetuning = full_finetuning,
+                    fp8_lora = fp8_lora,
                 )
             ):
                 print(
@@ -2937,6 +2938,7 @@ class FastModel(FastBaseModel):
                     qat_scheme = qat_scheme,
                     fast_inference = fast_inference,
                     full_finetuning = full_finetuning,
+                    fp8_lora = fp8_lora,
                 )
             ):
                 print(
