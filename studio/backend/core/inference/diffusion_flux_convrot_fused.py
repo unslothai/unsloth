@@ -1263,6 +1263,27 @@ def install(transformer: Any, logger: Any = None) -> dict:
     return result
 
 
+def install_eager_rdna(transformer: Any, logger: Any = None) -> dict:
+    """At load, for the forwards no regional compile reaches (eager tiers, the renders before a deferred compile): a
+    FLUX.3 denoiser whose ConvRot Linears are all native RDNA W8A8 Linears shares one rotation + act quant across
+    Q / K / V (+ the MLP input), as ``install`` does inside the compile path. Nothing to arm for these Linears, so this
+    is ``install`` itself, run earlier; the compile path's own call then finds every patch in place (``_patch`` is
+    idempotent). Swapped ConvRot Linears wait for the compile path (their producer kernels arm after the swap). The
+    shared quant is each Linear's own ``rotq`` on the same tensor, so bit-identical. ``{}`` when not engaged."""
+    if transformer is None or flux_convrot_fused_disabled():
+        return {}
+    if type(transformer).__name__ != "Flux3Transformer2DModel":
+        return {}
+    native = sum(1 for m in transformer.modules() if _gemm.rdna_native_rotated(m))
+    if not native or native != _rotated_linears(transformer):
+        return {}
+    result = install(transformer, logger)
+    patches = result.get("patches") or {}
+    if not any(patches.values()):
+        return {}
+    return {"rdna_native": native, "patches": patches}
+
+
 def uninstall() -> None:
     with _LOCK:
         _uninstall_span_single()

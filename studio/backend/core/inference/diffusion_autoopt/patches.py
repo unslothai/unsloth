@@ -589,6 +589,13 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_flux_convrot_fused import uninstall
         uninstall()
 
+    def flux_convrot_fused_load(ctx: PatchContext) -> Any:
+        # The compile-path spec's switch turns this one off too; an explicit speed off keeps the stock forwards.
+        if ctx.explicit_off or _env_off("UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED"):
+            return None
+        from ..diffusion_flux_convrot_fused import install_eager_rdna
+        return install_eager_rdna(getattr(ctx.pipe, "transformer", None), ctx.logger)
+
     def moss_fused(ctx: PatchContext) -> Any:
         from ..diffusion_moss_fused import install
         return install(
@@ -710,6 +717,19 @@ def _builtin_specs() -> list[PatchSpec]:
             group = GROUP_FUSED_DIT,
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_MPS_GLUE",
+        ),
+        # FLUX.3 on native RDNA W8A8 Linears: the ConvRot quant sharing ``flux_convrot_fused`` installs inside the
+        # compile path, at load for the eager forwards (bit-identical; idempotent with the compile path's install).
+        PatchSpec(
+            "flux_convrot_fused_load",
+            STAGE_LOAD,
+            flux_convrot_fused_load,
+            flux_convrot_fused_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("Flux3Transformer2DModel",),
+            backends = ("image",),
+            warn = "flux convrot quant sharing at load",
+            env = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED",
         ),
         PatchSpec(
             "wan_fused",
