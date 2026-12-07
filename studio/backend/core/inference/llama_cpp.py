@@ -128,6 +128,7 @@ from core.inference.llama_server_args import (
     _CACHE_RAM_FLAGS,
     _CACHE_TYPE_K_FLAGS,
     _CACHE_TYPE_V_FLAGS,
+    _CTX_CHECKPOINTS_FLAGS,
     _DEVICE_FLAGS,
     _GPU_LAYER_FLAGS,
     _LAYER_OFFLOAD_FLAGS,
@@ -10325,6 +10326,12 @@ class LlamaCppBackend:
         self._respawn_lock = threading.Lock()
         # Windows HIP build dirs whose children crashed in HIP graphs; their launches get GGML_CUDA_DISABLE_GRAPHS=1 (#20432).
         self._hip_graphs_off_dirs: set[str] = set()
+        # (binary, model) pairs whose Windows Vulkan AMD child died of an access violation with checkpoints on; later launches pass --ctx-checkpoints 0.
+        self._ctx_checkpoints_off_keys: set[tuple[str, str]] = set()
+        # This load's --ctx-checkpoints spelling when it runs Windows Vulkan on discrete AMD cards, else None.
+        self._vulkan_amd_ckpt_flag: Optional[str] = None
+        # Child that finished a request after publish; its later crash is not a first-request one.
+        self._served_process = None
         # load_model clears _cancel_event, so a racing respawn needs this to survive the clear.
         self._unload_epoch = 0
         # Set during binary swaps; load_model() rejects fast so no server starts from a half-swapped binary.
@@ -23010,6 +23017,13 @@ class LlamaCppBackend:
                         health_probe_event = getattr(self, "_health_probe_event", None)
                         if health_probe_event is not None:
                             health_probe_event.set()
+                    # Studio's own probes finish before publish, so only a user request counts.
+                    if (
+                        "stop processing" in line
+                        and getattr(self, "_healthy", False)
+                        and getattr(self, "_served_process", None) is not proc
+                    ):
+                        self._served_process = proc
                     # Unprefixed lines continue the previous record (e.g. a request dump).
                     level = _LOG_LEVEL_TOKEN_RE.match(line)
                     if level is not None:
@@ -27152,6 +27166,67 @@ class LlamaCppBackend:
         if drain is not None and drain is not threading.current_thread():
             drain.join(timeout = 2)  # the crash's last lines can still be in the pipe
         return self._hip_graph_crash_dir(proc, env, "\n".join(self._stdout_lines[-200:]))
+
+    _STATUS_ACCESS_VIOLATION = 0xC0000005
+    _CKPT_CRASH_WARNING = (
+        "llama-server hit an access violation (0xC0000005) on Windows Vulkan with an AMD GPU "
+        "before finishing its first request, with context checkpoints on; %s with "
+        "--ctx-checkpoints 0 for this model for the rest of the session. Follow-ups that do "
+        "not extend the cached prompt will re-read the whole conversation."
+    )
+
+    @staticmethod
+    def _ctx_checkpoints_off_key(argv) -> Optional[tuple[str, str]]:
+        args = [str(a) for a in argv or ()]
+        model = _last_flag_value(args, frozenset({"-m", "--model", "-hf", "--hf-repo"}))
+        if not args or not model:
+            return None
+        return (os.path.normcase(args[0]), os.path.normcase(str(model)))
+
+    @staticmethod
+    def _with_ctx_checkpoints_off(cmd, flag: str) -> list[str]:
+        kept = _strip_flag_pairs(cmd, _CTX_CHECKPOINTS_FLAGS)
+        kept = [a for a in kept if a.split("=", 1)[0] not in _CTX_CHECKPOINTS_FLAGS]
+        return kept + [str(flag), "0"]
+
+    @staticmethod
+    def _vulkan_targets_are_amd_discrete(binary: Optional[str], gpu_indices = None) -> bool:
+        """Every targeted Vulkan device is a discrete AMD card; an unread type or name declines."""
+        if not LlamaCppBackend._vulkan_offload_is_discrete(binary, gpu_indices):
+            return False
+        try:
+            rows = LlamaCppBackend._run_vulkan_probe(binary)
+        except Exception:
+            return False
+        wanted = set(gpu_indices) if gpu_indices else None
+        names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
+        return bool(names) and all(re.search(r"\b(?:amd|radeon)\b", n, re.I) for n in names)
+
+    def _vulkan_ckpt_crash_key(self, proc) -> Optional[tuple[str, str]]:
+        """Key for a one-time --ctx-checkpoints 0 respawn: a Windows Vulkan discrete AMD child
+        with checkpoints on that hit an access violation before finishing a request, else None."""
+        code = getattr(proc, "returncode", None)
+        if sys.platform != "win32" or code is None:
+            return None
+        if (code & 0xFFFFFFFF) != self._STATUS_ACCESS_VIOLATION:
+            return None
+        # getattr: a partly built backend (tests, teardown) has no launch state.
+        if not getattr(self, "_vulkan_amd_ckpt_flag", None):
+            return None
+        if proc is getattr(self, "_served_process", None):
+            return None
+        launched = getattr(self, "_process_env", None)
+        env = launched[1] if launched and launched[0] is proc else None
+        if env is None:
+            return None
+        args = [str(a) for a in getattr(proc, "args", None) or ()]
+        count = parse_ctx_checkpoints_override(args)
+        if count is None:
+            count = _env_ctx_checkpoints_override(env)
+        if count == 0:  # unset means the build default, which is on
+            return None
+        key = self._ctx_checkpoints_off_key(args)
+        return None if key is None or key in getattr(self, "_ctx_checkpoints_off_keys", ()) else key
 
     @staticmethod
     def _is_abort_exit(returncode: Optional[int]) -> bool:
@@ -37053,6 +37128,22 @@ class LlamaCppBackend:
                         "This llama.cpp build had a possible HIP graphs crash earlier this "
                         "session; set GGML_CUDA_DISABLE_GRAPHS=1."
                     )
+                # Arms the one-time --ctx-checkpoints 0 respawn; never CUDA, ROCm, iGPUs or non-Windows.
+                self._vulkan_amd_ckpt_flag = (
+                    server_caps.get("ctx_checkpoints_flag")
+                    if sys.platform == "win32"
+                    and is_vulkan_backend
+                    and not self._offload_target_shares_system_memory(
+                        is_vulkan_backend = True,
+                        shared_gpu_ids = _shared_gpu_ids,
+                        detected_gpus = _detected_gpus,
+                        gpu_indices = gpu_indices,
+                    )
+                    and self._vulkan_targets_are_amd_discrete(
+                        binary, gpu_indices or [idx for idx, _free in _detected_gpus]
+                    )
+                    else None
+                )
                 # Records what the child will run (env plus last-wins argv, load-mode pair included: none holds an anonymous copy) so user --mlock and --no-mmap count.
                 self._record_memory_state(
                     list(_mem_managed) + list(_load_mode_managed) + list(_mem_extras), env
@@ -38273,6 +38364,19 @@ class LlamaCppBackend:
                                 _sidecar_reserve_path,
                                 _sidecar_fit_reserve_mib,
                                 _sidecar_reserve_logged,
+                            )
+                        _ckpt_flag = server_caps.get("ctx_checkpoints_flag")
+                        if (
+                            _ckpt_flag
+                            and self._ctx_checkpoints_off_key(run_cmd)
+                            in self._ctx_checkpoints_off_keys
+                            and parse_ctx_checkpoints_override(run_cmd) != 0
+                        ):
+                            run_cmd = self._with_ctx_checkpoints_off(run_cmd, _ckpt_flag)
+                            logger.warning(
+                                "This model crashed llama-server on Windows Vulkan with context "
+                                "checkpoints on earlier this session; launching with %s 0.",
+                                _ckpt_flag,
                             )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
@@ -43214,6 +43318,11 @@ class LlamaCppBackend:
                     self._respawn_if_dead()
                     return
                 graphs_dir = None if sidecar_oom else self._hip_graph_crash_dir_of(proc)
+                ckpt_key = (
+                    None
+                    if sidecar_oom or graphs_dir is not None
+                    else self._vulkan_ckpt_crash_key(proc)
+                )
                 if graphs_dir is not None:
                     logger.warning(
                         "llama-server exited mid-generation with MTP speculative decoding "
@@ -43221,6 +43330,8 @@ class LlamaCppBackend:
                         "with MTP and GGML_CUDA_DISABLE_GRAPHS=1.",
                         proc.returncode & 0xFFFFFFFF,
                     )
+                elif ckpt_key is not None:
+                    logger.warning(self._CKPT_CRASH_WARNING, "reloading with MTP kept")
                 elif not sidecar_oom:
                     logger.warning(
                         "llama-server exited mid-generation with MTP speculative "
@@ -43258,16 +43369,19 @@ class LlamaCppBackend:
                             self._slots_cut_for_drafter,
                             self._slots_cut_for_host_ram,
                         )
-                        if graphs_dir is not None:
+                        if graphs_dir is not None or ckpt_key is not None:
                             # Else the identical intent is adopted as already loaded and nothing respawns.
                             self._healthy = False
-                    if graphs_dir is not None:
+                    if graphs_dir is not None or ckpt_key is not None:
                         # Same plan, MTP kept; a second crash finds the variable set and drops MTP.
-                        self._hip_graphs_off_dirs.add(graphs_dir)
+                        if graphs_dir is not None:
+                            self._hip_graphs_off_dirs.add(graphs_dir)
+                        else:
+                            self._ctx_checkpoints_off_keys.add(ckpt_key)
                         with _automatic_recovery_load():
                             started = bool(self.load_model(snapshot))
                         if not started:
-                            logger.info("HIP-graphs-off reload stopped before it was ready.")
+                            logger.info("Same-plan crash reload stopped before it was ready.")
                             return
                         with self._lock:
                             undo_reload = (
@@ -43275,11 +43389,14 @@ class LlamaCppBackend:
                             )
                         if undo_reload:
                             logger.info(
-                                "HIP-graphs-off reload undone: the model was unloaded during reload."
+                                "Same-plan crash reload undone: the model was unloaded during reload."
                             )
                             self.unload_model()
                             return
-                        logger.info("Reloaded with MTP and HIP graphs off after the crash.")
+                        logger.info(
+                            "Reloaded with MTP and %s after the crash.",
+                            "HIP graphs off" if graphs_dir is not None else "checkpoints off",
+                        )
                         graphs_off_proc = self._process
                         return
                     # llama.cpp appends spec types, so strip them from extras.
@@ -44497,6 +44614,7 @@ class LlamaCppBackend:
                 if self._died_of_gpu_oom(proc):
                     self._note_gpu_oom_strike(intent)
                 graphs_dir = self._hip_graph_crash_dir_of(proc)
+                ckpt_key = None if graphs_dir is not None else self._vulkan_ckpt_crash_key(proc)
                 if graphs_dir is not None:
                     self._hip_graphs_off_dirs.add(graphs_dir)
                     logger.warning(
@@ -44504,6 +44622,9 @@ class LlamaCppBackend:
                         "with GGML_CUDA_DISABLE_GRAPHS=1.",
                         proc.returncode & 0xFFFFFFFF,
                     )
+                elif ckpt_key is not None:
+                    self._ctx_checkpoints_off_keys.add(ckpt_key)
+                    logger.warning(self._CKPT_CRASH_WARNING, "respawning")
                 try:
                     with _automatic_recovery_load():
                         started = bool(self.load_model(intent))
