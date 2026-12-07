@@ -507,6 +507,56 @@ def test_unsloth_merges_another_installs_chats_and_projects(tmp_path, monkeypatc
     assert run_import(unsloth.SOURCE, home = other / "studio.db").new_chats == 0
 
 
+def _source_message(other: Path, monkeypatch, message: dict) -> None:
+    own = os.environ["UNSLOTH_STUDIO_HOME"]
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(other))
+    studio_db.sync_chat_messages("t1", [message], prune_missing = False)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", own)
+
+
+def test_unsloth_reimport_finds_new_turns_after_a_source_deletion(tmp_path, monkeypatch):
+    other = _other_install(tmp_path, monkeypatch)
+    run_import(unsloth.SOURCE, home = other)
+    thread_id = _thread(unsloth.SOURCE, "t1")["id"]
+    # Deleted here: a re-import must not bring it back.
+    first = studio_db.list_chat_messages(thread_id)[0]["id"]
+    studio_db.sync_chat_messages(thread_id, [], prune_missing = True)
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("DELETE FROM chat_messages WHERE id = 't1-m2'")
+    reply = {"threadId": "t1", "parentId": "t1-m1", "role": "assistant"}
+    _source_message(
+        other,
+        monkeypatch,
+        {**reply, "id": "t1-m3", "content": [{"type": "text", "text": "again"}], "createdAt": 13},
+    )
+    assert run_import(unsloth.SOURCE, home = other).messages == 1
+    rows = studio_db.list_chat_messages(thread_id)
+    assert [r["content"][0]["text"] for r in rows] == ["again"]
+    assert first not in {r["id"] for r in rows}
+
+
+def test_unsloth_import_detaches_source_run_links(tmp_path, monkeypatch):
+    other = _other_install(tmp_path, monkeypatch)
+    links = {"generationRunId": "run-1", "generationStatus": "running", "serverManaged": True}
+    _source_message(
+        other,
+        monkeypatch,
+        {
+            "id": "t1-m3",
+            "threadId": "t1",
+            "parentId": "t1-m2",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "report", "researchRunId": "r-1"}],
+            "metadata": {**links, "custom": {"researchRunId": "r-1", "keep": 1}},
+            "createdAt": 13,
+        },
+    )
+    run_import(unsloth.SOURCE, home = other)
+    row = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])[-1]
+    assert row["content"] == [{"type": "text", "text": "report"}]
+    assert row["metadata"] == {"custom": {"keep": 1}}
+
+
 def test_unsloth_refuses_its_own_folder_and_a_folder_without_chats(tmp_path):
     studio_db.list_chat_threads()  # creates this install's studio.db
     with pytest.raises(ValueError):
@@ -596,6 +646,40 @@ def test_a_saved_selection_applies_to_the_next_import(claude_home):
     assert saved["excluded"] == ["-Users-me-app"]
     client.post("/api/import/claude")
     assert _thread(claude.SOURCE, "a") is None and _thread(claude.SOURCE, "b") is not None
+
+
+def test_a_selection_saved_during_a_sync_survives_it(claude_home, monkeypatch):
+    from core import external_import
+    from core.external_import import sync
+
+    _cwd_session(claude_home, "-Users-me-app", "a", "/Users/me/app")
+    client = _client()
+    client.post("/api/import/claude")
+    real = external_import.run_import
+
+    def save_mid_import(*args, **kwargs):
+        client.put("/api/import/claude/selection", json = {"excluded": ["-Users-me-app"]})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sync, "run_import", save_mid_import)
+    sync.import_source("claude", automatic = True)
+    assert sync.source_states()["claude"]["excluded"] == ["-Users-me-app"]
+
+
+def test_sync_keeps_chats_deleted_by_clearing_history_deleted(claude_home, monkeypatch):
+    from core.external_import import sync
+
+    monkeypatch.setattr(sync, "start_sync_now", lambda: None)
+    _session(claude_home, sid = "s1")
+    client = _client()
+    client.post("/api/import/claude")
+    client.put("/api/import/settings", json = {"autoSync": True})
+    studio_db.delete_chat_threads([t["id"] for t in studio_db.list_chat_threads()])
+
+    assert sync.sync_all()["claude"].new_chats == 0
+    assert _thread(claude.SOURCE, "s1") is None
+    # A deliberate import into an empty Studio still brings them back.
+    assert client.post("/api/import/claude").json()["new_chats"] == 1
 
 
 # Tools & setup
