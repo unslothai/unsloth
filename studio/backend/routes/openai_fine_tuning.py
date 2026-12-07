@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from pydantic import BaseModel, ConfigDict
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.policy import require_permission
 from hub.services.datasets import local as local_datasets
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from loggers import get_logger
@@ -1122,7 +1123,7 @@ async def _cancel_run(run_id: str, current_subject: str) -> Any:
     return stopped
 
 
-@router.post("/fine_tuning/jobs")
+@router.post("/fine_tuning/jobs", dependencies = [Depends(require_permission("training"))])
 async def create_fine_tuning_job(
     body: FineTuningJobCreate,
     current_subject: str = Depends(get_current_subject),

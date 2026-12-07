@@ -15227,6 +15227,10 @@ async def set_mcp_project_scope(session_id: str | None) -> None:
 def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     from core.inference.studio_tools_mcp import keyless_caller
 
+    from auth.policy import permission_granted
+
+    if not permission_granted("mcp"):
+        return []
     keyless = keyless_caller(current_account())
     selected = _MCP_SERVER_IDS.get()
     enabled = [
@@ -15628,6 +15632,10 @@ def execute_tool(
         display = server.get("display_name") or server_id
         if not server.get("is_enabled"):
             return f"Error: MCP server '{display}' is disabled"
+        from auth.policy import permission_granted
+
+        if not permission_granted("mcp"):
+            return "Error: this account is not allowed to use MCP tools"
         if mcp_project_excludes(server_id, session_id):
             return f"Error: MCP server '{display}' is not enabled for this project"
         selected = _MCP_SERVER_IDS.get()
