@@ -317,3 +317,16 @@ def test_managed_loopback_transport_adds_no_studio_timings(monkeypatch):
         return lines
 
     assert _usage_timings(asyncio.run(run())) == []
+
+
+def test_encrypted_reasoning_details_stay_hidden(clock):
+    clock.extend([0.0, 1.0, 3.0])
+    blob = {"type": "reasoning.encrypted", "data": "gAAAA==", "format": "openai-responses-v1"}
+    chunks = _run(
+        [
+            _delta(content = "ans", reasoning_details = [blob]),
+            _delta(content = "wer"),
+            _usage(completion_tokens = 28, completion_tokens_details = {"reasoning_tokens": 8}),
+        ]
+    )
+    assert chunks[-1]["timings"]["predicted_n"] == 20

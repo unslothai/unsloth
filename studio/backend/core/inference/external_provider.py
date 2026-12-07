@@ -8574,7 +8574,13 @@ def _studio_timings(
 
 
 def _delta_streams_reasoning(delta: dict[str, Any]) -> bool:
-    if delta.get("reasoning_content") or delta.get("reasoning") or delta.get("reasoning_details"):
+    if delta.get("reasoning_content") or delta.get("reasoning"):
+        return True
+    details = delta.get("reasoning_details")
+    # Only readable parts: an encrypted blob arrives even when the reasoning stayed hidden.
+    if isinstance(details, list) and any(
+        isinstance(part, dict) and (part.get("text") or part.get("summary")) for part in details
+    ):
         return True
     content = delta.get("content")
     # Responses and inline-think providers stream reasoning as "<think>" content; Magistral as thinking parts.
