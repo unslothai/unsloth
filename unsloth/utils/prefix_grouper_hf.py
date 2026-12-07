@@ -18,6 +18,9 @@ from typing import Optional
 import torch
 
 PG_ATTN_IMPL = "unsloth_prefix_grouper"
+# Same kernel. Qwen4's indexed attention builds a dense [T, T] mask from the indexer's picks unless the backend
+# consumes indices itself, which transformers tells from "flash" in the name; under PrefixGrouper nothing is picked.
+PG_INDEXED_ATTN_IMPL = "unsloth_prefix_grouper_flash_free"
 # Eligibility is per module config, not attention_dispatch's class-level APPLIES_PREFIX_SEG_INFO.
 _WRAPPED = "_unsloth_pg_hf_wrapper"
 _ORIGINAL = "_unsloth_pg_hf_original_forward"
@@ -67,6 +70,18 @@ def _gdn_hybrid_attention_ok(module) -> bool:
     )
 
 
+def _qwen4_attention_ok(module) -> bool:
+    # Qwen4-Exp / Qwen4-MoE route per token too, so the MoE layers need no gate beyond qwen3_moe's.
+    config = getattr(module, "config", None)
+    return (
+        getattr(config, "model_type", None) in _QWEN4_TEXT_TYPES
+        and getattr(module, "is_causal", True)
+        and not getattr(config, "attention_dropout", 0)
+        and not getattr(config, "output_router_logits", False)
+        and not _routing_replay_requested()
+    )
+
+
 def _lfm2_attention_ok(module) -> bool:
     config = getattr(module, "config", None)
     return (
@@ -83,20 +98,43 @@ _FAMILIES = {
     "Qwen3MoeAttention": _qwen3_moe_text_ok,
     "Qwen3_5Attention": _gdn_hybrid_attention_ok,
     "Lfm2Attention": _lfm2_attention_ok,
+    "Qwen4TextAttention": _qwen4_attention_ok,
+    "Qwen4ExpTextAttention": _qwen4_attention_ok,
+    "Qwen4MoeTextAttention": _qwen4_attention_ok,
 }
-_MOE_FAMILIES = frozenset(("Qwen3MoeAttention",))
+_MOE_FAMILIES = frozenset(("Qwen3MoeAttention", "Qwen4ExpTextAttention", "Qwen4MoeTextAttention"))
+# Qwen4's softmax layers are indexed (QSA) attention: each query keeps its top budget // ratio complete blocks of
+# ratio tokens plus the unfinished block, so a span of at most that many blocks keeps every causal token.
+_INDEXED_FAMILIES = frozenset(
+    ("Qwen4TextAttention", "Qwen4ExpTextAttention", "Qwen4MoeTextAttention")
+)
 _REQUIRED_ATTRS = ("q_proj", "k_proj", "v_proj", "o_proj", "scaling", "config", "layer_idx")
 _FAMILY_REQUIRED_ATTRS = {
     "Lfm2Attention": ("q_proj", "k_proj", "v_proj", "out_proj", "scaling", "config", "layer_idx"),
+    **{name: _REQUIRED_ATTRS + ("indexer",) for name in _INDEXED_FAMILIES},
 }
 
-_GDN_HYBRID_TEXT_TYPES = frozenset(("qwen3_5_text",))
+_QWEN4_TEXT_TYPES = frozenset(("qwen4_text", "qwen4_exp_text", "qwen4_moe_text"))
+_GDN_HYBRID_TEXT_TYPES = frozenset(("qwen3_5_text",)) | _QWEN4_TEXT_TYPES
 # GDN mixers run a PrefixGrouper row as a depth-2 tree: completions fork from the prompt's final state and conv tail.
-_GDN_FAMILIES = frozenset(("Qwen3_5GatedDeltaNet",))
+_GDN_FAMILIES = frozenset(
+    (
+        "Qwen3_5GatedDeltaNet",
+        "Qwen4TextGatedDeltaNet",
+        "Qwen4ExpTextGatedDeltaNet",
+        "Qwen4MoeTextGatedDeltaNet",
+    )
+)
 _GDN_REQUIRED_ATTRS = ("conv1d", "A_log", "dt_bias", "layer_idx", "in_proj_qkv")
 _GDN_OP_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 _GDN_WRAPPED = "_unsloth_pg_gdn_wrapper"
 _TREE_KEY = "_unsloth_pg_tree_kwargs"
+
+# Qwen4-Exp / Qwen4-MoE PLE layers read n-gram token ids and run a conv dilated by ngram_size; both walk the tree.
+_PLE_FAMILIES = frozenset(("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"))
+_PLE_REQUIRED_ATTRS = ("ple_embedding", "conv1d", "_short_conv", "layer_idx")
+_NGRAM_WRAPPED = "_unsloth_pg_ngram_wrapper"
+PLE_TREE_CALLS = {"ngram_shift": 0}
 
 # Conv taps must read their own prompt, never another completion; transformers 4.57-5.18 layers drop the table.
 _SHORT_CONV_TEXT_TYPES = frozenset(("lfm2",))
@@ -180,6 +218,29 @@ class _ConfigView:
         return getattr(object.__getattribute__(self, "_unsloth_base"), name)
 
 
+class _IndexedConfigView(_ConfigView):
+    __slots__ = ()
+
+    @property
+    def _attn_implementation(self):
+        return PG_INDEXED_ATTN_IMPL
+
+
+def _skip_indexer(*args, **kwargs):
+    # Only reached after _check_indexed_span: every causal token is selected, so there is nothing to pick.
+    return None
+
+
+def _check_indexed_span(module, seg):
+    indexer = module.indexer
+    ratio, budget = int(indexer.compress_ratio), int(indexer.token_budget)
+    span = _seg_max_span(seg)
+    if span is None or ratio <= 0 or span // ratio > budget // ratio:
+        raise RuntimeError(
+            f"PrefixGrouper: segment span {span} exceeds the indexer budget {budget} (blocks of {ratio})."
+        )
+
+
 def _wrap_forward(original):
     @functools.wraps(original)
     def forward(self, *args, **kwargs):
@@ -197,13 +258,19 @@ def _wrap_forward(original):
             or kwargs.get("cache", None) is not None
         ):
             raise RuntimeError("PrefixGrouper: prefix_seg_info requires prefill with no KV cache.")
+        indexed = type(self).__name__ in _INDEXED_FAMILIES
+        if indexed:
+            _check_indexed_span(self, seg)
+            self.__dict__["indexer"] = _skip_indexer
         base = self.__dict__.get("config", None)
-        self.__dict__["config"] = _ConfigView(base)
+        self.__dict__["config"] = (_IndexedConfigView if indexed else _ConfigView)(base)
         self.__dict__["_unsloth_pg_hf_hit"] = False
         try:
             out = original(self, *args, **kwargs)
         finally:
             self.__dict__["config"] = base
+            if indexed:
+                self.__dict__.pop("indexer", None)
         if not self.__dict__.pop("_unsloth_pg_hf_hit", False):
             raise RuntimeError(
                 f"PrefixGrouper: {type(self).__name__}.forward did not dispatch through the "
@@ -278,26 +345,56 @@ def _tree_segments(tree):
     return offsets, parents
 
 
+_PREVIOUS_CACHE = [None, None]
+
+
+def _tree_previous(tree, device):
+    """Each token's predecessor on its own path ([T] long, -1 at a root); a completion's first token points at its prompt's last."""
+    key = tree["tree_cu_seqlens_q"]
+    if _PREVIOUS_CACHE[0] is key and _PREVIOUS_CACHE[1].device == device:
+        return _PREVIOUS_CACHE[1]
+    offsets, parents = _tree_segments(tree)
+    previous = list(range(-1, offsets[-1] - 1))
+    for s, p in enumerate(parents):
+        previous[offsets[s]] = offsets[p + 1] - 1 if p >= 0 else -1
+    previous = torch.tensor(previous, dtype = torch.long, device = device)
+    _PREVIOUS_CACHE[:] = [key, previous]
+    return previous
+
+
+def _walk_back(previous, source, steps):
+    for _ in range(steps):
+        source = torch.where(source >= 0, previous[source.clamp(min = 0)], source)
+    return source
+
+
 def torch_tree_causal_conv1d(
     conv,
     hidden_states,
     weight,
     bias = None,
     activation = None,
+    dilation = 1,
     **tree,
 ):
-    """Depthwise causal conv over a tree-packed [1, C, T] row: a completion's first tokens read their prompt's tail."""
-    offsets, parents = _tree_segments(tree)
+    """Depthwise causal conv over a tree-packed [1, C, T] row: a completion's first tokens read their prompt's tail.
+
+    Tap j reads the token j * dilation steps back on the token's own path, zero past the root.
+    """
     T, width = hidden_states.shape[-1], weight.shape[-1]
-    previous = list(range(-1, T - 1))
-    for s, p in enumerate(parents):
-        previous[offsets[s]] = offsets[p + 1] - 1 if p >= 0 else -1
-    previous = torch.tensor(previous, dtype = torch.long, device = hidden_states.device)
+    dilation = 1 if dilation is None else int(dilation)
+    if dilation < 1:
+        raise RuntimeError(f"PrefixGrouper: tree conv dilation {dilation} is not supported.")
+    previous = _tree_previous(tree, hidden_states.device)
+    if previous.numel() != T:
+        raise RuntimeError(
+            f"PrefixGrouper: tree covers {previous.numel()} tokens, the conv input has {T}."
+        )
     x = hidden_states.to(weight.dtype)
     source = torch.arange(T, device = hidden_states.device)
     out = x * weight[:, width - 1, None]
     for j in range(1, width):
-        source = torch.where(source >= 0, previous[source.clamp(min = 0)], source)
+        source = _walk_back(previous, source, dilation)
         tap = x.index_select(-1, source.clamp(min = 0)) * (source >= 0).to(x.dtype)
         out = out + tap * weight[:, width - 1 - j, None]
     if bias is not None:
@@ -380,6 +477,10 @@ def _trl_delta_rule_backward_broken(device_index) -> bool:
 
 def tree_conv_op(conv, hidden_states, *args, **kwargs):
     ops = _trl_tree_ops()
+    if kwargs.get("dilation", None) not in (None, 1):
+        # TRL's tree conv has no dilation (Qwen4's PLE conv is dilated by ngram_size).
+        return torch_tree_causal_conv1d(conv, hidden_states, *args, **kwargs)
+    kwargs.pop("dilation", None)
     if ops is not None and _use_trl_kernel(hidden_states):
         return ops[0](conv, hidden_states, *args, **kwargs)
     return torch_tree_causal_conv1d(conv, hidden_states, *args, **kwargs)
@@ -396,11 +497,17 @@ def tree_chunk_op(chunk, query, *args, **kwargs):
     return torch_tree_chunk_gated_delta_rule(chunk, query, *args, **kwargs)
 
 
-def _gdn_tree_ready(model, gdns) -> bool:
+def _gdn_tree_ready(
+    model,
+    gdns,
+    ples = (),
+) -> bool:
     if not gdns:
         return False
     if any(
-        name in m.__dict__ for m in gdns for name in _GDN_OP_NAMES + ("chunk_gated_delta_rule",)
+        name in m.__dict__
+        for m in list(gdns) + list(ples)
+        for name in _GDN_OP_NAMES + ("chunk_gated_delta_rule",)
     ):
         # transformers < 5.16 binds its kernels on the instance; that forward drops tree kwargs.
         return False
@@ -410,7 +517,9 @@ def _gdn_tree_ready(model, gdns) -> bool:
         from ..models.rl import _patch_tree_recurrent_namespace, _tree_gdn_plan
     except Exception:
         return False
-    plan = _tree_gdn_plan(model, (_GDN_OP_NAMES,))
+    # A PLE layer reaches only the conv, which it shares with the GDN layers.
+    families = (_GDN_OP_NAMES, _GDN_OP_NAMES[:1]) if ples else (_GDN_OP_NAMES,)
+    plan = _tree_gdn_plan(model, families)
     if not plan:
         return False
     ops = {"causal_conv1d_fn": tree_conv_op, "torch_chunk_gated_delta_rule": tree_chunk_op}
@@ -443,7 +552,11 @@ def _gdn_pre_hook(module, args, kwargs):
 @torch.compiler.disable
 def _gdn_tree_pre_hook(module, args, kwargs):
     seg = kwargs["prefix_seg_info"]
-    if kwargs.get("cache_params", None) is not None or len(args) > 1:
+    if (
+        kwargs.get("cache_params", None) is not None
+        or kwargs.get("cache", None) is not None
+        or len(args) > 1
+    ):
         raise RuntimeError(
             "PrefixGrouper: prefix_seg_info requires prefill with no recurrent cache."
         )
@@ -480,6 +593,125 @@ def _gdn_tree_post_hook(module, args, kwargs, output):
             "kernels, so its recurrent state would cross completions."
         )
     return None
+
+
+def _ple_ok(module) -> bool:
+    conv, embedding = getattr(module, "conv1d", None), getattr(module, "ple_embedding", None)
+    return (
+        type(conv) is torch.nn.Conv1d
+        and conv.groups == conv.in_channels == conv.out_channels
+        and conv.weight.shape[1] == 1
+        and tuple(conv.stride) == (1,)
+        and isinstance(conv.dilation[0], int)
+        and conv.dilation[0] >= 1
+        and callable(getattr(type(embedding), "_shift_right_ignore_eos", None))
+        and isinstance(getattr(embedding, "eos_token_id", None), int)
+        and isinstance(getattr(embedding, "ngram_size", None), int)
+        and "_shift_right_ignore_eos" not in embedding.__dict__
+    )
+
+
+def _ple_pre_hook(module, args, kwargs):
+    if kwargs.get("prefix_seg_info", None) is None:
+        return None
+    return _ple_tree_pre_hook(module, args, kwargs)
+
+
+@torch.compiler.disable
+def _ple_tree_pre_hook(module, args, kwargs):
+    # Called as ple(hidden_states, input_ids, cache, conv_mask = ..., **kwargs).
+    seg = kwargs["prefix_seg_info"]
+    cache = args[2] if len(args) > 2 else kwargs.get("cache", kwargs.get("past_key_values", None))
+    if cache is not None or len(args) > 3:
+        raise RuntimeError("PrefixGrouper: prefix_seg_info requires prefill with no PLE cache.")
+    hidden = args[0] if args else kwargs.get("hidden_states", None)
+    ids = args[1] if len(args) > 1 else kwargs.get("input_ids", None)
+    T = int(seg.T)
+    if (
+        not isinstance(hidden, torch.Tensor)
+        or hidden.dim() != 3
+        or tuple(hidden.shape[:2]) != (1, T)
+    ):
+        raise RuntimeError("PrefixGrouper: expected one flat [1, T, H] stream.")
+    if not isinstance(ids, torch.Tensor) or tuple(ids.shape) != (1, T):
+        raise RuntimeError("PrefixGrouper: the PLE layer needs the [1, T] token ids of the stream.")
+    counts = _tree_counts()
+    if counts is None:
+        raise RuntimeError("PrefixGrouper: the tree-kernel dispatch counters are unavailable.")
+    kwargs = {k: v for k, v in kwargs.items() if k != "prefix_seg_info" and k not in _TREE_KWARGS}
+    kwargs.update(_tree_kwargs(seg, hidden.device))
+    module.__dict__["_unsloth_pg_tree_before"] = (
+        counts["causal_conv1d_fn"],
+        PLE_TREE_CALLS["ngram_shift"],
+    )
+    return args, kwargs
+
+
+def _ple_post_hook(module, args, kwargs, output):
+    if "tree_segment_parents" not in kwargs:
+        return None
+    return _ple_tree_post_hook(module, args, kwargs, output)
+
+
+@torch.compiler.disable
+def _ple_tree_post_hook(module, args, kwargs, output):
+    before = module.__dict__.pop("_unsloth_pg_tree_before", None)
+    if before is None:
+        return None
+    conv_before, shift_before = before
+    shifts = module.ple_embedding.ngram_size - 1
+    if (
+        _tree_counts()["causal_conv1d_fn"] - conv_before < 1
+        or PLE_TREE_CALLS["ngram_shift"] - shift_before < shifts
+    ):
+        raise RuntimeError(
+            f"PrefixGrouper: {type(module).__name__} did not run its n-gram shift and short conv along the "
+            "tree, so completions would read each other's tokens."
+        )
+    return None
+
+
+def tree_shift_right_ignore_eos(token_ids, shift, eos_token_id, **tree):
+    """The n-gram shift along each token's own path: the token shift steps back, or EOS when the walk passes the
+    root or crosses an EOS. token_ids is [B, context + T]; the context columns are dropped by the caller."""
+    if shift == 0:
+        return token_ids
+    previous = _tree_previous(tree, token_ids.device)
+    T = previous.numel()
+    tokens = token_ids[:, -T:]
+    source = torch.arange(T, device = token_ids.device)
+    valid = torch.ones_like(tokens, dtype = torch.bool)
+    for _ in range(shift):
+        source = _walk_back(previous, source, 1)
+        valid = valid & (source >= 0) & (tokens[:, source.clamp(min = 0)] != eos_token_id)
+    out = torch.full_like(token_ids, eos_token_id)
+    out[:, -T:] = torch.where(valid, tokens[:, source.clamp(min = 0)], eos_token_id)
+    return out
+
+
+def _wrap_ngram_shift(original):
+    @functools.wraps(original)
+    def _shift_right_ignore_eos(self, token_ids, shift, **kwargs):
+        if "tree_segment_parents" not in kwargs:
+            return original(self, token_ids, shift, **kwargs)
+        return _ngram_tree_shift(self, token_ids, shift, kwargs)
+
+    setattr(_shift_right_ignore_eos, _NGRAM_WRAPPED, True)
+    setattr(_shift_right_ignore_eos, _ORIGINAL, original)
+    return _shift_right_ignore_eos
+
+
+@torch.compiler.disable
+def _ngram_tree_shift(module, token_ids, shift, kwargs):
+    if token_ids.dim() != 2 or token_ids.shape[0] != 1:
+        raise RuntimeError(
+            "PrefixGrouper: expected one flat [1, T] token stream for the n-gram shift."
+        )
+    tree = {k: kwargs[k] for k in _TREE_KWARGS}
+    out = tree_shift_right_ignore_eos(token_ids, shift, module.eos_token_id, **tree)
+    if shift > 0:
+        PLE_TREE_CALLS["ngram_shift"] += 1
+    return out
 
 
 def _short_conv_ok(module) -> bool:
@@ -601,6 +833,7 @@ def _register_interface() -> bool:
         return False
     try:
         AttentionInterface.register(PG_ATTN_IMPL, prefix_grouper_attention)
+        AttentionInterface.register(PG_INDEXED_ATTN_IMPL, prefix_grouper_attention)
     except Exception:
         return False
     return True
@@ -608,7 +841,7 @@ def _register_interface() -> bool:
 
 # Composite configs verified text-only (the GRPO gate excludes pixel_values / token_type_ids).
 # Qwen3.5 checkpoints ship image-text; GRPO runs them text-only.
-_COMPOSITE_MODEL_TYPES = ("qwen3_5",)
+_COMPOSITE_MODEL_TYPES = ("qwen3_5", "qwen4", "qwen4_exp", "qwen4_moe")
 
 
 def _text_config_of(config):
@@ -675,8 +908,18 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
     found = []
     gdns = []
     short_convs = []
+    ples = []
     for module in model.modules():
         name = type(module).__name__
+        if name in _PLE_FAMILIES:
+            if (
+                getattr(text_config, "model_type", None) not in _QWEN4_TEXT_TYPES
+                or not all(hasattr(module, a) for a in _PLE_REQUIRED_ATTRS)
+                or not _ple_ok(module)
+            ):
+                return False
+            ples.append(module)
+            continue
         if name in _SHORT_CONV_FAMILIES:
             if (
                 getattr(text_config, "model_type", None) not in _SHORT_CONV_TEXT_TYPES
@@ -729,7 +972,13 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
                 return False
     if gdns and os.environ.get(GDN_ENV, "1").lower() in ("0", "false", "no", "off", ""):
         return False
-    if gdns and not _gdn_tree_ready(model, gdns):
+    if ples and (not gdns or any("forward" in m.__dict__ for m in ples)):
+        return False
+    for cls in {type(m.ple_embedding) for m in ples}:
+        shift = cls.__dict__.get("_shift_right_ignore_eos", None) or cls._shift_right_ignore_eos
+        if getattr(shift, "_unsloth_gated", False):
+            return False
+    if gdns and not _gdn_tree_ready(model, gdns, ples):
         return False
     if not _register_interface():
         return False
@@ -738,6 +987,15 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
             module.register_forward_pre_hook(_gdn_pre_hook, with_kwargs = True)
             module.register_forward_hook(_gdn_post_hook, with_kwargs = True)
             module.__dict__[_GDN_WRAPPED] = True
+    for module in ples:
+        if not module.__dict__.get(_GDN_WRAPPED, False):
+            module.register_forward_pre_hook(_ple_pre_hook, with_kwargs = True)
+            module.register_forward_hook(_ple_post_hook, with_kwargs = True)
+            module.__dict__[_GDN_WRAPPED] = True
+    for cls in {type(m.ple_embedding) for m in ples}:
+        shift = cls.__dict__.get("_shift_right_ignore_eos", None) or cls._shift_right_ignore_eos
+        if not getattr(shift, _NGRAM_WRAPPED, False):
+            cls._shift_right_ignore_eos = _wrap_ngram_shift(shift)
     for cls in {type(m) for m in found}:
         forward = cls.__dict__.get("forward", None) or cls.forward
         if not getattr(forward, _WRAPPED, False):
@@ -765,6 +1023,7 @@ __all__ = [
     "lfm2_opt_in",
     "MOE_ENV",
     "MOE_OK_ATTR",
+    "PLE_TREE_CALLS",
     "moe_opt_in",
     "PG_ATTN_IMPL",
     "enable_hf_prefix_seg_info",
