@@ -32,6 +32,8 @@ def world_of_one():
     # Once per module: ShardedGradScaler's default process_group argument is bound to the first WORLD.
     import torch.distributed as dist
 
+    if _DEVICE_BACKEND == "xccl" and not getattr(dist, "is_xccl_available", lambda: False)():
+        pytest.skip("needs XCCL on XPU")
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(_free_port()))
     dist.init_process_group(f"cpu:gloo,{DEVICE}:{_DEVICE_BACKEND}", rank = 0, world_size = 1)
     accelerator_module().set_device(0)

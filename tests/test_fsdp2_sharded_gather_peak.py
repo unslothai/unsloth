@@ -33,6 +33,8 @@ def mesh():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from _rendezvous_port import free_port
 
+    if _DEVICE_BACKEND == "xccl" and not getattr(dist, "is_xccl_available", lambda: False)():
+        pytest.skip("needs XCCL on XPU")
     own = not dist.is_initialized()
     if own:
         os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(free_port()))
