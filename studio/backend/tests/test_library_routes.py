@@ -2754,6 +2754,7 @@ def test_a_bare_unc_share_is_its_own_root():
     import ntpath
 
     from utils.paths.path_utils import is_path_within, same_path
+
     # Without a trailing separator commonpath took the share for a relative path and raised.
     assert same_path(r"\\server\share", "\\\\server\\share\\", pathmod = ntpath)
     assert is_path_within(r"\\server\share", r"\\server\share", allow_root = True, pathmod = ntpath)
