@@ -6887,8 +6887,6 @@ class DiffusionBackend:
             local_files_only = local_files_only,
         )
 
-        cancel = cancel_event if cancel_event is not None else self._cancel_event
-
         def _resolve_hub(ref: Any, event: threading.Event) -> str:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
             return hf_hub_download_with_xet_fallback(
@@ -6903,7 +6901,8 @@ class DiffusionBackend:
         def _resolve_hub_all(refs: Sequence[Any]) -> list[str]:
             from core.inference.diffusion_download_pool import download_workers, run_downloads
 
-            # The picked encoders and VAE download together, like the base repo's files.
+            # Read here, not at plan time: a plan (download = False) must not touch the backend's cancel state.
+            cancel = cancel_event if cancel_event is not None else self._cancel_event
             return run_downloads(
                 [functools.partial(_resolve_hub, ref) for ref in refs],
                 cancel = cancel,
