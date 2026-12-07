@@ -3435,7 +3435,7 @@ type ChatRuntimeStore = {
     threadId: string,
     usage: ContextUsageSnapshot | null,
   ) => void;
-  setExternalContextWindow: (checkpoint: string, window: number, displayOnly: boolean) => void;
+  setExternalContextWindow: (checkpoint: string, window: number | null, displayOnly: boolean) => void;
 };
 
 type PersistedChatSettings = Awaited<
@@ -7309,6 +7309,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setExternalContextWindow: (checkpoint, window, displayOnly) =>
     set((state) => {
       const known = state.externalContextWindows[checkpoint];
+      if (window === null) {
+        if (!known) return state;
+        const { [checkpoint]: _cleared, ...rest } = state.externalContextWindows;
+        return { externalContextWindows: rest };
+      }
       return known?.window === window && known.displayOnly === displayOnly
         ? state
         : {

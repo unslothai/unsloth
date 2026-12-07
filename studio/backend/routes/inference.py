@@ -33335,13 +33335,14 @@ async def _proxy_to_external_provider(
             )
 
     _meter_window, _meter_display_only = None, False
-    if (
+    _meter_frame = (
         managed is None
         and _ui_events
         and payload.stream
         and payload.context_overflow == "truncate_oldest"
         and provider_type in _SERVED_WINDOW_PROVIDERS
-    ):
+    )
+    if _meter_frame:
         _meter_window = payload.context_window or await client.served_context_window(model)
         if not _meter_window:
             # Nothing compacts against a catalogue window, so the UI marks no trigger.
@@ -33934,9 +33935,10 @@ async def _proxy_to_external_provider(
                 yield _context_truncated_sse_chunk(
                     f"chatcmpl-{uuid.uuid4().hex}", model, _external_truncation
                 )
-            if _meter_window:
+            if _meter_frame:
+                # A null window clears one an earlier target of this connection reported.
                 _frame = {"type": "context_usage", "context_window": _meter_window}
-                if _meter_display_only:
+                if _meter_window and _meter_display_only:
                     _frame["display_only"] = True
                 yield f"data: {json.dumps(_frame)}\n\n"
             async for line in gen:

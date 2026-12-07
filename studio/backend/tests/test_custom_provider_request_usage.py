@@ -240,10 +240,14 @@ def test_the_catalogue_window_the_client_sent_wins(monkeypatch):
     assert _window_frames(chunks) == [{"type": "context_usage", "context_window": 128000}]
 
 
-@pytest.mark.parametrize(("served", "ui_events"), [(260000, False), (None, True)])
-def test_no_window_frame_without_ui_events_or_a_window(monkeypatch, served, ui_events):
-    chunks = _route_chunks(monkeypatch, served, ui_events, context_overflow = "truncate_oldest")
+def test_no_window_frame_without_ui_events(monkeypatch):
+    chunks = _route_chunks(monkeypatch, 260000, False, context_overflow = "truncate_oldest")
     assert _window_frames(chunks) == []
+
+
+def test_an_unknown_window_sends_a_null_frame_that_clears_the_meter(monkeypatch):
+    chunks = _route_chunks(monkeypatch, None, True, context_overflow = "truncate_oldest")
+    assert _window_frames(chunks) == [{"type": "context_usage", "context_window": None}]
 
 
 @pytest.mark.parametrize("opted_in", [False, True])

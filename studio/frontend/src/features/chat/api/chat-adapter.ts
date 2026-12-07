@@ -7808,8 +7808,8 @@ export function createOpenAIStreamAdapter(
                 } =
                   liveContext ?? {};
                 if (
-                  typeof context_window === "number" &&
-                  context_window > 0 &&
+                  (context_window === null ||
+                    (typeof context_window === "number" && context_window > 0)) &&
                   isExternalModelId(params.checkpoint)
                 ) {
                   useChatRuntimeStore

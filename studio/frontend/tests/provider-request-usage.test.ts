@@ -125,3 +125,20 @@ test("server sync takes the server's request_usage over the local copy", async (
     globalThis.fetch = original;
   }
 });
+
+test("a null reported window clears the one an earlier endpoint reported", async () => {
+  const { useChatRuntimeStore } = await vite.ssrLoadModule(
+    "/src/features/chat/stores/chat-runtime-store.ts",
+  );
+  const store = useChatRuntimeStore.getState();
+  store.setExternalContextWindow("external::custom-a::m", 131072, false);
+  assert.deepEqual(
+    useChatRuntimeStore.getState().externalContextWindows["external::custom-a::m"],
+    { window: 131072, displayOnly: false },
+  );
+  store.setExternalContextWindow("external::custom-a::m", null, false);
+  assert.equal(
+    useChatRuntimeStore.getState().externalContextWindows["external::custom-a::m"],
+    undefined,
+  );
+});
