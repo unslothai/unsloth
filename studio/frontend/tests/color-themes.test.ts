@@ -149,7 +149,7 @@ test("nine Halloween themes glow around the focused composer; Trick or Treat and
   const glowing = HALLOWEEN_THEME_IDS.filter((id) => id !== "gothic");
   for (const mode of [":not(.dark)", ".dark"]) {
     const rule = indexCss.match(
-      new RegExp(`:root:where\\(([^)]*)\\)${mode.replace(/[.()]/g, "\\$&")}\\s+:is\\(\\.chat-composer-surface, \\.unsloth-composer-surface\\):focus-within`),
+      new RegExp(`:root:where\\(([^)]*)\\):where\\(:not\\(\\[data-glass\\], \\[data-glass-clear\\], \\[data-composer-outline="on"\\]\\)\\)${mode.replace(/[.()]/g, "\\$&")}\\s+:is\\(\\.chat-composer-surface, \\.unsloth-composer-surface\\):where\\(:not\\(\\.chat-full-view-dock \\*\\)\\):focus-within`),
     );
     assert.ok(rule, mode);
     const ids = [...rule[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);

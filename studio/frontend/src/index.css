@@ -2073,14 +2073,14 @@ html.client-mac {
 	--composer-shadow: 0 0 40px 6px rgb(162 89 255 / 0.16);
 }
 
-:root:where([data-palette="pumpkin"], [data-palette="bloody-valentine"], [data-palette="alien"], [data-palette="ghost-ship"], [data-palette="the-thing"], [data-palette="midnight-haunt"], [data-palette="black-cat"], [data-palette="hexberry"], [data-palette="candycorn"]):not(.dark)
-	:is(.chat-composer-surface, .unsloth-composer-surface):focus-within {
+:root:where([data-palette="pumpkin"], [data-palette="bloody-valentine"], [data-palette="alien"], [data-palette="ghost-ship"], [data-palette="the-thing"], [data-palette="midnight-haunt"], [data-palette="black-cat"], [data-palette="hexberry"], [data-palette="candycorn"]):where(:not([data-glass], [data-glass-clear], [data-composer-outline="on"])):not(.dark)
+	:is(.chat-composer-surface, .unsloth-composer-surface):where(:not(.chat-full-view-dock *)):focus-within {
 	box-shadow:
 		0 8px 34px -10px color-mix(in srgb, var(--th-accent) 45%, transparent),
 		0 2px 8px -2px rgb(0 0 0 / 0.1);
 }
-:root:where([data-palette="pumpkin"], [data-palette="bloody-valentine"], [data-palette="alien"], [data-palette="ghost-ship"], [data-palette="the-thing"], [data-palette="midnight-haunt"], [data-palette="black-cat"], [data-palette="hexberry"], [data-palette="candycorn"]).dark
-	:is(.chat-composer-surface, .unsloth-composer-surface):focus-within {
+:root:where([data-palette="pumpkin"], [data-palette="bloody-valentine"], [data-palette="alien"], [data-palette="ghost-ship"], [data-palette="the-thing"], [data-palette="midnight-haunt"], [data-palette="black-cat"], [data-palette="hexberry"], [data-palette="candycorn"]):where(:not([data-glass], [data-glass-clear], [data-composer-outline="on"])).dark
+	:is(.chat-composer-surface, .unsloth-composer-surface):where(:not(.chat-full-view-dock *)):focus-within {
 	box-shadow: 0 0 48px 8px color-mix(in srgb, var(--th-accent) 22%, transparent);
 }
 
