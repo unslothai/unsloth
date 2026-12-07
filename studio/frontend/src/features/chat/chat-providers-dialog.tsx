@@ -2954,8 +2954,8 @@ export function ChatProvidersSettings({
                 </>
               ) : null}
               {showCustomReasoning ? (
-                <div className="flex items-start justify-between gap-4 px-4 py-3">
-                  <div className="space-y-1">
+                <div className="flex items-start justify-between gap-4 py-3">
+                  <div className="flex min-w-0 flex-col gap-0.5">
                     <Label
                       htmlFor="provider-request-usage"
                       className="text-sm font-medium"
@@ -2964,7 +2964,7 @@ export function ChatProvidersSettings({
                     </Label>
                     <p
                       id="provider-request-usage-help"
-                      className="text-xs text-muted-foreground"
+                      className="text-xs leading-snug text-muted-foreground"
                     >
                       {t("settings.apiKeys.requestUsage.description")}
                     </p>
