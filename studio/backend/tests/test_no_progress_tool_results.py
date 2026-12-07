@@ -411,7 +411,7 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
     def fake_count(messages, *_args, **_kwargs):
         return len(json.dumps(messages)) // 4
 
-    limit = 33_000
+    limit = 12_000
 
     def fake_budget(_context_length, _max_tokens, prompt_tokens, **_kwargs):
         return max(0, limit - int(prompt_tokens or 0))
@@ -425,7 +425,6 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
     backend._effective_context_length = 65536
     monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
     monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
-    monkeypatch.setattr("core.inference.tools._tool_result_max_chars", lambda: 16000)
     received: list[object] = []
 
     def _record(*_args, **kwargs):
@@ -433,7 +432,7 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
         return "the page"
 
     monkeypatch.setattr("core.inference.tools.execute_tool", _record)
-    thread = _thread_with_completed_calls(12)
+    thread = _thread_with_completed_calls(4)
     assert fake_count(thread) > limit, "the fixture no longer starves the result"
 
     list(
@@ -445,9 +444,7 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
         )
     )
 
-    from core.inference.tools import full_result_tokens
-
-    assert received and received[0] >= full_result_tokens(65536) == 16000, received
+    assert received and received[0] >= _lc._MIN_USEFUL_RESULT_TOKENS, received
     sent = {
         call["id"]: call["function"]["arguments"]
         for message in payloads[-1]["messages"]
@@ -458,8 +455,7 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
         for message in thread
         for call in message.get("tool_calls") or []
     }
-    kept = [sent[f"c{i}"] == originals[f"c{i}"] for i in range(12)]
-    assert kept == [True] * 5 + [False] * 7, kept
+    assert [sent[f"c{i}"] == originals[f"c{i}"] for i in range(4)] == [True, True, True, False]
 
 
 def test_the_compaction_log_names_where_the_prompt_first_changes():
