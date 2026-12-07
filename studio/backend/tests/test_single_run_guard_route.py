@@ -238,11 +238,23 @@ def test_the_real_engine_reports_idle_and_a_finished_render_holds_no_persist_wai
     engine = DiffusionBackend()
     assert engine.generation_holder() is None
     cancel = threading.Event()
-    started = time.monotonic()
-    with engine._generation_slot(cancel):
-        entered = time.monotonic() - started
-        assert engine.generation_holder() is not None
-    assert entered < 0.09, f"a lone render waited {entered:.3f}s for a free slot"
+    waits, real_wait = [], threading.Condition.wait
+
+    def counted(self, *a, **k):
+        waits.append(1)
+        return real_wait(self, *a, **k)
+
+    # A lone render never waits for its turn; counting waits holds where a 0.1 s clock bound flakes under -n 4.
+    threading.Condition.wait = counted
+    try:
+        started = time.monotonic()
+        with engine._generation_slot(cancel):
+            entered = time.monotonic() - started
+            assert engine.generation_holder() is not None
+    finally:
+        threading.Condition.wait = real_wait
+    assert waits == [], f"a lone render waited {len(waits)} time(s) for a free slot"
+    assert entered < 0.5, f"a lone render took {entered:.3f}s to enter a free slot"
     assert engine.generation_holder() is None
     started = time.monotonic()
     inference_routes._yield_to_next_render(engine)

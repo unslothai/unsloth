@@ -80,6 +80,7 @@ class _SelectedHubFile:
 class _CachedSttSnapshot:
     path: Optional[Path]
     is_multilingual: Optional[bool]
+    is_mlx: bool = False
 
 
 class SttDownloadCacheError(RuntimeError):
@@ -338,21 +339,40 @@ def _known_whisper_languages() -> Optional[frozenset[str]]:
     return frozenset(LANGUAGES)
 
 
-def ensure_stt_available() -> None:
+def ensure_stt_available(*, mlx: bool = False) -> None:
     try:
         import av  # noqa: F401
-        import torch  # noqa: F401
+        if mlx:
+            from core.inference.stt_mlx import mlx_stt_available
+            if not mlx_stt_available():
+                raise ImportError("mlx-audio is unavailable")
+        else:
+            import torch  # noqa: F401
         import transformers  # noqa: F401
     except Exception as exc:
+        packages = "MLX Audio, Transformers, and PyAV" if mlx else "PyTorch, Transformers, and PyAV"
         raise SttUnavailableError(
-            "Speech-to-text needs PyTorch, Transformers, and PyAV. "
-            "Run `unsloth studio update` to install them."
+            f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
         ) from exc
 
 
-def is_available() -> bool:
+def is_available(model: Optional[str] = None) -> bool:
+    snapshot = None
+    if model and model not in STT_MODELS:
+        try:
+            snapshot = _find_complete_cached_snapshot(model)
+        except (SttModelIdError, OSError):
+            pass
     try:
-        ensure_stt_available()
+        if snapshot is not None and not _is_whisper_config(
+            _read_json_object(snapshot / "config.json")
+        ):
+            from core.inference.stt_mlx import ships_custom_code
+            if ships_custom_code(snapshot):
+                return False
+            ensure_stt_available(mlx = True)
+        else:
+            ensure_stt_available()
     except SttUnavailableError:
         return False
     return True
@@ -1501,6 +1521,7 @@ class WhisperSttSidecar:
                 return _CachedSttSnapshot(
                     path = None,
                     is_multilingual = is_multilingual if isinstance(is_multilingual, bool) else None,
+                    is_mlx = getattr(generation_config, "is_mlx", False) is True,
                 )
         snapshot_path = _find_complete_cached_snapshot(model_id)
         if snapshot_path is None:
@@ -1520,7 +1541,7 @@ class WhisperSttSidecar:
                 raise SttModelCompatibilityError(
                     f"STT model '{model_id}' ships its own code, which dictation does not run."
                 )
-            return _CachedSttSnapshot(path = snapshot_path, is_multilingual = None)
+            return _CachedSttSnapshot(path = snapshot_path, is_multilingual = None, is_mlx = True)
         generation_config = _read_json_object(snapshot_path / "generation_config.json")
         is_multilingual = generation_config.get("is_multilingual")
         if isinstance(is_multilingual, bool):
@@ -1537,7 +1558,11 @@ class WhisperSttSidecar:
     ):
         """An explicit device differing from the resident one reloads the model; None keeps what is
         resident."""
-        from core.inference.audio_device import normalize_audio_device, stt_device_default
+        from core.inference.audio_device import (
+            audio_device_forces_cpu,
+            normalize_audio_device,
+            stt_device_default,
+        )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -1548,7 +1573,8 @@ class WhisperSttSidecar:
         with self._lock:
             if request_cancel_event is not None and request_cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
-            ensure_stt_available()
+            if model_id in STT_MODELS:
+                ensure_stt_available()
             self._release_dead_engine_locked()
             placement_matches = (
                 requested is None
@@ -1559,8 +1585,6 @@ class WhisperSttSidecar:
             if reusable and not self._is_survivor_locked():
                 self._schedule_idle_unload_locked()
                 return self._engine
-            import torch
-
             cancel_event = self._begin_load(request_cancel_event)
             candidate = None
             device: Optional[str] = None
@@ -1569,14 +1593,30 @@ class WhisperSttSidecar:
             try:
                 self._raise_if_load_cancelled(cancel_event)
                 # The resident shortcut returns no path, and this load replaces it.
-                cached = self._ensure_model_downloaded(model_id, use_resident = placement_matches)
+                try:
+                    cached = self._ensure_model_downloaded(model_id, use_resident = placement_matches)
+                except SttModelNotDownloadedError:
+                    if model_id not in STT_MODELS:
+                        ensure_stt_available()
+                    raise
                 snapshot_path = cached.path
                 if snapshot_path is None:
                     raise SttModelNotDownloadedError(
                         f"STT model '{model_id}' is not downloaded yet."
                     )
                 self._raise_if_load_cancelled(cancel_event)
-                device, dtype = _pick_device(preference)
+                if cached.is_mlx:
+                    ensure_stt_available(mlx = True)
+                    device = (
+                        "cpu"
+                        if audio_device_forces_cpu(preference) or _training_active()
+                        else "mps"
+                    )
+                    dtype = "float32"
+                else:
+                    if model_id not in STT_MODELS:
+                        ensure_stt_available()
+                    device, dtype = _pick_device(preference)
                 if not self._release_engine_locked():
                     # Never start a second child over one that did not exit: it doubles the memory this release frees.
                     raise SttModelBusyError(
@@ -1626,7 +1666,7 @@ class WhisperSttSidecar:
                         candidate = self._build_model(
                             str(snapshot_path),
                             "cpu",
-                            torch.float32,
+                            "float32",
                             cancel_event,
                         )
                         self._raise_if_load_cancelled(cancel_event)
@@ -1751,19 +1791,29 @@ class WhisperSttSidecar:
         task: str = "transcribe",
     ) -> dict:
         """Accepts any container PyAV can decode; task=translate returns English text."""
-        ensure_stt_available()
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # A set language beats auto-detect. API takes BCP-47; Whisper wants short codes like en or fr.
         lang = normalize_whisper_language(language)
         # Pin the id: another request may switch the resident model mid-transcription.
         model_id = resolve_model_id(model)
+        if model_id in STT_MODELS:
+            ensure_stt_available()
         known_languages = _known_whisper_languages()
         if lang is not None and known_languages is not None and lang not in known_languages:
             raise SttLanguageError(
                 f"Language '{language}' is not supported by STT model '{model_id}'."
             )
-        cached = self._ensure_model_downloaded(model_id)
+        try:
+            cached = self._ensure_model_downloaded(model_id)
+        except SttModelNotDownloadedError:
+            if model_id not in STT_MODELS:
+                ensure_stt_available()
+            raise
+        if cached.is_mlx:
+            ensure_stt_available(mlx = True)
+        elif model_id not in STT_MODELS:
+            ensure_stt_available()
         if cached.is_multilingual is False and lang not in (None, "en"):
             raise SttLanguageError(
                 f"Language '{language}' is not supported by English-only STT model '{model_id}'."

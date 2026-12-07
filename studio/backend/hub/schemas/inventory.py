@@ -203,6 +203,7 @@ class GgufVariantsResponse(BaseModel):
 
 class LocalModelCapabilities(BaseModel):
     can_train: bool = False
+    train_block_reason: Optional[str] = None
     can_chat: bool = False
     can_delete: bool = False
     can_download: bool = False

@@ -104,7 +104,11 @@ def test_the_batch_race_is_never_reached_from_a_render():
                     )
                     if hit:
                         callers.append((path.relative_to(BACKEND).as_posix(), node.name))
-    assert set(callers) <= {("routes/inference.py", "images_batching_race")}, callers
+    # The idle race (diffusion_batch_idle_race) calls it from its own worker thread, never from a render.
+    assert set(callers) <= {
+        ("routes/inference.py", "images_batching_race"),
+        ("core/inference/diffusion.py", "idle_batch_race"),
+    }, callers
 
 
 def test_the_race_refuses_while_a_request_waits():
@@ -133,7 +137,8 @@ def test_wait_render_host_never_holds_a_lone_request():
         took = time.monotonic() - start
     finally:
         threading.Condition.wait = real
-    assert calls == [] and waited < 0.05 and took < 0.05
+    # No Condition.wait is the claim; the clock only rules out a full 1 s wait on a loaded runner.
+    assert calls == [] and waited < 0.5 and took < 0.5
 
 
 def test_static_compile_shapes_are_read_never_written(monkeypatch, no_verdicts):

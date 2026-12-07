@@ -17,6 +17,7 @@ import logging
 import os
 import sys
 from typing import Any, Optional
+from .inference.diffusion_compiling import is_compiling as _thread_compiling
 
 # Same bound as Qwen-Image-2.1's bounded attention (diffusion_qwenimage21_math.MPS_SCORE_ELEMENTS): half the size
 # where macOS 15 / torch 2.11 SDPA starts returning wrong values.
@@ -45,8 +46,7 @@ def _prefill_serves(query: Any, key: Any, value: Any, attn_mask: Any) -> bool:
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001 -- torch without torch.compiler: never tracing
         return False
 

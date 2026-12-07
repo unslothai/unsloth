@@ -3,6 +3,8 @@
 
 """Regression tests for MLX stop-and-save checkpoint handling."""
 
+from __future__ import annotations
+
 import importlib.util
 import json
 import queue

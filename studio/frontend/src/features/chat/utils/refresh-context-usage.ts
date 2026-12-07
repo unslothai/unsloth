@@ -156,6 +156,10 @@ export function setActiveBranchReader(reader: ActiveBranchReader | null): void {
   readActiveBranch = reader;
 }
 
+export function readActiveBranchNow(): readonly ThreadMessage[] | null {
+  return readActiveBranch?.() ?? null;
+}
+
 export function currentContextUsageReasoningKey(
   state = useChatRuntimeStore.getState(),
 ): string | undefined {

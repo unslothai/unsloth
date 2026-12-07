@@ -256,9 +256,52 @@ _GRAPH_SWITCHES = {
     "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS": "rows:256",
     # Keyed against the card's unset default (auto on sm_100-class, else off); a bare "0" protects step 0, not off.
     "UNSLOTH_NVFP4_PROTECT_STEPS": "protect",
+    # Read by run_speed_layer's installs and patch stages (pre_int8 / pre_compile) or at the first trace. "flag:on":
+    # only 0 / off / false / no turn it off; "flag:off": only 1 / on / true / yes turn it on; "tri:auto": off words,
+    # on words plus "force", else auto. "none" is not an off word for these readers.
+    "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS": "tri:auto",
+    "UNSLOTH_DIFFUSION_SHARED_FP8_ACT_QUANT": "flag:on",
+    "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_FLUX3_SPAN_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_FLUX3_FUSED_QKV": "flag:on",
+    "UNSLOTH_DIFFUSION_FLUX1_GELU_FUSED": "tri:auto",
+    "UNSLOTH_DIFFUSION_Q21_CONVROT_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_Q21_DENSE_FUSED": "flag:on",
+    "UNSLOTH_QWEN21_FUSED_QKROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_ZIMAGE_SWIGLU": "flag:on",
+    "UNSLOTH_DIFFUSION_MOSS_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_MOSS_FUSED_QKV": "flag:on",
+    "UNSLOTH_DIFFUSION_MOSS_SHARED_QKV": "flag:on",
+    "UNSLOTH_DIFFUSION_MOSS_SITU_FUSED": "tri:auto",
+    "UNSLOTH_DIFFUSION_MOSS_QK_ROPE": "flag:off",
+    "UNSLOTH_DIFFUSION_INT8_MLP_FAST_ACT_QUANT": "flag:on",
+    "UNSLOTH_DIFFUSION_INT8_SWIGLU_STREAMED": "flag:on",
+    "UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16": "tri:auto",
+    "UNSLOTH_DIFFUSION_INT8_ROTQUANT_SWIGLU": "tri:auto",
+    "UNSLOTH_DIFFUSION_INT8_ROTQUANT_PRODUCER": "tri:auto",
+    "UNSLOTH_DIFFUSION_INT8_CUTLASS": "tri:auto",
+    "UNSLOTH_DIFFUSION_INT8_CUTLASS_TRACED": "flag:on",
+    "UNSLOTH_NATIVE_INT8_ROTQ": "flag:on",
+    "UNSLOTH_NATIVE_INT8_GEMM": "flag:on",
+    "UNSLOTH_DIFFUSION_SLICE_IDENTITY_FIX": "flag:on",
+    # The patch registry's per-patch kill switch turns off the same swap as the module's own switch.
+    "UNSLOTH_DIFFUSION_PATCH_EAGER_FUSIONS": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_ARCH_FUSIONS": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_FLUX2_ROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_REAL_ROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE_REAL_ROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_ZIMAGE_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_DENSE_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_QKROPE": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED_LOAD": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_MOSS_FUSED": "flag:on",
 }
 _OFF_WORDS = ("0", "off", "false", "no", "none")
 _ON_WORDS = ("1", "on", "true", "yes", "force")
+_READER_OFF = ("0", "off", "false", "no")
+_READER_ON = ("1", "on", "true", "yes")
 _ADDRESS_RE = re.compile(r" at 0x[0-9a-fA-F]+")
 
 
@@ -283,6 +326,16 @@ def _switch_value(name: str, default: str) -> Optional[str]:
         from .diffusion_nvfp4_protect import default_model_spec, protect_steps_env
         value = protect_steps_env() or "off"
         return None if value == (default_model_spec() or "off") else value
+    if default.startswith(("flag:", "tri:")):
+        tri = default.startswith("tri:")
+        value = (
+            "off"
+            if raw in _READER_OFF
+            else "on"
+            if raw in _READER_ON or (tri and raw == "force")
+            else None
+        )
+        return None if value is None or value == default.partition(":")[2] else value
     if default.startswith("raw"):
         return None if raw in _OFF_WORDS or raw == default.partition(":")[2] else raw
     value = "off" if raw in _OFF_WORDS else "on" if raw in _ON_WORDS else None

@@ -94,6 +94,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     note_host_access,
+    sandbox_paths_for_card,
     wait_tool_decision,
 )
 
@@ -1207,6 +1208,11 @@ def run_safetensors_tool_loop(
                     content_accum,
                     reasoning_prefilled = reasoning_prefilled,
                 )
+                visible_intent_text = _reprompt_intent_text(
+                    content_accum,
+                    reasoning_prefilled = reasoning_prefilled,
+                    visible_only = True,
+                )
                 already_acted = any(record.executed for record in tool_controller.history)
                 if (
                     auto_heal_tool_calls
@@ -1224,15 +1230,11 @@ def run_safetensors_tool_loop(
                     and not tool_controller.awaiting_user
                     and (browser_turns or not already_acted)
                     and not is_reprompt_repeat(intent_text, last_reprompt_text)
-                    and is_short_intent_without_action(intent_text)
+                    and is_short_intent_without_action(intent_text, shown = bool(visible_intent_text))
                     # Markup stripped first: a call fenced inside <tool_call> is not an answer.
                     and not _has_answer_artifact(
                         strip_tool_markup(
-                            _reprompt_intent_text(
-                                content_accum,
-                                reasoning_prefilled = reasoning_prefilled,
-                                visible_only = True,
-                            ),
+                            visible_intent_text,
                             final = True,
                             enabled_tool_names = _enabled_tool_names,
                         )
@@ -1629,6 +1631,12 @@ def run_safetensors_tool_loop(
             start_event["awaiting_confirmation"] = needs_confirm
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if needs_confirm:
+                sandbox_paths = sandbox_paths_for_card(
+                    decision.tool_name, decision.arguments, session_id, sandbox_level
+                )
+                if sandbox_paths is not None:
+                    start_event["sandbox_paths"] = sandbox_paths
 
             try:
                 # A gated call has not started: say waiting, not "Running" (GGUF parity).
