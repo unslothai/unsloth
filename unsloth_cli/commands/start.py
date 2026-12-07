@@ -5929,6 +5929,11 @@ def _remember_start(base: str, entry: dict) -> None:
     )
     subagent = ctx.params.get("as_subagent") or ctx.params.get("auto_route")
     args = _typed_options(ctx)
+    if agent == "codex":
+        # The user's profile is merged into ours on every launch, so --continue must pass it again.
+        profile, _ = _forwarded_codex_profile(getattr(ctx, "args", []))
+        if profile:
+            args += ["--profile", profile]
     # A path-loaded resident's public id is a bare name that would resolve to unsloth/<name>.
     model = positional or (entry["id"] if _looks_like_model(entry["id"]) else None)
     # Pin the resident's quant: subagent entries carry it in the id, primary ones as "quant".

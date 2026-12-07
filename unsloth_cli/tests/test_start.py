@@ -10662,6 +10662,22 @@ def test_continue_replays_typed_options_but_not_yolo(fake_studio, tmp_path, monk
     assert replayed[0]["yolo"] is False
 
 
+def test_continue_replays_the_codex_profile(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text('sandbox_mode = "workspace-write"\n')
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    _capture_launch(monkeypatch, ["codex", "--persist", "-p", "work"])
+    profile = tmp_path / "agents" / "codex" / "unsloth_api.config.toml"
+    profile.unlink()
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert resumed["command"][-2:] == ["resume", "--last"]
+    assert resumed["command"].count("--profile") == 1
+    assert _parse_toml(profile.read_text())["sandbox_mode"] == "workspace-write"
+
+
 def test_continue_keeps_positional_variant_and_server(fake_studio, tmp_path, monkeypatch):
     monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
     _capture_launch(monkeypatch, ["claude", f"{MODEL['id']}:Q8_0", "--print", "hi"])
