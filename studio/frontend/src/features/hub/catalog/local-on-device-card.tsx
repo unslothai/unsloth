@@ -556,8 +556,8 @@ export function LocalOnDeviceCard({
                         </span>
                       )}
                       <DotTag
-                        tone="success"
-                        label="On device"
+                        tone={selectedVariant?.partial ? "warning" : "success"}
+                        label={selectedVariant?.partial ? "Partial" : "On device"}
                         className="max-sm:border-0 max-sm:px-0"
                         labelClassName="max-sm:sr-only"
                       />
@@ -623,7 +623,7 @@ export function LocalOnDeviceCard({
                               variant="menu"
                               tooltipMode="lazy"
                             />
-                            <DotTag tone="success" label="On device" />
+                            <DotTag tone={variant.partial ? "warning" : "success"} label={variant.partial ? "Partial" : "On device"} />
                           </span>
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
                             <span className={cn(CHIP_BASE, CHIP_DEFAULT)}>
@@ -774,7 +774,7 @@ export function LocalOnDeviceCard({
                 <CardRevealButton
                   onReveal={() =>
                     isCacheRow && repoId
-                      ? revealCachedModel(repoId)
+                      ? revealCachedModel(repoId, undefined, path)
                       : revealLocalModel(path, modelId)
                   }
                 />

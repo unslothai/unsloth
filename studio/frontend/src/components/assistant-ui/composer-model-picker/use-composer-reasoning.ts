@@ -119,17 +119,18 @@ export function useComposerReasoning(): ComposerReasoning {
     : [];
   const value = sliderValue(enabled, effort, offStop);
 
-  const turnOn = () => {
-    setReasoningEnabled(true);
-    applyQwenThinkingParams(true);
-    // Kimi's $web_search forbids thinking, so thinking turns Search off.
-    if (isKimiExternal && toolsEnabled)
-      setToolsEnabled(false, { persist: false });
+  const turnOn = (nextEffort?: ReasoningEffort) => {
+    applyQwenThinkingParams(true, () => {
+      if (nextEffort !== undefined) setReasoningEffort(nextEffort);
+      setReasoningEnabled(true);
+      if (isKimiExternal && toolsEnabled) setToolsEnabled(false, { persist: false });
+    });
   };
   const turnOff = () => {
-    setReasoningEnabled(false);
-    applyQwenThinkingParams(false);
-    setPreserveThinking(false);
+    applyQwenThinkingParams(false, () => {
+      setReasoningEnabled(false);
+      setPreserveThinking(false);
+    });
   };
 
   const setValue = (next: string) => {
@@ -137,8 +138,7 @@ export function useComposerReasoning(): ComposerReasoning {
       turnOff();
       return;
     }
-    setReasoningEffort(next as ReasoningEffort);
-    turnOn();
+    turnOn(next as ReasoningEffort);
   };
   const setEnabled = (next: boolean) => {
     if (lockedOn) return;
@@ -153,11 +153,13 @@ export function useComposerReasoning(): ComposerReasoning {
     store.setParams({ ...store.params, fastMode: next });
   };
   const setPreserve = (next: boolean) => {
-    setPreserveThinking(next);
-    // Only local models couple this to generation controls.
     if (next && externalSelection === null) {
-      setReasoningEnabled(true);
-      applyQwenThinkingParams(true);
+      applyQwenThinkingParams(true, () => {
+        setPreserveThinking(true);
+        setReasoningEnabled(true);
+      });
+    } else {
+      setPreserveThinking(next);
     }
   };
 

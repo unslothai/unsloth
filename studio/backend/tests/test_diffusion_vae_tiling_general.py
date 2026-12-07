@@ -563,6 +563,128 @@ def test_oom_retries_at_the_floor_then_in_the_stock_tiles(monkeypatch):
         _decode_with(vae, z)
 
 
+def test_a_batch_decodes_each_row_in_a_solo_renders_tiles(monkeypatch):
+    """An unsliced batch (the OOM retry's tiled rung) decodes each row in the tiles it takes alone."""
+    monkeypatch.delenv(vt.MAX_TILE_ENV)
+    vae = _qwen_image_21()
+    assert vt.install(vae)
+    vae.enable_tiling()
+    ratio = vt.compression_ratio(vae)
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        out = 4 * 4 * zz.shape[0] * zz.shape[-2] * zz.shape[-1] * ratio * ratio / 2**20
+        return 5300.0 - out, 1.0
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    calls = []
+    real = vt._decode_tile
+    monkeypatch.setattr(
+        vt, "_decode_tile", lambda v, zz: calls.append(tuple(zz.shape)) or real(v, zz)
+    )
+    z = torch.randn(3, 4, 1, 64, 64, generator = torch.Generator().manual_seed(3))
+    with torch.no_grad():
+        solo = []
+        for i in range(z.shape[0]):
+            solo.append(vae.decode(z[i : i + 1]).sample)
+        solo_calls, solo_tile = list(calls), vae._unsloth_last_decode_tile[:2]
+        calls.clear()
+        batch = vae.decode(z).sample
+    assert solo_tile[0] > vt.TILE_LATENTS
+    assert vae._unsloth_last_decode_tile[:2] == solo_tile
+    assert all(shape[0] == 1 for shape in calls), calls
+    assert calls == solo_calls
+    assert torch.equal(batch, torch.cat(solo))
+
+
+def _free_first_setup(monkeypatch, vae, before, after):
+    """Free VRAM reads ``before`` until the card is freed (the OOM retry's free_first, spied), then ``after``."""
+    monkeypatch.delenv(vt.MAX_TILE_ENV, raising = False)
+    state = {"freed": 0}
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        return (after if state["freed"] else before), 1.0
+
+    def free_first(v, zz = None):
+        state["freed"] += 1
+        return True
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    monkeypatch.setattr(vt, "oom_free_first", free_first)
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: max(0.0, after - before))
+    return state
+
+
+def test_a_group_norm_decoder_frees_the_card_for_one_whole_map_tile(monkeypatch):
+    """HunyuanImage-2.1 (GroupNorm, no whole-map strips): freeing the card lets the whole map decode as one tile."""
+    vae = _hunyuan_image()
+    z = torch.randn(1, 8, 96, 96, generator = torch.Generator().manual_seed(2))
+    with torch.no_grad():
+        untiled = vae.decode(z).sample
+    assert vt.install(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 1e6)
+    out = _decode_with(vae, z)
+    assert state["freed"] == 1
+    assert vae._unsloth_last_decode_tile[:2] == (96, 96)
+    assert torch.equal(out, untiled)
+
+
+def test_a_group_norm_batch_frees_the_card_where_each_row_would_alone(monkeypatch):
+    vae = _hunyuan_image()
+    z = torch.randn(2, 8, 96, 96, generator = torch.Generator().manual_seed(4))
+    with torch.no_grad():
+        untiled = torch.cat([vae.decode(z[i : i + 1]).sample for i in range(z.shape[0])])
+    assert vt.install(vae)
+    ratio = vt.compression_ratio(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 1e6)
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        out = 4 * 4 * zz.shape[0] * zz.shape[-2] * zz.shape[-1] * ratio * ratio / 2**20
+        return (1e6 if state["freed"] else 3000.0) - out, 1.0
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    # one row: 0.75 * (3000 - 144 + 13200) / 1.3 >= 96 * 96; the two-row allowance (288 MiB) falls under it
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 13200.0)
+    out = _decode_with(vae, z)
+    assert state["freed"] == 1
+    assert vae_tiles(vae) == (96, 96)
+    assert torch.equal(out, untiled)
+
+
+def test_free_first_only_where_tiles_would_split_group_norm_statistics(monkeypatch):
+    """No GroupNorm, a whole map that already fits, and the kill switch all keep the card as it is."""
+    q = _qwen_image_21()
+    assert vt.install(q)
+    state = _free_first_setup(monkeypatch, q, before = 3000.0, after = 1e6)
+    _decode_with(q, torch.randn(1, 4, 1, 96, 96))
+    assert state["freed"] == 0
+    h = _hunyuan_image()
+    assert vt.install(h)
+    state = _free_first_setup(monkeypatch, h, before = 1e6, after = 1e6)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0
+    monkeypatch.setenv(vt.GROUP_NORM_FREE_FIRST_ENV, "0")
+    state = _free_first_setup(monkeypatch, h, before = 3000.0, after = 1e6)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0
+    assert vae_tiles(h) != (96, 96)
+
+
+def vae_tiles(vae):
+    return tuple(vae._unsloth_last_decode_tile[:2])
+
+
 def test_geometry_and_blend_weights_are_cached_per_vae(monkeypatch):
     vae = _qwen_image()
     assert vt.install(vae)
@@ -693,3 +815,44 @@ def test_stock_fallback_keeps_the_fused_batched_loop_on_the_wan_family(monkeypat
     assert fused.install_wan_tile_batch(plain)
     assert getattr(plain.__dict__["tiled_decode"], "_unsloth_vae_fused", False)
     assert "_unsloth_wide_stock_decode" not in plain.__dict__
+
+
+def test_a_freed_card_keeps_one_retry_after_an_oom(monkeypatch):
+    """The pre-tiling free spends the OOM ladder's free; an OOM on the freed card still retries the wide tiles once."""
+    vae = _hunyuan_image()
+    assert vt.install(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 3000.0)
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 1e6)  # the estimate overshoots
+    monkeypatch.setattr(
+        vt,
+        "oom_free_first",
+        lambda v, zz = None: state.update(freed = state["freed"] + 1) or state["freed"] == 1,
+    )
+    real, calls = vt.tiled_decode, []
+
+    def flaky(
+        v,
+        zz,
+        return_dict = True,
+        max_area = "auto",
+    ):
+        calls.append(max_area)
+        if len(calls) <= 2:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return real(v, zz, return_dict = return_dict, max_area = max_area)
+
+    monkeypatch.setattr(vt, "tiled_decode", flaky)
+    _decode_with(vae, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 1
+    assert len(calls) == 3
+    assert vae_tiles(vae) != (12, 12)
+
+
+def test_no_free_first_when_the_movable_pipeline_cannot_make_room(monkeypatch):
+    """Freeing too little to fit the whole map spends the OOM ladder's free for nothing (Z-Image, 3 GiB free and 1 GiB
+    of pipeline: an OOM where the merge base decoded), so the card stays as it is."""
+    h = _hunyuan_image()
+    assert vt.install(h)
+    state = _free_first_setup(monkeypatch, h, before = 3000.0, after = 3100.0)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0

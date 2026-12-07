@@ -135,11 +135,14 @@ def _decode_extra_headers(raw) -> dict[str, str]:
         return {}
 
 
-def _row_models(row: sqlite3.Row) -> tuple[list[str], list[str]]:
+def _row_models(row: sqlite3.Row) -> tuple[list[str], list[str], list[str]]:
     return (
         _decode_models_json(row["models_json"] if "models_json" in row.keys() else None),
         _decode_models_json(
             row["available_models_json"] if "available_models_json" in row.keys() else None
+        ),
+        _decode_models_json(
+            row["manual_models_json"] if "manual_models_json" in row.keys() else None
         ),
     )
 
@@ -165,6 +168,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if "available_models_json" not in existing_cols:
         conn.execute(
             "ALTER TABLE llm_providers ADD COLUMN available_models_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "manual_models_json" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE llm_providers ADD COLUMN manual_models_json TEXT NOT NULL DEFAULT '[]'"
         )
     added_api_type = "api_type" not in existing_cols
     if added_api_type:
@@ -252,6 +259,7 @@ def create_provider(
     compaction_mode: Optional[str] = None,
     auto_compact_percent: Optional[int] = None,
     auto_compact_percent_by_model: Optional[dict] = None,
+    manual_models: Optional[list[str]] = None,
     *,
     connection: sqlite3.Connection | None = None,
 ) -> None:
@@ -268,9 +276,9 @@ def create_provider(
                 models_json, available_models_json, max_output_tokens, api_type,
                 reasoning_config_json, extra_headers_json, shared, auto_compact_tokens,
                 compaction_mode, auto_compact_percent, auto_compact_percent_by_model_json,
-                created_at, updated_at
+                manual_models_json, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -288,6 +296,7 @@ def create_provider(
                 compaction_mode,
                 auto_compact_percent,
                 _encode_auto_compact_by_model(auto_compact_percent_by_model),
+                _encode_models_json(manual_models),
                 now,
                 now,
             ),
@@ -317,6 +326,7 @@ def update_provider(
     compaction_mode: str | None | object = _UNSET,
     auto_compact_percent: int | None | object = _UNSET,
     auto_compact_percent_by_model: dict | None | object = _UNSET,
+    manual_models: Optional[list[str]] = None,
 ) -> bool:
     """Update fields on an existing provider. Returns True if a row was updated."""
     updates = []
@@ -339,6 +349,9 @@ def update_provider(
     if available_models is not None:
         updates.append("available_models_json = ?")
         params.append(_encode_models_json(available_models))
+    if manual_models is not None:
+        updates.append("manual_models_json = ?")
+        params.append(_encode_models_json(manual_models))
     if max_output_tokens is not _UNSET:
         updates.append("max_output_tokens = ?")
         params.append(max_output_tokens)
@@ -404,9 +417,10 @@ def _row_to_provider(row: sqlite3.Row) -> dict:
     data["auto_compact_percent_by_model"] = _decode_auto_compact_by_model(
         data.pop("auto_compact_percent_by_model_json", None)
     )
-    models, available_models = _row_models(row)
+    models, available_models, manual_models = _row_models(row)
     data["models"] = models
     data["available_models"] = available_models
+    data["manual_models"] = manual_models
     data["shared"] = bool(data.get("shared"))
     return data
 

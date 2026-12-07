@@ -304,29 +304,26 @@ async def _generate_once(
     seeded_ok: Optional[Callable[[], bool]] = None,
     seeded_fits: Optional[Callable[[int], bool]] = None,
     adapter: Any = None,
+    seed_is_random: bool = False,
 ) -> Optional[dict[str, Any]]:
     """None = render alone. ``check`` raises when a joined member must leave. ``seeded_ok``: an explicitly seeded
-    request may join; ``seeded_fits``: sizes a batch with a seeded member may fire at (None = any)."""
+    request may join; ``seeded_fits``: sizes a batch with a seeded member may fire at (None = any).
+    ``seed_is_random``: the client drew ``seed``; it is used, but the request batches like one without a seed."""
+    seeded = seed is not None and not seed_is_random
     cap = batch_max()
     if seeded_join_enabled():
         seeded_fits = None
     if cap <= 1 or n >= cap:
         trace.fallback("over the batch cap")
         return None
-    if (
-        seed is not None
-        and not seeded_join_enabled()
-        and not (seeded_ok is not None and seeded_ok())
-    ):
+    if seeded and not seeded_join_enabled() and not (seeded_ok is not None and seeded_ok()):
         trace.fallback("explicit seed")
         return None
     loop = asyncio.get_running_loop()
     batch = _OPEN.get(key)
     if batch is not None:
         if batch.images + n <= cap:
-            member = _Member(
-                prompt, request_seeds(seed, n), loop.create_future(), owner, seed is not None
-            )
+            member = _Member(prompt, request_seeds(seed, n), loop.create_future(), owner, seeded)
             batch.members.append(member)
             batch.images += n
             trace.count("joined")
@@ -347,7 +344,7 @@ async def _generate_once(
 
     batch = _OPEN[key] = _Batch(key)
     batch.members.append(
-        _Member(prompt, request_seeds(seed, n), loop.create_future(), owner, seed is not None)
+        _Member(prompt, request_seeds(seed, n), loop.create_future(), owner, seeded)
     )
     batch.images = n
     trace.count("led")

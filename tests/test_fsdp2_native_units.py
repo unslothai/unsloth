@@ -86,7 +86,8 @@ def _build(repo, loader):
     torch.manual_seed(0)
     cls = getattr(transformers, loader)
     model = cls.from_config(config, torch_dtype = torch.float32)
-    return model.eval()
+    # transformers 4.57 keeps composite sub-config dtypes (bf16 Qwen VL tiny repos): force float32.
+    return model.float().eval()
 
 
 def _expected_blocks(model):

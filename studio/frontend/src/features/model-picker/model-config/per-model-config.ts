@@ -4,6 +4,11 @@
 import { normalizeTensorSplit } from "@/hooks/gpu-tensor-split";
 import type { GpuIndexKind } from "@/hooks/use-gpu-info";
 import {
+  type InferenceEngineId,
+  isManagedEngineId,
+  isStackEngine,
+} from "../../../lib/managed-engine.ts";
+import {
   cachedRepoConfigId,
   ggufVariantFromStorageKey,
   isStandaloneGgufPath,
@@ -28,7 +33,7 @@ export interface PerModelConfig {
   engineKvCacheDtype?: "auto" | "fp8";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   /** Default engine only; optional so older blobs parse, and anything but false is the 4-bit default. */
   loadIn4bit?: boolean;
   customContextLength: number | null;
@@ -269,6 +274,8 @@ export function loadedContextFields(resp: {
   context_length_enforced?: boolean | null;
   context_unbounded_when_batched?: boolean;
   parallel_slots?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   mlx_context_budget?: number | null;
 } | null): {
   loadedContextLength: number | null;
@@ -279,6 +286,8 @@ export function loadedContextFields(resp: {
   loadedContextEnforced: boolean | null;
   loadedContextUnboundedWhenBatched: boolean;
   loadedParallelSlots: number | null;
+  loadedEffectiveNBatch: number | null;
+  loadedEffectiveNUbatch: number | null;
   loadedNpuContextFit: number | null;
   loadedContextBudget: number | null;
 } {
@@ -292,6 +301,8 @@ export function loadedContextFields(resp: {
       loadedContextEnforced: null,
       loadedContextUnboundedWhenBatched: false,
       loadedParallelSlots: null,
+      loadedEffectiveNBatch: null,
+      loadedEffectiveNUbatch: null,
       loadedNpuContextFit: null,
       loadedContextBudget: null,
     };
@@ -315,6 +326,8 @@ export function loadedContextFields(resp: {
       loadedContextEnforced: null,
       loadedContextUnboundedWhenBatched: false,
       loadedParallelSlots: null,
+      loadedEffectiveNBatch: null,
+      loadedEffectiveNUbatch: null,
       loadedNpuContextFit: null,
       loadedContextBudget: null,
     };
@@ -333,6 +346,8 @@ export function loadedContextFields(resp: {
       ? false
       : (resp.context_unbounded_when_batched ?? false),
     loadedParallelSlots: resp.parallel_slots ?? null,
+    loadedEffectiveNBatch: isGguf ? (resp.effective_n_batch ?? null) : null,
+    loadedEffectiveNUbatch: isGguf ? (resp.effective_n_ubatch ?? null) : null,
     loadedNpuContextFit: resp.is_npu ? (resp.npu_context_fit ?? null) : null,
     loadedContextBudget: isGguf ? null : (resp.mlx_context_budget ?? null),
   };
@@ -1168,23 +1183,22 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     partial.specDraftModel.trim().length <= 1024
       ? partial.specDraftModel.trim()
       : null;
+  const engine = isManagedEngineId(partial.engine) ? partial.engine : "auto";
+  const stackOptions = engine === "auto" || isStackEngine(engine);
   return {
-    engineParallelism: partial.engineParallelism === "pipeline" || partial.engineParallelism === "data"
+    engineParallelism: stackOptions && (partial.engineParallelism === "pipeline" || partial.engineParallelism === "data")
       ? partial.engineParallelism : "tensor",
-    enginePrecision: ["bf16", "fp16", "int4", "int8", "fp8"].includes(
+    enginePrecision: stackOptions && ["bf16", "fp16", "int4", "int8", "fp8"].includes(
       partial.enginePrecision ?? "",
     )
       ? partial.enginePrecision
       : "auto",
-    engine:
-      partial.engine === "vllm" || partial.engine === "sglang"
-        ? partial.engine
-        : "auto",
-    engineKvCacheDtype: partial.engineKvCacheDtype === "fp8" ? "fp8" : "auto",
-    engineSeed: normalizeEngineSeed(partial.engineSeed),
-    engineGpuMemoryUtilization: normalizeEngineGpuMemoryUtilization(
-      partial.engineGpuMemoryUtilization,
-    ),
+    engine,
+    engineKvCacheDtype: stackOptions && partial.engineKvCacheDtype === "fp8" ? "fp8" : "auto",
+    engineSeed: stackOptions ? normalizeEngineSeed(partial.engineSeed) : null,
+    engineGpuMemoryUtilization: stackOptions
+      ? normalizeEngineGpuMemoryUtilization(partial.engineGpuMemoryUtilization)
+      : null,
     loadIn4bit: partial.loadIn4bit !== false,
     customContextLength:
       typeof partial.customContextLength === "number" &&

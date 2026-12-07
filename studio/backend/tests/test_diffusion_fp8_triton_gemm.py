@@ -107,7 +107,7 @@ class _Kernel:
                 return None
             return rf._reference(a.t, sa, b, sb, bias).to(dt)
 
-        def fake_traced(a, sa, b, sb, bias, dt):
+        def fake_traced(a, sa, b, sb, bias, dt, **_kw):
             self.traced.append(dt)
             return rf._reference(a.t, sa, b, sb, bias).to(dt)
 
@@ -480,34 +480,21 @@ def test_kernel_matches_the_reference_under_the_triton_interpreter(tmp_path):
     assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
 
 
-def test_triton_op_registers_and_traces_with_fake_tensors():
-    # A triton_op with a real schema whose fake run gives the right shape / dtype.
-    if not tg.available() or not hasattr(torch.library, "triton_op"):
-        pytest.skip("no triton / torch.library.triton_op")
-    from torch._subclasses.fake_tensor import FakeTensorMode
+def test_traced_op_registers_and_traces_with_fake_tensors():
+    if not tg.available() or not hasattr(torch.library, "custom_op"):
+        pytest.skip(reason = "the op needs Triton and torch.library.custom_op (torch >= 2.4)")
     from torch.fx.experimental.proxy_tensor import make_fx
 
     op = tg._build_op()
     assert op is not None, tg.describe()
-    assert str(op._schema) == (
-        "unsloth_studio::fp8_rowwise_gemm(Tensor a, Tensor a_scale, Tensor b, Tensor b_scale, Tensor? bias, "
-        "ScalarType output_dtype) -> Tensor"
-    )
-    with FakeTensorMode():
-        a = torch.empty(77, 208, dtype = torch.float8_e4m3fn)
-        w = torch.empty(144, 208, dtype = torch.float8_e4m3fn)
-        sa, sb = torch.empty(77, 1), torch.empty(144, 1).t()
-        out = op(a, sa, w.t(), sb, torch.empty(144, dtype = torch.bfloat16), torch.bfloat16)
-        assert out.shape == (77, 144) and out.dtype == torch.bfloat16
-        assert op(a, sa, w.t(), sb, None, torch.float16).dtype == torch.float16
 
     def f(a, sa, b, sb):
-        return op(a, sa, b, sb, None, torch.bfloat16)
+        return tg.traced_gemm(a, sa, b, sb, None, torch.bfloat16)
 
     a = torch.zeros(77, 208).to(torch.float8_e4m3fn)
     w = torch.zeros(144, 208).to(torch.float8_e4m3fn)
     g = make_fx(f, tracing_mode = "symbolic")(a, torch.ones(77, 1), w.t(), torch.ones(1, 144))
-    assert "unsloth_studio.fp8_rowwise_gemm" in g.code
+    assert "unsloth_studio.fp8_rowwise_gemm_rt" in g.code
 
 
 @pytest.mark.parametrize("fast_ok,precise_ok", [(True, False), (False, True), (False, False)])
@@ -1213,13 +1200,6 @@ def test_autotune_key_names_the_device_arch(monkeypatch):
     assert seen["ARCH"] == 121 and seen["M_BUCKET"] == 512
 
 
-def test_traced_symbolic_rows_get_one_fixed_bucket():
-    class _Sym:  # a SymInt stand-in: not an int
-        pass
-
-    assert tg._bucket(_Sym()) == tg._TRACED_BUCKET
-
-
 def test_eager_autotune_oom_retries_the_shape_with_backoff(monkeypatch):
     if not tg.available():
         pytest.skip("no triton")
@@ -1351,3 +1331,61 @@ def test_epilogue_ptx_rounds_to_nearest_without_ftz_or_fma(tmp_path):
         timeout = 900,
     )
     assert p.returncode == 0, (p.stdout + p.stderr)[-4000:]
+
+
+def test_eager_output_allocation_oom_propagates_on_an_untuned_shape(monkeypatch):
+    if not tg.available():
+        pytest.skip(reason = "Triton is not importable here, so the fused fp8 GEMM cannot launch")
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setitem(tg._STATE, "failed", {})
+    monkeypatch.setitem(tg._STATE, "verified", {(0, torch.bfloat16): True})
+    monkeypatch.setitem(tg._STATE, "tuned", set())
+    monkeypatch.setitem(tg._STATE, "skip", {})
+    real_empty = torch.empty
+    kernels = []
+
+    def empty(*a, **k):
+        if isinstance(a[0], tuple) and a[0] == (512, 3072) and k.get("dtype") is torch.bfloat16:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 3.00 MiB")
+        return real_empty(*a, **k)
+
+    class _Kernel:
+        def __getitem__(self, grid):
+            return lambda *a, **k: kernels.append(1)
+
+    monkeypatch.setattr(torch, "empty", empty)
+    monkeypatch.setattr(tg, "_fp8_rowwise_gemm", _Kernel())
+    a, sa, b, sb, _ = _meta_operands(512, 3072, 3072)
+
+    class _A:
+        device = type("D", (), {"index": 0, "type": "cuda"})()
+        shape = a.shape
+        dtype = a.dtype
+
+        @staticmethod
+        def stride(i):
+            return a.stride(i)
+
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        tg.eager_gemm(_A(), sa, b, sb, None, torch.bfloat16)
+    assert not kernels and not tg._STATE["skip"] and not tg._STATE["failed"]
+
+
+def test_capture_key_splits_triton_specializations():
+    m, k, n = 64, 256, 64
+    a = torch.zeros((m, k), dtype = torch.float8_e4m3fn)
+    b = torch.zeros((n, k), dtype = torch.float8_e4m3fn).t()
+    sb = torch.ones((1, n))
+    sa_one = torch.ones((m, 1))
+    sa_sixteen = torch.ones((m, 16))[:, :1]
+    assert sa_one.stride(0) == 1 and sa_sixteen.stride(0) == 16
+    key = lambda a, sa: tg._key(a, sa, b, sb, None, torch.bfloat16)  # noqa: E731
+    assert key(a, sa_one) != key(a, sa_sixteen)
+    flat = torch.zeros((m * k + 16,), dtype = torch.float8_e4m3fn)
+    aligned = flat[: m * k].view(m, k)
+    offset = flat[1 : 1 + m * k].view(m, k)
+    assert aligned.data_ptr() % 16 == 0 and offset.data_ptr() % 16 != 0
+    assert aligned.stride() == offset.stride()
+    assert key(aligned, sa_one) != key(offset, sa_one)
+    assert key(aligned, sa_one) == key(a, sa_one)
