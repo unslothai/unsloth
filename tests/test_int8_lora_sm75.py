@@ -341,3 +341,42 @@ def test_int8_dgrad_low_free_memory_shrinks_chunks(int8_dgrad, monkeypatch):
     assert seen and IL.INT8_LORA_STATS["dgrad_int_mm_chunked"] == 1
     assert torch.equal(out, whole)
     assert transient <= M * K * 2 + N * K + 992 * (N + 4 * K) + (2 << 20)
+
+
+@pytest.mark.skipif(
+    not hasattr(torch.cuda, "get_per_process_memory_fraction"),
+    reason = "needs torch.cuda.get_per_process_memory_fraction",
+)
+def test_int8_dgrad_chunks_respect_process_memory_fraction(int8_dgrad, monkeypatch):
+    # set_per_process_memory_fraction (Studio) leaves this process far less than the card has free.
+    M, N, K = 16384, 2048, 4096
+    _, w, dy = _inputs(M, N, K, torch.float16)
+    wq, ws = IL.quantize_weight(w)
+    del w
+    whole = IL.int8_lora_dgrad(dy, wq, ws, None, None)  # uncapped, warms cuBLAS and Triton
+    rows = []
+    int_mm = IL._int_mm
+
+    def counting(a, b):
+        rows.append(a.shape[0])
+        return int_mm(a, b)
+
+    monkeypatch.setattr(IL, "_int_mm", counting)
+    assert torch.equal(IL.int8_lora_dgrad(dy, wq, ws, None, None), whole)
+    uncapped = len(rows)
+    rows.clear()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    total = torch.cuda.mem_get_info()[1]
+    allocated = torch.cuda.memory_allocated()
+    out_and_wqt = M * K * 2 + N * K
+    headroom = 160 << 20
+    fraction = (torch.cuda.memory_reserved() + out_and_wqt + headroom) / total
+    torch.cuda.set_per_process_memory_fraction(fraction)
+    try:
+        out = IL.int8_lora_dgrad(dy, wq, ws, None, None)
+    finally:
+        torch.cuda.set_per_process_memory_fraction(1.0)
+    usable = int(total * fraction) - allocated - out_and_wqt
+    assert len(rows) > uncapped and max(rows) * (N + 4 * K) <= usable // IL._DGRAD_FREE_SHARE
+    assert torch.equal(out, whole)

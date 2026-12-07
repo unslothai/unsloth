@@ -146,6 +146,114 @@ if triton is not None:
         dest = OUT + (tl.program_id(2) * M + m[:, None]) * N + n[None, :]
         tl.store(dest, acc, (m[:, None] < M) & (n[None, :] < N))
 
+    @triton.jit
+    def _dora_scale_backward_kernel(
+        DY,
+        Z,
+        C,
+        DZ,
+        PART,
+        M,
+        N,
+        SDY,
+        SZ,
+        SDZ,
+        BM: tl.constexpr,  # rows per program
+        BN: tl.constexpr,  # columns per program
+    ):
+        # dZ = dY * c and this row block's sum of dY * Z per column (float32), one read of dY and Z.
+        m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
+        n = tl.program_id(1) * BN + tl.arange(0, BN)
+        mask = (m[:, None] < M) & (n[None, :] < N)
+        dy = tl.load(DY + m[:, None] * SDY + n[None, :], mask, 0).to(tl.float32)
+        z = tl.load(Z + m[:, None] * SZ + n[None, :], mask, 0).to(tl.float32)
+        c = tl.load(C + n, n < N, 0)
+        tl.store(
+            DZ + m[:, None] * SDZ + n[None, :], (dy * c[None, :]).to(DZ.dtype.element_ty), mask
+        )
+        tl.store(PART + tl.program_id(0) * N + n, tl.sum(dy * z, axis = 0), n < N)
+
+    @triton.jit
+    def _dora_scale_forward_kernel(
+        Z,
+        C,
+        Y,
+        M,
+        N,
+        SZ,
+        SY,
+        BM: tl.constexpr,  # rows per program
+        BN: tl.constexpr,  # columns per program
+    ):
+        # Y = Z * c with the product in float32, rounded once.
+        m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
+        n = tl.program_id(1) * BN + tl.arange(0, BN)
+        mask = (m[:, None] < M) & (n[None, :] < N)
+        z = tl.load(Z + m[:, None] * SZ + n[None, :], mask, 0).to(tl.float32)
+        c = tl.load(C + n, n < N, 0)
+        tl.store(Y + m[:, None] * SY + n[None, :], (z * c[None, :]).to(Y.dtype.element_ty), mask)
+
+    @triton.jit
+    def _dora_glu_forward_kernel(
+        EZ,
+        GZ,
+        CG,
+        CU,
+        H,
+        M,
+        N,
+        BM: tl.constexpr,  # rows per program
+        BN: tl.constexpr,  # columns per program
+    ):
+        # h = silu(ez * cg) * (gz * cu), all in float32, rounded once into H.
+        m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
+        n = tl.program_id(1) * BN + tl.arange(0, BN)
+        mask = (m[:, None] < M) & (n[None, :] < N)
+        idx = m[:, None] * N + n[None, :]
+        e = tl.load(EZ + idx, mask, 0).to(tl.float32) * tl.load(CG + n, n < N, 0)[None, :]
+        g = tl.load(GZ + idx, mask, 0).to(tl.float32) * tl.load(CU + n, n < N, 0)[None, :]
+        tl.store(H + idx, (e * tl.sigmoid(e) * g).to(H.dtype.element_ty), mask)
+
+    @triton.jit
+    def _dora_glu_backward_kernel(
+        DH,
+        EZ,
+        GZ,
+        CG,
+        CU,
+        H,
+        DEZ,
+        DGZ,
+        PART_G,
+        PART_U,
+        M,
+        N,
+        BM: tl.constexpr,  # rows per program
+        BN: tl.constexpr,  # columns per program
+    ):
+        # From dh: h (for the down LoRA grads), dz of gate / up (scaled by c) and the per-column sums of
+        # d(e) * ez and d(g) * gz that give the magnitude gradients. Outputs may alias DH / EZ / GZ.
+        m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
+        n = tl.program_id(1) * BN + tl.arange(0, BN)
+        mask = (m[:, None] < M) & (n[None, :] < N)
+        idx = m[:, None] * N + n[None, :]
+        cg = tl.load(CG + n, n < N, 0)[None, :]
+        cu = tl.load(CU + n, n < N, 0)[None, :]
+        dh = tl.load(DH + idx, mask, 0).to(tl.float32)
+        ez = tl.load(EZ + idx, mask, 0).to(tl.float32)
+        gz = tl.load(GZ + idx, mask, 0).to(tl.float32)
+        e = ez * cg
+        g = gz * cu
+        se = tl.sigmoid(e)
+        f = e * se
+        dg = dh * f
+        de = dh * g * se * (1.0 + e * (1.0 - se))
+        tl.store(H + idx, (f * g).to(H.dtype.element_ty), mask)
+        tl.store(DEZ + idx, (de * cg).to(DEZ.dtype.element_ty), mask)
+        tl.store(DGZ + idx, (dg * cu).to(DGZ.dtype.element_ty), mask)
+        tl.store(PART_G + tl.program_id(0) * N + n, tl.sum(de * ez, axis = 0), n < N)
+        tl.store(PART_U + tl.program_id(0) * N + n, tl.sum(dg * gz, axis = 0), n < N)
+
 
 _KERNEL_OK = True
 
@@ -287,10 +395,16 @@ _NORM_ENTRIES = {}
 _NORM_EPOCH = 0
 
 
-def invalidate_dora_norm_cache():
-    """Invalidate all cached DoRA weight norms after a write that skips the version counter (.data, other streams)."""
+def _bump_norm_epoch():
     global _NORM_EPOCH
     _NORM_EPOCH += 1
+
+
+def invalidate_dora_norm_cache():
+    """Invalidate all cached DoRA weight norms after a write that skips the version counter (.data, other streams)."""
+    # Every loaded copy of this file (the CPU backend loads its own) keeps its own cache.
+    for bump in list(_NORM_EPOCH_BUMPS):
+        bump()
 
 
 # A scale-only reload leaves weight._version unchanged, so the scales must be part of the cache key.
@@ -358,6 +472,8 @@ def _norm_cache_key(
         device,
         float(scaling),
         dtype,
+        # Dequant output dtype is quant_state.dtype, which can change in place with no version bump.
+        getattr(getattr(base_weight, "quant_state", None), "dtype", None),
     )
 
 
@@ -453,7 +569,11 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
 
 # The custom op runs _cached_norm of the most recently loaded copy of this file (tests reload it).
 _OPS = torch.ops.unsloth.__dict__ if hasattr(torch, "ops") else {}
-_OPS["_dora_norm_impl"] = _cached_norm
+_NORM_EPOCH_BUMPS = _OPS.setdefault("_dora_norm_epoch_bumps", weakref.WeakSet())
+_NORM_EPOCH_BUMPS.add(_bump_norm_epoch)
+if _NORM_CACHE or "_dora_norm_impl" not in _OPS:
+    # A cache-off copy has no optimizer step hook: never rebind a caching copy's impl to it.
+    _OPS["_dora_norm_impl"] = _cached_norm
 _HAS_NORM_OP = bool(_OPS.get("_dora_norm_ready", False))
 # A CUDA graph replay would skip the Python check and keep returning the norm of the captured step, so the op is
 # tagged cudagraph_unsafe (cudagraph trees partition around it or run that graph without one). Older torch has no
@@ -543,9 +663,47 @@ def _dora_combine(
     return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
 
 
+# PEFT's dequantize_module_weight graph-breaks under Dynamo, so NF4 uses fast_dequantize.
+_TRACED_DEQUANT = os.environ.get("UNSLOTH_DORA_TRACED_DEQUANT", "1") != "0"
+_NF4 = None  # set by patch_peft_dora_factored_norm so tracing never imports
+
+
+def _nf4_helpers():
+    try:
+        from . import bnb_override, utils
+    except Exception:  # loaded as a standalone file (tests)
+        return None
+    return bnb_override, utils
+
+
+def _traced_base_weight(base_layer, x):
+    if not _TRACED_DEQUANT or not torch.compiler.is_compiling():
+        return None
+    weight = getattr(base_layer, "weight", None)
+    if type(weight) in (torch.Tensor, torch.nn.Parameter) and not hasattr(base_layer, "W_q"):
+        # Exact types only: HQQ keeps W_q, torchao and bitsandbytes subclass the weight.
+        return weight
+    quant_state = getattr(weight, "quant_state", None)
+    if quant_state is None or type(quant_state) is list:
+        return None
+    if _NF4 is None:
+        return None
+    O, U = _NF4
+    if not O._TRACE or (quant_state.dtype is torch.bfloat16 and not O._TRACE_BF16):
+        return None
+    if weight.dtype is not torch.uint8:
+        weight = O._float_packed_as_uint8(weight)
+    if not O._eligible(base_layer, x, weight, quant_state):
+        return None
+    return U.fast_dequantize(weight, quant_state)
+
+
 def patch_peft_dora_factored_norm():
     if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
         return False
+    global _NF4
+    if _NF4 is None and _TRACED_DEQUANT:
+        _NF4 = _nf4_helpers()
     try:
         from peft.tuners.lora import dora as peft_dora
     except Exception:
@@ -605,7 +763,9 @@ def patch_peft_dora_factored_norm():
                         base_result,
                         None,
                     )
-            weight = peft_dora.dequantize_module_weight(base_layer)
+            weight = _traced_base_weight(base_layer, x)
+            if weight is None:
+                weight = peft_dora.dequantize_module_weight(base_layer)
             # 16-bit (or dequantized to 16-bit) base weights only: a float32 base keeps PEFT's float32 dense sum.
             if _plain_2d(weight) and weight.dtype in _HALF:
                 weight = peft_dora.transpose(weight, self.fan_in_fan_out)
@@ -648,3 +808,210 @@ def patch_peft_dora_factored_norm():
     dora_forward._unsloth_original = forward
     cls.forward = dora_forward
     return True
+
+
+_SCALE_KERNEL_OK = True
+
+
+def _scale_kernel_failed(what, e):
+    global _SCALE_KERNEL_OK
+    _SCALE_KERNEL_OK = False
+    import warnings
+
+    warnings.warn(f"Unsloth: DoRA Triton {what} failed ({e!r}); using PyTorch from now on.")
+
+
+def dora_scale_backward(
+    dY,
+    Z,
+    c,
+    out = None,
+):
+    """Backward of Y = Z * c (c per column, float32): returns (dY * c, sum over rows of dY * Z in float32).
+
+    dY and Z are 2D (rows, N). out may alias dY or Z (each element is read before it is written)."""
+    M, N = Z.shape
+    if (
+        _SCALE_KERNEL_OK
+        and triton is not None
+        and Z.is_cuda
+        and not torch.compiler.is_compiling()
+        and dY.stride(-1) == 1
+        and Z.stride(-1) == 1
+        and (out is None or out.stride(-1) == 1)
+        and M > 0
+        and N > 0
+    ):
+        if out is None:
+            out = torch.empty(Z.shape, dtype = Z.dtype, device = Z.device)
+        bm, bn = 64, 128
+        grid = (triton.cdiv(M, bm), triton.cdiv(N, bn))
+        part = torch.empty((grid[0], N), dtype = torch.float32, device = Z.device)
+        try:
+            with torch.cuda.device(Z.device):
+                _dora_scale_backward_kernel[grid](
+                    dY,
+                    Z,
+                    c.contiguous(),
+                    out,
+                    part,
+                    M,
+                    N,
+                    dY.stride(0),
+                    Z.stride(0),
+                    out.stride(0),
+                    bm,
+                    bn,
+                    enable_fp_fusion = True,
+                )
+            return out, part.sum(0)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as e:
+            _scale_kernel_failed("scale backward", e)
+    acc = c.dtype
+    dY_acc = dY.to(acc)
+    dm = (dY_acc * Z.to(acc)).sum(0)
+    dZ = (dY_acc * c).to(Z.dtype)
+    if out is not None:
+        out.copy_(dZ)
+        dZ = out
+    return dZ, dm
+
+
+def dora_scale_forward(
+    Z,
+    c,
+    out_dtype = None,
+):
+    """Z * c (c per column, float32), the product in float32, returned in out_dtype (default Z's dtype)."""
+    out_dtype = Z.dtype if out_dtype is None else out_dtype
+    shape = Z.shape
+    N = shape[-1]
+    if (
+        _SCALE_KERNEL_OK
+        and triton is not None
+        and Z.is_cuda
+        and not torch.compiler.is_compiling()
+        and Z.is_contiguous()
+        and Z.numel() > 0
+    ):
+        Z2 = Z.view(-1, N)
+        M = Z2.shape[0]
+        Y = torch.empty(Z2.shape, dtype = out_dtype, device = Z.device)
+        bm, bn = 64, 128
+        try:
+            with torch.cuda.device(Z.device):
+                _dora_scale_forward_kernel[(triton.cdiv(M, bm), triton.cdiv(N, bn))](
+                    Z2,
+                    c.contiguous(),
+                    Y,
+                    M,
+                    N,
+                    Z2.stride(0),
+                    Y.stride(0),
+                    bm,
+                    bn,
+                    enable_fp_fusion = True,
+                )
+            return Y.view(shape)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as e:
+            _scale_kernel_failed("scale forward", e)
+    return (Z.to(c.dtype) * c).to(out_dtype)
+
+
+def _glu_ok(*tensors):
+    return (
+        _SCALE_KERNEL_OK
+        and triton is not None
+        and tensors[0].is_cuda
+        and not torch.compiler.is_compiling()
+        and all(t.is_contiguous() for t in tensors)
+        and tensors[0].numel() > 0
+    )
+
+
+def dora_glu_forward(ez, gz, cg, cu):
+    """silu(ez * cg) * (gz * cu) in float32, rounded once to ez's dtype (PEFT's float32 DoRA gate / up)."""
+    N = ez.shape[-1]
+    if _glu_ok(ez, gz):
+        h = torch.empty_like(ez)
+        M = ez.numel() // N
+        bm, bn = 32, 128
+        try:
+            with torch.cuda.device(ez.device):
+                _dora_glu_forward_kernel[(triton.cdiv(M, bm), triton.cdiv(N, bn))](
+                    ez, gz, cg.contiguous(), cu.contiguous(), h, M, N, bm, bn, enable_fp_fusion = True
+                )
+            return h
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as e:
+            _scale_kernel_failed("GLU forward", e)
+    e = ez.to(cg.dtype) * cg
+    return (F.silu(e) * (gz.to(cu.dtype) * cu)).to(ez.dtype)
+
+
+def dora_glu_backward(
+    dh,
+    ez,
+    gz,
+    cg,
+    cu,
+    inplace = True,
+):
+    """(h, dz_up, dz_gate, sum(d_e * ez), sum(d_g * gz)) for dora_glu_forward; 2D inputs. inplace writes h into dh,
+    dz_gate into ez and dz_up into gz."""
+    M, N = ez.shape
+    if _glu_ok(dh, ez, gz):
+        h, dez, dgz = (
+            (dh, ez, gz)
+            if inplace
+            else (torch.empty_like(ez), torch.empty_like(ez), torch.empty_like(gz))
+        )
+        bm, bn = 32, 128
+        grid = (triton.cdiv(M, bm), triton.cdiv(N, bn))
+        part_g = torch.empty((grid[0], N), dtype = torch.float32, device = ez.device)
+        part_u = torch.empty_like(part_g)
+        try:
+            with torch.cuda.device(ez.device):
+                _dora_glu_backward_kernel[grid](
+                    dh,
+                    ez,
+                    gz,
+                    cg.contiguous(),
+                    cu.contiguous(),
+                    h,
+                    dez,
+                    dgz,
+                    part_g,
+                    part_u,
+                    M,
+                    N,
+                    bm,
+                    bn,
+                    enable_fp_fusion = True,
+                )
+            return h, dgz, dez, part_g.sum(0), part_u.sum(0)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as e:
+            # A launch error is raised before the kernel writes, so the inputs are intact.
+            _scale_kernel_failed("GLU backward", e)
+    acc = cg.dtype
+    dh_ = dh.to(acc)
+    ez_, gz_ = ez.to(acc), gz.to(acc)
+    e, g = ez_ * cg, gz_ * cu
+    se = torch.sigmoid(e)
+    f = e * se
+    dg = dh_ * f
+    de = dh_ * g * se * (1.0 + e * (1.0 - se))
+    return (
+        (f * g).to(ez.dtype),
+        (dg * cu).to(gz.dtype),
+        (de * cg).to(ez.dtype),
+        (de * ez_).sum(0),
+        (dg * gz_).sum(0),
+    )

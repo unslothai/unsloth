@@ -1422,7 +1422,7 @@ export const en = {
       personalization: "Personalization",
       voice: "Voice",
       connections: "Connections",
-      data: "Data",
+      data: "Data & Archive",
       knowledge: "Knowledge",
       apiKeys: "API",
       remoteLan: "Remote & LAN",
@@ -2866,6 +2866,14 @@ export const en = {
         autoOpenDescription: "Opens a small panel when API traffic arrives.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Processor load across all cores.",
+        ramHint: "System memory in use, out of the total.",
+        swapHint: "Memory moved to disk because RAM ran short. Heavy use slows models down.",
+        vramHint: "GPU memory in use, out of the total.",
+        gpuLoadHint: "How busy the GPU is.",
+        temperatureHint: "GPU temperature. A card slows down when it gets too hot.",
+        powerHint: "Power the GPU is drawing, out of its limit.",
         disk: "Disk",
         modelsDisk: "Models disk",
         vram: "VRAM",
@@ -3053,6 +3061,16 @@ export const en = {
         // Not rendered: extra settings-search terms.
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "Default location for new projects",
+          description: "Where new project workspaces are created. Existing projects stay where they are.",
+          chooseTitle: "Choose projects folder",
+          chooseAction: "Use for new projects",
+          saved: "Projects folder updated",
+          loadError: "Couldn't load the projects folder",
+          saveError: "Couldn't update the projects folder",
+          keywords: "projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "New downloads only",
         environmentManaged: "Managed by the {variable} environment variable.",
         locationFree: "{free} free",
@@ -3645,7 +3663,7 @@ export const en = {
         deleteArchivedWarning: "This permanently deletes {count} archived chats and their messages. This cannot be undone.",
         deleting: "Deleting...",
       },
-      title: "Data",
+      title: "Data & Archive",
       backToData: "Back to Data",
       exportFailed: "Could not export chats",
       description:
@@ -4268,6 +4286,7 @@ export const en = {
       advancedSettings: "Advanced settings",
       defaultAdvancedSettings: "Defaults",
       nonDefaultAdvancedSettings: "{count} non-default",
+      ggufQuant: "GGUF quant",
     },
     datasetPicker: {
       noun: "datasets",
@@ -4318,7 +4337,10 @@ export const en = {
       reasonTypeMismatch:
         "This model doesn't match the training type selected in the previous step.",
       reasonEmptyId: "Enter a model id or local model path.",
-      reasonGguf: "GGUF models cannot be used for training.",
+      reasonGguf:
+        "Only a GGUF already downloaded on this device can be trained. Download it in Chat first.",
+      reasonGgufNeedsLora:
+        "Training on a GGUF trains a LoRA on the GGUF's own weights. Choose LoRA as the training method.",
       reasonAdapter: "Adapter outputs cannot be used as base training models.",
       reasonNotTrainable: "This on-device model is not trainable.",
       reasonUnsupportedFormat:
@@ -4593,6 +4615,8 @@ export const en = {
       drafterDraftSteps: "Draft tokens",
       maxSteps: "Max Steps",
       epochs: "Epochs",
+      modelDefaultsReplacedEdits:
+        "Applied the recommended settings for {model}. Replaced your {fields}.",
       useMaxSteps: "Use Max Steps",
       useEpochs: "Use Epochs",
       stepGuidancePass: "About {steps} steps is one pass over your {rows} rows at an effective batch of {batch}.",
@@ -4639,7 +4663,7 @@ export const en = {
       memory: "Memory",
       optimizer: "Optimizer",
       optimizerTooltip:
-        "Optimization algorithm. 8-bit variants reduce memory usage. Fused is recommended for vision models.",
+        "Optimization algorithm. 8-bit variants reduce memory usage. Fused is recommended for vision models. Lion and AdEMAMix usually need a lower learning rate than AdamW.",
       optimizerTooltipMlx:
         "Optimization algorithm. AdamW is the default. Lion uses less memory but usually needs a lower learning rate.",
       lrScheduler: "LR Scheduler",
@@ -4648,10 +4672,18 @@ export const en = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4686,6 +4718,20 @@ export const en = {
       offloadLayersTooltip: "Keep decoder layers in system RAM and stream each one to the GPU just before it runs, so a model larger than your VRAM trains with LoRA. Auto offloads as few as fit; a count offloads exactly that many. Needs gradient checkpointing.",
       offloadOff: "Off",
       offloadAuto: "Auto",
+      ggufInt8Base: "GGUF int8 base",
+      ggufInt8BaseTooltip: "LoRA on a GGUF file: run the frozen base weights as int8 for faster training. On one GPU the GGUF weights move to system RAM while it trains, so the GPU holds about 1 byte per weight in their place; with several GPUs, or too little free RAM, it adds about 1 byte of VRAM per weight. Auto turns it on where it was measured faster and the copy fits in free VRAM.",
+      ggufInt8On: "On",
+      loraBasePrecision: "LoRA base precision",
+      loraBasePrecisionTooltip: "Quantize the frozen base weights while the 16-bit model loads, instead of 4-bit QLoRA. FP8 LoRA keeps a 16-bit base and runs its matmuls in FP8 (NVIDIA L4 / RTX 40 or newer). FP8 and FP8 block store the weights in FP8 (H100 or newer). NVFP4 and MXFP4 store them in 4 bits. LoRA only; turns QAT off.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Quantization-aware training: simulate this quantized format while training so the model stays accurate once exported in it. Trains on a 16-bit base, so it uses more VRAM than QLoRA.",
+      fullFinetuningPrecision: "Full finetune precision",
+      fullFinetuningPrecisionTooltip: "Full fine-tuning only. INT8 runs most matmuls of the linear layers in INT8 instead of 16-bit; the weights, optimizer and saved model stay 16-bit and memory use is unchanged. Measured about 1.3x faster per step on RTX 3090 and RTX 5090 with eval loss within about 0.2%; other GPUs are not timed yet. Most useful on GPUs without FP8, such as RTX 30. NVIDIA only; turns QAT off.",
+      precisionDefault: "Default",
+      offloadOptimizerState: "Offload optimizer state",
+      offloadOptimizerStateTooltip: "Keep the optimizer state in system RAM and stream it to the GPU during each step. Frees most of the optimizer's VRAM, which helps most with full fine-tuning. Uses more system RAM and makes each step a little slower.",
+      asyncCheckpoint: "Background checkpoint saves",
+      asyncCheckpointTooltip: "Write checkpoints in the background while training continues, so each save pauses training only briefly. Uses extra system RAM for the copy. FSDP2, tensor, pipeline and expert parallel runs save normally and refuse this setting.",
       offloadCount: "Count",
       offloadVramBudget: "VRAM budget (GiB)",
       offloadVramBudgetTooltip: "The most VRAM this run may use. Auto offloads enough layers to fit under it, and two runs can share one card by each taking part of it. Empty uses the whole card.",
@@ -4737,6 +4783,8 @@ export const en = {
         learningRatePositive: "Enter a learning rate greater than zero.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
+        cptLoraTargetRequired:
+          "Select at least one projection module, such as q_proj. embed_tokens and lm_head train alongside LoRA, not on their own.",
         decisionColumnsMissing:
           "Decision models need state, questions and gold (or answers) columns. Missing: {columns}.",
         decisionOwnerOnly:
@@ -5153,7 +5201,7 @@ export const en = {
       auto: "Translate as you type",
       autoDescription: "Starts automatically when model is loaded.",
       saveHistory: "Save history",
-      saveHistoryDescription: "Kept in this browser only.",
+      saveHistoryDescription: "Saved in Unsloth and shared by every device you use.",
       showPrompt: "Show prompt",
       showPromptDescription: "See exact instructions sent to the model.",
       keepNames: "Keep original names",
@@ -5161,14 +5209,14 @@ export const en = {
         "Show each name's original spelling after it, like डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Not saved to History: the browser's storage is full.",
+      notSaved: "Not saved to History.",
       title: "History",
       search: "Search history",
       empty: "Your translations appear here.",
       noMatches: "No translations match.",
       clearAll: "Clear all",
       clearTitle: "Clear translation history?",
-      clearDescription: "This removes every saved translation from this browser.",
+      clearDescription: "This removes every saved translation on all your devices.",
       delete: "Delete translation",
       export: "Export",
       // Opens a new chat with the five most recent translations.
@@ -5280,12 +5328,11 @@ export const en = {
       projectNone: "None",
       model: "Model",
       modelLoaded: "Whichever model is loaded",
-      modelOnDevice: "On this device",
       modelNote: "If this model isn't loaded when the task runs, Unsloth asks first.",
       modelNoteAllowed: "Loads this model only while you're away from Unsloth, then puts back what you had.",
-      modelEmpty: "Download a model in Model hub or add a connection to choose another.",
       modelMissing: "{model} (not on this device)",
       modelIncompatible: "{model} requires a text-capable replacement",
+      modelAdapter: "{model} is an adapter. Pick the model you merged or exported it to.",
       allowLoad: "Switch automatically when I'm away",
       allowLoadHint:
         "When this task is due and you haven't used Unsloth for 5 minutes, it loads this model without asking, runs the task, then switches back to the model you had. If you're using Unsloth or training at that time, the run is skipped and your model is left alone. Off, Unsloth asks before loading.",
@@ -5864,7 +5911,8 @@ export const en = {
       dragHandleLabel:
         "Move the live monitor. Arrow keys nudge it, double-click resets it.",
       reconnecting: "Reconnecting...",
-      resizeHint: "Drag a side or corner to change the width. Double-click resets it.",
+      dragHint: "Drag to move. Double-click to reset position.",
+      resizeHint: "Drag a side or corner to make it bigger or smaller. Double-click resets it.",
     },
   },
   projectsPage: {

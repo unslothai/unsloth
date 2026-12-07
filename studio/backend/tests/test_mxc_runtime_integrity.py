@@ -13,6 +13,13 @@ import pytest
 
 from core.inference import mxc_runtime
 
+
+@pytest.fixture(autouse = True)
+def _no_npm_registry_env(monkeypatch):
+    for name in ("UNSLOTH_NPM_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry"):
+        monkeypatch.delenv(name, raising = False)
+
+
 _WXC = b"official-wxc-test-payload"
 
 

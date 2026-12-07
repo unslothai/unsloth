@@ -52,6 +52,8 @@ from contextvars import ContextVar
 # What a truncated result costs besides its body, charged where the cut is decided rather than held back in advance.
 from .context_window import _RESULT_NOTICE_RESERVE, compaction_receipt_field
 from .browser_agent import (
+    BROWSER_CONTENT_CLOSE,
+    BROWSER_CONTENT_OPEN,
     BROWSER_TOOL_NAMES,
     execute_browser_tool,
     is_browser_tool,
@@ -60,6 +62,7 @@ from .browser_agent import (
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
 from . import file_history
+from . import self_kill_guard
 
 # Window of the model serving THIS request (set by execute_tool). Unset falls back to the
 # global probe, which is wrong for external providers.
@@ -11582,8 +11585,14 @@ def forget_orphaned_project(project_id: str, is_chat: bool = False) -> None:
         pass
 
 
-def list_orphaned_projects() -> "list[tuple[str, str, str | None, bool, bool]]":
-    """Every recorded (id, folder, project root, pending, is a chat) still there."""
+def list_orphaned_projects(
+    *, include_missing: bool = False
+) -> "list[tuple[str, str, str | None, bool, bool]]":
+    """Recorded (id, folder, project root, pending, is a chat), hiding missing folders by default.
+
+    Missing folders stay recorded: their drive may be offline. Path reservations include them,
+    while explicit cleanup removes records after deleting the workspace.
+    """
     import json as _json
 
     records = []
@@ -11610,10 +11619,8 @@ def list_orphaned_projects() -> "list[tuple[str, str, str | None, bool, bool]]":
             record_id = record["id"]
         except (ValueError, TypeError, KeyError):
             continue
-        if _recorded_workspace_remains(path, root):
+        if include_missing or _recorded_workspace_remains(path, root):
             records.append((record_id, path, root, pending, is_chat))
-        else:
-            forget_orphaned_project(record_id, is_chat)
     return records
 
 
@@ -11839,15 +11846,24 @@ def _get_project_workdir(session_id: str) -> str | None:
     if _thread_exists(session_id):
         # A chat may use this id too; sharing the project's workspace would run its tools there.
         return None
+    from storage.studio_db import ProjectWorkspaceUnavailableError, ensure_chat_project_workspace
+
     try:
-        from storage.studio_db import ensure_chat_project_workspace
         project = ensure_chat_project_workspace(project_id)
+    except ProjectWorkspaceUnavailableError:
+        # A live project must not silently start using a fresh session sandbox.
+        raise
     except Exception:
         logger.warning("Failed to resolve project sandbox for %s", session_id, exc_info = True)
         return None
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
+    from storage.studio_db import available_project_working_folder, require_project_directory
+
+    working_folder = available_project_working_folder(project)
+    if working_folder:
+        return working_folder
     root_path = project.get("rootPath")
     sandbox_path = project.get("sandboxPath")
     if not root_path or not sandbox_path:
@@ -11861,9 +11877,11 @@ def _get_project_workdir(session_id: str) -> str | None:
         or not sandbox_real.startswith(root_real + os.sep)
     ):
         return None
-    from storage.studio_db import available_project_working_folder
-
-    return available_project_working_folder(project) or sandbox_real
+    if project.get("workingFolder"):
+        # The linked folder may have disappeared after ensure skipped the managed workspace.
+        require_project_directory(root_real)
+        require_project_directory(sandbox_real)
+    return sandbox_real
 
 
 def _is_windows_reparse_point(path: str) -> bool:
@@ -12548,7 +12566,14 @@ def _get_workdir(session_id: str | None = None) -> str:
         else:
             workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
         created = not os.path.isdir(workdir)
-        os.makedirs(workdir, exist_ok = True)
+        if project_workdir:
+            from storage.studio_db import require_project_directory
+
+            # Project creation allocates its folders. A disconnect after resolution must not
+            # make an empty replacement here, including for linked and kept project folders.
+            require_project_directory(workdir)
+        else:
+            os.makedirs(workdir, exist_ok = True)
         if not project_workdir and not session_id:
             # Fallback dirs are claimed like any other, so the next run knows this one is the one we made.
             _claim_sandbox(workdir, "_default")
@@ -12758,7 +12783,15 @@ def remove_session_sandbox(session_id: str, delete_files: bool = False) -> bool:
     """Drops a deleted chat's sandbox, its only handle: empty folders always go; files need delete_files as they are the user's. Project workspaces are excluded."""
     if not session_id:
         return False
-    if session_id.startswith(_PROJECT_SESSION_PREFIX) and _get_project_workdir(session_id):
+    # An offline project still owns its workspace; only a separately claimed chat sandbox may go.
+    is_project = False
+    if session_id.startswith(_PROJECT_SESSION_PREFIX):
+        from storage.studio_db import ProjectWorkspaceUnavailableError
+        try:
+            is_project = bool(_get_project_workdir(session_id))
+        except ProjectWorkspaceUnavailableError:
+            is_project = True
+    if is_project:
         # Unless this id has its own sandbox: the row goes first and the files would stay behind.
         root_here = os.path.realpath(sandbox_root())
         if not _claimed_by_this_run(session_id, root_here) and not _marked_sandbox_in(
@@ -15350,7 +15383,7 @@ def execute_tool(
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT
     )
     if is_browser_tool(name):
-        return execute_browser_tool(
+        result = execute_browser_tool(
             name,
             arguments,
             cancel_event = cancel_event,
@@ -15359,6 +15392,7 @@ def execute_tool(
             website_policy = website_policy,
             timeout = effective_timeout,
         )
+        return _fit_result_to_room(result, name)
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
@@ -15752,6 +15786,10 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         return "Searching earlier conversation is unavailable on this server."
     if not conversation_archive.enabled():
         return "Searching earlier conversation is unavailable on this server."
+    # Offered before the first trim; skip retrieval (and an embedder start) on an empty scope.
+    if not conversation_archive.has_archive(str(thread_id)):
+        # Not "nothing was removed": a trim whose archive write failed also lands here.
+        return "No earlier turns of this conversation have been archived, so there is nothing to search."
 
     # Clamped: a negative top_k slices as out[:-1], nearly the whole pool.
     requested = _opt_int((arguments or {}).get("top_k"))
@@ -18488,6 +18526,10 @@ def _exact_prefix_chars(
             per_char = (prior_spent - spent) / (prior_chars - chars)
             if per_char > 0:
                 fitted = min(fitted, chars - int((spent - token_budget) / per_char))
+            else:
+                # Removing characters did not save a token. Bisect toward the
+                # floor so a plateau cannot consume every remaining probe.
+                fitted = min(fitted, (chars + floor) // 2)
         previous = (chars, spent)
         # The floor still applies, and stopping here saves a round trip that cannot change the answer.
         if fitted <= floor:
@@ -23095,7 +23137,42 @@ def _fit_result_to_room(text, name = None):
     body, suffix = _split_frontend_suffix(text, name)
     if not body:
         return text
-    fitted = _truncate(body, _other_tool_result_char_budget(name))
+    cap = _other_tool_result_char_budget(name)
+    if is_browser_tool(name) and body.startswith("Error:"):
+        # The tool loop records success or failure from this prefix.
+        limit = _dense_char_limit(body, cap, reserve_tokens = _appended_by_the_loop(body))
+        return body[: max(len("Error:"), limit)] + suffix
+    if is_browser_tool(name) and body.startswith(BROWSER_CONTENT_OPEN):
+        if len(body) <= _dense_char_limit(body, cap):
+            return text
+        # Page content cannot contain the closing fence. Keep the trusted footer,
+        # screenshot dimensions and image envelope intact when shortening the page.
+        page, close, footer = body[len(BROWSER_CONTENT_OPEN) :].partition(BROWSER_CONTENT_CLOSE)
+        # A navigation or snapshot can open the same numbered file as a read.
+        # Its original page boundary would skip rows after we shorten it.
+        page, numbered_file = re.subn(
+            r"\A(File: [^\n]*\n(?:[^\n]*? )?)Lines \d+-\d+ of (\d+)\."
+            r"(?: browser_read_file with start_line \d+ reads on\.)?",
+            r"\1File lines: \2.",
+            page,
+            count = 1,
+        )
+        hint = (
+            "\n[Resume with browser_read_file at the first incomplete or unseen start_line.]"
+            if numbered_file or name == "browser_read_file"
+            else "\n[Browser output truncated.]"
+        )
+        tail = hint + close + footer
+        framing = BROWSER_CONTENT_OPEN + tail
+        limit = _dense_char_limit(
+            page,
+            max(0, cap - len(framing)),
+            reserve_tokens = _text_token_cost(framing, _window_context_tokens()),
+        )
+        if not limit:
+            return _zero_room_stub(len(body), None, True) + suffix
+        return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
+    fitted = _truncate(body, cap)
     return fitted + suffix if fitted is not body else text
 
 
@@ -24729,6 +24806,8 @@ def _python_exec(
     host_access_approved: bool = False,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
     if not code or not code.strip():
         return "No code provided."
 
@@ -24739,6 +24818,8 @@ def _python_exec(
             code, _guard_workdir
         ) or _python_builds_a_credential_path(code, _guard_workdir):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.python_kills_studio(code):
+            return self_kill_guard.refusal()
 
         source_encoding = _python_source_encoding(code)
         if source_encoding is None:
@@ -24775,7 +24856,11 @@ def _python_exec(
     try:
         workdir = _get_workdir(session_id)
         confinement = _account_confinement()
-    except (ToolConfinementUnavailable, RetiredAccountError) as exc:
+    except (
+        ToolConfinementUnavailable,
+        RetiredAccountError,
+        ProjectWorkspaceUnavailableError,
+    ) as exc:
         return _truncate(f"Execution error: {exc}")
     # No spill in shared sandboxes (`_default` or a project): see `_spill_scope`.
     spill_scope = _spill_scope(session_id, thread_id)
@@ -24961,6 +25046,8 @@ def _bash_exec(
     host_access_approved: bool = False,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
     if not command or not command.strip():
         return "No command provided."
 
@@ -24970,6 +25057,8 @@ def _bash_exec(
             command, _tool_workdir_for_guard(session_id) if _needs_a_workdir(command) else None
         ):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.kills_studio(command):
+            return self_kill_guard.refusal()
     except RecursionError:
         return _TERMINAL_TOO_DEEP_TO_SCREEN
 
@@ -25049,7 +25138,11 @@ def _bash_exec(
         try:
             workdir = _get_workdir(session_id)
             confinement = _account_confinement()
-        except (ToolConfinementUnavailable, RetiredAccountError) as exc:
+        except (
+            ToolConfinementUnavailable,
+            RetiredAccountError,
+            ProjectWorkspaceUnavailableError,
+        ) as exc:
             return _truncate(f"Execution error: {exc}")
         # Same scoping as _python_exec: nothing is retained in a sandbox that is shared.
         spill_scope = _spill_scope(session_id, thread_id)

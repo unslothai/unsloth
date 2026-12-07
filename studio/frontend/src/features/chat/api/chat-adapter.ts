@@ -25,7 +25,8 @@ import {
   committedMlxServerTuningState,
   committedServerTuningState,
 } from "../lib/server-tuning-fields";
-import { authFetch, getAuthToken } from "@/features/auth";
+import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import { applyRememberedToolApproval } from "../tool-approval";
 import { isNpuModelId } from "@/features/npu";
 import { withSandboxAttachmentPaths } from "../sandbox-attachments";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
@@ -134,6 +135,7 @@ import {
 import { parseParamCountB } from "@/lib/model-size";
 import { createLoadingToastIcon, toast } from "@/lib/toast";
 import { notifyPromptQueueRunFailed } from "../utils/prompt-queue-boundary";
+import { systemPromptClock } from "../utils/system-prompt-clock";
 import {
   providerCompactionConnectionKey,
   providerCompactionForTarget,
@@ -173,9 +175,9 @@ import {
 } from "../utils/deep-research-handoff";
 import {
   consumeQueuedChatRunSettings,
-  shouldPersistRunModel,
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
+import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -418,6 +420,7 @@ import {
   stripTrailingTemplatePlaceholder,
 } from "../utils/trailing-template-placeholder";
 import {
+  MAX_HELD_CHARS,
   TRAILING_PUBLISH,
   createStreamPublishGate,
   withTrailingPublish,
@@ -468,6 +471,7 @@ import {
   listCachedGguf,
   listCachedModels,
   listGgufVariants,
+  LoadModelError,
   loadModel,
   streamChatCompletions,
   StreamInterruptedError,
@@ -812,19 +816,19 @@ function stringifyTemplateValue(value: unknown): string {
 }
 
 /** Read at send time, so a Settings edit applies to the next request of every chat and model. */
-function resolveGlobalSystemPrompt(): string {
+function resolveGlobalSystemPrompt(now: Date): string {
   const { systemPrompt, systemVariables } = useGlobalSystemPromptStore.getState();
-  return resolveSystemPromptVariables(systemPrompt, systemVariables);
+  return resolveSystemPromptVariables(systemPrompt, systemVariables, now);
 }
 
 function resolveSystemPromptVariables(
   prompt: string,
   customVariablesRaw: string,
+  now: Date,
 ): string {
   if (!prompt) {
     return prompt;
   }
-  const now = new Date();
   const localDate = formatLocalDate(now);
   const localTime = formatLocalTime(now);
   const systemVariables: Record<string, string> = {
@@ -2321,6 +2325,7 @@ export async function buildLocalTokenCountHistory(
     .filter((message): message is NonNullable<typeof message> =>
       Boolean(message),
     );
+  const clock = systemPromptClock(threadId);
   const safeSystemPrompt =
     typeof params.systemPrompt === "string"
       ? resolveSystemPromptVariables(
@@ -2328,6 +2333,7 @@ export async function buildLocalTokenCountHistory(
           typeof params.systemVariables === "string"
             ? params.systemVariables
             : "",
+          clock,
         )
       : "";
   const projectId = await resolveProjectId(threadId);
@@ -2338,7 +2344,7 @@ export async function buildLocalTokenCountHistory(
   const combinedSystemPrompt = composeChatInstructions({
     agentsMd,
     projectInstructions,
-    globalSystemPrompt: resolveGlobalSystemPrompt(),
+    globalSystemPrompt: resolveGlobalSystemPrompt(clock),
     systemPrompt: safeSystemPrompt,
   });
   if (combinedSystemPrompt) {
@@ -2566,12 +2572,21 @@ async function resolveUseAdapter(
   }
 }
 
-async function resolveProjectInstructions(projectId: string | null): Promise<string> {
+async function resolveProjectInstructions(
+  projectId: string | null,
+  requireWorkspace = true,
+): Promise<string> {
   if (!projectId) {
     return "";
   }
 
-  const project = await getStoredChatProject(projectId).catch(() => null);
+  const project = await getStoredChatProject(projectId, {
+    requireWorkspace,
+  }).catch((error) => {
+    // An unavailable project workspace must stop the send, not drop its instructions.
+    if (error instanceof LoadModelError && error.status === 503) throw error;
+    return null;
+  });
   if (!project || project.archived) {
     return "";
   }
@@ -2607,22 +2622,25 @@ export async function resolveChatInstructions(
   // AGENTS.md and the global prompt go only to the model, never into copies or exports.
   opts?: { agentsMd?: boolean },
 ): Promise<string> {
+  const clock = systemPromptClock(threadId);
   const safeSystemPrompt =
     typeof systemPrompt === "string"
       ? resolveSystemPromptVariables(
           systemPrompt,
           typeof systemVariables === "string" ? systemVariables : "",
+          clock,
         )
       : "";
   const projectId = await resolveProjectId(threadId, readThreadRecord);
   const [projectInstructions, agentsMd] = await Promise.all([
-    resolveProjectInstructions(projectId),
+    // Copies and exports need the saved instructions even when the folder is offline.
+    resolveProjectInstructions(projectId, opts?.agentsMd === true),
     opts?.agentsMd ? resolveAgentsMd(projectId) : undefined,
   ]);
   return composeChatInstructions({
     agentsMd,
     projectInstructions,
-    globalSystemPrompt: opts?.agentsMd ? resolveGlobalSystemPrompt() : "",
+    globalSystemPrompt: opts?.agentsMd ? resolveGlobalSystemPrompt(clock) : "",
     systemPrompt: safeSystemPrompt,
   });
 }
@@ -4769,6 +4787,9 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
+      // Before the first await: a pick made while this send is admitted is newer than its model.
+      const runModelIntentAtStart = persistChatModelSelection.intent();
+      const authEpoch = getAuthSessionEpoch();
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -4824,6 +4845,9 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
+      const runModelIntent =
+        queuedRunSettings?.modelIntent ?? runModelIntentAtStart;
+      let runModelPersisted = false;
       // A snapshot queued before its model resolved holds pre-load sampling: take the load's for keys neither the preset nor the chat owned.
       const queuedEmptyModelSampling = (
         live: ChatRuntimeState,
@@ -4868,21 +4892,16 @@ export function createOpenAIStreamAdapter(
         modelId: string,
         modelGgufVariant: string | null,
       ) => {
-        if (!resolvedThreadId || !modelId) {
+        if (!resolvedThreadId || !modelId || runModelPersisted) {
           return;
         }
-        try {
-          const storedThread = await readThreadRecord?.();
-          if (!shouldPersistRunModel(storedThread, modelId, modelGgufVariant)) {
-            return;
-          }
-          await updateStoredChatThread(resolvedThreadId, {
-            modelId,
-            modelGgufVariant,
-          });
-        } catch {
-          // Only what the chat offers back on reopen.
-        }
+        runModelPersisted = true;
+        await persistChatModelSelection(
+          resolvedThreadId,
+          modelId,
+          modelGgufVariant,
+          runModelIntent,
+        );
       };
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };
@@ -5571,6 +5590,7 @@ export function createOpenAIStreamAdapter(
         ? providerModelTakesMcpImages(
             externalProvider?.providerType,
             externalSelection?.modelId,
+            externalProvider ?? undefined,
           )
         : localTargetReadsImages(runtime);
       // A non-GGUF local target renders replayed pictures as markers, so bound the upload accordingly.
@@ -6259,8 +6279,14 @@ export function createOpenAIStreamAdapter(
           ? continuation?.providerCompactionConnectionKey
           : undefined;
 
-      const liveAssistantContent = () =>
-        buildAssistantContent(mergeContinuation(cumulativeText));
+      const liveAssistantContent = () => {
+        livePreviewBuild = true;
+        try {
+          return buildAssistantContent(mergeContinuation(cumulativeText));
+        } finally {
+          livePreviewBuild = false;
+        }
+      };
       // Declared above the live metadata that reads it, or it is in its temporal dead zone.
       let contextWindowExceeded = false;
       let quoteCut = false;
@@ -6440,6 +6466,7 @@ export function createOpenAIStreamAdapter(
       };
       // The backend streams partial arguments; this accumulates them for the live parse.
       const liveArgsTextById = new Map<string, string>();
+      const unparsedLiveArgs = new Set<string>();
       // A dropped card gives its id back: holding it makes the next round's mint skip a number it then reuses.
       const releaseStreamedCard = (partId: string): void => {
         reservedToolCallIds.delete(partId);
@@ -6454,6 +6481,7 @@ export function createOpenAIStreamAdapter(
         boundaryScans.delete(partId);
         openTailIds.delete(partId);
         liveArgsTextById.delete(partId);
+        unparsedLiveArgs.delete(partId);
         pendingExtraByPartId.delete(partId);
       };
       // The backend reserves provider ids before minting; renumber in its walk order or tool_start
@@ -6468,6 +6496,7 @@ export function createOpenAIStreamAdapter(
         const live = liveArgsTextById.get(from);
         if (live !== undefined) liveArgsTextById.set(to, live);
         liveArgsTextById.delete(from);
+        if (unparsedLiveArgs.delete(from)) unparsedLiveArgs.add(to);
         // The turn-end sweep looks up parked metadata by current part id, so move it with the rename.
         const pending = pendingExtraByPartId.get(from);
         if (pending) pendingExtraByPartId.set(to, pending);
@@ -6488,6 +6517,7 @@ export function createOpenAIStreamAdapter(
           from: part.toolCallId,
           scan: boundaryScans.get(part.toolCallId),
           live: liveArgsTextById.get(part.toolCallId),
+          unparsed: unparsedLiveArgs.has(part.toolCallId),
           openTail: openTailIds.has(part.toolCallId),
           pending: pendingExtraByPartId.get(part.toolCallId),
         }));
@@ -6496,6 +6526,7 @@ export function createOpenAIStreamAdapter(
           toolPartIdByBackendId.delete(held.from);
           boundaryScans.delete(held.from);
           liveArgsTextById.delete(held.from);
+          unparsedLiveArgs.delete(held.from);
           openTailIds.delete(held.from);
           pendingExtraByPartId.delete(held.from);
           // Clear before minting: the mint reads held ids, and a stale one skips a number.
@@ -6509,6 +6540,7 @@ export function createOpenAIStreamAdapter(
           paintStreamedCard(to);
           if (held.scan) boundaryScans.set(to, held.scan);
           if (held.live !== undefined) liveArgsTextById.set(to, held.live);
+          if (held.unparsed) unparsedLiveArgs.add(to);
           if (held.openTail) openTailIds.add(to);
           if (held.pending) pendingExtraByPartId.set(to, held.pending);
           const at = codexRoundToolCallIds.indexOf(held.from);
@@ -6582,7 +6614,43 @@ export function createOpenAIStreamAdapter(
             })) ?? []);
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
+      // Previews cap parse cost at ~20% of main-thread time, lagging at most MAX_HELD_CHARS; final builds always parse.
+      let livePreviewBuild = false;
+      let nextLiveArgsParseAt = 0;
+      let unparsedLiveArgsChars = 0;
+      // A skipped parse must hold the publish gate, or a pause leaves the preview stale.
+      let deferLiveArgsParse = (): void => {};
+      const parseLiveToolArgsFor = (id: string): void => {
+        unparsedLiveArgs.delete(id);
+        const accum = liveArgsTextById.get(id);
+        const idx = toolCallParts.findIndex((p) => p.toolCallId === id);
+        const partial = accum === undefined ? null : parseLiveToolArgs(accum);
+        if (partial && idx !== -1) {
+          toolCallParts[idx] = {
+            ...toolCallParts[idx],
+            args: partial.args as ToolCallMessagePart["args"],
+            argsText: partial.argsText,
+          } as PositionedToolCallPart;
+        }
+      };
+      const flushLiveToolArgs = (): void => {
+        if (unparsedLiveArgs.size === 0) return;
+        const startedAt = performance.now();
+        if (
+          livePreviewBuild &&
+          startedAt < nextLiveArgsParseAt &&
+          unparsedLiveArgsChars < MAX_HELD_CHARS
+        ) {
+          deferLiveArgsParse();
+          return;
+        }
+        for (const id of [...unparsedLiveArgs]) parseLiveToolArgsFor(id);
+        unparsedLiveArgsChars = 0;
+        const finishedAt = performance.now();
+        nextLiveArgsParseAt = finishedAt + 4 * (finishedAt - startedAt);
+      };
       const buildAssistantContent = (rawText: string) => {
+        flushLiveToolArgs();
         const positionedTools = toolCallParts
           .map((part, index) => {
             const cursor = (part as PositionedToolCallPart).textCursor;
@@ -7619,6 +7687,7 @@ export function createOpenAIStreamAdapter(
                   );
             // Per run, not per module: two turns must not share a cycle.
             const canPublish = createStreamPublishGate();
+            deferLiveArgsParse = () => canPublish.hold();
             const stream = withTrailingPublish(sourceStream, canPublish);
 
             for await (const chunk of stream) {
@@ -8024,19 +8093,12 @@ export function createOpenAIStreamAdapter(
                       (liveArgsTextById.get(liveId) ?? "") + fragment;
                     liveArgsTextById.set(liveId, accum);
                     streamedChars += fragment.length;
-                    const partial = parseLiveToolArgs(accum);
-                    const idx = toolCallParts.findIndex(
+                    const hasCard = toolCallParts.some(
                       (p) => p.toolCallId === liveId,
                     );
-                    if (partial && idx !== -1) {
-                      const existing = toolCallParts[
-                        idx
-                      ] as PositionedToolCallPart;
-                      toolCallParts[idx] = {
-                        ...existing,
-                        args: partial.args as ToolCallMessagePart["args"],
-                        argsText: partial.argsText,
-                      };
+                    if (hasCard) {
+                      unparsedLiveArgs.add(liveId);
+                      unparsedLiveArgsChars += fragment.length;
                       // Pace previews only; tool events carry state, so they stay ungated.
                       if (canPublish(streamedChars)) {
                         yield {
@@ -8085,6 +8147,8 @@ export function createOpenAIStreamAdapter(
                   const staleKey = scopedToolOutputKey(id);
                   useChatRuntimeStore.getState().clearToolLiveOutput(staleKey);
                   useChatRuntimeStore.getState().clearToolFullOutput(staleKey);
+                  // The final arguments land below; a deferred partial parse must not overwrite them.
+                  unparsedLiveArgs.delete(id);
                   const toolArgs = (toolEvent.arguments ??
                     {}) as ToolCallMessagePart["args"];
                   const toolArgsText = toolCallArgumentsText(
@@ -8147,6 +8211,9 @@ export function createOpenAIStreamAdapter(
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                       );
+                    if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
+                      void applyRememberedToolApproval(id);
+                    }
                   }
                 } else if (toolEvent.type === "tool_end") {
                   // The round boundary: the last pass's prompt and decode figures must not stand in for the next one's.
@@ -8177,6 +8244,8 @@ export function createOpenAIStreamAdapter(
                   }
                   useChatRuntimeStore.getState().clearToolLiveOutput(liveKey);
                   runToolLiveOutputKeys.delete(liveKey);
+                  // A cut turn ends a card with no tool_start: parse its pending argument tail before the buffer goes.
+                  if (unparsedLiveArgs.has(id)) parseLiveToolArgsFor(id);
                   liveArgsTextById.delete(id);
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,

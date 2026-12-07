@@ -1102,6 +1102,9 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
             }
             // Not compositing paints on the CPU, also when WebKit turned it off itself (no variable).
             let launch = handle.state::<gpu_rendering::LaunchState>();
+            if policy_never {
+                launch.note_compositing_off();
+            }
             if policy_never && launch.note_cpu_painting() {
                 info!("GPU rendering: WebKitGTK is not compositing; cpu_painting=true");
             }

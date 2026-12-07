@@ -42,6 +42,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import {
   ATTACHMENT_KIND_ICONS,
   ATTACHMENT_KIND_ICON_CLASS,
@@ -306,9 +307,9 @@ function IconButton({
         {shortcut ? (
           <span className="flex items-center gap-1.5">
             {label}
-            <kbd className="rounded-full bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] px-1 py-px text-ui-10 font-medium leading-none dark:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]">
+            <ShortcutKbd>
               {shortcut}
-            </kbd>
+            </ShortcutKbd>
           </span>
         ) : (
           label
@@ -633,7 +634,8 @@ function TabStrip({
   activeTabId,
   active,
   floatable,
-}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; floatable: boolean }) {
+  allowFullView,
+}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; floatable: boolean; allowFullView: boolean }) {
   const t = useT();
   const tabTitle = useTabTitle();
   const fullView = useBrowserStore((state) => state.fullView);
@@ -648,7 +650,7 @@ function TabStrip({
       const state = useBrowserStore.getState();
       state.setFullView(!state.fullView);
     },
-    { enabled: active },
+    { enabled: active && allowFullView },
   );
   const listRef = useRef<HTMLDivElement>(null);
   const tabDrag = useTabDrag(listRef, tabs.length);
@@ -762,19 +764,21 @@ function TabStrip({
         <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
       </IconButton>
       <span aria-hidden={true} data-slot="browser-tab-divider" className="mx-1 h-4 w-px shrink-0 bg-border" />
-      <IconButton
-        label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
-        shortcut={fullViewShortcut}
-        onClick={() => setFullView(!fullView)}
-        className={STRIP_BUTTON}
-      >
-        {/* Its marks sit inside the box, so it is drawn larger to match the plus. */}
-        <HugeiconsIcon
-          icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
-          strokeWidth={1.75}
-          className="size-[calc(var(--icon-size)*1.2)]"
-        />
-      </IconButton>
+      {allowFullView ? (
+        <IconButton
+          label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
+          shortcut={fullViewShortcut}
+          onClick={() => setFullView(!fullView)}
+          className={STRIP_BUTTON}
+        >
+          {/* Marks sit inside the box; drawn larger to match the plus. */}
+          <HugeiconsIcon
+            icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
+            strokeWidth={1.75}
+            className="size-[calc(var(--icon-size)*1.2)]"
+          />
+        </IconButton>
+      ) : null}
       <IconButton
         label={t("browser.close")}
         onClick={floatable ? closeOrFloatBrowser : closePanel}
@@ -1501,7 +1505,7 @@ const FLOATING_GLYPH = "size-3.5";
 function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boolean }) {
   const t = useT();
   const tabTitle = useTabTitle();
-  const chatOnRight = useBrowserStore((state) => state.chatSide === "right");
+  const chatOnRight = useBrowserPrefsStore((state) => state.chatSide === "right");
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
   const { setFloating, setFullView, closePanel } = useBrowserStore.getState();
   useShortcut(
@@ -2471,7 +2475,8 @@ export const BrowserPanel = memo(function BrowserPanel({
   active = true,
   floating = false,
   floatable = false,
-}: { active?: boolean; floating?: boolean; floatable?: boolean }) {
+  allowFullView = true,
+}: { active?: boolean; floating?: boolean; floatable?: boolean; allowFullView?: boolean }) {
   const t = useT();
   const tabs = useBrowserStore(useShallow(chatTabs));
   const activeTabId = useBrowserStore((state) => state.activeTabId);
@@ -2583,7 +2588,7 @@ export const BrowserPanel = memo(function BrowserPanel({
       {floating ? (
         <FloatingBar tab={activeTab} active={active} />
       ) : (
-        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} floatable={floatable} />
+        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} floatable={floatable} allowFullView={allowFullView} />
       )}
       {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">

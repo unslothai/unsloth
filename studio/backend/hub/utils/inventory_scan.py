@@ -47,7 +47,11 @@ from hub.utils.hf_cache_state import (
     latest_snapshot_dir,
     repo_cache_dir_has_incomplete_blobs,
 )
-from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
+from utils.paths.path_utils import (
+    drop_appledouble_metadata,
+    is_appledouble_metadata,
+    is_network_or_device_path,
+)
 
 # Inventory is invalidated explicitly on every app-driven cache mutation, so this TTL only bounds staleness from out-of-band edits.
 _HF_CACHE_SCANS_TTL_SECONDS = 15.0
@@ -1575,7 +1579,8 @@ def _manifest_denoiser_components(snapshot: Path) -> Optional[tuple[str, ...]]:
         return None
     found = []
     for key, value in manifest.items():
-        if not isinstance(key, str) or key.startswith("_"):
+        # A share key joined onto the snapshot would make Windows sign in to its host.
+        if not isinstance(key, str) or key.startswith("_") or is_network_or_device_path(key):
             continue
         name = key.lower()
         if name != "unet" and "transformer" not in name:

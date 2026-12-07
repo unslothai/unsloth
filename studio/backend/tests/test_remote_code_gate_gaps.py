@@ -115,7 +115,7 @@ def test_export_load_downgrades_trust_for_managed_accounts(
     from auth.authentication import allow_ambient_hf_token, get_current_subject
     from routes import export as export_routes
 
-    async def _supported():
+    async def _supported(*_args, **_kwargs):
         return None
 
     _as_managed(monkeypatch, managed, override)

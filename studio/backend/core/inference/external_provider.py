@@ -6,6 +6,7 @@
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import io
 import json as _json
@@ -18,7 +19,7 @@ import time
 import uuid
 import weakref
 import wave
-from typing import Any, AsyncGenerator, Literal, NamedTuple, Optional, Union
+from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -34,6 +35,10 @@ from core.inference.openai_responses_shared import (
 )
 from core.inference.sse_control_frames import sanitize_provider_sse_line
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.openai_realtime_speech import (
+    create_openai_realtime_speech,
+    uses_openai_realtime_speech,
+)
 from models.providers import (
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
@@ -45,7 +50,7 @@ from models.providers import (
 _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom", "lemonade"})
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
-_CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
+CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
 
 # custom may reject include_usage; OpenAI Responses returns usage without it; listed streams need it.
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
@@ -99,7 +104,8 @@ _GEMINI_RESTRICTED_GENERATION = re.compile(
 )
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
-_served_templates: dict[tuple[str, str, str], tuple[float, Optional[str]]] = {}
+_served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
+_served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -864,17 +870,35 @@ def llama_cpp_template_controls(
     preserve_thinking: Optional[bool],
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
-    controls: dict[str, Any] = {}
+    effort = (reasoning_effort or "").strip().lower()
+    controls = _local_template_controls(
+        enable_thinking, _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+    )
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
-    effort = (reasoning_effort or "").strip().lower()
-    effort = _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+    return tuple(sorted(controls.items()))
+
+
+def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> dict[str, Any]:
+    controls: dict[str, Any] = {}
     thinking = False if effort == "none" else enable_thinking
     if thinking is not None:
         controls["enable_thinking"] = bool(thinking)
-    if effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+    if effort in _REASONING_EFFORT_LEVELS:
         controls["reasoning_effort"] = effort
-    return tuple(sorted(controls.items()))
+    return controls
+
+
+async def self_hosted_template_controls(
+    client, provider_type: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+) -> dict[str, Any]:
+    effort = (reasoning_effort or "").strip().lower()
+    if effort in _LOCAL_SERVER_EFFORT_ALIASES:
+        if provider_type != "vllm":
+            effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
+        elif not await client.served_vllm_takes_full_effort():
+            effort = ""
+    return _local_template_controls(enable_thinking, effort)
 
 
 def _vllm_takes_full_effort(version: Any) -> bool:
@@ -1162,6 +1186,20 @@ async def _stream_post_with_compat_fallbacks(
 
 _OPENROUTER_CATALOG_TTL_S = 3600.0
 _OPENROUTER_CATALOG_RETRY_S = 60.0
+_OPENROUTER_INPUTS_WAIT_S = 10.0
+_openrouter_inputs_retry_at: dict[str, float] = {}
+_openrouter_refreshes: dict[str, "asyncio.Task[list[dict[str, Any]]]"] = {}
+
+
+def _forget_openrouter_refresh(key: str, task: "asyncio.Task") -> None:
+    """A finished refresh leaves the registry: its result or traceback holds the client and its key."""
+    # Retrieved here, so a refresh every waiter gave up on does not log "never retrieved".
+    if not task.cancelled():
+        task.exception()
+    if _openrouter_refreshes.get(key) is task:
+        del _openrouter_refreshes[key]
+
+
 # cache key -> (expires_at, models)
 _openrouter_catalog: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _openrouter_catalog_locks: dict[str, asyncio.Lock] = {}
@@ -1520,15 +1558,12 @@ def _build_kimi_tool_end(
     )
 
 
-def _apply_custom_reasoning_controls(
-    body: dict[str, Any],
-    config: Optional[dict],
-    enable_thinking: Optional[bool],
-    reasoning_effort: Optional[str],
-) -> None:
+def custom_reasoning_fields(
+    config: Optional[dict], enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+) -> dict[str, Any]:
     """Emit exactly one explicitly configured dialect. Disabled/corrupt config emits nothing."""
     if not config or not config["enabled"]:
-        return
+        return {}
     off = enable_thinking is False or reasoning_effort == "none"
     # Explicit off must still reach the server when a previous model left a wider effort level.
     if (
@@ -1536,17 +1571,18 @@ def _apply_custom_reasoning_controls(
         and reasoning_effort is not None
         and reasoning_effort not in {"low", "medium", "high"}
     ):
-        return
+        return {}
     effort = "none" if off else (reasoning_effort or "medium")
     style = config["style"]
     if style == "reasoning_effort":
-        body["reasoning_effort"] = effort
-    elif style == "reasoning":
-        body["reasoning"] = {"enabled": False} if off else {"effort": effort}
-    elif style == "thinking":
-        body["thinking"] = {"type": "disabled" if off else "enabled"}
-    elif style == "chat_template_kwargs.enable_thinking":
-        body["chat_template_kwargs"] = {"enable_thinking": not off}
+        return {"reasoning_effort": effort}
+    if style == "reasoning":
+        return {"reasoning": {"enabled": False} if off else {"effort": effort}}
+    if style == "thinking":
+        return {"thinking": {"type": "disabled" if off else "enabled"}}
+    if style == "chat_template_kwargs.enable_thinking":
+        return {"chat_template_kwargs": {"enable_thinking": not off}}
+    return {}
 
 
 class ExternalProviderClient:
@@ -1592,6 +1628,7 @@ class ExternalProviderClient:
             ) == "/v1beta/openai":
                 self.base_url = self.base_url[: -len("/openai")]
         self.api_key = api_key
+        self._engine = None
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # Generous read timeout for reasoning pauses, but a dead upstream must error, not hang forever.
         self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = 300.0)
@@ -1730,6 +1767,7 @@ class ExternalProviderClient:
         preserve_thinking: Optional[bool] = None,
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
+        on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
         read_timeout widens the read timeout for a server that is silent while it reads a long prompt."""
@@ -1833,6 +1871,7 @@ class ExternalProviderClient:
                 stream = stream if self.provider_type == "custom" else True,
                 thread_id = thread_id,
                 read_timeout = read_timeout,
+                on_prompt = on_prompt,
             ):
                 yield line
             return
@@ -1864,13 +1903,27 @@ class ExternalProviderClient:
         # endpoints 400 on unknown fields, so only the two documented providers get it.
         _continue_body = (
             {"continue_final_message": True, "add_generation_prompt": False}
-            if continue_final_message and self.provider_type in _CONTINUATION_FLAG_PROVIDERS
+            if continue_final_message and self.provider_type in CONTINUATION_FLAG_PROVIDERS
             else {}
         )
 
-        from core.inference.providers import get_provider_info
-
-        provider_info = get_provider_info(self.provider_type) or {}
+        if (
+            self.provider_type == "custom"
+            and self._engine is None
+            and any(
+                value is not None
+                for value in (
+                    top_k,
+                    min_p,
+                    repetition_penalty,
+                    enable_thinking,
+                    reasoning_effort,
+                    preserve_thinking,
+                )
+            )
+        ):
+            await self.served_engine(model)
+        provider_info = self._info()
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
             temperature = min(temperature, max_temperature)
@@ -1892,7 +1945,10 @@ class ExternalProviderClient:
         if stream and (
             self.provider_type in _USAGE_STREAM_OPTION_PROVIDERS
             # A custom server that reports a window is a llama-server or vLLM, which take the option.
-            or (self.provider_type == "custom" and self._known_served_window(model))
+            or (
+                self.provider_type == "custom"
+                and (self._engine is not None or self._known_served_window(model))
+            )
         ):
             body["stream_options"] = {"include_usage": True}
         if max_tokens is not None:
@@ -1917,7 +1973,10 @@ class ExternalProviderClient:
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
-        if self.provider_type in ("llama_cpp", "vllm") and preserve_thinking is not None:
+        if preserve_thinking is not None and (
+            self.provider_type in ("llama_cpp", "vllm")
+            or (self._engine is not None and self.reasoning_config is None)
+        ):
             body["chat_template_kwargs"] = {"preserve_thinking": preserve_thinking}
 
         # Kimi thinking is a top-level body field. kimi-k2-thinking is always on (ignore the toggle); kimi-k2.6
@@ -1953,32 +2012,21 @@ class ExternalProviderClient:
             if body.get("reasoning_effort") not in provider_info["reasoning_effort_values"]:
                 body.pop("reasoning_effort", None)
         elif provider_info.get("supports_chat_template_kwargs"):
-            # chat_template_kwargs is opt-in per registry entry (strict gateways 400 on it); vLLM <=0.16
-            # 400s on reasoning_effort=none, so off rides on the kwarg alone.
-            effort = (reasoning_effort or "").strip().lower()
-            if effort in _LOCAL_SERVER_EFFORT_ALIASES:
-                if self.provider_type != "vllm":
-                    effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
-                elif not await self.served_vllm_takes_full_effort():
-                    # The ladder is the template's own (Qwen3.8 rejects "high"), so a level an older vLLM cannot
-                    # carry falls back to the template default rather than a neighbour it may refuse.
-                    effort = ""
-            thinking = False if effort == "none" else enable_thinking
-            if thinking is not None:
-                tpl_kw = body.get("chat_template_kwargs")
-                if not isinstance(tpl_kw, dict):
-                    tpl_kw = {}
-                tpl_kw["enable_thinking"] = bool(thinking)
-                body["chat_template_kwargs"] = tpl_kw
-            if effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+            controls = await self_hosted_template_controls(
+                self, self.provider_type, enable_thinking, reasoning_effort
+            )
+            effort = controls.pop("reasoning_effort", None)
+            if controls:
+                body.setdefault("chat_template_kwargs", {}).update(controls)
+            if effort is not None:
                 body["reasoning_effort"] = effort
         elif self.provider_type == "ollama":
             _apply_ollama_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "lemonade":
             _apply_fastflowlm_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "custom":
-            _apply_custom_reasoning_controls(
-                body, self.reasoning_config, enable_thinking, reasoning_effort
+            body.update(
+                custom_reasoning_fields(self.reasoning_config, enable_thinking, reasoning_effort)
             )
 
         # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.
@@ -2038,6 +2086,8 @@ class ExternalProviderClient:
         if response_format is not None:
             body["response_format"] = response_format
 
+        if on_prompt is not None:
+            on_prompt(body)
         url = _append_provider_path(self.base_url, "/chat/completions")
         logger.info(
             "Proxying chat completion to %s (provider=%s, model=%s)",
@@ -2294,9 +2344,7 @@ class ExternalProviderClient:
             body["max_tokens"] = max_tokens
 
         # Strip body fields the Kimi registry declares unusable (temperature/top_p -- see body_omit in providers.py).
-        from core.inference.providers import get_provider_info
-
-        provider_info = get_provider_info(self.provider_type) or {}
+        provider_info = self._info()
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
         if _is_kimi_k3(self.provider_type, model):
@@ -5635,6 +5683,7 @@ class ExternalProviderClient:
         stream: bool = True,
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
+        on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> AsyncGenerator[str, None]:
         """Responses takes input and instructions, not messages; presence_penalty and top_k are dropped."""
         import json as _json
@@ -6086,6 +6135,9 @@ class ExternalProviderClient:
                 body["tools"] = tools_array
         if responses_tool_choice is not None:
             body["tool_choice"] = responses_tool_choice
+
+        if on_prompt is not None:
+            on_prompt({**body, "messages": messages})
 
         url = _append_provider_path(self.base_url, "/responses")
         completion_id = f"chatcmpl-openai-{model.replace('/', '-')}"
@@ -7280,7 +7332,11 @@ class ExternalProviderClient:
         speed: Optional[float] = None,
         instructions: Optional[str] = None,
     ) -> tuple[bytes, str]:
-        """POST /audio/speech (OpenAI CreateSpeech). Returns (audio_bytes, media_type)."""
+        """Synthesize speech on a saved provider. Returns (audio_bytes, media_type)."""
+        if uses_openai_realtime_speech(self.provider_type, self.base_url, model):
+            return await create_openai_realtime_speech(
+                text, voice, speed, instructions, self._auth_headers(), self._timeout.read
+            )
         body: dict[str, Any] = {
             "model": model,
             "input": text,
@@ -7554,9 +7610,12 @@ class ExternalProviderClient:
                 break
         return models
 
-    async def _list_openrouter_models(self) -> list[dict[str, Any]]:
+    def _openrouter_cache_key(self) -> str:
         key_digest = hashlib.sha256((self.api_key or "").encode("utf-8")).hexdigest()[:16]
-        cache_key = f"{self.base_url}\n{key_digest}"
+        return f"{self.base_url}\n{key_digest}"
+
+    async def _list_openrouter_models(self, timeout: Any = None) -> list[dict[str, Any]]:
+        cache_key = self._openrouter_cache_key()
         cached = _openrouter_catalog.get(cache_key)
         if cached and time.monotonic() < cached[0]:
             return cached[1]
@@ -7569,7 +7628,7 @@ class ExternalProviderClient:
                 response = await _client().get(
                     _append_provider_path(self.base_url, "/models"),
                     headers = self._auth_headers(),
-                    timeout = self._timeout,
+                    timeout = self._timeout if timeout is None else timeout,
                 )
                 response.raise_for_status()
                 models = _slim_openrouter_models(response.json())
@@ -7792,19 +7851,72 @@ class ExternalProviderClient:
                 return min((w for w in listed if w), default = None)
         return None
 
-    async def served_chat_template(self, model: str) -> Optional[str]:
-        """llama-server's chat template from /props, cached for a minute like the served window."""
-        if self.provider_type != "llama_cpp":
-            return None
+    def _info(self) -> dict:
+        from core.inference.providers import get_provider_info
+
+        info = get_provider_info(self.provider_type) or {}
+        if self._engine is None:
+            return info
+        return {
+            **info,
+            "body_omit": self._engine.body_omit,
+            "supports_chat_template_kwargs": self.reasoning_config is None,
+        }
+
+    async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
+        """(engine, chat template) of a custom server, cached for a minute."""
+        if self.provider_type != "custom" or self.api_type != "chat_completions":
+            return None, None
+        from core.inference.engine_specs import SERVER_ENGINES, identify
+
         now = time.monotonic()
         key = (self.base_url, self._credential_digest(), model)
+        cached = _served_engines.get(key)
+        if cached is not None and cached[0] > now:
+            self._engine = SERVER_ENGINES.get(cached[1])
+            return self._engine, cached[2]
+        root = self.base_url.removesuffix("/v1")
+        paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
+        bodies: dict[str, Any] = {}
+        for path in sorted(paths | {"/props"}):
+            try:
+                response = await _client().get(
+                    root + path,
+                    params = {"model": model} if path == "/props" else None,
+                    headers = self._auth_headers(),
+                    timeout = _SERVED_WINDOW_TIMEOUT_S,
+                )
+                if response.status_code == 200:
+                    bodies[path] = response.json()
+            except httpx.ConnectError:
+                return None, None
+            except (httpx.HTTPError, ValueError):
+                continue
+        engine = identify(
+            lambda path: bodies.get(path) if isinstance(bodies.get(path), dict) else None
+        )
+        props = bodies.get("/props")
+        template = props.get("chat_template") if isinstance(props, dict) else None
+        template = template if isinstance(template, str) and template.strip() else None
+        for stale in [k for k, (expiry, *_) in _served_engines.items() if expiry <= now]:
+            del _served_engines[stale]
+        _served_engines[key] = (now + _SERVED_WINDOW_TTL_S, engine.id if engine else None, template)
+        self._engine = engine
+        return engine, template
+
+    async def served_chat_template(self, model: str) -> Optional[str]:
+        endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)
+        if endpoint is None:
+            return None
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_templates.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
         template = None
         try:
             response = await _client().get(
-                f"{self.base_url.removesuffix('/v1')}/props",
+                self.base_url.removesuffix("/v1") + endpoint,
                 params = {"model": model},
                 headers = self._auth_headers(),
                 timeout = _SERVED_WINDOW_TIMEOUT_S,
@@ -7874,6 +7986,52 @@ class ExternalProviderClient:
         modalities = body.get("modalities") if isinstance(body, dict) else None
         vision = modalities.get("vision") if isinstance(modalities, dict) else None
         return vision if isinstance(vision, bool) else None
+
+    async def _openrouter_listing_within(self, deadline: float) -> Optional[list[dict[str, Any]]]:
+        """One deadline covers the lock wait and the fetch. A timed-out lookup returns the stale listing
+        without cancelling the shared refresh, so it still fills the cache, then backs off."""
+        key = self._openrouter_cache_key()
+        now = time.monotonic()
+        cached = _openrouter_catalog.get(key)
+        if cached and now < cached[0]:
+            return cached[1]
+        stale = cached[1] if cached else None
+        if now < _openrouter_inputs_retry_at.get(key, 0.0):
+            return stale
+        loop = asyncio.get_running_loop()
+        refresh = _openrouter_refreshes.get(key)
+        if refresh is None or refresh.done() or refresh.get_loop() is not loop:
+            refresh = loop.create_task(self._list_openrouter_models(timeout = deadline))
+            refresh.add_done_callback(functools.partial(_forget_openrouter_refresh, key))
+            _openrouter_refreshes[key] = refresh
+        try:
+            return await asyncio.wait_for(asyncio.shield(refresh), deadline)
+        except Exception as exc:  # A hint only: a timeout or failure falls back to models.dev.
+            logger.info("No OpenRouter input modalities: %s", type(exc).__name__)
+            for gone in [k for k, until in _openrouter_inputs_retry_at.items() if until <= now]:
+                del _openrouter_inputs_retry_at[gone]
+            _openrouter_inputs_retry_at[key] = time.monotonic() + _OPENROUTER_CATALOG_RETRY_S
+            return stale
+
+    async def openrouter_model_inputs(self, model: str) -> Optional[list[str]]:
+        if self.provider_type != "openrouter" or not model:
+            return None
+        from core.inference.provider_model_capabilities import (
+            catalog_lookup_ids,
+            openrouter_model_capabilities,
+        )
+
+        models = await self._openrouter_listing_within(_OPENROUTER_INPUTS_WAIT_S)
+        if models is None:
+            return None
+        by_id = {
+            str(entry["id"]).strip().lower(): entry for entry in models if isinstance(entry, dict)
+        }
+        for candidate in catalog_lookup_ids("openrouter", model):
+            if candidate in by_id:
+                capabilities = openrouter_model_capabilities(by_id[candidate]) or {}
+                return capabilities.get("input_modalities")
+        return None
 
     async def served_model_reads_images(self, model: str) -> Optional[bool]:
         if self.provider_type not in ("ollama", "llama_cpp"):

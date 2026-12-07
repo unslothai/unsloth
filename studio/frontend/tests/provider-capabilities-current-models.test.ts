@@ -13,6 +13,7 @@ registerBundlerResolver();
 
 const {
   clampReasoningEffortToLevels,
+  reasoningEffortOnLoad,
   getExternalMaxOutputTokens,
   getExternalReasoningCapabilities,
   getProviderCapabilities,
@@ -618,5 +619,20 @@ test("a saved Search choice survives selecting or reloading Kimi K3", () => {
     "utf8",
   );
   assert.doesNotMatch(page, /const isKimi = \w+\?\.providerType === "kimi"/);
-  assert.equal(page.match(/const isKimi = kimiSearchExcludesThinking\(/g)?.length, 2);
+  // Both sites key on the helper; an automatic adoption skips the fresh-pick reset.
+  assert.equal(page.match(/const isKimi =\s*!(?:adopted|meta\?\.adoptOnly) &&\s*kimiSearchExcludesThinking\(/g)?.length, 2);
+});
+
+test("a fresh load starts at the model's own effort default when it is offered", () => {
+  const qwen4 = ["low", "high", "xhigh"] as const;
+
+  // Without a default, the global medium clamps down to low.
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, null, true), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", true), "high");
+  assert.equal(reasoningEffortOnLoad("low", qwen4, "high", true), "high");
+  // A reload of the same model keeps the user's level.
+  assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "low");
+  // A default the model does not offer is ignored.
+  assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
 });
