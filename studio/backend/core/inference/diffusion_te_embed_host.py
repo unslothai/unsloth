@@ -19,6 +19,8 @@ EMBED_HOST_ENV = "UNSLOTH_DIFFUSION_TE_EMBED_HOST"
 ATTR = "_unsloth_te_embed_host"
 # The compute device the gathered rows go to, set by the caller per encode.
 TARGET_ATTR = "_unsloth_te_embed_target"
+# Set when the table stays at its stored dtype and only the gathered rows widen (``widen_rows``).
+WIDEN_ATTR = "_unsloth_te_embed_widen"
 
 
 def enabled() -> bool:
@@ -92,6 +94,65 @@ def keep_on_host(model: Any) -> int:
         return int(weight.numel() * weight.element_size())
     except Exception:  # noqa: BLE001 - an optimisation: the encoder keeps its usual placement
         return 0
+
+
+def widens_rows(module: Any) -> bool:
+    return WIDEN_ATTR in getattr(module, "__dict__", {})
+
+
+def widen_rows(emb: Any, compute_dtype: Any) -> bool:
+    """Leave ``emb``'s table at its stored bf16 / fp16 and widen only the gathered rows to ``compute_dtype`` (float32),
+    before any ``embed_scale`` multiply, which then runs in ``compute_dtype`` as it did on a widened table. Widening to
+    float32 is exact, so the rows are bit-identical to gathering from a float32 copy of the table; the table itself can
+    then stay on its file mapping (``keep_on_host``) instead of becoming a private float32 copy twice its size.
+
+    Only a plain ``nn.Embedding`` or a Gemma-style scaled one (``forward`` = rows * ``embed_scale``) qualifies, and the
+    override is checked against the class's own forward on a float32 copy of a few rows before it is kept. Whether it
+    was installed; on False the caller widens the table as before."""
+    try:
+        import torch
+        import torch.nn.functional as F
+
+        if compute_dtype is not torch.float32 or not isinstance(emb, torch.nn.Embedding):
+            return False
+        if widens_rows(emb):
+            return emb.__dict__[WIDEN_ATTR] is compute_dtype
+        weight = emb.weight
+        if weight.dtype not in (torch.bfloat16, torch.float16) or emb.max_norm is not None:
+            return False
+        if "forward" in emb.__dict__ or emb._forward_hooks or emb._forward_pre_hooks:
+            return False
+        scaled = type(emb).forward is not torch.nn.Embedding.forward
+        if scaled:
+            scale = emb.__dict__.get("_buffers", {}).get("embed_scale")
+            if not torch.is_tensor(scale) or scale.numel() != 1:
+                return False
+
+        def forward(input_ids: Any) -> Any:
+            rows = F.embedding(
+                input_ids,
+                emb.weight,
+                emb.padding_idx,
+                None,
+                emb.norm_type,
+                emb.scale_grad_by_freq,
+                emb.sparse,
+            ).to(compute_dtype)
+            return rows * emb.embed_scale.to(compute_dtype) if scaled else rows
+
+        with torch.no_grad():
+            ids = torch.arange(min(8, int(weight.shape[0])), device = weight.device)
+            expected = torch.func.functional_call(
+                emb, {"weight": weight[: ids.numel()].to(compute_dtype)}, (ids,)
+            )
+            got = forward(ids)
+        if got.dtype != expected.dtype or not torch.equal(got, expected):
+            return False
+        emb.__dict__["forward"] = forward
+        emb.__dict__[WIDEN_ATTR] = compute_dtype
+        return True
+    except Exception:  # noqa: BLE001 -- an optimisation: the caller widens the whole table as before
+        return False
 
 
 def set_device(model: Any, device: Any) -> bool:

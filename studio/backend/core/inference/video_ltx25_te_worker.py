@@ -315,6 +315,8 @@ def _load_hosted(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
             f"unexpected scheme {meta.get('scheme')!r} / group {quant.get('group_size')!r}"
         )
     state_dict = ckpt["state_dict"]
+    narrow_table = _embed_table_stays_narrow(config, dtype)
+    kept: dict = {}
     for key, tensor in list(state_dict.items()):
         # The int8 codes and fp32 scales keep their storage; dense tensors follow the load dtype, as from_pretrained.
         if (
@@ -322,6 +324,12 @@ def _load_hosted(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
             and not key.endswith(".weight_scale")
             and tensor.dtype != dtype
         ):
+            if narrow_table and key.endswith("embed_tokens.weight"):
+                from core.inference.diffusion_te_embed_host import file_mapped
+                if file_mapped(tensor):
+                    # Widened at the gather instead (``_widen_kept_tables``); on its file view until then.
+                    kept[key] = tensor
+                    continue
             state_dict[key] = tensor.to(dtype)
     repo, hub_repo = config["repo"], config.get("hub_repo")
     try:
@@ -375,7 +383,50 @@ def _load_hosted(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
         raise ValueError(
             f"{swapped} projections swapped, the file quantized {quant.get('linears')}"
         )
+    _widen_kept_tables(model, kept, dtype)
     return model
+
+
+def _embed_table_stays_narrow(config: dict, dtype: Any) -> bool:
+    """Whether a float32 load leaves the hosted bf16 input embedding (262144 x 3840: 1.9 GB, 3.8 GB at float32) on
+    its file mapping and widens only the prompt's rows: where ``keep_on_host`` will engage (Linux, a non-resident
+    encoder on a discrete CUDA card, UNSLOTH_DIFFUSION_TE_EMBED_HOST not 0). Elsewhere the table widens at load."""
+    import torch
+
+    if dtype is not torch.float32 or config.get("resident"):
+        return False
+    if not sys.platform.startswith("linux"):
+        return False
+    from core.inference.diffusion_te_embed_host import enabled
+
+    return enabled() and _discrete_card(config.get("device") or "")
+
+
+def _widen_kept_tables(model: Any, kept: dict, dtype: Any) -> None:
+    """The input embedding left at its stored dtype gathers then widens its rows (bit-identical: bf16 -> float32 is
+    exact and ``embed_scale`` still multiplies in float32); any other kept tensor, or a table the gather cannot take
+    over, widens now as the load always did."""
+    if not kept:
+        return
+    import torch
+
+    from core.inference.diffusion_te_embed_host import widen_rows
+
+    try:
+        emb = model.get_input_embeddings()
+    except Exception:  # noqa: BLE001 -- no recognisable input embedding: widen everything
+        emb = None
+    with torch.no_grad():
+        for key, tensor in kept.items():
+            param = model.get_parameter(key)
+            if (
+                emb is not None
+                and param is getattr(emb, "weight", None)
+                and param.data_ptr() == tensor.data_ptr()
+                and widen_rows(emb, dtype)
+            ):
+                continue
+            param.data = param.data.to(dtype)
 
 
 def _decoder_layers(model: Any) -> Any:
@@ -533,7 +584,14 @@ WORKER_CONTEXT_MIB = 768
 
 
 def _weights_mib(model: Any) -> int:
+    """What an onload moves to the card: a table kept on the host (``keep_on_host``) never goes."""
+    from core.inference.diffusion_te_embed_host import is_host_embedding
+
     total = 0
+    if callable(getattr(model, "modules", None)) and any(
+        is_host_embedding(m) for m in model.modules()
+    ):
+        return _tensors_mib([model])
     for tensor in list(model.parameters()) + list(model.buffers()):
         total += tensor.numel() * tensor.element_size()
     return total >> 20
@@ -633,10 +691,14 @@ def _stream_parts(model: Any) -> Optional[tuple[list, list, list]]:
 
 
 def _tensors_mib(modules: list, recurse: bool = True) -> int:
+    from core.inference.diffusion_te_embed_host import is_host_embedding
+
     seen: set = set()
     total = 0
     for module in modules:
         for sub in module.modules() if recurse else (module,):
+            if is_host_embedding(sub):
+                continue  # gathers on the host, as ``_Onload`` leaves it
             for table in _tensor_tables(sub):
                 for tensor in table.values():
                     if tensor is None or id(tensor) in seen:
