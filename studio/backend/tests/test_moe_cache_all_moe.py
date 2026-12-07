@@ -309,10 +309,12 @@ def test_a_rocm_cache_pin_reads_the_table_lazily_before_giving_up(
         *,
         announce = True,
     ):
-        calls.append(fit_kwargs.get("lazy_read_bytes", 0))
+        calls.append((fit_kwargs.get("host_only_bytes", 0), fit_kwargs.get("lazy_read_bytes", 0)))
         self._rocm_pin_past_share = True
+        # The table leaves the footprint once (host_only_bytes), never again as lazy_read_bytes.
+        assert calls[-1][1] == calls[0][1], calls
         # First check passes; at the cached plan only a load that reads the table lazily is admitted.
-        return len(calls) == 1 or fit_kwargs.get("lazy_read_bytes", 0) > calls[0]
+        return len(calls) == 1 or (len(calls) >= 3 and calls[-1][0] < calls[1][0])
 
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
     _backend, cmd = _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF")

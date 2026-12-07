@@ -35223,11 +35223,9 @@ class LlamaCppBackend:
                                     "host_only_bytes": max(
                                         0, _fit_load_mode_kwargs["host_only_bytes"] - _table
                                     )
+                                    # Leaving host_only_bytes is the table's whole discount: the managed
+                                    # table already left model_size, so no lazy_read_bytes on top.
                                     + _moe_host_expert_bytes,
-                                    "lazy_read_bytes": _fit_load_mode_kwargs.get(
-                                        "lazy_read_bytes", 0
-                                    )
-                                    + _table,
                                 },
                                 _cache_growth_floor,
                                 announce = False,
@@ -35237,7 +35235,7 @@ class LlamaCppBackend:
                             if (
                                 not _moe_cache_lazy_table
                                 and _moe_table_bytes > 0
-                                and (_rocm_cached_pin_keeps(True))
+                                and _rocm_cached_pin_keeps(True)
                             ):
                                 _moe_cache_lazy_table = True
                             else:
