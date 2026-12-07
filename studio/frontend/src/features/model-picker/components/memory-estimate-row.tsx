@@ -508,7 +508,6 @@ export function MemoryEstimateRow({
           </p>
         ) : null}
       </div>
-      {/* Muted free-memory notes count the loaded model's own VRAM; hide them. */}
       {advisory && !(loaded && advisory.tone === "muted") && (
         <p
           data-memory-advisory=""

@@ -181,7 +181,6 @@ export function llamaUpdateToastMessage({
   updatedTag: string | null;
   reloadRequired: boolean | null | undefined;
 }): string {
-  // The backend's own restore sentence starts "Reloaded "; a failed one can quote "reloaded" mid-error.
   const reloadHint = reloadRequired
     ? /(^|\s)Reloaded \S/.test(jobMessage ?? "")
       ? " Your model was reloaded."

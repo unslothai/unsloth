@@ -1165,7 +1165,6 @@ def _reload_after_update(snap) -> Optional[str]:
 
 
 def _run_reload_phase(set_progress) -> dict:
-    """A failed restore is not a failed update: the message asks for a manual reload."""
     snap = _take_pending_reload()
     if snap is None:
         return {"skipped": True, "skip_reason": "no_model"}
@@ -1477,7 +1476,7 @@ def _finish_planning_refusal(reason: str, message: str) -> dict:
 
 
 def _restore_model_after_failed_job() -> Optional[str]:
-    """A phase failed after the model was unloaded: put it back (the previous install is normally still in place)."""
+    """Reload the model a failed update unloaded; the previous install is normally still in place."""
     snap = _take_pending_reload()
     if snap is None:
         return None

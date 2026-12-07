@@ -3793,7 +3793,6 @@ export function ModelConfigPage({
     shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
       isAppleUnifiedMemory,
-      // A loaded GGUF is already known not to be diffusion; waiting on the header probe cost ~3 s.
       classifiedIsDiffusion:
         classifiedIsDiffusion ?? (isActiveModel && loadedIsDiffusion === false ? false : undefined),
     })
@@ -3806,7 +3805,6 @@ export function ModelConfigPage({
           hfToken: hfToken || null,
           nativePathToken,
           // The context Load sends, not the displayed one (which shows 32,768 before the header).
-          // On Auto, price the loaded model's real context, not its 1M native window Auto never picks.
           nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
           cacheTypeKv: runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf

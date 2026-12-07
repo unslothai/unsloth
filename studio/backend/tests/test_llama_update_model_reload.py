@@ -152,7 +152,6 @@ def test_failed_chain_still_restores_the_model(server_loop, monkeypatch):
     seen = []
 
     def restore():
-        # Pollers stop at the terminal state, so the restore must finish before it is published.
         seen.append(update._job["state"])
         return update._restore_model_after_failed_job()
 

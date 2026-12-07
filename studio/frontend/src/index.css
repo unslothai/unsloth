@@ -7998,7 +7998,6 @@ html[data-glass][data-glass-menus] .browser-menu[data-slot] {
   --browser-menu-surface: var(--glass-menu-fill);
   --accent: var(--glass-hover);
 }
-/* Dark glass fill is see-through: a white host page greys it out and hides the white text, so use a dense surface. */
 html[data-glass][data-glass-menus].dark .browser-menu[data-slot] {
   --browser-menu-surface: color-mix(in srgb, var(--popover) 98%, transparent);
 }

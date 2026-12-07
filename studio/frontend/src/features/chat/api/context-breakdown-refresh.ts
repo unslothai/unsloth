@@ -27,7 +27,6 @@ async function countBreakdownNow(): Promise<void> {
   if (!state.params.checkpoint || Object.values(state.runningByThreadId ?? {}).some(Boolean)) return;
   const usage = state.contextUsage;
   const used = usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? null;
-  // An empty chat counts too: the system prompt and tool schemas are most of what it holds.
   const branch = readActiveBranchNow();
   if (!branch) return;
   const key = contextBreakdownKey(contextBreakdownScope(state), branchSignature(branch));

@@ -610,7 +610,6 @@ def exercise_permission_mode_controls(page, shoot):
     pick_sandbox_level(menu, current = "Low", target = "High")
     setup = page.get_by_role("alertdialog")
     expect(setup.get_by_role("heading", name = "OS sandbox is not available")).to_be_visible()
-    # The manual steps stay folded until asked for; the command and its copy button sit inside them.
     expect(setup).not_to_contain_text("apt-get install -y bubblewrap")
     expect(setup.get_by_role("button", name = "Copy command")).to_have_count(0)
     expect(setup.get_by_role("button", name = "Close")).to_be_visible()

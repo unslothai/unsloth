@@ -271,7 +271,6 @@ export function ArtifactHtmlFrame({
   useEffect(() => {
     if (iframeRef.current) return onFrameReady?.(iframeRef.current);
   }, [onFrameReady, src]);
-  // Starts true because a cached frame can load before the effect below runs.
   const pendingPostRef = useRef(true);
   useEffect(() => {
     pendingPostRef.current = true;

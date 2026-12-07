@@ -696,7 +696,6 @@ test("an older capability read that finishes last never replaces a newer one", a
 });
 
 function sandboxPopup(capabilityNow: SandboxCapability | null, stepsOpen = false) {
-  // useState calls in a render, in order: the fifth is the manual-steps toggle.
   let stateCalls = 0;
   const levels: string[] = [];
   const opened: [string, unknown][] = [];
