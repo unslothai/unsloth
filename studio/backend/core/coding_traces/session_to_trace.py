@@ -174,7 +174,7 @@ def _legacy_load(chain: list[dict], messages: list[dict]) -> list[dict]:
         return chain  # repository.import keeps every part
     return [
         {**m, "content": [p for p in m["content"] if not _legacy_dropped(p)]}
-        if m.get("role") != "user" and isinstance(m.get("content"), list)
+        if m.get("role") not in ("user", "system") and isinstance(m.get("content"), list)
         else m
         for m in chain
     ]
@@ -200,9 +200,18 @@ def _convert_row(
     message: dict, out: list[TraceMessage], call_ids: set[str], warnings: list[TraceWarning]
 ) -> _UiGroups:
     """Append one stored row's trace messages to ``out``; returns the row's UI groups."""
-    # toThreadMessage loads every row that is not "user" as an assistant turn.
-    role = "user" if message.get("role") == "user" else "assistant"
     message_id, groups = message["id"], _UiGroups()
+    if message.get("role") == "system":  # toThreadMessage joins only its text parts
+        content = message.get("content")
+        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        text = "\n".join(
+            str(p.get("text") or "")
+            for p in (parts if isinstance(parts, list) else [])
+            if isinstance(p, dict) and p.get("type") == "text"
+        )
+        out.append(TraceMessage(message_id, "system", text, created_at = message.get("createdAt")))
+        return groups
+    role = "user" if message.get("role") == "user" else "assistant"
     if role == "user":
         current = TraceMessage(id = message_id, role = role, created_at = message.get("createdAt"))
         out.append(current)
@@ -222,8 +231,11 @@ def _convert_row(
                     split = True
                 continue
             flush_pair, pending_round = _close_call_group(part, kind, pending, pending_round, out)
-            pieces = _open_assistant(message, out, pieces, split and kind != "tool-call")
-            split = split and kind == "tool-call"
+            # A native call stays pending in the UI; text, reasoning or a flushed pair ends its group.
+            pieces = _open_assistant(
+                message, out, pieces, split and (kind != "tool-call" or flush_pair)
+            )
+            split = split and kind == "tool-call" and not flush_pair
             current = groups.enter(out[-1])
         if kind == "text":
             text = str(part.get("text") or "")
@@ -383,7 +395,7 @@ def _replayable(out: list[TraceMessage]) -> list[TraceMessage]:
         m
         for m in out
         # The UI sends a group whose text is not empty, without trimming it.
-        if m.role in ("user", "tool") or m.text or m.reasoning or m.tool_calls
+        if m.role != "assistant" or m.text or m.reasoning or m.tool_calls
     ]
 
 
@@ -445,7 +457,7 @@ def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
     keep their warnings; refused exchanges are dropped silently, as the UI does by design."""
 
     meta = [_as_dict(m.get("metadata")) for m in chain]  # runtime-provider.tsx: metadata.custom
-    assistant = [m.get("role") != "user" for m in chain]
+    assistant = [m.get("role") not in ("user", "system") for m in chain]
     refused = [a and d.get("anthropicRefusal") is True for d, a in zip(meta, assistant)]
     reasons = [_as_dict(d.get("incomplete")).get("reason") for d in meta]
     stopped = [isinstance(r, str) and r in _STOP_LABELS for r in reasons]
@@ -624,12 +636,14 @@ def session_to_trace(
     # _prune warns before _convert runs; a stable sort restores row order.
     order = {m["id"]: i for i, m in enumerate(chain)}
     warnings += sorted(row_warnings, key = lambda w: order[w.message_id])
-    if not any(m.role != "user" or m.text for m in trace_messages):
+    if not any(m.role in ("assistant", "tool") or m.text for m in trace_messages):
         raise ChatTraceError(f"Thread {thread.get('id')!r} has no usable content on this branch")
     if not any(m.role == "user" for m in trace_messages):
         warnings.append(TraceWarning("no_user_message", "The branch has no user message"))
     system = _system_message(thread, project, warnings)
-    if system is not None:
+    if system is not None and trace_messages[0].role == "system":
+        trace_messages[0].text = f"{system.text}\n\n{trace_messages[0].text}"  # prependSystemPrompt
+    elif system is not None:
         trace_messages.insert(0, system)
     return ChatTrace(
         thread_id = thread["id"],

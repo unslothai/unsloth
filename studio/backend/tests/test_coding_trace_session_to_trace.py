@@ -494,6 +494,17 @@ def test_text_after_a_native_gemini_call_starts_a_new_message(between):
     assert _shape(trace)[: len(first) + 2] == [("user", "go"), *first, ("assistant", "after")]
 
 
+def test_local_pair_after_a_native_gemini_call_starts_a_new_message():
+    # chat-adapter.ts flushes the pending native call before a completed local pair.
+    trace = _turn({}, [*_text("before"), _NATIVE, _local("A")])
+    assert _shape(trace)[:4] == [
+        ("user", "go"),
+        ("assistant", "before"),
+        ("assistant", ["A"]),
+        ("tool", "A"),
+    ]
+
+
 # Tool results
 
 
@@ -750,3 +761,26 @@ def test_the_stored_system_prompt_comes_first(settings, project, text, codes):
 def test_agents_md_is_flagged_when_enabled(monkeypatch):
     monkeypatch.delenv("UNSLOTH_STUDIO_AGENTS_MD")
     assert _codes(_assistant(_text("ok"))) == ["agents_md_not_stored"]
+
+
+@pytest.mark.parametrize(
+    "settings, first",
+    [({"systemPrompt": "Be brief."}, "Be brief.\n\nYou\ncode."), ({}, "You\ncode.")],
+)
+def test_imported_system_rows_stay_system_turns(settings, first):
+    # toThreadMessage keeps system rows; prependSystemPrompt merges the thread prompt into the first.
+    rows = [
+        _row("s", "system", _text("You") + _text("code."), None, 1),
+        _row("u", "user", _text("go"), "s", 2),
+        _row("a", "assistant", _text("ok"), "u", 3),
+        _row("s2", "system", "Later.", "a", 4),
+        _row("a2", "assistant", _text("done"), "s2", 5),
+    ]
+    trace = session_to_trace({"id": "t", "settings": settings}, rows)
+    assert [(m.role, m.text) for m in trace.messages] == [
+        ("system", first),
+        ("user", "go"),
+        ("assistant", "ok"),
+        ("system", "Later."),
+        ("assistant", "done"),
+    ]
