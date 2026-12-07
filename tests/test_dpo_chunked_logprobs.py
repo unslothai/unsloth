@@ -265,7 +265,6 @@ def _dataset():
 
 
 def _completion_logps(trainer, model, batch):
-    """Full-logits float64 log-probs of every next token in TRL's flushed layout, and the completion mask."""
     from trl.trainer.utils import flush_left
 
     cb = trainer.concatenated_inputs(batch, padding_value = 0)
@@ -304,7 +303,6 @@ def _trl1_ld_trainer(cls):
     ):
         out = cls.concatenated_forward(self, model, batch, is_ref_model = is_ref_model)
         if self.args.ld_alpha is not None and not is_ref_model:
-            # Legacy TRL splits LD-DPO at absolute positions; TRL 1.x counts within the completion.
             chosen, rejected = _trl1_ld_logps(self, model, batch)
             out["chosen_logps"] = chosen.to(out["chosen_logps"].dtype)
             out["rejected_logps"] = rejected.to(out["rejected_logps"].dtype)
@@ -438,13 +436,11 @@ def test_matches_trl(env, case):
 
 @pytest.mark.parametrize("padding_free", [False, True])
 def test_ld_dpo_counts_from_the_completion_start(env, padding_free):
-    # _dataset row 0 has a prompt as long as its shorter completion: an absolute-position split scores it 0.
     dpo_mod, forward = env
     if "ld_alpha" not in dpo_mod.DPOConfig.__dataclass_fields__:
         pytest.skip(reason = "this TRL has no ld_alpha field")
     cfg = {"loss_type": "sigmoid", "ld_alpha": 0.5, "padding_free": padding_free}
     trainer, _, _, _ = _run(dpo_mod, forward, cfg, chunked = True)
-    # padding_free keeps TRL's logits path, which takes the same rewritten split.
     assert (getattr(trainer, "_unsloth_dpo_chunked_calls", 0) == 0) == padding_free
     batch = next(iter(trainer.get_train_dataloader()))
     out = trainer.concatenated_forward(trainer.model, batch)
@@ -457,7 +453,6 @@ def test_ld_dpo_counts_from_the_completion_start(env, padding_free):
 @pytest.mark.parametrize("hidden", [True, False])
 @pytest.mark.parametrize("key", ["rpo_alpha", "sft"])
 def test_nll_keeps_completion_token_id_zero(env, key, hidden):
-    # Qwen3's "!" is token 0, which legacy TRL's ignore_index=0 dropped from the RPO / SFT NLL.
     dpo_mod, forward = env
     if key == "sft" and "loss_weights" not in dpo_mod.DPOConfig.__dataclass_fields__:
         pytest.skip(reason = "this TRL has no multi-loss DPO")
