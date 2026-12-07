@@ -113,7 +113,6 @@ test("inline data: image icons in a card render instead of being blocked", () =>
     assert.ok(!html.includes("Image blocked"), html);
     assert.match(html, /<img[^>]* src="data:image\//, html);
   }
-  // Only images: a data: link and a non-image data: source stay blocked.
   const link = render(`[x](${png})`);
   assert.ok(!link.includes('href="data:'), link);
   assert.match(
