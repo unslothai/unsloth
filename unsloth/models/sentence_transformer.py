@@ -286,9 +286,11 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
             (str(source), "", {**hub_kwargs, "revision": _tokenizer_revision(text_tokenizer)})
         )
     sources.append((model_name, subfolder, hub_kwargs))
+    default = getattr(type(text_tokenizer), "padding_side", None)
     for name, folder, kwargs in sources:
         try:
-            side = get_tokenizer_config(name, subfolder = folder, **kwargs).get("padding_side")
+            config = get_tokenizer_config(name, subfolder = folder, **kwargs)
+            side = config.get("padding_side")
             if side is None and getattr(text_tokenizer, "is_fast", False):
                 side = _tokenizer_json_padding_side(name, folder, **kwargs)
         except Exception as exception:
@@ -296,7 +298,10 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
             continue
         if side in ("left", "right"):
             return side
-    return getattr(type(text_tokenizer), "padding_side", None)
+        if config or side == "":
+            # The tokenizer's own files set no side: like stock, its default applies, not the weights'.
+            return default
+    return default
 
 
 def _tokenizer_json_padding_side(name, subfolder, **hub_kwargs):
@@ -314,7 +319,8 @@ def _tokenizer_json_padding_side(name, subfolder, **hub_kwargs):
         return None
     with open(path, encoding = "utf-8") as file:
         padding = json.load(file).get("padding")
-    return padding.get("direction", "").lower() if isinstance(padding, dict) else None
+    # "" = the file exists but serializes no direction.
+    return str(padding.get("direction") or "").lower() if isinstance(padding, dict) else ""
 
 
 def _ensure_sentence_attention_masks(model):

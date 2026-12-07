@@ -198,3 +198,46 @@ def test_a_tokenizer_json_padding_direction_is_honoured(tmp_path):
     stock = _stock(folder, "mean", save = False)
 
     _assert_matches(_fast(folder), stock, "left")
+
+
+def test_a_tokenizer_config_without_a_side_keeps_the_tokenizer_default(monkeypatch):
+    from transformers.models.auto import tokenization_auto
+    from unsloth.models.sentence_transformer import _checkpoint_padding_side
+
+    configs = {
+        "org/tokenizer": {"tokenizer_class": "BertTokenizer"},
+        "org/weights": {"padding_side": "left"},
+    }
+    monkeypatch.setattr(
+        tokenization_auto, "get_tokenizer_config", lambda name, **kwargs: configs[name]
+    )
+
+    class Tokenizer:
+        name_or_path = "org/tokenizer"
+        padding_side = "right"
+        init_kwargs = {}
+
+    assert _checkpoint_padding_side(Tokenizer(), "org/weights", "") == "right"
+
+
+def test_a_tokenizer_json_without_padding_keeps_the_tokenizer_default(monkeypatch):
+    from transformers.models.auto import tokenization_auto
+    from unsloth.models import sentence_transformer
+
+    configs = {"org/tokenizer": {}, "org/weights": {"padding_side": "left"}}
+    monkeypatch.setattr(
+        tokenization_auto, "get_tokenizer_config", lambda name, **kwargs: configs[name]
+    )
+    monkeypatch.setattr(
+        sentence_transformer,
+        "_tokenizer_json_padding_side",
+        lambda name, folder, **kwargs: "" if name == "org/tokenizer" else None,
+    )
+
+    class Tokenizer:
+        name_or_path = "org/tokenizer"
+        padding_side = "right"
+        is_fast = True
+        init_kwargs = {}
+
+    assert sentence_transformer._checkpoint_padding_side(Tokenizer(), "org/weights", "") == "right"
