@@ -224,6 +224,24 @@ def test_hermes_run_import_round_trip(home):
     assert run_import(hermes.SOURCE).new_chats == 0
 
 
+def test_hermes_reimport_picks_up_an_answer_after_an_undo(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = "/Users/me/code/app", title = "Undo")
+    _message(conn, "u", "user", "Hi", 1001.0)
+    _message(conn, "u", "assistant", "Old answer", 1002.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    conn.execute("UPDATE messages SET active = 0 WHERE content = 'Old answer'")
+    _message(conn, "u", "assistant", "New answer", 1003.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    assert "New answer" in _texts(_chat("u")[1])
+    _message(conn, "u", "user", "Thanks", 1004.0)
+    conn.commit()
+    run_import(hermes.SOURCE)
+    assert {"New answer", "Thanks"} <= set(_texts(_chat("u")[1]))
+
+
 def test_hermes_reads_profiles(home):
     conn = _db(home / "profiles" / "coder" / "state.db")
     _session(conn, "p1", 10.0, cwd = "/Users/me/code/lib")
