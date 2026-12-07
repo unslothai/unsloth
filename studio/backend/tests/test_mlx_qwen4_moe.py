@@ -80,6 +80,9 @@ def _text_config(**over):
         ple_layer_ids = [2],
         tie_word_embeddings = False,
         layer_types = ["linear_attention"] * 3 + ["indexed_attention"],
+        # Explicit: mlx-vlm >= 0.8.3's native qwen4_moe defaults these differently from qwen4_exp.
+        output_gate_type = "silu",
+        split_ngram_parts = 128,
     )
     t.update(over)
     return t
@@ -533,6 +536,7 @@ def _save_tiny_mlx_vlm(
         "intermediate_size": 64,
         "out_hidden_size": 64,
         "num_position_embeddings": 64,
+        "patch_size": 16,
     }
     config = dict(
         _config(ple_embed_dim = 128, linear_key_head_dim = 32, linear_value_head_dim = 32, **over),
