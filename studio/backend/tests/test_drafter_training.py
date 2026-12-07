@@ -344,7 +344,9 @@ def test_phase_trains_saves_and_reports(fake_zoo, tmp_path):
 
 
 @pytest.mark.parametrize("random_seed, expected", [(0, 0), (7, 7), (None, 3407)])
-def test_phase_trains_with_the_fine_tunes_seed(fake_zoo, tmp_path, monkeypatch, random_seed, expected):
+def test_phase_trains_with_the_fine_tunes_seed(
+    fake_zoo, tmp_path, monkeypatch, random_seed, expected
+):
     drafter, trainer = fake_zoo
     (tmp_path / "adapter_config.json").write_text("{}")
     seen = []
