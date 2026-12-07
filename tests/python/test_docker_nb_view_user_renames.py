@@ -111,3 +111,18 @@ def test_a_view_from_an_older_image_is_rebuilt_from_scratch(view_mod, tree):
     view_mod.build_view(str(dest), str(view))
 
     assert entries(view) == first
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason = "root ignores the read-only mode")
+def test_a_manifest_left_by_root_still_follows_category_changes(view_mod, tree):
+    dest, view = tree
+    view_mod.build_view(str(dest), str(view))
+    os.chmod(view / ".unsloth_view_links", 0o444)
+    gemma = "[Gemma](nb/Gemma3_%284B%29.ipynb)\n"
+    for section in ("Vision", "Audio"):
+        (dest / "README.md").write_text(
+            README.replace(gemma, "") + f"### {section}\n" + gemma, encoding = "utf-8"
+        )
+        view_mod.build_view(str(dest), str(view))
+        assert os.path.islink(view / f"03 {section}" / "Gemma3_(4B).ipynb")
+    assert "03 Vision/Gemma3_(4B).ipynb" not in entries(view)

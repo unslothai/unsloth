@@ -182,10 +182,16 @@ def build_view(
                 n_links += 1
             except OSError as e:
                 print(f"[unsloth-nb] view: skip {fname}: {e}", file = sys.stderr)
+    staged = manifest + ".tmp"
     try:
-        with open(manifest, "w", encoding = "utf-8") as f:
+        with open(staged, "w", encoding = "utf-8") as f:
             f.write("".join(p + "\n" for p in created))
+        os.replace(staged, manifest)
     except OSError as e:
+        try:
+            os.remove(staged)
+        except OSError:
+            pass
         print(f"[unsloth-nb] view: cannot record links: {e}", file = sys.stderr)
     return len(order), n_links
 
