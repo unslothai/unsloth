@@ -335,6 +335,57 @@ def test_unsloth_import_detaches_source_run_links(other, monkeypatch):
     assert (row["content"], row["metadata"]) == (_text("report"), {"custom": {"keep": 1}})
 
 
+def _add_source_pair_archive_and_fork(other, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        for tid, model in (("c1", "model1"), ("c2", "model2")):
+            meta = {"id": tid, "title": "Compare q", "modelType": model, "pairId": "pair-1"}
+            studio_db.upsert_chat_thread({**meta, "modelId": "m", "createdAt": 30})
+            studio_db.sync_chat_messages(tid, [_msg(tid, 1, None, "user", _text("q"))])
+        studio_db.update_chat_project("p1", {"archived": True})
+        settings = {"temperature": 0.2, "reasoningEnabled": False, "systemPrompt": "Pirate"}
+        settings |= {"fullAccess": True, "permissionMode": "off", "toolsEnabled": True}
+        studio_db.write_chat_thread_settings("t1", replace = settings)
+        ids = iter(["f1", "f1-m1", "f1-m2"])
+        studio_db.fork_chat_thread("t1", "t1-m2", "f1", 40, lambda: next(ids))
+
+
+def _sidebar():
+    return sorted(
+        (r["type"], r["title"], len(r["threadIds"]))
+        for r in studio_db.list_chat_sidebar_rows()["rows"]
+    )
+
+
+def test_unsloth_import_keeps_compare_pairs_archived_projects_settings_and_forks(
+    other, monkeypatch
+):
+    _add_source_pair_archive_and_fork(other, monkeypatch)
+    run_import(unsloth.SOURCE, home = other)
+
+    c1, c2 = _thread(unsloth.SOURCE, "c1"), _thread(unsloth.SOURCE, "c2")
+    assert c1["pairId"] == c2["pairId"] and c1["pairId"] not in (None, "pair-1")
+    assert ("compare", "Compare q", 2) in _sidebar()
+    t1, fork = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "f1")
+    assert studio_db.get_chat_project(t1["projectId"])["archived"] is True
+    assert t1["settings"] == {"temperature": 0.2, "reasoningEnabled": False}
+    assert fork["settings"] == t1["settings"]
+    rows = studio_db.list_chat_messages(fork["id"])
+    assert fork["forkedFromThreadId"] == t1["id"]
+    assert fork["forkedFromMessageId"] == studio_db.list_chat_messages(t1["id"])[1]["id"]
+    assert (fork["forkBoundaryMessageId"], fork["forkTitleBase"]) == (rows[1]["id"], "Chat t1")
+
+    studio_db.update_chat_project(t1["projectId"], {"archived": False})
+    run_import(unsloth.SOURCE, home = other)
+    assert studio_db.get_chat_project(t1["projectId"])["archived"] is False
+
+
+def test_unsloth_import_restores_the_same_chat_settings_as_a_backup_restore():
+    ts = Path(__file__).parents[2] / "frontend/src/features/chat/utils/studio-backup-import.ts"
+    block = re.search(r"RESTORABLE_SETTING_KEYS = new Set<string>\(\[(.*?)\]", ts.read_text(), re.S)
+    assert set(re.findall(r'"(\w+)"', block.group(1))) == unsloth._RESTORABLE_SETTING_KEYS
+
+
 def test_unsloth_refuses_its_own_folder_and_a_folder_without_chats(tmp_path):
     studio_db.list_chat_threads()  # creates this install's studio.db
     with pytest.raises(ValueError):

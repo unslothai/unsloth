@@ -18,12 +18,29 @@ from core.external_import import (
     read_only_db,
     stable_id,
     table_names,
+    thread_id_for,
     title_from,
 )
 from storage import studio_db
 from utils.paths.storage_roots import studio_db_path
 
 _TABLES = {"chat_threads", "chat_messages", "chat_projects"}
+
+# Mirrors RESTORABLE_SETTING_KEYS in studio-backup-import.ts.
+_RESTORABLE_SETTING_KEYS = frozenset(
+    {
+        "temperature",
+        "topP",
+        "topK",
+        "minP",
+        "minPMode",
+        "repetitionPenalty",
+        "presencePenalty",
+        "seed",
+        "reasoningEnabled",
+        "reasoningEffort",
+    }
+)
 
 
 def resolve_db(home: Path) -> Optional[Path]:
@@ -67,9 +84,13 @@ def list_projects(home: Path) -> list[SourceProject]:
             return []
         projects = {
             row["id"]: SourceProject(
-                row["id"], str(row["name"] or "Project"), [], instructions = row["instructions"] or ""
+                row["id"],
+                str(row["name"] or "Project"),
+                [],
+                instructions = row["instructions"] or "",
+                archived = bool(row["archived"]),
             )
-            for row in conn.execute("SELECT id, name, instructions FROM chat_projects")
+            for row in conn.execute("SELECT id, name, instructions, archived FROM chat_projects")
         }
         recents = SourceProject(None, "", [])
         for row in conn.execute("SELECT id, project_id FROM chat_threads ORDER BY created_at, id"):
@@ -89,6 +110,21 @@ def count_sessions(home: Path) -> int:
 
 def _mapped(message_id: Optional[str]) -> Optional[str]:
     return stable_id("unsloth", message_id, length = 16) if message_id else None
+
+
+def _thread_fields(thread: dict) -> dict:
+    settings = thread["settings"] if isinstance(thread["settings"], dict) else {}
+    settings = {k: v for k, v in settings.items() if k in _RESTORABLE_SETTING_KEYS}
+    fork = thread["forkedFromThreadId"]
+    return {
+        **{k: thread[k] for k in ("modelType", "modelId", "modelGgufVariant", "archived")},
+        "pairId": stable_id("unsloth-pair", thread["pairId"]) if thread["pairId"] else None,
+        "forkedFromThreadId": thread_id_for(SOURCE, fork) if fork else None,
+        "forkedFromMessageId": _mapped(thread["forkedFromMessageId"]) if fork else None,
+        "forkBoundaryMessageId": _mapped(thread["forkBoundaryMessageId"]),
+        "forkTitleBase": thread["forkTitleBase"],
+        "settings": settings or None,
+    }
 
 
 def _copy_originals(db: Path, messages: list[dict]) -> None:
@@ -114,7 +150,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         row = conn.execute("SELECT * FROM chat_threads WHERE id = ?", (session_id,)).fetchone()
         if row is None:
             raise OSError(f"chat {session_id} is gone")
-        thread = studio_db._chat_thread_from_row(row, include_settings = False)
+        thread = studio_db._chat_thread_from_row(row)
         rows = conn.execute(
             "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at, id", (session_id,)
         ).fetchall()
@@ -144,7 +180,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             int(thread["updatedAt"] or 0), messages[-1]["createdAt"] if messages else 0
         ),
         messages = messages,
-        thread = {k: thread[k] for k in ("modelType", "modelId", "modelGgufVariant", "archived")},
+        thread = _thread_fields(thread),
         by_time = True,
     )
 
