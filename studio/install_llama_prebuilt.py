@@ -9272,8 +9272,7 @@ def _listed_gpu_device_check(
 
 
 def _venv_cuda_runtime_dirs() -> list[str]:
-    """This env's pip CUDA dirs, matched like the Linux launcher in llama_cpp.py, which puts them ahead
-    of every system CUDA dir: a cu126 PyTorch's 12.6 libcudart is the one llama-server loads."""
+    """This env's pip CUDA dirs, globbed like the Linux launcher in llama_cpp.py."""
     site_packages = os.path.join(glob.escape(sys.prefix), "lib", "python*", "site-packages")
     patterns = [
         os.path.join(site_packages, "nvidia", sub, "lib") for sub in ("cu*", "cudnn", "nvjitlink")
@@ -9287,8 +9286,8 @@ def _list_devices_env(
 ) -> dict[str, str]:
     """binary_env plus, on Linux, the runtime-line's CUDA dirs: ldd never asks for the dlopened backend's libcudart.
 
-    The CUDA dirs follow the launcher's order (bundle, this env's pip wheels, then the rest), so the
-    check loads the libcudart llama-server will load at run time and not a newer system copy."""
+    Ordered like the launcher (pip wheels before system CUDA, after it on Jetson), so the check loads
+    the libcudart llama-server will, not a newer system copy."""
     env = binary_env(server_path, install_dir, host, runtime_line = runtime_line)
     match = re.fullmatch(r"cuda(\d+)", runtime_line or "")
     if host.is_linux and match is not None:
@@ -9298,9 +9297,9 @@ def _list_devices_env(
         )
         bundle = dedupe_existing_dirs([str(server_path.parent), str(install_dir)])
         existing = [part for part in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if part]
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(
-            dict.fromkeys([*bundle, *_venv_cuda_runtime_dirs(), *existing, *extra])
-        )
+        venv = _venv_cuda_runtime_dirs()
+        rest = [*existing, *extra, *venv] if _is_tegra() else [*venv, *existing, *extra]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([*bundle, *rest]))
     return env
 
 
@@ -9315,10 +9314,8 @@ except OSError as exc:
 
 
 def cuda_backend_load_error(server_path: Path, env: dict[str, str]) -> str | None:
-    """Why libggml-cuda.so beside ``server_path`` does not load under ``env``, or None.
-
-    ggml loads its backends silently in release builds, so a CUDA runtime without a symbol the
-    backend links (a 12.6 libcudart under a 12.8 build) only shows as a CPU-only device list."""
+    """The loader error for libggml-cuda.so beside ``server_path`` under ``env``, or None: release
+    ggml drops a backend that fails dlopen silently."""
     libraries = sorted(server_path.parent.glob("libggml-cuda.so*"))
     if not libraries:
         return None

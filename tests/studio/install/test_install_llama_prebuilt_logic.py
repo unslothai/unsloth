@@ -4472,27 +4472,36 @@ def _fake_venv_cuda_runtime(tmp_path: Path, monkeypatch) -> Path:
     return runtime
 
 
-def test_cuda_list_devices_env_puts_the_venv_runtime_before_a_system_toolkit(tmp_path, monkeypatch):
-    """The launcher loads the venv's libcudart (12.6 under a cu126 PyTorch) ahead of /usr/local/cuda-*,
-    so a check that found a newer system copy first passed bundles that then ran on the CPU."""
+def _cuda_list_devices_order(tmp_path, monkeypatch, tegra: bool) -> list[str]:
     src = INSTALL_LLAMA_PREBUILT
     venv_runtime = _fake_venv_cuda_runtime(tmp_path, monkeypatch)
     system_runtime = tmp_path / "usr_local_cuda_12_8" / "lib64"
     system_runtime.mkdir(parents = True)
     bin_dir = tmp_path / "install" / "build" / "bin"
     bin_dir.mkdir(parents = True)
-    server_path = bin_dir / "llama-server"
+    monkeypatch.setattr(src, "_is_tegra", lambda: tegra)
     monkeypatch.setattr(src, "linux_missing_libraries", lambda *a, **k: [])
     monkeypatch.setattr(
         src, "linux_runtime_dirs_for_required_libraries", lambda libs: [str(system_runtime)]
     )
     monkeypatch.delenv("LD_LIBRARY_PATH", raising = False)
-
-    env = src._list_devices_env(server_path, tmp_path / "install", linux_host(), "cuda12")
-
+    env = src._list_devices_env(
+        bin_dir / "llama-server", tmp_path / "install", linux_host(), "cuda12"
+    )
     dirs = env["LD_LIBRARY_PATH"].split(os.pathsep)
     assert dirs[0] == str(bin_dir.resolve())
-    assert dirs.index(str(venv_runtime.resolve())) < dirs.index(str(system_runtime.resolve()))
+    return [d for d in dirs if d in (str(venv_runtime.resolve()), str(system_runtime.resolve()))]
+
+
+def test_cuda_list_devices_env_puts_the_venv_runtime_before_a_system_toolkit(tmp_path, monkeypatch):
+    """The launcher loads the venv's libcudart (12.6 under cu126 PyTorch) before /usr/local/cuda-*."""
+    order = _cuda_list_devices_order(tmp_path, monkeypatch, tegra = False)
+    assert "venv" in order[0] and "usr_local" in order[1]
+
+
+def test_cuda_list_devices_env_keeps_system_cuda_first_on_jetson(tmp_path, monkeypatch):
+    order = _cuda_list_devices_order(tmp_path, monkeypatch, tegra = True)
+    assert "usr_local" in order[0] and "venv" in order[1]
 
 
 def test_cuda_list_devices_env_leaves_non_cuda_lines_alone(tmp_path, monkeypatch):
