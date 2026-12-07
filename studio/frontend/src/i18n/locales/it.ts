@@ -6326,6 +6326,7 @@ export const it = {
   },
   desktopUpdate: {
     updatingBackend: "Aggiornamento del backend...",
+    updatingUnslothAndBackend: "Aggiornamento di Unsloth e del backend...",
     downloadingApp: "Download dell’aggiornamento dell’app...",
     installing: "Installazione dell’aggiornamento...",
     failed: "Aggiornamento non riuscito",

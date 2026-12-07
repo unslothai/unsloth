@@ -6284,6 +6284,7 @@ export const ru = {
   },
   desktopUpdate: {
     updatingBackend: "Обновление бэкенда...",
+    updatingUnslothAndBackend: "Обновление Unsloth и бэкенда...",
     downloadingApp: "Загрузка обновления приложения...",
     installing: "Установка обновления...",
     failed: "Не удалось обновить",

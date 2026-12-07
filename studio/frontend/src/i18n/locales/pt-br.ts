@@ -6285,6 +6285,7 @@ export const ptBR = {
   },
   desktopUpdate: {
     updatingBackend: "Atualizando o backend...",
+    updatingUnslothAndBackend: "Atualizando o Unsloth e o backend...",
     downloadingApp: "Baixando a atualização do aplicativo...",
     installing: "Instalando a atualização...",
     failed: "Falha na atualização",

@@ -6265,6 +6265,7 @@ export const hi = {
   },
   desktopUpdate: {
     updatingBackend: "बैकएंड अपडेट हो रहा है...",
+    updatingUnslothAndBackend: "Unsloth और बैकएंड अपडेट हो रहे हैं...",
     downloadingApp: "ऐप अपडेट डाउनलोड हो रहा है...",
     installing: "अपडेट इंस्टॉल हो रहा है...",
     failed: "अपडेट विफल रहा",

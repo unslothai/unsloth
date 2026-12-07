@@ -6499,6 +6499,7 @@ export const sv = {
   },
   desktopUpdate: {
     updatingBackend: "Uppdaterar bakänden...",
+    updatingUnslothAndBackend: "Uppdaterar Unsloth och bakänden...",
     downloadingApp: "Laddar ned appuppdatering...",
     installing: "Installerar uppdatering...",
     failed: "Uppdateringen misslyckades",

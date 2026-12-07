@@ -13,8 +13,9 @@ import {
   llamaUpdateAdoptsRunningJob,
   llamaUpdatePresentation,
 } from "@/lib/llama-job-lifecycle";
+import { trackEngineUpdate } from "@/lib/desktop-update-activity";
 import { notifyModelLifecycle } from "@/lib/model-lifecycle-events";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 const FIRST_CHECK_DELAY_MS = 1000;
 const REMINDER_INTERVAL_MS = 60 * 60 * 1000;
@@ -439,6 +440,12 @@ export function useLlamaUpdateCheck({
   const [status, setStatus] = useState<LlamaUpdateStatus | null>(null);
   const [visible, setVisible] = useState(false);
   const [applying, setApplying] = useState(false);
+  const trackerId = useId();
+  // Lets the desktop update screen say an engine install is running alongside it.
+  useEffect(() => {
+    trackEngineUpdate(trackerId, enabled && applying);
+    return () => trackEngineUpdate(trackerId, false);
+  }, [trackerId, enabled, applying]);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const snoozeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressionRef = useRef<OfferSuppression | null>(getOfferSuppression());

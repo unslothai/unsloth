@@ -6255,6 +6255,7 @@ export const ar = {
   },
   desktopUpdate: {
     updatingBackend: "جارٍ تحديث الخادم...",
+    updatingUnslothAndBackend: "جارٍ تحديث Unsloth والخادم...",
     downloadingApp: "جارٍ تنزيل تحديث التطبيق...",
     installing: "جارٍ تثبيت التحديث...",
     failed: "فشل التحديث",

@@ -6345,6 +6345,7 @@ export const he = {
   },
   desktopUpdate: {
     updatingBackend: "מעדכן את ה-backend...",
+    updatingUnslothAndBackend: "מעדכן את Unsloth ואת ה-backend...",
     downloadingApp: "מוריד את עדכון האפליקציה...",
     installing: "מתקין את העדכון...",
     failed: "העדכון נכשל",

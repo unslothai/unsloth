@@ -6755,6 +6755,7 @@ export const es419 = {
   },
   desktopUpdate: {
     updatingBackend: "Actualizando el backend...",
+    updatingUnslothAndBackend: "Actualizando Unsloth y el backend...",
     downloadingApp: "Descargando la actualización de la app...",
     installing: "Instalando la actualización...",
     failed: "Error en la actualización",

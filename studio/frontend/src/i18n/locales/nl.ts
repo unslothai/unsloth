@@ -6714,6 +6714,7 @@ export const nl = {
   },
   desktopUpdate: {
     updatingBackend: "Backend bijwerken...",
+    updatingUnslothAndBackend: "Unsloth en backend bijwerken...",
     downloadingApp: "App-update downloaden...",
     installing: "Update installeren...",
     failed: "Update mislukt",
