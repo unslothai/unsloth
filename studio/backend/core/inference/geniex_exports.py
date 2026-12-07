@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+# Not "local": "local-" ids are the AMD Q4NX exports in npu_backend.
+EXPORT_OWNER = "studio-export"
 HEXAGON_NATIVE_QUANTS = (
     "Q4_0",
     "Q4_1",
@@ -73,8 +75,7 @@ def derive_repo_name(source_path: Path) -> str:
         else stem_slug
     )
     digest = hashlib.sha1(os.path.normcase(str(source_path.parent)).encode("utf-8")).hexdigest()[:6]
-    # Not "local/": "local-" ids are the AMD Q4NX exports in npu_backend.
-    return f"studio-export/{slug[:48]}-{digest}"
+    return f"{EXPORT_OWNER}/{slug[:48]}-{digest}"
 
 
 def _link(src: Path, dst: Path) -> None:
@@ -90,7 +91,7 @@ def _link(src: Path, dst: Path) -> None:
 def register_in_geniex(gguf_path: Path, repo_name: str, precision: str, geniex_cache: Path) -> Path:
     parts = [p for p in repo_name.strip().replace("\\", "/").split("/") if p]
     if len(parts) == 1:
-        parts = ["studio-export", parts[0]]
+        parts = [EXPORT_OWNER, parts[0]]
     model_dir = geniex_cache / "models" / Path(*parts)
     model_dir.mkdir(parents = True, exist_ok = True)
 
@@ -139,10 +140,43 @@ def register_in_geniex(gguf_path: Path, repo_name: str, precision: str, geniex_c
     return manifest_path
 
 
+def _removed_path(geniex_cache: Path) -> Path:
+    return geniex_cache / "models" / EXPORT_OWNER / "removed.json"
+
+
+def _removed(geniex_cache: Path) -> dict[str, list[int]]:
+    try:
+        data = json.loads(_removed_path(geniex_cache).read_text(encoding = "utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def forget_export(geniex_cache: Path, checkpoint: str) -> None:
+    """Remember a deleted export so the next scan skips it until it is exported again."""
+    repo, _, quant = checkpoint.partition(":")
+    if not repo.startswith(EXPORT_OWNER + "/") or not quant:
+        return
+    model_dir = geniex_cache / "models" / Path(*repo.split("/"))
+    try:
+        manifest = json.loads((model_dir / "geniex.json").read_text(encoding = "utf-8"))
+        stat = (model_dir / manifest["ModelFile"][quant.upper()]["Name"]).stat()
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    removed = _removed(geniex_cache)
+    # A hardlink shares the source's size and mtime, so these identify the export itself.
+    removed[f"{repo}:{quant.upper()}"] = [stat.st_size, stat.st_mtime_ns]
+    path = _removed_path(geniex_cache)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(removed), encoding = "utf-8")
+    os.replace(tmp, path)
+
+
 def scan_studio_exports(geniex_cache: Path) -> int:
     exports_dir = resolve_studio_exports()
     if not exports_dir.is_dir():
         return 0
+    removed = _removed(geniex_cache)
     count = 0
     for root, dirs, files in os.walk(exports_dir):
         if len(Path(root).relative_to(exports_dir).parts) >= 4:
@@ -155,8 +189,12 @@ def scan_studio_exports(geniex_cache: Path) -> int:
             quant = detect_quant_from_gguf(src)
             if quant not in HEXAGON_NATIVE_QUANTS:
                 continue
+            repo = derive_repo_name(src)
             try:
-                register_in_geniex(src, derive_repo_name(src), quant, geniex_cache)
+                stat = src.stat()
+                if removed.get(f"{repo}:{quant}") == [stat.st_size, stat.st_mtime_ns]:
+                    continue
+                register_in_geniex(src, repo, quant, geniex_cache)
                 count += 1
             except OSError:
                 continue

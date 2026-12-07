@@ -229,6 +229,24 @@ def test_studio_exports_in_a_native_quant_are_hardlinked_once(tmp_path, monkeypa
     assert manifest.stat().st_mtime_ns == stamp
 
 
+def test_a_deleted_export_stays_gone_until_it_is_exported_again(tmp_path, monkeypatch):
+    exports = tmp_path / "studio" / "exports" / "my-model"
+    exports.mkdir(parents = True)
+    source = exports / "my-model-Q4_0.gguf"
+    source.write_bytes(b"gguf" * 8)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    cache = tmp_path / "geniex"
+    gx.scan_studio_exports(cache)
+    [manifest] = cache.glob("models/studio-export/*/geniex.json")
+    checkpoint = f"{json.loads(manifest.read_text())['Name']}:Q4_0"
+    gx.forget_export(cache, checkpoint)
+    for child in manifest.parent.iterdir():  # what `geniex remove` does
+        child.unlink()
+    assert gx.scan_studio_exports(cache) == 0
+    source.write_bytes(b"gguf" * 9)
+    assert gx.scan_studio_exports(cache) == 1
+
+
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     fake = tmp_path / "geniex.py"
@@ -348,3 +366,16 @@ def test_a_respawn_an_unload_superseded_never_serves(host, tmp_path):
     assert result is None and "replaced" in error
     assert not serving.alive()
     assert not any(args[0] == "serve" for args in logged())
+
+
+def test_stop_kills_a_child_that_is_still_warming_up(host):
+    _, serving, _ = host
+    child = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
+    assert serving.track_starting(child, serving.generation)
+    with serving.lock:
+        serving.supersede()
+    serving.stop()
+    assert child.wait(timeout = 10) is not None
+    stale = gh.subprocess.Popen(["-c", "import time; time.sleep(60)"])
+    assert not serving.track_starting(stale, serving.generation - 1)
+    assert stale.wait(timeout = 10) is not None

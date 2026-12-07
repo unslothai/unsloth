@@ -142,6 +142,14 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _exports():
+    try:
+        import geniex_exports
+    except ImportError:
+        from core.inference import geniex_exports  # type: ignore[no-redef]
+    return geniex_exports
+
+
 class GenieX:
     def __init__(self, cache_dir: Path) -> None:
         binary = find_geniex_binary()
@@ -280,12 +288,7 @@ class GenieX:
                 return
             self._exports_synced_at = now
         try:
-            try:
-                import geniex_exports
-            except ImportError:
-                from backend.core.inference import geniex_exports  # type: ignore[no-redef]
-
-            geniex_exports.scan_studio_exports(self._geniex_data_dir())
+            _exports().scan_studio_exports(self._geniex_data_dir())
         except Exception:
             pass
 
@@ -408,6 +411,8 @@ class Serving:
         self.lock = threading.RLock()
         self.respawn_lock = threading.Lock()
         self.process: Optional[subprocess.Popen] = None
+        # A child still warming up: stop() kills it too, so an unload never waits behind it.
+        self.starting: Optional[subprocess.Popen] = None
         self.model_id: Optional[str] = None
         self.tag: Optional[str] = None
         self.ctx: Optional[int] = None
@@ -425,12 +430,26 @@ class Serving:
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
-    def stop(self) -> None:
+    def stop(self, generation: Optional[int] = None) -> bool:
+        """Kill the serving and starting children; with generation, only while it is current."""
         with self.lock:
-            process, self.process = self.process, None
+            if generation is not None and generation != self.generation:
+                return False
+            doomed = [self.process, self.starting]
+            self.process = self.starting = None
             self.model_id = self.tag = self.ctx = self.port = None
-        if process is not None:
-            _kill_process_tree(process)
+        for process in doomed:
+            if process is not None:
+                _kill_process_tree(process)
+        return True
+
+    def track_starting(self, process: subprocess.Popen, generation: int) -> bool:
+        with self.lock:
+            if generation == self.generation:
+                self.starting = process
+                return True
+        _kill_process_tree(process)
+        return False
 
 
 def detect_system_profile(cache_dir: Optional[Path] = None) -> dict[str, Any]:
@@ -831,11 +850,10 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
             prev_ctx: Optional[int] = None,
             generation: int,
         ) -> tuple[Optional[dict[str, Any]], str]:
-            with serving.lock:
-                if serving.generation != generation:
-                    return None, "Another load or unload replaced this model."
+            superseded = "Another load or unload replaced this model."
             # Stop the previous child first so its freed RAM counts as headroom.
-            serving.stop()
+            if not serving.stop(generation):
+                return None, superseded
             eff_req_ctx = int(requested_ctx)
             if step_down_ctx:
                 base_ctx = (
@@ -897,6 +915,8 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 except OSError as exc:
                     last_error = f"GenieX failed to start: {exc}"
                     continue
+                if not serving.track_starting(process, generation):
+                    return None, superseded
 
                 tail: list[str] = []
                 threading.Thread(target = _relay, args = (process, tail), daemon = True).start()
@@ -959,8 +979,9 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                     continue
 
                 with serving.lock:
-                    superseded = serving.generation != generation
-                    if not superseded:
+                    replaced = serving.generation != generation
+                    if not replaced:
+                        serving.starting = None
                         serving.process = process
                         serving.model_id = row["id"]
                         serving.tag = row["checkpoint"]
@@ -972,9 +993,9 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                             "flm_args": flm_args,
                             "last_ctx": attempt_ctx,
                         }
-                if superseded:
+                if replaced:
                     _kill_process_tree(process)
-                    return None, "Another load or unload replaced this model."
+                    return None, superseded
                 log(
                     f"Loaded {row['checkpoint']} ({row['id']}) tier={plan['tier']} "
                     f"ngl={attempt.get('ngl')} mtp={attempt.get('use_mtp')} "
@@ -1072,10 +1093,12 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
                 return
             with serving.lock:
                 desired_id = (serving.desired_load or {}).get("row", {}).get("id")
-                if serving.model_id == row["id"] or desired_id == row["id"]:
+                in_use = row["id"] in (serving.model_id, desired_id)
+                if in_use:
                     serving.supersede()
-            if serving.model_id == row["id"]:
+            if in_use:
                 serving.stop()
+            _exports().forget_export(geniex._geniex_data_dir(), row["checkpoint"])
             code, output = geniex.run("remove", row["checkpoint"], "-y", timeout = 120.0)
             if code and ":" in row["checkpoint"]:
                 code, output = geniex.run(
