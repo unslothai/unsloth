@@ -128,6 +128,19 @@ def test_unreadable_bundle_can_be_replaced_by_new_token(named, monkeypatch, raw)
     assert named.load_bundle()["hostname"] == saved["hostname"] == "new.example.com"
 
 
+def test_unprovisioned_automatic_setup_is_removed_without_cloudflared(named, monkeypatch):
+    import cloudflare_tunnel
+
+    cloudflare_tunnel.open_studio_tunnel_lifecycle()
+    monkeypatch.setattr(cloudflare_tunnel, "ensure_cloudflared", lambda: None)
+    named.start_setup("studio.example.com")
+    named._operation.thread.join(3)
+    assert named._operation.error == "cloudflared_unavailable"
+    configuration = named.named_status()["configuration"]
+    named.remove_named(configuration["configuration_id"])
+    assert named.load_bundle() is None
+
+
 def test_connector_cleanup_releases_lease_when_temp_home_is_pinned(named, monkeypatch):
     import tempfile
 

@@ -803,7 +803,10 @@ def remove_named(configuration_id: str) -> None:
             admission = capture_studio_tunnel_start_admission()
             if admission is None:
                 raise NamedTunnelError("server_shutting_down")
-            if bundle["method"] == "token":
+            # Without a login certificate nothing can exist in Cloudflare yet.
+            if bundle["method"] == "token" or not (
+                bundle.get("certificate") or bundle.get("tunnel_id")
+            ):
                 _delete_bundle()
                 _operation = None
                 lock.release()
