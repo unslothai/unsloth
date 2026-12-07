@@ -265,11 +265,16 @@ test("the adapter keeps the sent chat's settings while the shown chat's settings
 
 test("the adapter takes its send-time settings before the model wait", () => {
   const capture = ADAPTER.indexOf(
-    "      const runtimeAtSend = runtime;\n      const chatOwnedAtSend = withChatOwnedSettings(runtime);",
+    "      const runtimeAtSend = runtime;",
+  );
+  // Only while the sending chat is still the paired one: another chat's globals are not this run's.
+  assert.match(
+    ADAPTER,
+    /const ownSettings =\s*useChatRuntimeStore\.getState\(\)\.activeThreadId === runtime\.activeThreadId;\s*const chatOwnedAtSend = ownSettings \? withChatOwnedSettings\(runtime\) : runtime;\s*const runOwnsEffortAtSend = ownSettings && activeThreadOwnsReasoningEffort\(\);/,
   );
   const wait = ADAPTER.indexOf("await waitForModelReady(abortSignal);", capture);
   assert.ok(capture >= 0, "runtimeAtSend is captured");
-  assert.ok(wait - capture < 400 && wait < selectionStart, "captured just before the wait");
+  assert.ok(wait - capture < 700 && wait < selectionStart, "captured just before the wait");
 });
 
 test("chat A's tools follow its choice, not the clamp the outgoing model left", () => {

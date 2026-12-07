@@ -5356,8 +5356,11 @@ export function createOpenAIStreamAdapter(
       };
       // The waits below let the user open another chat, whose settings then fill the store.
       const runtimeAtSend = runtime;
-      const chatOwnedAtSend = withChatOwnedSettings(runtime);
-      const runOwnsEffortAtSend = activeThreadOwnsReasoningEffort();
+      // Another chat opened during preflight: the paired globals are its, not this run's.
+      const ownSettings =
+        useChatRuntimeStore.getState().activeThreadId === runtime.activeThreadId;
+      const chatOwnedAtSend = ownSettings ? withChatOwnedSettings(runtime) : runtime;
+      const runOwnsEffortAtSend = ownSettings && activeThreadOwnsReasoningEffort();
       if (runtime.modelLoading) {
         toast.info("Waiting for model to finish loading…");
         try {
