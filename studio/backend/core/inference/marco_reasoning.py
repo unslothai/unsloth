@@ -147,68 +147,73 @@ def repair_marco_reasoning_stream(
                 delta["content"] = ""
             yield "data: " + json.dumps(event) + "\n\n"
 
-    for chunk in chunks:
-        *lines, buffer = (buffer + chunk).split("\n")
-        for line in lines:
-            row = line + "\n"
-            if not line.startswith("data:"):
-                yield row
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                yield from flush()
-                yield row
-                return
-            try:
-                event = json.loads(data)
-            except json.JSONDecodeError:
-                yield row
-                continue
-            if not isinstance(event, dict):
-                yield row
-                continue
-            choices = event.get("choices")
-            choice = choices[0] if isinstance(choices, list) and choices else {}
-            choice = choice if isinstance(choice, dict) else {}
-            delta = choice.get("delta")
-            delta = delta if isinstance(delta, dict) else {}
+    try:
+        for chunk in chunks:
+            *lines, buffer = (buffer + chunk).split("\n")
+            for line in lines:
+                row = line + "\n"
+                if not line.startswith("data:"):
+                    yield row
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    yield from flush()
+                    yield row
+                    return
+                try:
+                    event = json.loads(data)
+                except json.JSONDecodeError:
+                    yield row
+                    continue
+                if not isinstance(event, dict):
+                    yield row
+                    continue
+                choices = event.get("choices")
+                choice = choices[0] if isinstance(choices, list) and choices else {}
+                choice = choice if isinstance(choice, dict) else {}
+                delta = choice.get("delta")
+                delta = delta if isinstance(delta, dict) else {}
 
-            if delta.get("tool_calls") or (pending and delta.get("reasoning_content")):
-                yield from flush()
-                native_multiple_parts = True
-            saw_reasoning = saw_reasoning or bool(delta.get("reasoning_content"))
-            content = delta.get("content")
-            finished = choice.get("finish_reason") is not None
-            if isinstance(content, str) or (finished and answer_tail is not None):
-                content = content or ""
-                if answer_start is not None:
-                    answer_start += content
-                    candidate = answer_start.lstrip(" \t\r\n")
-                    if candidate.startswith(_ANSWER_OPEN):
-                        content = candidate[len(_ANSWER_OPEN) :]
-                        answer_start = None
-                        answer_tail = ""
-                        event["type"] = "marco_answer"
-                    elif _ANSWER_OPEN.startswith(candidate):
-                        content = ""
+                if delta.get("tool_calls") or (pending and delta.get("reasoning_content")):
+                    yield from flush()
+                    native_multiple_parts = True
+                saw_reasoning = saw_reasoning or bool(delta.get("reasoning_content"))
+                content = delta.get("content")
+                finished = choice.get("finish_reason") is not None
+                if isinstance(content, str) or (finished and answer_tail is not None):
+                    content = content or ""
+                    if answer_start is not None:
+                        answer_start += content
+                        candidate = answer_start.lstrip(" \t\r\n")
+                        if candidate.startswith(_ANSWER_OPEN):
+                            content = candidate[len(_ANSWER_OPEN) :]
+                            answer_start = None
+                            answer_tail = ""
+                            event["type"] = "marco_answer"
+                        elif _ANSWER_OPEN.startswith(candidate):
+                            content = ""
+                        else:
+                            content = answer_start
+                            answer_start = None
+                    if answer_tail is not None:
+                        content, answer_tail = _split_answer_tail(answer_tail + content)
+                        if finished:
+                            content += answer_tail.removesuffix(_ANSWER_CLOSE)
+                            answer_tail = ""
+                        delta["content"] = content
+                    elif answer_start is None and saw_reasoning and not native_multiple_parts:
+                        pending.append(content)
+                        delta.pop("content", None)
                     else:
-                        content = answer_start
-                        answer_start = None
-                if answer_tail is not None:
-                    content, answer_tail = _split_answer_tail(answer_tail + content)
-                    if finished:
-                        content += answer_tail.removesuffix(_ANSWER_CLOSE)
-                        answer_tail = ""
-                    delta["content"] = content
-                elif answer_start is None and saw_reasoning and not native_multiple_parts:
-                    pending.append(content)
-                    delta.pop("content", None)
-                else:
-                    delta["content"] = content
-                row = "data: " + json.dumps(event) + "\n"
-            if finished or event.get("error"):
-                yield from flush()
-            yield row
+                        delta["content"] = content
+                    row = "data: " + json.dumps(event) + "\n"
+                if finished or event.get("error"):
+                    yield from flush()
+                yield row
+    except Exception:
+        # Transport errors (a mid-response ReadTimeout) must not drop the held answer.
+        yield from flush()
+        raise
     yield from flush()
     if buffer:
         yield buffer

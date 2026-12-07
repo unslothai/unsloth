@@ -594,3 +594,26 @@ def test_marco_flushes_the_held_answer_before_a_stream_error():
         if row.startswith("data: {") and "choices" in row
     )
     assert answer == "Partial answer"
+
+
+def test_marco_flushes_the_held_answer_when_the_upstream_read_fails():
+    import httpx
+
+    from core.inference.marco_reasoning import repair_marco_reasoning_stream
+
+    def upstream():
+        yield _sse({"reasoning_content": "Plan.\n"})
+        yield _sse({"content": "Partial answer"})
+        raise httpx.ReadTimeout("stalled")
+
+    rows = []
+    with pytest.raises(httpx.ReadTimeout):
+        for row in repair_marco_reasoning_stream(upstream()):
+            rows.append(row)
+
+    answer = "".join(
+        json.loads(row[6:])["choices"][0]["delta"].get("content") or ""
+        for row in rows
+        if row.startswith("data: {")
+    )
+    assert answer == "Partial answer"
