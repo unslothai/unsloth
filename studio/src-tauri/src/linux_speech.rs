@@ -207,6 +207,11 @@ pub fn stop_linux_system_voice(state: tauri::State<'_, Mutex<Playback>>, id: u32
     }
 }
 
+// A reloaded page has lost the ID, and Web Speech also stops on navigation.
+pub fn stop_active(playback: &Mutex<Playback>) {
+    playback.lock().unwrap_or_else(|e| e.into_inner()).active = None;
+}
+
 // The service outlives Studio and will finish queued speech even after a socket closes.
 pub fn stop_before_exit(playback: &Mutex<Playback>) {
     let active = playback
@@ -250,6 +255,25 @@ mod tests {
             [("RATE", -50), ("PITCH", -100), ("VOLUME", -100)]
         );
         assert_eq!(levels(&speech(2.0, 2.0, 0.5))[2], ("VOLUME", 0));
+    }
+
+    #[test]
+    fn reload_stops_the_active_utterance() {
+        let (stop, mut stopped) = oneshot::channel();
+        let (_done, finished) = mpsc::channel();
+        let playback = Mutex::new(Playback {
+            next_id: 1,
+            active: Some(Utterance {
+                id: 1,
+                stop: Some(stop),
+                finished,
+            }),
+        });
+        stop_active(&playback);
+        assert!(matches!(
+            stopped.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
     }
 
     #[tokio::test]

@@ -1484,6 +1484,22 @@ fn quit_requires_confirmation(app: &tauri::AppHandle) -> bool {
         || renderer.downloads
 }
 
+fn stop_speech_on_main_page_load(
+    webview: &tauri::Webview,
+    payload: &tauri::webview::PageLoadPayload<'_>,
+) {
+    #[cfg(target_os = "linux")]
+    if webview.label() == "main"
+        && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+    {
+        if let Some(playback) = webview.try_state::<Mutex<linux_speech::Playback>>() {
+            linux_speech::stop_active(&playback);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (webview, payload);
+}
+
 fn cleanup_child_processes(app: &tauri::AppHandle) {
     // Resettable, not `Once`. The flag is set after the body, so a panicking cleanup poisons the
     // lock and the next caller retries instead of exiting with an unreaped backend.
@@ -2523,6 +2539,7 @@ fn main() {
         .manage(app_layout::NativeLayoutRestored(
             std::sync::atomic::AtomicBool::new(restore_initial_layout),
         ))
+        .on_page_load(stop_speech_on_main_page_load)
         .manage(diagnostics::new_diagnostics_state())
         .manage(install::new_install_state())
         .manage(new_training_activity_state())
