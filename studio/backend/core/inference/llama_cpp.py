@@ -73,7 +73,6 @@ from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     clamp_compaction_headroom_ratio,
     prompt_budget,
-    compact_completed_tool_arguments,
     compact_executed_call_arguments,
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
