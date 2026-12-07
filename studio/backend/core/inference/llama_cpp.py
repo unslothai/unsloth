@@ -2458,11 +2458,8 @@ def _finalize_reasoning_only_cumulative(
     return cumulative + "</think>" + visible_fallback
 
 
-# #22104: the client rebuilds a tool turn from what it displayed, which loses what the loop kept for
-# the model only (reasoning streamed after a call began, a hidden nudge, a no-op's inlined thought),
-# so the next turn's prompt left llama-server's cache at that turn's first token. Each tool-loop
-# request records what it last sent; a later request on the thread whose replayed turn has the same
-# prefix and tool result ids gets that turn back as sent. UNSLOTH_STUDIO_EXACT_TOOL_REPLAY=0 turns it off.
+# #22104: the client's replay of a tool turn drops model-only messages (hidden nudges, withheld
+# reasoning), busting the prompt cache at that turn; replay the turn as last sent instead.
 _LIVE_TOOL_TURNS_LOCK = threading.Lock()
 _LIVE_TOOL_TURNS: "collections.OrderedDict[str, dict[int, dict]]" = collections.OrderedDict()
 _LIVE_TOOL_TURN_THREADS = 32
@@ -2571,7 +2568,6 @@ def _splice_live_tool_turns(
             ),
             None,
         )
-        # No later user turn: this request is that turn again (retry or continue).
         if user_at is None or user_at - 1 <= start:
             continue
         final = messages[user_at - 1]
@@ -2591,7 +2587,6 @@ def _splice_live_tool_turns(
     if not plans:
         return messages
     spliced = list(messages)
-    # From the back, so an earlier turn's indices still hold.
     for start, stop, tail in sorted(plans, key = lambda plan: plan[0], reverse = True):
         spliced[start:stop] = copy.deepcopy(tail)
     logger.info(

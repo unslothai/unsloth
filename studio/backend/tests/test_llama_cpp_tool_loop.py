@@ -8595,9 +8595,7 @@ def test_a_context_shrinking_respawn_keeps_the_latest_plain_reply(monkeypatch, m
     ]
 
 
-# #22104: a plan-only first pass is re-prompted with a hidden nudge, its thought dropped and the
-# forced pass's reasoning withheld from the UI; the client cannot replay those, so they must come back
-# from what the turn sent or the next turn's prompt leaves the cache at the turn's first token.
+# #22104: a hidden nudge and withheld reasoning must come back from what the turn sent.
 _EXACT_REPLAY_PLAN = "The user wants the news. I should look this up."
 _EXACT_REPLAY_HIDDEN = "Searching two angles before answering."
 
@@ -8647,7 +8645,6 @@ def _exact_replay_turn(monkeypatch, thread_id):
     assert _EXACT_REPLAY_HIDDEN not in shown
     live = payloads[-1]["messages"]
     assert any(m["role"] == "user" and m is not live[0] for m in live)
-    # What the client stores and replays for that turn.
     replayed_turn = [
         {
             "role": "assistant",
