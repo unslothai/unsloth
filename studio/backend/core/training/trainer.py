@@ -57,6 +57,7 @@ from typing import Any, Dict, List, Optional, Callable, Union
 from datasets import Dataset
 from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 from core.training import parallel_launch as _parallel_launch
+from core.training.offload_default import default_offload_layers
 from core.training.resume import checked_resume_checkpoint
 from core.training.low_precision import (
     full_finetuning_precision_load_kwargs,
@@ -1557,12 +1558,20 @@ class UnslothTrainer:
         model_revision: Optional[str] = None,
         use_gradient_checkpointing: Union[str, bool] = "unsloth",
         on_model_resolved: Optional[Callable[[str], None]] = None,
-        offload_layers: Union[int, str] = 0,
+        offload_layers: Union[int, str, None] = None,
         prefetch_depth: Union[int, str] = 2,
         offload_plan_shape: Optional[dict] = None,
     ) -> bool:
         """Load model for training (supports both text and vision models)"""
         # Offloading streams frozen base weights, so it has nothing to do in a full finetune.
+        # Unset means Auto where Auto can run (it swaps nothing when the model fits); an explicit 0 stays off.
+        if offload_layers is None:
+            offload_layers = default_offload_layers(
+                full_finetuning = full_finetuning,
+                use_gradient_checkpointing = use_gradient_checkpointing,
+                is_dataset_audio = is_dataset_audio,
+                gpu_ids = gpu_ids,
+            )
         self._offload_layers = 0 if full_finetuning else (offload_layers or 0)
         self._prefetch_depth = prefetch_depth or 2
         # Physical ids behind each torch ordinal, so the panel names cards as the settings do.

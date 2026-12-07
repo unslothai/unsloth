@@ -5240,6 +5240,26 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     finally:
         _uninstall_metadata_scan_cache(metadata_scan_cache)
 
+    # Unset means Auto where Auto can run (it swaps nothing when the model fits); resolved here so the
+    # diffusion check below, the VRAM budget and the loader all see the one value.
+    if config.get("offload_layers") is None:
+        from core.training.offload_default import default_offload_layers
+
+        _plain_text_run = not (
+            config.get("is_decision") or config.get("is_embedding") or config.get("batch_members")
+        )
+        config["offload_layers"] = (
+            default_offload_layers(
+                full_finetuning = config.get("training_type", "LoRA/QLoRA")
+                not in ("LoRA/QLoRA", "Continued Pretraining"),
+                use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
+                is_dataset_audio = bool(config.get("is_dataset_audio")),
+                gpu_ids = config.get("resolved_gpu_ids"),
+            )
+            if _plain_text_run
+            else 0
+        )
+
     if config.get("offload_layers"):
         from utils.models.diffusion_lm import diffusion_lm_profile_for_model
 
@@ -5612,7 +5632,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 actual_model_repo_id = config.get("actual_model_repo_id"),
                 model_revision = model_revision,
                 use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                offload_layers = config.get("offload_layers", 0),
+                offload_layers = config.get("offload_layers"),
                 prefetch_depth = config.get("prefetch_depth", 2),
                 offload_plan_shape = _offload_plan_shape(config),
             )
@@ -5681,7 +5701,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                         actual_model_repo_id = config.get("actual_model_repo_id"),
                         model_revision = model_revision,
                         use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-                        offload_layers = config.get("offload_layers", 0),
+                        offload_layers = config.get("offload_layers"),
                         prefetch_depth = config.get("prefetch_depth", 2),
                         offload_plan_shape = _offload_plan_shape(config),
                     )
