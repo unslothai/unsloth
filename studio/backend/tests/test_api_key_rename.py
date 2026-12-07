@@ -74,7 +74,7 @@ def test_access_updates_still_work_and_combined_updates_are_supported(keys):
     response = keys.patch(path, json = {"name": "after", "access": "full"})
     assert response.status_code == 200
     assert response.json()["name"] == "after" and response.json()["access"] == "full"
-    assert storage.set_api_key_access("unsloth", original["id"], "inference")["name"] == "after"
+    assert storage.update_api_key("unsloth", original["id"], access = "inference")["name"] == "after"
 
 
 @pytest.mark.parametrize(

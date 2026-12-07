@@ -2011,15 +2011,6 @@ def revoke_api_key(
         conn.close()
 
 
-def set_api_key_access(
-    username: str,
-    key_id: int,
-    access: str,
-    account_id: Optional[str] = None,
-) -> Optional[dict]:
-    return update_api_key(username, key_id, access = access, account_id = account_id)
-
-
 def update_api_key(
     username: str,
     key_id: int,
