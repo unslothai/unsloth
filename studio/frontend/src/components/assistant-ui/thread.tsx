@@ -2,7 +2,7 @@
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
 import {
   canQueueTextAttachment,
@@ -438,6 +438,8 @@ import {
 } from "@/features/chat/utils/mic-target";
 import {
   isRagClientError,
+  knowledgeBaseUploadCount,
+  listKnowledgeBaseDocuments,
   listProjectDocuments,
   listThreadDocuments,
   projectWorkCount,
@@ -506,7 +508,6 @@ import {
   VolumeMute02Icon,
   WorkflowCircle05Icon,
   Clock01Icon,
-  SlidersHorizontalIcon,
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
@@ -611,6 +612,7 @@ type PromptQueueTarget = {
   releaseModel: () => void;
   isIndexing: () => boolean;
   usesThreadDocuments: boolean;
+  knowledgeBaseId: string | null;
   usesLocalModel: boolean;
   usesDeepResearch: boolean;
   /** whether a research run now holds this queue's thread. */
@@ -802,6 +804,13 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
 const indexingDocument = (doc: { status: string }) =>
   doc.status === "pending" || doc.status === "running";
 
+function liveIndexingCoversKnowledgeBase(knowledgeBaseId: string | null) {
+  const { ragEnabled, ragSource } = useChatRuntimeStore.getState();
+  return (
+    !ragEnabled || ragSource.type !== "kb" || ragSource.kbId === knowledgeBaseId
+  );
+}
+
 async function targetHasIndexingDocuments(item: PromptQueueItem) {
   if (item.target.isIndexing()) {
     return true;
@@ -811,6 +820,21 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
     if (threadId && item.target.usesThreadDocuments) {
       const documents = await listThreadDocuments(threadId);
       if (documents.some(indexingDocument)) {
+        return true;
+      }
+    }
+    const kbId = item.target.knowledgeBaseId;
+    if (kbId) {
+      if (knowledgeBaseUploadCount(kbId) > 0) {
+        return true;
+      }
+      const kbDocuments = await listKnowledgeBaseDocuments(kbId).catch(
+        (error: unknown) => {
+          if (isRagClientError(error)) return [];
+          throw error;
+        },
+      );
+      if (kbDocuments.some(indexingDocument)) {
         return true;
       }
     }
@@ -2685,6 +2709,17 @@ const childWithClass = (
   return null;
 };
 
+// A walk over the composer form's few children; a `:scope >` query in the dock is banned (composer-dock-column-lookup.test.ts).
+const childWithSlot = (
+  parent: Element | null | undefined,
+  slot: string,
+): Element | null => {
+  for (let child = parent?.firstElementChild ?? null; child; child = child.nextElementSibling) {
+    if (child.getAttribute("data-slot") === slot) return child;
+  }
+  return null;
+};
+
 const ThreadComposerDock: FC<{
   disabled?: boolean;
   threadId?: string | null;
@@ -2760,9 +2795,7 @@ const ThreadComposerDock: FC<{
         ? null
         : dock.querySelector<HTMLElement>(".unsloth-composer-surface");
       // The queue can sit between the status row and the input surface.
-      const statusRow = surface?.parentElement?.querySelector(
-        ':scope > [data-slot="composer-tool-status"]',
-      );
+      const statusRow = childWithSlot(surface?.parentElement, "composer-tool-status");
       const statusTop = statusRow?.getBoundingClientRect().top ?? null;
       viewport.toggleAttribute("data-tool-status-overlay", statusTop !== null);
       if (!surface) {
@@ -4765,6 +4798,11 @@ const Composer: FC<{
     const usesThreadDocumentsAtQueueStart =
       chatStateAtQueueStart.ragEnabled &&
       chatStateAtQueueStart.ragSource.type === "thread";
+    const knowledgeBaseIdAtQueueStart =
+      chatStateAtQueueStart.ragEnabled &&
+      chatStateAtQueueStart.ragSource.type === "kb"
+        ? chatStateAtQueueStart.ragSource.kbId
+        : null;
     let deferModelResolution =
       chatStateAtQueueStart.modelLoading &&
       parseExternalModelId(
@@ -5036,9 +5074,11 @@ const Composer: FC<{
       isIndexing: () =>
         promptQueueTargetMountedRef.current &&
         isTargetCurrentThread() &&
+        liveIndexingCoversKnowledgeBase(knowledgeBaseIdAtQueueStart) &&
         indexingActiveRef.current,
       getQueueProjectId: () => projectIdAtQueueStart,
       usesThreadDocuments: usesThreadDocumentsAtQueueStart,
+      knowledgeBaseId: knowledgeBaseIdAtQueueStart,
       usesLocalModel:
         parseExternalModelId(runSettingsAtQueueStart.params.checkpoint) === null,
       usesDeepResearch: runSettingsAtQueueStart.deepResearchEnabled,
@@ -5966,7 +6006,6 @@ const Composer: FC<{
         });
         return;
       }
-      // Never sent: only a card under the last message.
       if (!overlay && !hasAttachments && isContextCommand(composerText)) {
         event.preventDefault();
         const runtime = useChatRuntimeStore.getState();
@@ -5986,10 +6025,6 @@ const Composer: FC<{
         }
         if (!runtime.params.checkpoint || runtime.loadedContextLength == null) {
           toast.info(translate("context.noModel"));
-          return;
-        }
-        if (aui.thread().getState().messages.length === 0) {
-          toast.info(translate("context.emptyChat"));
           return;
         }
         aui.composer().setText("");
@@ -7701,7 +7736,7 @@ const ComposerToolsMenu: FC<{
                 scrollTarget: "chat-composer",
               })}
             >
-              <HugeiconsIcon icon={SlidersHorizontalIcon} className="size-4" />
+              <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
               {t("composerSettings.settings")}
             </DropdownMenuItem>
           </DropdownMenuSubContent>
