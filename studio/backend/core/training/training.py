@@ -1914,7 +1914,6 @@ class TrainingBackend:
         if config.get("gguf_file"):
             try:
                 from .parallel_plan import gguf_required_gb
-
                 gguf_gb = gguf_required_gb(
                     config["gguf_file"],
                     gpu_selection_kwargs["batch_size"],
