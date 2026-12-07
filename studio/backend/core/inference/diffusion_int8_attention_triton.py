@@ -29,6 +29,7 @@ import contextlib
 import math
 import types
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 LOG2E = 1.4426950408889634
 QUANT_ROWS = 64
@@ -1055,7 +1056,7 @@ def _on_card(t: Any) -> Any:
     d = t.device
     if d.type != "cuda" or d.index is None or d.index == torch.cuda.current_device():
         return _NO_SCOPE
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return _NO_SCOPE
     return torch.cuda.device(d.index)
 

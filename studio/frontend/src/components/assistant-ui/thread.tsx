@@ -2,7 +2,7 @@
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
 import {
   canQueueTextAttachment,
@@ -87,7 +87,18 @@ import {
   threadMessageKind,
 } from "@/components/assistant-ui/thread-message-slot";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
+import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { ModelPickerAnnouncement } from "@/components/assistant-ui/model-picker-announcement";
+import {
+  PlusMenuHint,
+  finishPlusMenuHint,
+  useDelayedShow,
+  usePlusMenuHintOnce,
+  usePlusMenuHintState,
+  useReportPlusMenuHint,
+} from "@/components/assistant-ui/plus-menu-hint";
+import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
+import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
@@ -253,12 +264,13 @@ import {
   useResearchRunStore,
 } from "@/features/chat/stores/research-run-store";
 import { researchReplyOwnsRun } from "@/features/chat/utils/research-run-binding";
+import { persistChatModelSelection } from "@/features/chat/utils/chat-model-selection-persistence";
 import {
   isExternalModelId,
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "@/features/chat/external-providers";
-import { toolStatusKind } from "@/features/chat/utils/tool-status";
+import { toolStatusKind, toolStatusLabel } from "@/features/chat/utils/tool-status";
 import {
   formatPrefillDetails,
   formatPrefillTimeLeft,
@@ -321,6 +333,7 @@ import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-me
 import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
 import { PermissionModeComposerPill } from "@/features/chat/permission-mode-select";
 import {
+  chatOwnedSamplingKeys,
   codeToolsOn,
   imageToolAvailable,
   localImagePillCount,
@@ -425,6 +438,8 @@ import {
 } from "@/features/chat/utils/mic-target";
 import {
   isRagClientError,
+  knowledgeBaseUploadCount,
+  listKnowledgeBaseDocuments,
   listProjectDocuments,
   listThreadDocuments,
   projectWorkCount,
@@ -477,9 +492,13 @@ import { flushResourcesSync } from "@assistant-ui/tap";
 import {
   Attachment01Icon,
   CodeIcon,
+  ComputerTerminal01Icon,
+  Cursor02Icon,
   Download01Icon,
   Edit03Icon,
+  FlimSlateIcon,
   ImageIcon,
+  InternetIcon,
   LayoutTwoColumnIcon,
   McpServerIcon,
   Refresh01Icon,
@@ -489,7 +508,6 @@ import {
   VolumeMute02Icon,
   WorkflowCircle05Icon,
   Clock01Icon,
-  SlidersHorizontalIcon,
   MoreHorizontalIcon,
   PlusSignIcon,
   Cancel01Icon,
@@ -500,6 +518,8 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { RefreshGlyph } from "@/lib/refresh-icon";
+import { ShieldAlertIcon } from "@/lib/shield-alert-icon";
+import { WrenchIcon } from "@/lib/wrench-icon";
 import { useNavigate } from "@tanstack/react-router";
 import {
   NewChatNonceContext,
@@ -511,7 +531,6 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   Loader2Icon,
-  TerminalIcon,
 } from "lucide-react";
 import {
   type ChangeEvent,
@@ -593,6 +612,7 @@ type PromptQueueTarget = {
   releaseModel: () => void;
   isIndexing: () => boolean;
   usesThreadDocuments: boolean;
+  knowledgeBaseId: string | null;
   usesLocalModel: boolean;
   usesDeepResearch: boolean;
   /** whether a research run now holds this queue's thread. */
@@ -784,6 +804,13 @@ function appendQueuedPrompt(run: PromptQueueRun, item: PromptQueueItem) {
 const indexingDocument = (doc: { status: string }) =>
   doc.status === "pending" || doc.status === "running";
 
+function liveIndexingCoversKnowledgeBase(knowledgeBaseId: string | null) {
+  const { ragEnabled, ragSource } = useChatRuntimeStore.getState();
+  return (
+    !ragEnabled || ragSource.type !== "kb" || ragSource.kbId === knowledgeBaseId
+  );
+}
+
 async function targetHasIndexingDocuments(item: PromptQueueItem) {
   if (item.target.isIndexing()) {
     return true;
@@ -793,6 +820,21 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
     if (threadId && item.target.usesThreadDocuments) {
       const documents = await listThreadDocuments(threadId);
       if (documents.some(indexingDocument)) {
+        return true;
+      }
+    }
+    const kbId = item.target.knowledgeBaseId;
+    if (kbId) {
+      if (knowledgeBaseUploadCount(kbId) > 0) {
+        return true;
+      }
+      const kbDocuments = await listKnowledgeBaseDocuments(kbId).catch(
+        (error: unknown) => {
+          if (isRagClientError(error)) return [];
+          throw error;
+        },
+      );
+      if (kbDocuments.some(indexingDocument)) {
         return true;
       }
     }
@@ -1899,6 +1941,7 @@ const THREAD_COMPOSER_VARS = [
   "--thread-composer-right",
   "--thread-composer-radius",
   "--thread-composer-fade",
+  "--thread-tool-status-clip",
 ] as const;
 // After a run start, composer shrinks apply immediately: the run-start pin owns the bottom.
 const RUN_SHRINK_WINDOW_MS = 1000;
@@ -2666,6 +2709,17 @@ const childWithClass = (
   return null;
 };
 
+// A walk over the composer form's few children; a `:scope >` query in the dock is banned (composer-dock-column-lookup.test.ts).
+const childWithSlot = (
+  parent: Element | null | undefined,
+  slot: string,
+): Element | null => {
+  for (let child = parent?.firstElementChild ?? null; child; child = child.nextElementSibling) {
+    if (child.getAttribute("data-slot") === slot) return child;
+  }
+  return null;
+};
+
 const ThreadComposerDock: FC<{
   disabled?: boolean;
   threadId?: string | null;
@@ -2740,6 +2794,10 @@ const ThreadComposerDock: FC<{
       const surface = threadIsEmpty
         ? null
         : dock.querySelector<HTMLElement>(".unsloth-composer-surface");
+      // The queue can sit between the status row and the input surface.
+      const statusRow = childWithSlot(surface?.parentElement, "composer-tool-status");
+      const statusTop = statusRow?.getBoundingClientRect().top ?? null;
+      viewport.toggleAttribute("data-tool-status-overlay", statusTop !== null);
       if (!surface) {
         for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
         return;
@@ -2754,6 +2812,7 @@ const ThreadComposerDock: FC<{
         px(box.right - at.right),
         getComputedStyle(surface).borderTopLeftRadius,
         "calc(2px * var(--ui-space-scale, 1))",
+        statusTop === null ? "" : px(box.bottom - statusTop),
       ];
       THREAD_COMPOSER_VARS.forEach((name, i) => viewport.style.setProperty(name, values[i]));
     };
@@ -2791,6 +2850,7 @@ const ThreadComposerDock: FC<{
     return () => {
       resizeObserver.disconnect();
       viewport.removeEventListener(THREAD_GUTTER_CHANGE_EVENT, apply);
+      viewport.removeAttribute("data-tool-status-overlay");
       for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
     };
   }, [threadIsEmpty]);
@@ -4738,6 +4798,11 @@ const Composer: FC<{
     const usesThreadDocumentsAtQueueStart =
       chatStateAtQueueStart.ragEnabled &&
       chatStateAtQueueStart.ragSource.type === "thread";
+    const knowledgeBaseIdAtQueueStart =
+      chatStateAtQueueStart.ragEnabled &&
+      chatStateAtQueueStart.ragSource.type === "kb"
+        ? chatStateAtQueueStart.ragSource.kbId
+        : null;
     let deferModelResolution =
       chatStateAtQueueStart.modelLoading &&
       parseExternalModelId(
@@ -4748,7 +4813,11 @@ const Composer: FC<{
       ) === null;
     const runSettingsAtQueueStart = snapshotQueuedChatRunSettings(
       chatStateAtQueueStart,
-      { deferModelResolution },
+      {
+        deferModelResolution,
+        chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
+        modelIntent: persistChatModelSelection.intent(),
+      },
     );
     const getThreadListItemState = () => {
       const runtime =
@@ -4905,11 +4974,20 @@ const Composer: FC<{
             remoteId,
           ]);
           if (shouldCorrectPersistedModel) {
-            // initialize() persisted the live global model; correct it to this run's captured model.
-            await updateStoredChatThread(remoteId, {
+            // initialize() persisted the live global model; correct it to this run's captured model,
+            // or to a pick made after queueing, which found no row to write to then.
+            const pickedSinceQueued =
+              runSettingsAtQueueStart.modelIntent === undefined
+                ? null
+                : persistChatModelSelection.supersededBy(
+                    remoteId,
+                    runSettingsAtQueueStart.modelIntent,
+                  );
+            const correction = pickedSinceQueued ?? {
               modelId: runSettingsAtQueueStart.params.checkpoint ?? "",
               modelGgufVariant: runSettingsAtQueueStart.activeGgufVariant,
-            });
+            };
+            await updateStoredChatThread(remoteId, correction);
             shouldCorrectPersistedModel = false;
             if (
               removeFreshThreadPersistedAfterAbort() ||
@@ -4996,9 +5074,11 @@ const Composer: FC<{
       isIndexing: () =>
         promptQueueTargetMountedRef.current &&
         isTargetCurrentThread() &&
+        liveIndexingCoversKnowledgeBase(knowledgeBaseIdAtQueueStart) &&
         indexingActiveRef.current,
       getQueueProjectId: () => projectIdAtQueueStart,
       usesThreadDocuments: usesThreadDocumentsAtQueueStart,
+      knowledgeBaseId: knowledgeBaseIdAtQueueStart,
       usesLocalModel:
         parseExternalModelId(runSettingsAtQueueStart.params.checkpoint) === null,
       usesDeepResearch: runSettingsAtQueueStart.deepResearchEnabled,
@@ -5926,7 +6006,6 @@ const Composer: FC<{
         });
         return;
       }
-      // Never sent: only a card under the last message.
       if (!overlay && !hasAttachments && isContextCommand(composerText)) {
         event.preventDefault();
         const runtime = useChatRuntimeStore.getState();
@@ -5946,10 +6025,6 @@ const Composer: FC<{
         }
         if (!runtime.params.checkpoint || runtime.loadedContextLength == null) {
           toast.info(translate("context.noModel"));
-          return;
-        }
-        if (aui.thread().getState().messages.length === 0) {
-          toast.info(translate("context.emptyChat"));
           return;
         }
         aui.composer().setText("");
@@ -6366,7 +6441,6 @@ const Composer: FC<{
     <>
       {!isDictating ? attachments : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
-      {!isDictating ? toolStatus : null}
       <div
         className="unsloth-composer-line"
         // The permission pill is always visible, so stay two-row unless dictating.
@@ -6518,6 +6592,7 @@ const Composer: FC<{
       aria-disabled={disabled}
       onSubmit={handleSubmit}
     >
+      {!isDictating ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}
       <div className={isDictating ? "hidden" : "contents"}>
@@ -6948,6 +7023,16 @@ const ImagesToggle: FC = () => {
   );
 };
 
+const TOOL_STATUS_GLYPHS = {
+  approval: ShieldAlertIcon,
+  computer: Cursor02Icon,
+  image: ImageIcon,
+  terminal: ComputerTerminal01Icon,
+  video: FlimSlateIcon,
+  tool: WrenchIcon,
+  web: InternetIcon,
+};
+
 const ToolStatusDisplay: FC = () => {
   // This conversation's status only. remoteId, not id: the adapter keys the map by unstable_threadId.
   const threadListItemId = useAuiState(
@@ -6975,9 +7060,7 @@ const ToolStatusDisplay: FC = () => {
 
   useEffect(() => {
     if (!startedAt) {
-      if (!isThreadRunning) {
-        setVisible(false);
-      }
+      setVisible(false);
       return;
     }
 
@@ -6996,36 +7079,37 @@ const ToolStatusDisplay: FC = () => {
         clearTimeout(showTimer);
       }
     };
-  }, [startedAt, isThreadRunning]);
+  }, [startedAt]);
 
   if (!(toolStatus && startedAt && visible)) {
     return null;
   }
   // From the store's start time, so returning to the conversation resumes rather than restarting.
   const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const label = toolStatusLabel(toolStatus);
   const kind = toolStatusKind(toolStatus);
-  const isNudging = kind === "nudge";
-  const StatusIcon = kind === "terminal" ? TerminalIcon : InternetGlyph;
   return (
     <div
+      data-slot="composer-tool-status"
       data-testid="composer-tool-status"
-      className="mb-2 flex w-full flex-row items-center gap-2 px-1.5 pt-0.5 pb-1"
+      className="mb-1.5 flex w-full px-5"
     >
-      <div
-        className={cn(
-          "flex items-center gap-2 rounded-full border border-primary/20 bg-primary/5 px-3 py-1.5 text-xs text-primary",
-          // The spinner is its own motion cue; pulsing too just fades it mid-spin.
-          !isNudging && "animate-pulse",
-        )}
-      >
-        {isNudging ? (
+      <div className="flex min-w-0 items-center gap-2 py-1.5 text-xs text-muted-foreground">
+        {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
         ) : (
-          <StatusIcon className="size-3.5" />
+          <HugeiconsIcon
+            icon={TOOL_STATUS_GLYPHS[kind]}
+            className="size-3.5 shrink-0"
+            strokeWidth={2}
+            aria-hidden="true"
+          />
         )}
-        <span>{toolStatus}</span>
-        <span className="tabular-nums opacity-60">{elapsed}s</span>
+        <span className="min-w-0 truncate" title={toolStatus}>
+          {label}
+        </span>
+        <span className="shrink-0 tabular-nums opacity-60">{elapsed}s</span>
       </div>
     </div>
   );
@@ -7232,8 +7316,33 @@ const ComposerToolsMenu: FC<{
   const [plusOpen, setPlusOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
-    if (open) void refreshRecentPrompts();
+    if (open) {
+      finishPlusMenuHint();
+      void refreshRecentPrompts();
+    }
   };
+  const hintState = usePlusMenuHintState();
+  const plusRef = useRef<HTMLButtonElement>(null);
+  const pickerOpen = useComposerModelPickerSource()?.open ?? false;
+  const onboarding = useOnboardingStore((s) => s.pages !== null);
+  const hintShown = useDelayedShow(
+    plusMenuHintVisible({
+      state: hintState,
+      modelReady: modelLoaded,
+      pickerOpen,
+      plusOpen,
+      onboarding,
+      chatActive,
+      messageCount,
+    }),
+  );
+  usePlusMenuHintOnce(hintShown);
+  useReportPlusMenuHint(hintShown);
+  useEffect(() => {
+    if (hintState === "pending" && modelLoaded && messageCount > 0) {
+      finishPlusMenuHint();
+    }
+  }, [hintState, modelLoaded, messageCount]);
   useShortcut(
     "openComposerMenu",
     () => {
@@ -7493,12 +7602,15 @@ const ComposerToolsMenu: FC<{
           type="button"
           aria-label="Tools and attachments"
           data-pill-label="Add files and more"
+          ref={plusRef}
           className="unsloth-composer-plus"
           data-tour="chat-plus-menu"
+          data-hint={hintShown ? "" : undefined}
         >
           <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
         </button>
       </DropdownMenuTrigger>
+      <PlusMenuHint open={hintShown} side={side} anchorRef={plusRef} />
       <DropdownMenuContent
         side={side}
         align="start"
@@ -7624,7 +7736,7 @@ const ComposerToolsMenu: FC<{
                 scrollTarget: "chat-composer",
               })}
             >
-              <HugeiconsIcon icon={SlidersHorizontalIcon} className="size-4" />
+              <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
               {t("composerSettings.settings")}
             </DropdownMenuItem>
           </DropdownMenuSubContent>

@@ -156,6 +156,12 @@ class Counter:
         self.pg.foreach_all_gather, self.pg.foreach_reduce = self.real_ag, self.real_rs
 
 
+def extra_units(model, layers):
+    from torch.distributed.fsdp import FSDPModule
+    own = {id(model)} | {id(m) for m in layers}
+    return sum(isinstance(m, FSDPModule) and id(m) not in own for m in model.modules())
+
+
 def full_grads(model):
     from torch.distributed.tensor import DTensor
 
@@ -218,6 +224,7 @@ def train(
         for step in range(STEPS):
             bs = batches(step)
             g0, r0 = counter.gathers, counter.reduces
+            z0 = native.FSDP2_UNUSED_ZERO_FILLS[0]
             ran = False
             # step 0 is standard: FSDP2 initialises in its first forward, and its draws set the rng plan
             if window and step > 0:
@@ -262,7 +269,13 @@ def train(
                 model.set_requires_gradient_sync(True)
             losses.append(step_losses)
             grads.append(full_grads(model))
-            per_step.append({"gathers": counter.gathers - g0, "reduces": counter.reduces - r0})
+            per_step.append(
+                {
+                    "gathers": counter.gathers - g0,
+                    "reduces": counter.reduces - r0,
+                    "zero_fills": native.FSDP2_UNUSED_ZERO_FILLS[0] - z0,
+                }
+            )
             opt.step()
             opt.zero_grad(set_to_none = True)
     finally:
@@ -278,6 +291,7 @@ def train(
         "last_abort": stats["last_abort"],
         "why": why_list,
         "fsdp2": dict(lmf.FSDP2_STATS),
+        "splits": extra_units(model, layers),
         "draws": None if rng_cons is None else rng_cons != engine.ZERO_CONSUMPTION,
         "replicated": sum(
             bool(getattr(p, "_unsloth_grad_all_reduce", False)) for p in model.parameters()
@@ -399,6 +413,8 @@ def main(zoo_dir):
             "max_weight_diff": max_diff([head["weights"]], [base["weights"]]),
             "draws": head.get("draws"),
             "replicated": head.get("replicated"),
+            "splits": head.get("splits"),
+            "base_splits": base.get("splits"),
         }
 
     for name, kind, dropout, prefetch in (
@@ -432,6 +448,12 @@ def main(zoo_dir):
                 compare(
                     arm, skip_base, train(engine, native, lmf, kind, window = True, inject = inject)
                 )
+        if name == "full_mixed":
+            compare(
+                "full_forward_abort",
+                base,
+                train(engine, native, lmf, kind, window = True, inject = ForwardAbort()),
+            )
     for name, kind in (("offload", "lora"), ("offload_full", "full_mixed")):
         base = train(engine, native, lmf, kind, window = False, offload = True)
         head = train(engine, native, lmf, kind, window = True, offload = True)

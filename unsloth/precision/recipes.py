@@ -199,11 +199,14 @@ _add(
             "sm75": _NO_FP8_HW,
             "sm80": _NO_FP8_HW,
             "sm89": Gate(
-                "refused",
-                "NaN gradients on an L4: the compiled bfloat16 weight gradient is NaN at "
-                "2048 x 4096 x 4096 (3 of 3 seeds) and was 0.50 relative off at 512 x 1024 x 2048 once, while "
-                "eager and the compiled forward / input gradient are correct",
-                _PROBE_L4,
+                "named",
+                evidence = "Qwen3-1.7B full FT on an L4, 4 x 1024 tokens, gradient checkpointing: 8.9% faster "
+                "step than bfloat16 (1.491 s vs 1.637 s, median of 4 interleaved runs each, A/A spread 0.2% / "
+                "0.4%), same peak memory, eval loss +0.37%. Needs float8_training's square-tile fp8 transpose: "
+                "with Inductor autotuning on, the stock compiled weight gradient was NaN on 5 to 11 of 26 Qwen3 "
+                "linear shapes per run, 0 with the transpose (torch 2.13 / 2.14; "
+                + _PROBE_L4_214
+                + ")",
             ),
             "sm90": Gate("explicit"),
             "sm100": Gate("explicit", evidence = _PROBE_B200),
@@ -267,6 +270,61 @@ _add(
                 "explicit", evidence = "compiled linear 0.86-1.24x bf16 (" + _PROBE_G4 + ")"
             ),
         },
+    )
+)
+_add(
+    Recipe(
+        name = "int8_rotated_full",
+        kind = "float8_training",
+        modes = ("full",),
+        fwd = GemmPolicy(_op("int8", "row", rht = True), _op("int8", "row", rht = True)),
+        dgrad = GemmPolicy(_op("int8", "row"), _op("int8", "row", rht = True)),
+        wgrad = HP,
+        hp_layers = _HP_FP8,
+        grad_scaler = "per_dtype",
+        input_dtypes = ("bf16", "fp16"),
+        compile = "opaque",
+        backend = "unsloth.kernels.int8_training (float8_training = 'int8' with full_finetuning = True)",
+        gates = {
+            "sm75": Gate(
+                "unprobed", "T4: the cuBLAS int8 path of int8 LoRA, never timed for full finetuning"
+            ),
+            "sm80": Gate(
+                "explicit",
+                evidence = (
+                    "RTX 3090 (sm_86, GeForce: half-rate FP32 accumulation, no fp8), Qwen3-1.7B full "
+                    "finetuning, bs 4 x 2048, adamw_8bit, block compile on, 200 steps, 3 runs per arm: 1.490 s "
+                    "vs 1.984 s bf16 step (1.33x; bf16 A/A 0.8% over 5 runs), peak memory 12.24 vs 12.17 GiB. "
+                    "Eval loss +0.17-0.31% with the int8 forward (bf16 seed band 0.05%); the trained weights "
+                    "evaluated with bf16 GEMMs +0.05-0.11%. Projection GEMMs alone at 8192 tokens: 1.44x / "
+                    "1.49x / 1.58x bf16 over Qwen3-1.7B / 4B / 8B layers. A100 and non-GeForce sm86 share "
+                    "this gate untimed"
+                ),
+            ),
+            "sm89": Gate(
+                "unprobed",
+                "L4 / RTX 40: not timed for full finetuning (int8 LoRA: RTX 4090 1.60-1.65x bf16)",
+            ),
+            "sm90": Gate("unprobed", "H100 is not available to test on"),
+            "sm100": Gate("unprobed", "B200: correctness only, never timed"),
+            "sm120": Gate(
+                "explicit",
+                evidence = "RTX 5090 (GeForce: FP32-accumulate bf16 / fp8 tensor paths run at half rate), Qwen3-1.7B "
+                "full finetuning, bs 4 x 2048, adamw_8bit, block compile on, 200 steps, 3 runs per arm: "
+                "0.537 s vs 0.692 s bf16 step (1.29x; bf16 A/A 0.25%, int8 0.02%), peak memory 12.28 vs "
+                "12.21 GiB. Eval loss +0.17-0.25% with the int8 forward (bf16 seed band 0.06%); the trained "
+                "weights evaluated with bf16 GEMMs +0.01-0.10%. float8_training = True on the same card: "
+                "1.34x, eval loss +0.41%. Projection GEMMs alone at 8192 tokens (forward + input gradient "
+                "int8, weight gradient bf16): 1.43x / 1.50x / 1.56x bf16 over Qwen3-1.7B / 4B / 8B layers",
+            ),
+            "rocm": Gate(
+                "refused",
+                "the int8 kernels are CUDA Triton only (gfx1151: int8 GEMMs at or below bf16, see "
+                "int8_lora_rotated)",
+            ),
+        },
+        notes = "weight quantized every forward (it trains); codes reused for the input gradient; nothing "
+        "cached across steps; the 1/16 rows with the largest int8 scale (packed-sequence attention sinks) run 16-bit; the sm80 / sm120 timings predate that (UNSLOTH_INT8_TRAINING_HP_ROWS=0 reproduces them)",
     )
 )
 _add(
@@ -706,9 +764,13 @@ _add(
                 "QLoRA, peak memory 8.3 GB vs 11.2 GB fp16 / 10.0 GB NF4; Qwen3-1.7B bs 4: 1.04x fp16 (under A/A + "
                 "5%), 1.05x NF4, 9.5 GB vs 10.2 GB. Eval loss after 10 / 8 steps vs fp16: +0.03% (1.7B), -0.18% (4B); "
                 "NF4 +3.2% / +1.6%. Path: cuBLAS torch._int_mm forward (Triton has no int8 MMA on sm_75), the block "
-                "rotation as a cuBLAS block-diagonal GEMM, the input gradient as a 16-bit GEMM on the dequantized "
-                "weight (no int8 un-rotation). Projection GEMMs alone (QKV + O + MLP fwd + bwd, 2048 / 8192 rows): "
-                "1.03-1.17x fp16. UNSLOTH_INT8_LORA_SM75=0 turns it off",
+                "rotation as a cuBLAS block-diagonal GEMM. Projection GEMMs alone (QKV + O + MLP fwd + bwd, 2048 / "
+                "8192 rows): 1.03-1.17x fp16. Input gradient in int8 (torch._int_mm, then a Triton pass that undoes "
+                "the rotation with a register Walsh-Hadamard butterfly), Colab T4, same harness, 3 runs per arm: "
+                "1.150x (Qwen3-4B, A/A 2.6%) / 1.071x (1.7B, A/A 1.5%) the step time of the 16-bit input gradient "
+                "on the rebuilt weight, eval loss within +0.07%, same peak memory; per layer 1.18-1.49x. "
+                "UNSLOTH_INT8_LORA_SM75_DGRAD=0 keeps the 16-bit input gradient, UNSLOTH_INT8_LORA_SM75=0 turns "
+                "sm_75 off",
             ),
             "sm80": Gate(
                 "explicit",
@@ -718,14 +780,22 @@ _add(
                 "bf16 forward, 1.09x input gradient once Triton 3.8's prefetch split is skipped (forward 0.2x "
                 "before). Eval "
                 "loss after 100 steps at Qwen3-1.7B vs the bf16 mean (A/A 0.03%): +0.14% with the int8 forward, +0.05% "
-                "on the exact base. sm86 / sm87 (A10, RTX 30, Orin) share this gate untimed",
+                "on the exact base. RTX 3090 (sm_86, GeForce: half-rate FP32 accumulation), Unsloth LoRA r=16 on all "
+                "linears, bs 2 x 2048, 25 steps, fresh process per run, 3 interleaved runs per arm: 1.57x bf16 step "
+                "time at Llama-3.2-3B (bf16 A/A 0.6%) and 1.58x at Qwen3-4B (A/A 0.7%), peak memory 14.5 -> 11.9 GB "
+                "and 17.5 -> 14.4 GB, eval loss within +0.02%; 200 steps at Llama-3.2-3B: eval loss 1.17536 bf16 vs "
+                "1.17577. sm87 (Orin) and non-GeForce sm86 (A10, RTX A6000) share this gate untimed",
             ),
             "sm89": Gate(
                 "explicit",
                 evidence = "L4, same setup: 1.19x bf16 step time at Qwen3-1.7B (bs 4, bf16 A/A 4.9%) and 1.19x "
                 "at Qwen3-4B (bs 1, A/A 0.3%); an earlier VM gave 1.25x / 1.22x; Qwen3-8B does not fit 16-bit LoRA on "
                 "24 GB. GEMMs alone (geomean): 1.7x bf16 forward, 1.5x input gradient once Triton 3.8's "
-                "prefetch split is skipped (forward 0.3x before). Numerics are bit-identical to the A100 / sm120 kernels",
+                "prefetch split is skipped (forward 0.3x before). Numerics are bit-identical to the A100 / sm120 kernels. "
+                "RTX 4090 (GeForce: half-rate FP32 accumulation), bs 2 x 2048, 25 steps, 3 interleaved runs per arm: "
+                "1.65x bf16 step time at Llama-3.2-3B (bf16 A/A 1.9%) and 1.60x at Qwen3-4B (A/A 0.9%), peak memory "
+                "14.5 -> 11.9 GB and 17.5 -> 14.4 GB, eval loss within +0.08%; 200 steps at Llama-3.2-3B: eval loss "
+                "1.17556 bf16 vs 1.17578",
             ),
             "sm90": Gate("unprobed", "H100 is not available to test on"),
             "sm100": Gate("unprobed", "B200: correctness only, never timed"),

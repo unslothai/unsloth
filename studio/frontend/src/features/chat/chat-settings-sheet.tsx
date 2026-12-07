@@ -74,6 +74,7 @@ import {
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
 import {
   SystemPromptEditorDialog,
+  type SystemPromptEditorDraft,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
@@ -119,6 +120,8 @@ import {
   subscribeModelCatalog,
 } from "./provider-capabilities";
 import {
+  clearInheritedSystemPrompt,
+  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
   useChatRuntimeStore,
@@ -428,6 +431,8 @@ function specFallbackMessage({
     case "drafter_no_vram":
       // Only the drafter is off: the backend substitutes zero-VRAM ngram-mod where available.
       return `This model fits in VRAM but its ${drafter} drafter does not, so Auto kept your context window and turned ${drafter} off for this load. Choose ${drafter} in Settings to force it, at a smaller context.`;
+    case "drafter_moe_spill":
+      return `Part of this model's experts already run from system RAM, and the ${drafter} drafter's VRAM would move more of them there, which makes decoding slower than without it. Auto turned ${drafter} off for this load. Choose ${drafter} in Settings to force it.`;
     case "runtime_error":
       return `${drafter} could not start for this model, so it is running without speculative decoding. Lowering the context length or Parallel Slots can give it room.`;
     case "drafter_unloadable":
@@ -625,7 +630,9 @@ export function ChatSettingsPanel({
     const result = await applyLlamaUpdate();
     if (result.ok) {
       const reloadHint = result.reloadRequired
-        ? ` Reload your model to enable ${speculativeDrafterLabel}.`
+        ? /reloaded/i.test(result.message ?? "")
+          ? " Your model was reloaded."
+          : ` Reload your model to enable ${speculativeDrafterLabel}.`
         : "";
       toast.success(
         `llama.cpp updated to ${result.tag ?? "the latest build"}.${reloadHint}`,
@@ -669,13 +676,22 @@ export function ChatSettingsPanel({
   const activePreset = useChatRuntimeStore((s) => s.activePreset);
   const setActivePreset = useChatRuntimeStore((s) => s.setActivePreset);
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
+  const threadScopedSettingsPending = useChatRuntimeStore(
+    (s) => s.threadScopedSettingsPending,
+  );
 
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
+  const systemPromptInherited = useChatRuntimeStore(
+    (s) =>
+      systemPromptEditorOpen &&
+      !s.threadScopedSettingsPending &&
+      inheritedSystemPrompt() !== undefined,
+  );
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
   const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
-    useState<SystemPromptEditorValue | null>(null);
+    useState<SystemPromptEditorDraft | null>(null);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -1022,13 +1038,34 @@ export function ChatSettingsPanel({
     }
   }
 
+  const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
+
   function openSystemPromptEditor() {
     setSystemPromptEditorDraft(null);
+    const state = useChatRuntimeStore.getState();
+    editorContext.current = {
+      epoch: state.activeThreadEpoch,
+      checkpoint: state.params.checkpoint,
+      prompt: currentSystemPrompt,
+    };
     setSystemPromptEditorOpen(true);
   }
 
-  function saveSystemPromptEditor(value: SystemPromptEditorValue) {
-    const nextParams = { ...params, ...value };
+  async function saveSystemPromptEditor(value: SystemPromptEditorValue, clearDefault = false) {
+    const context = editorContext.current;
+    function currentParams() {
+      const state = useChatRuntimeStore.getState();
+      if (state.activeThreadEpoch !== context.epoch || state.params.checkpoint !== context.checkpoint ||
+          (state.params.systemPrompt ?? "") !== context.prompt) {
+        throw new Error("The chat or prompt changed. Reopen the editor before saving.");
+      }
+      return state.params;
+    }
+    if (clearDefault) {
+      currentParams();
+      await clearInheritedSystemPrompt(context.prompt);
+    }
+    const nextParams = { ...currentParams(), ...value };
     const nextSource = isSamePresetConfig(activePresetBaseline, nextParams)
       ? getPresetSource(activePreset)
       : "modified";
@@ -1727,11 +1764,14 @@ export function ChatSettingsPanel({
         systemPrompt={currentSystemPrompt}
         systemVariables={currentSystemVariables}
         onSave={saveSystemPromptEditor}
+        clearLabel="Clear"
+        canClearDefault={systemPromptInherited}
+        saveDisabled={!settingsHydrated || threadScopedSettingsPending}
         draft={systemPromptEditorDraft}
         onDraftChange={setSystemPromptEditorDraft}
         title="Edit System Prompt"
         description="This prompt is part of the current configuration and saves with the preset."
-        helperText="Use this for longer edits. Save writes back to the active configuration only. Insert variables with {{ env }}."
+        helperText="Changes take effect when you save. Insert variables with {{ env }}."
       />
     </>
   );

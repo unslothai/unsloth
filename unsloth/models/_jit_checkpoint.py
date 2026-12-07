@@ -13,9 +13,13 @@ next step's collectives: the job hangs and leaves a checkpoint with only the inc
 Here the timer only marks the request as pending, and every check first takes the maximum of the pending flags
 over all ranks (one int all_reduce on a CPU gloo group; every rank reaches the same checks in the same order), so
 either every rank saves at that check or none does. A single process keeps transformers' behaviour.
+
+SIGUSR1 requests the same save early: Slurm's `--signal=USR1@<seconds>` sends it ahead of the time limit.
 """
 
 import os
+import signal
+import threading
 
 import torch
 
@@ -88,6 +92,71 @@ def _patch_manager(manager):
     manager._unsloth_jit_agreement = True
 
 
+def _sigusr1_wanted():
+    return (
+        hasattr(signal, "SIGUSR1")
+        and os.environ.get("UNSLOTH_JIT_CHECKPOINT_SIGUSR1", "1").strip().lower()
+        not in ("0", "false", "no", "off")
+        and threading.current_thread() is threading.main_thread()
+    )
+
+
+def _os_sigusr1_is_default():
+    """Python reports SIG_DFL for handlers set outside it (faulthandler.register, C extensions): ask the OS."""
+    try:
+        import ctypes
+        import ctypes.util
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno = True)
+        old = ctypes.create_string_buffer(
+            512
+        )  # >= sizeof(struct sigaction); sa_handler comes first
+        if libc.sigaction(int(signal.SIGUSR1), None, old) != 0:
+            return True
+        return ctypes.c_void_p.from_buffer(old).value in (None, 0)
+    except Exception:
+        return True
+
+
+def _install_sigusr1(callback):
+    if not _sigusr1_wanted():
+        return False
+    try:
+        current = signal.getsignal(signal.SIGUSR1)
+        if current is getattr(callback, "_unsloth_sigusr1_handler", None):
+            return True
+        # Look through a leftover handler from an earlier Trainer.
+        previous = getattr(current, "_unsloth_jit_previous", current)
+        if previous is not signal.SIG_DFL:
+            return False
+        if current is signal.SIG_DFL and not _os_sigusr1_is_default():
+            return False
+
+        def _sigusr1_handler(signum, frame):
+            manager = getattr(callback, "jit_manager", None)
+            if manager is not None and not getattr(manager, "_unsloth_jit_done", False):
+                manager._enable_checkpoint()
+
+        _sigusr1_handler._unsloth_jit_previous = previous
+        signal.signal(signal.SIGUSR1, _sigusr1_handler)
+        callback._unsloth_sigusr1_handler = _sigusr1_handler
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _restore_sigusr1(callback):
+    handler = getattr(callback, "_unsloth_sigusr1_handler", None)
+    callback._unsloth_sigusr1_handler = None
+    if handler is None:
+        return
+    try:
+        if signal.getsignal(signal.SIGUSR1) is handler:
+            signal.signal(signal.SIGUSR1, handler._unsloth_jit_previous)
+    except (ValueError, OSError):
+        pass
+
+
 def _wrap_hook(callback, name):
     original = getattr(callback, name, None)
     if original is None or getattr(original, "_unsloth_jit_agreement", False):
@@ -115,10 +184,26 @@ def _wrap_train_begin(callback):
         if manager is not None:
             manager._unsloth_jit_done = False
             setattr(manager, _PENDING, False)
+        _install_sigusr1(callback)
         return original(*args, **kwargs)
 
     on_train_begin._unsloth_jit_agreement = True
     setattr(callback, "on_train_begin", on_train_begin)
+
+
+def _wrap_train_end(callback):
+    original = getattr(callback, "on_train_end", None)
+    if original is None or getattr(original, "_unsloth_jit_agreement", False):
+        return
+
+    def on_train_end(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        finally:
+            _restore_sigusr1(callback)
+
+    on_train_end._unsloth_jit_agreement = True
+    setattr(callback, "on_train_end", on_train_end)
 
 
 def install_jit_checkpoint_agreement(trainer):
@@ -144,5 +229,7 @@ def install_jit_checkpoint_agreement(trainer):
         for name in _HOOKS:
             _wrap_hook(callback, name)
         _wrap_train_begin(callback)
+        _wrap_train_end(callback)
+        _install_sigusr1(callback)
         done = True
     return done

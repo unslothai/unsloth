@@ -148,3 +148,48 @@ def test_rl_wires_the_offload_into_grpo_and_rloo():
     source = (_MODELS / "rl.py").read_text(encoding = "utf-8")
     anchor = source.index("from .ref_offload import wrap_reference_offload")
     assert 'if trainer_file in ("grpo_trainer", "rloo_trainer"):' in source[anchor - 400 : anchor]
+
+
+class _OOMOnSecondCopy(torch.Tensor):
+    def to(self, *args, **kwargs):
+        raise torch.OutOfMemoryError("injected: out of memory on parameter 2")
+
+
+def test_failed_load_rolls_back_and_scoring_retries_clean(monkeypatch):
+    torch.manual_seed(0)
+    policy, ref = torch.nn.Linear(4, 3), torch.nn.Linear(4, 3)
+    expected = ref(torch.ones(2, 4)).detach()
+    cls = _wrapped_trainer_cls()
+    monkeypatch.setattr(ref_offload, "install_reference_offload", lambda trainer: None)
+    trainer = cls(policy, ref)
+    state = ref_offload.HostResidentParameters(ref, torch.device("cpu"))
+    state.offload()
+    setattr(ref, ref_offload._STATE, state)
+    hosts = [host for _, host in state.entries]
+    good = list(state.entries)
+    state.entries = [good[0], (good[1][0], good[1][1].as_subclass(_OOMOnSecondCopy))]
+    with pytest.raises(torch.OutOfMemoryError):
+        trainer._get_per_token_logps_and_entropies(ref, torch.ones(2, 4))
+    assert not state.resident
+    for (parameter, _), host in zip(good, hosts):
+        assert parameter.data.data_ptr() == host.data_ptr()
+    assert trainer.seen == []
+    state.entries = good
+    out, _ = trainer._get_per_token_logps_and_entropies(ref, torch.ones(2, 4))
+    assert torch.equal(out, expected)
+    assert not state.resident
+    for (parameter, _), host in zip(good, hosts):
+        assert parameter.data.data_ptr() == host.data_ptr()
+
+
+def test_host_copy_asks_for_exact_pinned_blocks(monkeypatch):
+    import sys
+    import types
+
+    calls = []
+    fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    fake._maybe_enable_exact_pinned = lambda: calls.append("exact") or True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", fake)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: calls.append("pin") or self)
+    ref_offload.HostResidentParameters(torch.nn.Linear(4, 4), "cpu")
+    assert calls[0] == "exact" and calls.count("pin") == 2
