@@ -105,7 +105,7 @@ function MonitorSection({
   );
 }
 
-// Load and power stay on the accent: a busy GPU is the normal case. Only heat warns.
+// A busy GPU is the normal case: only heat warns.
 function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
   return (
@@ -151,7 +151,6 @@ const TELEMETRY_LINE_TEXT = {
   hot: "text-[#df4530] dark:text-[#ef5b40]",
 } as const;
 
-// Past MAX_CARD_SECTIONS cards a bar per reading no longer fits a screen: one line of figures per card.
 function TelemetryLine({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
   const parts = [
@@ -208,13 +207,12 @@ const MONITOR_RESIZE = {
   storageKey: FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth,
 };
 
-// The app's scales, renamed on the container so the card can multiply them without a cycle.
+// Renamed on the container so the card can multiply them without a cycle.
 const MONITOR_SCALE_BASE = {
   "--monitor-font-scale": "var(--ui-font-scale, 1)",
   "--monitor-space-scale": "var(--ui-space-scale, 1)",
 } as CSSProperties;
 
-// Every size in the card comes from these three, so the card scales as one piece.
 function monitorScaleStyle(scale: number): CSSProperties {
   return {
     "--ui-font-scale": `calc(var(--monitor-font-scale, 1) * ${scale})`,
@@ -241,7 +239,7 @@ function storeNumber(key: string, value: number | null): void {
       localStorage.setItem(key, String(value));
     }
   } catch {
-    // Storage blocked: the size still applies this session.
+    // Storage blocked.
   }
 }
 
@@ -254,7 +252,6 @@ interface ResizeGesture {
   max: number;
 }
 
-// A width from before the card scaled: keep that width, drawn at the size that fits it.
 function initialScale(): number {
   const stored = readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale);
   if (stored !== null) {
@@ -289,7 +286,7 @@ function FloatingMonitorPanel({
   const [scale, setScale] = useState(initialScale);
   const scaleRef = useRef(scale);
   const gestureRef = useRef<ResizeGesture | null>(null);
-  // One object for the hook's lifetime: it keeps the reference, so limits are updated in place.
+  // The hook keeps this reference, so limits are updated in place.
   const [resizeOptions] = useState<PanelResizeOptions>(() => ({
     ...MONITOR_RESIZE,
     defaultWidth: () => MONITOR_RESIZE.defaultWidth() * scaleRef.current,
@@ -319,7 +316,6 @@ function FloatingMonitorPanel({
     resizeOptions,
   );
 
-  // Every edge scales the card: the width the hook tracks is only how the size is chosen.
   function beginResize(event: PointerEvent<HTMLElement>, edges: ResizeEdges) {
     const monitor = monitorRef.current;
     gestureRef.current = null;
@@ -338,7 +334,6 @@ function FloatingMonitorPanel({
         min: resizeOptions.minWidth,
         max: Math.min(resizeOptions.maxWidth, room),
       };
-      // Sub-pixel rounding between the card and its content must not draw a scrollbar mid-drag.
       if (scrollRef.current) {
         scrollRef.current.style.overflowY = "hidden";
       }
@@ -346,8 +341,7 @@ function FloatingMonitorPanel({
     startResize(event, edges);
   }
 
-  // The node is scaled before the hook measures it: a frame of old limits around new content
-  // is what flashed a scrollbar.
+  // Scale the node before the hook measures it, or a scrollbar flashes.
   function moveResize(event: PointerEvent<HTMLElement>) {
     const gesture = gestureRef.current;
     const monitor = monitorRef.current;
@@ -476,7 +470,6 @@ function FloatingMonitorPanel({
   const modelsInVram = discreteVram && holdsModelsInVram(vram.cards);
   const cardLabel =
     vram.cards.length === 1 ? (vram.cards[0]?.name ?? undefined) : undefined;
-  // A card's readings sit under its name with its VRAM row, so the name shows once.
   const soloCard =
     discreteVram && vram.rows.length === 0 && vram.cards.length === 1
       ? vram.cards[0]
@@ -549,7 +542,6 @@ function FloatingMonitorPanel({
       )}
     </MeterRow>
   );
-  // Several cards: each is a row of its own, the same size as the rest.
   const cardRows = !discreteVram
     ? []
     : vram.rows.map((row, position) => {
@@ -709,7 +701,6 @@ function FloatingMonitorPanel({
               {t("floatingPanels.monitor.reconnecting")}
             </span>
           )}
-          {/* -mr-1.5: the close glyph ends where the bars do. */}
           <div className="-my-0.5 -mr-1.5 ml-auto flex shrink-0 items-center">
             <div
               data-testid="floating-monitor-drag-handle"

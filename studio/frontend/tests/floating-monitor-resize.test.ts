@@ -75,7 +75,6 @@ test("the stored width is cleared with the stored positions", () => {
 test("only a corner makes the card bigger: its scale follows its width inside fixed limits", () => {
   assert.equal(cornerScale(1, 256, 384), 1.5);
   assert.equal(cornerScale(1.5, 384, 256), 1);
-  // From the default width a corner stops where a side does: 232 px and 520 px.
   assert.equal(cornerScale(1, 256, 100), FLOATING_MONITOR_SCALE_MIN);
   assert.equal(cornerScale(1, 256, 9000), FLOATING_MONITOR_SCALE_MAX);
   assert.equal(256 * FLOATING_MONITOR_SCALE_MIN, 232);
@@ -92,7 +91,6 @@ test("every edge makes the card bigger or smaller: nothing stretches it", () => 
   assert.match(begin, /edges\.x !== 0\) \{/);
   assert.doesNotMatch(begin, /edges\.y/);
   assert.doesNotMatch(monitor, /edge: "n"|edge: "s"|minHeight: contentMinHeight/);
-  // A width stored before the card scaled keeps that width, at the size that fits it.
   assert.match(monitor, /width === null \? 1 : clampMonitorScale\(width \/ MONITOR_RESIZE\.defaultWidth\(\)\)/);
 });
 

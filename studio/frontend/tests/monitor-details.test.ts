@@ -163,7 +163,6 @@ test("swap gets a row only once it holds something, and never from a missing rea
   assert.equal(swapUsage(0.09, 8), null);
   assert.equal(swapUsage(undefined, undefined), null);
   assert.equal(swapUsage(Number.NaN, 8), null);
-  // A total that trails the usage (macOS grows its swap file) still fills the bar, not past it.
   assert.deepEqual(swapUsage(2.5, 2), { usedGb: 2.5, totalGb: 2.5, percent: 100 });
   assert.deepEqual(swapUsage(2.5, undefined), { usedGb: 2.5, totalGb: 2.5, percent: 100 });
   const monitor = readFileSync(

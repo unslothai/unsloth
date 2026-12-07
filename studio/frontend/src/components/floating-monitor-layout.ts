@@ -142,11 +142,9 @@ export function floatingMonitorConstraintStyle({
   };
 }
 
-/** A corner drag from the default width ends at the same 232 px and 520 px a side drag does. */
 export const FLOATING_MONITOR_SCALE_MIN = 232 / FLOATING_MONITOR_WIDTH;
 export const FLOATING_MONITOR_SCALE_MAX = 520 / FLOATING_MONITOR_WIDTH;
 
-/** Junk (a hand-edited or stale stored value) is the default size. */
 export function clampMonitorScale(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     return 1;
@@ -155,7 +153,6 @@ export function clampMonitorScale(value: unknown): number {
   return Math.max(FLOATING_MONITOR_SCALE_MIN, Math.min(FLOATING_MONITOR_SCALE_MAX, scale));
 }
 
-/** Only a corner makes the card bigger: its scale follows its width, so the shape is kept. */
 export function cornerScale(startScale: number, startWidth: number, width: number): number {
   return startWidth > 0 ? clampMonitorScale((startScale * width) / startWidth) : startScale;
 }

@@ -158,7 +158,6 @@ def test_cpu_percent_is_sampled_at_most_once_per_window(monkeypatch):
 
 
 def test_cpu_percent_is_the_same_from_any_worker_thread(monkeypatch):
-    """psutil.cpu_percent(None) keeps a baseline per thread, so a fresh pool worker read 0."""
     psutil = pytest.importorskip("psutil")
 
     import main

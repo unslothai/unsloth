@@ -115,10 +115,7 @@ def _prime_cpu_percent() -> None:
 
 
 def _cpu_usage_percent() -> float:
-    """Busy share since the last sample, taken at most once per window.
-
-    Not psutil.cpu_percent(None): its baseline is per thread, so a pool worker's first call reads 0.
-    """
+    """Not psutil.cpu_percent(None): its baseline is per thread, so a pool worker's first call reads 0."""
     global _cpu_percent_reading, _cpu_times_sample
 
     with _cpu_percent_lock:
@@ -147,7 +144,7 @@ _prime_cpu_percent()
 
 
 def _swap_usage_gb() -> dict[str, float]:
-    """Swap (the Windows page file included). Empty when unreadable: an absent key is not a zero."""
+    """Empty when unreadable: an absent key is not a zero."""
     try:
         import psutil
         swap = psutil.swap_memory()

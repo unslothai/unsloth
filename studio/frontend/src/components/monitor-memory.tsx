@@ -20,7 +20,7 @@ const LEVEL_FILL: Record<UsageLevel, string> = {
   hot: "bg-[#df4530] dark:bg-[#ef5b40]",
 };
 
-// Only a critical reading tints its number: under a red theme accent the bar alone cannot say it.
+// Under a red theme accent the bar alone cannot say critical, so the number does.
 const LEVEL_TEXT: Record<UsageLevel, string> = {
   ok: "text-muted-foreground",
   warm: "text-muted-foreground",
@@ -41,13 +41,11 @@ export function MeterRow({
 }: {
   label: string;
   title?: string;
-  /** One plain sentence on what the row measures, shown on hover. */
   hint?: string;
   readout: string;
-  /** null is an unknown reading and draws an empty track; leave it out for a row with no bar. */
+  /** null draws an empty track (unknown); undefined draws no bar. */
   percent?: number | null;
   level?: UsageLevel;
-  /** A thinner bar and tighter rows: GPU rows, which can be many. */
   compact?: boolean;
   children?: ReactNode;
   footer?: ReactNode;
@@ -125,7 +123,6 @@ export function MemoryShareBar({
 }: {
   segments: MemorySegment[];
   noModels?: boolean;
-  /** "list" gives each slice its own line, sizes in one column: for a narrow card. */
   legend?: "inline" | "list";
 }) {
   const t = useT();

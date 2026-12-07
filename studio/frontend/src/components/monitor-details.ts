@@ -82,7 +82,6 @@ export function gpuTelemetryRows(
   return [...gpuTelemetryByDevice(devices, metrics).values()];
 }
 
-/** Keyed by the device object, so a filtered card list finds its own row and never a neighbour's. */
 export function gpuTelemetryByDevice(
   devices: readonly GpuDevice[],
   metrics: ReadonlySet<MonitorDetailMetric>,
@@ -97,7 +96,6 @@ export function gpuTelemetryByDevice(
 
 export type UsageLevel = "ok" | "warm" | "hot";
 
-/** For a pool that can run out (RAM, VRAM). Load and power are not capacity and take no level. */
 export function usageLevel(percent: number): UsageLevel {
   if (percent >= 90) {
     return "hot";
@@ -117,15 +115,13 @@ export function formatGiB(value: number): string {
   return `${gibFigure(value)} GiB`;
 }
 
-/** "11.2 / 12.0 GiB". A null reading is unknown, not zero. */
 export function formatGiBUsage(usedGb: number | null, totalGb: number): string {
   return `${usedGb === null ? "--" : gibFigure(usedGb)} / ${formatGiB(totalGb)}`;
 }
 
-// Most hosts keep a few stale pages swapped out; that is not memory pressure worth a row.
+// Most hosts keep a few stale pages swapped out: not worth a row.
 const SWAP_ROW_MIN_GB = 0.1;
 
-/** null hides the row: no reading (older backend, unreadable) or next to nothing swapped. */
 export function swapUsage(
   usedGb: number | null | undefined,
   totalGb: number | null | undefined,
@@ -133,7 +129,7 @@ export function swapUsage(
   if (typeof usedGb !== "number" || !Number.isFinite(usedGb) || usedGb < SWAP_ROW_MIN_GB) {
     return null;
   }
-  // macOS grows its swap file on demand, so a total can trail the usage it was read beside.
+  // macOS grows its swap file on demand, so a total can trail the usage.
   const total =
     typeof totalGb === "number" && Number.isFinite(totalGb) && totalGb > usedGb
       ? totalGb
