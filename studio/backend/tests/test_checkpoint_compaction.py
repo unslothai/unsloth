@@ -617,6 +617,45 @@ def test_previous_plain_exchange_is_not_partially_kept(reason):
         assert fitted[1:] == [followup]
 
 
+def test_a_growing_epoch_starts_anew_rather_than_replay_without_its_instructions():
+    from core.inference import llama_cpp
+
+    messages = _thread()
+    fitted, _ = _fit(messages)
+    depth = llama_cpp._boundary_metadata(fitted, messages)["boundary_messages"]
+    reports = []
+    while not reports or not reports[-1]["checkpoint_started"]:
+        messages += [
+            {"role": "assistant", "content": f"Reply {len(reports)}. " + "y" * 300},
+            {"role": "user", "content": f"Next {len(reports)}."},
+        ]
+        reports.append(_fit(messages, sticky_dropped = depth)[1])
+
+    assert len(reports) > 2 and all(report["carried_forward_chars"] for report in reports)
+
+
+def test_an_inline_recalled_followup_restates_the_turn_before_it():
+    from core.inference import llama_cpp
+
+    branch = [
+        *_thread()[:-1],
+        {"role": "user", "content": "continue"},
+        {"role": "assistant", "content": "Part 1: build."},
+        {"role": "user", "content": "continue"},
+        {"role": "assistant", "content": "Part 2: deploy."},
+        {"role": "user", "content": "continue"},
+    ]
+    recalled = llama_cpp._prefix_user_text(
+        branch[-1], "<recalled_conversation>\n</recalled_conversation>\n\n"
+    )
+
+    fitted, report = _fit(
+        [*branch[:-1], recalled], checkpoint_source = branch, protected_message_ids = {id(recalled)}
+    )
+
+    assert report["kept_turns"] == 1 and fitted[-3:] == [branch[-3], branch[-2], recalled]
+
+
 def test_a_reset_later_in_a_tool_loop_restates_the_previous_plain_turn():
     """A later reset in a tool loop must not read the loop's own notice as the newest user turn."""
     from core.inference.tool_loop_controller import append_deferred_nudges
@@ -3762,6 +3801,27 @@ def test_checkpoint_keeps_a_recent_screenshot_and_replays_it_with_the_saved_boun
     assert image in replayed
     assert older not in replayed
     assert replayed[-1] is next_user
+
+
+def test_a_picture_sent_without_its_own_answer_is_restated():
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The diagram.", payload = 2)
+    messages = [
+        _thread()[0],
+        image,
+        {"role": "user", "content": "Also here are the logs."},
+        {"role": "assistant", "content": "Got the logs."},
+        *_thread()[1:-1],
+        {"role": "user", "content": "Compare the logs with the diagram."},
+    ]
+
+    fitted, truncation = _fit(
+        messages, count_tokens = lambda rows: count(messages_with_priced_images(rows, lambda _: 35))
+    )
+
+    assert truncation["checkpoint_started"] and image in fitted
+    assert [m["role"] for m in fitted] == ["system", "user", "assistant", "user"]
 
 
 def test_an_oversized_previous_reply_does_not_cost_the_screenshot_its_recap():

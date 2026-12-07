@@ -378,11 +378,13 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
     if target is None:
         return users[-1] if users and not source else None
     for index in reversed(users):
-        if messages[index] is target or messages[index] == target:
+        if messages[index] is target:
             return index
-    text = _text_of(target).strip()
+    # Newest first: an earlier turn may say the same thing ("continue").
+    text = _text_of(target)
     for index in reversed(users):
-        if text and text in _text_of(messages[index]):
+        message = messages[index]
+        if message == target or (text.strip() and _text_of(message).endswith("\n" + text)):
             return index
     return None
 
@@ -466,9 +468,14 @@ def _recap_turns(
             continue
         end = starts[position + 1] if position + 1 < len(starts) else edge
         span = _completed_turn(messages, end)
-        if span is not None and span[0] == start and span != previous and usable(span):
+        if span is None or span[0] != start:
+            # No text answer of its own: the picture alone.
+            span = (start,)
+        if previous is not None and start in previous:
+            break
+        if usable(span):
             turns.append(span)
-        break
+            break
     return turns
 
 
@@ -618,6 +625,17 @@ def fit_checkpoint_context(
                 settled = (candidate, candidate_block, candidate_tokens, len(chosen))
         return settled
 
+    def _began_without_block(kept: list[dict], block: str) -> bool:
+        """Whether X beside the epoch's first turn already overflowed, so the epoch began without it."""
+        first = next((message for message in kept if message.get("role") == "user"), None)
+        if first is None:
+            return True
+        opening = [m for m in kept if m.get("role") in ("system", "developer")] + [first]
+        try:
+            return count_tokens(_append_to_system(opening, block)) > prompt_target
+        except (RuntimeError, ValueError):
+            return True
+
     # Replay the epoch in force, only when the prompt does not already fit; else each resend resets.
     fitted = list(messages)
     dropped = 0
@@ -638,8 +656,13 @@ def fit_checkpoint_context(
         projected, block, current_tokens, turns = messages, "", initial_tokens, 0
     else:
         projected, block, current_tokens, turns = _settle(fitted, prompt_target, restate = restate)
-        if dropped and block and current_tokens > prompt_target:
-            # Restatements give way before the epoch does: only the turns since it began start a new one.
+        if (
+            dropped
+            and block
+            and current_tokens > prompt_target
+            and _began_without_block(fitted, block)
+        ):
+            # Else X outranks the epoch in force: a new one starts below and carries it.
             bare = _settle(fitted, prompt_target, restate = restate, with_block = False)
             if bare[2] <= prompt_target:
                 projected, block, current_tokens, turns = bare
