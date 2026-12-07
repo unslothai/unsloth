@@ -89,7 +89,7 @@ def _kernel() -> Any:
     _div = libdevice.div_rn
     _add = libdevice.add_rn
 
-    # enable_fp_fusion=False is not enough: Triton 3.6's ptxas contracts the RoPE into FFMA on sm_100 / sm_120.
+    # enable_fp_fusion=False is not enough: Triton 3.6's ptxas contracts the RoPE into FFMA on sm_120.
     @triton.jit
     def _mul_rn(a, b):
         return tl.inline_asm_elementwise(

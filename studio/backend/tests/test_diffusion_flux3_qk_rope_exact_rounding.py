@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """FLUX.3 Q / K kernel RoPE: inline ``mul.rn`` / ``add.rn`` on NVIDIA (ptxas contracts the plain ops into FFMA on
-sm_100 / sm_120 with Triton 3.6 despite ``enable_fp_fusion=False``), plain ops on ROCm and the interpreter. CPU only."""
+sm_120 with Triton 3.6 despite ``enable_fp_fusion=False``), plain ops on ROCm and the interpreter. CPU only."""
 
 from __future__ import annotations
 
