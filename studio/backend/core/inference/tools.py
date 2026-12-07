@@ -24619,6 +24619,9 @@ def _drain_process_output(
     reader.start()
     started_at = time.monotonic()
     timed_out = False
+    # Set when the leader ended while a handoff was being decided: the window is gone, so the rest
+    # of the read is bounded by the grace and busy caps alone.
+    exited_late = False
     try:
         _wait_process(proc, timeout)
     except subprocess.TimeoutExpired:
@@ -24645,6 +24648,7 @@ def _drain_process_output(
             # a timeout. The window has passed, so only the grace and busy caps bound the read.
             timed_out = False
             timeout = None
+            exited_late = True
             # Not stopped, so no "not moved to the background" note either.
             handoff.declined = "exited"
     if timed_out:
@@ -24681,8 +24685,11 @@ def _drain_process_output(
                 timed_out = True
                 _killpg_captured(pgid)
                 break
+            if give_up and exited_late:
+                # Something outside the group still holds stdout; stop waiting for it.
+                break
             reader.join(timeout = 0.25)
-    reader.join(timeout = 5)
+    reader.join(timeout = 0.5 if exited_late else 5)
     output = "".join(chunks) + "".join(tail)
     if background_stopped:
         output += ("\n" if output and not output.endswith("\n") else "") + _BACKGROUND_STOPPED_NOTE

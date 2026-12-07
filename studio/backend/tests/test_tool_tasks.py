@@ -754,3 +754,32 @@ def test_a_duplicate_refusal_in_a_full_chat_is_the_task_id(thread_id):
         again, _ = _run("python", {"code": code}, thread_id, timeout = 1, result_budget_tokens = budget)
         assert label in again
         assert again == label or _fits(again, budget), (budget, again)
+
+
+@posix_only
+def test_a_detached_helper_holding_stdout_does_not_hold_the_reply(thread_id, monkeypatch, tmp_path):
+    """The leader exits during the handoff decision; a helper in its own session keeps stdout."""
+    from core.inference import tools
+
+    measure = tools._model_text_fits
+
+    def slow_measure(text):
+        time.sleep(1.5)
+        return measure(text)
+
+    monkeypatch.setattr(tools, "_model_text_fits", slow_measure)
+    pidfile = tmp_path / "helper.pid"
+    command = (
+        f"sleep 1.2; setsid sh -c 'echo $$ > {pidfile}; exec sleep 40' & "
+        "sleep 0.2; echo finished; exit 7"
+    )
+    try:
+        result, elapsed = _run("terminal", {"command": command}, thread_id, timeout = 1)
+        assert result.strip() == "Exit code 7:\nfinished", result
+        assert elapsed < 20, elapsed  # bounded by the drain caps, not by the helper's 40 s
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), 9)
+            except (ProcessLookupError, ValueError):
+                pass
