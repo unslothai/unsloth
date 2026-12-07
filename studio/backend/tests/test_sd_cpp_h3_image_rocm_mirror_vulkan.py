@@ -276,13 +276,10 @@ def test_only_a_rocm_request_is_redirected(amd_host, accelerator):
     assert sd_backend.image_family_install_accelerator(accelerator, _h3i()) == accelerator
 
 
-def test_h3_video_on_linux_rocm_is_unchanged(amd_host):
-    amd_host("Linux")
-    assert sd_backend.h3_install_accelerator("rocm") == "rocm"
-
-
-def test_the_kill_switch_also_keeps_windows_h3_video_on_rocm(amd_host, monkeypatch):
-    amd_host("Windows")
+@pytest.mark.parametrize("system", ["Windows", "Linux"])
+def test_the_kill_switch_also_keeps_h3_video_on_rocm(amd_host, monkeypatch, system):
+    """H3 video takes the mirror's Vulkan build on Linux ROCm too; one switch turns both routes off."""
+    amd_host(system)
     monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)
     assert sd_backend.h3_install_accelerator("rocm") == "vulkan"
     monkeypatch.setenv("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "0")
