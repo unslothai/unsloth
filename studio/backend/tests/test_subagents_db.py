@@ -289,3 +289,22 @@ def test_deleting_a_chat_deletes_its_subagent_rows():
     assert db.get_subagent("sa_2") is not None
     studio_db.clear_chat_history()
     assert db.get_subagent("sa_2") is None
+
+
+def test_live_runs_of_a_deleted_chat_are_hidden(client, fake_live):
+    fake_live.runs["sa_1"] = record("sa_1", transcript = [])
+    studio_db.upsert_chat_thread(
+        {
+            "id": "parent-1",
+            "title": "p",
+            "modelType": "base",
+            "modelId": "",
+            "createdAt": 1,
+            "updatedAt": 1,
+        }
+    )
+    assert client.get("/api/subagents/sa_1").status_code == 200
+    studio_db.delete_chat_threads(["parent-1"])
+    body = client.get("/api/subagents", params = {"parent_thread_id": "parent-1"}).json()
+    assert body["subagents"] == []
+    assert client.get("/api/subagents/sa_1").status_code == 404

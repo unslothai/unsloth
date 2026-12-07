@@ -10,6 +10,7 @@ import os
 import threading
 import time
 import uuid
+from urllib.parse import quote
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -83,6 +84,8 @@ SUBAGENT_SYSTEM_PROMPT = (
     "Do not ask follow-up questions. Today's date is {today}."
 )
 
+# encodeURIComponent leaves these unescaped.
+SAFE_URI_COMPONENT = "-_.!~*'()"
 _MAX_RESULT_CHARS = 24_000
 _PREVIEW_CHARS = 600
 _TRANSCRIPT_RESULT_CHARS = 4_000
@@ -660,6 +663,13 @@ def _save_child_chat(record: dict[str, Any], provider: Optional[dict[str, Any]])
         ):
             return
         thread_id = record["childThreadId"]
+        model = record.get("model") or ""
+        # The picker's checkpoint for a connection model (buildExternalModelId in external-providers.ts).
+        model_id = (
+            f"external::{provider['id']}::{quote(model, safe = SAFE_URI_COMPONENT)}"
+            if provider and provider.get("id") and model
+            else model
+        )
         started_at = int(record["startedAt"])
         finished_at = max(int(record.get("finishedAt") or started_at), started_at + 1)
         project_id = None
@@ -671,7 +681,7 @@ def _save_child_chat(record: dict[str, Any], provider: Optional[dict[str, Any]])
                 "id": thread_id,
                 "title": f"Subagent · {record['description']}",
                 "modelType": "base",
-                "modelId": record.get("model") or "",
+                "modelId": model_id,
                 "createdAt": started_at,
                 "updatedAt": finished_at,
                 "projectId": project_id,
@@ -707,7 +717,7 @@ def _save_child_chat(record: dict[str, Any], provider: Optional[dict[str, Any]])
         if not parts:
             parts.append({"type": "text", "text": "(no output)"})
         details: dict[str, Any] = {
-            "modelId": record.get("model") or "",
+            "modelId": model_id,
             "modelLabel": record.get("model") or "",
             "responseModelId": record.get("model") or "",
             "startedAt": started_at,

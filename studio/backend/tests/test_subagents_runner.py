@@ -943,3 +943,18 @@ def test_a_child_finishing_after_its_chat_was_deleted_leaves_nothing_behind(exec
     (run,) = sa._runs.values()
     assert subagents_db.get_subagent(run.record["id"]) is None
     assert studio_db.get_chat_thread(run.record["childThreadId"]) is None
+
+
+def test_saved_child_chat_uses_the_connection_checkpoint(executed):
+    parent = ScriptedTransport(
+        [
+            _tool_turn(("p1", "spawn_subagent", _spawn_args("Remote", "x", model = "openai/gpt 5"))),
+            _answer_turn("ok"),
+        ]
+    )
+    spawner = _spawner(lambda model: AnsweringTransport())
+    spawner.provider = {"id": "conn-1", "display_name": "Router", "provider_type": "openrouter"}
+    _drive(parent, spawner)
+    record = _records()["Remote"]
+    thread = studio_db.get_chat_thread(record["childThreadId"])
+    assert thread["modelId"] == "external::conn-1::openai%2Fgpt%205"

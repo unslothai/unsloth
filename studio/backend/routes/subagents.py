@@ -25,6 +25,14 @@ def _live():
     return live
 
 
+def _deleted(record: dict) -> bool:
+    """Deleted with its chat; the live registry keeps finished runs a while after."""
+    return any(
+        record.get(key) and studio_db.is_chat_thread_deleted(record[key])
+        for key in ("parentThreadId", "childThreadId")
+    )
+
+
 def _sort_key(record: dict) -> int:
     return record.get("startedAt") or 0
 
@@ -69,7 +77,8 @@ def list_subagents(
         for record in stored
     }
     for record in live_rows:
-        merged[record["id"]] = record
+        if not _deleted(record):
+            merged[record["id"]] = record
     return {"subagents": sorted(merged.values(), key = _sort_key)}
 
 
@@ -79,6 +88,8 @@ def get_subagent(subagent_id: str, current_subject: str = Depends(get_current_su
     live = _live()
     if live is not None:
         record = live.live_subagent(subagent_id)
+        if record is not None and _deleted(record):
+            raise HTTPException(status_code = 404, detail = _NOT_FOUND)
     if record is None:
         record = db.get_subagent(subagent_id)
         if record is not None and live is not None:
