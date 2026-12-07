@@ -65,8 +65,7 @@ class Strata(ServerEngine):
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
 
-    @staticmethod
-    def full_install_reason() -> str | None:
+    def install_reason(self) -> str | None:
         from importlib.util import find_spec
 
         from utils.hardware.hardware import _installed_without_torch
@@ -74,9 +73,6 @@ class Strata(ServerEngine):
         if _installed_without_torch() or find_spec("torch") is None:
             return FULL_INSTALL_REQUIRED
         return None
-
-    def support_reason(self, gpu_platform):
-        return super().support_reason(gpu_platform) or self.full_install_reason()
 
     def install(self, env_path, run, progress):
         feed = f"{_RELEASES}/v{self.version}"

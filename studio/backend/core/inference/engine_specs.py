@@ -64,6 +64,9 @@ class ServerEngine:
             return f"{self.name} requires a supported {vendor} GPU."
         return None
 
+    def install_reason(self) -> Optional[str]:
+        return None
+
     def install(
         self, env_path: Path, run: Callable[..., str], progress: Callable[..., None]
     ) -> None:

@@ -748,12 +748,15 @@ def support_reason(
         server = SERVER_ENGINES[engine]
         gpu = gpu_platform()
         reason = server.support_reason(gpu)
-        if reason or gpu != "cuda":
+        if reason:
             return reason
-        rows = _driver_rows(gpu_id, wait = wait)
-        if rows is _PENDING:
-            return "Checking for a supported NVIDIA GPU."
-        return None if rows else f"{server.name} requires an NVIDIA GPU."
+        if gpu == "cuda":
+            rows = _driver_rows(gpu_id, wait = wait)
+            if rows is _PENDING:
+                return "Checking for a supported NVIDIA GPU."
+            if not rows:
+                return f"{server.name} requires an NVIDIA GPU."
+        return server.install_reason()
     if wsl_host.active():
         # WSL itself is not a prerequisite: installing the engine sets it up.
         reason = wsl_host.support_reason()
