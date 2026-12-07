@@ -26,6 +26,7 @@ from .triton_closure_globals import publishes_closure_globals
 
 QK_ROPE_ENV = "UNSLOTH_H3_QK_ROPE"
 QK_ROPE_MODE_ENV = "UNSLOTH_H3_QK_ROPE_MODE"
+QK_ROPE_BATCHED_ENV = "UNSLOTH_H3_QK_ROPE_BATCHED"
 _OP = "unsloth_h3::qk_norm_rope"
 MODES = ("fused", "rope")
 ROUNDING_EAGER = "eager"
@@ -36,11 +37,22 @@ _OP_ONCE = "unsloth_h3::qk_norm_rope_once"
 
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
+_BATCH_VERDICTS: dict = {}
 STATS = {"fused": 0, "rope": 0, "stock": 0, "once_fused": 0, "once_rope": 0, "once_stock": 0}
 
 
 def qk_rope_enabled() -> bool:
     return (os.environ.get(QK_ROPE_ENV) or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def qk_rope_batched_enabled() -> bool:
+    """One launch for a ``B > 1`` batch (where its own device check passed); ``0`` keeps one launch per row."""
+    return (os.environ.get(QK_ROPE_BATCHED_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def video_qk_rope_rounding() -> str:
@@ -158,12 +170,14 @@ def _kernel() -> Any:
         stride_h,
         cos_stride,
         eps,
+        stride_b,
         D: tl.constexpr,  # head dim
         HALF: tl.constexpr,  # rotary dim // 2
         ROWS: tl.constexpr,  # (token, head) rows per program
         NORM: tl.constexpr,  # False: x is already normed (the stock norm ran), rotate only
         G: tl.constexpr,  # warps of torch's row kernel that hold data: max(1, D // 128)
         ONCE: tl.constexpr,  # True: the reference kernel's float32 fma rotation, one rounding
+        BATCHED: tl.constexpr,  # True: grid axis 1 is the batch row (x at stride_b, out packed); False: batch 1
     ):
         odt = out_ptr.dtype.element_ty
         pid = tl.program_id(0).to(tl.int64)
@@ -174,6 +188,11 @@ def _kernel() -> Any:
         cols = tl.arange(0, D)
         partner = tl.where(cols < HALF, cols + HALF, tl.where(cols < 2 * HALF, cols - HALF, cols))
         base = s * stride_s + h * stride_h
+        if BATCHED:
+            # one batch row per grid row: the same (token, head) row math, only the base pointers move
+            bid = tl.program_id(1).to(tl.int64)
+            x_ptr += bid * stride_b
+            out_ptr += bid * n_rows * D
         mask = row_ok[:, None]
         x = tl.load(x_ptr + base[:, None] + cols[None, :], mask = mask, other = 0.0).to(tl.float32)
         xpart = tl.load(x_ptr + base[:, None] + partner[None, :], mask = mask, other = 0.0).to(
@@ -262,17 +281,19 @@ def _launch(
     norm: bool = True,
     rounding: str = ROUNDING_EAGER,
 ) -> Any:
-    """One launch: ``norm=True`` the fused form on raw ``x``, ``norm=False`` the rotation of an already-normed ``x``."""
+    """One launch: ``norm=True`` the fused form on raw ``x``, ``norm=False`` the rotation of an already-normed ``x``.
+    A batch of ``B > 1`` rows is one launch too (grid axis 1, one packed output); batch 1 compiles as before."""
     import torch
 
-    _, seq, heads, dim = x.shape
+    batch, seq, heads, dim = x.shape
     half = cos.shape[-1] // 2
-    out = torch.empty((1, seq, heads, dim), device = x.device, dtype = x.dtype)
+    out = torch.empty((batch, seq, heads, dim), device = x.device, dtype = x.dtype)
     cos = cos.contiguous()
     sin = sin.contiguous()
     rows = seq * heads
     block = int(rows_per_program or _ROWS)
-    grid = (triton_cdiv(rows, block),)
+    batched = batch > 1
+    grid = (triton_cdiv(rows, block), batch) if batched else (triton_cdiv(rows, block),)
     with torch.cuda.device(x.device):
         _kernel()[grid](
             x,
@@ -286,12 +307,14 @@ def _launch(
             x.stride(2),
             cos.stride(0),
             float(eps),
+            x.stride(0) if batched else 0,
             D = dim,
             HALF = half,
             ROWS = block,
             NORM = bool(norm),
             G = max(1, dim // 128),
             ONCE = rounding == ROUNDING_ONCE,
+            BATCHED = batched,
             num_warps = int(warps or _WARPS),
         )
     return out
@@ -485,6 +508,103 @@ def verdict(
     return _VERDICTS[key]
 
 
+def _batch_probe_inputs(device: Any, dtype: Any, dim: int, rot: int, seed: int) -> list:
+    """``_probe_inputs`` stacked three rows deep (a strided q/k/v slice and a contiguous tensor), rows scaled apart."""
+    import torch
+
+    out = []
+    for x, w, cos, sin, eps in _probe_inputs("cpu", torch.float32, dim, rot, seed):
+        seq, heads = int(x.shape[1]), int(x.shape[2])
+        rows = torch.cat((x, x.flip(1) * 1e-2, -x * 7))
+        cap = torch.finfo(dtype).max / 8
+        rows.clamp_(-cap, cap)
+        if x.is_contiguous():
+            xb = rows.to(dtype).to(device)
+        else:
+            qkv = torch.zeros(3, seq, 3 * heads * dim)
+            qkv[..., : heads * dim] = rows.flatten(-2)
+            xb = qkv.to(dtype).to(device)[..., : heads * dim].unflatten(-1, (heads, dim))
+        out.append((xb, w.to(dtype).to(device), cos.to(device), sin.to(device), eps))
+    return out
+
+
+def _check_batch(device: Any, dtype: Any, dim: int, rot: int, form: str, rounding: str) -> bool:
+    """``form`` on a whole batch in one launch equals its per-row launches (today's batched output), every row."""
+    import torch
+
+    ran = 0
+    try:
+        for seed in (31, 32):
+            for x, w, cos, sin, eps in _batch_probe_inputs(device, dtype, dim, rot, seed):
+                if form == "fused" and not (x.stride(0) % 16 == 0 and _fused_row_path(x[:1], w)):
+                    continue
+                rows = torch.cat(
+                    [
+                        _run_form(form, x[i : i + 1], w, cos, sin, eps, rounding)
+                        for i in range(x.shape[0])
+                    ]
+                )
+                if not torch.equal(_run_form(form, x, w, cos, sin, eps, rounding), rows):
+                    return False
+                ran += 1
+    except torch.OutOfMemoryError:
+        raise
+    except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the per-row launches
+        return False
+    return ran > 0
+
+
+def batch_verdict(
+    x: Any,
+    rot: int,
+    form: str,
+    rounding: str = ROUNDING_EAGER,
+) -> Optional[bool]:
+    """``_check_batch`` cached per (device, dtype, head dim, rotary dim, rounding, form): the batch-1 verdict proves
+    only batch-1 launches. None while capturing a CUDA graph before it ran."""
+    import torch
+
+    index = x.device.index if x.device.index is not None else torch.cuda.current_device()
+    key = (index, x.dtype, int(x.shape[-1]), int(rot), rounding, form)
+    found = _BATCH_VERDICTS.get(key)
+    if found is not None:
+        return found
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return None
+    with _LOCK:
+        if key not in _BATCH_VERDICTS:
+            with torch.cuda.device(x.device):
+                _BATCH_VERDICTS[key] = _check_batch(
+                    x.device, x.dtype, int(x.shape[-1]), int(rot), form, rounding
+                )
+    return _BATCH_VERDICTS[key]
+
+
+def _batch_mode(
+    x: Any,
+    weight: Any,
+    cos: Any,
+    rounding: str = ROUNDING_EAGER,
+) -> Optional[str]:
+    """The form every row of a ``B > 1`` batch takes on its own, when one launch over the batch is proven to equal
+    those per-row launches; None keeps the per-row loop. A batch stride that is not a multiple of 16 elements could
+    give rows different alignments (so different forms): per row."""
+    if not qk_rope_batched_enabled() or x.dim() != 4 or x.stride(0) % 16:
+        return None
+    mode = _mode(x[:1], weight, cos, rounding)
+    if mode is None:
+        return None
+    try:
+        proven = batch_verdict(x, int(cos.shape[-1]), mode, rounding)
+    except Exception as exc:  # noqa: BLE001 -- the check cannot run here: per-row launches
+        import torch
+        if isinstance(exc, torch.OutOfMemoryError):
+            raise
+        return None
+    return mode if proven else None
+
+
 def _mode(
     x: Any,
     weight: Any,
@@ -505,6 +625,30 @@ def _mode(
     return None
 
 
+def _launch_form(
+    mode: str, x: Any, weight: Any, cos: Any, sin: Any, eps: float, rounding: str
+) -> Any:
+    """``mode``'s launch on ``x``; None when it fails (the caller keeps the slower exact path)."""
+    import torch
+    try:
+        if mode == "fused":
+            return _launch(x, weight, cos, sin, eps, rounding = rounding)
+        import torch.nn.functional as F
+        return _launch(
+            F.rms_norm(x, (x.shape[-1],), weight, eps),
+            weight,
+            cos,
+            sin,
+            eps,
+            norm = False,
+            rounding = rounding,
+        )
+    except torch.OutOfMemoryError:
+        raise
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def qk_norm_rope_impl(
     x: Any,
     weight: Any,
@@ -516,7 +660,14 @@ def qk_norm_rope_impl(
     """The exact Triton form the device check passed, the unfused math elsewhere."""
     import torch
 
-    # the kernel takes one batch row: a batched forward runs it per row instead of the unfused math
+    # a batch: one launch where its device check passed, else the kernel per row (never the unfused math there)
+    if x.dim() == 4 and x.shape[0] > 1:
+        mode = _batch_mode(x, weight, cos, rounding)
+        if mode is not None:
+            out = _launch_form(mode, x, weight, cos, sin, eps, rounding)
+            if out is not None:
+                STATS[("once_" if rounding == ROUNDING_ONCE else "") + mode] += int(x.shape[0])
+                return out
     if x.dim() == 4 and x.shape[0] > 1 and _mode(x[:1], weight, cos, rounding) is not None:
         return torch.cat(
             [

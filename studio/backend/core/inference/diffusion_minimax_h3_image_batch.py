@@ -250,19 +250,41 @@ def _flat(x: Any) -> Any:
     return x.reshape(1, b * s, x.shape[-1])
 
 
+_REPEATED = "_unsloth_h3_repeated"
+
+
+def repeated_index(idx: Any, b: int) -> Any:
+    """``idx.repeat(b)``, built once per AdaLN index tensor (one per step: every block reads the same one) and kept on
+    it; rebuilt when the index is written in place. Under torch.compile: the plain repeat."""
+    from .video_minimax_h3_rowmod import _tracing
+
+    if _tracing():
+        return idx.repeat(b)
+    held = getattr(idx, _REPEATED, None)
+    version = idx._version
+    if held is not None and held[0] == version and held[1] == b:
+        return held[2]
+    out = idx.repeat(b)
+    try:
+        setattr(idx, _REPEATED, (version, b, out))
+    except (AttributeError, TypeError):
+        pass
+    return out
+
+
 def batched_modulate(rowmod: Any, x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     """``rowmod.modulate`` over ``(B, S, D)`` flattened to ``(1, B*S, D)`` (AdaLN index repeated) for the batch-1 kernel."""
     b = int(x.shape[0])
     if b == 1 or x.dim() != 3:
         return rowmod.modulate(x, scale, shift, idx)
-    return rowmod.modulate(_flat(x), scale, shift, idx.repeat(b)).view(x.shape)
+    return rowmod.modulate(_flat(x), scale, shift, repeated_index(idx, b)).view(x.shape)
 
 
 def batched_gated_residual(rowmod: Any, residual: Any, gate: Any, out: Any, idx: Any) -> Any:
     b = int(residual.shape[0])
     if b == 1 or residual.dim() != 3 or out.shape != residual.shape:
         return rowmod.gated_residual(residual, gate, out, idx)
-    return rowmod.gated_residual(_flat(residual), gate, _flat(out), idx.repeat(b)).view(
+    return rowmod.gated_residual(_flat(residual), gate, _flat(out), repeated_index(idx, b)).view(
         residual.shape
     )
 
