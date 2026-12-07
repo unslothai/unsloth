@@ -94,6 +94,16 @@ def test_settings_shows_the_card_on_a_no_torch_rocm_install(chat_only_rocm_host,
     assert card["vram_used_gb"] is None
 
 
+def test_settings_polls_reuse_one_listing(chat_only_rocm_host, monkeypatch):
+    import utils.hardware.hardware as hw
+
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    assert hw.get_cross_vendor_inference_gpu_info()["devices"]
+    assert hw.get_cross_vendor_inference_gpu_info()["devices"]
+    assert chat_only_rocm_host["calls"] == [BINARY]
+
+
 def test_the_inventory_is_cached_between_display_polls(chat_only_rocm_host):
     from utils.hardware import gpu_query
     with gpu_query.display_reads():

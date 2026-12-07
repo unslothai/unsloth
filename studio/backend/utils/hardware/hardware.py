@@ -7964,7 +7964,7 @@ def _hip_llama_inference_gpu_info() -> Optional[Dict[str, Any]]:
     from its own --list-devices; None when that inventory does not apply."""
     try:
         from core.inference.llama_cpp import LlamaCppBackend
-        rows = LlamaCppBackend.hip_device_inventory()
+        rows = LlamaCppBackend.hip_device_inventory(display = True)
     except Exception as e:
         logger.debug("ROCm llama.cpp device query failed: %s", e)
         return None

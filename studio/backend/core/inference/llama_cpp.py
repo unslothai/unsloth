@@ -17774,7 +17774,7 @@ class LlamaCppBackend:
         return [(r["index"], r["free_mib"], r["total_mib"]) for r in rows]
 
     @staticmethod
-    def hip_device_inventory(binary: Optional[str] = None) -> list[dict]:
+    def hip_device_inventory(binary: Optional[str] = None, *, display: bool = False) -> list[dict]:
         """Discrete ROCm cards a HIP llama.cpp build enumerates itself (``--list-devices``), for a
         host where no ROCm PyTorch can: a chat-only (no-torch) Windows install runs llama-server on
         the bundled HIP runtime, but the amd-smi and torch arms both need ROCm torch, so the load was
@@ -17806,7 +17806,13 @@ class LlamaCppBackend:
         from utils import gpu_memory_events
         from utils.hardware import gpu_query
 
-        use_cache = gpu_query.display_cache_allowed() and not _load_probe_memo_armed()
+        # Placement and settle reads always spawn; ``display`` is the Settings inventory, polled
+        # outside display_reads().
+        use_cache = (
+            (display or gpu_query.display_cache_allowed())
+            and not gpu_query.fresh_reads_active()
+            and not _load_probe_memo_armed()
+        )
         generation = gpu_memory_events.generation()
         if use_cache:
             with _hip_inventory_lock:
