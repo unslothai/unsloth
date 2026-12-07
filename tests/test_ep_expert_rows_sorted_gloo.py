@@ -143,7 +143,6 @@ def test_ep_expert_rows_chunks_are_expert_sorted_and_match_one_call():
         assert chunked["grads"].keys() == one["grads"].keys()
         for name, g in one["grads"].items():
             torch.testing.assert_close(chunked["grads"][name], g, rtol = 1e-4, atol = 1e-6, msg = name)
-        # Each chunk holds a run of local experts, so all chunks together read far fewer than C * E_local.
         chunks, per_rank = res["chunks"], res["per_rank"]
         assert len(chunks) >= 4, (rank, len(chunks))
         for ids in chunks:
