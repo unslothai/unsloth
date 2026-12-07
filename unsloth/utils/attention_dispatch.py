@@ -1574,6 +1574,15 @@ _PACKED_EFFICIENT_OK = {}
 _PACKED_EFFICIENT_LENGTHS = (5, 37, 22)
 _EFFICIENT_OPS = None
 
+
+def _expand_kv(x, groups):
+    """(1, T, H_kv, D) -> contiguous (1, T, H_kv * groups, D): query head i reads kv head i // groups."""
+    if groups == 1:
+        return x
+    b, t, h, d = x.shape
+    return x.unsqueeze(3).expand(b, t, h, groups, d).reshape(b, t, h * groups, d)
+
+
 if (
     hasattr(torch, "library")
     and hasattr(torch.library, "custom_op")
@@ -1591,10 +1600,11 @@ if (
             scale: float,
             compute_lse: bool,
         ) -> Tuple[Tensor, Tensor]:
+            groups = query.shape[2] // key.shape[2]
             out, lse = torch.ops.aten._efficient_attention_forward(
                 query,
-                key,
-                value,
+                _expand_kv(key, groups),
+                _expand_kv(value, groups),
                 None,
                 cu_seqlens,
                 cu_seqlens,
@@ -1634,11 +1644,12 @@ if (
         ) -> Tuple[Tensor, Tensor, Tensor]:
             # No dropout: the philox seed / offset are never read.
             seed = torch.zeros((), dtype = torch.int64)
+            groups = query.shape[2] // key.shape[2]
             grads = torch.ops.aten._efficient_attention_backward(
                 grad.contiguous(),
                 query,
-                key,
-                value,
+                _expand_kv(key, groups),
+                _expand_kv(value, groups),
                 None,
                 out,
                 cu_seqlens,
@@ -1653,7 +1664,12 @@ if (
                 False,
                 scale = scale,
             )
-            return tuple(g.contiguous() for g in grads[:3])
+            dq, dk, dv = grads[:3]
+            if groups > 1:
+                # fp32 sum over each kv head's query group, as autograd reduces an expand.
+                shape = (*key.shape[:3], groups, key.shape[3])
+                dk, dv = (g.view(shape).sum(3, dtype = torch.float32).to(key.dtype) for g in (dk, dv))
+            return dq.contiguous(), dk.contiguous(), dv.contiguous()
 
         @_packed_efficient_bwd.register_fake
         def _packed_efficient_bwd_fake(
@@ -1686,18 +1702,10 @@ if (
 def _efficient_block_varlen(query, key, value, cu_seqlens, max_seqlen, scale):
     """Q (1, H, T, D), K / V (1, H_kv, T, D) -> (1, T, H, D), causal inside each document. max_seqlen
     stays as given (a SymInt inside the graph), so pack layouts share one graph."""
-    _, n_heads, total, head_dim = query.shape
-    n_kv_heads = key.shape[1]
-    query, key, value = (x[0].transpose(0, 1).unsqueeze(0) for x in (query, key, value))
-    if n_kv_heads != n_heads:
-        # The kernel has no GQA: repeat K / V heads (autograd sums them back).
-        groups = n_heads // n_kv_heads
-        key, value = (
-            x.unsqueeze(3).expand(1, total, n_kv_heads, groups, head_dim) for x in (key, value)
-        )
-    # Contiguous rows: the fake kernels promise contiguous outputs and gradients.
+    # The kernel has no GQA: the ops repeat K / V heads only inside each call, so autograd keeps
+    # n_kv_heads rows. Contiguous rows: the fake kernels promise contiguous outputs and gradients.
     query, key, value = (
-        x.reshape(1, total, n_heads, head_dim).contiguous() for x in (query, key, value)
+        x[0].transpose(0, 1).unsqueeze(0).contiguous() for x in (query, key, value)
     )
     compute_lse = torch.is_grad_enabled() and any(x.requires_grad for x in (query, key, value))
     return _EFFICIENT_OPS(
