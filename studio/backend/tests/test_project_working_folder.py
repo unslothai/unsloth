@@ -210,7 +210,7 @@ def test_real_apfs_remount_keeps_the_folder_and_another_volume_is_rejected(env, 
     def hdiutil(*args):
         subprocess.run(["hdiutil", *map(str, args)], check = True, capture_output = True)
 
-    mount = tmp_path.resolve() / "vol"
+    mount, other = tmp_path.resolve() / "vol", tmp_path.resolve() / "other"
     mount.mkdir()
     images = [tmp_path / "first.dmg", tmp_path / "second.dmg"]
     for image in images:
@@ -228,14 +228,18 @@ def test_real_apfs_remount_keeps_the_folder_and_another_volume_is_rejected(env, 
         folder.mkdir()
         project = studio_db.get_chat_project(env.project["id"])
         assert studio_db.project_working_folder_status(project) == "replaced"
+        # Keep the second volume attached elsewhere so the first gets a new device number.
         hdiutil("detach", "-force", mount)
+        other.mkdir()
+        hdiutil("attach", "-nobrowse", "-mountpoint", other, images[1])
         hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[0])
         if os.stat(folder).st_dev == st.st_dev:
             pytest.skip("the remount kept the device number")
         assert studio_db.project_working_folder_status(project) == "ok"
         assert studio_db.available_project_working_folder(project) == str(folder)
     finally:
-        subprocess.run(["hdiutil", "detach", "-force", str(mount)], capture_output = True)
+        for mounted in (mount, other):
+            subprocess.run(["hdiutil", "detach", "-force", str(mounted)], capture_output = True)
 
 
 def _save_legacy_folder(project_id, path, identity):
