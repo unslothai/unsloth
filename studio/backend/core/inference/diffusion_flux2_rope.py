@@ -35,7 +35,6 @@ def disabled() -> bool:
 
 
 def exact_rounding_ptx() -> bool:
-    """Inline ``mul.rn`` / ``add.rn`` PTX: NVIDIA only. ROCm and the Triton interpreter keep the plain float32 ops."""
     if (os.environ.get("TRITON_INTERPRET") or "").strip() == "1":
         return False
     try:
@@ -69,9 +68,7 @@ def _kernel() -> Optional[Callable]:
     except Exception:  # noqa: BLE001
         return None
 
-    # enable_fp_fusion=False alone is not enough: Triton 3.5 / 3.6 emit packed mul.rn.f32x2 / add.rn.f32x2 for
-    # sm_100+, and their ptxas contracts those into FFMA on sm_120 (fp16 / bf16 cos and sin), one rounding where stock
-    # has two. Scalar inline PTX keeps each product and the sum rounded on its own.
+    # enable_fp_fusion=False is not enough: packed f32x2 mul.rn/add.rn contract to FFMA on sm_120 (Triton 3.5/3.6).
     @triton.jit
     def _mul_rn(a, b):
         return tl.inline_asm_elementwise(
@@ -102,7 +99,7 @@ def _kernel() -> Optional[Callable]:
         soh,
         HALF: tl.constexpr,  # hd // 2
         BLOCK: tl.constexpr,  # block size over heads x pairs
-        RN: tl.constexpr,  # inline PTX rounding (NVIDIA); plain ops on ROCm and the interpreter
+        RN: tl.constexpr,
     ):
         row = tl.program_id(0)
         b = row // S
