@@ -35,13 +35,29 @@ export function memoryShare(
   return { unsloth, other: used - unsloth, free: totalGb - used };
 }
 
-/** llama.cpp's inference GPUs share no backend with the displayed ones ("cuda+vulkan" includes "cuda"). */
+interface GpuInventory {
+  backend?: string | null;
+  devices?: readonly { name?: string | null; shared_memory?: boolean }[];
+}
+
+const deviceName = (name: string | null | undefined) => name?.trim().toLowerCase() || null;
+
+/** llama.cpp's inference GPUs share neither a backend ("cuda+vulkan" includes "cuda") nor a card
+ * with the displayed ones. A Vulkan build beside ROCm or CUDA torch reaches the same card through
+ * another API, matched by name; an iGPU's shared memory is not a displayed card. */
 export function inferenceGpuDisjoint(
-  systemBackend: string | null | undefined,
-  inferenceBackend: string | null | undefined,
+  systemGpu: GpuInventory | null | undefined,
+  inferenceGpu: GpuInventory | null | undefined,
 ): boolean {
+  const systemBackend = systemGpu?.backend;
+  const inferenceBackend = inferenceGpu?.backend;
   if (!systemBackend || !inferenceBackend) return false;
-  return !inferenceBackend.split("+").includes(systemBackend);
+  if (inferenceBackend.split("+").includes(systemBackend)) return false;
+  const displayed = new Set((systemGpu.devices ?? []).map((device) => deviceName(device.name)));
+  displayed.delete(null);
+  return !(inferenceGpu.devices ?? []).some(
+    (device) => !device.shared_memory && displayed.has(deviceName(device.name)),
+  );
 }
 
 /** `gpuOnly`: only models known to sit on the displayed GPUs. */

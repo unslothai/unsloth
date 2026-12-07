@@ -1084,6 +1084,10 @@ _GPU_BUFFER_RE = re.compile(
     r"([0-9]+(?:\.[0-9]+)?)\s+MiB\b",
     re.IGNORECASE,
 )
+# Vulkan<i> is the ordinal --device Vulkan<i> selects, kept as is under a pin; Vulkan_Host is host RAM.
+_VULKAN_BUFFER_RE = re.compile(
+    r"\bVulkan(\d+)\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
+)
 _DEVICE_ROW_RE = re.compile(
     # MTL: ggml-metal names its devices MTL0, MTL1 (GGML_METAL_NAME), never "Metal".
     r"-\s*(CUDA|ROCm|ROCM|HIP|Metal|MTL|Vulkan|SYCL|OpenCL|MUSA|CANN|CPU)\w*\s*:",
@@ -10502,7 +10506,7 @@ class LlamaCppBackend:
         if process is None or process.poll() is not None:
             return None
         try:
-            gpu = self.gpu_footprint_gb()
+            gpu = self.gpu_footprint_gb() or self.vulkan_gpu_footprint_gb()
             if gpu:
                 return int(round(sum(gpu.values()) * 1024))
             import psutil
@@ -10542,9 +10546,31 @@ class LlamaCppBackend:
         picked = scanned[which]
         return dict(picked) if picked else None
 
+    def vulkan_gpu_footprint_gb(self) -> Optional[dict[int, float]]:
+        """Every buffer a Vulkan llama-server allocated on a discrete card, by Vulkan ordinal, from
+        the startup log. None off Vulkan; an iGPU's buffers are host RAM, so they are left out."""
+        process = self._process
+        igpu_ids = getattr(self, "_vulkan_child_igpu_ids", None)
+        if igpu_ids is None or process is None or process.poll() is not None:
+            return None
+        cached = getattr(self, "_vulkan_footprint_cache", None)
+        if cached is not None and cached[0] is process:
+            return dict(cached[1]) if cached[1] else None
+        healthy = bool(getattr(self, "_healthy", False))
+        _model, total = self._scan_gpu_buffers(None, _VULKAN_BUFFER_RE)
+        picked = {idx: gb for idx, gb in (total or {}).items() if idx not in igpu_ids}
+        if self._process is not process or process.poll() is not None:
+            return None
+        if healthy:
+            self._vulkan_footprint_cache = (process, picked)
+        return dict(picked) if picked else None
+
     def _scan_gpu_buffers(
-        self, physical_ids: list
+        self,
+        physical_ids: Optional[list],
+        pattern: "re.Pattern[str]" = _GPU_BUFFER_RE,
     ) -> "tuple[Optional[dict[int, float]], Optional[dict[int, float]]]":
+        """``physical_ids`` maps the child's ordinals to physical ids; None keys by the ordinal itself."""
         model: dict[int, float] = {}
         total: dict[int, float] = {}
         # Peak compute per (allocator, GPU) per llama_context (target, drafter). Sizes in a context's first
@@ -10552,7 +10578,7 @@ class LlamaCppBackend:
         contexts: list[dict[tuple[str, int], float]] = [{}]
         reserves = 0
         for line in list(self._stdout_lines):
-            match = _GPU_BUFFER_RE.search(line)
+            match = pattern.search(line)
             if match is None:
                 if "constructing llama_context" in line:
                     contexts.append({})
@@ -10561,9 +10587,12 @@ class LlamaCppBackend:
                     reserves += 1
                 continue
             ordinal = int(match.group(1))
-            if ordinal >= len(physical_ids):
+            if physical_ids is None:
+                physical = ordinal
+            elif ordinal >= len(physical_ids):
                 return None, None
-            physical = int(physical_ids[ordinal])
+            else:
+                physical = int(physical_ids[ordinal])
             kind = match.group(2).strip().lower()
             gb = float(match.group(3)) / 1024.0
             if kind == "compute":
@@ -38588,6 +38617,9 @@ class LlamaCppBackend:
                         # overwrite it (#5161); also reaps the crashed first attempt on retry.
                         self._kill_process()
                         self._child_gpu_physical_ids = _child_gpu_physical_ids
+                        self._vulkan_child_igpu_ids = (
+                            frozenset(_vulkan_igpu_ids) if is_vulkan_backend else None
+                        )
 
                         self._stdout_lines = []
                         # Tee llama-server output to a dedicated log file so a
@@ -42453,6 +42485,7 @@ class LlamaCppBackend:
         # _process may be a test stand-in lacking terminate(); skip signalling, fall through to finally.
         self._diffusion_requested_ngl = None
         self._child_gpu_physical_ids = None
+        self._vulkan_child_igpu_ids = None
         if self._process is None:
             self._planned_vram_mib = {}
             return

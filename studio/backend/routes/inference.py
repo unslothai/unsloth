@@ -25255,11 +25255,12 @@ def _llama_resident() -> "tuple[Optional[int], Optional[bool]]":
             return None, None
         # resident_memory_mib() reports these buffers when there are any, else falls back to RSS.
         buffers = getattr(llama, "reclaimable_gpu_memory_gb", None)
-        if callable(buffers) and buffers():
+        vulkan = getattr(llama, "vulkan_gpu_footprint_gb", None)
+        if (callable(buffers) and buffers()) or (callable(vulkan) and vulkan()):
             return mib, True
         from core.inference.llama_cpp import LlamaCppBackend as _Llama
 
-        # No parsed buffers proves nothing (Vulkan, SYCL); only a CPU-only build is a CPU run.
+        # No parsed buffers proves nothing (an unparsed backend); only a CPU-only build is a CPU run.
         return mib, (False if _Llama._backend_lacks_gpu_lib() else None)
     except Exception:  # noqa: BLE001 - optional decoration on a status read
         return None, None

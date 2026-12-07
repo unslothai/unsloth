@@ -119,7 +119,7 @@ test("the VRAM split counts only models known to sit on the reported GPUs", () =
   assert.deepEqual(modelShares(entries).map((model) => model.id), ["gpu", "other"]);
   for (const file of ["components/floating-monitor.tsx", "features/settings/tabs/resources-tab.tsx"]) {
     const src = readSrc(file);
-    assert.match(src, /inferenceGpuDisjoint\(\s*systemInfo\.gpu\?\.backend,\s*separateInferenceGpu\?\.backend,?\s*\)/);
+    assert.match(src, /inferenceGpuDisjoint\(\s*systemInfo\.gpu,\s*separateInferenceGpu,?\s*\)/);
   }
   // "No model loaded" only when nothing is loaded, not when a model sits outside this pool.
   assert.match(readSrc("components/monitor-share.ts"), /noModels: showBreakdown && input\.entries\.length === 0/);
@@ -150,11 +150,46 @@ test("llama.cpp on a separate, other-vendor inference GPU is not billed to the d
 
 test("a combined inference inventory that includes the displayed backend is not elsewhere", () => {
   // get_mixed_vulkan_inference_gpu_info: llama.cpp built with CUDA and Vulkan reports the CUDA cards too.
-  assert.equal(inferenceGpuDisjoint("cuda", "cuda+vulkan"), false);
-  assert.equal(inferenceGpuDisjoint("cuda", "vulkan"), true);
-  assert.equal(inferenceGpuDisjoint("cuda", "rocm"), true);
-  assert.equal(inferenceGpuDisjoint("cuda", null), false);
-  assert.equal(inferenceGpuDisjoint(undefined, "vulkan"), false);
+  const gpu = (backend: string | null | undefined, ...names: string[]) => ({
+    backend,
+    devices: names.map((name) => ({ name })),
+  });
+  assert.equal(inferenceGpuDisjoint(gpu("cuda"), gpu("cuda+vulkan")), false);
+  assert.equal(inferenceGpuDisjoint(gpu("cuda"), gpu("vulkan")), true);
+  assert.equal(inferenceGpuDisjoint(gpu("cuda"), gpu("rocm")), true);
+  assert.equal(inferenceGpuDisjoint(gpu("cuda"), gpu(null)), false);
+  assert.equal(inferenceGpuDisjoint(gpu(undefined), gpu("vulkan")), false);
+  assert.equal(inferenceGpuDisjoint(null, null), false);
+});
+
+test("a Vulkan llama.cpp on the card torch displays through ROCm or CUDA is not elsewhere", () => {
+  // Reported on Windows: ROCm torch and a Vulkan llama.cpp on one RX 7900 XTX read "Unsloth 0.00 GiB".
+  const rocm = { backend: "rocm", devices: [{ name: "AMD Radeon RX 7900 XTX" }] };
+  const vulkan = {
+    backend: "vulkan",
+    devices: [{ name: "AMD Radeon RX 7900 XTX " }, { name: "AMD Radeon(TM) Graphics", shared_memory: true }],
+  };
+  assert.equal(inferenceGpuDisjoint(rocm, vulkan), false);
+  const cuda = { backend: "cuda", devices: [{ name: "NVIDIA GeForce RTX 3090" }] };
+  assert.equal(inferenceGpuDisjoint(cuda, { backend: "vulkan", devices: [{ name: "nvidia geforce rtx 3090" }] }), false);
+  // Another vendor's card stays elsewhere, and so does an iGPU named like a displayed card.
+  assert.equal(inferenceGpuDisjoint(cuda, { backend: "vulkan", devices: [{ name: "AMD Radeon RX 7900 XTX" }] }), true);
+  assert.equal(
+    inferenceGpuDisjoint(cuda, { backend: "vulkan", devices: [{ name: "NVIDIA GeForce RTX 3090", shared_memory: true }] }),
+    true,
+  );
+  // An unnamed Vulkan row (the probe's "Vulkan<i>" fallback) proves nothing, so the old answer holds.
+  assert.equal(inferenceGpuDisjoint({ backend: "rocm", devices: [{}] }, { backend: "vulkan", devices: [{}] }), true);
+  // The model then counts on the displayed card instead of reading as 0 GiB.
+  const split = poolSplit({
+    entries: [{ id: "chat:gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 22 * 1024, residentOnGpu: true }],
+    showShare: true, showBreakdown: false, modelsInVram: true,
+    inferenceGpuElsewhere: inferenceGpuDisjoint(rocm, vulkan),
+    processGb: 17.3, ramUsedGb: 30.5, ramTotalGb: 31.1, vramUsedGb: 22.4, vramTotalGb: 24,
+  });
+  assert.deepEqual(split.vram?.map((segment) => [segment.kind, Number(segment.gb.toFixed(2))]), [
+    ["unsloth", 22], ["unattributed", 0.4], ["free", 1.6],
+  ]);
 });
 
 test("CPU is a core row, so Detailed view offers no CPU load option that would do nothing", async () => {

@@ -225,6 +225,51 @@ def test_footprint_without_gpu_model_buffers_is_none():
     assert backend.reclaimable_gpu_memory_gb() is None
 
 
+# A pinned Vulkan llama-server keeps the global ordinal (--device Vulkan1 logs Vulkan1).
+_VULKAN_LOAD = [
+    "load_tensors:   CPU_Mapped model buffer size =  1540.00 MiB",
+    "load_tensors:      Vulkan1 model buffer size =  1407.73 MiB",
+    "llama_context: Vulkan_Host  output buffer size =     4.00 MiB",
+    "llama_kv_cache:    Vulkan1 KV buffer size =    24.00 MiB",
+    "llama_kv_cache:    Vulkan1 KV buffer size =    30.00 MiB",
+    "sched_reserve: reserving ...",
+    "sched_reserve:    Vulkan1 compute buffer size =    91.18 MiB",
+    "sched_reserve: Vulkan_Host compute buffer size =    36.18 MiB",
+]
+
+
+def test_vulkan_buffers_size_the_model_on_its_card():
+    backend = _backend(_Alive())
+    backend._vulkan_child_igpu_ids = frozenset()
+    backend._stdout_lines = list(_VULKAN_LOAD)
+    assert backend.vulkan_gpu_footprint_gb() == {1: (1407.73 + 24 + 30 + 91.18) / 1024}
+    assert backend.resident_memory_mib() == 1553
+    # The planner's CUDA readings are untouched: Vulkan has no physical-id map there.
+    assert backend.gpu_footprint_gb() is None
+    assert backend.reclaimable_gpu_memory_gb() is None
+
+
+def test_vulkan_buffers_on_an_igpu_or_off_vulkan_are_not_vram():
+    backend = _backend(_Alive())
+    backend._stdout_lines = list(_VULKAN_LOAD)
+    # Not a Vulkan launch (or a CUDA + Vulkan build, which the CUDA scan owns).
+    assert backend.vulkan_gpu_footprint_gb() is None
+    # An integrated GPU's buffers are host RAM.
+    backend._vulkan_child_igpu_ids = frozenset({1})
+    assert backend.vulkan_gpu_footprint_gb() is None
+
+
+def test_vulkan_scan_runs_once_per_healthy_process():
+    backend = _backend(_Alive())
+    backend._vulkan_child_igpu_ids = frozenset()
+    backend._healthy = True
+    _CountingLines.copies = 0
+    backend._stdout_lines = _CountingLines(_VULKAN_LOAD)
+    for _ in range(5):
+        assert backend.vulkan_gpu_footprint_gb()
+    assert _CountingLines.copies == 1
+
+
 def test_unreadable_child_is_none_not_an_error():
     psutil = pytest.importorskip("psutil")
     backend = _backend(_Alive())
@@ -332,10 +377,19 @@ def test_status_says_whether_the_size_is_gpu_buffers_or_unknown(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: True))
     status = _run_status(monkeypatch, on_cpu)
     assert (status.resident_mib, status.resident_on_gpu) == (3072, False)
-    # A GPU build with no parsed buffers (Vulkan, SYCL) says nothing about which pool holds the model.
+    # A GPU build with no parsed buffers says nothing about which pool holds the model.
     monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: False))
     status = _run_status(monkeypatch, on_cpu)
     assert (status.resident_mib, status.resident_on_gpu) == (3072, None)
+    # A Vulkan build's device buffers do: they sit on a discrete card.
+    on_vulkan = SimpleNamespace(
+        is_loaded = True,
+        resident_memory_mib = lambda: 1553,
+        reclaimable_gpu_memory_gb = lambda: None,
+        vulkan_gpu_footprint_gb = lambda: {1: 1.52},
+    )
+    status = _run_status(monkeypatch, on_vulkan)
+    assert (status.resident_mib, status.resident_on_gpu) == (1553, True)
 
 
 def test_an_unknown_size_says_nothing_about_its_pool(monkeypatch):
