@@ -3120,10 +3120,10 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
                     for _v in ("ROCR_VISIBLE_DEVICES", _hip_var)
                     if _v in os.environ
                 ]
-                _discrete = {
-                    _t for _t in _targets if _t not in SHADOWING_INTEGRATED_GFX and _t != "gfx906"
-                }
-                _order_free = len(set(_targets)) == 1 or (not _masks and len(_discrete) == 1)
+                _discrete = {_t for _t in _targets if _t not in SHADOWING_INTEGRATED_GFX}
+                _order_free = len(set(_targets)) == 1 or (
+                    not _masks and len(_discrete) == 1 and _discrete != {"gfx906"}
+                )
                 if not _order_free or any(_m in ("", "-1") for _m in _masks):
                     _target = None
             rocm_gfx_targets = _targets
