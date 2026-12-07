@@ -185,7 +185,10 @@ function RemotePasswordRow({
   );
 }
 
-export function RemoteAccessSection() {
+// `title`: the API screens show this same control as "Cloudflare HTTPS".
+export function RemoteAccessSection({
+  title = "Remote access",
+}: { title?: string } = {}) {
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [busy, setBusy] = useState<RemoteAccessOperation | null>(null);
   const [pollRevision, setPollRevision] = useState(0);
@@ -324,7 +327,7 @@ export function RemoteAccessSection() {
 
   return (
     <SettingsSection
-      title="Remote access"
+      title={title}
       badge={<AccessStatus status={status} />}
     >
       <SettingsRow

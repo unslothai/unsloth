@@ -51,21 +51,15 @@ test("served-model facts hug their content with one gap, icons sized from their 
   assert.match(chip, /fitContent \? "gap-1\.5" : "w-\(--full\) gap-2"/);
 });
 
-test("the served-models line points to Model memory while one model at a time", () => {
+test("the API screen swaps the Settings pointer for a Multiple models toggle", () => {
   const page = readSrc("features/api-monitor/api-monitor-page.tsx");
-  assert.match(
-    page,
-    /if \(!known \|\| keepLoaded \|\| servedCount > 1\) return null;/,
-  );
-  assert.match(page, /Enable loading multiple models in\{" "\}/);
-  assert.match(
-    page,
-    /openDialog\("resources", \{\s*scrollTarget: "resources-model-memory",\s*\}\)/,
-  );
-  assert.match(
-    page,
-    /isOwner \? \([\s\S]{0,700}\) : \(\s*"One model at a time"\s*\)/,
-  );
-  assert.match(page, /<MultiModelHint servedCount=\{0\} \/>/);
-  assert.match(page, /<MultiModelHint servedCount=\{served\.length\} \/>/);
+  assert.doesNotMatch(page, /Enable loading multiple models in/);
+  assert.match(page, /<MultiModelPanel \/>/);
+  assert.match(page, /<RemoteAccessSection title="Cloudflare HTTPS" \/>/);
+  const panel = readSrc("features/api-monitor/components/multi-model-panel.tsx");
+  // Off to "When they fit", never "Always", so one switch cannot evict a model.
+  assert.match(panel, /next \? "fit" : "off"/);
+  assert.match(panel, /enableSwitchingForMultiModel\(\)/);
+  assert.match(panel, /<ModelAutoSwitchSection compact=\{true\} \/>/);
+  assert.match(panel, /One model at a time/);
 });

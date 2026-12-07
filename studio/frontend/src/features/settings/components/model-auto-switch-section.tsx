@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
 import { type KeyboardEvent, useEffect, useState } from "react";
 import {
+  AUTO_SWITCH_UPDATED_EVENT,
   type OpenAIAutoSwitchSettings,
   type OpenAIAutoSwitchUpdate,
   loadOpenAIAutoSwitchSettings,
@@ -177,7 +178,6 @@ export function MediaIdleUnloadSetting({
 }
 
 // Also shown in the Images / Video API section; each copy reloads when the other saves.
-const AUTO_SWITCH_UPDATED_EVENT = "unsloth-auto-switch-updated";
 
 export function MediaAutoSwitchRow() {
   const t = useT();
@@ -246,7 +246,10 @@ export function MediaAutoSwitchRow() {
   );
 }
 
-export function ModelAutoSwitchSection() {
+// `compact`: the API monitor's copy, which sits under its own "Multiple models" row, so no heading.
+export function ModelAutoSwitchSection({
+  compact = false,
+}: { compact?: boolean } = {}) {
   const t = useT();
   const [settings, setSettings] = useState<OpenAIAutoSwitchSettings | null>(
     null,
@@ -367,7 +370,10 @@ export function ModelAutoSwitchSection() {
   const idleDisabled = !settings?.enabled || isSaving;
 
   return (
-    <SettingsSection title={t("settings.general.modelAutoSwitch.sectionTitle")}>
+    <SettingsSection
+      title={t("settings.general.modelAutoSwitch.sectionTitle")}
+      hideHeading={compact}
+    >
       <SettingsRow
         label={t("settings.general.modelAutoSwitch.enable")}
         description={t("settings.general.modelAutoSwitch.enableDescription")}

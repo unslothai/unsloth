@@ -50,6 +50,8 @@ import { DecisionApiSection } from "@/features/settings/components/decision-api-
 import { MediaApiExamples } from "@/features/settings/components/media-api-examples";
 import { useApiTunnelPref } from "@/features/settings/components/usage-examples";
 import { remoteApiOrigin } from "@/features/settings/api/remote-access-state";
+import { RemoteAccessSection } from "@/features/settings/components/remote-access-section";
+import { MultiModelPanel } from "./components/multi-model-panel";
 import { getApiBase, isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -331,55 +333,6 @@ function servedModels(
 
 function openApiSettings(): void {
   useSettingsDialogStore.getState().openDialog("api-keys");
-}
-
-function MultiModelHint({
-  servedCount,
-}: {
-  servedCount: number;
-}): ReactElement | null {
-  const keepLoaded = useChatRuntimeStore((s) => s.keepModelsLoaded);
-  const isOwner = useIsAccountOwner();
-  // Store defaults to off: without the read the hint flashes for users who have it on.
-  const [known, setKnown] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    loadMultiModelEnabled("Failed to read the multiple models setting").then(
-      (enabled) => {
-        if (cancelled) return;
-        useChatRuntimeStore.getState().setKeepModelsLoaded(enabled);
-        setKnown(true);
-      },
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  if (!known || keepLoaded || servedCount > 1) return null;
-  return (
-    <>
-      {" · "}
-      {isOwner ? (
-        <>
-          Enable loading multiple models in{" "}
-          <button
-            type="button"
-            className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
-            onClick={() =>
-              useSettingsDialogStore.getState().openDialog("resources", {
-                scrollTarget: "resources-model-memory",
-              })
-            }
-          >
-            Settings
-          </button>
-        </>
-      ) : (
-        "One model at a time"
-      )}
-    </>
-  );
 }
 
 function Stat({
@@ -1074,6 +1027,7 @@ export function ApiMonitorPage(): ReactElement {
   }, [loading, signalReady]);
   const serverUrl = usePlatformStore((s) => s.serverUrl);
   const cloudflareUrl = usePlatformStore((s) => s.cloudflareUrl);
+  const isOwner = useIsAccountOwner();
   const lanUrls = usePlatformStore((s) => s.lanUrls);
   const runtime = useChatModelRuntime();
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
@@ -1741,7 +1695,6 @@ export function ApiMonitorPage(): ReactElement {
             {served.length === 0 ? (
               <p className="text-ui-12 text-muted-foreground">
                 No models loaded
-                <MultiModelHint servedCount={0} />
               </p>
             ) : (
               <div className="@container/served flex flex-col gap-2">
@@ -1749,7 +1702,6 @@ export function ApiMonitorPage(): ReactElement {
                   {served.length === 1
                     ? "1 model answering requests"
                     : `${served.length} models answering requests`}
-                  <MultiModelHint servedCount={served.length} />
                 </p>
                 {/* Not fixed widths: they left a short value's slack before the next column. */}
                 <div className="flex flex-col gap-3 @3xl/served:grid @3xl/served:grid-cols-[minmax(0,max-content)_auto_auto_auto_auto_1fr] @3xl/served:items-center @3xl/served:gap-x-10 @3xl/served:gap-y-1.5">
@@ -1781,7 +1733,19 @@ export function ApiMonitorPage(): ReactElement {
               </div>
             )}
           </div>
+          <div className={cn("border-t px-5", DIVIDER)}>
+            <MultiModelPanel />
+          </div>
         </section>
+
+        {isOwner ? (
+          <section
+            aria-label="Cloudflare HTTPS"
+            className={cn("flex flex-col px-5 pb-2 pt-4", SURFACE)}
+          >
+            <RemoteAccessSection title="Cloudflare HTTPS" />
+          </section>
+        ) : null}
 
         {error ? <Banner>{error}</Banner> : null}
         {unloadError ? (
