@@ -230,8 +230,10 @@ def test_the_saved_adapter_loads_and_matches_the_full_runs_adapter(tmp_path, mon
             str(d / DEFAULT_LORA_FILENAME), return_lora_metadata = True
         )
         assert any(".image_cond." in k for k in sd) == (i == 0)
-        # The dropped run's config excludes the layers its file lacks: a loader adds none and stays quiet.
-        assert any(k.endswith("exclude_modules") and v for k, v in meta.items()) == (i == 1)
+        # The dropped run's config targets only the layers its file holds: a loader adds none and stays quiet.
+        if i == 1:
+            targets = next(v for k, v in meta.items() if k.endswith("target_modules"))
+            assert targets and not any(".image_cond." in str(n) for n in targets)
         torch.manual_seed(11)
         fresh = _transformer_cls()(
             in_channels = C,
@@ -254,7 +256,11 @@ def test_the_saved_adapter_loads_and_matches_the_full_runs_adapter(tmp_path, mon
         adapted = {n for n, m in fresh.named_modules() if hasattr(m, "lora_A")}
         assert any(".image_cond." in n for n in adapted) == (i == 0)
         if i == 1:
-            assert not [w for w in caught if "additional target modules" in str(w.message)]
+            assert not [
+                w
+                for w in caught
+                if "target modules" in str(w.message) or "exclude_modules" in str(w.message)
+            ]
         g = torch.Generator().manual_seed(5)
         kw = dict(
             hidden_states = torch.randn(1, 16, C, generator = g),

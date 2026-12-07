@@ -2272,10 +2272,6 @@ _FLUX3_IMAGE_COND_DICTS = (
 )
 
 
-# PEFT matches a str exclude_modules with re.fullmatch on the module name.
-_FLUX3_IMAGE_COND_LORA_EXCLUDE = r"mode_blocks\.image_cond\..*"
-
-
 def _flux3_keeps_image_cond() -> bool:
     return (os.environ.get(FLUX3_TRAIN_IMAGE_COND_ENV) or "").strip().lower() in (
         "1",
@@ -2347,11 +2343,11 @@ def _flux3_drop_image_cond(transformer, cfg = None) -> int:
         dropped += sum(p.numel() for p in mod.parameters())
         modules["image_cond"] = RemovedImageCond()
     if dropped:
-        # The saved adapter's config then says it holds no image_cond layers, so a loader adds none (and does not
-        # warn that the config's targets match layers the file lacks).
+        # Saved config targets exactly the layers the file holds: exclude_modules is ignored (and warned about) when
+        # a loader injects from a state_dict, so suffix targets would make every load warn about image_cond.
+        adapted = {n for n, m in transformer.named_modules() if hasattr(m, "lora_A")}
         for config in (getattr(transformer, "peft_config", None) or {}).values():
-            if getattr(config, "exclude_modules", "") is None:
-                config.exclude_modules = _FLUX3_IMAGE_COND_LORA_EXCLUDE
+            config.target_modules = set(adapted)
         gc.collect()
         try:
             if torch.cuda.is_available():

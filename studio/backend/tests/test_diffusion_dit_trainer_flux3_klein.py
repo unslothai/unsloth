@@ -13,6 +13,7 @@ import json
 import math
 import shutil
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -794,9 +795,12 @@ def test_end_to_end_run_trains_saves_and_both_pipelines_load_the_adapter(
         pipe = _load(path, family)
         assert pipe.is_distilled == (family == DISTILLED_FAMILY)
         base = _render(pipe, "trtcrd, a red tile", **kw)
-        pipe.load_lora_weights(
-            str(out_dir), weight_name = DEFAULT_LORA_FILENAME, adapter_name = "trained"
-        )
+        with warnings.catch_warnings(record = True) as caught:
+            warnings.simplefilter("always")
+            pipe.load_lora_weights(
+                str(out_dir), weight_name = DEFAULT_LORA_FILENAME, adapter_name = "trained"
+            )
+        assert not [w for w in caught if "modules" in str(w.message)], family
         adapted = {n for n, m in pipe.transformer.named_modules() if hasattr(m, "lora_A")}
         # One block each of image, text and single on the tiny config, 6 linears apiece: text-to-image training
         # dropped the image_cond stream, so its never-trained layers are not in the adapter.
