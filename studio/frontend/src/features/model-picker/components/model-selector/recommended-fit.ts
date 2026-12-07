@@ -6,6 +6,11 @@ import {
   classifyGgufFit,
 } from "../../../../lib/gguf-fit.ts";
 import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  compactHaystackHasTerms,
+} from "../../../../lib/search-match.ts";
+import {
   LOADING_OVERHEAD_GB,
   checkVramFit,
   estimateLoadingVram,
@@ -121,33 +126,29 @@ export function coerceFormatFilter(
   return offered.includes(chosen) ? chosen : "all";
 }
 
-const normalizeSearchText = (s: string): string =>
-  s.toLowerCase().replace(/[\s_.-]/g, "");
+const GGUF_SUFFIX = /-gguf$/i;
 
-/** Whether a picker search matches a row on what the row shows. A bundled folder shows only its
- *  folder name, so its package repo id matches nothing, and neither does a query that is just
- *  part of the -GGUF every folder name ends in. */
 export function pickerSearchMatches(
   id: string,
   aliases: readonly string[],
   label: string | null | undefined,
   query: string,
 ): boolean {
-  const q = normalizeSearchText(query);
-  if (!q) return true;
+  const terms = compactSearchTerms(query);
+  if (terms.length === 0) {
+    return true;
+  }
   if (isAudioCppFolderId(id)) {
     const name = audioCppDisplayName(id);
-    return (
-      normalizeSearchText(name.replace(/-gguf$/i, "")).includes(q) ||
-      (!"gguf".includes(q) && normalizeSearchText(name).includes(q)) ||
-      (audioCppModelFor(id)?.keywords ?? []).some((term) =>
-        normalizeSearchText(term).includes(q),
-      )
+    const shown = "gguf".includes(terms.join(""))
+      ? name.replace(GGUF_SUFFIX, "")
+      : name;
+    return compactHaystackHasTerms(
+      compactSearchHaystack(shown, ...(audioCppModelFor(id)?.keywords ?? [])),
+      terms,
     );
   }
-  return (label ? [...aliases, label] : aliases).some((term) =>
-    normalizeSearchText(term).includes(q),
-  );
+  return compactHaystackHasTerms(compactSearchHaystack(...aliases, label), terms);
 }
 
 // First "<n>B" token in a repo id, e.g. "Qwen3-30B-A3B" -> 30. Digits must be

@@ -161,7 +161,8 @@ def _merge_workspace(items):
     """Peak GPU bytes to merge one CPU-staged 4-bit projection (save.py _merge_lora)."""
     peak = 0
     for p, _ in items:
-        if not tpn._is_dtensor(p):
+        # Expert stacks are gathered (in _workspace), never merged as a Linear4bit projection.
+        if not tpn._is_dtensor(p) and p._unsloth_tp_layout[0] != tpn.EXPERT_STACK:
             numel = p.data.numel() * p.data.element_size() * 2 * p._unsloth_tp_layout[3]
             peak = max(peak, _bytes(p) + numel * (2 + 4 + 4))
     return max(_workspace(items), peak)
@@ -212,6 +213,8 @@ def _full_params4bit(weight, base, group, device, keep):
     import bitsandbytes as bnb
 
     style, parts, rank, tp = weight._unsloth_tp_layout
+    if style == tpn.EXPERT_STACK:
+        return _full_expert_params4bit(weight, base, group, device, keep, tp)
     state = weight.quant_state
     blocksize = state.blocksize
     out_local, in_local = state.shape
@@ -267,6 +270,33 @@ def _full_params4bit(weight, base, group, device, keep):
     if device.type == "cpu" and weight.device.type != "cpu":
         # CPU-staged export replica: save.py _merge_lora dequantizes it on its original GPU.
         full._unsloth_tp_stage_device = weight.device
+    return full
+
+
+def _full_expert_params4bit(weight, base, group, device, keep, tp):
+    """The whole 4-bit expert stack: every rank's experts (packed bytes and float32 absmax) in expert order."""
+    import bitsandbytes as bnb
+
+    state = weight.quant_state
+    codes = _gather_cat(weight.data.reshape(-1), 0, group, tp)
+    absmax = _gather_cat(state.absmax.float().reshape(-1), 0, group, tp)
+    if not keep:
+        return None
+    shape = torch.Size((state.shape[0] * tp,) + tuple(state.shape[1:]))
+    full = torch.Tensor._make_subclass(type(weight), codes.to(device).unsqueeze(-1), False)
+    for attr, value in weight.__dict__.items():
+        if attr != "_unsloth_tp_layout":
+            full.__dict__[attr] = value
+    full.quant_state = bnb.functional.QuantState(
+        absmax = absmax.to(device),
+        shape = shape,
+        code = state.code.to(device),
+        blocksize = state.blocksize,
+        quant_type = state.quant_type,
+        dtype = state.dtype,
+    )
+    full.module = base
+    full._original_shape = shape
     return full
 
 
@@ -377,6 +407,8 @@ def gather_replica(
                     del full
                     continue
                 new = nn.Parameter(full.detach().to(device), requires_grad = param.requires_grad)
+                for owner, name in owners:
+                    tpn._tag_fp8_gathered(owner, name, new)
             else:
                 new = _full_params4bit(param, module, group, device, keep)
                 if not keep:
@@ -384,6 +416,10 @@ def gather_replica(
                 if "quant_state" in module.__dict__:
                     replica.set(module, "quant_state", new.quant_state)
             for owner, name in owners:
+                if name == "weight_packed":
+                    # Mxfp4PackedLinear caches a quant state over its codes: the replica's whole codes must not
+                    # stay resident in it once the shards are back.
+                    replica.set(owner, "_unsloth_packed_state", tpn._MISSING)
                 replica.swaps.append((owner, name, param))
                 owner._parameters[name] = new
     if not keep:
@@ -543,12 +579,21 @@ def _store():
         return None
 
 
+def _handshake_done(dist, store):
+    """Call after each rank's last store access; rank 0 then outlives the readers (fsdp2_save's guard)."""
+    from .fsdp2_save import _handshake_done as done
+    done(dist, store)
+
+
 def _publish(key, payload):
     store = _store()
     if store is None:
         _dist().barrier()
         return
-    store.set(key, _store_codec.encode(tuple(payload)))
+    try:
+        store.set(key, _store_codec.encode(tuple(payload)))
+    finally:
+        _handshake_done(_dist(), store)
 
 
 def _wait(key):
@@ -556,9 +601,13 @@ def _wait(key):
     if store is None:
         _dist().barrier()
         return ("ok", None)
-    store.wait([key], _timeout())
     try:
-        payload = _store_codec.decode(store.get(key))
+        store.wait([key], _timeout())
+        raw = store.get(key)
+    finally:
+        _handshake_done(_dist(), store)
+    try:
+        payload = _store_codec.decode(raw)
     except ValueError:
         payload = None
     if not isinstance(payload, tuple) or len(payload) < 2 or payload[0] not in ("ok", "error"):
@@ -567,30 +616,41 @@ def _wait(key):
 
 
 def _keep_tree(root):
-    """Every module's children, parameters and PEFT merge flags: a writer that unloads or merges in place
-    (merge_and_unload) must leave rank 0 with the module tree the other ranks still have."""
+    """Every module's children, parameters, PEFT merge flags and MoE QAT hook plans: a writer that unloads,
+    merges or bakes in place (merge_and_unload, a torchao export) must leave rank 0 with the module tree the
+    other ranks still have."""
     if not isinstance(root, nn.Module):
         return []
+    from .qat_expert_stacks import _HOOKS
+
     kept = []
     for module in root.modules():
         merged = getattr(module, "merged_adapters", None)
+        hooks = module.__dict__.get(_HOOKS)
         kept.append(
             (
                 module,
                 list(module._modules.items()),
                 list(module._parameters.items()),
                 list(merged) if isinstance(merged, list) else None,
+                dict(hooks) if hooks else None,
             )
         )
     return kept
 
 
 def _restore_tree(kept):
-    for module, children, params, merged in kept:
+    from .qat_expert_stacks import _HOOKS
+    for module, children, params, merged, hooks in kept:
+        if hooks is not None:
+            module.__dict__.setdefault(_HOOKS, {}).update(hooks)
         if list(module._modules.items()) != children:
             module._modules.clear()
             module._modules.update(children)
-        if list(module._parameters.items()) != params:
+        current = list(module._parameters.items())
+        if len(current) != len(params) or any(
+            k != k0 or v is not v0 for (k, v), (k0, v0) in zip(current, params)
+        ):
             module._parameters.clear()
             module._parameters.update(params)
         if merged is not None and getattr(module, "merged_adapters", None) is not None:
@@ -608,6 +668,11 @@ def _on_rank0(
         _ACTIVE.append(what)
         payload = ("error", "rank 0 did not finish")
         kept = _keep_tree(model)
+        from .qat_expert_stacks import bake_out_of_place
+
+        # A torchao export bakes MoE QAT stacks: into copies, since a replicated stack is rank 0's live weight.
+        bake_scope = bake_out_of_place()
+        bake_scope.__enter__()
         try:
             result = call()
             payload = ("ok", result)
@@ -616,6 +681,7 @@ def _on_rank0(
             payload = ("error", f"{type(exc).__name__}: {exc}")
             raise
         finally:
+            bake_scope.__exit__(None, None, None)
             _restore_tree(kept)
             _ACTIVE.pop()
             _publish(key, payload)

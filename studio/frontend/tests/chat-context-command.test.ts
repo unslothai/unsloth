@@ -152,7 +152,7 @@ function loadCount(
         }),
         buildLocalTokenCountReasoning: () => ({}),
         messagesContainImage: () => false,
-        findLatestUserAudioBase64: () => undefined,
+        hasUncountableChatAudio: () => false,
         findLatestUserVideoBase64: () => undefined,
         ...media,
       },
@@ -288,7 +288,7 @@ const compacted = [
 
 for (const [name, media, loadedIsGguf, branch] of [
   ["an image", { messagesContainImage: () => true }, true, []],
-  ["audio", { findLatestUserAudioBase64: () => "UklGRg==" }, true, []],
+  ["audio", { hasUncountableChatAudio: () => true }, true, []],
   ["video", { findLatestUserVideoBase64: () => "AAAAIGZ0eXA=" }, true, []],
   ["a compacted chat off GGUF", {}, false, compacted],
 ] as const) {
@@ -307,8 +307,8 @@ test("/context counts a chat whose only audio is a clip still in the composer", 
     state,
     { input_tokens: 348 },
     {
-      findLatestUserAudioBase64: (_branch: unknown, pending = true) =>
-        pending ? "UklGRg==" : undefined,
+      hasUncountableChatAudio: (_branch: unknown, pending = true) =>
+        pending,
     },
   );
   await module.countContext([], "t1", () => []);
@@ -357,11 +357,10 @@ test("the card shows only in the thread that asked, until a message lands after 
   assert.equal(shownContextReport(null, "pane-a", branch, "A"), null);
 });
 
-test("an empty chat or an API model gets a toast instead of a report", () => {
+test("an API model gets a toast instead of a report, and a new chat is counted", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const branch = thread.slice(thread.indexOf("isContextCommand(composerText)"));
-  for (const key of ["context.emptyChat", "context.apiNoBreakdown"]) {
-    const gate = branch.indexOf(`translate("${key}")`);
-    assert.ok(gate > 0 && gate < branch.indexOf("showContext("), key);
-  }
+  const gate = branch.indexOf('translate("context.apiNoBreakdown")');
+  assert.ok(gate > 0 && gate < branch.indexOf("showContext("));
+  assert.doesNotMatch(branch, /translate\("context\.emptyChat"\)/);
 });

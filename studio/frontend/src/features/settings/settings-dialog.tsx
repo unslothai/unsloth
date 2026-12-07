@@ -22,6 +22,7 @@ import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/l
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  Download01Icon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -43,6 +44,7 @@ import {
   ChipIcon,
   FileSearchIcon,
   MessageCircleIcon,
+  PersonalizationIcon,
   Settings01Icon,
 } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -66,7 +68,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DIALOG_SETTINGS_SEARCH_INDEX as SETTINGS_SEARCH_INDEX } from "./dialog-search-index";
-import { SETTINGS_SEARCH_KEYWORDS, renderedSearchEntries } from "./settings-search";
+import { foldSearchText, searchTerms } from "@/lib/search-match";
+import {
+  renderedSearchEntries,
+  searchRowMatches,
+  searchTabMatches,
+  settingsSearchRows,
+} from "./settings-search";
 import {
   type SettingsTab,
   useSettingsDialogStore,
@@ -89,6 +97,10 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  personalization: () =>
+    import("./tabs/personalization-tab").then((m) => ({
+      default: m.PersonalizationTab,
+    })),
   sandbox: () =>
     import("./tabs/sandbox-tab").then((m) => ({ default: m.SandboxTab })),
   browser: () =>
@@ -104,6 +116,10 @@ const TAB_LOADERS = {
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),
+  "import-export": () =>
+    import("./tabs/import-export-tab").then((m) => ({
+      default: m.ImportExportTab,
+    })),
   knowledge: () =>
     import("./tabs/knowledge-tab").then((m) => ({ default: m.KnowledgeTab })),
   "keyboard-shortcuts": () =>
@@ -265,7 +281,6 @@ const TABS: TabDef[] = [
     id: "appearance",
     labelKey: "settings.tabs.appearance",
     icon: BrushCleaningIcon,
-    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "resources",
@@ -276,6 +291,21 @@ const TABS: TabDef[] = [
     id: "chat",
     labelKey: "settings.tabs.chat",
     icon: MessageCircleIcon,
+  },
+  {
+    id: "personalization",
+    labelKey: "settings.tabs.personalization",
+    icon: PersonalizationIcon,
+  },
+  {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: Download01Icon,
+  },
+  {
+    id: "data",
+    labelKey: "settings.tabs.data",
+    icon: DatabaseSettingIcon,
   },
   {
     id: "sandbox",
@@ -321,17 +351,11 @@ const TABS: TabDef[] = [
     id: "computer-use",
     labelKey: "computerUse.settings.title",
     icon: Cursor02Icon,
-    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
-  },
-  {
-    id: "data",
-    labelKey: "settings.tabs.data",
-    icon: DatabaseSettingIcon,
   },
   {
     id: "library",
@@ -364,6 +388,7 @@ export const SETTINGS_NAV_GROUPS: {
       "appearance",
       "resources",
       "chat",
+      "personalization",
       "voice",
       "browser",
       "computer-use",
@@ -376,7 +401,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.dataAccess",
-    ids: ["sandbox", "accounts", "data", "library", "knowledge"],
+    ids: ["import-export", "data", "sandbox", "accounts", "library", "knowledge"],
   },
   { headingKey: null, ids: ["debugging", "about"] },
 ];
@@ -609,37 +634,55 @@ export function SettingsDialog() {
     return () => cancel?.();
   }, [open]);
 
+  const searching = query.trim() !== "";
+  const searchTabs = useMemo(
+    () =>
+      searching
+        ? visibleTabs.map((tab) => {
+            const tabLabel = t(tab.labelKey);
+            return {
+              tab,
+              tabLabel,
+              tabHaystack: foldSearchText(tabLabel),
+              rows: settingsSearchRows(
+                renderedSearchEntries(
+                  SETTINGS_SEARCH_INDEX,
+                  tab.id,
+                  hubSource,
+                  isOwner,
+                  canUpgradeToFullInstall,
+                ),
+                tab.id,
+                t,
+              ),
+            };
+          })
+        : null,
+    [searching, t, visibleTabs, hubSource, isOwner, canUpgradeToFullInstall],
+  );
+
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) {
+    const tokens = searchTerms(query);
+    if (!searchTabs || tokens.length === 0) {
       return null;
     }
-    return visibleTabs.map((tab) => {
-      const tabLabel = t(tab.labelKey);
-      const entries = renderedSearchEntries(
-        SETTINGS_SEARCH_INDEX,
-        tab.id,
-        hubSource,
-        isOwner,
-        canUpgradeToFullInstall,
-      )
-        .filter((key) => {
-          if (t(key).toLowerCase().includes(q)) {
-            return true;
+    return searchTabs
+      .map(({ tab, tabLabel, tabHaystack, rows }) => {
+        const entries = new Set<string>();
+        for (const row of rows) {
+          if (searchRowMatches(row, tabHaystack, tokens)) {
+            entries.add(row.label);
           }
-          const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
-          return keywordsKey ? t(keywordsKey).toLowerCase().includes(q) : false;
-        })
-        .map((key) => t(key));
-      const deduped = [...new Set(entries)];
-      return {
-        tab,
-        tabLabel,
-        entries: deduped,
-        tabMatches: tabLabel.toLowerCase().includes(q),
-      };
-    }).filter((r) => r.tabMatches || r.entries.length > 0);
-  }, [query, t, visibleTabs, hubSource, isOwner, canUpgradeToFullInstall]);
+        }
+        return {
+          tab,
+          tabLabel,
+          entries: [...entries],
+          tabMatches: searchTabMatches(tabHaystack, tokens),
+        };
+      })
+      .filter((r) => r.tabMatches || r.entries.length > 0);
+  }, [query, searchTabs]);
 
   const [pendingScroll, setPendingScroll] = useState<PendingScroll | null>(null);
   const clearPendingScroll = useCallback(() => setPendingScroll(null), []);
@@ -680,6 +723,7 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    personalization: null,
     sandbox: null,
     browser: null,
     "computer-use": null,
@@ -688,6 +732,7 @@ export function SettingsDialog() {
     "keyboard-shortcuts": null,
     library: null,
     data: null,
+    "import-export": null,
     knowledge: null,
     "api-keys": null,
     "remote-lan": null,

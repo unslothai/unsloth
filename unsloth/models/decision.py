@@ -138,6 +138,7 @@ def _decision_loss(
     label_smoothing = 0.0,
     brier_weight = 0.0,
     ordinal_weight = 0.0,
+    ordinal_normalizer = None,
 ):
     # Cloudflare's Clef recipe: label-smoothed cross entropy, a Brier term for calibration, and
     # partial credit on score questions (expected distance from the gold level).
@@ -157,7 +158,9 @@ def _decision_loss(
         distance = (levels[:, None] - levels[None, :]).abs()
         span = (mask.sum(-1) - 1).clamp(min = 1).to(p.dtype)
         expected = torch.einsum("ri,ij,rj->r", p, distance, target) / span
-        loss = loss + ordinal_weight * (expected * ordinal).sum() / ordinal.sum()
+        if ordinal_normalizer is None:
+            ordinal_normalizer = ordinal.sum()
+        loss = loss + ordinal_weight * (expected * ordinal).sum() / ordinal_normalizer
     return loss
 
 
@@ -370,10 +373,10 @@ def _clef_items(rows, tokenizer, max_len, validate, report, skip) -> list:
 
     processor = tokenizer if hasattr(tokenizer, "tokenizer") else None
     tokenizer = _MemoTokenizer(getattr(tokenizer, "tokenizer", tokenizer))
-    items = []
+    items, read, json_text = [], 0, 0
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
-        state = _parsed(row.get("state"))
+        state = row.get("state")
         questions = _parsed(row.get("questions"))
         gold = _parsed(row["gold"] if row.get("gold") is not None else row.get("answers"))
         if state is None or not isinstance(questions, dict) or not isinstance(gold, dict):
@@ -398,6 +401,7 @@ def _clef_items(rows, tokenizer, max_len, validate, report, skip) -> list:
             kept[str(name)], targets, labels = clef_question, targets + [target], labels + [label]
         if not kept:
             continue
+        read, json_text = read + 1, json_text + _reads_apart_from_its_object(state)
         source = {"state": state, "questions": kept}
         try:
             images = _row_images(row)
@@ -423,6 +427,7 @@ def _clef_items(rows, tokenizer, max_len, validate, report, skip) -> list:
                 "source": source,
             }
         )
+    _report_json_text_states(json_text, read, report)
     return items
 
 
@@ -1239,7 +1244,11 @@ class DecisionTrainer(Trainer):
             args.gradient_checkpointing = False
             if hasattr(args, "activation_checkpointing"):
                 args.activation_checkpointing = False
-            if not clef and not model.encoder.is_gradient_checkpointing:
+            from unsloth.models._gc_config_default import (
+                is_activation_checkpointing as _is_activation_checkpointing,
+            )
+
+            if not clef and not _is_activation_checkpointing(model.encoder):
                 _gradient_checkpointing(model, True)
         if kwargs.get("processing_class") is None:
             kwargs["processing_class"] = tokenizer
@@ -1356,6 +1365,25 @@ class DecisionTrainer(Trainer):
             [len(item["input_ids"]) for item in dataset], self.args.train_batch_size, self.args.seed
         )
 
+    def get_batch_samples(self, epoch_iterator, num_batches, device):
+        batches, num_items = super().get_batch_samples(epoch_iterator, num_batches, device)
+        world = self.accelerator.num_processes
+        if not getattr(self.args, "average_tokens_across_devices", True):
+            world = 1
+        if not (self.ordinal_weight and batches and (len(batches) > 1 or world > 1)):
+            return batches, num_items
+        # Mean over the step's score rows: Trainer and DDP each average, so cancel both (#21279).
+        count = torch.zeros((), dtype = torch.long, device = device)
+        for batch in batches:
+            if batch.get("ordinal") is not None:
+                count = count + batch["ordinal"].to(device).sum()
+        if world > 1:
+            count = self.accelerator.gather(count.reshape(1)).sum()
+        normalizer = count.clamp_min(1) / (len(batches) * world)
+        return [
+            {**batch, "_unsloth_ordinal_normalizer": normalizer} for batch in batches
+        ], num_items
+
     def compute_loss(
         self,
         model,
@@ -1365,6 +1393,7 @@ class DecisionTrainer(Trainer):
     ):
         target = inputs.pop("target")
         ordinal = inputs.pop("ordinal", None)
+        ordinal_normalizer = inputs.pop("_unsloth_ordinal_normalizer", None)
         inputs = pad_length(model, inputs)
         with _no_cudnn_attention():
             logits, _ = model(**inputs)
@@ -1377,6 +1406,7 @@ class DecisionTrainer(Trainer):
             self.label_smoothing,
             self.brier_weight,
             self.ordinal_weight,
+            ordinal_normalizer,
         )
         if self._reference_head is not None:
             unwrapped = self.accelerator.unwrap_model(model)
@@ -1722,9 +1752,13 @@ class FastDecisionModel:
         model.train()
         if getattr(model, "is_clef", False):
             return model
+        from unsloth.models._gc_config_default import (
+            is_activation_checkpointing as _is_activation_checkpointing,
+        )
+
         if not use_gradient_checkpointing:
             model.encoder.gradient_checkpointing_disable()
-        elif not model.encoder.is_gradient_checkpointing:
+        elif not _is_activation_checkpointing(model.encoder):
             _gradient_checkpointing(model, use_gradient_checkpointing)
         return model
 
@@ -1737,7 +1771,11 @@ class FastDecisionModel:
     ) -> tuple:
         max_len = int(model.decision_config.get("max_len", 512))
         head_max_len = int(model.decision_config.get("head_max_len", 192))
-        items, report, skips = [], {"total": 0, "skipped": 0, "reason": None, "truncated": 0}, {}
+        items, report, skips = (
+            [],
+            {"total": 0, "skipped": 0, "reason": None, "truncated": 0, "json_text_states": 0},
+            {},
+        )
 
         def skip(
             index,
@@ -1850,7 +1888,6 @@ class FastDecisionModel:
         A Clef also reads ordered `images` when tokenizer is the processor from from_pretrained."""
         if not isinstance(questions, dict) or not questions:
             raise DecisionDataError("questions must be a non-empty dict of name to question")
-        state = _parsed(state)
         if getattr(model, "is_clef", False):
             questions = {str(name): _clef_question(q) for name, q in questions.items()}
             # Read up to CLEF_SERVE_MAX_LEN tokens, like serving, even past the training cut.
@@ -1869,7 +1906,8 @@ class FastDecisionModel:
         tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         if images:
             raise DecisionDataError("images require a Clef multimodal model and processor")
-        return _laya_decide(model, tokenizer, state, questions, predicted = True)["answers"]
+        decided = _laya_decide(model, tokenizer, _parsed(state), questions, predicted = True)
+        return decided["answers"]
 
     @staticmethod
     def evaluate(

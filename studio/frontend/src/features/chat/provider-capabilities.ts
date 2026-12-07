@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  isVertexBaseUrl,
   normalizeProviderMaxOutputTokens,
   providerModelSupportsStudioTools,
   providerModelSupportsThinking,
@@ -11,7 +12,7 @@ import {
   REASONING_EFFORT_SCALE,
   type ReasoningEffortLevel,
   resolveModelCatalogEntry,
-  resolveModelCatalogEntryByName,
+  resolveLocalServerCatalogEntry,
   sortReasoningEfforts,
 } from "./model-catalog";
 
@@ -42,6 +43,23 @@ export type ExternalReasoningCapabilities = {
 
 /** Clamp DOWNWARD to the nearest offered level; only below everything falls up.
  *  "none" is skipped unless asked for (matches llama_cpp.py). Legacy "xhigh" maps to "max". */
+/** A fresh load starts at the model family's own effort default when the model offers it. */
+export function reasoningEffortOnLoad(
+  previous: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
+  effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
+  modelDefault: string | null | undefined,
+  freshLoad: boolean,
+): ExternalReasoningCapabilities["reasoningEffortLevels"][number] {
+  const fallback = modelDefault as
+    | ExternalReasoningCapabilities["reasoningEffortLevels"][number]
+    | null
+    | undefined;
+  if (freshLoad && fallback && effortLevels.includes(fallback)) {
+    return fallback;
+  }
+  return clampReasoningEffortToLevels(previous, effortLevels);
+}
+
 export function clampReasoningEffortToLevels(
   preferred: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
   effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
@@ -582,10 +600,11 @@ export function providerSupportsBuiltinImageGeneration(
       normalized.startsWith(prefix),
     );
   }
-  if (providerType === "gemini") {
-    // Compat proxies skip the native translator, so hide the pill.
-    if (isGeminiCustomOpenAICompatBase(baseUrl)) return false;
-    return normalized.includes("-image") || normalized.includes("nano-banana");
+  if (providerType === "gemini" || providerType === "vertex") {
+    const native =
+      isVertexBaseUrl(baseUrl) ||
+      (providerType === "gemini" && !isGeminiCustomOpenAICompatBase(baseUrl));
+    return native && isGeminiImageModel(normalized);
   }
   return false;
 }
@@ -668,6 +687,10 @@ const ALL_SUPPORTED: ProviderCapabilities = {
 };
 
 const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
+  github_copilot: {
+    temperature: false, topP: false, topK: false, minP: false,
+    repetitionPenalty: false, presencePenalty: false,
+  },
   // Reasoning-class ids on /v1/responses reject temperature, top_p and penalties.
   openai_codex: {
     temperature: false,
@@ -755,6 +778,9 @@ const OPENAI_RESPONSES_FIXED_SAMPLING_MODEL =
 // Mirrors _GEMINI_RESTRICTED_GENERATION in external_provider.py (#18726).
 const GEMINI_RESTRICTED_GENERATION_MODEL =
   /^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
+// Mirrors _GEMINI_NO_PRESENCE_PENALTY in external_provider.py.
+const GEMINI_NO_PRESENCE_PENALTY_MODEL =
+  /^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
 
 export function getProviderCapabilities(
   providerType: string | null | undefined,
@@ -788,7 +814,7 @@ export function getProviderCapabilities(
   }
   if (
     providerType === "gemini" &&
-    GEMINI_RESTRICTED_GENERATION_MODEL.test(modelId?.trim().toLowerCase() ?? "")
+    GEMINI_NO_PRESENCE_PENALTY_MODEL.test(modelId?.trim().toLowerCase() ?? "")
   ) {
     return { ...PROVIDER_CAPABILITIES.gemini, presencePenalty: false };
   }
@@ -1194,7 +1220,7 @@ function resolveProviderReasoning(
   }
   if (
     normalizedProvider === "ollama" &&
-    providerModelSupportsThinking(normalizedProvider, modelId) === true
+    providerModelSupportsThinking(normalizedProvider, modelId, options?.baseUrl) === true
   ) {
     return withReasoningEffortStyle({
       supportsReasoning: true,
@@ -1291,7 +1317,7 @@ function catalogCapabilities(
   const wire = CATALOG_REASONING_WIRE[providerType];
   if (!wire) return null;
   const entry = byName
-    ? resolveModelCatalogEntryByName(modelId)
+    ? resolveLocalServerCatalogEntry(modelId)
     : resolveModelCatalogEntry(providerType, modelId);
   return entry ? projectCatalogEntry(entry, wire) : null;
 }
@@ -1309,6 +1335,9 @@ export function getExternalReasoningCapabilities(
   modelId: string | null | undefined,
   options?: ExternalReasoningResolveOptions,
 ): ExternalReasoningCapabilities {
+  if (providerType === "github_copilot") {
+    return withEnableThinkingStyle({ supportsReasoning: false });
+  }
   // Check the connection before the catalog: known models must not opt Custom in.
   if (
     providerType?.trim().toLowerCase() === "custom" &&

@@ -131,6 +131,10 @@ export const fa = {
     removeFromMessage: "برداشتن از پیام",
   },
   browser: {
+    lanGrant: {
+      title: "این سایت شبکهٔ خصوصی مجاز شود؟",
+      description: "استفاده از مرورگر می‌تواند {origin} را در این زبانه بخواند و با آن کار کند. دسترسی با ترک سایت یا بستن زبانه پایان می‌یابد.",
+    },
     drafts: {
       title: "صفحه‌ای با متن واردشده تخلیه شود؟",
       description:
@@ -691,6 +695,12 @@ export const fa = {
       clearDataFailed: "پاک کردن داده‌های سایت ممکن نشد. دوباره تلاش کنید.",
     },
   },
+  toolApproval: {
+    sandboxed: "در سندباکس سیستم‌عامل می‌ماند. فقط این‌ها را می‌بیند: {paths}.",
+    sandboxedNoPaths: "در سندباکس سیستم‌عامل می‌ماند. مسیرهای نام‌برده از آن پنهان می‌مانند.",
+    readOnly: "{path} (فقط خواندنی)",
+    writable: "{path} (قابل نوشتن)",
+  },
   computerUse: {
     label: "استفاده از رایانه",
     pill: "رایانه",
@@ -826,8 +836,6 @@ export const fa = {
       "فرمان کپی شد. آن را در ترمینال رایانه‌ای که Unsloth را اجرا می‌کند اجرا کنید، سپس به «بالا» بروید.",
     ownerOnly:
       "فقط مالک می‌تواند آن را از رایانه‌ای که Unsloth را اجرا می‌کند نصب کند.",
-    windowsNote:
-      "پس از هر راه‌اندازی مجدد به یک مرحله با مجوز مدیر سیستم نیاز دارد. MXC یک پیش‌نمایش است، نه یک مرز امنیتی.",
     running:
       "در حال راه‌اندازی. درخواست گذرواژه یا مجوز مدیر سیستم را در رایانه‌ای که Unsloth را اجرا می‌کند تأیید کنید…",
     succeeded: "سندباکس سیستم‌عامل آماده است. سندباکس «بالا» فعال است.",
@@ -845,9 +853,9 @@ export const fa = {
     shareDraft: "اشتراک‌گذاری پیش‌نویس‌ها بین گفتگوها",
     shareDraftDescription: "از یک پیش‌نویس برای گفتگوها و مقایسه استفاده کنید. به‌طور پیش‌فرض خاموش است؛ هر گفتگو پیش‌نویس خودش را نگه می‌دارد.",
     title: "کادر نوشتن",
-    plainText: "کادر نوشتن متن ساده",
-    plainTextDescription:
-      "کد، Markdown و پیوندها به‌صورت متن خام نگه داشته شوند. برای نمایش پیش‌نمایش قالب‌بندی‌شده، خاموش کنید.",
+    draftPreview: "پیش‌نمایش قالب‌بندی‌شده هنگام تایپ",
+    draftPreviewDescription:
+      "پیش‌نویس شما را بالای کادر پیام با Markdown، کد و جدول‌های قالب‌بندی‌شده نشان می‌دهد. آنچه می‌فرستید تغییر نمی‌کند.",
     richPaste: "چسباندن متن قالب‌دار",
     richPasteDescription: "پیوندها، جدول‌ها و قالب‌بندی را به‌صورت Markdown می‌چسباند. {shortcut} متن ساده می‌چسباند. ویرایشگر کامل متن غنی به‌زودی.",
     showContext: "میزان استفاده از پنجرهٔ زمینه",
@@ -976,11 +984,18 @@ export const fa = {
   chatMenu: {
     more: "گزینه‌های گفتگو",
     copy: "کپی",
-    addScheduledTask: "افزودن کار زمان‌بندی‌شده…",
+    addScheduledTask: "افزودن کار زمان‌بندی‌شده",
     compact: "فشرده‌سازی گفتگو",
     compactEmpty: "هنوز چیزی برای فشرده‌سازی وجود ندارد",
     compactUnsupported:
       "فشرده‌سازی به یک مدل GGUF یا MLX با پشتیبانی از ابزار نیاز دارد",
+  },
+  chatFiles: {
+    title: "فایل‌های این گفتگو",
+    code: "قطعه‌کدها",
+    showInChat: "نمایش در گفتگو",
+    download: "دانلود {name}",
+    saveFailed: "ذخیرهٔ {name} ممکن نشد.",
   },
   welcome: {
     goodToSeeYou: "از دیدنتان خوشحالیم",
@@ -1031,6 +1046,9 @@ export const fa = {
       "به‌جای آن از ModelScope جستجو و دانلود کنید. می‌توانید در «تنظیمات» به حالت قبل برگردید.",
     useModelScopeFailed: "رفتن به ModelScope ممکن نشد.",
     updateToken: "به‌روزرسانی توکن",
+    linkedModelTitle: "{model} بارگذاری شود؟",
+    linkedModelBody: "پیوندی این صفحه را باز کرد و خواست این مدل دانلود و بارگذاری شود.",
+    linkedModelLoad: "بارگذاری",
     hfToken: {
       label: "توکن HF",
       saved: "ذخیره شده",
@@ -1059,6 +1077,7 @@ export const fa = {
     saving: "در حال ذخیره...",
     search: "جستجو",
     shutdown: "خاموش کردن",
+    technicalDetails: "جزئیات فنی",
   },
   shell: {
     helpMenu: {
@@ -1160,6 +1179,39 @@ export const fa = {
       actions: "اقدامات",
       chat: "گفتگو",
       searchChats: "جستجوی گفتگوها...",
+      loadedModels: "مدل‌های بارگذاری‌شده",
+      unloadModel: "تخلیه",
+      unloadingModel: "در حال تخلیه...",
+      unloadAllModels: "تخلیه همه مدل‌های بارگذاری‌شده ({count})",
+      unloadAllSuccess: "{count} مدل تخلیه شد",
+      unloadAllPartial: "{succeeded} از {attempted} مدل تخلیه شد",
+      unloadAllFailed: "تخلیه مدل‌های بارگذاری‌شده ناموفق بود",
+      quickControls: "کنترل‌های سریع",
+      switchChatModel: "تغییر مدل گفتگو",
+      toggleMcp: "MCP",
+      manageMcpServers: "مدیریت سرورهای MCP",
+      toggleSkills: "مهارت‌ها",
+      permissionModePrefix: "مجوز:",
+      permissionAsk: "درخواست تأیید",
+      permissionAuto: "تأیید خودکار",
+      permissionOff: "اجرای خودکار",
+      permissionSwitched: "حالت مجوز روی {mode} تنظیم شد",
+      mcpEnabledToast: "MCP برای گفتگو فعال شد",
+      mcpDisabledToast: "MCP برای گفتگو غیرفعال شد",
+      skillsEnabledToast: "مهارت‌ها فعال شدند",
+      skillsDisabledToast: "مهارت‌ها غیرفعال شدند",
+      statusOn: "روشن",
+      statusOff: "خاموش",
+      statusActive: "فعال",
+      scheduledTasks: "وظایف زمان‌بندی‌شده",
+      runTaskNow: "اجرا اکنون",
+      taskRunning: "در حال اجرا...",
+      taskPaused: "متوقف",
+      taskTriggered: "\"{name}\" شروع شد",
+      newTemporaryChat: "گفتگوی موقت جدید",
+      toggleSidebar: "تغییر وضعیت نوار کناری",
+      findInPage: "جستجو در صفحه",
+      keyboardShortcuts: "میانبرهای صفحه‌کلید",
     },
     search: {
       placeholder: "جستجو",
@@ -1476,13 +1528,14 @@ export const fa = {
       sandbox: "امنیت",
       accounts: "حساب‌ها",
       general: "عمومی",
-      profile: "نمایه",
+      profile: "حساب",
       appearance: "ظاهر",
       resources: "سیستم",
       chat: "گفتگو",
+      personalization: "شخصی‌سازی",
       voice: "صدا",
       connections: "اتصال‌ها",
-      data: "داده",
+      data: "داده‌ها و بایگانی",
       knowledge: "دانش",
       apiKeys: "API",
       remoteLan: "دسترسی از راه دور و LAN",
@@ -1809,6 +1862,9 @@ export const fa = {
       memoryAuto: "خودکار",
       memoryLocked: "تنظیم‌شده با UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "یک عدد صحیح از {min} تا {max} وارد کنید.",
+      fileSizeLabel: "محدودیت اندازه فایل",
+      fileSizeDescription: "بزرگ‌ترین فایلی که یک فراخوانی Python یا Terminal در سندباکس می‌تواند بنویسد. برای ساخت‌هایی که فایل‌های باینری بزرگ می‌نویسند آن را افزایش دهید. از فراخوانی بعدی اعمال می‌شود. پیش‌فرض {defaultSize} مگابایت.",
+      fileSizeLocked: "تنظیم‌شده با UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "دسترسی از {count} پوشه برداشته شد.",
       hostPrepLabel: "راه‌اندازی مدیر سیستم",
       prepPrepared: "انجام شد",
@@ -1854,6 +1910,7 @@ export const fa = {
       levelHigh: "بالا",
       levelLow: "پایین",
       levelHighShort: "جداسازی سیستم‌عامل را به Python و Terminal اضافه می‌کند",
+      editorMcpWarning: "{name} MCP کد را با مجوزهای برنامه، خارج از سندباکس Unsloth اجرا می‌کند، حتی وقتی سطح سندباکس بالا است. این کد می‌تواند به فایل‌های خارج از پروژه دسترسی داشته باشد.",
       levelLowShort: "فقط نرم‌افزاری. کد پرخطر ابتدا اجازه می‌گیرد",
       levelFullAccessNote:
         "دسترسی کامل سندباکس را خاموش می‌کند. وقتی سطح دیگری را انتخاب کنید، این تنظیم دوباره اعمال می‌شود.",
@@ -1866,6 +1923,9 @@ export const fa = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "بارگیری پوشه‌های مورد اعتماد ممکن نشد.",
       trustedFoldersSaveError: "ذخیرهٔ پوشه‌های مورد اعتماد ممکن نشد.",
+      trustedFoldersAdd: "افزودن پوشه",
+      trustedFoldersChooseTitle: "انتخاب پوشهٔ مورد اعتماد",
+      trustedFoldersInvalidPathError: "پوشه‌هایی که مسیر آن‌ها شامل شکست خط یا فاصله در ابتدا یا انتها است قابل افزودن نیستند.",
     },
     debugging: {
       description: "گزارش‌های Unsloth را بدون خروج از برنامه بخوانید.",
@@ -2352,7 +2412,7 @@ export const fa = {
         details: {
           ask: "پیش از هر فراخوانی ابزار، از جمله کد ترمینال و Python، جستجوهای وب، ویرایش فایل‌ها و ابزارهای MCP، اجازه می‌گیرد. ابزارهایی که یک ارائه‌دهندهٔ خارجی اجرا می‌کند متوقف نمی‌شوند.",
           auto: "فراخوانی‌های معمول ابزار را خودش اجرا می‌کند و فقط وقتی اقدامی پرخطر به نظر برسد اجازه می‌گیرد، مانند خواندن اطلاعات ورود، افزایش سطح دسترسی یا اجرای فرمان‌های مخرب.",
-          off: "هر فراخوانی ابزار را بدون پرسیدن اجرا می‌کند. کد Python و ترمینال همچنان در سندباکس اجرا می‌شود که محدود می‌کند به کدام فایل‌های رایانهٔ شما دسترسی داشته باشند. بدون سندباکس سیستم‌عامل فعال، فراخوانی‌های پرخطر ابتدا اجازه می‌گیرند.",
+          off: "ابزارهای فعال MCP از مجوزهای سرور استفاده می‌کنند و ممکن است بدون تأیید اجرا شوند. Python و ترمینال از سطح سندباکس انتخاب‌شده استفاده می‌کنند. اگر جداسازی سیستم‌عامل در دسترس نباشد یا سطح سندباکس پایین باشد، فراخوانی‌های پرخطر این ابزارها همچنان به تأیید نیاز دارند.",
           full: "هر فراخوانی ابزار را بدون پرسیدن اجرا می‌کند و سندباکس کد را خاموش می‌کند، بنابراین کد Python و ترمینال می‌تواند هر فایلی را که حساب شما به آن دسترسی دارد بخواند و تغییر دهد.",
         },
       },
@@ -2549,18 +2609,6 @@ export const fa = {
         deviceGpu: "GPU",
         deviceLocked: "با {name} تنظیم شده است.",
         deviceSaveError: "تغییر دستگاه جاسازی ممکن نشد",
-        offlineDocs: {
-          folderLabel: "مستندات آفلاین Unsloth",
-          folderDescription: "مستندات کامل Unsloth را در یک پوشه ذخیره کنید تا بدون اینترنت در دسترس باشد.",
-          folderHint: "Unsloth فایل unsloth.ai/docs/llms-full.txt را با نام \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" در این پوشه دانلود می‌کند و جایگزین نسخهٔ قبلی می‌شود. پوشه را به یک پایگاه دانش وصل کنید تا در حالت آفلاین در گفتگو در مستندات جستجو کنید. پوشه پس از به‌روزرسانی‌ها حفظ می‌شود.",
-          choose: "انتخاب",
-          autoUpdateLabel: "به‌روزرسانی مستندات با هر انتشار",
-          autoUpdateDescription: "نخستین بار که نسخهٔ جدید Unsloth اجرا شود، نسخهٔ تازه دانلود می‌شود.",
-          downloadNow: "اکنون دانلود کن",
-          downloading: "در حال دانلود مستندات…",
-          notDownloaded: "هنوز دانلود نشده",
-          lastUpdated: "به‌روزشده در {date} برای {release}",
-        },
       },
       storage: {
         sectionTitle: "فضای ذخیره‌سازی",
@@ -2603,6 +2651,10 @@ export const fa = {
         confirmDescriptionChatOnly:
           "سرور را متوقف می‌کند و نصب‌کننده را دوباره اجرا می‌کند. این یک نصبِ «فقط گفتگو» است، بنابراین نصب‌کننده آن را به نصب کامل با PyTorch نیز ارتقا می‌دهد که در مجموع چندین گیگابایت است. گفتگوها و تنظیمات حفظ می‌شوند. این کار ممکن است چند دقیقه طول بکشد.",
         confirmAction: "تعمیر اکنون",
+        recommendedTorch:
+          "تعمیر توصیه می‌شود: این نصب PyTorch {torch} دارد که قدیمی‌تر از نسخه مدیریت‌شده {managedTorch} است که GPUهای سری RTX 50 روی آن پشتیبانی می‌شوند.",
+        recommendedDriver:
+          "PyTorch {torch} قدیمی‌تر از نسخه مدیریت‌شده {managedTorch} است که GPUهای سری RTX 50 روی آن پشتیبانی می‌شوند، اما درایور این GPU از CUDA 13 پشتیبانی نمی‌کند. ابتدا درایور GPU را به‌روزرسانی کنید، سپس نصب را تعمیر کنید.",
       },
       resetPreferences: {
         sectionTitle: "منطقهٔ خطر",
@@ -2617,7 +2669,7 @@ export const fa = {
       },
     },
     profile: {
-      title: "نمایه",
+      title: "حساب",
       description: "نحوهٔ نمایش نمایهٔ شما در Unsloth.",
       changePicture: "تغییر تصویر نمایه",
       uploadPhoto: "آپلود عکس",
@@ -2783,7 +2835,7 @@ export const fa = {
         oldWebkitWarning:
           "WebKitGTK {version} روی Wayland: رندرینگ با GPU ممکن است هنگام اجرا روی NVIDIA با مقیاس‌بندی کسری از کار بیفتد (باگ WebKit شمارهٔ 280210). در این صورت، Unsloth خودبه‌خود به رندرینگ با CPU برمی‌گردد. روی WebKitGTK 2.50.4 هیچ افزایش سرعت قابل اندازه‌گیری نداشت (در هر دو حالت 8 fps)، بنابراین گزینهٔ «روشن» اینجا توصیه نمی‌شود.",
         oldDriverWarning:
-          "درایور NVIDIA {version} روی X11: Unsloth تا وقتی درایور 610 یا جدیدتر نشده است رندرینگ با GPU را خاموش نگه می‌دارد. درایورهای قدیمی‌تر در هر فریم یک توصیف‌گر فایل نشت می‌دهند و پنجره در عرض چند دقیقه دیگر ترسیم نمی‌شود.",
+          "درایور NVIDIA {version} روی X11: Unsloth تا وقتی درایور 590 یا جدیدتر نشده است رندرینگ با GPU را خاموش نگه می‌دارد. درایورهای قدیمی‌تر در هر فریم یک توصیف‌گر فایل نشت می‌دهند و پنجره در عرض چند دقیقه دیگر ترسیم نمی‌شود.",
         fallbackNote:
           "رندرینگ با GPU هنگام اجرا روی این سیستم از کار افتاد، بنابراین Unsloth از رندرینگ با CPU استفاده می‌کند.",
         tryAgain: "امتحان دوبارهٔ GPU",
@@ -2998,6 +3050,14 @@ export const fa = {
         autoOpenDescription: "وقتی ترافیک API می‌رسد، یک پنل کوچک باز می‌شود.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "بار پردازنده روی همه هسته‌ها.",
+        ramHint: "حافظه سیستمِ در حال استفاده از کل.",
+        swapHint: "حافظه‌ای که به‌دلیل کمبود RAM به دیسک منتقل شده است. استفاده زیاد مدل‌ها را کند می‌کند.",
+        vramHint: "حافظه GPU در حال استفاده از کل.",
+        gpuLoadHint: "میزان مشغول بودن GPU.",
+        temperatureHint: "دمای GPU. کارت وقتی بیش از حد داغ شود کند می‌شود.",
+        powerHint: "توانی که GPU مصرف می‌کند، نسبت به حد آن.",
         disk: "دیسک",
         modelsDisk: "دیسک مدل‌ها",
         vram: "VRAM",
@@ -3059,6 +3119,15 @@ export const fa = {
         runningOn: "llama.cpp در حال حاضر روی {backend} اجرا می‌شود.",
         hint: "بیلد llama.cpp مربوط به این بک‌اند را نصب می‌کند و در به‌روزرسانی‌ها حفظ می‌کند. وقتی انتخاب خودکار از کار می‌افتد یا درایور GPU شما از آن پشتیبانی نمی‌کند مفید است. فقط بک‌اندهایی فهرست شده‌اند که برای این دستگاه بیلد دارند؛ آموزش تحت تأثیر قرار نمی‌گیرد.",
         autoWith: "خودکار ({backend})",
+        unavailableOption: "{backend} ({reason})",
+        unavailableHint: "{backend}: {hint}",
+        unavailable: {
+          rocmNotInstalled: "ROCm نصب نشده است",
+          rocmNoAccess: "دسترسی به GPU وجود ندارد",
+          otherRelease: "به به‌روزرسانی llama.cpp نیاز دارد",
+          checkFailed: "بررسی ممکن نشد",
+          noBuild: "بیلدی برای این دستگاه وجود ندارد",
+        },
         apply: "اعمال",
         applying: "در حال نصب...",
         applyHint:
@@ -3184,6 +3253,16 @@ export const fa = {
           "جایی که مدل‌های دانلودشده ذخیره می‌شوند. برای نگه داشتن مدل‌ها بیرون از درایو سیستم آن را تغییر دهید. فقط بر دانلودهای جدید اعمال می‌شود. مدل‌هایی که از قبل دارید سر جای خود می‌مانند.",
         modelsFolderKeywords:
           "پوشه مدل‌ها مسیر مکان دانلود کش فضای ذخیره‌سازی دیسک درایو جابه‌جایی models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "محل پیش‌فرض برای پروژه‌های جدید",
+          description: "محل ایجاد فضای کاری پروژه‌های جدید. پروژه‌های موجود در محل فعلی خود باقی می‌مانند.",
+          chooseTitle: "انتخاب پوشهٔ پروژه‌ها",
+          chooseAction: "استفاده برای پروژه‌های جدید",
+          saved: "پوشهٔ پروژه‌ها به‌روزرسانی شد",
+          loadError: "بارگیری پوشهٔ پروژه‌ها ممکن نشد",
+          saveError: "به‌روزرسانی پوشهٔ پروژه‌ها ممکن نشد",
+          keywords: "پوشهٔ پروژه‌ها projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "فقط دانلودهای جدید",
         environmentManaged: "با متغیر محیطی {variable} مدیریت می‌شود.",
         locationFree: "{free} آزاد",
@@ -3464,6 +3543,7 @@ export const fa = {
         chatWithFiles: "گفتگو با فایل‌ها (RAG)",
         mcp: "MCP",
         skills: "مهارت‌ها",
+        memory: "حافظه",
         savedPrompts: "پرامپت‌های ذخیره‌شده",
         compareChat: "مقایسهٔ گفتگو",
         exportChat: "خروجی گرفتن از گفتگو",
@@ -3603,6 +3683,15 @@ export const fa = {
         loadError: "بارگذاری تنظیمات تاریخ فعلی انجام نشد",
         saveError: "به‌روزرسانی تنظیمات تاریخ فعلی انجام نشد",
       },
+      globalSystemPrompt: {
+        label: "پرامپت سیستمی سراسری",
+        description: "پیش از پرامپت سیستمی تنظیمات اجرا، برای هر مدل ارسال می‌شود.",
+        edit: "باز کردن ویرایشگر",
+        placeholder: "برای مثال: به انگلیسی بریتانیایی پاسخ بده و پاسخ‌ها را کوتاه نگه دار.",
+        dialogTitle: "پرامپت سیستمی سراسری",
+        dialogDescription: "برای هر گفتگو و مدل، پیش از پرامپت سیستمی خود آن مدل اعمال می‌شود.",
+        helperText: "ذخیره از پیام بعدی در هر گفتگو اعمال می‌شود.",
+      },
       tools: {
         visibility: "فراخوانی‌های ابزار",
         visibilityDescription:
@@ -3686,6 +3775,16 @@ export const fa = {
       sourceUpdated: "{count} پیام جدید از {source} اضافه شد.",
       sourceUpToDate: "گفتگوهای {source} از قبل به‌روز هستند.",
       importedSourcePartial: "برخی از گفتگوهای {source} وارد نشدند.",
+      importFromUnsloth: "وارد کردن از یک نصب دیگر Unsloth",
+      importFromUnslothDescription:
+        "گفتگوها و پروژه‌های یک نصب دیگر Unsloth را ادغام کنید، مثلاً یک نصب قدیمی‌تر یا نسخه‌ای از رایانه‌ای دیگر.",
+      importFromUnslothDialogDescription:
+        "گفتگوها و پروژه‌ها در کنار موارد شما کپی می‌شوند. وارد کردن دوبارهٔ همان پوشه فقط موارد جدید را اضافه می‌کند.",
+      importFromUnslothFolder: "پوشهٔ Unsloth",
+      importFromUnslothFolderHint:
+        "پوشه‌ای که studio.db در آن است، معمولاً .unsloth/studio در پوشهٔ خانگی نصب دیگر.",
+      importFromUnslothFound: "در این رایانه پیدا شد",
+      importFromUnslothChatCount: "{count} گفتگو",
       clearHistory: "پاک کردن تاریخچهٔ گفتگو",
       clearHistoryDescription: "تاریخچهٔ گفتگو را از این دستگاه حذف کنید.",
       clearAction: "پاک کردن",
@@ -3807,7 +3906,7 @@ export const fa = {
           "{count} گفتگوی بایگانی‌شده و پیام‌های آن‌ها برای همیشه حذف می‌شوند. این کار قابل بازگشت نیست.",
         deleting: "در حال حذف...",
       },
-      title: "داده‌ها",
+      title: "داده‌ها و بایگانی",
       backToData: "بازگشت به داده‌ها",
       exportFailed: "خروجی گرفتن از گفتگوها ممکن نشد",
       description:
@@ -4069,6 +4168,9 @@ export const fa = {
         backendNone: "در دسترس نیست",
         mediaImages: "متن و تصویر را می‌خواند.",
         mediaText: "فقط متن را می‌خواند.",
+        connectionImages: "ارسال تصاویر",
+        connectionImagesDescription:
+          "تصاویر را به این اتصال بفرست. فقط اگر مدل راه\u200cدور آن\u200cها را می\u200cخواند: سرور فقط\u200cمتنی درخواست را رد می\u200cکند.",
         checking: "در حال بررسی…",
         notDownloaded: "دانلود نشده · {size}",
         downloading: "در حال دانلود…",
@@ -4359,6 +4461,54 @@ export const fa = {
       cachedDatasetGoneDescription:
         "فایل‌های مجموعه‌داده دیگر روی این دستگاه نیستند، بنابراین آموزش آن‌ها را دوباره دانلود می‌کند.",
     },
+    gpus: {
+      title: "GPUها",
+      description: "GPUهای این دستگاه و نحوه استفاده آموزش از آن‌ها",
+      gpuIndex: "GPU {index}",
+      vram: "{gb} GiB",
+      free: "{gb} GiB آزاد",
+      pickModel: "یک مدل انتخاب کنید تا ببینید آموزش چگونه از این GPUها استفاده می‌کند.",
+      planning: "در حال بررسی جا شدن این مدل...",
+      planFailed: "بررسی برنامه GPU ممکن نشد: {message}",
+      perGpu: "(~{gb} GB برای هر GPU)",
+      alternative: "به‌جای آن امتحان کنید: {alternative}",
+      override: "انتخاب حالت و GPUها",
+      overrideHint: "خودکار سریع‌ترین حالتی را که جا می‌شود انتخاب می‌کند. تیک یک GPU را بردارید تا برای گفتگو یا اجرای دیگر آزاد بماند.",
+      modeLabel: "حالت",
+      specLabel: "چیدمان",
+      unavailable: "اینجا در دسترس نیست",
+      runChip: "{mode} · {count} GPU",
+      rankGpu: "رتبه {rank} · GPU {index}",
+      mode: {
+        auto: "خودکار",
+        single: "یک GPU",
+        layerSplit: "تقسیم لایه‌ای",
+        ddp: "موازی‌سازی داده (DDP)",
+        fsdp2: "موازی‌سازی داده تکه‌تکه (FSDP2)",
+        tp: "موازی‌سازی تنسور",
+        pp: "موازی‌سازی خط لوله",
+        cp: "موازی‌سازی زمینه",
+        ep: "موازی‌سازی متخصص‌ها",
+        custom: "چیدمان سفارشی",
+      },
+      summary: {
+        single: "آموزش روی یک GPU",
+        layerSplit: "مدل لایه به لایه بین {count} GPU تقسیم می‌شود",
+        ddp: "هر GPU یک نسخهٔ کامل را آموزش می‌دهد: موازی‌سازی داده روی {count} GPU",
+        fsdp2: "وزن‌ها و وضعیت بهینه‌ساز تکه‌تکه روی {count} GPU",
+        tp: "هر لایه بین {count} GPU تقسیم می‌شود",
+        pp: "لایه‌ها به‌صورت {count} مرحله خط لوله اجرا می‌شوند، هر GPU یک مرحله",
+        cp: "هر دنباله بین {count} GPU تقسیم می‌شود",
+        ep: "متخصص‌های MoE بین {count} GPU پخش می‌شوند",
+        custom: "چیدمان سفارشی {spec} روی {count} GPU",
+      },
+      error: {
+        noGpu: "دست‌کم یک GPU انتخاب کنید.",
+        singleNeedsOne: "حالت یک GPU دقیقاً از یک GPU استفاده می‌کند. تیک بقیه را بردارید.",
+        needsTwo: "این حالت دست‌کم به دو GPU نیاز دارد.",
+        customSpec: "یک چیدمان وارد کنید، مثلاً {example}.",
+      },
+    },
     preview: {
       title: "پیش‌نمایش اجرا",
       ready: "آماده",
@@ -4384,8 +4534,10 @@ export const fa = {
       lr: "نرخ یادگیری",
       hardware: "سخت‌افزار",
       vram: "VRAM",
+      vramTotal: "{size} در مجموع",
       noGpu: "هیچ GPU شناسایی نشد",
       hfToken: "توکن HF",
+      gpus: "GPUها",
       saved: "ذخیره‌شده",
       notSet: "تنظیم نشده",
       files: "فایل‌ها",
@@ -4410,6 +4562,7 @@ export const fa = {
       advancedSettings: "تنظیمات پیشرفته",
       defaultAdvancedSettings: "پیش‌فرض‌ها",
       nonDefaultAdvancedSettings: "{count} مورد غیرپیش‌فرض",
+      ggufQuant: "کوانتیزه‌سازی GGUF",
     },
     datasetPicker: {
       noun: "مجموعه‌داده‌ها",
@@ -4463,7 +4616,10 @@ export const fa = {
       reasonTypeMismatch:
         "این مدل با نوع آموزشی که در مرحلهٔ قبل انتخاب شده مطابقت ندارد.",
       reasonEmptyId: "یک شناسهٔ مدل یا مسیر مدل محلی وارد کنید.",
-      reasonGguf: "از مدل‌های GGUF نمی‌توان برای آموزش استفاده کرد.",
+      reasonGguf:
+        "فقط GGUFی که از قبل روی این دستگاه دانلود شده قابل آموزش است. ابتدا آن را در گفتگو دانلود کنید.",
+      reasonGgufNeedsLora:
+        "آموزش روی GGUF یک LoRA را روی وزن‌های خود GGUF آموزش می‌دهد. LoRA را به‌عنوان روش آموزش انتخاب کنید.",
       reasonAdapter:
         "از خروجی‌های آداپتر نمی‌توان به‌عنوان مدل پایهٔ آموزش استفاده کرد.",
       reasonNotTrainable: "این مدل روی دستگاه قابل آموزش نیست.",
@@ -4676,6 +4832,8 @@ export const fa = {
       unsupportedFileType: "نوع فایل پشتیبانی نمی‌شود",
       uploadOneFileType: "یک فایل {types} آپلود کنید.",
       datasetUploaded: "مجموعه‌داده آپلود شد",
+      importPandasJson: "وارد کردن .json به‌صورت ستون‌های pandas",
+      importSemicolonCsv: "استفاده از نقطه‌ویرگول به‌عنوان جداکننده برای .csv",
       evalDatasetUploaded: "مجموعه‌دادهٔ ارزیابی آپلود شد",
       uploadOneFileAtATime: "هر بار فقط یک فایل آپلود کنید",
       uploadSingleFileDescription:
@@ -4748,8 +4906,16 @@ export const fa = {
       drafterDraftSteps: "توکن‌های پیش‌نویس",
       maxSteps: "حداکثر گام‌ها",
       epochs: "دوره‌ها",
+      modelDefaultsReplacedEdits:
+        "تنظیمات پیشنهادی برای {model} اعمال شد. جایگزین شد: {fields}.",
       useMaxSteps: "استفاده از حداکثر گام‌ها",
       useEpochs: "استفاده از دوره‌ها",
+      stepGuidancePass: "حدود {steps} گام یعنی یک دور روی {rows} ردیف شما با دستهٔ مؤثر {batch}.",
+      stepGuidanceFloor: "یک دور روی {rows} ردیف شما با دستهٔ مؤثر {batch} فقط {passSteps} گام است، پس حدود {steps} گام (چند دور) حداقل معقولی است.",
+      stepGuidanceCap: "یک دور روی {rows} ردیف شما با دستهٔ مؤثر {batch} برابر {passSteps} گام است؛ {steps} گام روی بخشی از آن آموزش می‌دهد که اغلب برای اجرای اول کافی است.",
+      stepGuidanceEpoch: "یک دوره حدود {passSteps} گام روی {rows} ردیف شما با دستهٔ مؤثر {batch} است.",
+      stepGuidancePacking: "بسته‌بندی ردیف‌های کوتاه را ترکیب می‌کند، پس یک دور ممکن است گام‌های کمتری بگیرد.",
+      useSuggestedSteps: "استفاده از {steps}",
       maxStepsTooltip: "تعداد کل گام‌های بهینه‌ساز را جایگزین می‌کند.",
       epochsTooltip: "تعداد گذرهای کامل روی مجموعه‌داده.",
       contextLength: "زمینه",
@@ -4787,7 +4953,7 @@ export const fa = {
       memory: "حافظه",
       optimizer: "بهینه‌ساز",
       optimizerTooltip:
-        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود.",
+        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود. Lion و AdEMAMix معمولاً به نرخ یادگیری کمتری نسبت به AdamW نیاز دارند.",
       optimizerTooltipMlx:
         "الگوریتم بهینه‌سازی. AdamW پیش‌فرض است. Lion حافظهٔ کمتری مصرف می‌کند اما معمولاً به نرخ یادگیری کمتری نیاز دارد.",
       lrScheduler: "زمان‌بند نرخ یادگیری",
@@ -4796,10 +4962,18 @@ export const fa = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "خطی",
@@ -4819,6 +4993,10 @@ export const fa = {
         "تعداد گذرهای کامل روی مجموعه‌داده. برای اجرا بر اساس حداکثر گام‌ها، 0 قرار دهید.",
       saveSteps: "گام‌های ذخیره",
       saveStepsTooltip: "هر N گام یک چک‌پوینت ذخیره شود. 0 برای غیرفعال کردن.",
+      keepLatestCheckpoints: "محدود کردن تعداد چک‌پوینت‌ها",
+      keepLatestCheckpointsTooltip:
+        "تعداد تعیین‌شده از جدیدترین چک‌پوینت‌ها را نگه می‌دارد و موارد قدیمی‌تر را حذف می‌کند. برای نگه داشتن همهٔ چک‌پوینت‌ها، این گزینه را خاموش کنید.",
+      checkpointLimit: "تعداد چک‌پوینت‌ها برای نگه داشتن",
       evalSteps: "گام‌های ارزیابی",
       evalStepsTooltip:
         "کسری از کل گام‌های آموزش میان ارزیابی‌ها (0 تا 1). برای غیرفعال کردن ارزیابی، 0 قرار دهید. برای مثال 0.01 = ارزیابی در هر 1% از گام‌ها.",
@@ -4832,6 +5010,20 @@ export const fa = {
         "لایه‌های رمزگشا در RAM سیستم نگه داشته می‌شوند و هر کدام درست پیش از اجرا به GPU منتقل می‌شود، تا مدلی بزرگ‌تر از VRAM شما با LoRA آموزش ببیند. حالت خودکار تا حد امکان لایه‌های کمتری را برون‌سپاری می‌کند؛ تعیین تعداد، دقیقاً همان تعداد را برون‌سپاری می‌کند. به gradient checkpointing نیاز دارد.",
       offloadOff: "خاموش",
       offloadAuto: "خودکار",
+      ggufInt8Base: "پایهٔ GGUF با int8",
+      ggufInt8BaseTooltip: "LoRA روی فایل GGUF: وزن‌های پایهٔ منجمد برای آموزش سریع‌تر با int8 اجرا می‌شوند. روی یک GPU وزن‌های GGUF هنگام آموزش به RAM سیستم منتقل می‌شوند، پس GPU به جای آن‌ها حدود 1 بایت برای هر وزن نگه می‌دارد؛ با چند GPU، یا وقتی RAM آزاد کم است، برای هر وزن حدود 1 بایت VRAM بیشتر مصرف می‌کند. حالت خودکار آن را جایی روشن می‌کند که سریع‌تر اندازه‌گیری شده و نسخه در VRAM آزاد جا می‌شود.",
+      ggufInt8On: "روشن",
+      loraBasePrecision: "دقت پایه LoRA",
+      loraBasePrecisionTooltip: "وزن‌های پایه منجمد را هنگام بارگذاری مدل ۱۶ بیتی کوانتیزه می‌کند، به جای QLoRA چهار بیتی. FP8 LoRA پایه ۱۶ بیتی را نگه می‌دارد و ضرب ماتریس‌ها را در FP8 انجام می‌دهد (NVIDIA L4 / RTX 40 یا جدیدتر). FP8 و FP8 block وزن‌ها را در FP8 نگه می‌دارند (H100 یا جدیدتر). NVFP4 و MXFP4 آن‌ها را در ۴ بیت نگه می‌دارند. فقط LoRA؛ QAT را خاموش می‌کند.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "آموزش آگاه از کوانتیزه‌سازی: این قالب کوانتیزه را هنگام آموزش شبیه‌سازی می‌کند تا مدل پس از خروجی گرفتن در آن دقیق بماند. روی پایه ۱۶ بیتی آموزش می‌بیند، پس VRAM بیشتری از QLoRA مصرف می‌کند.",
+      fullFinetuningPrecision: "دقت تنظیم دقیق کامل",
+      fullFinetuningPrecisionTooltip: "فقط برای تنظیم دقیق کامل. INT8 بیشتر ضرب‌های ماتریسی لایه‌های خطی را به جای 16 بیت با INT8 اجرا می‌کند؛ وزن‌ها، بهینه‌ساز و مدل ذخیره‌شده 16 بیتی می‌مانند و مصرف حافظه تغییر نمی‌کند. روی RTX 3090 و RTX 5090 حدود 1.3x سریع‌تر در هر گام اندازه‌گیری شده و خطای ارزیابی در حدود 0.2% مانده است؛ GPUهای دیگر هنوز اندازه‌گیری نشده‌اند. بیشترین فایده روی GPUهای بدون FP8 مانند RTX 30 است. فقط NVIDIA؛ QAT را خاموش می‌کند.",
+      precisionDefault: "پیش‌فرض",
+      offloadOptimizerState: "انتقال وضعیت بهینه‌ساز به رم",
+      offloadOptimizerStateTooltip: "وضعیت بهینه‌ساز را در رم سیستم نگه می‌دارد و در هر گام به GPU منتقل می‌کند. بیشتر VRAM بهینه‌ساز را آزاد می‌کند که بیشتر در تنظیم دقیق کامل کمک می‌کند. رم سیستم بیشتری مصرف می‌کند و هر گام را کمی کندتر می‌کند.",
+      asyncCheckpoint: "ذخیرهٔ چک‌پوینت در پس‌زمینه",
+      asyncCheckpointTooltip: "چک‌پوینت‌ها را در پس‌زمینه می‌نویسد در حالی که آموزش ادامه دارد، بنابراین هر ذخیره آموزش را فقط کوتاه متوقف می‌کند. برای نسخه، رم سیستم اضافی مصرف می‌کند. اجراهای FSDP2، تنسوری، پایپ‌لاین و expert parallel به‌طور عادی ذخیره می‌کنند و این تنظیم را رد می‌کنند.",
       offloadCount: "تعداد",
       offloadVramBudget: "بودجهٔ VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -4887,6 +5079,8 @@ export const fa = {
         learningRatePositive: "نرخ یادگیری بزرگ‌تر از صفر وارد کنید.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        cptLoraTargetRequired:
+          "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:
           "مدل‌های تصمیم‌گیری به ستون‌های state، questions و gold (یا answers) نیاز دارند. موارد ناموجود: {columns}.",
         decisionOwnerOnly:
@@ -5205,6 +5399,8 @@ export const fa = {
     sectionBundled: "همراه برنامه",
     sectionBundledHint: "همراه Unsloth ارائه شده است. فقط‌خواندنی.",
     linked: "پیوند",
+    agentOnly: "فقط برای عامل",
+    agentOnlyHint: "user-invocable: false. مدل می\u200cتواند این مهارت را بارگذاری کند، اما در منوی @ نمایش داده نمی\u200cشود.",
     discardTitle: "تغییرات دور ریخته شود؟",
     discardDescription: "ویرایش‌های ذخیره‌نشدهٔ {name} از بین خواهند رفت.",
     discard: "دور ریختن",
@@ -5284,6 +5480,7 @@ export const fa = {
     model: {
       label: "مدل ترجمه",
       fast: "سریع",
+      balanced: "متعادل",
       quality: "بهترین کیفیت",
       chat: "مدل گفتگو",
       recommended: "پیشنهادی",
@@ -5305,15 +5502,17 @@ export const fa = {
       toneFormal: "رسمی",
       toneCasual: "غیررسمی",
       auto: "ترجمه هنگام تایپ",
-      autoDescription:
-        "پس از بارگذاری مدل شروع می‌شود. تایپ کردن هرگز دانلودی را شروع نمی‌کند.",
+      autoDescription: "وقتی مدل بارگذاری شد، خودکار شروع می‌شود.",
       saveHistory: "ذخیرهٔ سابقه",
-      saveHistoryDescription: "فقط در همین مرورگر نگهداری می‌شود.",
+      saveHistoryDescription: "در Unsloth ذخیره می‌شود و در همهٔ دستگاه‌های شما در دسترس است.",
       showPrompt: "نمایش پرامپت",
-      showPromptDescription:
-        "دستورهای دقیقی را که برای مدل فرستاده می‌شود ببینید.",
+      showPromptDescription: "دستورالعمل‌های دقیق ارسال‌شده به مدل را ببینید.",
+      keepNames: "حفظ نام‌های اصلی",
+      keepNamesDescription:
+        "املای اصلی هر نام را بعد از آن نشان می‌دهد، مانند डेविन वे (Devin Way).",
     },
     history: {
+      notSaved: "در سابقه ذخیره نشد.",
       title: "سابقه",
       search: "جستجوی سابقه",
       empty: "ترجمه‌های شما اینجا نمایش داده می‌شوند.",
@@ -5321,7 +5520,7 @@ export const fa = {
       clearAll: "پاک کردن همه",
       clearTitle: "سابقهٔ ترجمه پاک شود؟",
       clearDescription:
-        "این کار همهٔ ترجمه‌های ذخیره‌شده را از این مرورگر حذف می‌کند.",
+        "با این کار همهٔ ترجمه‌های ذخیره‌شده در همهٔ دستگاه‌هایتان حذف می‌شوند.",
       delete: "حذف ترجمه",
       export: "خروجی گرفتن",
       chatRecent: "گفتگو با ترجمه‌های اخیر",
@@ -5417,18 +5616,22 @@ export const fa = {
       notifyNone: "خاموش",
       archiveSuccessful: "بایگانی اجراهای موفق",
       webSearch: "جستجوی وب",
+      mcpServers: "اجازه به ابزارهای MCP برای این کار",
+      mcpServersHint: "هر اجرا می‌تواند بدون تأیید از ابزارهای سرورهای انتخاب‌شده استفاده کند.",
+      mcpServersEmpty: "هیچ سروری فعال نیست. برای استفاده در اینجا، یک سرور MCP را در گفتگو فعال کنید.",
+      mcpServersLoadError: "بارگیری سرورهای MCP ممکن نشد.",
+      mcpServerUnavailable: "{name} (در دسترس نیست)",
       project: "پروژه",
       projectNone: "هیچ‌کدام",
       model: "مدل",
       modelLoaded: "هر مدلی که بارگذاری شده باشد",
-      modelOnDevice: "روی این دستگاه",
       modelNote:
         "اگر این مدل هنگام اجرای وظیفه بارگذاری نشده باشد، Unsloth ابتدا از شما می‌پرسد.",
       modelNoteAllowed:
         "این مدل را فقط زمانی که از Unsloth دور هستید بارگذاری می‌کند و سپس مدل قبلی شما را برمی‌گرداند.",
-      modelEmpty:
-        "برای انتخاب مدل دیگر، یک مدل را در Model hub دانلود کنید یا یک اتصال اضافه کنید.",
       modelMissing: "{model} (روی این دستگاه نیست)",
+      modelIncompatible: "{model} (از خروجی متنی پشتیبانی نمی‌کند)",
+      modelAdapter: "{model} یک آداپتور است. مدلی را انتخاب کنید که آن را در آن ادغام یا به آن صادر کرده‌اید.",
       allowLoad: "وقتی دور هستم به‌طور خودکار جابه‌جا شود",
       allowLoadHint:
         "وقتی زمان این وظیفه برسد و 5 دقیقه از Unsloth استفاده نکرده باشید، این مدل را بدون پرسیدن بارگذاری می‌کند، وظیفه را اجرا می‌کند و سپس به مدل قبلی شما برمی‌گردد. اگر در آن زمان از Unsloth استفاده می‌کنید یا در حال آموزش هستید، اجرا رد می‌شود و مدل شما دست‌نخورده می‌ماند. در حالت خاموش، Unsloth پیش از بارگذاری می‌پرسد.",
@@ -6035,7 +6238,8 @@ export const fa = {
     monitor: {
       dragHandleLabel:
         "جابه‌جایی پایشگر زنده. کلیدهای جهت‌نما آن را کمی جابه‌جا می‌کنند و دوبار کلیک آن را بازنشانی می‌کند.",
-      resizeHint: "برای تغییر عرض، یک لبه یا گوشه را بکشید. دوبار کلیک آن را بازنشانی می‌کند.",
+      dragHint: "برای جابه‌جایی بکشید. برای بازنشانی موقعیت دوبار کلیک کنید.",
+      resizeHint: "برای تغییر اندازه، یک لبه یا گوشه را بکشید. دوبار کلیک آن را بازنشانی می‌کند.",
       reconnecting: "در حال اتصال دوباره...",
     },
   },
@@ -6339,6 +6543,12 @@ export const fa = {
     maximize: "بزرگ کردن پنجره",
     restore: "بازگرداندن اندازهٔ پنجره",
     close: "بستن پنجره",
+    mediaCodecs: {
+      title: "ممکن است ویدیوهای تولیدشده پخش نشوند",
+      // {command}: an apt command line, never translated.
+      description: "رمزگشاهای ویدیوی GStreamer روی این سیستم نصب نیستند. آن‌ها را با این دستور نصب کنید: {command}",
+      copy: "کپی دستور",
+    },
   },
   runtimeUpdate: {
     installAudio: "نصب محیط اجرای صدا",

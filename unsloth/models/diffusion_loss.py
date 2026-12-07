@@ -273,15 +273,21 @@ def is_plain_linear(module):
     )
 
 
+def _frozen_under_ddp(model, head):
+    """DDP keeps a full replica and syncs only trainable params, so a frozen head may run outside its forward."""
+    return (
+        type(model).__name__ == "DistributedDataParallel"
+        and isinstance(head, torch.nn.Module)
+        and not any(p.requires_grad for p in head.parameters())
+    )
+
+
 def fusable_head(model, base):
     """Plain nn.Linear head whose input can replace logits, else None; LoRA, quantized, offloaded,
-    tied, post-scaled or distributed-wrapped heads stay dense"""
-    if is_distributed_wrapper(model):
-        return None
+    tied, post-scaled, FSDP / DeepSpeed-wrapped or trainable DDP-wrapped heads stay dense"""
     head = base.get_output_embeddings() if hasattr(base, "get_output_embeddings") else None
-    cached = base.__dict__.get("_unsloth_diffusion_fused_head")
-    if cached is not None and cached[0] is head:
-        return cached[1]
+    if is_distributed_wrapper(model) and not _frozen_under_ddp(model, head):
+        return None
     config = getattr(base, "config", None)
     ok = (
         is_plain_linear(head)
@@ -291,7 +297,6 @@ def fusable_head(model, base):
         and not getattr(config, "scale_logits", False)
         and head.weight.device.type != "meta"
     )
-    base.__dict__["_unsloth_diffusion_fused_head"] = (head, head if ok else None)
     return head if ok else None
 
 

@@ -8,6 +8,7 @@ import type {
   ProviderAuthStatus,
 } from "./api/providers-api";
 import { modelCatalogSupportsVision } from "./model-catalog.ts";
+import { normalizeProviderBaseUrl } from "./provider-base-url.ts";
 import {
   normalizeAutoCompactTokens,
   normalizeAutoCompactPercent,
@@ -32,6 +33,8 @@ export interface ExternalProviderConfig {
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
+  /** Ids typed into the manual box, kept there whether or not the endpoint lists them. */
+  manualModels?: string[];
   /** The type as the backend stores it (may differ from providerType). Absent means unknown. */
   backendProviderType?: string;
   maxOutputTokens?: number;
@@ -146,6 +149,7 @@ export function connectionApiFields(
 }
 
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
+  "github_copilot",
   "cohere",
   "deepseek",
   "mistral",
@@ -173,6 +177,7 @@ export type ProviderModelCapability = {
   vision?: boolean;
   studio_tools?: boolean;
   thinking?: boolean;
+  thinkingByBaseUrl?: Record<string, boolean>;
 };
 
 const REGISTRY_MODEL_CAPABILITIES = new Map<
@@ -295,6 +300,7 @@ const MIXED_CATALOG_PROVIDER_TYPES = new Set([
 ]);
 // Mirrors _CATALOG_VISION_NAMESPACES: mixed catalogs whose model catalog answers vision per model.
 const CATALOG_VISION_PROVIDER_TYPES = new Set([
+  "openrouter",
   "qwencloud",
   "zai",
   "opencode",
@@ -310,6 +316,7 @@ const CATALOG_VISION_PROVIDER_TYPES = new Set([
 export function providerModelTakesMcpImages(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: Pick<ExternalProviderConfig, "id" | "baseUrl">,
 ): boolean {
   if (providerTypeSupportsVision(providerType) === false) return false;
   hydrateProviderModelCapabilities();
@@ -319,7 +326,7 @@ export function providerModelTakesMcpImages(
   }
   if (providerType && MIXED_CATALOG_PROVIDER_TYPES.has(providerType)) {
     if (!CATALOG_VISION_PROVIDER_TYPES.has(providerType)) return false;
-    return modelCatalogSupportsVision(providerType, modelId) === true;
+    return modelCatalogSupportsVision(providerType, modelId, connection) === true;
   }
   return true;
 }
@@ -345,17 +352,29 @@ export function providerModelSupportsStudioTools(
 export function providerModelSupportsThinking(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  baseUrl?: string | null,
 ): boolean | null {
   if (!providerType || !modelId) return null;
   hydrateProviderModelCapabilities();
+  const capability = registryCapabilitiesFor(providerType)?.[modelId];
   const value =
-    registryCapabilitiesFor(providerType)?.[modelId]?.thinking;
+    capability?.thinkingByBaseUrl?.[thinkingBaseUrlKey(baseUrl)] ??
+    capability?.thinking;
   return typeof value === "boolean" ? value : null;
+}
+
+function thinkingBaseUrlKey(baseUrl: string | null | undefined): string {
+  try {
+    return normalizeProviderBaseUrl(baseUrl ?? "", { appendOpenAiVersionPath: true }) ?? "";
+  } catch {
+    return baseUrl?.trim().replace(/\/+$/, "") ?? "";
+  }
 }
 
 export function learnCatalogModelCapabilities(
   providerType: string,
   models: readonly { id: string; capabilities?: string[] | null }[],
+  baseUrl?: string | null,
 ): void {
   if (!providerType) return;
   const stored = getProviderModelCapabilities(providerType) ?? {};
@@ -367,7 +386,10 @@ export function learnCatalogModelCapabilities(
     if (!modelId || !Array.isArray(names)) continue;
     merged[modelId] = {
       ...stored[modelId],
-      thinking: names.includes("thinking"),
+      thinkingByBaseUrl: {
+        ...stored[modelId]?.thinkingByBaseUrl,
+        [thinkingBaseUrlKey(baseUrl)]: names.includes("thinking"),
+      },
     };
     learned = true;
   }
@@ -443,7 +465,9 @@ export function supportsProviderMaxOutputTokens(
   if (!uiProviderType) return false;
   return (
     uiProviderType !== OPENAI_CODEX_PROVIDER_TYPE &&
-    backendProviderType !== OPENAI_CODEX_PROVIDER_TYPE
+    backendProviderType !== OPENAI_CODEX_PROVIDER_TYPE &&
+    uiProviderType !== "github_copilot" &&
+    backendProviderType !== "github_copilot"
   );
 }
 
@@ -625,13 +649,6 @@ export function supportsRemoteModelCatalog(
   );
 }
 
-/** Presets that hide the API-key field. Not Ollama: Ollama cloud requires a key. */
-export function customPresetSkipsApiKeyField(
-  providerType: string | null | undefined,
-): boolean {
-  return providerType === "llama_cpp";
-}
-
 export function allowsManualModelIdsWithCatalog(
   providerType: string | null | undefined,
 ): boolean {
@@ -772,6 +789,9 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
     availableModels: (raw.availableModels ?? [])
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
+    manualModels: Array.isArray(raw.manualModels)
+      ? raw.manualModels.filter((model): model is string => typeof model === "string")
+      : undefined,
     backendProviderType:
       typeof raw.backendProviderType === "string" &&
       raw.backendProviderType.trim().length > 0

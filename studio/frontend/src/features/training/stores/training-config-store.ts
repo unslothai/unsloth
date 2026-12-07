@@ -39,6 +39,7 @@ import { mapBackendModelConfigToTrainingPatch } from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
   type ModelDefaultsPatch,
+  replacedModelDefaultEdits,
   trainingConfigPatchTouchesModelDefaults,
 } from "../lib/model-defaults-edit-policy";
 import {
@@ -143,6 +144,16 @@ const _loraParamEditGenerations: Record<LoraParamKey, number> = {
   loraAlpha: 0,
   loraVariant: 0,
 };
+// Defaults the last model pick applied, so the next pick can tell which values the user changed.
+let _lastAppliedModelDefaults: Partial<TrainingConfigState> | null = null;
+const MODEL_DEFAULT_NOTICE_LABELS = {
+  maxSteps: "studio.params.maxSteps",
+  epochs: "studio.params.epochs",
+  batchSize: "studio.params.batchSize",
+  gradientAccumulation: "studio.params.gradAccum",
+  contextLength: "studio.params.contextLength",
+  learningRate: "studio.params.learningRate",
+} as const;
 let _modelDefaultsEditBaseline: {
   modelName: string;
   editGeneration: number;
@@ -267,6 +278,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           applyTrainingDefaults?: boolean;
           keepModelSubfolder?: boolean;
           fillMethodProvenance?: boolean;
+          // The model picked before this one: its defaults tell edited values from untouched ones.
+          previousDefaults?: Partial<TrainingConfigState> | null;
         },
       ) => {
         const applyTrainingDefaults = options?.applyTrainingDefaults ?? true;
@@ -512,6 +525,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     modelSizeBytes,
                     patch.contextLength ?? get().contextLength,
                     controller.signal,
+                    modelDetails.bnb_4bit === true,
                   )
                 : null;
 
@@ -639,6 +653,29 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               nextStreamingState.datasetSource === "huggingface" &&
               nextStreamingState.maxSteps > 0;
 
+            const appliedDefaults = { ...patch, ...cptOverrides };
+            const replacedEdits = shouldApplyTrainingDefaults
+              ? replacedModelDefaultEdits(
+                  options?.previousDefaults ?? null,
+                  get(),
+                  appliedDefaults,
+                )
+              : [];
+            if (shouldApplyTrainingDefaults) {
+              _lastAppliedModelDefaults = appliedDefaults;
+            }
+            if (replacedEdits.length > 0) {
+              toast.info(
+                translate("studio.params.modelDefaultsReplacedEdits", {
+                  // A repo id or a local folder: the last segment, not a long host path.
+                  model: modelName.split(/[\\/]/).filter(Boolean).pop() ?? modelName,
+                  fields: replacedEdits
+                    .map((key) => translate(MODEL_DEFAULT_NOTICE_LABELS[key]))
+                    .join(", "),
+                }),
+              );
+            }
+
             set({
               ...patch,
               ...cptOverrides,
@@ -650,6 +687,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     ...streamingCompatiblePatch(nextStreamingState),
                     datasetStreaming: true,
                     isDatasetImage: null,
+                    datasetTotalRows: null,
                     isDatasetAudio: false,
                     datasetCheckFailed: false,
                   }
@@ -702,6 +740,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               maxPositionEmbeddings:
                 modelDetails.max_position_embeddings ?? null,
+              trainingGguf: modelDetails.training_gguf_file
+                ? {
+                    model: modelName,
+                    file: modelDetails.training_gguf_file,
+                    quant: modelDetails.training_gguf_quant ?? null,
+                  }
+                : null,
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);
@@ -854,6 +899,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             const updates: Partial<TrainingConfigState> = {
               isDatasetImage: isImage,
               isDatasetAudio: isAudio,
+              datasetTotalRows:
+                typeof res.total_rows === "number" && res.total_rows > 0
+                  ? res.total_rows
+                  : null,
               isCheckingDataset: false,
               datasetCheckFailed: false,
               ...(streamingDisabled ? { datasetStreaming: false } : {}),
@@ -964,6 +1013,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }
             set({
               isDatasetImage: null,
+              datasetTotalRows: null,
               isDatasetAudio: false,
               isCheckingDataset: false,
               datasetCheckFailed: true,
@@ -999,6 +1049,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         datasetSliceEnd: null,
         uploadedEvalFile: null,
         isDatasetImage: null,
+        datasetTotalRows: null,
         isDatasetAudio: false,
         isCheckingDataset: false,
         datasetCheckFailed: false,
@@ -1167,6 +1218,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         }
         if (selectionChanged) Object.assign(patch, resolveTrainingToggleDefaults({ ...currentState, ...patch }));
         setUserEdit(patch);
+        if (
+          selectionChanged &&
+          patch.modelFormat === "gguf" &&
+          get().trainingMethod !== "lora"
+        ) {
+          get().setTrainingMethod("lora");
+        }
 
         if (!selectedModel) {
           _modelConfigController?.abort();
@@ -1190,7 +1248,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         const shouldLoadDefaults =
           selectionChanged || get().modelDefaultsAppliedFor !== selectedModel;
         if (shouldLoadDefaults) {
-          void loadAndApplyModelDefaults(selectedModel);
+          void loadAndApplyModelDefaults(selectedModel, {
+            previousDefaults:
+              selectionChanged && previousModel ? _lastAppliedModelDefaults : null,
+          });
         }
       };
 
@@ -1284,6 +1345,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             ...(cacheReferenceChanged && !state.datasetStreaming
               ? {
                   isDatasetImage: null,
+                  datasetTotalRows: null,
                   isDatasetAudio: false,
                   datasetCheckFailed: false,
                 }
@@ -1405,6 +1467,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetSliceStart: null,
             datasetSliceEnd: null,
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
             datasetCheckFailed: false,
@@ -1431,6 +1494,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             manualDatasetOptionsValid: true,
             datasetManualMapping: emptyManualMapping(),
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
           });
@@ -1446,6 +1510,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetSplit,
             datasetManualMapping: emptyManualMapping(),
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
             ...streamingPatch,
@@ -1514,6 +1579,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...(changed
                 ? {
                     isDatasetImage: null,
+                    datasetTotalRows: null,
                     isDatasetAudio: false,
                     datasetCheckFailed: false,
                   }
@@ -1546,6 +1612,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             trainOnCompletionsDefaultPendingFor: null,
             evalSteps: dropsEval ? 0 : state.evalSteps,
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             datasetCheckFailed: false,
           });
@@ -1645,6 +1712,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           notifyStreamingCompat(streamingPatch);
         },
         setSaveSteps: (saveSteps) => setUserEdit({ saveSteps }),
+        setSaveTotalLimit: (saveTotalLimit) => setUserEdit({ saveTotalLimit }),
         setEvalSteps: (evalSteps) => {
           const state = get();
           const streamingPatch = streamingCompatiblePatch({
@@ -1689,6 +1757,32 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         },
         setGradientCheckpointing: (gradientCheckpointing) =>
           setUserEdit({ gradientCheckpointing }),
+        setGgufInt8Base: (ggufInt8Base) => setUserEdit({ ggufInt8Base }),
+        setLoraBasePrecision: (loraBasePrecision) =>
+          setUserEdit(
+            loraBasePrecision === "default"
+              ? { loraBasePrecision }
+              : { loraBasePrecision, qatScheme: "none" },
+          ),
+        setQatScheme: (qatScheme) =>
+          setUserEdit(
+            qatScheme === "none"
+              ? { qatScheme }
+              : {
+                  qatScheme,
+                  loraBasePrecision: "default",
+                  fullFinetuningPrecision: "default",
+                },
+          ),
+        setFullFinetuningPrecision: (fullFinetuningPrecision) =>
+          setUserEdit(
+            fullFinetuningPrecision === "default"
+              ? { fullFinetuningPrecision }
+              : { fullFinetuningPrecision, qatScheme: "none" },
+          ),
+        setOffloadOptimizerState: (offloadOptimizerState) =>
+          setUserEdit({ offloadOptimizerState }),
+        setAsyncCheckpoint: (asyncCheckpoint) => setUserEdit({ asyncCheckpoint }),
         setOffloadLayers: (offloadLayers) => setUserEdit({ offloadLayers }),
         setOffloadVramGb: (offloadVramGb) => setUserEdit({ offloadVramGb }),
         setOffloadVramGbForDevice: (gpuIndex, value) =>
@@ -1764,13 +1858,19 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit(initialTrainingConfigState);
         },
         resetToModelDefaults: () => {
-          const { selectedModel } = get();
+          const state = get();
+          const { selectedModel } = state;
           if (!selectedModel) return;
+          const evalSteps =
+            state.datasetEvalSplit || state.uploadedEvalFile ? 0.1 : 0;
           setUserEdit({
             modelDefaultsAppliedFor: null,
             advancedSettingsBaseline: null,
             trainingToggleChoices: {},
             visionImageSize: DEFAULT_HYPERPARAMS.visionImageSize,
+            earlyStoppingPatience: DEFAULT_HYPERPARAMS.earlyStoppingPatience,
+            evalSteps,
+            ...streamingCompatiblePatch({ ...state, evalSteps }),
           });
           loadAndApplyModelDefaults(selectedModel, {
             keepModelSubfolder: true,

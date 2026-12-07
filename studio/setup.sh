@@ -3429,6 +3429,11 @@ if [ "$_SKIP_PYTHON_DEPS" = false ]; then
 else
     step "python" "dependencies up to date"
     verbose_substep "python deps check: installed=$_PKG_NAME@${INSTALLED_VER:-unknown} latest=${LATEST_VER:-unknown}"
+    # The pass remembers UNSLOTH_FORCE_ROCM_TORCH; skipped, an explicit =1 or =0 would be forgotten.
+    if [ -n "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" | tr -d '[:space:]')" ] && [ -x "$VENV_DIR/bin/python" ]; then
+        "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --record-rocm-torch-request \
+            >/dev/null 2>&1 || true
+    fi
     _hnsw_backfill || true
 fi
 _frontend_bg_reap
@@ -3874,14 +3879,22 @@ EOF
     printf '%s' "$_apdg_pick"
 }
 
-# Skip AMD probes on a usable-NVIDIA host (mirrors _has_rocm_gpu in install_python_stack.py).
+# Skip AMD probes on a usable-NVIDIA host (mirrors _has_rocm_gpu in install_python_stack.py),
+# unless ROCm torch is forced or installed: then llama.cpp follows AMD, as the prebuilt helper does.
 if _setup_has_physical_nvidia_gpu; then
     _setup_nvidia_physical=true
 fi
 if _setup_has_usable_nvidia_gpu; then
     _setup_nvidia_usable=true
 fi
-if [ "$_setup_nvidia_usable" != true ]; then
+_setup_follow_rocm_torch=false
+# The helper runs only where an AMD probe below could fire.
+if [ "$_setup_nvidia_usable" = true ] && \
+   { command -v rocminfo >/dev/null 2>&1 || command -v amd-smi >/dev/null 2>&1 || [ -e /dev/kfd ]; } && \
+   python "$SCRIPT_DIR/install_llama_prebuilt.py" --follows-rocm-torch >/dev/null 2>&1; then
+    _setup_follow_rocm_torch=true
+fi
+if [ "$_setup_nvidia_usable" != true ] || [ "$_setup_follow_rocm_torch" = true ]; then
     if command -v rocminfo >/dev/null 2>&1; then
         _setup_amd_records=$(_setup_run_smi rocminfo 2>/dev/null | _setup_rocminfo_gpu_records || true)
         _setup_gfx_all=$(printf '%s\n' "$_setup_amd_records" | awk -F'|' '$1 != "" { print $1 }')
@@ -3919,6 +3932,12 @@ if [ "$_setup_nvidia_usable" != true ]; then
         _setup_amd_detected=true
         _setup_amd_records=""
     fi
+fi
+# Live AMD only (stale ROCm torch on NVIDIA-only keeps CUDA); physical stays true, so no hipcc -> CUDA, not CPU.
+if [ "$_setup_follow_rocm_torch" = true ] && [ "$_setup_amd_detected" = true ]; then
+    _setup_nvidia_usable=false
+else
+    _setup_follow_rocm_torch=false
 fi
 
 if [ "$_setup_nvidia_usable" = true ]; then
@@ -4185,6 +4204,9 @@ EOF
         substep "ROCm: runtime detected (no SDK tree at $_setup_rocm_root)"
     fi
     [ -n "$_setup_rocm_ver" ] && substep "hipconfig: $_setup_rocm_ver"
+    if [ "$_setup_follow_rocm_torch" = true ]; then
+        substep "ROCm torch is installed or requested, so llama.cpp uses this GPU over the NVIDIA one"
+    fi
 elif [ "$_setup_xpu_ready" = true ]; then
     step "gpu" "Intel GPU detected (XPU runtime)"
     substep "PyTorch XPU (SYCL) provides training and GPU inference on this GPU."
@@ -4957,6 +4979,9 @@ else
         if [ "$BUILD_OK" = true ]; then
             # Set Release explicitly (llama.cpp only defaults to it on non-MSVC/Xcode).
             CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DGGML_NATIVE=ON $(_llama_relocatable_rpath_args)"
+            # Studio has its own UI: skip llama-server's embedded one, whose configure-time HF download can fail
+            # the build. The WEBUI spelling covers trees from ggml-org/llama.cpp#22937 until the rename in #23064.
+            CMAKE_ARGS="$CMAKE_ARGS -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_WEBUI=OFF -DLLAMA_BUILD_WEBUI=OFF"
             # --depth 1 makes llama.cpp stamp build 1; Studio needs the tag's number (#12798).
             if [ -z "$_LLAMA_PR" ] && [ "$_RESOLVED_SOURCE_REF_KIND" != "commit" ] \
                 && [[ "$_RESOLVED_SOURCE_REF" =~ ^b([0-9]+)$ ]]; then

@@ -89,6 +89,8 @@ LOWP_GEMM_CUSTOM_OPS = (
     "unsloth::fp8_lora_dgrad",
     "unsloth::fp8_lora_first",
     "unsloth::fp8_lora_accum",
+    "unsloth::int8_lora_mm",
+    "unsloth::int8_lora_dgrad",
     "unsloth_zoo::mxfp4_ogs_moe",
     "fbgemm::f8f8bf16",
     "fbgemm::f8f8bf16_tensorwise",
@@ -141,8 +143,7 @@ def _warn_eager_under_counter(torch):
 
 
 def note_lowp_gemm(name):
-    """Count one GEMM in every open counter not already inside a counted GEMM; returns the ids to release
-    with `release_lowp_gemm` once the call returns."""
+    """Count a GEMM per open counter unless nested; ids go to release_lowp_gemm after the call."""
     inside = _inside()
     entered = [id(counts) for counts in _active() if id(counts) not in inside]
     for counts in _active():

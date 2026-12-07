@@ -16,6 +16,7 @@ import re
 import threading
 import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 ATTN_AUTO = "auto"
 ATTN_NATIVE = "native"
@@ -92,8 +93,7 @@ def _cuda_capability() -> Optional[tuple[int, int]]:
 
 
 def _backend_arch_supported(backend: str) -> bool:
-    """False only when ``backend`` needs a CUDA arch outside this device's range. Unknown
-    capability returns True (never block on a guess; the run-time failure falls back to native)."""
+    """False only if the CUDA arch is outside backend's range; unknown is True, never blocking."""
     bounds = _ARCH_CAPABILITY.get(backend)
     if bounds is None:
         return True
@@ -420,8 +420,7 @@ def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
         return _mps_sdpa_kernels()
     if device.split(":")[0] == "cuda" and _module_is_rocm(torch):
         return _probe_rocm_sdpa_kernels(device, dtype)
-    # Small enough to be free, but shaped like real attention: the fused kernels reject head_dim they cannot serve, and
-    # a degenerate 1-element tensor would not exercise that.
+    # Cheap, yet realistic: fused kernels reject some head_dims that a 1-element probe misses.
     q = torch.zeros((1, 2, 8, 64), device = device, dtype = dtype)
     available: list[str] = []
     for name, backend in candidates:
@@ -1228,8 +1227,7 @@ class _AutoCudnn(str):
 
 
 AUTO_CUDNN = _AutoCudnn("_native_cudnn")
-# B200 torch 2.13 bf16: native SDPA already runs cuDNN at head_dim 64/128 (pin = 0.4-22% slower eager wrapper);
-# head_dim 256 picks FLASH, hence the per-head-dim probe.
+# B200 torch 2.13 bf16: SDPA picks cuDNN at head_dim 64/128, FLASH at 256; probe per head_dim.
 BLACKWELL_NATIVE_ATTN_ENV = (
     "UNSLOTH_DIFFUSION_BLACKWELL_NATIVE_ATTN"  # auto (default) | 0 keeps the cuDNN pin
 )
@@ -1537,8 +1535,7 @@ def _rocm_flash_block_admitted(
 # hidden sizes} lives on that DiT and is active only while it runs (its forward hooks), so a model loaded with explicit
 # flash or UNSLOTH_DIFFUSION_ROCM_FLASH=1 is never gated, whichever loaded first.
 ROCM_FLASH_GATE_ATTR = "_unsloth_rocm_flash_gate"
-# Per thread (concurrent image and video forwards never see each other's): ``gate`` and ``tally`` of the DiT forward
-# running now, and ``probing`` while a timing probe runs. Dynamo traces threading.local reads.
+# Per thread so concurrent forwards never see each other; Dynamo traces threading.local reads.
 _ROCM_FLASH_LOCAL = threading.local()
 # (device, dtype, *geometry, query bucket, key bucket, batch bucket) -> flash serves it, filled on an eager call's
 # first use (the probe or a stored verdict). In memory: a bucket the probe rejected stays native.
@@ -1546,8 +1543,7 @@ _ROCM_FLASH_BUCKETS: dict[tuple, bool] = {}
 # Unrun probes defer per DiT, not verdicts; a transient shortfall cannot disable a working kernel
 ROCM_FLASH_DEFERRED_ATTR = "_unsloth_rocm_flash_deferred"
 _ROCM_FLASH_GATE_LOCK = threading.Lock()
-# The native SDPA baseline the in-memory verdicts were timed against; when it moves (a later load re-enables or disables
-# the fused SDPA kernels), both in-memory caches are dropped and the disk cache, keyed on it, decides again.
+# SDPA baseline for verdicts; if it moves, in-memory caches drop and keyed disk cache decides.
 _ROCM_FLASH_BASELINE: list = [None]
 # ``torch.fx.experimental.symbolic_shapes.statically_known_true`` when this torch's Dynamo traces it in graph (no
 # guard), else None. Resolved outside tracing, when the dispatch guard installs.
@@ -1883,8 +1879,7 @@ def _rocm_flash_bucket_reason(
 def _native_sdpa_fused_serves(
     device: Any, dtype: Any, heads: int, head_dim: int, tokens: int, kv_tokens: int, batch: int
 ) -> bool:
-    """Whether native SDPA takes an enabled fused (flash / memory-efficient) kernel at exactly this shape, asked of
-    torch's own dispatcher with zero-size-storage views; otherwise (or when it cannot say) it runs the math backend."""
+    """True if torch's dispatcher takes an enabled fused kernel at this shape; else math."""
     try:
         import torch
         from torch.backends.cuda import (
@@ -1913,6 +1908,13 @@ def _native_sdpa_fused_serves(
         return False
 
 
+def block_activation_bytes(hidden: int, inner: int, width: int, elem: int) -> tuple[int, int]:
+    """(per-query, per-key) token bytes of a DiT block's widest activations, fused SDPA; ``width`` = key hidden size."""
+    per_query = (11 * int(hidden) + 3 * int(inner)) * int(elem) + 2 * int(inner) * 4
+    per_key = (int(width) + 2 * int(inner)) * int(elem)
+    return per_query, per_key
+
+
 def _rocm_flash_probe_bytes(
     geometry: tuple,
     tokens: int,
@@ -1931,8 +1933,7 @@ def _rocm_flash_probe_bytes(
     inner = heads * head_dim
     elem = getattr(dtype, "itemsize", 2) or 2
     weights = (4 * inner * hidden + 8 * hidden * hidden + 2 * inner * width) * elem
-    per_query = (11 * hidden + 3 * inner) * elem + 2 * inner * 4
-    per_key = (width + 2 * inner) * elem
+    per_query, per_key = block_activation_bytes(hidden, inner, width, elem)
     fused = _native_sdpa_fused_serves(device, dtype, heads, head_dim, tokens, kv_tokens, batch)
     scores = 0 if fused else 2 * batch * heads * tokens * kv_tokens * 4
     return weights + batch * (tokens * per_query + kv_tokens * per_key) + scores
@@ -2466,8 +2467,7 @@ def _rocm_flash_attn_runs(target: Any) -> bool:
 
 
 def _cudnn_attention_supported() -> bool:
-    """cuDNN fused SDPA needs Ampere+ (SM80); on pre-SM80 cards (T4/V100) diffusers accepts it
-    then fails at generation, so gate the upgrade on capability. Unknown capability allows it."""
+    """cuDNN SDPA needs SM80+; T4/V100 fail at generation, gate on capability; unknown passes."""
     have = _cuda_capability()
     return have is None or have >= (8, 0)
 
@@ -2631,8 +2631,7 @@ def _sage_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any) -> Op
 def _note_reroute(label: str, reason: str, counts: dict, logged: set) -> None:
     """Count and log once per reason. Eager only: under torch.compile it would be a traced side effect."""
     try:
-        import torch
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
     except Exception:  # noqa: BLE001
         pass
@@ -2869,8 +2868,7 @@ def _with_rocm_flash_replicas(dits: list) -> list:
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -3042,8 +3040,7 @@ def rocm_flash_ran(pipe: Any) -> Optional[tuple[str, str]]:
 
 
 def begin_attention_run(state: Any) -> None:
-    """A generation boundary: the per-DiT route tallies restart, so the report after it describes this run alone, and
-    this run's DiTs retry buckets whose probe could not run."""
+    """Generation boundary: resets per-DiT tallies; buckets with an unrun probe are retried."""
     for dit in _with_rocm_flash_replicas(_rocm_flash_dits(getattr(state, "pipe", None))):
         if isinstance(getattr(dit, ROCM_FLASH_TALLY_ATTR, None), dict):
             try:
@@ -3173,8 +3170,7 @@ def _version_tuple(text: str) -> tuple[int, ...]:
 
 
 def _sage_version_too_old() -> Optional[str]:
-    """Why an installed sageattention is below diffusers' floor (PyPI's 1.0.6 is SageAttention 1), else None. Not
-    cached: a later install may replace it."""
+    """Why sageattention is below diffusers' floor, else None; uncached (reinstall may fix it)."""
     try:
         from importlib.metadata import PackageNotFoundError, version
 
@@ -3502,8 +3498,7 @@ def _pinned_constraints_file() -> Optional[str]:
 
 
 def _refresh_diffusers_kernels_version(logger: Any = None) -> None:
-    """diffusers reads the kernels version once at import and gates flash_4_hub on it: refresh it after an upgrade, only
-    while ``kernels`` is not imported yet (an imported old version runs until a restart)."""
+    """Refresh diffusers' kernels version only before kernels is imported; after that, restart."""
     import sys
 
     if "kernels" in sys.modules:
@@ -3678,9 +3673,7 @@ def _xformers_wheel_target() -> tuple[Optional[str], Optional[str]]:
         except Exception as exc:  # noqa: BLE001 -- must never break a model load
             return (None, f"the xFormers wheel could not be resolved ({exc})")
         if env is None:
-            # Ambiguous: a platform wheel_platform_tag() does not name (macOS, Windows on ARM) which is deterministic,
-            # or a probe that timed out on a busy box which is transient. Not cached, so the next request can settle
-            # it. Linux aarch64 is NOT here: it gets a platform_tag and so lands on the branch below.
+            # Uncached: no wheel_platform_tag on macOS/Windows ARM; timeouts are transient.
             return (
                 None,
                 "torch could not be probed, or this platform has no xFormers wheel "
@@ -3861,8 +3854,7 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
             timeout = 600,
             check = True,
         )
-        # The import system caches directory listings, so invalidate the finder caches or the next find_spec can miss
-        # the new wheel.
+        # Import caches list directories: invalidate them or find_spec can miss the new wheel.
         importlib.invalidate_caches()
         if package == "kernels":
             from utils.kernels_compat import check_kernels_install
@@ -3947,29 +3939,39 @@ CUDNN_HEAD_DIM_PROBE_ENV = "UNSLOTH_DIFFUSION_CUDNN_HEAD_DIM_PROBE"
 
 
 def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
-    """True when cuDNN attention serves ``head_dim`` per SDPA's own gate (launches no kernel); raises when unaskable."""
+    """True when cuDNN attention runs at ``head_dim``: SDPA's gate, then one launch; raises when unaskable."""
     import torch
 
     if dtype not in (torch.float16, torch.bfloat16):
         dtype = torch.bfloat16
-    q = torch.empty((1, 2, 8, int(head_dim)), device = device, dtype = dtype)
+    # Not _probe_sdpa_kernels' shape: torch segfaults on relaunching a shape cuDNN failed to build (MHA.cpp graph cache).
+    q = torch.zeros((1, 2, 16, int(head_dim)), device = device, dtype = dtype)
     try:
         from torch.backends.cuda import SDPAParams, can_use_cudnn_attention
     except ImportError:
         SDPAParams = can_use_cudnn_attention = None
+    direct = None
     if SDPAParams is not None and can_use_cudnn_attention is not None:
         try:
             params = SDPAParams(q, q, q, None, 0.0, False, False)
         except TypeError:  # torch < 2.5 has no enable_gqa argument
             params = SDPAParams(q, q, q, None, 0.0, False)
-        return bool(can_use_cudnn_attention(params, False))
+        if not can_use_cudnn_attention(params, False):
+            return False
+        # cuDNN can still build no engine (a cu128 torch with the CUDA 13 NVRTC the Docker image uses on sm_121).
+        # sdpa_kernel's flags are process-wide and would fail other threads' attention, CPU included; only the gate
+        # makes the bare op safe to ask (alone it accepts head_dim 256).
+        direct = torch._scaled_dot_product_cudnn_attention
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     try:
-        with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
-            torch.nn.functional.scaled_dot_product_attention(q, q, q)
-    except torch.cuda.OutOfMemoryError:
-        raise
+        if direct is not None:
+            direct(q, q, q, None, False)
+        else:
+            with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
+                torch.nn.functional.scaled_dot_product_attention(q, q, q)
+    except (torch.cuda.OutOfMemoryError, TypeError):
+        raise  # TypeError: the op was re-signed, so no answer
     except Exception:  # noqa: BLE001 - "No available kernel" is the answer
         return False
     return True
@@ -3982,7 +3984,9 @@ def _cudnn_runs_head_dim(target: Any, head_dim: int) -> Optional[bool]:
         return None
     device = _indexed_cuda_device(device)
     dtype = getattr(target, "dtype", None)
-    key = (device, str(dtype), int(head_dim))
+    # Keyed on the dtype the probe runs at, so fp32 then bf16 never launches a failed shape twice (segfault).
+    asked = "torch.float16" if str(dtype) == "torch.float16" else "torch.bfloat16"
+    key = (device, asked, int(head_dim))
     cached = _CUDNN_HEAD_DIM_CACHE.get(key)
     if cached is not None:
         return cached
@@ -4173,10 +4177,8 @@ def explicit_pick_fallback(
     speed_active: bool,
     family: Any = None,
 ) -> Optional[str]:
-    """Closest kernel for an explicit pick that cannot run, keeping strided processors / fused QK-RoPE.
-
-    Flash family -> SDPA's flash kernel (same algorithm, no flash_attn package); others -> the automatic cuDNN pick.
-    None unless NVIDIA with speed on (speed off must stay bit-identical)."""
+    """Closest kernel to an unrunnable pick, keeping strided processors and fused QK-RoPE; flash to
+    SDPA flash, others auto cuDNN; None unless NVIDIA and speed on; speed off bit-identical."""
     try:
         alias = normalize_attention_backend(requested)
     except ValueError:
@@ -4205,6 +4207,7 @@ def apply_attention_backend(
     speed_unset_only: bool = False,
     int8_policy: Any = None,
     fallback: Any = None,
+    strided_processors: bool = False,
 ) -> Optional[str]:
     """Sets the backend on every DiT (None means native, set explicitly so an earlier pin cannot leak).
 
@@ -4221,11 +4224,17 @@ def apply_attention_backend(
     (``on``, the name, the env switch ``1``) layers INT8 on top of it.
 
     ``fallback`` (``explicit_pick_fallback``): what runs when ``backend`` ends on native SDPA, i.e. an explicit kernel
-    that could not engage; the decline record keeps the kernel that was asked for and names what runs instead."""
-    engaged = _apply_attention_backend(pipe, backend, logger = logger, target = target)
+    that could not engage.
+
+    ``strided_processors``: callers whose processors call SDPA themselves; ``auto`` names native's kernel instead."""
+    engaged = _apply_attention_backend(
+        pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+    )
     if fallback is not None and _status_name(engaged) == ATTN_NATIVE:
         first = attention_decline(pipe)
-        engaged = _apply_attention_backend(pipe, fallback, logger = logger, target = target)
+        engaged = _apply_attention_backend(
+            pipe, fallback, logger = logger, target = target, strided_processors = strided_processors
+        )
         if isinstance(first, dict):
             _stamp_decline(pipe, {**first, "engaged": _status_name(engaged)})
         if logger is not None:
@@ -4306,12 +4315,15 @@ def _apply_attention_backend(
     *,
     logger: Any = None,
     target: Any = None,
+    strided_processors: bool = False,
 ) -> Optional[str]:
     """Sets ``backend`` (or native) on every DiT and returns what engaged; a decline is recorded in ``ATTENTION_DECLINE_ATTR``."""
     _APPLY_NOTES.why = None
     tried = None if backend in (None, ROCM_FLASH_CANDIDATE) else str(backend)
     try:
-        engaged = _apply_attention_backend_impl(pipe, backend, logger = logger, target = target)
+        engaged = _apply_attention_backend_impl(
+            pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+        )
     finally:
         why = getattr(_APPLY_NOTES, "why", None)
         _APPLY_NOTES.why = None
@@ -4328,7 +4340,9 @@ def _apply_attention_backend_impl(
     *,
     logger: Any = None,
     target: Any = None,
+    strided_processors: bool = False,
 ) -> Optional[str]:
+    native_kernel = False
     if target is not None:
         try:
             guard_rocm_fused_sdpa(target, logger)
@@ -4338,6 +4352,20 @@ def _apply_attention_backend_impl(
         if _target_device(target).split(":")[0] == "mps":
             from core._mps_sdpa_guard import install_mps_large_attention_guard
             install_mps_large_attention_guard(logger)
+    from .diffusion_tp2 import is_installed as _tp_installed
+
+    tp = [t for t in _attention_dits(pipe) if _tp_installed(t)]
+    if tp:
+        # diffusers' setter walks modules(), which cannot reach the TP shards' processors: the shards keep the
+        # backend they were built with, and that is what is reported (no silent mismatch)
+        kept = getattr(tp[0], ATTENTION_BACKEND_ATTR, None)
+        if logger is not None:
+            logger.info(
+                "diffusion.attention: tensor-parallel denoiser keeps backend=%s (request %s not applied)",
+                kept or "native",
+                backend,
+            )
+        return kept
     setters = [
         s
         for s in (getattr(t, "set_attention_backend", None) for t in _attention_dits(pipe))
@@ -4353,6 +4381,7 @@ def _apply_attention_backend_impl(
             setattr(dit, ROCM_FLASH_GATE_ATTR, None)
         except Exception:  # noqa: BLE001
             pass
+    auto_pick = False
     if backend == ROCM_FLASH_CANDIDATE:
         backend = "flash" if _rocm_flash_block_admitted(pipe, target, logger) else None
     if backend is not None:
@@ -4423,25 +4452,45 @@ def _apply_attention_backend_impl(
             and target is not None
             and _native_dispatches_cudnn(pipe, target)
         ):
-            if logger is not None:
-                logger.info(
-                    "diffusion.attention: auto keeps native SDPA (it already dispatches cuDNN on this Blackwell card; "
-                    "%s=0 pins cuDNN)",
-                    BLACKWELL_NATIVE_ATTN_ENV,
-                )
-            backend = None
+            if strided_processors:
+                native_kernel = True
+                if logger is not None:
+                    logger.info(
+                        "diffusion.attention: auto names cuDNN for the strided attention processors (native SDPA "
+                        "already dispatches it on this Blackwell card, so they call it unwrapped)"
+                    )
+            else:
+                if logger is not None:
+                    logger.info(
+                        "diffusion.attention: auto keeps native SDPA (it already dispatches cuDNN on this Blackwell "
+                        "card; %s=0 pins cuDNN)",
+                        BLACKWELL_NATIVE_ATTN_ENV,
+                    )
+                backend = None
         if (
             isinstance(backend, _AutoCudnn)
+            and not native_kernel
             and target is not None
             and _native_flash_measured_faster(pipe, target)
         ):
-            if logger is not None:
-                logger.info(
-                    "diffusion.attention: auto keeps native SDPA (flash attention measured faster than the cuDNN "
-                    "pin on this card; %s=0 pins cuDNN)",
-                    NATIVE_FLASH_ATTN_ENV,
-                )
-            backend = None
+            if strided_processors:
+                # native runs flash at every head dim here: naming it runs the same kernel, unwrapped
+                native_kernel = True
+                if logger is not None:
+                    logger.info(
+                        "diffusion.attention: auto names flash SDPA for the strided attention processors (native "
+                        "SDPA already dispatches it on this card, so they call it unwrapped)"
+                    )
+                backend = "_native_flash"
+            else:
+                if logger is not None:
+                    logger.info(
+                        "diffusion.attention: auto keeps native SDPA (flash attention measured faster than the "
+                        "cuDNN pin on this card; %s=0 pins cuDNN)",
+                        NATIVE_FLASH_ATTN_ENV,
+                    )
+                backend = None
+        auto_pick = isinstance(backend, _AutoCudnn)
         if backend is not None:
             backend = str(backend)
         if backend == "flash_4_hub" and not _install_fa4_dispatch_guard():
@@ -4479,7 +4528,7 @@ def _apply_attention_backend_impl(
                     _warn(logger, ATTN_NATIVE, exc)
             engaged = False
         if engaged:
-            _tag_dits(pipe, backend)
+            _tag_dits(pipe, backend, auto_pick = auto_pick, native_kernel = native_kernel)
             if backend == "_native_cudnn" and target is not None and _is_cuda_nvidia(target):
                 from .diffusion_flux3_attn import install as install_flux3_strided
                 from .diffusion_qwenimage21_attn import install as install_q21_strided
@@ -4500,8 +4549,7 @@ def _apply_attention_backend_impl(
     _tag_dits(pipe, None)
     _untrack_rocm_flash_calls(pipe)
     _restore_native_backend(setters[0], logger)
-    # Native means torch's SDPA dispatch decides per call, and on a device with no fused kernel that decision is MATH.
-    # Say so now; the flags this would otherwise be read off lie (#8225).
+    # Native defers to torch SDPA per call: MATH without a fused kernel; the flags lie (#8225).
     if target is not None:
         _configure_native_attention(pipe, target, logger)
     return None
@@ -4509,14 +4557,40 @@ def _apply_attention_backend_impl(
 
 # Read by graph_eligible: Sage under a replayed graph renders noise.
 ATTENTION_BACKEND_ATTR = "_unsloth_attention_backend"
+# auto's cuDNN pick, not explicit: diffusion_krea2_prefix_kv may swap it for flash on mask-free calls
+ATTENTION_AUTO_PICK_ATTR = "_unsloth_attention_auto_pick"
+# the pin is the kernel native SDPA dispatches at every head dim: strided processors may skip the sdpa_kernel wrapper
+NATIVE_KERNEL_ATTR = "_unsloth_attention_native_kernel"
 
 
-def _tag_dits(pipe: Any, backend: Optional[str]) -> None:
+def _tag_dits(
+    pipe: Any,
+    backend: Optional[str],
+    auto_pick: bool = False,
+    native_kernel: bool = False,
+) -> None:
     for dit in _attention_dits(pipe):
         try:
             setattr(dit, ATTENTION_BACKEND_ATTR, backend)
+            setattr(dit, ATTENTION_AUTO_PICK_ATTR, bool(auto_pick and backend is not None))
+            setattr(dit, NATIVE_KERNEL_ATTR, bool(native_kernel and backend is not None))
         except Exception:  # noqa: BLE001
             pass
+        _refresh_native_kernel(dit, bool(native_kernel and backend is not None))
+
+
+def _refresh_native_kernel(dit: Any, native_kernel: bool) -> None:
+    """Strided processors copy the tag, so a later pick must reach them too or a cuDNN re-pick stays unwrapped."""
+    modules = getattr(dit, "modules", None)
+    if not callable(modules):
+        return
+    try:
+        for m in modules():
+            proc = getattr(m, "processor", None)
+            if proc is not None and hasattr(type(proc), "_unsloth_native_kernel"):
+                proc._unsloth_native_kernel = native_kernel
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _active_attention_backend() -> Optional[str]:
@@ -4565,9 +4639,7 @@ def _warn(logger: Any, what: str, exc: Exception) -> None:
         logger.warning("diffusion.attention: %s unavailable (%s); using default", what, exc)
 
 
-# HunyuanVideo-1.5: trim padded text before joint attention so fused SDPA runs without a dense mask
-# (no information lost, though not bit-identical; ~10x faster). Trimmed length varies per
-# prompt, so compile must stay dynamic=None.
+# Trims padding for fused SDPA; lossless, not bit-identical; varying length needs dynamic=None.
 _HUNYUAN15_TRANSFORMER_CLS = "HunyuanVideo15Transformer3DModel"
 _HUNYUAN15_PROCESSOR_CLS = "HunyuanVideo15AttnProcessor2_0"
 _NULL_ATTN_FLAG = "_unsloth_null_attn_mask"
@@ -4827,7 +4899,6 @@ def _install_null_processors(dit: Any, logger: Any) -> bool:
         if type(proc).__name__ != _HUNYUAN15_PROCESSOR_CLS:
             continue
         new = cls()
-        # carry over any backend/parallel config the stock processor already held
         new._attention_backend = getattr(proc, "_attention_backend", None)
         new._parallel_config = getattr(proc, "_parallel_config", None)
         try:
