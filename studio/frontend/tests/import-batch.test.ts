@@ -43,15 +43,13 @@ const item = (name: string): ImportBatchItem => ({
 });
 
 test("a file that stops partway keeps the chats it saved and is not called unreadable", async () => {
-  const { importChatBatch } = load({
+  const outcomes = {
     "ok.json": { saved: 2 },
     "cut.json": { saved: 3, error: "Unexpected end of JSON." },
     "bad.json": { saved: 0, error: "Not JSON." },
-  });
-  const result = await importChatBatch(
-    [item("ok.json"), item("cut.json"), item("bad.json")],
-    null,
-  );
+  };
+  const { importChatBatch } = load(outcomes);
+  const result = await importChatBatch(Object.keys(outcomes).map(item), null);
   assert.equal(result.imported, 5);
   assert.deepEqual(result.partial, ["cut.json"]);
   assert.deepEqual(result.unreadable, ["bad.json"]);
