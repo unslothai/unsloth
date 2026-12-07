@@ -18323,9 +18323,9 @@ def _request_context_tokens() -> int | None:
     return _loaded_context_tokens()
 
 
-def _result_char_budget(cap: int, context_tokens: int | None = None) -> int:
+def _result_char_budget(cap: int) -> int:
     """Lowers the char cap to fit the loaded window; the protected newest turn cannot be compacted."""
-    ctx = context_tokens or _request_context_tokens()
+    ctx = _request_context_tokens()
     if not ctx:
         return cap
     # Clamped to `cap` on the way out so the floor never raises the configured cap.
@@ -18349,9 +18349,10 @@ def _other_tool_result_char_budget(name = None) -> int:
 
 
 def full_result_tokens(context_tokens: int) -> int:
-    """Token room for a result as long as the largest tool char cap allows; ASCII costs 4 chars a token."""
+    """Room for a result no tool limiter cuts further: `_dense_char_limit` charges dense text a token
+    a char, up to its window share."""
     cap = max(_MAX_OUTPUT_CHARS, _MAX_PAGE_CHARS, _tool_result_max_chars())
-    return _result_char_budget(cap, context_tokens) // 4
+    return min(cap, max(_MIN_PAGE_CHARS, int(context_tokens * _PAGE_CONTEXT_SHARE)))
 
 
 def _page_char_budget() -> int:
