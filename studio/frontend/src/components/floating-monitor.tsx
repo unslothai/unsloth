@@ -261,7 +261,6 @@ function initialScale(uiSpaceScale: number): number {
   if (width === null) {
     return 1;
   }
-  // Only the scale is kept from here on: the width follows it through CSS.
   const scale = clampMonitorScale(width / (MONITOR_RESIZE.defaultWidth() * uiSpaceScale));
   storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scale);
   storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth, null);
@@ -298,7 +297,7 @@ function FloatingMonitorPanel({
   // The hook keeps this reference, so limits are updated in place.
   const [resizeOptions] = useState<PanelResizeOptions>(() => ({
     ...MONITOR_RESIZE,
-    // w-64 is spacing, which the browser's Interface scale multiplies while the root font stays put.
+    // w-64 follows the Interface scale; the root font size does not.
     defaultWidth: () =>
       MONITOR_RESIZE.defaultWidth() * uiSpaceScaleRef.current * scaleRef.current,
   }));
@@ -380,8 +379,7 @@ function FloatingMonitorPanel({
     finishResize(event);
     if (scaled) {
       storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scaleRef.current);
-      // A stored pixel width is clamped on restore by limits that ignore the Interface scale,
-      // which would part it from the stored scale. The scaled w-64 gives the same width.
+      // A stored width is clamped on restore without the Interface scale; the scaled w-64 matches it.
       resetWidth();
     }
   }

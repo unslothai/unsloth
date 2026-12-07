@@ -119,7 +119,6 @@ export function formatGiBUsage(usedGb: number | null, totalGb: number): string {
   return `${usedGb === null ? "--" : gibFigure(usedGb)} / ${formatGiB(totalGb)}`;
 }
 
-// Most hosts keep a few stale pages swapped out: not worth a row.
 const SWAP_ROW_MIN_GB = 0.1;
 
 export function swapUsage(

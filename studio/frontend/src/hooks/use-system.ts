@@ -101,7 +101,6 @@ export interface SystemInfoResponse {
     percent_used: number;
     process_used_mb: number;
     process_tree_used_mb?: number;
-    /** Absent on older backends and where the host's swap is unreadable. */
     swap_total_gb?: number;
     swap_used_gb?: number;
   };

@@ -144,7 +144,6 @@ _prime_cpu_percent()
 
 
 def _swap_usage_gb() -> dict[str, float]:
-    """Empty when unreadable: an absent key is not a zero."""
     try:
         import psutil
         swap = psutil.swap_memory()

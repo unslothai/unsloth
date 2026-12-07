@@ -43,7 +43,6 @@ export function MeterRow({
   title?: string;
   hint?: string;
   readout: string;
-  /** null draws an empty track (unknown); undefined draws no bar. */
   percent?: number | null;
   level?: UsageLevel;
   compact?: boolean;
