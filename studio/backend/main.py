@@ -1281,6 +1281,12 @@ async def lifespan(app: FastAPI):
 
     await asyncio.to_thread(shutdown_decisions)
 
+    try:
+        from core.inference.tool_tasks import stop_all as _stop_tool_tasks
+        await asyncio.to_thread(_stop_tool_tasks)
+    except Exception as exc:
+        logger.warning("stopping background tool tasks failed at shutdown: %s", exc)
+
     await run_lifespan_shutdown(
         terminate_hub_downloads,
         lambda: clear_compiled_cache_unless_shared(app),
@@ -2346,6 +2352,11 @@ app.include_router(research_runs_router, prefix = "/api/chat/research-runs", tag
 app.include_router(
     chat_generation_runs_router,
     prefix = "/api/inference/chat-runs",
+    tags = ["inference"],
+)
+app.include_router(
+    __import__("routes.tool_tasks", fromlist = ["router"]).router,
+    prefix = "/api/inference/tool-tasks",
     tags = ["inference"],
 )
 app.include_router(inference_router, prefix = "/api/inference", tags = ["inference"])

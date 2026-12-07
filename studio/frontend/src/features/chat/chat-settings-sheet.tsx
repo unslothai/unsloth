@@ -1891,7 +1891,7 @@ function ToolCallTimeoutSlider() {
         v >= 31 ? "Max" : v === 1 ? "1 minute" : `${v} minutes`
       }
       valueSize={10}
-      info="Per-call wall-clock limit. Long-running tool executions are terminated when this elapses; the model continues with what completed."
+      info="Per-call wall-clock limit. Python and Terminal calls still running when it elapses move to the background and keep running, and the model can check on or stop them. Other tools are stopped. Max waits for every call to finish."
     />
   );
 }

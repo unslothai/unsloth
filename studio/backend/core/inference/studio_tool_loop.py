@@ -98,6 +98,7 @@ from core.inference.tool_loop_controller import (
     with_appended_text,
     strip_result_for_model,
 )
+from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_stream_exec import (
     TOOL_HEARTBEAT_INTERVAL_S,
     accepts_kwarg,
@@ -2228,6 +2229,10 @@ async def _stream_with_studio_tools(
                     kwargs["mcp_image"] = share["image"]
                 if analyses is not None and accepts_kwarg(execute_tool, "python_analyses"):
                     kwargs["python_analyses"] = analyses
+                if offers_background_tasks(tools) and accepts_kwarg(
+                    execute_tool, "background_tasks"
+                ):
+                    kwargs["background_tasks"] = True
                 return execute_tool(call.tool_name, call.arguments, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)

@@ -2,6 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export { validateChatSearch, type ChatSearch } from "./chat-search";
+export {
+  BACKGROUND_TAIL_LINES,
+  backgroundHandoffOutput,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
+  backgroundTaskSummary,
+  formatTaskDuration,
+  formatTaskDurationLong,
+  stopBackgroundTask,
+  useBackgroundTask,
+  type BackgroundTask,
+  type BackgroundTaskLookup,
+} from "./background-tasks";
 export { listMcpServers, type McpServerConfig } from "./api/mcp-servers-api";
 export {
   loadChatPage,

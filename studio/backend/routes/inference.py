@@ -6832,6 +6832,15 @@ async def _select_request_tools(
         tools = await asyncio.to_thread(
             apply_terminal_profile_for_request, tools, getattr(payload, "sandbox_level", None)
         )
+    # After the schema swaps above, which replace python/terminal whole. Offered from the first
+    # turn so the tools block stays stable for the prompt cache.
+    if (
+        tools_on
+        and getattr(payload, "background_tool_calls", None)
+        and getattr(payload, "thread_id", None)
+    ):
+        from core.inference.tool_tasks import with_background_tools
+        tools = with_background_tools(tools)
     if mcp_allowed:
         from core.inference.media_chat_tools import remember_server_loop
 

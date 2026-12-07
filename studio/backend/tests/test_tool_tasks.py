@@ -1,0 +1,396 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A python/terminal call still running at the time limit keeps running as a background task."""
+
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(_BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_ROOT))
+
+from core.inference import tool_tasks  # noqa: E402
+from core.inference.tools import execute_tool  # noqa: E402
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason = "POSIX shell commands")
+
+
+@pytest.fixture
+def thread_id():
+    tid = f"test-bg-{uuid.uuid4().hex[:10]}"
+    yield tid
+    tool_tasks.stop_threads([tid], by = "chat_deleted")
+    for task in tool_tasks.thread_tasks(tid):
+        task.done.wait(10)
+
+
+def _run(
+    name,
+    arguments,
+    thread_id,
+    *,
+    timeout = 2,
+    cancel_event = None,
+    background = True,
+):
+    """Like stream_tool_execution: a short-lived worker thread that ends when the tool returns."""
+    out: dict = {}
+
+    def target():
+        out["result"] = execute_tool(
+            name,
+            arguments,
+            cancel_event = cancel_event,
+            timeout = timeout,
+            thread_id = thread_id,
+            disable_sandbox = True,
+            background_tasks = background,
+        )
+
+    worker = threading.Thread(target = target)
+    started = time.monotonic()
+    worker.start()
+    worker.join(120)
+    return out["result"], time.monotonic() - started
+
+
+def _label(result):
+    match = re.search(r"as task (bg-[a-z0-9]{4})", result)
+    assert match, result
+    return match.group(1)
+
+
+def _task(thread_id, label):
+    task = tool_tasks.find_task(thread_id, label)
+    assert task is not None
+    return task
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    return True
+
+
+@posix_only
+def test_fast_call_returns_its_normal_result(thread_id):
+    result, _ = _run("terminal", {"command": "echo hello"}, thread_id, timeout = 30)
+    assert result.strip() == "hello"
+    assert tool_tasks.thread_tasks(thread_id) == []
+
+
+@posix_only
+def test_long_call_moves_to_background_and_keeps_running(thread_id):
+    command = "for i in 1 2 3 4 5 6; do echo line $i; sleep 0.5; done; echo finished"
+    result, elapsed = _run("terminal", {"command": command}, thread_id, timeout = 1)
+    assert elapsed < 2.5
+    label = _label(result)
+    assert "Still running after 1 second" in result
+    assert "Do not start it again" in result
+    assert "line 1" in result
+    # The worker thread that launched it has ended; the process must not have died with it.
+    task = _task(thread_id, label)
+    assert task.running()
+    status = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
+    assert status.startswith(f"Task {label} (terminal)")
+    assert "State: running" in status
+    waited = execute_tool(
+        "background_task",
+        {"task_id": label, "action": "wait", "wait_seconds": 20},
+        thread_id = thread_id,
+    )
+    assert "finished after" in waited and "exit code 0" in waited
+    assert waited.rstrip().endswith("finished")
+
+
+@posix_only
+def test_nonzero_exit_is_reported(thread_id):
+    result, _ = _run("terminal", {"command": "sleep 1.5; echo bad; exit 3"}, thread_id, timeout = 1)
+    label = _label(result)
+    _task(thread_id, label).done.wait(10)
+    status = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
+    assert "exit code 3" in status
+    assert "bad" in status
+
+
+@posix_only
+def test_python_call_moves_to_background(thread_id):
+    code = (
+        "import time\nfor i in range(4):\n    print('tick', i, flush=True)\n    time.sleep(0.5)\n"
+    )
+    result, _ = _run("python", {"code": code}, thread_id, timeout = 1)
+    label = _label(result)
+    task = _task(thread_id, label)
+    assert task.kind == "python"
+    task.done.wait(15)
+    assert task.state == "finished" and task.exit_code == 0
+    assert "tick 3" in tool_tasks.status_text(task, 10)
+
+
+@posix_only
+def test_explicit_background_returns_after_the_grace(thread_id, monkeypatch):
+    monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 0.5)
+    result, elapsed = _run(
+        "terminal", {"command": "sleep 30", "background": True}, thread_id, timeout = 600
+    )
+    # sleep alone is never backgrounded, explicit or not: it runs the ordinary way.
+    assert "background" not in result.lower() or "Started in the background" not in result
+    tool_tasks.stop_threads([thread_id])
+
+    result, elapsed = _run(
+        "terminal",
+        {"command": "echo up; sleep 30", "background": True},
+        thread_id,
+        timeout = 600,
+    )
+    assert elapsed < 5
+    assert "Started in the background as task" in result
+    assert "up" in result
+
+
+@posix_only
+def test_explicit_background_that_ends_quickly_returns_normally(thread_id, monkeypatch):
+    monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 3.0)
+    result, _ = _run(
+        "terminal", {"command": "echo quick", "background": True}, thread_id, timeout = 600
+    )
+    assert result.strip() == "quick"
+    assert tool_tasks.thread_tasks(thread_id) == []
+
+
+@posix_only
+def test_sleep_only_command_is_stopped_at_the_limit(thread_id):
+    result, elapsed = _run("terminal", {"command": "sleep 30"}, thread_id, timeout = 1)
+    assert "Execution timed out after 1 seconds." in result
+    assert elapsed < 10
+    assert tool_tasks.thread_tasks(thread_id) == []
+
+
+def test_sleep_only_detection():
+    assert tool_tasks.sleep_only("terminal", "sleep 30")
+    assert tool_tasks.sleep_only("terminal", " sleep 5m ")
+    assert not tool_tasks.sleep_only("terminal", "sleep 5; make")
+    assert tool_tasks.sleep_only("python", "import time\ntime.sleep(60)")
+    assert not tool_tasks.sleep_only("python", "import time\ntime.sleep(1)\nprint(1)")
+
+
+@posix_only
+def test_turn_cancel_before_handoff_cancels_after_handoff_does_not(thread_id):
+    cancel = threading.Event()
+    threading.Timer(0.5, cancel.set).start()
+    result, _ = _run(
+        "terminal", {"command": "sleep 20; echo never"}, thread_id, timeout = 5, cancel_event = cancel
+    )
+    assert result.startswith("Execution cancelled.")
+    assert tool_tasks.thread_tasks(thread_id) == []
+
+    cancel = threading.Event()
+    result, _ = _run(
+        "terminal",
+        {"command": "echo a; sleep 3; echo b"},
+        thread_id,
+        timeout = 1,
+        cancel_event = cancel,
+    )
+    label = _label(result)
+    cancel.set()  # the reply is stopped after the handoff
+    task = _task(thread_id, label)
+    task.done.wait(10)
+    assert task.state == "finished" and task.exit_code == 0
+
+
+@posix_only
+def test_stop_kills_the_whole_process_group(thread_id, tmp_path):
+    pidfile = tmp_path / "child.pid"
+    command = f"sleep 1000 & echo $! > {pidfile}; echo started; wait"
+    result, _ = _run("terminal", {"command": command}, thread_id, timeout = 1)
+    label = _label(result)
+    deadline = time.monotonic() + 5
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    child = int(pidfile.read_text())
+    assert _pid_alive(child)
+    stopped = execute_tool(
+        "background_task", {"task_id": label, "action": "stop"}, thread_id = thread_id
+    )
+    assert stopped.startswith(f"Stopped task {label}")
+    assert "stopped by you" in stopped
+    deadline = time.monotonic() + 5
+    while _pid_alive(child) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _pid_alive(child)
+
+
+@posix_only
+def test_duplicate_running_command_is_refused(thread_id):
+    command = "echo dup; sleep 20"
+    result, _ = _run("terminal", {"command": command}, thread_id, timeout = 1)
+    label = _label(result)
+    again, elapsed = _run("terminal", {"command": command}, thread_id, timeout = 1)
+    assert again.startswith("Not started: the same terminal call is already running")
+    assert label in again
+    assert elapsed < 1
+
+
+@posix_only
+def test_per_chat_cap(thread_id, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
+    monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 0.5)
+    first, _ = _run("terminal", {"command": "echo one; sleep 20"}, thread_id, timeout = 1)
+    _label(first)
+    refused, elapsed = _run(
+        "terminal", {"command": "echo two; sleep 20", "background": True}, thread_id, timeout = 1
+    )
+    assert refused.startswith("Not started: this chat already has the most background tasks")
+    assert elapsed < 1
+    killed, _ = _run("terminal", {"command": "echo three; sleep 20"}, thread_id, timeout = 1)
+    assert "Execution timed out after 1 seconds." in killed
+    assert "Not moved to the background" in killed
+
+
+@posix_only
+def test_completion_note_is_given_once(thread_id):
+    result, _ = _run("terminal", {"command": "echo x; sleep 1.5"}, thread_id, timeout = 1)
+    label = _label(result)
+    _task(thread_id, label).done.wait(10)
+    nxt, _ = _run("terminal", {"command": "echo next"}, thread_id, timeout = 30)
+    assert nxt.startswith("next")
+    assert f"[Background task {label}" in nxt and "has ended: finished" in nxt
+    again, _ = _run("terminal", {"command": "echo again"}, thread_id, timeout = 30)
+    assert "Background task" not in again
+
+
+@posix_only
+def test_lenient_ids_list_and_errors(thread_id):
+    # Keeps printing, so no status is held back by the no-new-output pacing.
+    result, _ = _run(
+        "terminal", {"command": "while true; do echo y; sleep 0.1; done"}, thread_id, timeout = 1
+    )
+    label = _label(result)
+    short = label.removeprefix("bg-")
+    for ref in (label, short, f"task {label}", f"#{short}", label.upper()):
+        assert execute_tool("background_task", {"task_id": ref}, thread_id = thread_id).startswith(
+            f"Task {label}"
+        ), ref
+    # One task: the id can be left out.
+    assert execute_tool("background_task", {}, thread_id = thread_id).startswith(f"Task {label}")
+    missing = execute_tool("background_task", {"task_id": "bg-zzzz"}, thread_id = thread_id)
+    assert missing.startswith('Error: there is no background task "bg-zzzz"')
+    assert label in missing
+    assert execute_tool("background_task", {"action": "list"}, thread_id = thread_id).startswith(
+        "Background tasks in this chat:"
+    )
+    assert execute_tool("background_task", {"action": "jump"}, thread_id = thread_id).startswith(
+        "Error"
+    )
+
+
+@posix_only
+def test_repeat_status_without_new_output_waits_then_says_so(thread_id, monkeypatch):
+    monkeypatch.setattr(tool_tasks, "_PACED_STATUS_WAIT_S", 1.0)
+    result, _ = _run("terminal", {"command": "echo once; sleep 30"}, thread_id, timeout = 1)
+    label = _label(result)
+    first = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
+    assert first.startswith(f"Task {label}")
+    started = time.monotonic()
+    second = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
+    assert time.monotonic() - started >= 0.9
+    assert second.startswith("No new output since the last check.")
+    third = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
+    assert "Checking again and again uses up this reply" in third
+
+
+@posix_only
+def test_a_background_flood_is_read_at_the_paced_rate(thread_id):
+    result, _ = _run("terminal", {"command": "yes abcdefghij"}, thread_id, timeout = 1)
+    task = _task(thread_id, _label(result))
+    time.sleep(0.5)
+    start_chars, started = task.total_chars, time.monotonic()
+    time.sleep(2.0)
+    rate = (task.total_chars - start_chars) / (time.monotonic() - started)
+    assert rate <= tool_tasks._BACKGROUND_READ_RATE * 1.3
+    assert rate > 0
+    assert task.stop("model") and task.done.wait(10)
+
+
+@posix_only
+def test_tasks_are_scoped_to_their_chat(thread_id):
+    result, _ = _run("terminal", {"command": "echo z; sleep 20"}, thread_id, timeout = 1)
+    label = _label(result)
+    other = f"{thread_id}-other"
+    assert tool_tasks.find_task(other, label) is None
+    reply = execute_tool("background_task", {"task_id": label, "action": "stop"}, thread_id = other)
+    assert reply.startswith("Error")
+    assert _task(thread_id, label).running()
+
+
+@posix_only
+def test_stop_threads_stops_a_deleted_chats_tasks(thread_id):
+    result, _ = _run("terminal", {"command": "echo d; sleep 20"}, thread_id, timeout = 1)
+    task = _task(thread_id, _label(result))
+    assert tool_tasks.stop_threads([thread_id]) == 1
+    assert task.done.wait(10)
+    assert task.state == "stopped" and task.stopped_by == "chat_deleted"
+
+
+@posix_only
+def test_without_the_flag_the_call_is_stopped_as_before(thread_id):
+    result, _ = _run(
+        "terminal", {"command": "echo old; sleep 20"}, thread_id, timeout = 1, background = False
+    )
+    assert "Execution timed out after 1 seconds." in result
+    assert tool_tasks.thread_tasks(thread_id) == []
+
+
+@posix_only
+def test_without_a_limit_nothing_moves(thread_id):
+    result, _ = _run("terminal", {"command": "sleep 1.5; echo slow"}, thread_id, timeout = None)
+    assert result.strip() == "slow"
+    assert tool_tasks.thread_tasks(thread_id) == []
+
+
+def test_with_background_tools_adds_schema_without_mutating():
+    from core.inference.tools import PYTHON_TOOL, TERMINAL_TOOL, WEB_SEARCH_TOOL
+
+    tools = [PYTHON_TOOL, TERMINAL_TOOL, WEB_SEARCH_TOOL]
+    before = repr(tools)
+    out = tool_tasks.with_background_tools(tools)
+    assert repr(tools) == before
+    names = [t["function"]["name"] for t in out]
+    assert names[-1] == "background_task"
+    for tool in out[:2]:
+        assert "background" in tool["function"]["parameters"]["properties"]
+    assert "background" not in PYTHON_TOOL["function"]["parameters"]["properties"]
+    assert tool_tasks.offers_background_tasks(out)
+    assert not tool_tasks.offers_background_tasks(tools)
+    # Without a code tool nothing is offered.
+    assert tool_tasks.with_background_tools([WEB_SEARCH_TOOL]) == [WEB_SEARCH_TOOL]
+
+
+def test_background_task_needs_no_approval_and_is_never_deduplicated():
+    from core.inference.tool_facts import repeatable
+    from core.inference.tools import is_always_safe_tool, never_needs_approval
+
+    assert never_needs_approval("background_task")
+    assert is_always_safe_tool("background_task")
+    assert repeatable("background_task")
+
+
+def test_format_duration():
+    assert tool_tasks.format_duration(1) == "1 second"
+    assert tool_tasks.format_duration(45) == "45 seconds"
+    assert tool_tasks.format_duration(600) == "10 minutes"
+    assert tool_tasks.format_duration(3900) == "1 h 5 min"

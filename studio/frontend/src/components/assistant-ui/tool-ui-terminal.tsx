@@ -4,7 +4,7 @@
 "use client";
 
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { useToolArgsStatus } from "@assistant-ui/react";
+import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { TerminalIcon } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { memo, useMemo } from "react";
@@ -19,9 +19,14 @@ import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
 import { SandboxFiles } from "./sandbox-files-view";
 import { isSandboxToolResult, type SandboxFile } from "./sandbox-files";
+import { BackgroundTaskPanel } from "./background-task-panel";
 
 import {
+  BACKGROUND_TAIL_LINES,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
   preferSanitizedFullToolOutput,
+  useBackgroundTask,
   toolResultText,
   useToolAwaitingApproval,
   useToolOutput,
@@ -61,6 +66,10 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
   // The gate opens only once the call parsed, so pending approval means the command is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const isWriting = isWritingCommand && !awaitingApproval;
+  // A call still running at the time limit moved to the background: its card follows the task.
+  const taskLabel = isRunning ? null : backgroundTaskLabel(output);
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const background = useBackgroundTask(threadId, taskLabel, BACKGROUND_TAIL_LINES);
 
   return (
     // awaitingApproval overrides the preference: the trigger shows only 60 characters.
@@ -72,6 +81,7 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
         toolName={command ? `$ ${command.slice(0, 60)}` : "Terminal"}
         status={status}
         icon={TerminalIcon}
+        suffix={taskLabel ? backgroundLookupSummary(background.lookup) : undefined}
       />
       <ToolFallbackContent>
         {command && (
@@ -98,6 +108,12 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
               </div>
               <ToolLiveOutput toolCallId={toolCallId} />
             </>
+          ) : taskLabel ? (
+            <BackgroundTaskPanel
+              lookup={background.lookup}
+              refresh={background.refresh}
+              resultText={output}
+            />
           ) : displayOutput ? (
             <div>
               <div className="flex items-center justify-between">

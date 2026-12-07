@@ -7049,6 +7049,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "deep_research",
         "mcp_tool_search",
         "view_image",
+        # Reads, waits for or stops only the python/terminal calls this chat already started.
+        "background_task",
         # Gated in the chat tab instead, which knows what each ref on the live page is: submits,
         # purchases, sign-ins and new sites ask there, in every permission mode.
         *BROWSER_TOOL_NAMES,
@@ -7060,7 +7062,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory"}
+    return name in {"search_conversation", "update_memory", "background_task"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -15450,6 +15452,123 @@ def _render_html_result(arguments: dict) -> str:
     )
 
 
+def _run_code_tool_backgroundable(
+    name: str,
+    arguments: dict,
+    *,
+    cancel_event,
+    effective_timeout,
+    session_id: "str | None",
+    thread_id: str,
+    disable_sandbox: bool,
+    output_callback,
+    tool_execution_mode: str,
+    host_access_approved: bool,
+    python_analyses: "PythonCallAnalyses | None",
+) -> str:
+    """python/terminal in a chat with background tasks: past the window the call keeps running."""
+    from . import tool_tasks
+
+    source = arguments.get("code" if name == "python" else "command", "")
+
+    def _call(task, timeout, cancel, callback) -> str:
+        if name == "python":
+            return _python_exec(
+                source,
+                cancel,
+                timeout,
+                session_id,
+                disable_sandbox = disable_sandbox,
+                output_callback = callback,
+                thread_id = thread_id,
+                tool_execution_mode = tool_execution_mode,
+                host_access_approved = host_access_approved,
+                task = task,
+            )
+        return _bash_exec(
+            source,
+            cancel,
+            timeout,
+            session_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = callback,
+            thread_id = thread_id,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            use_host_gh_config = arguments.get("use_host_gh_config") is True,
+            task = task,
+        )
+
+    def _enter():
+        stack = contextlib.ExitStack()
+        stack.enter_context(_session_in_flight(session_id))
+        if name == "python":
+            stack.enter_context(using_python_call_analyses(python_analyses))
+        return stack
+
+    explicit = arguments.get("background") is True
+    if effective_timeout is None:
+        window = tool_tasks.EXPLICIT_GRACE_S if explicit else None
+    else:
+        window = (
+            min(tool_tasks.EXPLICIT_GRACE_S, effective_timeout) if explicit else effective_timeout
+        )
+    eligible = (
+        window is not None
+        and isinstance(source, str)
+        and bool(source.strip())
+        and not tool_tasks.background_disabled()
+        and not tool_tasks.sleep_only(name, source)
+    )
+    if eligible:
+        duplicate = tool_tasks.running_duplicate(thread_id, name, source)
+        if duplicate is not None:
+            return (
+                f"Not started: the same {name} call is already running as background task "
+                f"{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} "
+                f'{{"task_id": "{duplicate.label}"}}, or stop it first to run it again.'
+            )
+    full = eligible and not tool_tasks.has_room(thread_id)
+    if full and explicit:
+        # Asked to run in the background: holding the reply for the whole limit would be worse.
+        return (
+            "Not started: this chat already has the most background tasks running at once.\n"
+            + tool_tasks.list_text(thread_id)
+            + f"\nStop one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
+        )
+    if not eligible or full:
+        with _enter():
+            result = _call(None, effective_timeout, cancel_event, output_callback)
+        timed_out = "\nExecution timed out after " in "\n" + result
+        if full and timed_out:
+            result = tool_tasks.append_notes(
+                result,
+                "[Not moved to the background: this chat already has the most background tasks "
+                f"running at once. Stop one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first.]",
+            )
+        elif timed_out and any(t.running() for t in tool_tasks.thread_tasks(thread_id)):
+            result = tool_tasks.append_notes(
+                result,
+                f"[To wait for a background task, use {tool_tasks.BACKGROUND_TASK_TOOL_NAME} "
+                'with "action": "wait" instead of sleep.]',
+            )
+    else:
+        ceiling = tool_tasks.task_ceiling_s()
+        result = tool_tasks.run_backgroundable(
+            name,
+            source,
+            lambda task: _call(task, ceiling, task.proc_cancel, task.tee),
+            thread_id = thread_id,
+            session_id = session_id,
+            window_s = window,
+            explicit = explicit,
+            turn_cancel = cancel_event,
+            card_callback = output_callback,
+            enter = _enter,
+        )
+    return tool_tasks.append_notes(result, tool_tasks.completion_notes(thread_id))
+
+
 def execute_tool(
     name: str,
     arguments: dict,
@@ -15473,6 +15592,7 @@ def execute_tool(
     mcp_image = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
+    background_tasks: bool = False,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -15780,6 +15900,34 @@ def execute_tool(
             name,
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
+    if name == "background_task":
+        from . import tool_tasks
+        result = tool_tasks.execute_background_task(
+            arguments,
+            thread_id = thread_id,
+            cancel_event = cancel_event,
+            timeout = effective_timeout,
+            output_callback = output_callback,
+        )
+        return _fit_result_to_room(
+            tool_tasks.append_notes(result, tool_tasks.completion_notes(thread_id)), name
+        )
+    if name in ("python", "terminal") and background_tasks and thread_id:
+        backgrounded = _run_code_tool_backgroundable(
+            name,
+            arguments,
+            cancel_event = cancel_event,
+            effective_timeout = effective_timeout,
+            session_id = session_id,
+            thread_id = thread_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = output_callback,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            python_analyses = python_analyses,
+        )
+        if backgrounded is not None:
+            return backgrounded
     if name == "python":
         with _session_in_flight(session_id), using_python_call_analyses(python_analyses):
             return _python_exec(
@@ -24919,6 +25067,22 @@ def _timed_out_result(
     return result
 
 
+def _release_call_at_handoff(task, call_token) -> None:
+    """A call moved to the background stops counting as running in its workdir.
+
+    While a token is registered, every other call there is "shared" and reports no file chips, so
+    one long background job would hide them for hours. Its own end then claims no files.
+    """
+    if task is None or not call_token or not call_token.get("workdir"):
+        return
+
+    def _release() -> None:
+        call_token["shared"] = True
+        _call_finished(call_token)
+
+    task.on_handoff.append(_release)
+
+
 def _python_source_encoding(code: str) -> "str | None":
     """Encoding to write the python tool's script in, so the child decodes exactly the analysed str.
 
@@ -24955,6 +25119,7 @@ def _python_exec(
     *,
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
@@ -25017,6 +25182,7 @@ def _python_exec(
     spill_scope = _spill_scope(session_id, thread_id)
     spill_dir = workdir if session_id else None
     call_token = _call_started(workdir)
+    _release_call_at_handoff(task, call_token)
     # Snapshot mtimes to detect new and overwritten files.
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
     try:
@@ -25097,6 +25263,8 @@ def _python_exec(
         pgid = _capture_process_group(proc)
         _cap_tool_memory(proc, pgid, not disable_sandbox)
         _adopt_tool_pid(proc.pid)
+        if task is not None:
+            task.spawned.set()
 
         if cancel_event is not None:
             watcher = threading.Thread(
@@ -25110,6 +25278,11 @@ def _python_exec(
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid
         )
+        if task is not None:
+            task.exit_code = proc.returncode
+            task.exited.set()
+            if timed_out and task.stopped_by is None:
+                task.stopped_by = "ceiling"
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:
@@ -25203,6 +25376,7 @@ def _bash_exec(
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
     use_host_gh_config: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
@@ -25314,6 +25488,7 @@ def _bash_exec(
         spill_scope = _spill_scope(session_id, thread_id)
         spill_dir = workdir if session_id else None
         call_token = _call_started(workdir)
+        _release_call_at_handoff(task, call_token)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
         chosen = _chosen_project(session_id, workdir)
@@ -25417,6 +25592,8 @@ def _bash_exec(
         pgid = _capture_process_group(proc)
         _cap_tool_memory(proc, pgid, not disable_sandbox)
         _adopt_tool_pid(proc.pid)
+        if task is not None:
+            task.spawned.set()
 
         if cancel_event is not None:
             watcher = threading.Thread(
@@ -25430,6 +25607,11 @@ def _bash_exec(
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid
         )
+        if task is not None:
+            task.exit_code = proc.returncode
+            task.exited.set()
+            if timed_out and task.stopped_by is None:
+                task.stopped_by = "ceiling"
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:

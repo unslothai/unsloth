@@ -64,6 +64,7 @@ from core.inference.mcp_images import (
     trim_image_turns,
 )
 from core.inference.tool_facts import STEPWISE, repeatable
+from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     ToolLoopController,
@@ -1827,6 +1828,10 @@ def run_safetensors_tool_loop(
                         kwargs["mcp_image"] = image_share["image"]
                     if _analyses is not None and _accepts_kwarg(execute_tool, "python_analyses"):
                         kwargs["python_analyses"] = _analyses
+                    if offers_background_tasks(tools) and _accepts_kwarg(
+                        execute_tool, "background_tasks"
+                    ):
+                        kwargs["background_tasks"] = True
                     if _read is not None:
                         kwargs["started_read"] = _read
                     return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)

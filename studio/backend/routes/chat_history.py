@@ -1099,6 +1099,12 @@ def _cancel_active_generations(thread_ids: list[str]) -> None:
     if not thread_ids:
         return
     try:
+        # Background tasks too, before the sandbox goes; each holds the session in flight until it exits.
+        from core.inference.tool_tasks import stop_threads
+        stop_threads(thread_ids)
+    except Exception:  # noqa: BLE001 - never block a delete on this
+        logger.warning("Could not stop background tasks of deleted chats", exc_info = True)
+    try:
         from state import active_generations
     except Exception:  # noqa: BLE001 - never block a delete on this
         return

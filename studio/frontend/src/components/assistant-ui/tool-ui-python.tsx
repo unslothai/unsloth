@@ -10,14 +10,18 @@ import { Spinner } from "@/components/ui/spinner";
 import { SandboxFiles } from "./sandbox-files-view";
 import { isSandboxFileList, type SandboxFile } from "./sandbox-files";
 import {
+  BACKGROUND_TAIL_LINES,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
   preferSanitizedFullToolOutput,
+  useBackgroundTask,
   toolResultText,
   useChatPreferencesStore,
   useToolAwaitingApproval,
   useToolOutput,
 } from "@/features/chat";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { useToolArgsStatus } from "@assistant-ui/react";
+import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { memo, useMemo } from "react";
 import { pythonToolImagePath } from "./python-tool-image-path";
 import { useSandboxImage } from "./use-sandbox-image";
@@ -30,6 +34,7 @@ import {
 } from "./tool-fallback";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
+import { BackgroundTaskPanel } from "./background-task-panel";
 
 interface StructuredResult {
   text: string;
@@ -114,6 +119,10 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   // The gate opens only once the call parsed, so pending approval means the script is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const isWriting = isWritingCode && !awaitingApproval;
+  // A call still running at the time limit moved to the background: its card follows the task.
+  const taskLabel = isRunning ? null : backgroundTaskLabel(output);
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const background = useBackgroundTask(threadId, taskLabel, BACKGROUND_TAIL_LINES);
   const collapseByDefault = useChatPreferencesStore(
     (state) => state.toolVisibility === "collapsed",
   );
@@ -140,6 +149,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
         toolName={firstLine ? `Python: ${firstLine}` : "Python"}
         status={status}
         icon={CodeGlyph}
+        suffix={taskLabel ? backgroundLookupSummary(background.lookup) : undefined}
       />
       {!collapseByDefault && scriptCell}
       <ToolFallbackContent>
@@ -160,6 +170,14 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
               {/* Live stdout streamed via tool_output SSE events. */}
               <ToolLiveOutput toolCallId={toolCallId} />
             </>
+          ) : taskLabel ? (
+            <div className="border-t border-dashed">
+              <BackgroundTaskPanel
+                lookup={background.lookup}
+                refresh={background.refresh}
+                resultText={output}
+              />
+            </div>
           ) : displayOutput ? (
             <div className="mt-2 border-t border-dashed pt-2">
               <div className="flex items-center justify-between">
