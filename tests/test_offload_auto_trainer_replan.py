@@ -664,3 +664,12 @@ def test_older_zoo_reserve_only_warns_for_the_trainer(capsys):
     model._unsloth_offload_layers_auto = 2
     ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 32))
     assert "still 3.00 GiB short" in capsys.readouterr().out
+
+
+def test_host_ram_is_checked_against_the_plan_after_the_embedding_moves():
+    ns, state = _load(free = 1 * GIB, host_budget = 2 * GIB)
+    plans = iter([([5, 6, 7], 0), ([7], 0)])
+    ns["auto_swap_indices"] = lambda layers, reserve, depth: next(plans)
+    ns["_offload_embedding_for_room"] = lambda model: True
+    ns["install_block_swap"](_weighted_model(), "auto")
+    assert state.swaps[-1].indices == [7]

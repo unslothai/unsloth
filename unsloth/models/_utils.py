@@ -13671,18 +13671,9 @@ def _gguf_planner_view(model):
     return gguf_offload_planner_view(model)
 
 
-def _auto_offload_host_bytes(model, layers, indices):
-    """Host RAM an "auto" plan takes: the swapped layers' GPU weights plus the input embedding if it moves too."""
-    total = 0
-    for i in indices:
-        total += sum(p.nbytes for p in layers[i].parameters() if p.device.type == "cuda")
-    try:
-        weight = getattr(model.get_input_embeddings(), "weight", None)
-    except Exception:
-        weight = None
-    if weight is not None and weight.device.type == "cuda":
-        total += weight.nbytes
-    return total
+def _auto_offload_host_bytes(layers, indices):
+    """Host RAM an "auto" plan's swapped layers take (a moved embedding is already out of free RAM)."""
+    return sum(p.nbytes for i in indices for p in layers[i].parameters() if p.device.type == "cuda")
 
 
 def _reserve_is_measured():
@@ -13728,6 +13719,10 @@ def _auto_block_swap_indices(
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     with _gguf_planner_view(model):
         indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+    # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
+    if indices and _offload_embedding_for_room(model):
+        with _gguf_planner_view(model):
+            indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     # The disk tier serves what host RAM cannot hold.
     if (
         indices
@@ -13735,7 +13730,7 @@ def _auto_block_swap_indices(
         and (disk_tier_reason is None or disk_tier_reason() is not None)
     ):
         budget = host_offload_budget_bytes()
-        need = _auto_offload_host_bytes(model, layers, indices)
+        need = _auto_offload_host_bytes(layers, indices)
         if budget is not None and need > budget:
             message = (
                 f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
@@ -13749,10 +13744,6 @@ def _auto_block_swap_indices(
                 )
             print(message + ", so nothing is swapped.")
             return []
-    # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
-    if indices and _offload_embedding_for_room(model):
-        with _gguf_planner_view(model):
-            indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     if not indices:
         print(
             f"Unsloth: offload_layers = 'auto' swaps nothing: every GPU keeps the "
