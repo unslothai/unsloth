@@ -7880,6 +7880,46 @@ def _extra_args_main_device(extra_args: Optional[Iterable[str]]) -> Optional[str
     return _extra_args_device(extra_args, {"--device", "-dev"})
 
 
+_MMPROJ_DEVICE_FLAGS: frozenset = frozenset({"--mmproj-device", "-mmdev"})
+
+
+def _explicit_mmproj_device(
+    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> Optional[str]:
+    """The user's projector device: argv (last-wins) over MTMD_BACKEND_DEVICE; None when unset."""
+    value = _extra_args_device(extra_args, _MMPROJ_DEVICE_FLAGS)
+    if value is None:
+        value = (env or {}).get("MTMD_BACKEND_DEVICE")
+    value = str(value or "").strip()
+    return value or None
+
+
+def _mmproj_on_separate_device(
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    is_vulkan_backend: bool = False,
+) -> bool:
+    """Whether an explicit --mmproj-device / MTMD_BACKEND_DEVICE puts the projector off the
+    main target device(s), so the main device's VRAM budget must not be charged for it."""
+    mm_dev = _explicit_mmproj_device(extra_args, env)
+    if mm_dev is None:
+        return False
+    mm = mm_dev.lower()
+    if mm in ("cpu", "none"):
+        return True
+    main = _extra_args_main_device(extra_args)
+    if main is None:
+        main = (env or {}).get("LLAMA_ARG_DEVICE")
+    mains = {d.strip().lower() for d in str(main or "").split(",") if d.strip()}
+    if mains:
+        return mm not in mains
+    # No device list: the main devices are the build's default GPU family.
+    if is_vulkan_backend:
+        return not mm.startswith("vulkan")
+    return _GPU_DEVICE_TOKEN_RE.match(mm_dev) is None
+
+
 def _without_subsequence(tokens: List[str], run: List[str]) -> List[str]:
     """Removes only the first occurrence, so an identical user flag elsewhere in the command survives."""
     if not run:
@@ -26965,6 +27005,9 @@ class LlamaCppBackend:
 
         if not any(_flag(arg) in ("--mmproj", "-mm") for arg in args):
             return None
+        # A user-chosen projector device owns its placement; pinning to CPU would override it.
+        if _explicit_mmproj_device(args, env or {}) is not None:
+            return None
         # Only a resolved False means on CPU; argv and env at arg.cpp precedence (LLAMA_ARG_NO_MMPROJ_OFFLOAD, disabled token); explicit --mmproj-offload is overridden.
         if _resolved_mmproj_offload(args, env or {}) is False:
             return None
@@ -29767,6 +29810,17 @@ class LlamaCppBackend:
                     if _user_mmproj_offload is False and launch_mmproj_path:
                         # Still in system RAM, which the APU shortfall guard prices.
                         _mmproj_pinned_bytes = self._mmproj_vram_bytes(launch_mmproj_path)
+                    if mmproj_size and _mmproj_on_separate_device(
+                        extra_args, os.environ, is_vulkan_backend = is_vulkan_backend
+                    ):
+                        # --mmproj-device / MTMD_BACKEND_DEVICE: the projector does not share the
+                        # main device's VRAM, so it must not shrink -c or force --no-mmproj-offload.
+                        if (_explicit_mmproj_device(extra_args, os.environ) or "").lower() in (
+                            "cpu",
+                            "none",
+                        ):
+                            _mmproj_pinned_bytes = mmproj_size
+                        mmproj_size = 0
                     model_size = gguf_size + mmproj_size
                     # 2-tuple gpus for existing logic + a total map for the absolute
                     # per-GPU headroom (correct when the GPU is already partly used).

@@ -24,7 +24,11 @@ sys.modules.setdefault("structlog", _structlog_stub)
 if not hasattr(sys.modules["structlog"], "get_logger"):
     sys.modules["structlog"].get_logger = _structlog_stub.get_logger
 
-from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend  # noqa: E402
+from core.inference.llama_cpp import (  # noqa: E402
+    GgufLoadIntent,
+    LlamaCppBackend,
+    _mmproj_on_separate_device,
+)
 
 _detect = LlamaCppBackend._is_projector_incompatibility
 _strip = LlamaCppBackend._strip_mmproj_args
@@ -161,6 +165,39 @@ class TestMmprojCpuOffload:
         retry = _mmproj_cpu(_VISION_CMD, {"LLAMA_ARG_MMPROJ_OFFLOAD": value})
         assert retry is not None
         assert retry[-1] == "--no-mmproj-offload"
+
+
+class TestMmprojDeviceVramBudget:
+    """An explicit --mmproj-device keeps the projector off the main device's budget and GPU retry."""
+
+    def test_vulkan_projector_with_cuda_main_is_a_separate_device(self):
+        extras = ["--device", "CUDA0", "--mmproj-device", "Vulkan0"]
+        assert _mmproj_on_separate_device(extras, {}) is True
+        # Same device as the main target is still charged to it.
+        assert _mmproj_on_separate_device(["--device", "CUDA0", "-mmdev", "CUDA0"], {}) is False
+        # No --mmproj-device: unchanged behaviour.
+        assert _mmproj_on_separate_device(["--device", "CUDA0"], {}) is False
+
+    def test_env_projector_device_off_the_cuda_build_is_separate(self):
+        assert _mmproj_on_separate_device([], {"MTMD_BACKEND_DEVICE": "Vulkan0"}) is True
+        assert _mmproj_on_separate_device([], {"MTMD_BACKEND_DEVICE": "CUDA0"}) is False
+        assert (
+            _mmproj_on_separate_device(
+                ["--device", "CUDA0"], {"MTMD_BACKEND_DEVICE": "CUDA1"}
+            )
+            is True
+        )
+
+    @pytest.mark.parametrize(
+        "extras, env",
+        [
+            (["--device", "CUDA0", "--mmproj-device", "Vulkan0"], {}),
+            (["--device", "CUDA0", "-mmdev=Vulkan0"], {}),
+            (["--device", "CUDA0"], {"MTMD_BACKEND_DEVICE": "Vulkan0"}),
+        ],
+    )
+    def test_oom_retry_does_not_inject_no_mmproj_offload(self, extras, env):
+        assert _mmproj_cpu(_VISION_CMD + extras, env) is None
 
 
 class TestGpuMemoryStartFailure:
