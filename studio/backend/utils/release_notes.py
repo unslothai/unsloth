@@ -916,13 +916,23 @@ def _item_content(line: str, after_paragraph: bool) -> str:
     """`line` read from the content column of a list item that opens on it. A block written as an item's first content sits inside that item, so ``- ```` opens a fence. The padding is capped as `_open_lists` caps it, or ``-     ```` would read as a fence rather than the indented code it is. A swallowed marker opens no item, so its line is returned whole, as is one four columns past its container. Ported to the frontend as `itemContent` in markdown-list-columns.ts."""
     if _indent_width(line) >= 4 or (after_paragraph and not _interrupts_paragraph(line)):
         return line
-    item = None if _THEMATIC_BREAK.match(line) else _LIST_ITEM.match(line)
-    if item is None:
-        return line
-    padding = _indent_width(item.group("space"))
-    # Over-indented content starts one column past the marker.
-    over = padding - 1 if padding > _MAX_ITEM_PADDING else 0
-    return " " * over + line[item.end() :]
+    content = line
+    item_indent = _indent_width(line)
+    nested_item = False
+    # Same-line markers nest as in `_open_lists`, so `- - ~~~` opens the inner item's fence.
+    while (
+        item := None if _THEMATIC_BREAK.match(content) else _LIST_ITEM.match(content)
+    ) is not None:
+        marker_end = item_indent + len(item.group("marker"))
+        padding = _indent_width(item.group("space"), marker_end if nested_item else 0)
+        # Over-indented content starts one column past the marker.
+        over = padding - 1 if padding > _MAX_ITEM_PADDING else 0
+        content = " " * over + content[item.end() :]
+        if over or padding == 0:
+            break
+        item_indent = marker_end + padding
+        nested_item = True
+    return content
 
 
 def _quote_content(line: str) -> str:
@@ -987,7 +997,6 @@ def _open_lists(
         return _ListState(columns[:-1] if state.empty_item else columns)
     indent = _indent_width(line)
     item = None if _THEMATIC_BREAK.match(line) else _LIST_ITEM.match(line)
-    empty = item is not None and not line[item.end() :].strip()
     if _lazy_marker(line, state, after_paragraph, quoted):
         # A lazy continuation or an underline, so the open items are untouched.
         return state
@@ -1011,9 +1020,9 @@ def _open_lists(
         padding = 1 if raw_padding == 0 or raw_padding > _MAX_ITEM_PADDING else raw_padding
         content_column = item_indent + len(marker) + padding
         opened.append(content_column)
+        rest = rest[item.end() :]
         if padding != raw_padding:
             break
-        rest = rest[item.end() :]
         relative = _indent_width(rest)
         if relative >= 4 or _THEMATIC_BREAK.match(rest):
             break
@@ -1023,7 +1032,8 @@ def _open_lists(
         item = nested
         item_indent = content_column + relative
         nested_item = True
-    return _ListState(tuple(opened), empty_item = empty)
+    # Only the innermost item can be empty, so a blank line closes just that one.
+    return _ListState(tuple(opened), empty_item = not rest.strip())
 
 
 def _opens_html_block(line: str, after_paragraph: bool) -> bool:

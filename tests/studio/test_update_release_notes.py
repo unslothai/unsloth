@@ -233,7 +233,10 @@ process.stdin.on("end", () => {
       : kind === "codeSpans"
         ? lines().map((line) => codeSpans(line).map(({ start, end }) => [start, end]))
         : kind === "openLists"
-          ? lines().map((line) => openLists(line, EMPTY_LIST_STATE, false).columns)
+          ? lines().map((line) => {
+              const state = openLists(line, EMPTY_LIST_STATE, false);
+              return [state.columns, state.emptyItem];
+            })
           : releaseNotesPreview(markdown);
   process.stdout.write(JSON.stringify(result));
 });
@@ -1543,6 +1546,10 @@ def test_backend_nests_list_markers_that_share_a_line(notes_module):
     assert notes_module._open_lists("- 1.  item", empty, False).columns == (2, 6)
     assert notes_module._open_lists("- -\tx", empty, False).columns == (2, 4)
     assert notes_module._open_lists("-\t x", empty, False).columns == (2,)
+    # The inner item is the empty one, and its first content can open a fence.
+    for first in ("- -", "- - ~~~"):
+        body = f"{first}\n\n      code\nWhat's Changed\n---\n\ngenerated"
+        assert notes_module.strip_release_body(body) == f"{first}\n\n      code"
     body = "- -\tx\n\n        code\nWhat's Changed\n---\n\ngenerated"
     assert notes_module.strip_release_body(body) == "- -\tx\n\n        code"
 
@@ -1594,7 +1601,8 @@ def test_backend_list_columns_match_the_frontend(notes_module, run_scanner):
     expected = run_scanner("openLists", json.dumps(_PARITY_LIST_LINES))
     empty = notes_module._ListState()
     actual = [
-        list(notes_module._open_lists(line, empty, False).columns) for line in _PARITY_LIST_LINES
+        [list(state.columns), state.empty_item]
+        for state in (notes_module._open_lists(line, empty, False) for line in _PARITY_LIST_LINES)
     ]
     assert actual == expected
 
