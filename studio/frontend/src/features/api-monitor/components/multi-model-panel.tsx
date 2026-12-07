@@ -15,7 +15,10 @@ import {
   updateMultiModelMode,
 } from "@/features/settings/api/multi-model";
 import { ModelAutoSwitchSection } from "@/features/settings/components/model-auto-switch-section";
-import { SettingsRow } from "@/features/settings/components/settings-row";
+import {
+  CompactRowsContext,
+  SettingsRow,
+} from "@/features/settings/components/settings-row";
 import { type ReactElement, useEffect, useState } from "react";
 
 const READ_FAILED = "Failed to read the multiple models setting";
@@ -87,30 +90,28 @@ export function MultiModelPanel(): ReactElement | null {
   };
 
   return (
-    <div className="flex flex-col">
-      <SettingsRow
-        label="Multiple models"
-        description={
-          on
-            ? "Several models stay loaded, and a request can name the one it wants."
-            : "Off: loading a chat, speech, image or video model unloads the other ones."
-        }
-        below={
-          error ? (
-            <span role="alert" className="text-right text-xs text-destructive">
-              {error}
-            </span>
-          ) : null
-        }
-      >
-        <Switch
-          checked={on}
-          disabled={busy}
-          onCheckedChange={(next) => void toggle(next)}
-          aria-label="Multiple models"
-        />
-      </SettingsRow>
-      {on ? <ModelAutoSwitchSection compact={true} /> : null}
-    </div>
+    <CompactRowsContext.Provider value={true}>
+      <div className="flex flex-col">
+        <SettingsRow
+          label="Multiple models"
+          hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
+          below={
+            error ? (
+              <span role="alert" className="text-right text-xs text-destructive">
+                {error}
+              </span>
+            ) : null
+          }
+        >
+          <Switch
+            checked={on}
+            disabled={busy}
+            onCheckedChange={(next) => void toggle(next)}
+            aria-label="Multiple models"
+          />
+        </SettingsRow>
+        {on ? <ModelAutoSwitchSection compact={true} /> : null}
+      </div>
+    </CompactRowsContext.Provider>
   );
 }

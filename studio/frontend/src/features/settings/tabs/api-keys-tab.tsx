@@ -328,7 +328,7 @@ export function ApiKeysTab() {
 
       {isOwner ? (
         <>
-          <RemoteAccessSection title="Cloudflare HTTPS" />
+          <RemoteAccessSection title="Cloudflare HTTPS" showAutoStart={false} />
 
           <ModelMemorySection variant="api" />
 

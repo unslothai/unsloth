@@ -31,3 +31,16 @@ test("the compact copy keeps Switch model, Download, Idle and the image and vide
   }
   assert.match(SWITCH, /hideHeading=\{compact\}/);
 });
+
+test("the API screens show settings rows compactly and Cloudflare without Start automatically", () => {
+  const row = readSrc("features/settings/components/settings-row.tsx");
+  assert.match(row, /export const CompactRowsContext = createContext\(false\)/);
+  assert.match(row, /compact && typeof description === "string" \? description : undefined/);
+  const panel = readSrc("features/api-monitor/components/multi-model-panel.tsx");
+  assert.match(panel, /<CompactRowsContext\.Provider value=\{true\}>/);
+  const remote = readSrc("features/settings/components/remote-access-section.tsx");
+  assert.match(remote, /showAutoStart = true/);
+  assert.match(remote, /\{showAutoStart \? \(/);
+  // Remote & LAN keeps it: only the API screens pass false.
+  assert.doesNotMatch(readSrc("features/settings/tabs/remote-lan-tab.tsx"), /showAutoStart/);
+});

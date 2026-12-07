@@ -188,7 +188,8 @@ function RemotePasswordRow({
 // `title`: the API screens show this same control as "Cloudflare HTTPS".
 export function RemoteAccessSection({
   title = "Remote access",
-}: { title?: string } = {}) {
+  showAutoStart = true,
+}: { title?: string; showAutoStart?: boolean } = {}) {
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [busy, setBusy] = useState<RemoteAccessOperation | null>(null);
   const [pollRevision, setPollRevision] = useState(0);
@@ -366,17 +367,19 @@ export function RemoteAccessSection({
 
       <RemotePasswordRow status={status} onDone={refreshStatus} />
 
-      <SettingsRow
-        label="Start automatically"
-        description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
-      >
-        <Switch
-          checked={status?.autoStart ?? false}
-          disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
-          onCheckedChange={setAutoStart}
-          aria-label="Start automatically"
-        />
-      </SettingsRow>
+      {showAutoStart ? (
+        <SettingsRow
+          label="Start automatically"
+          description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
+        >
+          <Switch
+            checked={status?.autoStart ?? false}
+            disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
+            onCheckedChange={setAutoStart}
+            aria-label="Start automatically"
+          />
+        </SettingsRow>
+      ) : null}
     </SettingsSection>
   );
 }
