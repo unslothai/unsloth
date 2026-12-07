@@ -556,7 +556,14 @@ def _first_wait_job() -> Optional[_Job]:
     """Caller holds ``_COND``: the eager job the next render waits for once (a render has ended since it was queued)."""
     if not _STATE["rendered"] or not first_wait_seconds():
         return None
-    return next((j for j in _JOBS.values() if j.eager and not j.waited and _has_work(j)), None)
+    for j in _JOBS.values():
+        if j.eager and not j.waited:
+            if _has_work(j):
+                return j
+            if j.priced:
+                # every unit already priced out: a paid one gets a paced, credited wait instead
+                j.waited = True
+    return None
 
 
 def _has_work(job: _Job) -> bool:
@@ -726,6 +733,8 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             ):
                 first_waited = True
                 _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
+            if job.rate > 0 and first_waited:
+                job.credit -= time.perf_counter() - entered
         _STATE["waiting"] -= 1
         _STATE["active"] += 1
         # an idle-spell unit in flight stops at its next timing check (``unit_stop``); a quota unit runs to the end

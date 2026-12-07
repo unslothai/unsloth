@@ -293,3 +293,19 @@ def test_the_deferred_unit_gives_way_at_its_price_and_keeps_nothing_of_the_point
     defer.render_begin()  # nothing to wait for: the point is not paid for
     assert time.perf_counter() - t < 0.05
     defer.render_end()
+
+
+def test_priced_points_never_skip_to_the_first_wait_once_paid():
+    """All points priced before the second render: that render's first wait is spent, so a paid point later gets one
+    paced, credited wait instead of the first wait running every unit on one balance."""
+    log: list = []
+    _schedule(4, log, short = 0.01, sust = 0.05, win = 0.08)
+    first = _client(1, RENDER, 0.2)  # the gap lets every shape reach its price
+    assert defer.status()["priced"] >= 4 and log == []
+    got = first + _client(24, RENDER, GAP)
+    waits = [w for w, _ in got]
+    assert (
+        max(waits[1:]) < 0.05 + 0.01 + 0.06
+    ), waits  # one point per wait, never the whole first-wait budget
+    credit = 0.08 * RENDER * len(got)
+    assert sum(waits[1:]) <= credit + 0.05 + 0.06, (sum(waits[1:]), credit)
