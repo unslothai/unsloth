@@ -140,7 +140,6 @@ def _small_delta_model(seed = 0):
 
 
 def _nearest(W, delta):
-    # PEFT's own merge: bfloat16 delta added to bfloat16 weight.
     return W.to(torch.bfloat16) + delta.to(torch.bfloat16)
 
 
@@ -242,7 +241,6 @@ def test_final_merge_frees_fp8_codes_per_layer(monkeypatch):
     original = LM._densify_fp8
 
     def spy(base, *args):
-        # By the time the next layer densifies, earlier ones hold no FP8 codes.
         seen.append(sum(LM._FP8_MERGE_STATE in m.__dict__ for m in tiny.modules()))
         return original(base, *args)
 

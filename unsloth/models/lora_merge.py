@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FP8 bases are densified for the merge and restored on unmerge: PEFT's add raises on float8 (no type promotion).
-
-UNSLOTH_MERGE_ROUNDING=stochastic (final merge only, seeded by module name) keeps sub-ulp deltas but
-lowered merged-vs-unmerged KL in only 3 of 12 Qwen3 adapters, so round to nearest stays the default.
-"""
+"""Densify FP8 bases for merge (PEFT's add raises on float8). UNSLOTH_MERGE_ROUNDING=stochastic is opt-in:
+it cut merged-vs-unmerged KL on only 3 of 12 adapters."""
 
 import contextvars
 import functools
@@ -86,7 +83,6 @@ def _densify_fp8(base, dtype, out_dtype):
     base.weight = nn.Parameter(dense, requires_grad = False)
     bias = base._parameters.get("bias")
     if bias is not None and bias.dtype != out_dtype:
-        # FP8Linear adds an fp32 bias with promotion; nn.Linear needs it in the weight dtype.
         saved["bias"] = base._parameters.pop("bias")
         base.bias = nn.Parameter(bias.detach().to(out_dtype), requires_grad = bias.requires_grad)
     return True
@@ -123,7 +119,6 @@ def _plain_weight(base):
 
 
 def _model_dtype(model):
-    # PEFT upcasts adapters to float32, so they do not tell the activation dtype.
     try:
         from .loader_utils import _fp8_dequant_target_dtype
         return _fp8_dequant_target_dtype(model)
@@ -178,7 +173,6 @@ def patch_peft_lora_merge() -> bool:
                     try:
                         upcast = weight.data.float()
                     except torch.OutOfMemoryError:
-                        # No room for a float32 copy: fall back to PEFT's nearest merge.
                         weight = None
                     else:
                         dtype = weight.dtype
@@ -204,7 +198,6 @@ def patch_peft_lora_merge() -> bool:
         if densified and not self.merged_adapters:
             _restore_fp8(base)
         elif densified and names is not None:
-            # Final merge: free the FP8 codes now rather than holding every layer's until unload ends.
             base.__dict__.pop(_FP8_MERGE_STATE, None)
             base.__dict__[_FP8_MERGED] = True
         return out
