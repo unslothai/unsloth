@@ -4020,19 +4020,27 @@ def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notic
     assert ("user", "user") not in zip(roles, roles[1:])
 
 
-def test_a_tool_image_turn_is_not_taken_for_a_picture_only_request():
+@pytest.mark.parametrize("into_nudge", [False, True])
+def test_a_tool_image_turn_is_not_taken_for_a_picture_only_request(into_nudge):
     from core.inference.mcp_image import note_attached_image
-    from core.inference.mcp_images import placeholder_turn
+    from core.inference.mcp_images import append_placeholder_turn, placeholder_turn
 
     photo = {"role": "user", "content": [{"type": "image"}]}
     branch = [*_thread(), photo]
     loop = note_attached_image(branch, [("mcp_example", "image")])
+    # Promotion puts an older tool's pictures in a turn of their own, which the branch lacks.
+    loop.insert(4, placeholder_turn(1))
     active = loop[-1]
     tool_result = {"role": "tool", "tool_call_id": "call-1", "content": "Captured."}
-    shot = placeholder_turn(3)
+    loop += [_exchange(1, "")[0], tool_result]
+    if into_nudge:
+        loop.append({"role": "user", "content": "Tool call limit reached; answer now."})
+    # The markers equal the request's; merged into a nudge, the turn reads as the user's.
+    append_placeholder_turn(loop, 3)
+    shot = loop[-1]
     reply = {"role": "assistant", "content": "I will click next."}
     notice = {"role": "user", "content": "Call screenshot or click to act; do not only plan."}
-    loop += [_exchange(1, "")[0], tool_result, shot, reply, notice]
+    loop += [reply, notice]
 
     def priced_count(messages):
         images = sum(

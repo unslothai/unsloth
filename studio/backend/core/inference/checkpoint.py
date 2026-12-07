@@ -381,18 +381,14 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
     for index in reversed(users):
         if messages[index] is target:
             return index
-    # Newest first: an earlier turn may say the same thing ("continue"). Whole lines: recall puts
-    # text in front, and a loop nudge merged into the turn goes after.
     text = _text_of(target)
     parts = target.get("content")
-    for index in reversed(users):
-        message = messages[index]
+
+    def matches(message: dict) -> bool:
         content = message.get("content")
-        if is_synthetic_image_turn(message):
-            # A tool's pictures are never the request, though MLX markers equal the user's.
-            continue
-        if (
+        return (
             message == target
+            # Whole lines: recall puts text in front, and a loop nudge merged into the turn goes after.
             or (text.strip() and f"\n{text}\n" in f"\n{_text_of(message)}\n")
             # A picture-only message gets recalled text and each nudge as parts of their own.
             or (
@@ -404,9 +400,19 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
                     for start in range(len(content) - len(parts) + 1)
                 )
             )
-        ):
-            return index
-    return None
+        )
+
+    # By position first: the loop only appends turns, which can carry the request's text or (on
+    # MLX) equal image markers, and recall rewrites the request in place. A tool's pictures are
+    # never a turn of the user's.
+    real = [index for index in users if not is_synthetic_image_turn(messages[index])]
+    turns = sum(
+        message.get("role") == "user" and not is_synthetic_image_turn(message) for message in source
+    )
+    if 0 < turns <= len(real) and matches(messages[real[turns - 1]]):
+        return real[turns - 1]
+    # Newest first: an earlier turn may say the same thing ("continue").
+    return next((index for index in reversed(real) if matches(messages[index])), None)
 
 
 def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]:
