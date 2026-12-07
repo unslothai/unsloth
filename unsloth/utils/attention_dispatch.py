@@ -1590,17 +1590,17 @@ if (
     and hasattr(torch.library, "register_autograd")
 ):
     try:
-
+        # Spelled torch.Tensor / tuple[...]: under postponed annotations torch 2.6 cannot resolve Tensor or Tuple[...].
         @torch.library.custom_op("unsloth::packed_efficient_varlen", mutates_args = ())
         def _packed_efficient_fwd(
-            query: Tensor,
-            key: Tensor,
-            value: Tensor,
-            cu_seqlens: Tensor,
+            query: torch.Tensor,
+            key: torch.Tensor,
+            value: torch.Tensor,
+            cu_seqlens: torch.Tensor,
             max_seqlen: int,
             scale: float,
             compute_lse: bool,
-        ) -> Tuple[Tensor, Tensor]:
+        ) -> tuple[torch.Tensor, torch.Tensor]:
             groups = query.shape[2] // key.shape[2]
             out, lse = torch.ops.aten._efficient_attention_forward(
                 query,
@@ -1633,16 +1633,16 @@ if (
 
         @torch.library.custom_op("unsloth::packed_efficient_varlen_bwd", mutates_args = ())
         def _packed_efficient_bwd(
-            grad: Tensor,
-            query: Tensor,
-            key: Tensor,
-            value: Tensor,
-            out: Tensor,
-            lse: Tensor,
-            cu_seqlens: Tensor,
+            grad: torch.Tensor,
+            query: torch.Tensor,
+            key: torch.Tensor,
+            value: torch.Tensor,
+            out: torch.Tensor,
+            lse: torch.Tensor,
+            cu_seqlens: torch.Tensor,
             max_seqlen: int,
             scale: float,
-        ) -> Tuple[Tensor, Tensor, Tensor]:
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
             # No dropout: the philox seed / offset are never read.
             seed = torch.zeros((), dtype = torch.int64)
             groups = query.shape[2] // key.shape[2]
