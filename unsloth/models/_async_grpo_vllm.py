@@ -60,6 +60,23 @@ def _tensor_request_builder():
     return _build_lora_request
 
 
+def _vllm_request_loader(model_ref, load_lora):
+    # Zoo's load_lora(path) answers a folder holding the live adapter with a merged-rollout request that only
+    # LLM.generate / chat understand; this engine drives llm_engine directly, so it needs vLLM's own request.
+    def load(path, lora_request_id = None):
+        lora = load_lora(path, lora_request_id = lora_request_id)
+        if not getattr(lora, "_unsloth_merged", False):
+            return lora
+        build, model = _tensor_request_builder(), model_ref()
+        if build is None or model is None:
+            raise RuntimeError(
+                "Unsloth: load_lora returned a merged-rollout request the vLLM engine cannot load."
+            )
+        return build(model, path, False, lora_request_id)
+
+    return load
+
+
 def _host_snapshot(tensors, dtype = None):
     """Copies `tensors` to host memory with one device-to-host copy per dtype, so the version keeps its values
     after the optimizer steps the live weights. Returns name -> view of a fresh flat host buffer. Built outside
@@ -728,7 +745,7 @@ class UnslothAsyncVLLMServer:
         # needs; never a path derived from TRL's output directory, which other users may be able to write.
         self._tensor_dir = None
         self._tensor_lock = threading.Lock()
-        self.engine = _Engine(llm, load_lora, sampling_params)
+        self.engine = _Engine(llm, _vllm_request_loader(self._model, load_lora), sampling_params)
         self.stop_token_ids = []
         self.stopped = False
         self._token = secrets.token_urlsafe(32)
