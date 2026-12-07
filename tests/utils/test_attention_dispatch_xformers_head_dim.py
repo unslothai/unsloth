@@ -11,19 +11,28 @@ import unsloth  # noqa: F401
 from unsloth.utils import attention_dispatch as ad
 
 
-def _run(monkeypatch, head_dim, q_len = 6, kv_seq_len = 6):
+def _run(
+    monkeypatch,
+    head_dim,
+    q_len = 6,
+    kv_seq_len = 6,
+):
     calls = []
 
-    def fake_xformers_attention(Q, K, V, attn_bias = None, **kwargs):
+    def fake_xformers_attention(
+        Q,
+        K,
+        V,
+        attn_bias = None,
+        **kwargs,
+    ):
         calls.append("xformers")
         if Q.shape[-1] % 8 != 0:
             raise NotImplementedError("No operator found for `memory_efficient_attention_forward`")
         return torch.zeros_like(Q)
 
     monkeypatch.setattr(ad, "xformers_attention", fake_xformers_attention, raising = False)
-    monkeypatch.setattr(
-        ad, "build_xformers_block_causal_mask", lambda *a, **k: None, raising = False
-    )
+    monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: None, raising = False)
     torch.manual_seed(0)
     # bf16: an fp32 Q would take the fp32-model SDPA route on sm_100+ hosts regardless.
     Q = torch.randn(1, 4, q_len, head_dim, dtype = torch.bfloat16)
