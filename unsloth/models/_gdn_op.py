@@ -13,15 +13,20 @@ import torch.nn.functional as F
 from torch.autograd.graph import saved_tensors_hooks
 
 
-def _causal_depthwise_conv(x, weight):
-    """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length."""
-    seq_len, padding = x.shape[-1], weight.shape[-1] - 1
+def _causal_depthwise_conv(
+    x,
+    weight,
+    dilation = 1,
+):
+    """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length.
+    dilation spaces the taps as F.conv1d(dilation = d) does (Qwen4's PLE short conv uses the n-gram size)."""
+    seq_len, padding = x.shape[-1], (weight.shape[-1] - 1) * dilation
     acc = torch.promote_types(torch.promote_types(x.dtype, weight.dtype), torch.float32)
     xp = F.pad(x, (padding, 0)).to(acc)
     w = weight.to(acc)
     out = xp[:, :, 0:seq_len] * w[:, 0, None]
-    for j in range(1, padding + 1):
-        out = out + xp[:, :, j : j + seq_len] * w[:, j, None]
+    for j in range(1, weight.shape[-1]):
+        out = out + xp[:, :, j * dilation : j * dilation + seq_len] * w[:, j, None]
     return out
 
 
