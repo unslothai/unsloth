@@ -364,7 +364,6 @@ def test_rocm_prices_the_implicit_default_prompt_cache(monkeypatch, tmp_path):
 
 
 def test_windows_prices_the_implicit_default_prompt_cache(backend, monkeypatch):
-    # No --cache-ram: llama.cpp's 8 GiB default must still leave the free floor beside the pin.
     keep_free = max(lc._WIN_MOE_PIN_FREE_MIB, int(65536 * lc._WIN_MOE_PIN_FREE_FRAC))
     got = _cache_cap(
         backend, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 45056, planned_mib = None

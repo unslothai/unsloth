@@ -335,5 +335,4 @@ def test_a_cuda_cache_pin_discounts_a_lazy_table_only_once(tmp_path, _moe_cache_
     assert _flag(cmd, "--load-mode") == "none", cmd
     assert placement._has_moe_cache(cmd), cmd
     assert _flag(cmd, "--lazy-mode") != "off", cmd
-    # The table leaves host_only_bytes; lazy_read_bytes must not discount it a second time.
     assert len(calls) >= 2 and all(c[1] == calls[0][1] for c in calls), calls
