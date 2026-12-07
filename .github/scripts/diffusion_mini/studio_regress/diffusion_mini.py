@@ -587,6 +587,11 @@ def compare_cell(family, cid, b, h, bdir, hdir, tier, tol) -> list:
     for tag in hr:
         if hr[tag].get("error") and not (br.get(tag) or {}).get("error"):
             flag("ERROR", f"{tag}: {hr[tag]['error'][:300]}")
+    for tag, b_ in br.items():
+        h_ = hr.get(tag)
+        if tag != "rb" and h_ is not None and not b_.get("error") and not h_.get("error") \
+                and len(h_.get("files") or []) < len(b_.get("files") or []):
+            flag("ERROR", f"{tag}: head returned {len(h_.get('files') or [])} output(s), base {len(b_['files'])}")
     # every render raised on one side or the other: nothing was compared, so the family must not read as SAME
     if br and hr and not any(t in br and not hr[t].get("error") and not br[t].get("error") for t in hr):
         if flags:
@@ -694,10 +699,11 @@ def compare_cell(family, cid, b, h, bdir, hdir, tier, tol) -> list:
         if len(fh_) < len(fb):
             flag("BATCH", f"batched request returned {len(fh_)} row(s) on head, {len(fb)} on base")
         for i, solo in ((0, "r1"), (1, "r3")):
-            if len(fb) <= i or len(fh_) <= i:
+            bsf, hsf = (br.get(solo) or {}).get("files") or [], (hr.get(solo) or {}).get("files") or []
+            if len(fb) <= i or len(fh_) <= i or not bsf or not hsf:
                 continue
-            ba, bs = _arr(bdir, family, cid, fb[i]), _arr(bdir, family, cid, br[solo]["files"][0])
-            ha, hs = _arr(hdir, family, cid, fh_[i]), _arr(hdir, family, cid, hr[solo]["files"][0])
+            ba, bs = _arr(bdir, family, cid, fb[i]), _arr(bdir, family, cid, bsf[0])
+            ha, hs = _arr(hdir, family, cid, fh_[i]), _arr(hdir, family, cid, hsf[0])
             db, dh = _maxdiff(ba, bs), _maxdiff(ha, hs)
             if db is not None and ha is not None and hs is not None and ha.shape != hs.shape:
                 flag("BATCH", f"batched row {i} shape {ha.shape} vs solo {solo} {hs.shape} on head (base matched)")
