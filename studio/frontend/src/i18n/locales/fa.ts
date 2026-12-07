@@ -4505,6 +4505,11 @@ export const fa = {
           "اگر هنوز checkout مخزن را دارید، نصب‌کنندهٔ محلی را از همان‌جا اجرا کنید:",
         restartAfterUpdate:
           "پس از به‌روزرسانی، Unsloth را دوباره راه‌اندازی کنید.",
+        dockerInstallDetected: "نصب Docker شناسایی شد. این دستورها را روی میزبان اجرا کنید، نه داخل کانتینر.",
+        dockerUpdateInPlace: "به‌روزرسانی درجا، با جایگزین کردن <container> با نام یا شناسهٔ کانتینر. Unsloth خودش دوباره راه‌اندازی می‌شود و به‌روزرسانی تا حذف کانتینر باقی می‌ماند:",
+        dockerUpdateCommand: "دستور به‌روزرسانی Docker",
+        dockerPullThenRecreate: "برای رفتن به جدیدترین ایمیج، آن را دریافت کنید، سپس کانتینر را حذف کنید و با همان دستور docker run و همان volumeها دوباره اجرا کنید. volumeها داده‌های Unsloth را نگه می‌دارند:",
+        dockerPullCommand: "دستور docker pull",
         desktopReady: "به‌روزرسانی‌های برنامهٔ دسکتاپ",
         desktopReadyDescription:
           "بررسی کنید که آیا نسخهٔ جدیدتری از برنامهٔ دسکتاپ در دسترس است.",

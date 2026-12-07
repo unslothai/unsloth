@@ -40,6 +40,7 @@ import {
 } from "../components/studio-version-section";
 import { formatAboutDiagnostics } from "../lib/about-diagnostics";
 import {
+  type DockerInstall,
   type UpdateInstallSource,
   UpdateStudioInstructions,
 } from "../components/update-studio-instructions";
@@ -49,6 +50,8 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 type ApiObject = Record<string, unknown>;
 
 const INSTALL_SOURCE_KEY = "install_source";
+const DOCKER_IMAGE_KEY = "docker_image";
+const DOCKER_UPDATER_KEY = "docker_updater";
 
 const UPDATE_INSTALL_SOURCES = new Set<UpdateInstallSource>([
   "pypi",
@@ -56,6 +59,7 @@ const UPDATE_INSTALL_SOURCES = new Set<UpdateInstallSource>([
   "local_path",
   "vcs",
   "local_repo",
+  "docker",
   "unknown",
 ]);
 
@@ -66,14 +70,24 @@ function isUpdateInstallSource(value: unknown): value is UpdateInstallSource {
   );
 }
 
-async function fetchInstallSource(): Promise<UpdateInstallSource> {
+type InstallSourceInfo = {
+  installSource: UpdateInstallSource;
+  docker: DockerInstall | null;
+};
+
+const UNKNOWN_INSTALL: InstallSourceInfo = {
+  installSource: "unknown",
+  docker: null,
+};
+
+async function fetchInstallSource(): Promise<InstallSourceInfo> {
   if (isTauri) {
-    return "unknown";
+    return UNKNOWN_INSTALL;
   }
 
   const token = getAuthToken();
   if (!token) {
-    return "unknown";
+    return UNKNOWN_INSTALL;
   }
 
   try {
@@ -81,13 +95,22 @@ async function fetchInstallSource(): Promise<UpdateInstallSource> {
     headers.set("Authorization", `Bearer ${token}`);
     const res = await fetch(apiUrl("/api/studio/install-source"), { headers });
     if (!res.ok) {
-      return "unknown";
+      return UNKNOWN_INSTALL;
     }
     const data = (await res.json()) as ApiObject;
     const installSource = data[INSTALL_SOURCE_KEY];
-    return isUpdateInstallSource(installSource) ? installSource : "unknown";
+    const dockerImage = data[DOCKER_IMAGE_KEY];
+    return {
+      installSource: isUpdateInstallSource(installSource)
+        ? installSource
+        : "unknown",
+      docker:
+        typeof dockerImage === "string"
+          ? { image: dockerImage, updater: data[DOCKER_UPDATER_KEY] === true }
+          : null,
+    };
   } catch {
-    return "unknown";
+    return UNKNOWN_INSTALL;
   }
 }
 
@@ -142,6 +165,9 @@ export function AboutTab() {
   const [installSource, setInstallSource] = useState<
     UpdateInstallSource | "loading"
   >("loading");
+  const [dockerInstall, setDockerInstall] = useState<DockerInstall | null>(
+    null,
+  );
   const [desktopAppVersion, setDesktopAppVersion] = useState<string | null>();
   const [studioVersions, setStudioVersions] = useState<StudioVersions>({
     packageVersion: null,
@@ -158,9 +184,10 @@ export function AboutTab() {
         setStudioVersions(versions);
       }
     });
-    fetchInstallSource().then((nextInstallSource) => {
+    fetchInstallSource().then((next) => {
       if (!canceled) {
-        setInstallSource(nextInstallSource);
+        setInstallSource(next.installSource);
+        setDockerInstall(next.docker);
       }
     });
     if (isTauri) {
@@ -267,6 +294,7 @@ export function AboutTab() {
             <UpdateStudioInstructions
               defaultShell={defaultShell}
               installSource={isTauri ? null : installSource}
+              docker={dockerInstall}
               showTitle={false}
             />
           </div>

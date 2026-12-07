@@ -4148,6 +4148,11 @@ export const zhCN = {
         repoCheckoutFallback:
           "如果仍保留仓库的代码检出目录，请在该目录中运行本地安装器：",
         restartAfterUpdate: "更新后请重启 Unsloth。",
+        dockerInstallDetected: "检测到 Docker 安装。请在主机上运行这些命令，而不是在容器内。",
+        dockerUpdateInPlace: "原地更新，将 <container> 替换为容器的名称或 ID。Unsloth 会自动重启，更新会保留到容器被删除为止：",
+        dockerUpdateCommand: "Docker 更新命令",
+        dockerPullThenRecreate: "要换到最新镜像，请先拉取它，然后删除容器，并用相同的 docker run 命令和相同的卷重新启动。卷会保留 Unsloth 的数据：",
+        dockerPullCommand: "docker pull 命令",
         desktopReady: "桌面应用更新",
         desktopReadyDescription: "检查是否有更新的桌面应用版本。",
         desktopChecking: "正在检查更新",

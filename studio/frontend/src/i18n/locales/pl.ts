@@ -4569,6 +4569,11 @@ export const pl = {
         repoCheckoutFallback:
           "Jeśli nadal masz kopię repozytorium, uruchom z niej lokalny instalator:",
         restartAfterUpdate: "Po aktualizacji uruchom ponownie Unsloth.",
+        dockerInstallDetected: "Wykryto instalację w Dockerze. Uruchom te polecenia na hoście, nie wewnątrz kontenera.",
+        dockerUpdateInPlace: "Aktualizacja w miejscu, z <container> zastąpionym nazwą lub ID kontenera. Unsloth uruchomi się ponownie sam, a aktualizacja pozostanie do usunięcia kontenera:",
+        dockerUpdateCommand: "Polecenie aktualizacji w Dockerze",
+        dockerPullThenRecreate: "Aby przejść na najnowszy obraz, pobierz go, a następnie usuń kontener i uruchom go ponownie tym samym poleceniem docker run z tymi samymi wolumenami. Wolumeny zachowują dane Unsloth:",
+        dockerPullCommand: "Polecenie docker pull",
         desktopReady: "Aktualizacje aplikacji komputerowej",
         desktopReadyDescription:
           "Sprawdź, czy dostępna jest nowsza wersja aplikacji komputerowej.",

@@ -4239,6 +4239,11 @@ export const ptBR = {
         repoCheckoutFallback:
           "Se você ainda tiver a cópia local do repositório, execute o instalador local a partir dela:",
         restartAfterUpdate: "Reinicie o Unsloth após a atualização.",
+        dockerInstallDetected: "Instalação com Docker detectada. Execute estes comandos no host, não dentro do contêiner.",
+        dockerUpdateInPlace: "Atualize no local, substituindo <container> pelo nome ou ID do contêiner. O Unsloth reinicia sozinho, e a atualização dura até o contêiner ser removido:",
+        dockerUpdateCommand: "Comando de atualização do Docker",
+        dockerPullThenRecreate: "Para passar para a imagem mais recente, baixe-a, depois remova o contêiner e inicie-o novamente com o mesmo comando docker run e os mesmos volumes. Os volumes mantêm os dados do Unsloth:",
+        dockerPullCommand: "Comando docker pull",
         desktopReady: "Atualizações do aplicativo de desktop",
         desktopReadyDescription:
           "Verifique se há uma versão mais recente do aplicativo de desktop.",

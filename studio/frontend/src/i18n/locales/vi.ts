@@ -4521,6 +4521,11 @@ export const vi = {
         repoCheckoutFallback:
           "Nếu bạn vẫn còn bản checkout của kho mã, hãy chạy trình cài đặt cục bộ từ đó:",
         restartAfterUpdate: "Khởi động lại Unsloth sau khi cập nhật.",
+        dockerInstallDetected: "Đã phát hiện cài đặt bằng Docker. Hãy chạy các lệnh này trên máy chủ, không phải bên trong container.",
+        dockerUpdateInPlace: "Cập nhật tại chỗ, thay <container> bằng tên hoặc ID của container. Unsloth tự khởi động lại, và bản cập nhật được giữ cho đến khi container bị xóa:",
+        dockerUpdateCommand: "Lệnh cập nhật Docker",
+        dockerPullThenRecreate: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume. Các volume giữ dữ liệu của Unsloth:",
+        dockerPullCommand: "Lệnh docker pull",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:
           "Kiểm tra xem có phiên bản ứng dụng máy tính mới hơn không.",
