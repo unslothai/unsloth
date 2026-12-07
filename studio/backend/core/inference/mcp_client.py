@@ -563,6 +563,16 @@ def stdio_probe_error(url: str, detail: str, captured: StdioStderr) -> str:
     return ". ".join(notes)
 
 
+def oauth_probe_error(detail: str, error: Exception, use_oauth: bool) -> str:
+    if not use_oauth or not isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        return detail
+    reason = detail.rstrip(". ") if str(error).strip() else "Timed out"
+    return (
+        f"{reason}. If a browser sign-in was open and showed a redirect URI error, "
+        "change the OAuth callback host and try again."
+    )
+
+
 def parse_server_headers(server: dict) -> Optional[dict]:
     """Parsed headers_json; for stdio servers this dict is the process env, not HTTP headers."""
     raw = server.get("headers_json")
@@ -745,10 +755,16 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
     auth.async_auth_flow = async_auth_flow
 
 
+# RFC 8252 7.3 prefers the IP literal; servers that signed in before the choice keep localhost.
+OAUTH_CALLBACK_HOSTS = ("127.0.0.1", "localhost")
+DEFAULT_OAUTH_CALLBACK_HOST = "127.0.0.1"
+
+
 def _oauth(
     url: str,
     oauth_client_id: Optional[str] = None,
     oauth_client_secret: Optional[str] = None,
+    oauth_callback_host: Optional[str] = None,
 ):
     from fastmcp.client.auth import OAuth
 
@@ -759,7 +775,7 @@ def _oauth(
         token_storage = store,
         client_id = oauth_client_id,
         client_secret = oauth_client_secret,
-        callback_host = "127.0.0.1",
+        callback_host = oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST,
     )
     _strip_client_id_under_basic_auth(auth)
     _accept_root_issuer_slash(auth)
@@ -1010,12 +1026,13 @@ def _client(
 
 def oauth_client_kwargs(row: dict) -> dict:
     # Empty unless configured, so test doubles of _client without these kwargs keep working.
-    if not row.get("oauth_client_id"):
-        return {}
-    return {
-        "oauth_client_id": row["oauth_client_id"],
-        "oauth_client_secret": row.get("oauth_client_secret"),
-    }
+    kwargs = {}
+    if row.get("oauth_client_id"):
+        kwargs["oauth_client_id"] = row["oauth_client_id"]
+        kwargs["oauth_client_secret"] = row.get("oauth_client_secret")
+    if row.get("oauth_callback_host") not in (None, DEFAULT_OAUTH_CALLBACK_HOST):
+        kwargs["oauth_callback_host"] = row["oauth_callback_host"]
+    return kwargs
 
 
 _SESSION_IDLE_TTL = 300.0
@@ -1979,7 +1996,15 @@ def serialize_mcp_server_mutation(handler):
 
 # Shared by the update route's eviction and the mid-probe guard so they can't drift.
 TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
-    {"url", "headers_json", "use_oauth", "oauth_client_id", "oauth_client_secret", "is_enabled"}
+    {
+        "url",
+        "headers_json",
+        "use_oauth",
+        "oauth_client_id",
+        "oauth_client_secret",
+        "oauth_callback_host",
+        "is_enabled",
+    }
 )
 
 
