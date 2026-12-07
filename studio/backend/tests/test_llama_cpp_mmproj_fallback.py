@@ -182,9 +182,7 @@ class TestMmprojDeviceVramBudget:
         assert _mmproj_on_separate_device([], {"MTMD_BACKEND_DEVICE": "Vulkan0"}) is True
         assert _mmproj_on_separate_device([], {"MTMD_BACKEND_DEVICE": "CUDA0"}) is False
         assert (
-            _mmproj_on_separate_device(
-                ["--device", "CUDA0"], {"MTMD_BACKEND_DEVICE": "CUDA1"}
-            )
+            _mmproj_on_separate_device(["--device", "CUDA0"], {"MTMD_BACKEND_DEVICE": "CUDA1"})
             is True
         )
 
