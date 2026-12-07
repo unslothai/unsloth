@@ -110,7 +110,11 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
-from .ollama_template_mappers import OLLAMA_TEMPLATES, MODEL_TO_OLLAMA_TEMPLATE_MAPPER
+from .ollama_template_mappers import (
+    OLLAMA_TEMPLATES,
+    MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
+    _format_ollama_system_line,
+)
 from .device_type import clean_gpu_cache
 from transformers import ProcessorMixin, PreTrainedTokenizerBase
 from huggingface_hub import HfApi
@@ -3977,16 +3981,10 @@ def fix_tokenizer_bos_token(tokenizer):
 
 
 _OLLAMA_SYSTEM_RE = re.compile(r'^SYSTEM """.*?"""[ \t]*\n?', flags = re.DOTALL | re.MULTILINE)
-# Ollama ends a """ value at the first line break preceded by """, so such a message would be cut short.
-_OLLAMA_SYSTEM_CUT_RE = re.compile(r'"""\s*\n')
 
 
 def _set_ollama_system_message(modelfile, system_message):
-    if _OLLAMA_SYSTEM_CUT_RE.search(system_message):
-        raise ValueError(
-            'Unsloth: The system message has a line ending in """, which an Ollama Modelfile cannot hold.'
-        )
-    system_line = f'SYSTEM """{system_message}"""\n' if system_message != "" else ""
+    system_line = _format_ollama_system_line(system_message) + "\n" if system_message != "" else ""
     modelfile, n_found = _OLLAMA_SYSTEM_RE.subn(lambda _: system_line, modelfile, count = 1)
     if n_found == 0 and system_line:
         modelfile = modelfile.rstrip("\n") + "\n" + system_line
