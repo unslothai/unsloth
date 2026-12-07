@@ -14,9 +14,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -33,6 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { isTauri } from "@/lib/api-base";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { isDownloadCancelled, pickNativeChatImport } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
@@ -85,12 +84,12 @@ import { ArrowDownIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  COMBINED_EXPORT_FORMATS_LIST,
   exportBulkConversationsMerged,
   exportBulkConversationsSeparate,
-  EXPORT_FORMATS_LIST,
   type ConvExportFormat,
 } from "./prompt-storage/prompt-storage-dialog";
+import { BulkExportItems } from "./components/bulk-export-items";
+import { ExportFormatItems } from "./components/export-format-items";
 import {
   fileImportSource,
   nativeImportSource,
@@ -109,7 +108,7 @@ import {
   normalizeSectionName,
   useSidebarOrganizationStore,
 } from "./stores/sidebar-organization-store";
-import { runChatImport } from "./utils/import-chats";
+import { CHAT_IMPORT_ACCEPT, runChatImport } from "./utils/import-chats";
 
 const PROJECTS_PAGE_STEP = 12;
 // Streaming fires the history event per chunk, so debounce reloads.
@@ -333,9 +332,9 @@ export function ProjectsPage({
   }
 
   const sortedProjects = useMemo(() => {
-    const trimmed = query.trim().toLowerCase();
-    const filtered = trimmed
-      ? projects.filter((p) => p.name.toLowerCase().includes(trimmed))
+    const terms = searchTerms(query);
+    const filtered = terms.length > 0
+      ? projects.filter((p) => matchesSearch(terms, p.name, p.instructions))
       : projects.slice();
     // By last use, as the sidebar orders them: a project's updatedAt only moves on an edit.
     filtered.sort((a, b) =>
@@ -578,7 +577,7 @@ export function ProjectsPage({
       <input
         ref={globalImportRef}
         type="file"
-        accept=".json,.jsonl,.ndjson,.csv"
+        accept={CHAT_IMPORT_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -634,53 +633,13 @@ export function ProjectsPage({
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>{t("projectsPage.exportAllProjects")}</DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="w-52">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="pb-1 pt-2 text-ui-11 font-medium">
-                      {t("projectsPage.combined")}
-                    </DropdownMenuLabel>
-                    {COMBINED_EXPORT_FORMATS_LIST.map(({ fmt, label }) => (
-                      <DropdownMenuItem key={`ap-m-${fmt}`} onSelect={() => void handleBulkProjectExport("projects", fmt, true)}>
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="pb-1 pt-2 text-ui-11 font-medium">
-                      {t("projectsPage.perChat")}
-                    </DropdownMenuLabel>
-                    {EXPORT_FORMATS_LIST.map(({ fmt, label }) => (
-                      <DropdownMenuItem key={`ap-s-${fmt}`} onSelect={() => void handleBulkProjectExport("projects", fmt, false)}>
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
+                  <BulkExportItems onExport={(fmt, merged) => void handleBulkProjectExport("projects", fmt, merged)} />
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>{t("projectsPage.exportProjectsAndRecents")}</DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="w-52">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="pb-1 pt-2 text-ui-11 font-medium">
-                      {t("projectsPage.combined")}
-                    </DropdownMenuLabel>
-                    {COMBINED_EXPORT_FORMATS_LIST.map(({ fmt, label }) => (
-                      <DropdownMenuItem key={`all-m-${fmt}`} onSelect={() => void handleBulkProjectExport("all", fmt, true)}>
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="pb-1 pt-2 text-ui-11 font-medium">
-                      {t("projectsPage.perChat")}
-                    </DropdownMenuLabel>
-                    {EXPORT_FORMATS_LIST.map(({ fmt, label }) => (
-                      <DropdownMenuItem key={`all-s-${fmt}`} onSelect={() => void handleBulkProjectExport("all", fmt, false)}>
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
+                  <BulkExportItems onExport={(fmt, merged) => void handleBulkProjectExport("all", fmt, merged)} />
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
             </DropdownMenuContent>
@@ -1006,17 +965,13 @@ export function ProjectsPage({
                                   <span>{t("common.export")}</span>
                                 </DropdownMenuSubTrigger>
                                 <DropdownMenuSubContent className="w-52">
-                                  {chatExportOptions().map(({ label, format }) => (
-                                    <DropdownMenuItem
-                                      key={`${chat.id}-${label}`}
-                                      onSelect={(e) => {
-                                        e.stopPropagation();
-                                        void handleChatExport(chat, format);
-                                      }}
-                                    >
-                                      {label}
-                                    </DropdownMenuItem>
-                                  ))}
+                                  <ExportFormatItems
+                                    options={chatExportOptions().map(({ label, format }) => ({ key: format, label }))}
+                                    onSelect={(format, e) => {
+                                      e.stopPropagation();
+                                      void handleChatExport(chat, format);
+                                    }}
+                                  />
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem
                                     onSelect={() =>

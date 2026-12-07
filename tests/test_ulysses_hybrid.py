@@ -331,15 +331,30 @@ def test_hybrid_gates():
             self.conv1d = torch.nn.Conv1d(2, 2, 4, groups = 2)
 
     model.model.layers[0].mixer = FakeMamba2()
-    with pytest.raises(NotImplementedError, match = "Gated DeltaNet linear attention only"):
+    with pytest.raises(NotImplementedError, match = "linear attention only"):
         cp._check_stateful_mixers(model, "ulysses", 2)
 
 
-def test_eager_attention_is_refused():
+def test_flex_attention_is_refused():
+    # Eager is routed through the modeling module's eager_attention_forward now (test_cp_ulysses_generic_gloo.py).
     model = _model(KINDS[0])
     attn = model.model.layers[1].self_attn
     with pytest.raises(NotImplementedError, match = "attn_implementation"):
-        uh.install_hf_attention_wrapper(attn, "eager", cp.get_cp_manager)
+        uh.install_hf_attention_wrapper(attn, "flex_attention", cp.get_cp_manager)
+
+
+def test_bidirectional_attention_is_refused():
+    # The rebuilt mask is causal: a bidirectional layer (Gemma3 use_bidirectional_attention) would train causal.
+    model = _model(KINDS[0])
+    attn = model.model.layers[1].self_attn
+    attn.is_causal = False
+    with pytest.raises(NotImplementedError, match = "only supports causal attention"):
+        uh.install_hf_attention_wrapper(attn, "sdpa", cp.get_cp_manager)
+    assert not getattr(attn, "_unsloth_cp_ulysses_attention", False)
+    attn.is_causal = True
+    with pytest.raises(NotImplementedError, match = "only supports causal attention"):
+        uh._refuse_non_causal(attn, False)  # a per-call is_causal = False override
+    uh._refuse_non_causal(attn, None)
 
 
 def test_hybrid_packing_metadata_is_off_under_context_parallelism():
@@ -381,7 +396,9 @@ def test_ulysses_accepts_right_padding_with_mask_derived_positions():
         _manager(2, 0)._prepare_inputs(inputs)
 
 
-def test_hybrid_refuses_router_aux_loss_but_not_a_vision_config():
+def test_hybrid_refuses_router_aux_loss_but_not_a_vision_config(monkeypatch):
+    # On transformers 4.x KINDS[0] is Qwen3-Next, whose router aux cp allows; force the refusal path.
+    monkeypatch.setenv("UNSLOTH_CP_ROUTER_AUX", "0")
     model = _model(KINDS[0])
     assert cp._supports_context_parallel(model, "ulysses")
     model.config.output_router_logits = True

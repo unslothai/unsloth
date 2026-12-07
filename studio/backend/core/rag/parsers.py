@@ -7,6 +7,7 @@ deps are lazy so importing never fails on a missing one."""
 from __future__ import annotations
 
 import codecs
+import functools
 import logging
 import os
 import re
@@ -19,6 +20,18 @@ from html.parser import HTMLParser
 from . import config
 
 logger = logging.getLogger(__name__)
+
+# PyMuPDF shares one MuPDF context between threads, so two calls at once can crash the process.
+MUPDF_LOCK = threading.RLock()
+
+
+def mupdf_serialized(fn):
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with MUPDF_LOCK:
+            return fn(*args, **kwargs)
+
+    return locked
 
 
 @dataclass(frozen = True)
@@ -58,6 +71,7 @@ _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 # atomic inline boxes separate neighbouring text without breaking the line
 _HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
+_HTML_RAW_TEXT = frozenset("iframe noembed noframes textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
 _HTML_LIST_FORMATS = {
     "1": "decimal",
@@ -67,6 +81,52 @@ _HTML_LIST_FORMATS = {
     "I": "upperRoman",
 }
 _HTML_TABLE_DEPTH = 32
+_HTML_VOID_TAGS = frozenset(
+    "area base br col embed hr img input link meta param source track wbr".split()
+)
+# includes the SVG / MathML integration points, whose HTML children keep their own scope
+_HTML_P_SCOPE = frozenset(
+    "annotation-xml applet button caption desc foreignobject html marquee mi mn mo ms mtext"
+    " object select table td template th title".split()
+)
+_HTML_TABLE_SCOPE = frozenset(("table", "template"))
+_HTML_CELL_CLOSERS = frozenset(("td", "th", "tr")) | _HTML_ROW_GROUPS
+# optional end tags: open element -> (start tags that end it, ancestors that stop the search)
+_HTML_IMPLIED_END = {
+    "p": (
+        frozenset(
+            "address article aside blockquote center dd details dialog dir div dl dt fieldset"
+            " figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li listing main"
+            " menu nav ol p pre search section summary table ul".split()
+        ),
+        _HTML_P_SCOPE,
+    ),
+    "li": (frozenset(("li",)), _HTML_LIST_TAGS | _HTML_P_SCOPE),
+    "dt": (frozenset(("dt", "dd")), frozenset(("dl",)) | _HTML_P_SCOPE),
+    "dd": (frozenset(("dt", "dd")), frozenset(("dl",)) | _HTML_P_SCOPE),
+    "tr": (frozenset(("tr",)) | _HTML_ROW_GROUPS, _HTML_TABLE_SCOPE),
+    "td": (_HTML_CELL_CLOSERS, _HTML_TABLE_SCOPE),
+    "th": (_HTML_CELL_CLOSERS, _HTML_TABLE_SCOPE),
+    "thead": (_HTML_ROW_GROUPS, _HTML_TABLE_SCOPE),
+    "tbody": (_HTML_ROW_GROUPS, _HTML_TABLE_SCOPE),
+    "tfoot": (_HTML_ROW_GROUPS, _HTML_TABLE_SCOPE),
+    "caption": (
+        frozenset(("caption", "col", "colgroup", "td", "th", "tr")) | _HTML_ROW_GROUPS,
+        _HTML_TABLE_SCOPE,
+    ),
+    "option": (
+        frozenset(("option", "optgroup", "hr")),
+        frozenset(("select", "datalist", "template")),
+    ),
+}
+_HTML_IMPLIED_BY = {
+    tag: tuple(
+        (name, scope) for name, (closers, scope) in _HTML_IMPLIED_END.items() if tag in closers
+    )
+    for tag in frozenset().union(*(closers for closers, _ in _HTML_IMPLIED_END.values()))
+}
+# other optional-end elements have no tracked end, so a hidden one would swallow the rest
+_HTML_HIDDEN_IGNORED = frozenset("body colgroup head html optgroup rb rp rt rtc".split())
 
 
 class _HtmlPre(str):
@@ -99,12 +159,27 @@ def _html_span(attrs, name: str, limit: int) -> int:
     return limit if value == 0 and name == "rowspan" else min(max(value, 1), limit)
 
 
+def _html_hidden(tag: str, attrs) -> bool:
+    # any value but until-found (still searchable) hides the subtree; CSS is not evaluated
+    for name, value in attrs:
+        if name == "hidden":
+            return (
+                (value or "").lower() != "until-found"
+                and tag not in _HTML_HIDDEN_IGNORED
+                and "tabpanel" not in (dict(attrs).get("role") or "").lower().split()
+            )
+    return False
+
+
 class _Stripper(HTMLParser):
     """collect visible text, one line per block element."""
 
     def __init__(self, span_budget: int = 0) -> None:
         super().__init__()
         self._skip = 0
+        self._hidden_at: int | None = None
+        self._open_tags: list[str] = []
+        self._tag_positions: dict[str, list[int]] = {}
         self._pre = 0
         self._templates: list[bool] = []
         self._line: list[str] = []
@@ -117,6 +192,8 @@ class _Stripper(HTMLParser):
         self.labels: list[str] = []
         self.nonce = secrets.token_hex(4)
         self._label: str | None = None
+        self._sups: list[list] = []
+        self._anchor: tuple[int, list[str], int] | None = None
 
     def _in_table(self) -> bool:
         return bool(self._tables) and not self._skip and not self._deep
@@ -230,7 +307,50 @@ class _Stripper(HTMLParser):
         if text.strip():
             self.out.append(_HtmlPre(text) if self._pre else text)
 
+    def _pop_tags(self, index: int) -> None:
+        while len(self._open_tags) > index:
+            self._tag_positions[self._open_tags.pop()].pop()
+        if self._hidden_at is not None and self._hidden_at >= index:
+            self._hidden_at = None
+
+    def _close_implied(self, tag: str, preserve_boundary: bool) -> None:
+        implied = _HTML_IMPLIED_BY.get(tag)
+        if not implied:
+            return
+        index = len(self._open_tags)
+        for name, barriers in implied:
+            positions = self._tag_positions.get(name)
+            if positions and positions[-1] < index:
+                barrier = max(
+                    (self._tag_positions[b][-1] for b in barriers if self._tag_positions.get(b)),
+                    default = -1,
+                )
+                if positions[-1] > barrier:
+                    index = positions[-1]
+        if index == len(self._open_tags):
+            return
+        if preserve_boundary and (self._hidden_at is None or index < self._hidden_at):
+            self.handle_endtag(self._open_tags[index])
+        else:
+            self._pop_tags(index)
+
     def handle_starttag(self, tag, attrs):
+        # markup inside raw text is literal text, even where older HTMLParsers parse it
+        hidden = _html_hidden(tag, attrs) and not any(
+            self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
+        )
+        self._close_implied(tag, self._hidden_at is not None or hidden)
+        if tag not in _HTML_VOID_TAGS:
+            index = len(self._open_tags)
+            self._tag_positions.setdefault(tag, []).append(index)
+            self._open_tags.append(tag)
+            if hidden and self._hidden_at is None:
+                self._hidden_at = index
+        if self._hidden_at is not None or hidden:
+            if tag in _HTML_RAW_TEXT:
+                # older HTMLParser versions parse these as markup, so hidden tags inside could end the scope
+                self.set_cdata_mode(tag)
+            return
         if tag == "template":
             # declarative shadow roots render; other templates are inert
             inert = (dict(attrs).get("shadowrootmode") or "").lower() not in ("open", "closed")
@@ -277,8 +397,46 @@ class _Stripper(HTMLParser):
         elif tag == "tspan" and not self._skip and any(k in ("x", "y") for k, _ in attrs):
             # absolute x/y coordinates start a separate SVG text label or line
             self._flush()
+        elif tag == "sup" and not self._skip:
+            from ..inference._html_to_md import _MAX_SUP_DEPTH, _note_reference
+
+            while self._sups and self._sups[-1][0] >= index:
+                self._sups.pop()
+            # a footnote link around or inside the sup (Pandoc, Python-Markdown, GitHub) is a reference
+            anchor = self._anchor
+            linked = (
+                anchor is not None
+                and anchor[0] in self._tag_positions.get("a", ())
+                and anchor[1] is self._line
+                and anchor[2] == len(self._line)
+            )
+            if len(self._sups) < _MAX_SUP_DEPTH and not linked and not _note_reference(dict(attrs)):
+                self._sups.append([index, self._line, len(self._line), False])
+        elif tag == "a" and not self._skip:
+            self._anchor = (index, self._line, len(self._line))
+            for sup in self._sups:
+                sup[3] = True
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag in _HTML_RAW_TEXT:
+            self.clear_cdata_mode()
+        # no synthesized </br> or </input> end for a hidden void element
+        if tag not in _HTML_VOID_TAGS or not _html_hidden(tag, attrs):
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
+        positions = self._tag_positions.get(tag)
+        if positions:
+            index = positions[-1]
+            muted = self._hidden_at is not None and index >= self._hidden_at
+            self._pop_tags(index)
+            if muted:
+                return
+            if tag == "sup":
+                self._end_sup(index)
+        elif self._hidden_at is not None:
+            return
         if tag == "template":
             if self._templates and self._templates.pop() and self._skip:
                 self._skip -= 1
@@ -310,8 +468,17 @@ class _Stripper(HTMLParser):
         elif tag in _HTML_BOX_TAGS and not self._skip and not self._pre:
             self._line.append(" ")
 
+    def _end_sup(self, index: int) -> None:
+        from ..inference._html_to_md import _raise_superscript
+        while self._sups and self._sups[-1][0] > index:
+            self._sups.pop()
+        if self._sups and self._sups[-1][0] == index:
+            _, line, start, linked = self._sups.pop()
+            if line is self._line and not linked:
+                _raise_superscript(line, start)
+
     def handle_data(self, data):
-        if not self._skip:
+        if not self._skip and self._hidden_at is None:
             if self._label and data.strip():
                 self._line.append(self._label)
                 self._label = None
@@ -349,9 +516,8 @@ _PDF_INCOMPLETE_MIN_LETTERS = 200
 
 
 def _markdown_corrupted(text: str) -> bool:
-    """True when pymupdf4llm's glyph reconstruction mangled the text: shaped RTL
-    Presentation Forms or U+FFFD replacements above a small floor/ratio (so a lone
-    legitimate shaped glyph does not force the fallback)."""
+    """True when pymupdf4llm mangled glyphs: shaped RTL forms or U+FFFD above a small floor and
+    ratio, so a lone legitimate shaped glyph does not force the fallback."""
     if not text:
         return False
     threshold = max(_PDF_FALLBACK_MIN_BAD_GLYPHS, _PDF_FALLBACK_BAD_GLYPH_RATIO * len(text))
@@ -519,8 +685,7 @@ def _skips_table_search(doc, number: int) -> bool:
 
 
 def _pdf_markdown_skipping_tables(pymupdf4llm, doc, indices, calls, kwargs) -> list | None:
-    """The plain path's to_markdown calls, each split into table-search and no-search pages
-    sharing one header table."""
+    """The plain path's to_markdown calls, each split into table-search and no-search pages."""
     # Bake as to_markdown would, so the guard sees the same page.
     if doc.is_form_pdf or (doc.is_pdf and doc.has_annots()):
         doc.bake()
@@ -551,9 +716,8 @@ def _pdf_markdown_skipping_tables(pymupdf4llm, doc, indices, calls, kwargs) -> l
 
 
 def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
-    """Per-page layout-aware Markdown (tables, headings, lists) via pymupdf4llm; index
-    i maps to page i+1. Returns None when the lib is missing, extraction fails, or the
-    page count does not line up, so the caller falls back to plain PyMuPDF text."""
+    """Per-page Markdown via pymupdf4llm (index i is page i+1); None when unavailable or misaligned,
+    so the caller falls back to plain PyMuPDF text."""
     try:
         import pymupdf4llm
     except Exception:
@@ -645,6 +809,7 @@ def _pdf_form_field_lines(page) -> list[str]:
     return list(fields.values())
 
 
+@mupdf_serialized
 def _pdf(
     source: str | bytes,
     want_images: bool,
@@ -734,6 +899,7 @@ def parse_pdf_bytes(data: bytes, *, max_pages: int | None = None) -> tuple[list[
     return pages, total_pages
 
 
+@mupdf_serialized
 def mupdf_document_text(path: str) -> str:
     """Paragraph text of a reflowable e-book only MuPDF reads (.mobi, .fb2)."""
     import pymupdf
@@ -800,6 +966,7 @@ def _figure_boxes(
     return keep
 
 
+@mupdf_serialized
 def pages_with_figures(
     path: str,
     *,
@@ -832,6 +999,7 @@ def pages_with_figures(
         doc.close()
 
 
+@mupdf_serialized
 def render_pdf_figure_tiles(
     path: str,
     page_numbers,
@@ -843,9 +1011,8 @@ def render_pdf_figure_tiles(
     fullpage: bool = True,
     max_tiles: int = 24,
 ) -> list[ParsedImage]:
-    """Render figure-bearing pages as overlapping high-DPI tiles (plus an optional full
-    page), each a ``ParsedImage`` keyed by page number. Tiling keeps small labels legible
-    and covers every sub-figure without exact region detection. Any failure yields []."""
+    """Renders figure pages as overlapping high-DPI tiles (plus an optional full page), each a
+    ParsedImage keyed by page number; any failure yields []."""
     wanted = [int(n) for n in page_numbers]
     if not wanted:
         return []
@@ -902,6 +1069,7 @@ def render_pdf_figure_tiles(
         doc.close()
 
 
+@mupdf_serialized
 def render_pdf_pages(
     path: str,
     page_numbers,
@@ -922,12 +1090,10 @@ def render_pdf_pages(
         return {}
     out: dict[int, bytes] = {}
     try:
-        for i, page in enumerate(doc):
-            num = i + 1
-            if num not in wanted:
-                continue
+        # Loads only the wanted pages: Translate renders one page per call.
+        for num in sorted(n for n in wanted if 1 <= n <= doc.page_count):
             try:
-                pix = page.get_pixmap(dpi = dpi)
+                pix = doc[num - 1].get_pixmap(dpi = dpi)
                 out[num] = pix.tobytes("png")
             except Exception:
                 continue
@@ -1172,14 +1338,60 @@ def _docx_run_text(run) -> str:
     )
 
 
+_DOCX_LEADING_SPACE = re.compile(r"\s")
+
+
+def _docx_superscripts(p) -> list:
+    find = getattr(_docx_xpath, "superscripts", None)
+    if find is None:
+        from lxml import etree
+        find = _docx_xpath.superscripts = etree.XPath(
+            ".//w:r[w:rPr/w:vertAlign/@w:val = 'superscript']"
+            "[not(w:footnoteReference | w:endnoteReference)]",
+            namespaces = {"w": _W[1:-1]},
+        )
+    return find(p)
+
+
 def _docx_paragraph_text(paragraph) -> str:
     """Paragraph.text skips runs wrapped in w:ins, w:sdt, w:fldSimple, w:smartTag, and equations."""
     p = paragraph._p
-    return "".join(
-        _docx_math_text(node) if node.tag in _DOCX_MATH else _docx_run_text(node)
+    nodes = (
+        node
         for node in p.iter(_W + "r", *_DOCX_MATH)
         if not _docx_inside(node, p, _DOCX_SKIP_RUNS_OR_MATH)
     )
+    superscripts = _docx_superscripts(p)
+    if not superscripts:
+        return "".join(
+            _docx_math_text(node) if node.tag in _DOCX_MATH else _docx_run_text(node)
+            for node in nodes
+        )
+    from ..inference._html_to_md import _raise_superscript
+
+    superscripts = set(superscripts)
+    parts: list[str] = []
+    raised = None
+
+    def raise_from(start: int) -> None:
+        # Word whitespace is content, not layout: a group opening with a space, tab or break is no exponent
+        if not _DOCX_LEADING_SPACE.match("".join(parts[start:])):
+            _raise_superscript(parts, start)
+
+    for node in nodes:
+        text = _docx_math_text(node) if node.tag in _DOCX_MATH else _docx_run_text(node)
+        if not text:
+            continue
+        superscript = node in superscripts
+        if raised is not None and not superscript:
+            raise_from(raised)
+            raised = None
+        elif raised is None and superscript:
+            raised = len(parts)
+        parts.append(text)
+    if raised is not None:
+        raise_from(raised)
+    return "".join(parts)
 
 
 def _docx_int(value) -> int:
@@ -1399,11 +1611,45 @@ def _docx_number_lists(document) -> None:
             p_pr.addnext(run)
 
 
+# Word allows 63 columns; a declared span past this is never real layout, only a memory bomb.
+_DOCX_GRID_MAX = 1000
+_DOCX_GRID_TAGS = (_W + "gridSpan", _W + "gridBefore", _W + "gridAfter")
+
+
+def _docx_row_grid_elements(tr):
+    """This row's own gridBefore / gridAfter / gridSpan, not those of rows in nested tables."""
+    for child in tr:
+        if child.tag == _W + "trPr":
+            yield from (el for el in child if el.tag in _DOCX_GRID_TAGS)
+        elif child.tag == _W + "tc":
+            for tc_pr in child:
+                if tc_pr.tag == _W + "tcPr":
+                    yield from (el for el in tc_pr if el.tag in _DOCX_GRID_TAGS)
+
+
+def _docx_clamp_grid(tbl) -> None:
+    """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row."""
+    # iter() still reaches nested tables' rows, but each row only spends its own declarations.
+    for tr in tbl.iter(_W + "tr"):
+        budget = _DOCX_GRID_MAX
+        for el in _docx_row_grid_elements(tr):
+            try:
+                value = int(el.get(_W + "val"))
+            except (TypeError, ValueError):
+                continue
+            floor = 1 if el.tag == _W + "gridSpan" else 0
+            clamped = min(value, max(budget, floor))
+            if clamped != value:
+                el.set(_W + "val", str(clamped))
+            budget = max(0, budget - max(clamped, 0))
+
+
 def _docx_table_rows(table) -> list[str]:
     """Cells joined by pipes, aligned to the layout grid; the locator splits anchors on pipes."""
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    _docx_clamp_grid(table._tbl)
     rows: list[str] = []
     seen: set = set()
     for row in table.rows:
@@ -1603,6 +1849,7 @@ def _docx_mark_notes(document):
 _HIGH_BYTES = bytes(range(0x80, 0x100))
 _ASCII_LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _HIGH_RUN = re.compile(rb"[\x80-\xff]+")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
 def _declared_charset(data: bytes) -> str | None:
@@ -1622,6 +1869,27 @@ def _decode_text(data: bytes, *, html: bool = False) -> str:
     ):
         if data.startswith(bom):
             return data.decode(codec, errors = "replace")
+    # No BOM: NULs dominating one side of the byte pairs mean ASCII-heavy UTF-16.
+    if len(data) >= 8:
+        pairs = even_nulls = odd_nulls = 0
+        for i in range(0, min(len(data), 1024) - 1, 2):
+            if data[i : i + 2] == b"\0\0":
+                break
+            pairs += 1
+            if data[i] == 0:
+                even_nulls += 1
+            elif data[i + 1] == 0:
+                odd_nulls += 1
+        codec = None
+        if even_nulls >= 4 and odd_nulls * 10 <= even_nulls and 2 * even_nulls > pairs:
+            codec = "utf-16-be"
+        elif odd_nulls >= 4 and even_nulls * 10 <= odd_nulls and 2 * odd_nulls > pairs:
+            codec = "utf-16-le"
+        if codec is not None:
+            decoded = data.decode(codec, errors = "replace")
+            # Real text has no C0/C1 controls; NUL-shaped binaries fall through to the binary guard.
+            if _CONTROL_CHARS.search(decoded) is None:
+                return decoded
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:

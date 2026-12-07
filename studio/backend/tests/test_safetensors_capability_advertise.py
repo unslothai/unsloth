@@ -256,6 +256,7 @@ def test_detect_safetensors_features_none_template_returns_all_false():
         "reasoning_effort_levels": [],
         "supports_preserve_thinking": False,
         "preserve_thinking_default": False,
+        "reasoning_effort_default": None,
         "supports_tools": False,
     }
 
@@ -325,9 +326,8 @@ def test_detect_safetensors_features_llama3_template_keeps_tools_on():
 
 
 def test_detect_safetensors_features_mistral_template_keeps_tools_on():
-    """Mistral emits [TOOL_CALLS]name{json}, which the safetensors loop now parses
-    (the shared bracket-tag parser). The gate must no longer suppress it, or the
-    PR's Mistral tool support is unreachable through normal capability detection."""
+    """Mistral emits [TOOL_CALLS]name{json}, which the shared bracket-tag parser now reads, so the
+    capability gate must not suppress tools for it."""
     from routes.inference import _detect_safetensors_features
 
     backend = SimpleNamespace(active_model_name = "unsloth/mistral-7b-instruct-v0.3")
@@ -504,8 +504,7 @@ def test_detect_safetensors_features_function_xml_format_keeps_tools_on():
 
 
 def test_detect_safetensors_features_gemma_native_tool_call_keeps_tools_on():
-    """Gemma 4 emits <|tool_call>call:name{...}<tool_call|>, which the shared
-    parser now reads, so the gate must not suppress tools for it."""
+    """Gemma 4 native tool-call markers are read by the shared parser, so tools must stay on."""
     from routes.inference import _detect_safetensors_features
 
     tpl_with_gemma_native = (
@@ -1017,3 +1016,260 @@ class TestSafetensorsReasoningPrefillGate:
     def test_g9_missing_template_not_prefilled(self):
         from routes.inference import _sf_reasoning_prefill_mode
         assert _sf_reasoning_prefill_mode(self._features(), True, None) is False
+
+
+class _ValidatingRenderer:
+    """No template text; raises on an effort outside LEVELS, like Qwen4's tokenizer."""
+
+    chat_template = None
+    LEVELS = ("xhigh", "high", "low", "off")
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize = False,
+        add_generation_prompt = True,
+        enable_thinking = None,
+        reasoning_effort = None,
+        preserve_thinking = True,
+        **kwargs,
+    ):
+        if reasoning_effort is not None and reasoning_effort not in self.LEVELS:
+            raise ValueError(f"unsupported reasoning_effort value: {reasoning_effort!r}")
+        effort = "off" if enable_thinking is False else reasoning_effort or "high"
+        turns = [
+            m.get("reasoning_content", "") * (preserve_thinking or i == len(messages) - 1)
+            + m["content"]
+            for i, m in enumerate(messages)
+        ]
+        return f"effort={effort}|" + "|".join(turns)
+
+
+class _SwallowingRenderer:
+    chat_template = None
+
+    def apply_chat_template(
+        self,
+        messages,
+        enable_thinking = None,
+        **kwargs,
+    ):
+        return f"think={enable_thinking}|" + "|".join(m["content"] for m in messages)
+
+
+class _ForwardingWrapper:
+    """mlx-lm's TokenizerWrapper shape: ``**kwargs`` hides the renderer's signature."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def apply_chat_template(
+        self,
+        *args,
+        tokenize = True,
+        **kwargs,
+    ):
+        return self._inner.apply_chat_template(*args, tokenize = tokenize, **kwargs)
+
+
+class _EchoingRenderer(_ValidatingRenderer):
+    def apply_chat_template(
+        self,
+        messages,
+        reasoning_effort = None,
+        **kwargs,
+    ):
+        rendered = super().apply_chat_template(messages, **kwargs)
+        return f"{reasoning_effort}|{rendered}"
+
+
+class _EffortBlindRenderer(_ValidatingRenderer):
+    def apply_chat_template(
+        self,
+        messages,
+        reasoning_effort = None,
+        **kwargs,
+    ):
+        rendered = super().apply_chat_template(
+            messages, reasoning_effort = reasoning_effort, **kwargs
+        )
+        return rendered.replace(f"effort={reasoning_effort}|", "effort=high|")
+
+
+class _FullLadderRenderer(_ValidatingRenderer):
+    LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max", "off")
+
+
+QWEN4_LIKE_FLAGS = {
+    "supports_reasoning": True,
+    "reasoning_style": "enable_thinking_effort",
+    "reasoning_always_on": False,
+    "reasoning_effort_levels": ["low", "high", "xhigh"],
+    "supports_preserve_thinking": True,
+    "preserve_thinking_default": True,
+    "reasoning_effort_default": "high",
+    "supports_tools": False,
+}
+
+
+@pytest.mark.parametrize(
+    "renderer",
+    [_ValidatingRenderer(), _ForwardingWrapper(_ValidatingRenderer())],
+    ids = ["bare", "wrapped"],
+)
+def test_renderer_reasoning_flags_reads_a_validating_renderer(renderer):
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+    assert renderer_reasoning_flags(renderer) == QWEN4_LIKE_FLAGS
+
+
+def test_renderer_reasoning_flags_reads_a_full_ladder():
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+    flags = renderer_reasoning_flags(_FullLadderRenderer())
+    assert flags["reasoning_effort_levels"] == ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+
+@pytest.mark.parametrize(
+    "renderer", [_SwallowingRenderer(), _EchoingRenderer(), _EffortBlindRenderer()]
+)
+def test_renderer_reasoning_flags_offers_no_levels_it_cannot_verify(renderer):
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+
+    flags = renderer_reasoning_flags(renderer)
+    assert flags["supports_reasoning"] is True
+    assert flags["reasoning_style"] == "enable_thinking"
+    assert flags["reasoning_effort_levels"] == []
+    assert flags["reasoning_effort_default"] is None
+
+
+def test_renderer_reasoning_flags_needs_preserve_thinking_to_change_the_render():
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+
+    flags = renderer_reasoning_flags(_SwallowingRenderer())
+    assert flags["supports_preserve_thinking"] is False
+    assert flags["preserve_thinking_default"] is False
+
+
+def test_renderer_reasoning_flags_reads_a_preserve_default_of_off():
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+
+    class _DropsByDefault(_ValidatingRenderer):
+        def apply_chat_template(
+            self,
+            messages,
+            preserve_thinking = False,
+            **kwargs,
+        ):
+            return super().apply_chat_template(
+                messages, preserve_thinking = preserve_thinking, **kwargs
+            )
+
+    flags = renderer_reasoning_flags(_DropsByDefault())
+    assert flags["supports_preserve_thinking"] is True
+    assert flags["preserve_thinking_default"] is False
+
+
+def test_renderer_reasoning_flags_none_without_a_thinking_switch():
+    from core.inference.chat_template_helpers import renderer_reasoning_flags
+
+    class _Plain:
+        def apply_chat_template(self, messages, **kwargs):
+            return "|".join(m["content"] for m in messages)
+
+    assert renderer_reasoning_flags(_Plain()) is None
+    assert renderer_reasoning_flags(SimpleNamespace(chat_template = None)) is None
+
+
+def _renderer_backend(flags, model = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"):
+    info = {"template": None, "has_template": False, "renderer_reasoning": flags}
+    return SimpleNamespace(
+        active_model_name = model,
+        models = {model: {"is_vision": False, "chat_template_info": info}},
+    )
+
+
+def test_route_advertises_reasoning_flags_of_a_python_renderer():
+    from routes.inference import _sf_rendered_features
+
+    backend = _renderer_backend(QWEN4_LIKE_FLAGS)
+    flags, template = _sf_rendered_features(backend, backend.models[backend.active_model_name])
+
+    assert template is None
+    assert flags == QWEN4_LIKE_FLAGS
+
+
+def test_route_prefers_template_text_over_renderer_flags():
+    from routes.inference import _detect_safetensors_features
+
+    flags = _detect_safetensors_features(_renderer_backend(QWEN4_LIKE_FLAGS), QWEN3_TEMPLATE)
+
+    assert flags["reasoning_style"] == "enable_thinking"
+    assert flags["supports_tools"] is True
+
+
+@pytest.mark.parametrize(
+    "enable_thinking, effort, expected",
+    [
+        (False, "none", (False, None)),
+        (None, "none", (False, None)),
+        (False, "high", (False, None)),
+        (True, "medium", (True, "low")),
+        (True, "max", (True, "xhigh")),
+        (True, "xhigh", (True, "xhigh")),
+        (True, None, (True, None)),
+    ],
+)
+def test_effort_is_fitted_to_the_levels_a_renderer_accepts(enable_thinking, effort, expected):
+    from core.inference.chat_template_helpers import apply_chat_template_for_generation
+    from routes.inference import _fit_reasoning_effort_to_features
+
+    fitted = _fit_reasoning_effort_to_features(enable_thinking, effort, QWEN4_LIKE_FLAGS, None)
+
+    assert fitted == expected
+    apply_chat_template_for_generation(
+        _ValidatingRenderer(),
+        [{"role": "user", "content": "hi"}],
+        enable_thinking = fitted[0],
+        reasoning_effort = fitted[1],
+    )
+
+
+@pytest.mark.parametrize(
+    "features, template",
+    [
+        ({"reasoning_style": "reasoning_effort", "reasoning_effort_levels": ["low", "high"]}, None),
+        ({"reasoning_style": "enable_thinking_effort", "reasoning_effort_levels": []}, None),
+        # GLM-5.2 renders any level but high as max, so its template keeps medium.
+        (QWEN4_LIKE_FLAGS, "{{ reasoning_effort }}"),
+    ],
+)
+def test_effort_is_left_alone_without_a_probed_ladder(features, template):
+    from routes.inference import _fit_reasoning_effort_to_features
+    assert _fit_reasoning_effort_to_features(True, "medium", features, template) == (True, "medium")
+
+
+@pytest.mark.parametrize("effort, expected", [("none", (False, None)), ("medium", (True, "low"))])
+def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort, expected):
+    import asyncio
+    from models.inference import ChatCountTokensRequest
+    from routes import inference
+
+    sent = {}
+
+    def count(messages, system_prompt, **kwargs):
+        sent.update(kwargs)
+        return 17, "model"
+
+    backend = _renderer_backend(QWEN4_LIKE_FLAGS, model = "model")
+    backend.models["model"]["is_mlx"] = True
+    backend.load_generation = 1
+    backend.count_chat_tokens = count
+    monkeypatch.setattr(inference, "get_inference_backend", lambda: backend)
+    payload = ChatCountTokensRequest(
+        model = "model",
+        messages = [{"role": "user", "content": "Hi"}],
+        enable_tools = False,
+        reasoning_effort = effort,
+    )
+    asyncio.run(inference._mlx_count_chat_tokens(payload))
+
+    assert (sent["enable_thinking"], sent["reasoning_effort"]) == expected

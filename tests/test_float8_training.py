@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 from unsloth.models import float8_training as f8t
+from fake_torch_build import set_torch_build  # tests/_shared, on sys.path via tests/conftest.py
 
 
 def _tiny_qwen3(dtype = torch.float32):
@@ -165,7 +166,7 @@ def test_refuses_pre_sm89(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 6))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA A10G")
-    monkeypatch.setattr(torch.version, "hip", None)
+    set_torch_build(monkeypatch, None)
     with pytest.raises(RuntimeError, match = "A10G is 8.6"):
         f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
     with pytest.raises(RuntimeError, match = "A10G is 8.6"):
@@ -182,6 +183,12 @@ def test_recipe_scaling_of_configs():
     "cap, name, hip, allowed",
     [
         ((12, 0), "NVIDIA RTX PRO 6000 Blackwell", None, True),  # measured 15% faster
+        (
+            (8, 9),
+            "NVIDIA L4",
+            None,
+            True,
+        ),
         ((12, 1), "NVIDIA RTX 5090 class", None, True),
         ((10, 0), "NVIDIA B200", None, False),  # not timed
         ((9, 0), "NVIDIA H100", None, False),  # not timed
@@ -192,11 +199,13 @@ def test_named_recipe_only_where_measured_faster(monkeypatch, cap, name, hip, al
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: cap)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
-    monkeypatch.setattr(torch.version, "hip", hip)
+    set_torch_build(monkeypatch, hip)
     probed = []
     monkeypatch.setattr(
         f8t, "_probe_float8_gemm", lambda d, r: probed.append(f8t._recipe_scaling(r))
     )
+    # CI has no Triton; this row tests only the name gate.
+    monkeypatch.setattr(f8t, "_square_transpose_available", lambda: True)
     if allowed:
         f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
         assert probed == ["tensorwise"]
@@ -211,24 +220,74 @@ def test_named_recipe_only_where_measured_faster(monkeypatch, cap, name, hip, al
     assert probed == ["rowwise"]
 
 
-def test_refuses_tensorwise_on_sm89(monkeypatch):
+def test_tensorwise_on_sm89_needs_the_square_transpose(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 9))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA L4")
-    monkeypatch.setattr(torch.version, "hip", None)
+    set_torch_build(monkeypatch, None)
     monkeypatch.setattr(f8t, "_probe_float8_gemm", lambda *a: None)
-    with pytest.raises(RuntimeError, match = "NaN gradients"):
+    available = f8t._square_transpose_available
+    monkeypatch.setattr(f8t, "_square_transpose_available", lambda: f8t._SQUARE_TRANSPOSE)
+    f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
+    f8t._check_hardware(torch.device("cuda", 0), _emulated_config("tensorwise"))
+    monkeypatch.setattr(f8t, "_SQUARE_TRANSPOSE", False)
+    assert not available()
+    with pytest.raises(RuntimeError, match = "NaN weight gradients"):
         f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
+    with pytest.raises(RuntimeError, match = "NaN weight gradients") as refused:
+        f8t._check_hardware(torch.device("cuda", 0), _emulated_config("tensorwise"))
+    # Name autotuning as the trigger; "every gradient" would overstate it.
+    assert "autotune" in str(refused.value) and "every gradient" not in str(refused.value)
+    assert "UNSLOTH_FLOAT8_SQUARE_TRANSPOSE=0" in str(refused.value)
     f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (12, 0))
     f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
+
+
+def test_square_transpose_wrapper_feeds_preprocess_addmm_the_same_bytes(monkeypatch):
+    from torchao.float8 import float8_ops
+
+    seen = []
+    monkeypatch.setattr(
+        f8t,
+        "_square_transpose_op",
+        lambda: lambda t: (seen.append(tuple(t.shape)), t.t().contiguous())[1],
+    )
+    monkeypatch.setattr(f8t, "_square_transpose_available", lambda: True)
+    monkeypatch.setattr(f8t, "_square_transpose_routable", lambda t: t.dim() == 2)
+
+    def stock(a, b):
+        return a._data, b._data
+
+    monkeypatch.setattr(float8_ops, "preprocess_addmm", stock)
+    assert f8t._install_square_transpose()
+    wrapped = float8_ops.preprocess_addmm
+    assert wrapped is not stock and wrapped._unsloth_original is stock
+    assert f8t._install_square_transpose() and float8_ops.preprocess_addmm is wrapped
+
+    class _T:
+        def __init__(self, data):
+            self._data = data
+
+    a_rows = torch.arange(6 * 4, dtype = torch.uint8).view(6, 4)
+    b_rows = torch.arange(4 * 5, dtype = torch.uint8).view(4, 5)
+    a_col = a_rows.t().contiguous().t()
+    a, b = _T(a_col), _T(b_rows)
+    a_out, b_out = wrapped(a, b)
+    assert torch.equal(a_out, a_rows) and a_out.is_contiguous()
+    assert torch.equal(b_out, b_rows) and b_out.t().is_contiguous()
+    assert seen == [(4, 6), (4, 5)]
+    assert a._data is a_col and b._data is b_rows
+    seen.clear()
+    a_out, b_out = wrapped(_T(a_rows), _T(b_rows.t().contiguous().t()))
+    assert seen == [] and a_out is a_rows
 
 
 def test_refuses_when_scaled_mm_probe_fails(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (12, 0))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA RTX PRO 6000 Blackwell")
-    monkeypatch.setattr(torch.version, "hip", None)
+    set_torch_build(monkeypatch, None)
 
     def boom(*a, **k):
         raise RuntimeError("scaled_mm not built for sm120")
@@ -240,12 +299,50 @@ def test_refuses_when_scaled_mm_probe_fails(monkeypatch):
         f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
 
 
-def test_loader_rejects_float8_training_for_lora():
+def test_rowwise_probe_failure_points_at_tensorwise(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA RTX PRO 6000 Blackwell")
+    set_torch_build(monkeypatch, None)
+
+    def boom(*a, **k):
+        raise RuntimeError("no row-wise scaled_mm kernel")
+
+    monkeypatch.setattr(f8t, "_probe_float8_gemm", boom)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (12, 0))
+    with pytest.raises(RuntimeError, match = "use float8_training = True") as e:
+        f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
+    assert "tensorwise recipe" in str(e.value)
+    # Outside the measured-faster gate True would be refused by name, so the hint names the config.
+    for cap, hip in (((9, 0), None), ((9, 4), "6.4")):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, cap = cap: cap)
+        set_torch_build(monkeypatch, hip)
+        with pytest.raises(RuntimeError) as e:
+            f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
+        assert "use float8_training = True" not in str(e.value)
+        assert "Float8LinearConfig.from_recipe_name('tensorwise') as float8_training" in str(
+            e.value
+        )
+    set_torch_build(monkeypatch, None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (12, 0))
+    # A tensorwise failure has nothing to fall back to, so no hint.
+    with pytest.raises(RuntimeError) as e:
+        f8t._check_hardware(torch.device("cuda", 0), "tensorwise")
+    assert "use float8_training = True" not in str(e.value)
+    # Tensorwise is refused below 9.0 (NaN gradients), so the hint is not offered there.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 9))
+    with pytest.raises(RuntimeError) as e:
+        f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
+    assert "use float8_training = True" not in str(e.value)
+
+
+def test_loader_float8_training_for_lora_needs_a_16bit_base():
     from unsloth import FastLanguageModel, FastModel
     for loader in (FastLanguageModel, FastModel):
-        with pytest.raises(ValueError, match = "full_finetuning = True"):
+        with pytest.raises(ValueError, match = "load_in_4bit = False"):
             loader.from_pretrained(
-                "trl-internal-testing/tiny-Qwen3ForCausalLM", float8_training = True
+                "trl-internal-testing/tiny-Qwen3ForCausalLM",
+                load_in_4bit = True,
+                float8_training = True,
             )
 
 
@@ -275,14 +372,15 @@ def _cuda_like(monkeypatch, cap, name):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: cap)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
-    monkeypatch.setattr(torch.version, "hip", None)
+    set_torch_build(monkeypatch, None)
     monkeypatch.setattr(f8t, "_probe_float8_gemm", lambda *a: None)
 
 
-def test_explicit_tensorwise_config_refused_on_sm89(monkeypatch):
+def test_explicit_tensorwise_config_refused_on_sm89_without_the_transpose(monkeypatch):
     # The NaN refusal is about the scaling, so an explicit config gets it too; rowwise configs stay allowed.
     _cuda_like(monkeypatch, (8, 9), "NVIDIA L4")
-    with pytest.raises(RuntimeError, match = "NaN gradients"):
+    monkeypatch.setattr(f8t, "_SQUARE_TRANSPOSE", False)
+    with pytest.raises(RuntimeError, match = "NaN weight gradients"):
         f8t._check_hardware(torch.device("cuda", 0), _emulated_config("tensorwise"))
     f8t._check_hardware(torch.device("cuda", 0), _emulated_config("rowwise"))
 
@@ -371,7 +469,7 @@ def test_rocm_explicit_fnuz_config_reaches_the_probe_with_its_dtypes(monkeypatch
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (9, 4))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "AMD Instinct MI300X")
-    monkeypatch.setattr(torch.version, "hip", "6.4")
+    set_torch_build(monkeypatch, "6.4")
     seen = []
     monkeypatch.setattr(
         f8t, "_probe_float8_gemm", lambda d, r: seen.extend(f8t._probe_dtype_pairs(r))
@@ -515,7 +613,7 @@ def test_float16_probe_failure_names_the_output_dtype(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (12, 0))
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA RTX PRO 6000 Blackwell")
-    monkeypatch.setattr(torch.version, "hip", None)
+    set_torch_build(monkeypatch, None)
     calls = []
 
     def fp16_unsupported(

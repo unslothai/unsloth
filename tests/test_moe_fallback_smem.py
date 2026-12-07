@@ -12,6 +12,7 @@ import types
 from pathlib import Path
 
 import pytest
+from torch_version_tag import drop_rocm_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,6 +81,8 @@ def ac(monkeypatch):
 def _device(ac, monkeypatch, capability, smem):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
+    monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(ac, "_device_smem_per_block", lambda: smem)
 
 

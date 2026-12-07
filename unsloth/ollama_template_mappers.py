@@ -975,9 +975,9 @@ OLLAMA_TEMPLATES["qwen-2"] = qwen25_ollama
 
 # =========================================== Phi-4
 _phi4_ollama_template = (
-    "{{ if .System }}<|im_start|><|system|><|im_sep|>{{ .System }}<|im_end|>{{ end }}"
-    "{{ if .Prompt }}<|im_start|><|user|><|im_sep|>{{ .Prompt }}<|im_end|>{{ end }}"
-    "<|im_start|><|assistant|><|im_sep|>{{ .Response }}<|im_end|>"
+    "{{ if .System }}<|im_start|>system<|im_sep|>{{ .System }}<|im_end|>{{ end }}"
+    "{{ if .Prompt }}<|im_start|>user<|im_sep|>{{ .Prompt }}<|im_end|>{{ end }}"
+    "<|im_start|>assistant<|im_sep|>{{ .Response }}<|im_end|>"
 )
 
 # The ollama.com/library/phi4 template is different.
@@ -1524,7 +1524,7 @@ Loop over messages and look for a user-provided system message and documents
     {{- /* User defined system prompt(s) */}}
     {{- if (eq .Role "system")}}
         {{- if (ne $system "") }}
-            {{- $system = print $system " " }}
+            {{- $system = print $system "\\n\\n" }}
         {{- end}}
         {{- $system = print $system .Content }}
     {{- end}}
@@ -1548,13 +1548,13 @@ Loop over messages and look for a user-provided system message and documents
     {{- /* Role specified document */ -}}
     {{- if (and (ge (len .Role) 8) (eq (slice .Role 0 8) "document")) }}
         {{- if (ne $documentCounter 0)}}
-            {{- $documents = print $documents " "}}
+            {{- $documents = print $documents "\\n\\n"}}
         {{- end}}
         {{- $identifier := $documentCounter}}
         {{- if (ge (len .Role) 9) }}
             {{- $identifier = (slice .Role 8)}}
         {{- end}}
-        {{- $documents = print $documents "Document " $identifier "" .Content}}
+        {{- $documents = print $documents "Document " $identifier "\\n" .Content}}
         {{- $documentCounter = len (printf "a%*s" $documentCounter "")}}
     {{- end}}
 {{- end}}
@@ -1563,7 +1563,7 @@ Loop over messages and look for a user-provided system message and documents
 If no user message provided, build the default system message
 */ -}}
 {{- if eq $system "" }}
-    {{- $system = "Knowledge Cutoff Date: April 2024.You are Granite, developed by IBM."}}
+    {{- $system = "Knowledge Cutoff Date: April 2024.\\nYou are Granite, developed by IBM."}}
 
     {{- /* Add Tools prompt */}}
     {{- if .Tools }}
@@ -1573,16 +1573,16 @@ If no user message provided, build the default system message
     {{- /* Add documents prompt */}}
     {{- if $documents }}
         {{- if .Tools }}
-            {{- $system = print $system " "}}
+            {{- $system = print $system "\\n\\n"}}
         {{- else }}
             {{- $system = print $system " "}}
         {{- end}}
         {{- $system = print $system "Write the response to the user's input by strictly aligning with the facts in the provided documents. If the information needed to answer the question is not available in the documents, inform the user that the question cannot be answered based on the available data." }}
         {{- if $citations}}
-            {{- $system = print $system " In your response, use the symbols <co> and </co> to indicate when a fact comes from a document in the search result, e.g <co>0</co> for a fact from document 0. Afterwards, list all the citations with their corresponding documents in an ordered list."}}
+            {{- $system = print $system "\\n\\nIn your response, use the symbols <co> and </co> to indicate when a fact comes from a document in the search result, e.g <co>0</co> for a fact from document 0. Afterwards, list all the citations with their corresponding documents in an ordered list."}}
         {{- end}}
         {{- if $hallucinations}}
-            {{- $system = print $system "Finally, after the response is written, include a numbered list of sentences from the response that are potentially hallucinated and not based in the documents."}}
+            {{- $system = print $system "\\n\\nFinally, after the response is written, include a numbered list of sentences from the response that are potentially hallucinated and not based in the documents."}}
         {{- end}}
     {{- end}}
 
@@ -1590,13 +1590,13 @@ If no user message provided, build the default system message
     {{- if (and (not .Tools) (not $documents)) }}
         {{- $system = print $system " You are a helpful AI assistant."}}
         {{- if $thinking}}
-            {{- $system = print $system "Respond to every user query in a comprehensive and detailed way. You can write down your thought process before responding. Write your thoughts after 'Here is my thought process:' and write your response after 'Here is my response:' for each user query."}}
+            {{- $system = print $system "\\nRespond to every user query in a comprehensive and detailed way. You can write down your thought process before responding. Write your thoughts after 'Here is my thought process:' and write your response after 'Here is my response:' for each user query."}}
         {{- end}}
     {{- end}}
 
     {{- /* Add thinking prompt if no tools or documents */}}
     {{- if (and $thinking (not .Tools) (not $documents)) }}
-        {{- $system = print $system " You are a helpful AI assistant.Respond to every user query in a comprehensive and detailed way. You can write down your thought process before responding. Write your thoughts after 'Here is my thought process:' and write your response after 'Here is my response:' for each user query."}}
+        {{- $system = print $system " You are a helpful AI assistant.\\nRespond to every user query in a comprehensive and detailed way. You can write down your thought process before responding. Write your thoughts after 'Here is my thought process:' and write your response after 'Here is my response:' for each user query."}}
     {{- end}}
 
 {{- end}}
@@ -1649,8 +1649,7 @@ If no user message provided, build the default system message
 {{- else }}<|end_of_text|>
 {{- end }}
 {{- end }}
-{{- end }}
-"""
+{{- end }}"""
 '''
 
 # granite-3.2-vision https://ollama.com/library/granite3.2-vision:latest/blobs/579046ba1157

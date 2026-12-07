@@ -41,13 +41,15 @@ import {
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { cn } from "@/lib/utils";
-import { HomeWifiIcon, QrCode01Icon } from "@hugeicons/core-free-icons";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { NamedTunnelSettings } from "./named-tunnel-settings";
 import { SettingsRow } from "./settings-row";
+import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
 type RemoteAccessOperation = "start" | "stop" | "auto" | "config" | "named";
@@ -83,7 +85,7 @@ function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
   const owner = status?.managedBy ? OWNER_LABEL[status.managedBy] : null;
   return (
     <output
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground"
       aria-live="polite"
     >
       <span
@@ -135,7 +137,7 @@ function StatusMessage({
   return (
     <p
       className={cn(
-        "border-t border-border/60 px-4 py-2.5 text-xs leading-snug",
+        "py-1.5 text-xs leading-snug",
         destructive ? "text-destructive" : "text-muted-foreground",
       )}
     >
@@ -150,7 +152,7 @@ function RemoteUrlPanel({ url }: { url: string | null }) {
     return null;
   }
   return (
-    <div className="flex flex-col gap-1.5 border-t border-border/60 p-4">
+    <div className="flex flex-col gap-1.5 py-3">
       <div className="flex items-center justify-between gap-3">
         <span className="text-sm font-medium text-foreground">Remote URL</span>
         <RemoteUrlQrButton url={url} />
@@ -343,46 +345,40 @@ export function RemoteAccessSection() {
           : "Start";
 
   return (
-    <section
-      data-settings-label="Remote access"
-      className="overflow-hidden rounded-xl border border-border/70"
+    <SettingsSection
+      title="Remote access"
+      badge={<AccessStatus status={status} />}
     >
-      <div className="flex items-start justify-between gap-4 bg-muted/30 p-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="flex size-8 shrink-0 items-center justify-center icon-disc">
-            <HugeiconsIcon
-              icon={HomeWifiIcon}
-              className="size-4 text-foreground"
-            />
-          </div>
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="settings-heading text-base font-semibold font-heading">
-                Remote access
-              </h2>
-              <AccessStatus status={status} />
-            </div>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              {t(
-                status?.mode === "named"
-                  ? "settings.namedTunnel.namedDescription"
-                  : "settings.namedTunnel.quickDescription",
-              )}
-            </p>
-          </div>
-        </div>
+      <SettingsRow
+        label="Cloudflare URL"
+        description={t(
+          status?.mode === "named"
+            ? "settings.namedTunnel.namedDescription"
+            : "settings.namedTunnel.quickDescription",
+        )}
+      >
         <Button
           type="button"
           size="sm"
           variant={stopAction ? "outline" : "dark"}
-          // Top edge on the h2's cap top (text-base at leading 1.5; Hellix: 0.372em).
-          className="mt-[calc(var(--text-base)*0.372)] shrink-0"
+          className="gap-1.5"
           onClick={stopAction ? stop : start}
           disabled={actionDisabled}
         >
+          {stopAction ? (
+            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+          ) : null}
           {actionLabel}
+          {stopAction ? null : (
+            <HugeiconsIcon
+              icon={ChevronRightStandardIcon}
+              strokeWidth={2}
+              // Trims the glyph's ~5px side bearing.
+              className="-mx-1 size-3.5"
+            />
+          )}
         </Button>
-      </div>
+      </SettingsRow>
 
       <StatusMessage
         message={
@@ -397,51 +393,45 @@ export function RemoteAccessSection() {
       <StatusMessage message={blockMessage} />
       <RemoteUrlPanel url={status?.url ?? null} />
 
-      <div className="border-t border-border/60 px-4 py-1">
-        <SettingsRow label={t("settings.namedTunnel.mode")}>
-          <Select
-            value={status?.mode ?? "quick"}
-            disabled={busy !== null || !status?.canConfigure}
-            onValueChange={(mode) =>
-              void perform("config", () =>
-                updateRemoteAccessConfig({ mode: mode as TunnelMode }),
-              )
-            }
-          >
-            <SelectTrigger
-              className="w-52 max-w-full"
-              aria-label={t("settings.namedTunnel.mode")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="quick">
-                {t("settings.namedTunnel.quick")}
-              </SelectItem>
-              <SelectItem value="named">
-                {t("settings.namedTunnel.named")}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-        <RemotePasswordRow status={status} onDone={refreshStatus} />
-
-        <SettingsRow
-          label="Start automatically"
-          description={t(
-            status?.mode === "named"
-              ? "settings.namedTunnel.namedAutoStart"
-              : "settings.namedTunnel.quickAutoStart",
-          )}
+      <SettingsRow label={t("settings.namedTunnel.mode")}>
+        <Select
+          value={status?.mode ?? "quick"}
+          disabled={busy !== null || !status?.canConfigure}
+          onValueChange={(mode) =>
+            void perform("config", () =>
+              updateRemoteAccessConfig({ mode: mode as TunnelMode }),
+            )
+          }
         >
-          <Switch
-            checked={status?.autoStart ?? false}
-            disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
-            onCheckedChange={setAutoStart}
-            aria-label="Start automatically"
-          />
-        </SettingsRow>
-      </div>
+          <SelectTrigger
+            className="w-52 max-w-full"
+            aria-label={t("settings.namedTunnel.mode")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="quick">{t("settings.namedTunnel.quick")}</SelectItem>
+            <SelectItem value="named">{t("settings.namedTunnel.named")}</SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingsRow>
+      <RemotePasswordRow status={status} onDone={refreshStatus} />
+
+      <SettingsRow
+        label="Start automatically"
+        description={t(
+          status?.mode === "named"
+            ? "settings.namedTunnel.namedAutoStart"
+            : "settings.namedTunnel.quickAutoStart",
+        )}
+      >
+        <Switch
+          checked={status?.autoStart ?? false}
+          disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
+          onCheckedChange={setAutoStart}
+          aria-label="Start automatically"
+        />
+      </SettingsRow>
       {status?.mode === "named" ? (
         <NamedTunnelSettings
           status={status}
@@ -449,6 +439,6 @@ export function RemoteAccessSection() {
           perform={(request) => perform("named", request)}
         />
       ) : null}
-    </section>
+    </SettingsSection>
   );
 }

@@ -56,6 +56,8 @@ from hub.utils.hf_tokens import (
 from routes.provider_credentials import current_credential_write, require_ui_session
 
 from storage import credential_secrets
+from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
+from core.inference.engine_specs import EngineChoice
 from core.rag.config import (
     default_gguf_repo,
     effective_gguf_repo_for_embedding_model,
@@ -72,6 +74,20 @@ from utils.device_sync_settings import (
     save_background_adjustments,
     save_background_image,
     update_client_preferences,
+)
+from utils.translate_history_settings import (
+    MAX_ENTRIES as MAX_TRANSLATE_HISTORY_ENTRIES,
+    MAX_TOTAL_CHARS as MAX_TRANSLATE_HISTORY_CHARS,
+    add_translate_history,
+    clear_translate_history,
+    get_translate_history,
+    import_translate_history,
+    remove_translate_history,
+)
+from utils.onboarding_settings import (
+    account_has_history,
+    get_onboarding,
+    update_onboarding,
 )
 from utils.personalization_settings import (
     MAX_AVATAR_DATA_URL_BYTES,
@@ -97,14 +113,33 @@ from utils.chat_preferences_settings import (
     migrate_show_model_disclaimer,
     set_show_model_disclaimer,
 )
+from utils.ml_warmup_settings import (
+    ML_WARMUP_FEATURES,
+    MlWarmupFeature,
+    effective_ml_warmup_features,
+    get_ml_warmup_features,
+    ml_warmup_disabled_by_env,
+    set_ml_warmup_features,
+)
 from utils.helper_precache_settings import (
     DEFAULT_HELPER_PRECACHE_ENABLED,
     get_helper_precache_enabled,
     helper_model_disabled_by_env,
     set_helper_precache_enabled,
 )
-from utils import first_token_timeout, sandbox_memory_limit, systemone_settings, tool_result_limit
+from utils import (
+    first_token_timeout,
+    sandbox_file_size_limit,
+    sandbox_memory_limit,
+    systemone_settings,
+    tool_result_limit,
+)
 from utils import video_cpu_settings
+from utils.download_speed_limit import (
+    DownloadSpeedLimitUnavailableError,
+    get_download_speed_limit_mbps,
+    set_download_speed_limit_mbps,
+)
 from utils.download_transport_settings import (
     get_download_transport_mode,
     set_download_transport_mode,
@@ -174,12 +209,18 @@ from utils.openai_auto_switch_settings import (
     set_model_override,
     set_openai_auto_switch,
 )
+from utils import cors_settings
 from utils.keyless_api_access import (
     access_exposure,
     get_keyless_api_access_settings,
     set_keyless_api_access,
 )
-from utils.mcp_access import forced_by_env, is_mcp_enabled, set_mcp_enabled
+from utils.mcp_access import (
+    UnknownMcpToolError,
+    forced_by_env,
+    owner_record as mcp_owner_record,
+    set_mcp_settings,
+)
 from utils.preview_sharing_settings import (
     DEFAULT_PREVIEW_SHARING_ENABLED,
     get_preview_sharing_enabled,
@@ -195,6 +236,11 @@ from utils.current_date_prompt_settings import (
     DEFAULT_CURRENT_DATE_PROMPT_ENABLED,
     get_current_date_prompt_enabled,
     set_current_date_prompt_enabled,
+)
+from utils.trusted_tool_folders_settings import (
+    MAX_TRUSTED_TOOL_FOLDERS,
+    get_trusted_tool_folders,
+    set_trusted_tool_folders,
 )
 from utils.lan_access_settings import (
     lan_access_status,
@@ -227,6 +273,7 @@ from utils.embedding_model_settings import (
 )
 from utils.stt_device_settings import set_stt_device
 from utils.hf_cache_settings import cache_status, get_hf_cache_paths, set_hf_cache_home
+from utils.project_workspace_settings import get_projects_home_status, set_projects_home
 from utils.llama_cpp_path_settings import (
     MAX_CUSTOM_LLAMA_CPP_PATH_LENGTH,
     custom_llama_cpp_path_status,
@@ -270,8 +317,8 @@ class ImageGenerationPresetParams(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
     negativePrompt: str = ""
-    width: int = Field(default = 1024, ge = 256, le = 2752, multiple_of = 16)
-    height: int = Field(default = 1024, ge = 256, le = 2752, multiple_of = 16)
+    width: int = Field(default = 1024, ge = 256, le = MAX_REQUEST_SIDE, multiple_of = 16)
+    height: int = Field(default = 1024, ge = 256, le = MAX_REQUEST_SIDE, multiple_of = 16)
     steps: int = Field(default = 9, ge = 1, le = 100)
     guidance: float = Field(default = 0, ge = 0, le = 20)
     batchSize: int = Field(default = 1, ge = 1, le = 32)
@@ -291,6 +338,50 @@ class VideoGenerationPresetParams(BaseModel):
     guidance: float = Field(default = 1, ge = 0, le = 20)
     flowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
     audioFlowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
+    # None = the family's default rate; only families with a frame-rate picker store one.
+    fps: Optional[int] = Field(default = None, ge = 1, le = 120)
+
+
+class TrainingPresetParams(BaseModel):
+    """Image LoRA training form. Numbers carry no bounds: the form autosaves mid-edit, and
+    DiffusionTrainingStartRequest validates them on Start."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    familyName: str = Field(default = "", max_length = 80)
+    baseChoice: str = Field(default = "", max_length = 1024)
+    customBase: str = Field(default = "", max_length = 4096)
+    durationUnit: Literal["steps", "epochs"] = "steps"
+    steps: float = Field(default = 500, allow_inf_nan = False)
+    epochs: float = Field(default = 10, allow_inf_nan = False)
+    learningRate: float = Field(default = 0.0001, allow_inf_nan = False)
+    rank: float = Field(default = 16, allow_inf_nan = False)
+    resolution: float = Field(default = 768, allow_inf_nan = False)
+    batchSize: float = Field(default = 1, allow_inf_nan = False)
+    gradAccum: float = Field(default = 1, allow_inf_nan = False)
+    seed: float = Field(default = 42, allow_inf_nan = False)
+    saveSteps: float = Field(default = 0, allow_inf_nan = False)
+    sampleEvery: float = Field(default = 0, allow_inf_nan = False)
+    saveTotalLimit: float = Field(default = 2, allow_inf_nan = False)
+    lrScheduler: Literal[
+        "linear",
+        "cosine",
+        "cosine_with_restarts",
+        "polynomial",
+        "constant",
+        "constant_with_warmup",
+    ] = "constant"
+    lrWarmupSteps: float = Field(default = 0, allow_inf_nan = False)
+    gradCheckpoint: bool = True
+    bucketing: bool = True
+    randomFlip: bool = False
+    cfgDropout: float = Field(default = 0, allow_inf_nan = False)
+    loraDropout: float = Field(default = 0, allow_inf_nan = False)
+    flowShiftMode: Literal["default", "custom"] = "default"
+    flowShift: float = Field(default = 3, allow_inf_nan = False)
+    precision: Literal["bf16", "fp16", "no"] = "bf16"
+    basePrecision: Literal["nf4", "bf16", "int8", "fp8", "mxfp8", "auto"] = "auto"
+    compileTransformer: Literal["off", "on", "auto"] = "auto"
 
 
 class MediaGenerationPreset(BaseModel):
@@ -315,6 +406,10 @@ class VideoGenerationPreset(MediaGenerationPreset):
     params: VideoGenerationPresetParams
 
 
+class TrainingPreset(MediaGenerationPreset):
+    params: TrainingPresetParams
+
+
 class MediaGenerationPresetState(BaseModel):
     """A saved generation recipe and the selection that owns it.
 
@@ -336,6 +431,10 @@ class VideoGenerationPresetState(MediaGenerationPresetState):
     currentParams: VideoGenerationPresetParams = Field(default_factory = VideoGenerationPresetParams)
 
 
+class TrainingPresetState(MediaGenerationPresetState):
+    currentParams: TrainingPresetParams = Field(default_factory = TrainingPresetParams)
+
+
 class ImageGenerationPresetSettings(ImageGenerationPresetState):
     # No cap on read: upsert_media_generation_preset owns the limit; a cap here would 500 the GET.
     customPresets: list[ImageGenerationPreset] = Field(default_factory = list)
@@ -344,6 +443,11 @@ class ImageGenerationPresetSettings(ImageGenerationPresetState):
 
 class VideoGenerationPresetSettings(VideoGenerationPresetState):
     customPresets: list[VideoGenerationPreset] = Field(default_factory = list)
+    saved: bool = False
+
+
+class TrainingPresetSettings(TrainingPresetState):
+    customPresets: list[TrainingPreset] = Field(default_factory = list)
     saved: bool = False
 
 
@@ -534,8 +638,33 @@ def update_video_generation_preset_settings(
     return {"saved": True}
 
 
+@_account_settings_router.get(
+    "/generation-presets/training",
+    response_model = TrainingPresetSettings,
+)
+def get_training_preset_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> TrainingPresetSettings:
+    return _get_generation_preset_settings("training", TrainingPresetSettings)
+
+
+@_account_settings_router.put("/generation-presets/training")
+def update_training_preset_settings(
+    payload: TrainingPresetState, current_subject: str = Depends(get_current_subject)
+) -> dict[str, bool]:
+    set_media_generation_preset_settings(
+        "training",
+        payload.model_dump(),
+        lambda stored, submitted: _preserve_recovered_defaults(
+            TrainingPresetState, stored, submitted
+        ),
+    )
+    return {"saved": True}
+
+
 def _upsert_custom_generation_preset(
-    kind: Literal["image", "video"], payload: ImageGenerationPreset | VideoGenerationPreset
+    kind: Literal["image", "video", "training"],
+    payload: ImageGenerationPreset | VideoGenerationPreset | TrainingPreset,
 ) -> dict[str, bool]:
     try:
         schema = type(payload)
@@ -563,9 +692,16 @@ def upsert_custom_video_generation_preset(
     return _upsert_custom_generation_preset("video", payload)
 
 
+@_account_settings_router.put("/generation-presets/training/custom")
+def upsert_custom_training_preset(
+    payload: TrainingPreset, current_subject: str = Depends(get_current_subject)
+) -> dict[str, bool]:
+    return _upsert_custom_generation_preset("training", payload)
+
+
 @_account_settings_router.delete("/generation-presets/{kind}/custom")
 def delete_custom_generation_preset(
-    kind: Literal["image", "video"],
+    kind: Literal["image", "video", "training"],
     name: str,
     current_subject: str = Depends(get_current_subject),
 ) -> dict[str, bool]:
@@ -744,6 +880,7 @@ class SystemOneSettingsResponse(BaseModel):
     input_modalities: list[str] = ["text"]
     # "laya", "clef" or "gguf" for the configured model, so env-configured local checkpoints get runtime controls.
     layout: Optional[str] = None
+    has_gguf_form: bool = False
 
 
 class SystemOneSettingsPayload(BaseModel):
@@ -752,6 +889,7 @@ class SystemOneSettingsPayload(BaseModel):
     device: Optional[str] = None
     backend: Optional[str] = None
     native_ctx: Optional[int] = None
+    input_modalities: Optional[list[str]] = None
     expected_enabled: Optional[bool] = None
     expected_model: Optional[str] = None
 
@@ -762,6 +900,16 @@ class SystemOneDownloadPlan(BaseModel):
     size_bytes: int
     cached: bool
     error: Optional[str] = None
+
+
+class MlWarmupPayload(BaseModel):
+    features: list[MlWarmupFeature]
+
+
+class MlWarmupResponse(BaseModel):
+    features: list[MlWarmupFeature]
+    effective_features: list[MlWarmupFeature]
+    disabled_by_env: bool
 
 
 class HelperPrecachePayload(BaseModel):
@@ -804,6 +952,14 @@ class DownloadTransportResponse(BaseModel):
     auto_reason: Optional[str] = None
 
 
+class DownloadSpeedLimitPayload(BaseModel):
+    mbps: Optional[float] = Field(default = None, ge = 0)
+
+
+class DownloadSpeedLimitResponse(BaseModel):
+    mbps: Optional[float] = None
+
+
 class HubSettingsPayload(BaseModel):
     hf_endpoint: str = Field(max_length = 2048)
     datasets_server_follows_endpoint: StrictBool
@@ -818,6 +974,10 @@ class HubSettingsResponse(BaseModel):
     datasets_server_follows_endpoint: bool
     source: Literal["huggingface", "modelscope"]
     active_source: Literal["huggingface", "modelscope"]
+    # GET only: the Hub's web origin for links this client opens, None where only the relay reaches it.
+    page_base: Optional[str] = None
+    # The relay path (as /api/health's hub_proxy) page_base belongs to, so a stale request can tell.
+    page_base_relay: Optional[str] = None
 
 
 class HubSourceNoticeResponse(BaseModel):
@@ -901,6 +1061,18 @@ class VramBudgetResponse(BaseModel):
 
 class HuggingFaceCachePayload(BaseModel):
     cache_home: Optional[str] = Field(default = None, max_length = 4096)
+
+
+class ProjectsHomePayload(BaseModel):
+    projects_home: Optional[str] = Field(max_length = 4096)
+
+
+class ProjectsHomeResponse(BaseModel):
+    projects_home: str
+    source: Literal["default", "studio", "environment"]
+    editable: bool
+    is_custom: bool
+    environment_variable: Optional[str] = None
 
 
 class HuggingFaceCacheResponse(BaseModel):
@@ -1031,7 +1203,7 @@ class ModelOverridePayload(BaseModel):
     model_id: str = Field(..., min_length = 1, max_length = MAX_MODEL_OVERRIDE_KEY_LEN)
     engine_parallelism: Optional[Literal["tensor", "pipeline", "data"]] = None
     engine_precision: Optional[Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"]] = None
-    engine: Optional[Literal["auto", "vllm", "sglang"]] = None
+    engine: Optional[EngineChoice] = None
     engine_kv_cache_dtype: Optional[Literal["auto", "fp8"]] = None
     engine_seed: Optional[int] = Field(default = None, ge = 0, le = 2**31 - 1)
     engine_gpu_memory_utilization: Optional[float] = Field(default = None, ge = 0.05, le = 0.99)
@@ -1076,11 +1248,21 @@ class ModelOverridePayload(BaseModel):
     # Reasoning pair came after the four, so a build mirroring the four may predate it; own flag.
     mirrors_reasoning_budget: bool = False
     mirrors_spec_draft_model: bool = False
+    # A standalone Engram table by precision (LoadRequest.engram_precision); carried like the
+    # tuning group for a client that does not mirror it.
+    engram_precision: Optional[str] = Field(default = None, max_length = 32, pattern = r"^[A-Za-z0-9_]*$")
+    mirrors_engram_precision: bool = False
     tensor_parallel: bool = False
     disable_vision: bool = False
     mlx_int8_prefill: bool = False
     mlx_ane_prefill: bool = False
     mlx_fast_verify: bool = False
+    mlx_preserve_dtype: bool = False
+    npu_power_mode: Optional[
+        Literal["default", "powersaver", "balanced", "performance", "turbo"]
+    ] = None
+    npu_prefill_chunk_len: Optional[StrictInt] = Field(default = None, ge = 1, le = 1048576)
+    npu_img_pre_resize: Optional[StrictInt] = Field(default = None, ge = 0, le = 4)
     # Auto (null or "auto") is stored as absence; omitted keeps the stored value.
     mlx_ple_offload: Optional[Union[Literal["auto", "off"], float]] = None
     mlx_expert_offload: Optional[Union[Literal["auto", "off"], float]] = None
@@ -1097,7 +1279,7 @@ class ModelOverridePayload(BaseModel):
     chat_template_override: Optional[str] = None
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = None
     # -1 is Auto (llama.cpp --fit sizes the offload); the normalizer treats it as unset.
-    gpu_layers: Optional[int] = Field(default = None, ge = -1, le = 1024)
+    gpu_layers: Optional[int] = Field(default = None, ge = -1, le = 2**31 - 1)
     n_cpu_moe: Optional[int] = Field(default = None, ge = 0, le = 1024)
     tensor_split: Optional[list[float]] = Field(default = None, min_length = 2, max_length = MAX_GPU_IDS)
     gpu_ids: Optional[list[int]] = Field(default = None, max_length = MAX_GPU_IDS)
@@ -1189,6 +1371,16 @@ def _upload_limit_response(limit_mb: int) -> UploadLimitResponse:
         max_upload_size_label = upload_limit_label(limit_mb),
         default_upload_size_mb = default_upload_limit_mb(),
         audio_input_max_bytes = audio_input_max_bytes(limit_mb),
+    )
+
+
+def _ml_warmup_response(features: frozenset[str] | None = None) -> MlWarmupResponse:
+    selected = get_ml_warmup_features() if features is None else features
+    effective = effective_ml_warmup_features(selected)
+    return MlWarmupResponse(
+        features = [feature for feature in ML_WARMUP_FEATURES if feature in selected],
+        effective_features = [feature for feature in ML_WARMUP_FEATURES if feature in effective],
+        disabled_by_env = ml_warmup_disabled_by_env(),
     )
 
 
@@ -1387,6 +1579,26 @@ def get_hugging_face_cache(
     current_subject: str = Depends(get_current_subject),
 ) -> HuggingFaceCacheResponse:
     return _hugging_face_cache_response()
+
+
+@_owner_settings_router.get("/projects-home", response_model = ProjectsHomeResponse)
+def get_projects_home(current_subject: str = Depends(get_current_subject)) -> ProjectsHomeResponse:
+    return ProjectsHomeResponse(**get_projects_home_status())
+
+
+@_owner_settings_router.put("/projects-home", response_model = ProjectsHomeResponse)
+def update_projects_home(
+    payload: ProjectsHomePayload,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+) -> ProjectsHomeResponse:
+    require_ui_session(via_api_key)
+    try:
+        return ProjectsHomeResponse(**set_projects_home(payload.projects_home))
+    except RuntimeError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
 
 @_owner_settings_router.put("/hugging-face-cache", response_model = HuggingFaceCacheResponse)
@@ -1616,6 +1828,19 @@ def update_tool_result_limit(
     return _tool_result_limit_response()
 
 
+@_shared_settings_router.get("/ml-warmup", response_model = MlWarmupResponse)
+def get_ml_warmup(current_subject: str = Depends(get_current_subject)) -> MlWarmupResponse:
+    return _ml_warmup_response()
+
+
+@_owner_settings_router.put("/ml-warmup", response_model = MlWarmupResponse)
+def update_ml_warmup(
+    payload: MlWarmupPayload, current_subject: str = Depends(get_current_subject)
+) -> MlWarmupResponse:
+    """Save the selected ML warmup features for the next Unsloth startup."""
+    return _ml_warmup_response(set_ml_warmup_features(payload.features))
+
+
 @_shared_settings_router.get("/helper-precache", response_model = HelperPrecacheResponse)
 def get_helper_precache(
     current_subject: str = Depends(get_current_subject),
@@ -1681,7 +1906,8 @@ def _clef_availability(checkpoint, reason: Optional[str]) -> dict:
 
     only_mlx = getattr(checkpoint, "backend", None) == laya_runtime.MLX
     if only_mlx or getattr(checkpoint, "layout", "laya") == laya_runtime.GGUF:
-        only = {} if only_mlx else {"llama_cpp_only": True}
+        # A non-Clef MLX-only entry (Decider) is flagged too, so its runtime row stays reachable.
+        only = {} if only_mlx and checkpoint.layout == "clef" else {"llama_cpp_only": True}
         # Selectable under a PyTorch runtime: the runtime row then says to switch it.
         try:
             laya_runtime.select(checkpoint, preference = "auto")
@@ -1697,6 +1923,12 @@ def _clef_availability(checkpoint, reason: Optional[str]) -> dict:
 
 
 def _systemone_response(request: Request) -> SystemOneSettingsResponse:
+    from core.systemone.native_worker import reuse_found_binary
+    with reuse_found_binary():
+        return _systemone_answer(request)
+
+
+def _systemone_answer(request: Request) -> SystemOneSettingsResponse:
     from pathlib import Path
 
     from core.systemone import catalog, laya_runtime
@@ -1772,6 +2004,7 @@ def _systemone_response(request: Request) -> SystemOneSettingsResponse:
         fallback_reason = fallback if effective == "pytorch" or effective is None else None,
         input_modalities = laya_runtime.input_modalities(configured),
         layout = getattr(configured, "layout", None),
+        has_gguf_form = laya_runtime.has_native_form(configured),
     )
 
 
@@ -1782,7 +2015,14 @@ def _systemone_values(payload: SystemOneSettingsPayload) -> dict[str, Any]:
     try:
         return systemone_settings.validate(
             **payload.model_dump(
-                include = {"enabled", "model", "device", "backend", "native_ctx"},
+                include = {
+                    "enabled",
+                    "model",
+                    "device",
+                    "backend",
+                    "native_ctx",
+                    "input_modalities",
+                },
                 exclude_none = True,
             )
         )
@@ -1945,6 +2185,33 @@ def update_download_transport(
     return _download_transport_response(mode)
 
 
+@_shared_settings_router.get("/download-speed-limit", response_model = DownloadSpeedLimitResponse)
+def get_download_speed_limit(
+    current_subject: str = Depends(get_current_subject),
+) -> DownloadSpeedLimitResponse:
+    try:
+        return DownloadSpeedLimitResponse(mbps = get_download_speed_limit_mbps())
+    except DownloadSpeedLimitUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from None
+
+
+@_owner_settings_router.put("/download-speed-limit", response_model = DownloadSpeedLimitResponse)
+def update_download_speed_limit(
+    payload: DownloadSpeedLimitPayload, current_subject: str = Depends(get_current_subject)
+) -> DownloadSpeedLimitResponse:
+    try:
+        mbps = set_download_speed_limit_mbps(payload.mbps)
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_error_detail(exc, fallback = "Invalid download speed limit."),
+            event = "settings.update_download_speed_limit_failed",
+            log = logger,
+        ) from exc
+    return DownloadSpeedLimitResponse(mbps = mbps)
+
+
 def _hub_settings_response(settings: HubSettings) -> HubSettingsResponse:
     return HubSettingsResponse(
         hf_endpoint = settings.hf_endpoint,
@@ -1956,8 +2223,25 @@ def _hub_settings_response(settings: HubSettings) -> HubSettingsResponse:
 
 # Owner only: the endpoint can name a private address that other accounts' clients must not learn.
 @_owner_settings_router.get("/hub", response_model = HubSettingsResponse)
-def get_hub(current_subject: str = Depends(get_current_subject)) -> HubSettingsResponse:
-    return _hub_settings_response(get_hub_settings())
+def get_hub(
+    request: Request, current_subject: str = Depends(get_current_subject)
+) -> HubSettingsResponse:
+    from hub import endpoint_proxy
+    from utils.client_ip import client_ip
+    from utils.hf_endpoint import (
+        DEFAULTS_BY_HEALTH_KEY,
+        browser_hf_endpoint,
+        endpoint_is_reachable_by,
+    )
+
+    response = _hub_settings_response(get_hub_settings())
+    endpoint = browser_hf_endpoint()
+    if active_source() == "huggingface" and endpoint_is_reachable_by(endpoint, client_ip(request)):
+        response.page_base = endpoint
+        response.page_base_relay = endpoint_proxy.relay_path(
+            endpoint_proxy.HUB_PREFIX, endpoint, DEFAULTS_BY_HEALTH_KEY["hf_endpoint"]
+        )
+    return response
 
 
 @_owner_settings_router.put("/hub", response_model = HubSettingsResponse)
@@ -2128,8 +2412,7 @@ def _last_local_model_key(subject: str) -> str:
 
 
 def _read_last_local_model(subject: str) -> "dict | None":
-    """The subject's record, falling back to the pre-scoping shared row so an
-    upgrade keeps the model the install already remembered."""
+    """Subject's record, else the pre-scoping shared row so upgrades keep the remembered model."""
     from storage.studio_db import get_app_setting
 
     stored = get_app_setting(_last_local_model_key(subject), None)
@@ -2374,6 +2657,34 @@ def get_coding_agents(current_subject: str = Depends(get_current_subject)) -> Co
     return CodingAgentsResponse(detected = detect_installed_coding_agents())
 
 
+class ChatImageSwapSetting(BaseModel):
+    enabled: StrictBool
+
+
+class ChatImageSwapSettingResponse(ChatImageSwapSetting):
+    managed_by_env: bool
+
+
+@_owner_settings_router.get("/chat-image-swap", response_model = ChatImageSwapSettingResponse)
+def get_chat_image_swap_setting():
+    import os
+    from core.inference.chat_media_swap import SWAP_ENV, swap_enabled
+    return ChatImageSwapSettingResponse(
+        enabled = swap_enabled(), managed_by_env = SWAP_ENV in os.environ
+    )
+
+
+@_owner_settings_router.put("/chat-image-swap", response_model = ChatImageSwapSettingResponse)
+def update_chat_image_swap_setting(payload: ChatImageSwapSetting):
+    from core.inference.chat_media_swap import SWAP_SETTING_KEY
+    from storage.studio_db import upsert_app_settings
+    from utils.openai_auto_switch_settings import _invalidate
+
+    upsert_app_settings({SWAP_SETTING_KEY: payload.enabled})
+    _invalidate(SWAP_SETTING_KEY)
+    return get_chat_image_swap_setting()
+
+
 @_owner_settings_router.get("/openai-auto-switch", response_model = OpenAIAutoSwitchResponse)
 def get_openai_auto_switch(
     current_subject: str = Depends(get_current_subject),
@@ -2445,22 +2756,26 @@ def update_openai_auto_switch(
 class ModelAliasEntry(BaseModel):
     name: str
     model: str
+    load_settings: Optional[dict[str, Any]] = None
 
 
 class ModelAliasesPayload(BaseModel):
     aliases: list[ModelAliasEntry] = Field(default_factory = list)
+    revision: Optional[str] = None
 
 
 class ModelAliasesResponse(BaseModel):
     aliases: list[ModelAliasEntry]
+    revision: str
 
 
 @_owner_settings_router.get("/model-aliases", response_model = ModelAliasesResponse)
 def get_model_aliases_setting(
     current_subject: str = Depends(get_current_subject),
 ) -> ModelAliasesResponse:
-    from utils.model_aliases import get_model_aliases
-    return ModelAliasesResponse(aliases = get_model_aliases())
+    from utils.model_aliases import get_model_aliases, model_aliases_revision
+    aliases = get_model_aliases()
+    return ModelAliasesResponse(aliases = aliases, revision = model_aliases_revision(aliases))
 
 
 @_owner_settings_router.put("/model-aliases", response_model = ModelAliasesResponse)
@@ -2469,7 +2784,7 @@ async def update_model_aliases_setting(
 ) -> ModelAliasesResponse:
     from core.systemone import catalog as decision_catalog
     from routes.inference import _openai_catalog_objects
-    from utils.model_aliases import set_model_aliases
+    from utils.model_aliases import AliasConflict, model_aliases_revision, set_model_aliases
 
     # Decision ids (clef, laya-multilingual) are reserved even while that API is off.
     objects = await _openai_catalog_objects()
@@ -2477,8 +2792,13 @@ async def update_model_aliases_setting(
     model_ids += list(decision_catalog.CHECKPOINTS)
     try:
         aliases = await asyncio.to_thread(
-            set_model_aliases, [entry.model_dump() for entry in payload.aliases], model_ids
+            set_model_aliases,
+            [entry.model_dump(exclude_unset = True) for entry in payload.aliases],
+            model_ids,
+            payload.revision,
         )
+    except AliasConflict as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
     except ValueError as exc:
         raise log_and_http_error(
             exc,
@@ -2487,7 +2807,7 @@ async def update_model_aliases_setting(
             event = "settings.update_model_aliases_failed",
             log = logger,
         ) from exc
-    return ModelAliasesResponse(aliases = aliases)
+    return ModelAliasesResponse(aliases = aliases, revision = model_aliases_revision(aliases))
 
 
 @_account_settings_router.get(
@@ -2575,9 +2895,7 @@ def _fallback_supplies_reasoning_flag(model_id: str, target_id: str) -> bool:
 
 
 def _owner_fallback_answers(model_id: str, target_id: str) -> bool:
-    """Whether a managed account's load for this model would fall through to the owner's row once its own
-    entry empties out. That fallback takes the owner's row whole, so a save left at the defaults has to keep
-    a row of its own or the account gets the owner's flags, context and layers back."""
+    """A defaults save keeps its own row, or the account inherits the owner's flags, context and layers."""
     from utils.openai_auto_switch_settings import cached_repo_alias_keys, get_model_override
 
     if is_owner_context():
@@ -2600,9 +2918,7 @@ def _owner_fallback_answers(model_id: str, target_id: str) -> bool:
 
 
 def _other_quants_remain(bare_id: str, removed_ids: list[str]) -> bool:
-    """Whether a quant of ``bare_id`` other than the ones being removed still has an entry. Such a quant has its
-    own settings and never reads the bare fallback, so this is not "is anyone inheriting" but "is this
-    forget the last one for the model"."""
+    """Whether another quant of bare_id keeps an entry; quants never read the bare fallback."""
     from utils.openai_auto_switch_settings import split_quant_suffix
 
     removed = {key.strip().lower() for key in removed_ids}
@@ -2700,6 +3016,7 @@ def update_openai_auto_switch_override(
                 "mirrors_server_tuning",
                 "mirrors_reasoning_budget",
                 "mirrors_spec_draft_model",
+                "mirrors_engram_precision",
             },
             exclude_none = True,
         )
@@ -2712,9 +3029,17 @@ def update_openai_auto_switch_override(
                 and not payload.mlx_int8_prefill
                 and not payload.mlx_ane_prefill
                 and not payload.mlx_fast_verify
+                and not payload.mlx_preserve_dtype
                 and payload.load_in_4bit
                 # null clears just that knob, so naming one is not a forget.
-                and not {"mlx_ple_offload", "mlx_expert_offload"} & payload.model_fields_set
+                and not {
+                    "mlx_ple_offload",
+                    "mlx_expert_offload",
+                    "npu_power_mode",
+                    "npu_prefill_chunk_len",
+                    "npu_img_pre_resize",
+                }
+                & payload.model_fields_set
                 and not {
                     key: value
                     for key, value in saved_fields.items()
@@ -2725,6 +3050,7 @@ def update_openai_auto_switch_override(
                         "mlx_int8_prefill",
                         "mlx_ane_prefill",
                         "mlx_fast_verify",
+                        "mlx_preserve_dtype",
                         "load_in_4bit",
                     )
                 }
@@ -2783,15 +3109,17 @@ def update_openai_auto_switch_override(
         _tuning_fields = ("load_mode", "spec_draft_cache_type", "ctx_checkpoints", "cache_ram")
         _reasoning_fields = ("reasoning_budget", "reasoning_budget_message")
         _drafter_fields = ("spec_draft_model",)
+        _engram_fields = ("engram_precision",)
         _kept_tuning = {
             name: getattr(payload, name)
-            for name in _tuning_fields + _reasoning_fields + _drafter_fields
+            for name in _tuning_fields + _reasoning_fields + _drafter_fields + _engram_fields
         }
         # Each group is carried only for a client that does not mirror it.
         _carried_fields = (
             (() if payload.mirrors_server_tuning else _tuning_fields)
             + (() if payload.mirrors_reasoning_budget else _reasoning_fields)
             + (() if payload.mirrors_spec_draft_model else _drafter_fields)
+            + (() if payload.mirrors_engram_precision else _engram_fields)
         )
         _alias_row: dict = {}
         if not is_removal:
@@ -2921,7 +3249,13 @@ def update_openai_auto_switch_override(
                     field: getattr(payload, field)
                     if field in fields_set or is_removal
                     else (_alias_row or get_model_override(target_id)).get(field)
-                    for field in ("mlx_ple_offload", "mlx_expert_offload")
+                    for field in (
+                        "mlx_ple_offload",
+                        "mlx_expert_offload",
+                        "npu_power_mode",
+                        "npu_prefill_chunk_len",
+                        "npu_img_pre_resize",
+                    )
                 },
                 max_seq_length = max_seq_length,
                 custom_context_length = custom_context_length,
@@ -2947,11 +3281,13 @@ def update_openai_auto_switch_override(
                 spec_draft_cache_type = _kept_tuning["spec_draft_cache_type"],
                 ctx_checkpoints = _kept_tuning["ctx_checkpoints"],
                 cache_ram = _kept_tuning["cache_ram"],
+                engram_precision = _kept_tuning["engram_precision"],
                 tensor_parallel = payload.tensor_parallel,
                 disable_vision = payload.disable_vision,
                 mlx_int8_prefill = payload.mlx_int8_prefill,
                 mlx_ane_prefill = payload.mlx_ane_prefill,
                 mlx_fast_verify = payload.mlx_fast_verify,
+                mlx_preserve_dtype = payload.mlx_preserve_dtype,
                 load_in_4bit = payload.load_in_4bit,
                 chat_template_override = payload.chat_template_override,
                 gpu_memory_mode = payload.gpu_memory_mode,
@@ -3030,7 +3366,7 @@ class EmbeddingModelPayload(BaseModel):
     # The repo /resolve named, stored so the loader opens what was downloaded.
     gguf_repo: Optional[str] = Field(default = None, max_length = MAX_EMBEDDING_MODEL_LENGTH)
     # And the backend it needs, so a model with no GGUF is not sent to llama-server.
-    backend: Optional[Literal["llama", "sentence-transformers"]] = None
+    backend: Optional[Literal["llama", "sentence-transformers", "connection"]] = None
     # Token for gated/private repos during verification (not stored).
     hf_token: Optional[str] = Field(default = None, max_length = 512)
     # Skip HF verification (offline installs, local paths HF can't see).
@@ -3249,7 +3585,7 @@ def get_embedding_model(
 
 class EmbeddingModelResolveResponse(BaseModel):
     embedding_model: str
-    backend: Literal["llama", "sentence-transformers"]
+    backend: Literal["llama", "sentence-transformers", "connection"]
     # download source; split plans include every shard; both fields are None on no fetch or error
     download_repo: Optional[str] = None
     files: Optional[list[str]] = None
@@ -3327,9 +3663,8 @@ def _list_repo_files_bounded(repo: str, hf_token: Optional[str]) -> list[str]:
 
 
 def _gguf_conversion_name_matches(hit_name: str, base: str) -> bool:
-    """Whether a search hit names a conversion of exactly ``base``. Prefix matching is unsafe (``foo`` must
-    never resolve to ``foo-bar-GGUF``); the Hub filter already requires GGUF, so this accepts only the
-    common conversion suffix spellings and the exact model name."""
+    """Exact name or a common -gguf/_gguf/.gguf conversion suffix; prefix matching is unsafe (foo
+    must never match foo-bar-GGUF)."""
     name = hit_name.casefold()
     base = base.casefold()
     return name == base or name in {f"{base}-gguf", f"{base}_gguf", f"{base}.gguf"}
@@ -3344,9 +3679,7 @@ def _pick_downloadable_gguf(names: list[str]) -> Optional[list[str]]:
 
 
 def _search_hub_for_gguf(model: str, hf_token: Optional[str]) -> Optional[tuple[str, list[str]]]:
-    """``(repo, files)`` for a GGUF conversion of ``model`` published by the same owner under a name the -GGUF
-    candidates do not cover. Same owner only: a third party's "Qwen3-Embedding-8B-GGUF" is an unverified
-    re-upload, and picking unsloth/X must download unsloth's own weights."""
+    """Same owner only: a third-party re-upload is unverified; unsloth/X must download its weights."""
     from core.rag import config as rag_config
 
     # Under an explicit repo override the loader cannot open a discovered mirror, so none is returned.
@@ -3461,8 +3794,7 @@ def _st_backend_available() -> bool:
 
 
 def _is_st_weight_name(basename: str) -> bool:
-    """Whether a filename is a checkpoint, not just something ending in a suffix. Shared with the loader
-    so the plan and the cache check cannot disagree."""
+    """Whether a filename is a checkpoint, not just a suffix match; shared with the loader so both agree."""
     from utils.utils import is_st_weight_name
     return is_st_weight_name(basename)
 
@@ -3660,6 +3992,11 @@ def _resolve_embedding_model_plan(
             return False
         return not cached_read_refused(token, repo_id = repo, is_cached = lambda: True)
 
+    from core.rag import config as rag_config
+
+    if rag_config.is_connection_model(resolved):
+        return _connection_embedding_plan(resolved)
+
     # Cache lookups are authorized per matched repo; a pre-gate would probe the Hub on every
     # resolve.
 
@@ -3805,6 +4142,31 @@ def _resolve_embedding_model_plan(
     )
 
 
+def _connection_embedding_plan(model: str) -> EmbeddingModelResolveResponse:
+    """Nothing to download; only whether the named connection exists, without a network call."""
+    from core.rag.embed_connection import ConnectionEmbedderError, resolve_connection_model
+
+    try:
+        resolve_connection_model(model)
+        error = None
+    except ConnectionEmbedderError as exc:
+        error = str(exc)
+    return EmbeddingModelResolveResponse(embedding_model = model, backend = "connection", error = error)
+
+
+def _probe_connection_embedder(model: str) -> None:
+    """One live embed, so a chat-only endpoint or a wrong model id is caught at save time (409)."""
+    from core.rag.embed_connection import ConnectionEmbeddingBackend
+
+    probe = ConnectionEmbeddingBackend(attempts = 1)
+    try:
+        probe.warm(model_name = model)
+    except Exception as exc:  # noqa: BLE001 - any failure is the forceable verification error
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    finally:
+        probe.close()
+
+
 @_owner_settings_router.get(
     "/embedding-model/resolve", response_model = EmbeddingModelResolveResponse
 )
@@ -3877,6 +4239,19 @@ def update_embedding_model(
             status_code = 400,
             detail = "The embedding download repository was not validated for this model.",
         )
+    if plan.backend == "connection":
+        if not payload.force:
+            if plan.error:
+                raise HTTPException(status_code = 409, detail = plan.error)
+            _probe_connection_embedder(model)
+        set_rag_embedding_model(model, backend = "connection")
+        logger.info(
+            "settings.embedding_model_updated subject=%s model=%s forced=%s",
+            current_subject,
+            model,
+            payload.force,
+        )
+        return _embedding_model_response()
     destination_is_llama = plan.backend == "llama"
     # Scan the repo the loader opens (slashless aliases resolve under sentence-transformers/).
     verify_target = model
@@ -4087,7 +4462,29 @@ class KeylessApiAccessResponse(BaseModel):
 
 
 class McpAccessPayload(BaseModel):
-    enabled: StrictBool
+    # Either or both; a bare ``enabled`` comes from an older client.
+    enabled: Optional[StrictBool] = None
+    disabled_tools: Optional[list[StrictStr]] = None
+    # One tool's switch, merged into the stored list on the server so concurrent toggles both land.
+    tool_states: Optional[dict[StrictStr, StrictBool]] = None
+
+    @model_validator(mode = "after")
+    def at_least_one(self):
+        if not self.model_fields_set:
+            raise ValueError("Send enabled, disabled_tools or tool_states.")
+        if {"disabled_tools", "tool_states"} <= self.model_fields_set:
+            raise ValueError("Send disabled_tools or tool_states, not both.")
+        for name in self.model_fields_set:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null.")
+        return self
+
+
+class McpToolSetting(BaseModel):
+    name: str
+    area: str
+    enabled: bool
+    chat: bool
 
 
 class McpAccessResponse(BaseModel):
@@ -4095,6 +4492,8 @@ class McpAccessResponse(BaseModel):
     forced_by_env: bool
     # Display only: where an agent should point. Agents connect to whatever address reaches this server.
     url: str
+    # Null when unreadable, so a client never saves a full list from a fake "every tool off" view.
+    tools: Optional[list[McpToolSetting]]
 
 
 class PreviewSharingPayload(BaseModel):
@@ -4124,6 +4523,16 @@ class CurrentDatePromptPayload(BaseModel):
 class CurrentDatePromptResponse(BaseModel):
     enabled: bool
     default_enabled: bool = DEFAULT_CURRENT_DATE_PROMPT_ENABLED
+
+
+class TrustedToolFoldersPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    folders: list[StrictStr] = Field(max_length = MAX_TRUSTED_TOOL_FOLDERS)
+
+
+class TrustedToolFoldersResponse(BaseModel):
+    folders: list[str]
 
 
 class ChatMemoryPayload(BaseModel):
@@ -4404,6 +4813,7 @@ class LanAccessAddressesPayload(BaseModel):
 class LanAccessAddress(BaseModel):
     address: str
     public: bool = False
+    host_only: bool = False
 
 
 class LanAccessResponse(BaseModel):
@@ -4627,6 +5037,49 @@ def update_current_date_prompt(
     return CurrentDatePromptResponse(enabled = enabled)
 
 
+@_owner_settings_router.get("/trusted-tool-folders", response_model = TrustedToolFoldersResponse)
+def get_trusted_tool_folders_setting(
+    current_subject: str = Depends(get_current_subject),
+    # Host paths: the settings page reads them, an API-key integration has no need to.
+    _ui_session: None = Depends(_require_ui_session),
+) -> TrustedToolFoldersResponse:
+    try:
+        folders = get_trusted_tool_folders()
+    except Exception as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            "Could not read the trusted folders.",
+            event = "settings.trusted_tool_folders_read_failed",
+            log = logger,
+        ) from exc
+    return TrustedToolFoldersResponse(folders = folders)
+
+
+@_owner_settings_router.put("/trusted-tool-folders", response_model = TrustedToolFoldersResponse)
+def update_trusted_tool_folders_setting(
+    payload: TrustedToolFoldersPayload,
+    current_subject: str = Depends(get_current_subject),
+    # Widens what tool calls run without asking: set at the console, never by an API key.
+    _ui_session: None = Depends(_require_ui_session),
+) -> TrustedToolFoldersResponse:
+    """Folders whose files the owner's Python and Terminal calls may read and run without a prompt."""
+    try:
+        folders = set_trusted_tool_folders(payload.folders)
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid trusted folders."),
+            event = "settings.update_trusted_tool_folders_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.trusted_tool_folders_updated subject=%s count=%s", current_subject, len(folders)
+    )
+    return TrustedToolFoldersResponse(folders = folders)
+
+
 def _chat_memory_response() -> ChatMemoryResponse:
     from core import agents_md
     return ChatMemoryResponse(
@@ -4726,6 +5179,80 @@ def update_keyless_api_access(
     return _keyless_api_access_response(request)
 
 
+class CorsBlockedOrigin(BaseModel):
+    origin: str
+    since: float
+    last_seen: float
+
+
+class CorsOriginsPayload(BaseModel):
+    add: list[StrictStr] = []
+    remove: list[StrictStr] = []
+    allow_loopback: Optional[StrictBool] = None
+
+
+class CorsOriginsResponse(BaseModel):
+    restricted: bool
+    origins: list[str]
+    allow_loopback: bool
+    env_origins: list[str]
+    env_allow_loopback: bool
+    blocked: list[CorsBlockedOrigin]
+
+
+def _require_ui_session_for_cors(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
+    if via_api_key:
+        raise HTTPException(
+            status_code = 403,
+            detail = "Allowed web origins can only be changed from the Unsloth UI.",
+        )
+
+
+def _cors_origins_response(request: Request) -> CorsOriginsResponse:
+    origins, allow_loopback = cors_settings.saved_settings()
+    return CorsOriginsResponse(
+        restricted = bool(getattr(request.app.state, "cors_restricted", False)),
+        origins = list(origins),
+        allow_loopback = allow_loopback,
+        env_origins = cors_settings.env_origins(),
+        env_allow_loopback = cors_settings.env_allow_loopback(),
+        blocked = [CorsBlockedOrigin(**item) for item in cors_settings.blocked_origins()],
+    )
+
+
+@_owner_settings_router.get("/cors-origins", response_model = CorsOriginsResponse)
+def get_cors_origins(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session_for_cors),
+) -> CorsOriginsResponse:
+    return _cors_origins_response(request)
+
+
+@_owner_settings_router.patch("/cors-origins", response_model = CorsOriginsResponse)
+def update_cors_origins(
+    request: Request,
+    payload: CorsOriginsPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session_for_cors),
+) -> CorsOriginsResponse:
+    try:
+        origins, allow_loopback = cors_settings.update_settings(
+            add = payload.add, remove = payload.remove, allow_loopback = payload.allow_loopback
+        )
+    except cors_settings.CorsSettingsUnavailable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code = 422, detail = str(exc))
+    logger.info(
+        "settings.cors_origins_updated subject=%s origins=%d allow_loopback=%s",
+        current_subject,
+        len(origins),
+        allow_loopback,
+    )
+    return _cors_origins_response(request)
+
+
 def _require_ui_session_for_mcp(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
     """MCP admits API keys, so a key (or a keyless caller) must not be the thing that opens it."""
     if via_api_key:
@@ -4735,10 +5262,27 @@ def _require_ui_session_for_mcp(via_api_key: bool = Depends(authenticated_via_ap
 
 
 def _mcp_access_response(request: Request) -> McpAccessResponse:
+    from mcp_server import tool_catalog, withheld
+
+    from_chat = withheld()
+
+    record = mcp_owner_record()
+    tools = None
+    if record is not None:
+        disabled = record[1]
+        tools = [
+            McpToolSetting(
+                **entry,
+                enabled = disabled is not None and entry["name"] not in disabled,
+                chat = entry["name"] not in from_chat,
+            )
+            for entry in tool_catalog()
+        ]
     return McpAccessResponse(
-        enabled = is_mcp_enabled(),
+        enabled = forced_by_env() or (record is not None and record[0]),
         forced_by_env = forced_by_env(),
         url = str(request.base_url).rstrip("/") + "/mcp/",
+        tools = tools,
     )
 
 
@@ -4758,12 +5302,26 @@ def update_mcp_access(
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session_for_mcp),
 ) -> McpAccessResponse:
-    """Turn agent access over MCP on or off for the whole installation."""
-    if forced_by_env():
+    """Turn agent access over MCP on or off for the whole installation, and choose which tools agents get."""
+    # The env var forces only the switch; the owner still picks tools.
+    if payload.enabled is not None and forced_by_env():
         raise HTTPException(status_code = 409, detail = "Set by UNSLOTH_STUDIO_ENABLE_MCP.")
-    enabled = set_mcp_enabled(payload.enabled)
-    logger.info("settings.mcp_access_updated subject=%s enabled=%s", current_subject, enabled)
-    return _mcp_access_response(request)
+    try:
+        set_mcp_settings(
+            enabled = payload.enabled,
+            disabled_tools = payload.disabled_tools,
+            tool_states = payload.tool_states,
+        )
+    except UnknownMcpToolError as exc:
+        raise HTTPException(status_code = 422, detail = str(exc))
+    response = _mcp_access_response(request)
+    logger.info(
+        "settings.mcp_access_updated subject=%s enabled=%s disabled=%s",
+        current_subject,
+        response.enabled,
+        None if response.tools is None else sum(not tool.enabled for tool in response.tools),
+    )
+    return response
 
 
 def _is_bundled_avatar_url(value: str) -> bool:
@@ -4880,13 +5438,13 @@ class PersonalizationImportedFont(BaseModel):
         return value
 
 
-# Boolean is each optional user-menu item's default visibility; Settings-tab shortcuts ship hidden.
+# Boolean is each optional user-menu item's default visibility; Settings-tab shortcuts except Appearance ship hidden.
 SIDEBAR_MENU_ITEM_DEFAULTS = {
     "api": True,
     "darkMode": True,
     "guidedTour": True,
     "profile": False,
-    "appearance": False,
+    "appearance": True,
     "resources": False,
     "chat": False,
     "connections": False,
@@ -4906,6 +5464,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "export": False,
     "api": False,
     "tasks": False,
+    "translate": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -4949,6 +5508,7 @@ SidebarNavItemId = Literal[
     "export",
     "api",
     "tasks",
+    "translate",
 ]
 
 
@@ -4999,8 +5559,9 @@ class PersonalizationCustomization(BaseModel):
     sentAttachments: Literal["auto", "list", "chips"] = "auto"
     contrast: int = Field(50, ge = 0, le = 100)
     composerOutline: Optional[int] = Field(None, ge = 0, le = 100)
+    elementOutline: Optional[int] = Field(None, ge = 0, le = 100)
     pointerCursors: bool = False
-    reduceMotion: Literal["system", "on", "off"] = "system"
+    reduceMotion: Literal["system", "on", "off"] = "on"
     fontSmoothing: bool = True
     codeLineNumbers: bool = False
     codeWordWrap: bool = False
@@ -5187,12 +5748,107 @@ class BrowserPrefsPayload(BaseModel):
     saveDownloadHistory: Optional[bool] = None
     askWhereToSave: Optional[bool] = None
     askBeforeDownloading: Optional[bool] = None
+    askBeforeProgramDownloads: Optional[bool] = None
     annotationScreenshots: Optional[Literal["always", "never"]] = None
+
+
+_DisplayVisibility = Literal["collapsed", "auto", "expanded"]
+
+
+class ChatPrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    shareComposerDraft: Optional[bool] = None
+    plainTextComposer: Optional[bool] = None
+    showContextWindowUsage: Optional[bool] = None
+    sendShortcut: Optional[Literal["enter", "mod-enter-multiline", "mod-enter"]] = None
+    followUpBehavior: Optional[Literal["queue", "steer"]] = None
+    confirmDeleteChats: Optional[bool] = None
+    alwaysDeleteChatFiles: Optional[bool] = None
+    showResponseModel: Optional[bool] = None
+    showLinkPreviews: Optional[bool] = None
+    showReplyTimes: Optional[bool] = None
+    showGenerationDetails: Optional[bool] = None
+    showInlineEditResponse: Optional[bool] = None
+    thinkingVisibility: Optional[_DisplayVisibility] = None
+    toolVisibility: Optional[_DisplayVisibility] = None
+    foldToolActivityIntoThinking: Optional[bool] = None
+    pastedTextMinChars: Optional[Literal[0, 2000, 4000, 8000, 16000]] = None
+    autoScrollWhileGenerating: Optional[bool] = None
+    newChatComposerPosition: Optional[int] = Field(None, ge = 0, le = 100)
+    showTurnNavigation: Optional[bool] = None
+    richTextPaste: Optional[bool] = None
+    generationStatsUpdates: Optional[Literal["settled", "realtime"]] = None
+
+
+_PlusMenuId = Annotated[str, Field(max_length = 64)]
+_PinnedId = Annotated[str, Field(max_length = 256)]
+
+
+class PlusMenuPrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    pins: Optional[dict[_PlusMenuId, bool]] = Field(None, max_length = 64)
+    order: Optional[list[_PlusMenuId]] = Field(None, max_length = 64)
+    pinnedPromptIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+    pinnedListIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+
+
+_GlassMaterial = Literal["transparent", "frosted", "blurred", "liquid", "liquid-3d", "macos"]
+_GlassStrength = Annotated[int, Field(ge = 0, le = 100)]
+
+
+class GlassStrengthPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    light: Optional[_GlassStrength] = None
+    dark: Optional[_GlassStrength] = None
+
+
+class MaterialPrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    material: Optional[Literal["solid", _GlassMaterial]] = None
+    style: Optional[_GlassMaterial] = None
+    menus: Optional[bool] = None
+    strength: Optional[GlassStrengthPayload] = None
+    lens: Optional[Literal["off", "magnify", "shrink"]] = None
+    scope: Optional[Literal["newChat", "chats", "all"]] = None
+
+
+class TranslateCustomModelPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    id: Annotated[str, Field(min_length = 1, max_length = 4096)]
+    name: Annotated[str, Field(max_length = 4096)]
+    variant: Optional[Annotated[str, Field(max_length = 256)]] = None
+    sizeBytes: Optional[int] = Field(None, ge = 0)
+
+
+class TranslatePrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    modelId: Annotated[str, Field(min_length = 1, max_length = 64)]
+    customModel: Optional[TranslateCustomModelPayload] = None
+
+
+class GlobalSystemPromptPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    systemPrompt: Optional[str] = None
+    systemVariables: Optional[str] = None
 
 
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
+    chat: Optional[ChatPrefsPayload] = None
+    plusMenu: Optional[PlusMenuPrefsPayload] = None
+    material: Optional[MaterialPrefsPayload] = None
+    timeFormat: Optional[Literal["system", "12h", "24h"]] = None
+    spellcheck: Optional[bool] = None
+    translate: Optional[TranslatePrefsPayload] = None
+    globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):
@@ -5202,7 +5858,7 @@ class ClientPreferencesResponse(ClientPreferencesPayload):
 
 def _client_preferences_response(stored: dict) -> ClientPreferencesResponse:
     response = ClientPreferencesResponse.model_validate(
-        {k: stored.get(k) for k in ("interfaceScale", "browser", "updatedAt")}
+        {k: stored.get(k) for k in (*ClientPreferencesPayload.model_fields, "updatedAt")}
     )
     response.saved = bool(stored)
     return response
@@ -5217,10 +5873,56 @@ def get_client_preferences_settings(
 
 @_account_settings_router.put("/client-preferences", response_model = ClientPreferencesResponse)
 def update_client_preferences_settings(
-    payload: ClientPreferencesPayload, current_subject: str = Depends(get_current_subject)
+    payload: ClientPreferencesPayload,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> ClientPreferencesResponse:
+    # Chats and scheduled runs read this prompt: a remote key must not be able to plant it.
+    if payload.globalSystemPrompt is not None:
+        require_ui_session(via_api_key)
     changes = payload.model_dump(exclude_none = True)
     return _client_preferences_response(update_client_preferences(changes))
+
+
+_OnboardingPageId = Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")]
+
+
+class OnboardingPayload(BaseModel):
+    pages: list[_OnboardingPageId] = Field(default_factory = list, max_length = 32)
+    completed: bool = False
+
+
+class OnboardingResponse(BaseModel):
+    saved: bool = False
+    pages: list[str] = Field(default_factory = list)
+    completedAt: Optional[int] = None
+    hasHistory: bool = False
+
+
+def _onboarding_response(stored: dict, *, history: bool = False) -> OnboardingResponse:
+    pages = stored.get("pages")
+    completed_at = stored.get("completedAt")
+    return OnboardingResponse(
+        saved = bool(stored),
+        pages = [p for p in pages if isinstance(p, str)] if isinstance(pages, list) else [],
+        completedAt = completed_at if isinstance(completed_at, int) else None,
+        hasHistory = history,
+    )
+
+
+@_account_settings_router.get("/onboarding", response_model = OnboardingResponse)
+def get_onboarding_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> OnboardingResponse:
+    stored = get_onboarding()
+    return _onboarding_response(stored, history = not stored and account_has_history())
+
+
+@_account_settings_router.put("/onboarding", response_model = OnboardingResponse)
+def update_onboarding_settings(
+    payload: OnboardingPayload, current_subject: str = Depends(get_current_subject)
+) -> OnboardingResponse:
+    return _onboarding_response(update_onboarding(payload.pages, payload.completed))
 
 
 class ChatBackgroundImageMeta(BaseModel):
@@ -5305,6 +6007,88 @@ def delete_chat_background_settings(
     return _chat_background_response(clear_background())
 
 
+_TranslateText = Annotated[str, Field(max_length = MAX_TRANSLATE_HISTORY_CHARS)]
+_TranslateCode = Annotated[str, Field(max_length = 64)]
+
+
+class TranslateHistoryEntryPayload(BaseModel):
+    id: Annotated[str, Field(min_length = 1, max_length = 64)]
+    at: int = Field(ge = 0)
+    source: _TranslateText
+    output: _TranslateText
+    target: _TranslateCode
+    from_: Optional[_TranslateCode] = Field(None, alias = "from")
+    model: Optional[Annotated[str, Field(max_length = 512)]] = None
+    # The page's dedupe key: dropping it would keep every retranslation as a new row.
+    settings: Optional[_TranslateText] = None
+
+    model_config = ConfigDict(populate_by_name = True)
+
+
+class TranslateHistoryAddPayload(BaseModel):
+    entry: TranslateHistoryEntryPayload
+    removes: list[Annotated[str, Field(max_length = 64)]] = Field(
+        default_factory = list, max_length = MAX_TRANSLATE_HISTORY_ENTRIES
+    )
+
+
+class TranslateHistoryImportPayload(BaseModel):
+    entries: list[TranslateHistoryEntryPayload] = Field(max_length = MAX_TRANSLATE_HISTORY_ENTRIES)
+
+
+class TranslateHistoryResponse(BaseModel):
+    entries: list[TranslateHistoryEntryPayload]
+
+
+def _translate_history_response(entries: list[dict]) -> TranslateHistoryResponse:
+    return TranslateHistoryResponse.model_validate({"entries": entries})
+
+
+def _translate_history_entry(entry: TranslateHistoryEntryPayload) -> dict:
+    return entry.model_dump(by_alias = True)
+
+
+@_account_settings_router.get("/translate-history", response_model = TranslateHistoryResponse)
+def get_translate_history_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> TranslateHistoryResponse:
+    return _translate_history_response(get_translate_history())
+
+
+@_account_settings_router.post("/translate-history", response_model = TranslateHistoryResponse)
+def add_translate_history_settings(
+    payload: TranslateHistoryAddPayload, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(
+        add_translate_history(_translate_history_entry(payload.entry), payload.removes)
+    )
+
+
+@_account_settings_router.post("/translate-history/import", response_model = TranslateHistoryResponse)
+def import_translate_history_settings(
+    payload: TranslateHistoryImportPayload, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(
+        import_translate_history([_translate_history_entry(entry) for entry in payload.entries])
+    )
+
+
+@_account_settings_router.delete(
+    "/translate-history/{entry_id}", response_model = TranslateHistoryResponse
+)
+def delete_translate_history_entry_settings(
+    entry_id: str, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(remove_translate_history(entry_id))
+
+
+@_account_settings_router.delete("/translate-history", response_model = TranslateHistoryResponse)
+def clear_translate_history_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> TranslateHistoryResponse:
+    return _translate_history_response(clear_translate_history())
+
+
 # Backs Settings > Logs: the session log existed, but its path went only to an unseen console.
 class DebugLogSourceModel(BaseModel):
     id: str
@@ -5357,7 +6141,7 @@ def get_debug_log_sources(
     from utils import debug_log_sources
 
     sources = debug_log_sources.list_sources()
-    # Walk prefers the first root; file logging may be off before logs/ exists, so reveal the home.
+    # File logging may be off before logs/ exists, so reveal the home.
     roots = debug_log_sources.candidate_roots()
     log_root = None
     if roots:
@@ -5541,8 +6325,20 @@ class SandboxMemoryStatus(BaseModel):
     limit_gb: Optional[int] = None
     saved_gb: int
     default_gb: int
+    # True: no saved value, so the limit follows half of this machine's RAM.
+    auto: bool = True
     min_gb: int
     max_gb: int
+    locked_by_environment: bool
+
+
+class SandboxFileSizeStatus(BaseModel):
+    # MB one file a sandboxed run writes can reach (RLIMIT_FSIZE; macOS and Linux only).
+    limit_mb: int
+    saved_mb: int
+    default_mb: int
+    min_mb: int
+    max_mb: int
     locked_by_environment: bool
 
 
@@ -5552,8 +6348,10 @@ class SandboxStatusResponse(BaseModel):
     terminal: SandboxToolStatus
     terminal_shell: Optional[str] = None
     windows: Optional[SandboxWindowsStatus] = None
-    # None off Linux, where the rlimit never applied.
+    # None only if the status could not be built.
     memory: Optional[SandboxMemoryStatus] = None
+    # None on Windows, which has no per-file size limit.
+    file_size: Optional[SandboxFileSizeStatus] = None
     setup: Optional[SandboxSetupStatus] = None
     checked_at: float
     grants_restored: Optional[int] = None
@@ -5568,6 +6366,12 @@ class SandboxSettingsPayload(BaseModel):
         default = None,
         ge = sandbox_memory_limit.MIN_MEMORY_LIMIT_GB,
         le = sandbox_memory_limit.MAX_MEMORY_LIMIT_GB,
+    )
+    memory_limit_auto: Optional[Literal[True]] = None
+    file_size_limit_mb: Optional[StrictInt] = Field(
+        default = None,
+        ge = sandbox_file_size_limit.MIN_FILE_SIZE_LIMIT_MB,
+        le = sandbox_file_size_limit.MAX_FILE_SIZE_LIMIT_MB,
     )
 
 
@@ -5651,7 +6455,7 @@ def _sandbox_windows_status() -> SandboxWindowsStatus:
     from utils import mxc_isolation_settings as saved
 
     try:
-        mxc_runtime.installation_identity()
+        mxc_runtime.verified_installation_identity()
         installed = True
     except Exception:
         installed = False
@@ -5717,8 +6521,12 @@ def _build_sandbox_status(force: bool) -> SandboxStatusResponse:
     )
     terminal_exe, shell = _sandbox_terminal_target()
     # On Windows the choice above just probed this executable.
+    terminal_force = force and not windows_refresh
+    if sys.platform in ("linux", "darwin") and python.available:
+        # Reuse a successful POSIX probe; an undecided check can leave an older cached pass.
+        terminal_force = False
     terminal = os_sandbox.capability_snapshot(
-        force = force and not windows_refresh,
+        force = terminal_force,
         execution_kind = "terminal",
         selected_executable = terminal_exe,
     )
@@ -5758,19 +6566,28 @@ def _sandbox_setup_status(available: bool) -> Optional[SandboxSetupStatus]:
 
 
 def _sandbox_memory_status() -> Optional[SandboxMemoryStatus]:
-    import sys
-
-    # Linux only: Windows never set this rlimit, and on macOS setrlimit(RLIMIT_AS) fails once the forked child
-    # already maps more than the cap, so tool runs there were never capped.
-    if sys.platform != "linux":
-        return None
     return SandboxMemoryStatus(
         limit_gb = sandbox_memory_limit.effective_memory_limit_gb(),
         saved_gb = sandbox_memory_limit.saved_memory_limit_gb(),
-        default_gb = sandbox_memory_limit.DEFAULT_MEMORY_LIMIT_GB,
+        default_gb = sandbox_memory_limit.default_memory_limit_gb(),
+        auto = sandbox_memory_limit.is_auto(),
         min_gb = sandbox_memory_limit.MIN_MEMORY_LIMIT_GB,
         max_gb = sandbox_memory_limit.MAX_MEMORY_LIMIT_GB,
         locked_by_environment = sandbox_memory_limit.locked_by_environment(),
+    )
+
+
+def _sandbox_file_size_status() -> Optional[SandboxFileSizeStatus]:
+    import sys
+    if sys.platform == "win32":
+        return None
+    return SandboxFileSizeStatus(
+        limit_mb = sandbox_file_size_limit.effective_file_size_limit_mb(),
+        saved_mb = sandbox_file_size_limit.saved_file_size_limit_mb(),
+        default_mb = sandbox_file_size_limit.DEFAULT_FILE_SIZE_LIMIT_MB,
+        min_mb = sandbox_file_size_limit.MIN_FILE_SIZE_LIMIT_MB,
+        max_mb = sandbox_file_size_limit.MAX_FILE_SIZE_LIMIT_MB,
+        locked_by_environment = sandbox_file_size_limit.locked_by_environment(),
     )
 
 
@@ -5780,7 +6597,9 @@ def _for_request(status: SandboxStatusResponse, request: Request) -> SandboxStat
     from utils.client_ip import is_direct_local_request
 
     # Read per request, not from the probe cache: a save must show at once.
-    status = status.model_copy(update = {"memory": _sandbox_memory_status()})
+    status = status.model_copy(
+        update = {"memory": _sandbox_memory_status(), "file_size": _sandbox_file_size_status()}
+    )
     setup = status.setup
     if setup is None:
         return status
@@ -5820,9 +6639,15 @@ def _sandbox_apply(payload: SandboxSettingsPayload) -> Optional[int]:
     from core.inference import mxc_policy, mxc_read_grants
     from utils import mxc_isolation_settings as saved
 
+    if payload.memory_limit_auto:
+        sandbox_memory_limit.use_auto_memory_limit()
+        return None
     if payload.memory_limit_gb is not None:
         sandbox_memory_limit.set_memory_limit_gb(payload.memory_limit_gb)
         # The route refuses it beside the Windows switches, so the MXC state below is untouched.
+        return None
+    if payload.file_size_limit_mb is not None:
+        sandbox_file_size_limit.set_file_size_limit_mb(payload.file_size_limit_mb)
         return None
     if payload.allow_dacl_fallback is not None:
         saved.set_dacl_fallback_setting(payload.allow_dacl_fallback)
@@ -5869,8 +6694,8 @@ async def update_sandbox_settings(
     # Host policy: changed at the console, never by an API key the owner happens to hold.
     _ui_session: None = Depends(_require_ui_session),
 ) -> SandboxStatusResponse:
-    """Save the Windows MXC opt-in, the persistent read grant choice, or the Linux memory limit. Applies to the next
-    launch."""
+    """Save the Windows MXC opt-in, the persistent read grant choice, the memory limit or the file size limit.
+    Applies to the next launch."""
     import sys
 
     from core.inference import mxc_policy, mxc_read_grants
@@ -5879,17 +6704,29 @@ async def update_sandbox_settings(
     windows_fields = (
         payload.allow_dacl_fallback is not None or payload.persistent_read_grants is not None
     )
-    if payload.memory_limit_gb is not None:
-        if sys.platform != "linux":
-            raise HTTPException(
-                status_code = 409, detail = "The sandbox memory limit only applies on Linux."
-            )
-        if sandbox_memory_limit.locked_by_environment():
-            raise HTTPException(
-                status_code = 409,
-                detail = f"{sandbox_memory_limit.MEMORY_LIMIT_ENV} is set in the environment Unsloth runs in, which decides this.",
-            )
-    if sys.platform != "win32" and (windows_fields or payload.memory_limit_gb is None):
+    memory_fields = payload.memory_limit_gb is not None or payload.memory_limit_auto is not None
+    if payload.memory_limit_gb is not None and payload.memory_limit_auto:
+        raise HTTPException(status_code = 422, detail = "Send a memory limit or auto, not both.")
+    if memory_fields and windows_fields:
+        raise HTTPException(status_code = 422, detail = "Save the memory limit on its own.")
+    file_size_fields = payload.file_size_limit_mb is not None
+    if file_size_fields and (memory_fields or windows_fields):
+        raise HTTPException(status_code = 422, detail = "Save the file size limit on its own.")
+    if memory_fields and sandbox_memory_limit.locked_by_environment():
+        raise HTTPException(
+            status_code = 409,
+            detail = f"{sandbox_memory_limit.MEMORY_LIMIT_ENV} is set in the environment Unsloth runs in, which decides this.",
+        )
+    if file_size_fields and sys.platform == "win32":
+        raise HTTPException(
+            status_code = 409, detail = "The file size limit only applies on macOS and Linux."
+        )
+    if file_size_fields and sandbox_file_size_limit.locked_by_environment():
+        raise HTTPException(
+            status_code = 409,
+            detail = f"{sandbox_file_size_limit.FILE_SIZE_LIMIT_ENV} is set in the environment Unsloth runs in, which decides this.",
+        )
+    if sys.platform != "win32" and not (memory_fields or file_size_fields):
         raise HTTPException(status_code = 409, detail = "These settings only apply on Windows.")
     locks = (
         (payload.allow_dacl_fallback, mxc_policy.DACL_FALLBACK_ENV),
@@ -5913,11 +6750,13 @@ async def update_sandbox_settings(
             log = logger,
         ) from exc
     logger.info(
-        "settings.sandbox_updated subject=%s dacl=%s grants=%s memory_gb=%s",
+        "settings.sandbox_updated subject=%s dacl=%s grants=%s memory_gb=%s memory_auto=%s file_size_mb=%s",
         current_subject,
         payload.allow_dacl_fallback,
         payload.persistent_read_grants,
         payload.memory_limit_gb,
+        payload.memory_limit_auto,
+        payload.file_size_limit_mb,
     )
     status = await asyncio.to_thread(_for_request, status, request)
     return status.model_copy(update = {"grants_restored": restored})
@@ -5952,7 +6791,7 @@ async def start_sandbox_prepare(
     if sys.platform != "win32":
         raise HTTPException(status_code = 409, detail = "Host preparation is Windows-only.")
     try:
-        await asyncio.to_thread(mxc_runtime.installation_identity)
+        await asyncio.to_thread(mxc_runtime.verified_installation_identity)
     except Exception as exc:
         raise HTTPException(
             status_code = 409,
@@ -6007,7 +6846,7 @@ async def start_sandbox_setup(
     """
     import sys
 
-    from core.inference import mxc_policy, sandbox_setup_job, sandbox_setup_plan
+    from core.inference import mxc_policy, mxc_runtime, sandbox_setup_job, sandbox_setup_plan
     from utils import mxc_isolation_settings as saved
     from utils.client_ip import is_direct_local_request
 
@@ -6037,6 +6876,7 @@ async def start_sandbox_setup(
     consent = (
         payload.operation == sandbox_setup_plan.WINDOWS_SETUP
         and payload.consent_dacl_fallback
+        and mxc_runtime.selected_pin().has_host_prep
         and not mxc_policy.dacl_fallback_enabled()
     )
     if consent and saved.locked_by_environment(mxc_policy.DACL_FALLBACK_ENV):
@@ -6064,6 +6904,69 @@ async def start_sandbox_setup(
         job.id,
     )
     return _sandbox_setup_response(job)
+
+
+class LearnedMemoryPatch(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    enabled: Optional[StrictBool] = None
+    thread_enabled: Optional[StrictBool] = None
+    key: Optional[str] = None
+    value: Optional[str] = None
+    revision: Optional[StrictInt] = None
+    clear: StrictBool = False
+
+
+@_account_settings_router.get("/learned-memory")
+def get_learned_memory(
+    project_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+):
+    from core import chat_memory
+    from storage import studio_db
+    return {
+        **chat_memory.read(project_id),
+        "enabled": chat_memory.enabled(),
+        "thread_enabled": not studio_db.get_app_setting("memory_disabled:" + thread_id, False)
+        if thread_id
+        else True,
+    }
+
+
+@_account_settings_router.put("/learned-memory")
+def put_learned_memory(
+    payload: LearnedMemoryPatch,
+    project_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core import chat_memory
+    from storage import studio_db
+
+    try:
+        if payload.key is not None or payload.clear:
+            if payload.revision is None:
+                raise ValueError("Read memory before editing it.")
+            if payload.clear:
+                chat_memory.clear(project_id, payload.revision)
+            else:
+                if "value" not in payload.model_fields_set:
+                    raise ValueError("Provide a fact, or null to forget it.")
+                chat_memory.update(project_id, payload.key, payload.value, payload.revision)
+        if payload.enabled is not None:
+            studio_db.upsert_app_settings(
+                {"learned_memory_enabled": payload.enabled}, read_back = False
+            )
+        if payload.thread_enabled is not None:
+            if not thread_id or not studio_db.get_chat_thread(thread_id):
+                raise ValueError("A saved chat is required.")
+            studio_db.upsert_app_settings(
+                {"memory_disabled:" + thread_id: not payload.thread_enabled}, read_back = False
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc))
+    return get_learned_memory(project_id, thread_id, current_subject)
 
 
 router.include_router(_account_settings_router)

@@ -84,8 +84,7 @@ def test_an_unfinished_transaction_is_rolled_back_before_reuse():
 
 
 def test_two_accounts_never_share_a_cached_connection():
-    """Two accounts resolve to two databases, so a handle cached under one account id must never be
-    handed to the other."""
+    """Two accounts, two databases: a handle cached for one must never be handed to the other."""
     paths = {}
     handles = {}
     for account in (ALICE, BOB):
@@ -128,8 +127,7 @@ def test_switching_account_does_not_write_to_the_previous_database():
 
 
 def test_each_thread_gets_its_own_connection():
-    """sqlite connections here are created with check_same_thread = True, so a handle shared
-    across threads would raise ProgrammingError on use."""
+    """Per thread: check_same_thread = True makes a shared handle raise ProgrammingError."""
     seen = {}
 
     def grab(name):
@@ -197,6 +195,86 @@ def test_append_events_still_persists_through_a_reused_connection():
     for _ in range(5):
         runs_db.append_events("r", token, [chunk] * 3)
     assert len(runs_db.list_events("r", 0)) >= 15
+
+
+@pytest.mark.parametrize(
+    "expected,current,workspaces,replacement,result",
+    [
+        (None, None, ["new-workspace"], None, "new-workspace"),
+        ("old-workspace", "old-workspace", [None], None, None),
+        ("old-workspace", "different-workspace", [None], None, "different-workspace"),
+        (None, "different-workspace", ["new-workspace"], None, "different-workspace"),
+        (None, None, ["first-workspace", "new-workspace"], None, "new-workspace"),
+        ("old-workspace", "old-workspace", [None, "new-workspace"], None, "new-workspace"),
+        (None, None, ["first-workspace", "new-workspace"], "replacement", "replacement"),
+    ],
+)
+@pytest.mark.parametrize("without_json1", [False, True])
+@pytest.mark.parametrize(
+    "routing",
+    [{"provider_type": "anthropic"}, {"provider_id": "saved-claude", "external_model": "claude"}],
+)
+def test_a_durable_anthropic_event_updates_only_the_workspace_it_started_with(
+    expected, current, workspaces, replacement, result, without_json1, routing
+):
+    studio_db.upsert_chat_thread(
+        {
+            "id": "t",
+            "title": "Chat",
+            "modelType": "base",
+            "modelId": "claude",
+            "createdAt": 1,
+            "anthropicCodeExecContainerId": current,
+        }
+    )
+    studio_db.upsert_chat_message(
+        {
+            "id": "u",
+            "threadId": "t",
+            "role": "user",
+            "content": [{"type": "text", "text": "x"}],
+            "createdAt": 2,
+        }
+    )
+    runs_db.create_run(
+        run_id = "r",
+        owner_subject = "alice",
+        thread_id = "t",
+        user_message_id = "u",
+        assistant_message_id = "a",
+        request_payload = {
+            "model": "claude",
+            "messages": [],
+            **routing,
+            "anthropic_code_exec_container_id": expected,
+        },
+    )
+    token = runs_db.get_worker_token("r")
+    runs_db.mark_running("r", token)
+    if without_json1:
+
+        def deny_json_extract(action, _arg1, arg2, _db, _trigger):
+            if action == sqlite3.SQLITE_FUNCTION and arg2 == "json_extract":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn = runs_db._connect()
+        conn.set_authorizer(deny_json_extract)
+        conn.close()
+
+    for index, workspace in enumerate(workspaces):
+        event = {
+            "type": "container_ready" if workspace else "container_invalidated",
+            "provider_type": "anthropic",
+            "container_id": workspace,
+        }
+        runs_db.append_events("r", token, [("chunk", {"_toolEvent": event})])
+        if index == 0 and replacement:
+            studio_db.update_chat_thread("t", {"anthropicCodeExecContainerId": replacement})
+    assert len([event for event in runs_db.list_events("r", 0) if event["type"] == "chunk"]) == len(
+        workspaces
+    )
+    assert studio_db.get_chat_thread("t")["anthropicCodeExecContainerId"] == result
 
 
 def test_an_idle_connection_on_another_LIVE_thread_is_closed_by_a_global_discard():
@@ -303,8 +381,7 @@ def test_closing_the_keeper_drops_the_pool_even_when_there_was_no_keeper():
 
 
 def test_a_connection_in_use_during_a_global_discard_is_closed_on_return():
-    """Yanking a handle mid query would fail that caller, so the borrower closes it instead of
-    parking it back into a pool that has moved on."""
+    """Yanking an in-use handle fails its caller, so it is closed on return, not re-pooled."""
     borrowed = runs_db._connect()
     underlying = borrowed._conn
     runs_db._discard_all_pooled()
@@ -410,9 +487,8 @@ def test_a_handle_prepared_across_an_invalidation_is_not_pooled():
 
 
 def test_the_registry_does_not_grow_with_every_short_lived_thread():
-    """The sweeper adds a pooled entry per account per minute on a fresh daemon thread. The entry
-    itself is collected, but a dead weakref left behind would accumulate for the life of the
-    process and lengthen every later scan. Insert and unregister prune."""
+    """A sweeper on a fresh daemon thread adds a pooled entry per account each minute; dead weakrefs
+    would accumulate and slow every scan, so insert and unregister prune them."""
     runs_db.reset_connection_pool_for_tests()
 
     def park():

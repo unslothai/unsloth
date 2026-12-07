@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, expect, sync_playwright
@@ -49,14 +50,13 @@ def api(
 
 
 def open_login(page: Page) -> None:
-    """After a log-out the open chat page's requests start failing with 401 and the app sends itself to
-    /login (redirectToAuth), which can abort this navigation with ERR_ABORTED. Retry that abort once.
-
-    On CI this navigation has also timed out once in a while after the server answered /login: one of
-    the page's requests never finished, so "load" never fired. Record which requests were still open,
-    then retry once. A second abort or timeout is a real failure."""
+    """After a log-out the redirect to /login (redirectToAuth) can abort this navigation with
+    ERR_ABORTED: reuse /login if it already loaded, else retry once; a CI timeout (a request
+    never finishes) records the open requests before retrying; aborts and timeouts each get one
+    retry, so neither uses up the other's."""
     url = f"{BASE_URL}/login"
-    for attempt in (1, 2):
+    aborts = timeouts = 0
+    while True:
         pending: dict = {}
         on_request = lambda request: pending.__setitem__(request, request.url)
         on_done = lambda request: pending.pop(request, None)
@@ -67,13 +67,17 @@ def open_login(page: Page) -> None:
             page.goto(url)
             return
         except PlaywrightTimeoutError:
-            if attempt == 2:
+            timeouts += 1
+            if timeouts == 2:
                 raise
             record_stalled_login(page, sorted(pending.values()))
         except PlaywrightError as error:
-            if "ERR_ABORTED" not in str(error) or attempt == 2:
+            aborts += 1
+            if "ERR_ABORTED" not in str(error) or aborts == 2:
                 raise
             page.wait_for_load_state()
+            if urlsplit(page.url).path == "/login":
+                return
         finally:
             page.remove_listener("request", on_request)
             page.remove_listener("requestfinished", on_done)

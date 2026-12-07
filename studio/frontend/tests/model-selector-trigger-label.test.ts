@@ -96,8 +96,7 @@ test("the trigger's suffix keeps the space in its ' - ' separator", () => {
   const selector = readSrc(
     "features/model-picker/components/model-selector.tsx",
   );
-  // A blockified flex item drops the leading space of its text, so the separator is its own
-  // span that preserves white space.
+  // Blockified flex items drop leading space; the separator gets its own whitespace-pre span.
   assert.match(
     selector,
     /\{subtitle \? <span className="whitespace-pre"> - <\/span> : null\}\s*\{currentModel\.descriptionSuffix\}/,
@@ -113,9 +112,6 @@ test("an audio page's loaded quant names the trigger only for the model it belon
     selector,
     /const triggerGgufVariant =\s*loadedGgufVariantOverride !== undefined\s*\? selected &&\s*loadedModelIdOverride &&\s*selected\.toLowerCase\(\) === loadedModelIdOverride\.toLowerCase\(\)\s*\? loadedGgufVariantOverride\s*: null\s*: activeGgufVariant;/,
   );
-  // An MLX precision label belongs to the chat's own load, never to a task-owned quant.
-  assert.match(
-    selector,
-    /const isMlx =\s*activeVariantIsMlx && loadedGgufVariantOverride === undefined;\s*const desc = `\$\{isMlx \? "MLX" : "GGUF"\} · \$\{triggerGgufVariant\}`;/,
-  );
+  // Only task pages use this picker now, and their quants are GGUF.
+  assert.match(selector, /const desc = `GGUF · \$\{triggerGgufVariant\}`;/);
 });

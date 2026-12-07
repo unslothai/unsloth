@@ -14,6 +14,7 @@ import {
   isStandaloneGgufPath,
   modelDisplayName,
   residentModelIdMatches,
+  withoutNamedQuant,
 } from "./model-identity";
 import { adoptLegacyConfigKey } from "./per-model-config";
 
@@ -57,6 +58,23 @@ export function createModelConfigHandoffRequestId(
   } catch {
     return fallbackRequestId();
   }
+}
+
+/** A load pick keyed as its resident Run settings: a bare HF snapshot by repo id, a standalone .gguf by bare path. */
+export function settingsKeyedPick(
+  id: string,
+  meta: ModelSelectorChangeMeta,
+): { id: string; meta: ModelSelectorChangeMeta } {
+  const standalone = isStandaloneGgufPath(id);
+  const ggufVariant = standalone ? undefined : meta.ggufVariant;
+  const repoId = cachedRepoConfigId(id, ggufVariant);
+  if (repoId) {
+    return { id: repoId, meta: { ...meta, ggufVariant, source: "hub", loadId: id } };
+  }
+  return {
+    id: withoutNamedQuant(id, ggufVariant),
+    meta: standalone ? { ...meta, ggufVariant, isGguf: true } : meta,
+  };
 }
 
 export function modelConfigTarget(

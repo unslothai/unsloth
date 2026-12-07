@@ -31,7 +31,20 @@ async def _boom(text):
     raise HTTPException(status_code = 400, detail = "No model loaded.")
 
 
-_WAV = b"RIFF\x24\x00\x00\x00WAVEfmt fake-payload"
+def _silent_wav() -> bytes:
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(24000)
+        out.writeframes(b"\x00\x00" * 2400)
+    return buf.getvalue()
+
+
+_WAV = _silent_wav()
 
 
 def _make_client(monkeypatch, generate = None):
@@ -61,7 +74,7 @@ def _make_client(monkeypatch, generate = None):
 
 def test_returns_raw_wav_bytes(monkeypatch):
     cli, calls, saved = _make_client(monkeypatch)
-    resp = cli.post("/v1/audio/speech", json = {"input": "hello sloth"})
+    resp = cli.post("/v1/audio/speech", json = {"input": "hello sloth", "response_format": "wav"})
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("audio/wav")
     assert resp.content == _WAV
@@ -89,7 +102,7 @@ def test_gallery_persist_failure_still_serves_audio(monkeypatch):
         raise OSError("disk full")
 
     monkeypatch.setattr(gallery_module, "save", _boom)
-    resp = cli.post("/v1/audio/speech", json = {"input": "still speaks"})
+    resp = cli.post("/v1/audio/speech", json = {"input": "still speaks", "response_format": "wav"})
     assert resp.status_code == 200
     assert resp.content == _WAV
 
@@ -181,6 +194,37 @@ def test_null_response_format_means_wav(monkeypatch):
     cli, calls, saved = _make_client(monkeypatch)
     resp = cli.post("/v1/audio/speech", json = {"input": "hi", "response_format": None})
     assert resp.status_code == 200
+    assert resp.content == _WAV
+
+
+@pytest.mark.parametrize("root_path", ["", "/studio"])
+def test_default_v1_speech_is_mp3(monkeypatch, root_path):
+    import io
+
+    import av
+
+    cli, calls, saved = _make_client(monkeypatch)
+    cli.app.include_router(router, prefix = "/api/inference")
+    cli = TestClient(cli.app, root_path = root_path)
+    body = {"model": "kokoro", "voice": "alloy", "input": "hello sloth"}
+    speech_path = f"{root_path}/v1/audio/speech"
+
+    resp = cli.post(speech_path, json = body)
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == "audio/mpeg"
+    with av.open(io.BytesIO(resp.content)) as decoded:
+        assert decoded.format.name == "mp3"
+        assert sum(frame.samples for frame in decoded.decode(audio = 0)) > 0
+    assert saved[0]["bytes"] == _WAV
+
+    explicit = cli.post(speech_path, json = {**body, "response_format": "wav"})
+    assert (explicit.headers["content-type"], explicit.content) == ("audio/wav", _WAV)
+    legacy = cli.post(f"{root_path}/api/inference/audio/speech", json = body)
+    assert (legacy.headers["content-type"], legacy.content) == ("audio/wav", _WAV)
+
+    monkeypatch.setattr("core.inference.audio_inputs.speech_formats", lambda: ["wav"])
+    fallback = cli.post(speech_path, json = body)
+    assert (fallback.headers["content-type"], fallback.content) == ("audio/wav", _WAV)
 
 
 def test_empty_input_is_rejected(monkeypatch):
@@ -228,9 +272,7 @@ def test_the_speech_route_asks_for_the_full_audio_token_budget(monkeypatch):
 
 
 def test_the_budget_leaves_room_for_the_prompt(monkeypatch):
-    """The cap now lives in _tts_max_new_tokens, which both TTS routes share, rather than
-    being computed at the speech route. Exercised directly since the route tests fake the
-    shared core that applies it."""
+    """The TTS token cap lives in _tts_max_new_tokens; route tests fake the core, so test it directly."""
     from core.inference.orchestrator import AUDIO_GENERATION_MAX_TOKENS
     from models.inference import ChatCompletionRequest
 
@@ -282,6 +324,8 @@ def test_only_resident_requests_use_the_pre_switch_budget(monkeypatch, named):
     monkeypatch.setattr(routes_module, "_maybe_auto_switch_model", _switch)
     monkeypatch.setattr(routes_module, "_monitor_context_length", lambda: 2048)
     monkeypatch.setattr(routes_module, "_prompt_token_estimate", lambda _t: 2048)
+    # The resident model is a speech model, so an unnamed request is answered by it.
+    monkeypatch.setattr(routes_module, "_serves_audio_workflow", lambda _w: True)
     payload = SimpleNamespace(audio_instructions = None, audio_language = None)
     request = SimpleNamespace(state = SimpleNamespace(skip_api_monitor = True))
     model = "org/B-GGUF" if named else routes_module._RELOAD_ONLY_MODEL
@@ -363,8 +407,7 @@ def test_the_gallery_is_bounded_by_bytes_not_only_by_count(monkeypatch, tmp_path
 
 
 def test_one_oversized_clip_is_still_returned_rather_than_pruned_immediately(monkeypatch, tmp_path):
-    """The newest clip is the one the caller just generated. Pruning it because it alone
-    exceeds the quota would read as a silent failure."""
+    """Never prune the newest clip just generated, even if alone it exceeds the quota."""
     monkeypatch.setattr(gallery, "gallery_dir", lambda: tmp_path)
     monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_BYTES", "64")
     meta = {

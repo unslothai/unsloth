@@ -15,12 +15,13 @@ import queue
 import re
 import shutil
 import threading
+import time
 import uuid
 from collections.abc import Callable
 
 from core.rag import account_db as rag_db
 
-from . import captioner, chunking, config, embeddings, job_leases, parsers, pdf_ocr, store
+from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,8 @@ _workers: dict[str, threading.Thread] = {}
 _jobs_lock = threading.Lock()
 
 _EMBED_BATCH = 64
+# Only waits while some document is still parsing.
+_EMBED_LINGER_SECONDS = 0.2
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # Poll with a timeout so the generator notices a gone client or a worker that died without the None sentinel.
@@ -114,11 +117,14 @@ def _set_job(
 
 
 def _progress(conn, job_id: str, stage: str, progress: float) -> None:
-    if account_is_retired():
-        raise job_leases.JobLeaseLost("Account is retired")
     # An unlink stops a linked-folder document mid-embed, not after it (folder_sync imports this module).
     from . import folder_sync
 
+    # Before the checks below, so they see what happened during a chat. Never inside a write transaction.
+    if not conn.in_transaction:
+        folder_sync.wait_while_chat_busy()
+    if account_is_retired():
+        raise job_leases.JobLeaseLost("Account is retired")
     if folder_sync.is_cancel_requested(getattr(folder_sync._worker_state, "folder_id", None)):
         # Terminal, so the folder cleanup can prune the row with the document it discards.
         _set_job(conn, job_id, status = "failed", stage = "error", error = "Linked folder was removed")
@@ -140,6 +146,189 @@ def _abort_if_document_deleted(conn, job_id: str, document_id: str) -> bool:
     return True
 
 
+class _EmbedRequest:
+    def __init__(self, texts: list[str], model_name: str | None) -> None:
+        self.texts = texts
+        self.model_name = model_name
+        # The encode runs as whichever caller took the batch, so batches never mix accounts or models.
+        self.key = account_key(model_name or "")
+        self.vectors: list = [None] * len(texts)
+        self.scheduled = 0
+        self.filled = 0
+        self.identity: str | None = None
+        self.changed = False
+        self.error: BaseException | None = None
+
+    @property
+    def done(self) -> bool:
+        return self.error is not None or self.filled == len(self.texts)
+
+
+class _EmbedQueue:
+    """Encodes concurrent documents' chunks together in ``_EMBED_BATCH`` slices (#16715). No thread of
+    its own: a waiting caller encodes the next batch for everyone. Chunking counts tokens under the
+    encoder's lock, so a batch lingers briefly for documents still parsing (``expect``/``unexpect``)."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._pending: list[_EmbedRequest] = []
+        # Keys with a batch in flight: one at a time per account and model.
+        self._encoding: set = set()
+        # Documents still parsing per key: only those can join that key's batch.
+        self._expected: dict = {}
+
+    def expect(self, model_name: str | None = None) -> None:
+        key = account_key(model_name or "")
+        with self._cond:
+            self._expected[key] = self._expected.get(key, 0) + 1
+
+    def unexpect(self, model_name: str | None = None) -> None:
+        key = account_key(model_name or "")
+        with self._cond:
+            left = self._expected.get(key, 0) - 1
+            if left > 0:
+                self._expected[key] = left
+            else:
+                self._expected.pop(key, None)
+            self._cond.notify_all()
+
+    def _queued(self, key) -> int:
+        return sum(
+            len(request.texts) - request.scheduled
+            for request in self._pending
+            if request.key == key
+        )
+
+    def _linger(self, key) -> None:
+        deadline = time.monotonic() + _EMBED_LINGER_SECONDS
+        while self._expected.get(key, 0) > 0 and self._queued(key) < _EMBED_BATCH:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            self._cond.wait(left)
+
+    def _take(self, key) -> list[tuple[_EmbedRequest, int, int]]:
+        # Shared across requests: one document cannot stall others' progress or cancel checks.
+        requests = [request for request in self._pending if request.key == key]
+        room = max(1, _EMBED_BATCH)
+        pieces = []
+        while room and requests:
+            share = max(1, room // len(requests))
+            for request in list(requests):
+                if not room:
+                    break
+                start = request.scheduled
+                end = min(len(request.texts), start + min(share, room))
+                pieces.append((request, start, end))
+                request.scheduled = end
+                room -= end - start
+                if end == len(request.texts):
+                    requests.remove(request)
+                    self._pending.remove(request)
+        return pieces
+
+    @staticmethod
+    def _encode(pieces, model_name):
+        texts = [text for request, start, end in pieces for text in request.texts[start:end]]
+        return embeddings.encode_with_identity(texts, model_name = model_name, normalize = True)
+
+    def _land(self, request: _EmbedRequest, start: int, end: int, vectors, identity) -> None:
+        request.vectors[start:end] = list(vectors)
+        request.filled += end - start
+        request.changed = request.changed or (
+            request.identity is not None and identity != request.identity
+        )
+        request.identity = identity
+
+    def _fail(self, request: _EmbedRequest, exc: BaseException) -> None:
+        request.error = exc
+        if request in self._pending:
+            self._pending.remove(request)
+
+    def _run_batch(self, pieces) -> None:
+        """A failed shared batch retries each document alone, so one bad document fails only itself."""
+        model_name = pieces[0][0].model_name
+        try:
+            vectors, identity = self._encode(pieces, model_name)
+        except Exception as exc:  # noqa: BLE001 - delivered to the owning documents
+            if len({id(request) for request, _, _ in pieces}) == 1:
+                with self._cond:
+                    for request, _, _ in pieces:
+                        self._fail(request, exc)
+                return
+            for piece in pieces:
+                request, start, end = piece
+                try:
+                    vectors, identity = self._encode([piece], model_name)
+                except Exception as piece_exc:  # noqa: BLE001
+                    with self._cond:
+                        self._fail(request, piece_exc)
+                else:
+                    with self._cond:
+                        self._land(request, start, end, vectors, identity)
+            return
+        offset = 0
+        with self._cond:
+            for request, start, end in pieces:
+                width = end - start
+                self._land(request, start, end, vectors[offset : offset + width], identity)
+                offset += width
+
+    def embed(
+        self,
+        texts: list[str],
+        model_name: str | None,
+        on_progress: Callable[[int, int], None] | None = None,
+    ):
+        """Returns ``(vectors, identity, changed)``. A caller with a full batch never lingers: it keeps
+        its parse slot (see ``_run``), so waiting would stall the documents it waits for."""
+        request = _EmbedRequest(texts, model_name)
+        may_wait = len(texts) < _EMBED_BATCH
+        reported = 0
+        with self._cond:
+            self._pending.append(request)
+            self._cond.notify_all()
+        try:
+            while True:
+                if on_progress is not None and request.filled > reported:
+                    reported = request.filled
+                    on_progress(reported, len(texts))
+                with self._cond:
+                    if request.done:
+                        break
+                    if request.key in self._encoding or request not in self._pending:
+                        self._cond.wait()
+                        continue
+                    self._encoding.add(request.key)
+                    if may_wait:
+                        self._linger(request.key)
+                    pieces = self._take(request.key)
+                try:
+                    self._run_batch(pieces)
+                except BaseException as exc:
+                    # Never leave another document waiting on a slice that will not land.
+                    with self._cond:
+                        for owner, _, _ in pieces:
+                            if not owner.done:
+                                self._fail(owner, exc)
+                    raise
+                finally:
+                    with self._cond:
+                        self._encoding.discard(request.key)
+                        self._cond.notify_all()
+        finally:
+            with self._cond:
+                if request in self._pending:
+                    self._pending.remove(request)
+                    self._cond.notify_all()
+        if request.error is not None:
+            raise request.error
+        return request.vectors, request.identity, request.changed
+
+
+_embed_queue = _EmbedQueue()
+
+
 def _embed_pass(
     texts: list[str],
     model_name: str | None,
@@ -147,20 +336,24 @@ def _embed_pass(
 ):
     """One batched pass. Returns ``(vectors, identity, changed)``, ``changed`` when the
     embedder swapped part way and the vectors therefore span two spaces."""
+    if not texts:
+        return [], embeddings.embedding_identity(model_name), False
+    if embeddings.batches_across_documents(model_name):
+        vectors, identity, changed = _embed_queue.embed(texts, model_name, on_progress)
+        return vectors, identity or embeddings.embedding_identity(model_name), changed
     vectors: list = []
     identity: str | None = None
     changed = False
     for i in range(0, len(texts), _EMBED_BATCH):
-        batch = texts[i : i + _EMBED_BATCH]
         out, batch_identity = embeddings.encode_with_identity(
-            batch, model_name = model_name, normalize = True
+            texts[i : i + _EMBED_BATCH], model_name = model_name, normalize = True
         )
         changed = changed or (identity is not None and batch_identity != identity)
         identity = batch_identity
         vectors.extend(out)
         if on_progress is not None:
             on_progress(min(i + _EMBED_BATCH, len(texts)), len(texts))
-    return vectors, identity or embeddings.embedding_identity(model_name), changed
+    return vectors, identity, changed
 
 
 def _embed_all(
@@ -283,6 +476,129 @@ def _retire_orphan_after_failure(
         logger.warning("failed to retire orphaned document %s", old_id, exc_info = True)
 
 
+class _ExpectedEmbed:
+    def __init__(self, model_name: str | None) -> None:
+        self._model_name = model_name
+        _embed_queue.expect(model_name)
+        self._pending = True
+
+    def arrive(self) -> None:
+        if self._pending:
+            self._pending = False
+            _embed_queue.unexpect(self._model_name)
+
+
+class _StageSlot:
+    """One of ``stage_slots``, held around parse and store but not the embed wait."""
+
+    def __init__(self, slots: threading.Semaphore | None) -> None:
+        self._slots = slots
+        self._held = False
+
+    def acquire(self) -> None:
+        if self._slots is not None and not self._held:
+            self._slots.acquire()
+            self._held = True
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._slots.release()
+
+
+def _finish_document(
+    conn, job_id, scope, document_id, stored_path, chunks, vectors, regions, replaces
+) -> None:
+    _progress(conn, job_id, "storing", 0.95)
+    if _abort_if_document_deleted(conn, job_id, document_id):
+        return
+    store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
+    # add_chunks released the lock; re-check for a delete in that gap.
+    if _abort_if_document_deleted(conn, job_id, document_id):
+        return
+    store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
+    _replace_old_document(conn, replaces, stored_path, document_id)
+
+    _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
+    _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+
+
+def media_chunks(items: list, count) -> list[chunking.Chunk]:
+    return [
+        chunking.Chunk(
+            text = item.text,
+            token_count = count(item.text),
+            page_number = None,
+            source_page_index = i,
+            chunk_index = i,
+            page_char_start = 0,
+            page_char_end = len(item.text),
+            kind = item.kind,
+        )
+        for i, item in enumerate(items)
+    ]
+
+
+def embed_media(
+    images: list[bytes],
+    model_name,
+    on_progress = None,
+):
+    vectors: list = []
+    identity = None
+    step = max(1, config.EMBED_MEDIA_BATCH)
+    for i in range(0, len(images), step):
+        out, identity = embeddings.encode_media_with_identity(
+            images[i : i + step], model_name = model_name
+        )
+        vectors.extend(out)
+        if on_progress is not None:
+            on_progress(min(i + step, len(images)), len(images))
+    return vectors, identity
+
+
+def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces) -> None:
+    row = conn.execute("SELECT filename FROM documents WHERE id=?", (document_id,)).fetchone()
+    label = (row["filename"] if row else None) or os.path.basename(stored_path)
+    endpoint = None
+    if not embeddings.media_embedding_possible(model_name):
+        endpoint = captioner.vision_endpoint()
+        if endpoint is None:
+            raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE)
+    items = media.items(stored_path, label)
+    _progress(conn, job_id, "embedding", 0.3)
+
+    def progress(done, total):
+        _progress(conn, job_id, "embedding", 0.3 + 0.6 * done / total)
+
+    if endpoint is None:
+        try:
+            vectors, identity = embed_media([item.jpeg for item in items], model_name, progress)
+        except media.MediaEmbeddingUnsupported as exc:
+            endpoint = captioner.vision_endpoint()
+            if endpoint is None:
+                if str(exc) != media.UNSUPPORTED_MESSAGE:
+                    raise
+                raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
+    if endpoint is not None:
+        described = [_described(item, endpoint) for item in items]
+        # The description is the only content indexed here: none at all fails the job so it can be retried.
+        if items and described == [item.text for item in items]:
+            raise RuntimeError(media.DESCRIBE_FAILED_MESSAGE)
+        items = [
+            media.MediaItem(item.kind, text, item.jpeg) for item, text in zip(items, described)
+        ]
+        vectors, identity = _embed_all([item.text for item in items], model_name, progress)
+    chunks = media_chunks(items, embeddings.token_counter(model_name))
+    store.set_document_embedding_model(conn, document_id, identity)
+    _finish_document(conn, job_id, scope, document_id, stored_path, chunks, vectors, None, replaces)
+
+
+def _described(item, endpoint) -> str:
+    sentence = captioner.describe_image(item.jpeg, endpoint)
+    return f"{item.text}: {sentence}" if sentence else item.text
+
+
 def _run(
     job_id: str,
     document_id: str,
@@ -292,11 +608,19 @@ def _run(
     ocr: bool | None = None,
     caption: bool | None = None,
     replaces: tuple[str, str | None] | None = None,
+    stage_slots: threading.Semaphore | None = None,
 ) -> None:
     conn = None
+    slot = _StageSlot(stage_slots)
+    expected = _ExpectedEmbed(model_name)
     try:
+        slot.acquire()
         conn = rag_db.get_connection()
         _progress(conn, job_id, "parsing", 0.1)
+        if media.is_media(stored_path):
+            expected.arrive()
+            _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces)
+            return
         pages = parsers.parse(stored_path)
         is_pdf = stored_path.lower().endswith(".pdf")
         scanned_pages = {p.page_number for p in pages if p.needs_ocr}
@@ -394,7 +718,12 @@ def _run(
             embedded_progress = max(embedded_progress, 0.65 + 0.25 * done / total)
             _progress(conn, job_id, "embedding", embedded_progress)
 
+        # Below a full batch, give the slot up so other documents can parse and join the batch.
+        if len(chunks) < _EMBED_BATCH and embeddings.batches_across_documents(model_name):
+            slot.release()
+        expected.arrive()
         vectors, identity = _embed_all([c.text for c in chunks], model_name, report_embeddings)
+        slot.acquire()
         store.set_document_embedding_model(conn, document_id, identity)
 
         # Locate each chunk's highlight regions (non-PDFs/failures yield none).
@@ -407,18 +736,9 @@ def _run(
                 logger.warning("pdf region location failed for job %s", job_id, exc_info = True)
                 regions = None
 
-        _progress(conn, job_id, "storing", 0.95)
-        if _abort_if_document_deleted(conn, job_id, document_id):
-            return
-        store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
-        # add_chunks committed and released the lock, so re-check for a delete in that gap.
-        if _abort_if_document_deleted(conn, job_id, document_id):
-            return
-        store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
-        _replace_old_document(conn, replaces, stored_path, document_id)
-
-        _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
-        _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+        _finish_document(
+            conn, job_id, scope, document_id, stored_path, chunks, vectors, regions, replaces
+        )
     except job_leases.JobLeaseLost:
         logger.info("ingestion job %s stopped after its lease was reclaimed", job_id)
     except Exception as exc:  # noqa: BLE001 - report any failure to the client
@@ -432,6 +752,8 @@ def _run(
             logger.exception("failed to record ingestion failure for job %s", job_id)
         _emit(job_id, {"type": "error", "stage": "error", "error": str(exc)})
     finally:
+        expected.arrive()
+        slot.release()
         if conn is not None:
             # Every exit but completion retires the orphan; nothing relaunches, so a lost lease ends the work.
             _retire_orphan_after_failure(conn, replaces, stored_path, document_id)
@@ -459,13 +781,15 @@ def start_ingestion(
     background: bool = True,
     content_hash: str | None = None,
     reuse_identical: bool = False,
+    stage_slots: threading.Semaphore | None = None,
 ) -> tuple[str, str]:
-    """Duplicate hash reuses the existing document; a passed content_hash is trusted, never reverified."""
+    """Duplicate hash reuses the existing document; a passed content_hash is trusted, never reverified.
+    ``stage_slots`` bounds concurrent parse/store while any number wait to embed together."""
     account_path(stored_path)
     if account_is_retired():
         raise RuntimeError("Account is retired")
     ext = os.path.splitext(stored_path)[1].lower()
-    if ext not in config.UPLOAD_EXTS:
+    if ext not in config.UPLOAD_EXTS and ext not in config.MEDIA_SOURCE_EXTS:
         raise ValueError(f"unsupported file type: {ext}")
 
     # Reclaim queues for finished jobs so the registry stays bounded.
@@ -623,6 +947,7 @@ def start_ingestion(
             ocr,
             caption,
             replaces,
+            stage_slots,
         )
         if not background:
             _run(*args)
@@ -803,9 +1128,7 @@ def job_events(job_id: str):
 
 
 def get_job_status(job_id: str) -> dict | None:
-    """Read the persisted ingestion job row (status / stage / progress / error), plus
-    the document's ``num_chunks`` so a client polling to completion learns the chunk
-    count (the SSE ``complete`` frame carries it, but the poll/reconcile path does not)."""
+    """Job row plus the document's ``num_chunks``, since the poll path cannot get the count from SSE."""
     conn = rag_db.get_connection()
     try:
         row = conn.execute(

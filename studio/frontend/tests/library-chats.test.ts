@@ -339,8 +339,9 @@ test("shift-click selects a range anchored on a chat id", () => {
 test("a chat exports per pane with Markdown, several chats combined or per chat", () => {
   const items = readSrc("features/library/chats/chats-items.tsx");
   assert.match(items, /chatExportOptions\(\)\.map/);
-  assert.match(items, /<BulkExportItems onExport=/);
-  assert.match(readSrc("features/chat/components/bulk-export-items.tsx"), /COMBINED_EXPORT_FORMATS_LIST\.map/);
+  assert.match(items, /<ExportFormatItems\s+options=\{chatExportOptions\(\)/);
+  assert.match(items, /<BulkExportItems\s+onExport=/);
+  assert.match(readSrc("features/chat/components/bulk-export-items.tsx"), /options\(COMBINED_EXPORT_FORMATS_LIST\)/);
   assert.match(items, /disabled=\{!actions\.projectChatCounts\.get\(project\.id\)\}/);
   const library = readSrc("features/library/chats/chats-library.tsx");
   assert.match(library, /for \(const id of threadIds\) await exportConversationByFormat\(id, choice\.format\);/);
@@ -632,7 +633,11 @@ test("the empty space in a Projects page row opens its chats", () => {
 
 test("filing a project in a section unpins it and shows the section", () => {
   const hook = readSrc("features/chat/hooks/use-file-project-in-section.ts");
-  assert.match(hook, /if \(pins\.pinnedIds\.includes\(project\.id\)\) pins\.unpin\(project\.id\);/);
+  // Only a pinned project is unpinned, and the unpin is recorded with the filing so it syncs (#19632).
+  assert.match(
+    hook,
+    /if \(pins\.pinnedIds\.includes\(project\.id\)\) \{\s*pins\.unpin\(project\.id\);\s*organization\.recordUnpinFilings\("project", sectionId, \[project\.id\]\);\s*\}/,
+  );
   assert.match(hook, /organization\.setSectionHidden\(sectionId, false\);/);
 });
 

@@ -28,7 +28,6 @@ export interface FloatingMonitorDockState {
   sidebarWidth: number;
   /** Viewport width; 0 or less means unknown, which skips the capacity check. */
   viewportWidth: number;
-  /** The monitor's rendered width; natively resizable, so `w-64` is a floor. */
   monitorWidth?: number;
   uiSpaceScale?: number;
 }
@@ -141,4 +140,19 @@ export function floatingMonitorConstraintStyle({
       uiSpaceScale,
     }),
   };
+}
+
+export const FLOATING_MONITOR_SCALE_MIN = 232 / FLOATING_MONITOR_WIDTH;
+export const FLOATING_MONITOR_SCALE_MAX = 520 / FLOATING_MONITOR_WIDTH;
+
+export function clampMonitorScale(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return 1;
+  }
+  const scale = Math.round(value * 1000) / 1000;
+  return Math.max(FLOATING_MONITOR_SCALE_MIN, Math.min(FLOATING_MONITOR_SCALE_MAX, scale));
+}
+
+export function cornerScale(startScale: number, startWidth: number, width: number): number {
+  return startWidth > 0 ? clampMonitorScale((startScale * width) / startWidth) : startScale;
 }

@@ -214,9 +214,8 @@ test("a bundle with nothing from the job names no single release", () => {
   );
 });
 
-// The card is muted per component, and a chained apply drops llama.cpp from the
-// status when its phase lands and the whisper.cpp phase starts. Reading the live
-// switch there hid a running update for the whole second phase.
+// The card's muting is per component, and a chained apply drops llama.cpp from status once its
+// phase lands; reading the live switch then hid a running update for the whole second phase.
 test("the switch a running card started under is held until the job is over", () => {
   let held = heldUpdateBannerPref(null, true, true);
   assert.equal(held, true);
@@ -445,5 +444,39 @@ test("a failed whisper.cpp phase reopens the card for its retry", () => {
       false,
     ),
     true,
+  );
+});
+
+test("an update that reloaded the model does not ask for a manual reload", () => {
+  assert.equal(
+    llamaUpdateToastMessage({
+      component: "llama.cpp",
+      migrating: false,
+      jobMessage: "Updated llama.cpp to b9600-mix-def. Reloaded unsloth/Qwen4-35B-A3B-GGUF on the new build.",
+      updatedTag: "b9600-mix-def",
+      reloadRequired: true,
+    }),
+    "llama.cpp updated to b9600-mix-def. Your model was reloaded.",
+  );
+  assert.equal(
+    llamaUpdateToastMessage({
+      component: "llama.cpp",
+      migrating: false,
+      jobMessage: "Could not restore your model automatically (boom). Reload your model to use it.",
+      updatedTag: "b9600-mix-def",
+      reloadRequired: true,
+    }),
+    "llama.cpp updated to b9600-mix-def. Reload your model to use it.",
+  );
+  assert.equal(
+    llamaUpdateToastMessage({
+      component: "llama.cpp",
+      migrating: false,
+      jobMessage:
+        "Updated llama.cpp to b9600-mix-def. Could not restore x automatically (reloaded 'a', expected 'b'). Reload your model to use it.",
+      updatedTag: "b9600-mix-def",
+      reloadRequired: true,
+    }),
+    "llama.cpp updated to b9600-mix-def. Reload your model to use it.",
   );
 });

@@ -255,8 +255,7 @@ def test_the_checkpoint_flag_falls_back_to_the_legacy_spelling():
     assert "supports_ctx_checkpoints = ctx_checkpoints_flag is not None" in probe
     load = inspect.getsource(llama_cpp.LlamaCppBackend.load_model)
     assert "cmd.extend([str(_ctxcp_flag), str(int(ctx_checkpoints))])" in load
-    # The Windows 0 goes through the list the arch-crash respawn strips, not cmd.
-    assert '_cache_flags_emitted.extend([str(server_caps["ctx_checkpoints_flag"]), "0"])' in load
+    # The Windows tuning goes through the list the arch-crash respawn strips, not cmd.
     assert "cmd.extend(_cache_flags_emitted)" in load
 
 
@@ -269,8 +268,9 @@ def test_an_unsupported_draft_cache_dtype_is_dropped_not_launched():
     assert "Q8_0".strip().lower() in llama_cpp._VALID_KV_CACHE_TYPES
     assert "fp16" not in llama_cpp._VALID_KV_CACHE_TYPES
     source = inspect.getsource(llama_cpp.LlamaCppBackend.load_model)
-    assert "_draft_cache_type not in _VALID_KV_CACHE_TYPES" in source
+    assert "spec_draft_cache_type.strip().lower() not in _VALID_KV_CACHE_TYPES" in source
     assert "Ignoring unsupported draft KV cache type" in source
+    assert llama_cpp._draft_cache_type_to_emit("fp16", "q4_0", [], {}) is None
 
 
 def _loaded_backend() -> LlamaCppBackend:
@@ -408,7 +408,7 @@ def test_override_store_drops_a_draft_dtype_without_a_separate_drafter():
     assert "spec_draft_cache_type" not in entry
 
 
-def test_override_kwargs_are_gguf_only():
+def test_override_kwargs_forward_only_what_the_load_reads():
     override = {
         "load_mode": "dio",
         "spec_draft_cache_type": "q8_0",
@@ -418,4 +418,5 @@ def test_override_kwargs_are_gguf_only():
     kwargs = model_override_load_kwargs(override, is_gguf = True)
     for key, value in override.items():
         assert kwargs[key] == value
-    assert not set(override) & set(model_override_load_kwargs(override, is_gguf = False))
+    # Of these, an MLX load reads only the prompt cache size.
+    assert model_override_load_kwargs(override, is_gguf = False) == {"cache_ram": 2048}

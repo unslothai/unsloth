@@ -888,9 +888,7 @@ def test_reasoning_before_structured_tool_closes_think_block(monkeypatch):
 
 
 def _replay_route_reasoning_extractor(cumulatives: list[str]) -> tuple[str, str]:
-    """Replay the route's cumulative suffix-diff + reasoning extractor (the
-    shared core of routes/inference.py gguf_stream_chunks and the tool-loop
-    consumer) over content snapshots. Returns (visible, reasoning)."""
+    """Replays the route's cumulative-snapshot reasoning extractor; returns (visible, reasoning)."""
     from routes.inference import _ResponsesReasoningExtractor
 
     extractor = _ResponsesReasoningExtractor(parse_think_markers = True)
@@ -1101,8 +1099,7 @@ def test_mixed_execute_and_noop_batch_keeps_structured_reasoning(monkeypatch):
 
 
 def test_textual_tool_call_turn_replays_reasoning_only_trace_in_next_payload(monkeypatch):
-    """A reasoning only tool turn has empty content, so without the field the
-    trace left the conversation entirely."""
+    """With empty content, the reasoning trace must be replayed or it leaves the conversation."""
     tool_stream = [
         _sse({"reasoning_content": "I must search before answering."}),
         _sse(
@@ -1639,8 +1636,7 @@ def test_render_html_success_drops_tool_schema_before_final_pass(monkeypatch):
     )
 
     assert len(payloads) == 2
-    # The final pass may not call tools, but re-renders the same catalogue so the cached
-    # prompt prefix still matches.
+    # Final pass keeps the same tools so the cached prefix matches; tool_choice is none.
     assert payloads[1]["tool_choice"] == "none"
     assert payloads[1]["tools"] == payloads[0]["tools"]
     assert any(event.get("type") == "content" and event.get("text") == "Done." for event in events)
@@ -1807,6 +1803,68 @@ def test_rebuild_without_an_edit_runs_again_only_when_deduplication_is_off(
     assert calls == [("terminal", build)] * (1 if deduplicate else 2)
 
 
+def _duplicate_after_a_fit(monkeypatch, context_length):
+    from core.inference import checkpoint
+
+    monkeypatch.setattr(checkpoint, "CONTEXT_POLICY", "rolling")
+    search_a = {"query": "harbor ledger"}
+    streams = [
+        _structured_tool_call("web_search", search_a, "call_0"),
+        _structured_tool_call("web_search", {"query": "tram loop"}, "call_0"),
+        _structured_tool_call("web_search", search_a, "call_0"),
+        [_sse({"content": "Done."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = context_length
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda candidate, *_a, **_k: sum(len(str(m.get("content") or "")) for m in candidate),
+    )
+    results = iter(["A" * 700, "B" * 700, "C" * 700])
+    ran = []
+
+    def execute(name, arguments, *_a, **_k):
+        ran.append(arguments["query"])
+        return next(results)
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "search a and b"}],
+        [{"type": "function", "function": {"name": "web_search"}}],
+        max_tool_iterations = 3,
+        max_tokens = 256,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest",
+    )
+    last = payloads[-1]["messages"]
+    note = "\n".join(
+        str(m.get("content")) for m in last if "was not executed" in str(m.get("content"))
+    )
+    return note, any("A" * 700 in str(m.get("content")) for m in last), ran
+
+
+def test_local_duplicate_note_does_not_point_above_once_the_fit_drops_that_result(monkeypatch):
+    note, result_sent, ran = _duplicate_after_a_fit(monkeypatch, 2000)
+    assert not result_sent
+    assert ran == ["harbor ledger", "tram loop"]
+    assert "result above" not in note
+    assert "dropped to save space" in note
+
+
+def test_local_duplicate_note_is_unchanged_while_its_result_is_still_sent(monkeypatch):
+    note, result_sent, ran = _duplicate_after_a_fit(monkeypatch, 8192)
+    assert result_sent
+    assert ran == ["harbor ledger", "tram loop"]
+    assert "so its result above still holds. Do not repeat" in note
+
+
+def test_local_repeat_runs_again_when_the_prompt_it_answered_lacked_that_result(monkeypatch):
+    _, _, ran = _duplicate_after_a_fit(monkeypatch, 1500)
+    assert ran == ["harbor ledger", "tram loop", "harbor ledger"]
+
+
 def test_repeated_duplicate_noop_transitions_to_final_pass(monkeypatch):
     first_search = [
         _tool_call_sse("web_search", {"query": "gpu prices 2026"}, "call_search_1"),
@@ -1847,6 +1905,68 @@ def test_repeated_duplicate_noop_transitions_to_final_pass(monkeypatch):
         event.get("type") == "content" and event.get("text") == "Final answer from first search."
         for event in events
     )
+
+
+def test_repeated_duplicate_final_pass_asks_for_the_answer_not_another_tool(monkeypatch):
+    search = {"query": "gpu prices 2026"}
+    streams = [
+        [_tool_call_sse("web_search", search, f"call_search_{index}"), _done()]
+        for index in range(3)
+    ]
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        streams + [[_sse({"content": "Answer."}), _done()]],
+        payloads,
+    )
+    _record_tool_calls(monkeypatch, "result")
+
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "search gpus"}],
+        [{"type": "function", "function": {"name": "web_search"}}],
+        max_tool_iterations = 10,
+    )
+
+    final_pass = payloads[-1]
+    assert final_pass["tool_choice"] == "none"
+    last = final_pass["messages"][-1]
+    assert last["role"] == "user"
+    assert "different tool" not in last["content"]
+    assert "final answer now" in last["content"]
+
+
+def test_final_pass_notice_ends_with_the_answer_request_in_a_mixed_batch(monkeypatch):
+    def batch(*queries):
+        calls = [
+            {
+                "index": index,
+                "id": f"call_{query}_{index}_{len(queries)}",
+                "type": "function",
+                "function": {"name": "web_search", "arguments": json.dumps({"query": query})},
+            }
+            for index, query in enumerate(queries)
+        ]
+        return [_sse({"tool_calls": calls}), _done()]
+
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [batch("a", "b"), batch("a"), batch("a", "b"), [_sse({"content": "Answer."}), _done()]],
+        payloads,
+    )
+    _record_tool_calls(monkeypatch, "result")
+
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "search"}],
+        [{"type": "function", "function": {"name": "web_search"}}],
+        max_tool_iterations = 10,
+    )
+
+    final_pass = payloads[-1]
+    assert final_pass["tool_choice"] == "none"
+    assert "different tool" not in final_pass["messages"][-1]["content"]
 
 
 def test_same_turn_duplicate_web_search_is_internal_noop(monkeypatch):
@@ -2677,8 +2797,7 @@ def test_plan_without_action_nudge_is_announced_on_the_status_channel(monkeypatc
     statuses = _status_texts(events)
     assert NUDGE_TOOL_CALLS_STATUS in statuses
     index = statuses.index(NUDGE_TOOL_CALLS_STATUS)
-    # Blank first: the route resets its text cursor only on an empty status.
-    # index > 0 matters: at 0, statuses[-1] wraps to the terminal clear.
+    # Blank first resets the text cursor; index > 0 keeps statuses[-1] off the terminal clear.
     assert index > 0 and statuses[index - 1] == ""
     assert statuses[index + 1].startswith("Searching:")
     assert statuses[-1] == ""
@@ -3020,9 +3139,7 @@ def _streamed_structured_tool_call(
     call_id: str,
     frag: int = 24,
 ) -> list[str]:
-    """A structured tool call whose arguments arrive token-by-token across many
-    deltas (id + name on the first delta), mirroring how llama-server streams a
-    large tool-call argument such as a full HTML/code file."""
+    """Streams a tool call whose arguments arrive over many deltas, as llama-server does for large args."""
     args_json = json.dumps(arguments)
     fragments = [args_json[i : i + frag] for i in range(0, len(args_json), frag)] or [""]
     chunks = [
@@ -3115,6 +3232,42 @@ def test_gated_python_call_still_streams_its_arguments(monkeypatch):
     assert events.index(provisional[0]) < events.index(gated[0])
 
 
+def test_gated_mcp_call_streams_its_arguments_before_approval(monkeypatch):
+    """An MCP call waiting for approval (an editor script, say) fills its card while the model writes it, not all at once at the end."""
+
+    name = "mcp__unreal__call_tool"
+    script = "import unreal\n" + "\n".join(f"unreal.log('step {i}')" for i in range(80))
+    arguments = {"tool_name": "execute_tool_script", "arguments": {"script": script}}
+    assert len(json.dumps(arguments)) > _PROVISIONAL_ARGS_MIN_CHARS
+
+    first_stream = _streamed_structured_tool_call(name, arguments, "call_mcp_gated")
+    final_stream = [_sse({"content": "Done."}), _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [first_stream, final_stream])
+    monkeypatch.setattr("core.inference.llama_cpp.wait_tool_decision", lambda *_a, **_k: "deny")
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "build a village in Unreal"}],
+        [{"type": "function", "function": {"name": name}}],
+        confirm_tool_calls = True,
+        permission_mode = "ask",
+    )
+
+    tool_starts = [e for e in events if e.get("type") == "tool_start"]
+    provisional = [e for e in tool_starts if not e.get("arguments")]
+    assert len(provisional) == 1, tool_starts
+    assert provisional[0]["tool_call_id"] == "call_mcp_gated"
+
+    args_events = [e for e in events if e.get("type") == "tool_args"]
+    assert len(args_events) > 1, "gated MCP call streamed no arguments"
+    assert "step 79" in "".join(e["text"] for e in args_events)
+
+    gated = [e for e in tool_starts if e.get("awaiting_confirmation")]
+    assert gated, tool_starts
+    assert events.index(args_events[0]) < events.index(gated[0])
+    assert gated[0]["tool_call_id"] == "call_mcp_gated"  # the same card asks, not a second one
+
+
 @pytest.mark.parametrize("verdict", ["allow", "deny"])
 def test_only_an_approved_call_is_marked_approved(monkeypatch, verdict):
     first_stream = _streamed_structured_tool_call("python", {"code": "print(1)"}, "call_gated")
@@ -3203,8 +3356,7 @@ def test_auto_mode_render_html_suppresses_provisional_card_under_confirm(monkeyp
 
 
 def test_small_python_tool_call_has_no_provisional_start(monkeypatch):
-    """A small tool-call argument finishes streaming instantly, so it keeps the
-    existing behavior of a single (real) tool_start with no provisional card."""
+    """Small arguments finish at once, so they get a real tool_start and no provisional card."""
 
     first_stream = _structured_tool_call("python", {"code": "print(1)"}, "call_py_small")
     final_stream = [_sse({"content": "Done."}), _done()]
@@ -3224,9 +3376,7 @@ def test_small_python_tool_call_has_no_provisional_start(monkeypatch):
 
 
 def _streamed_parallel_tool_calls(specs, frag: int = 24) -> list[str]:
-    """Two or more structured tool calls, each streamed token-by-token across
-    deltas, one index fully before the next, mirroring how llama-server streams
-    several parallel tool calls whose arguments are large."""
+    """Parallel tool calls streamed one index at a time, each split into many argument deltas."""
     chunks: list[str] = []
     for index, (tool_name, arguments, call_id) in enumerate(specs):
         args_json = json.dumps(arguments)
@@ -3254,9 +3404,7 @@ def _streamed_parallel_tool_calls(specs, frag: int = 24) -> list[str]:
 
 
 def test_parallel_large_tool_calls_each_emit_provisional_start(monkeypatch):
-    """With parallel tool use enabled (the default), every streamed large tool
-    call surfaces its own provisional card, not just the first one, so the UI
-    shows progress for each call as its arguments stream."""
+    """With parallel tool use (the default), each large streamed call gets its own provisional card."""
 
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     big_cmd = "echo start\n" + "\n".join(f"echo line {i}" for i in range(60))
@@ -3292,9 +3440,7 @@ def test_parallel_large_tool_calls_each_emit_provisional_start(monkeypatch):
 
 
 def test_parallel_disabled_suppresses_provisional_for_later_calls(monkeypatch):
-    """When parallel tool use is disabled the downstream truncates to the first
-    call, so only the first streamed call may surface a provisional; a later
-    call must not get a card that could never reconcile or be closed."""
+    """With parallel tool use off, later calls are truncated, so they must not get a provisional card."""
 
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     big_cmd = "echo start\n" + "\n".join(f"echo line {i}" for i in range(60))
@@ -3332,9 +3478,7 @@ def test_parallel_disabled_suppresses_provisional_for_later_calls(monkeypatch):
 
 
 def test_connect_error_during_tool_call_closes_provisional_card(monkeypatch):
-    """If llama-server drops mid tool-call after a provisional card is shown, the
-    loop must close that card before surfacing the error so the UI never leaves a
-    tool spinning forever."""
+    """A provisional card must be closed before a connect error surfaces, or the tool spins forever."""
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     fragments = _streamed_structured_tool_call("python", {"code": big_code}, "call_py_err")
     fragments = fragments[:-1]
@@ -3461,6 +3605,50 @@ def test_tool_loop_refits_each_preflight_path_after_context_shrinking_respawn(mo
         assert [payload["max_tokens"] for payload in payloads] == [2000, 1000]
         assert len(payloads[0]["messages"]) == 3
         assert len(payloads[1]["messages"]) == 1
+
+
+@pytest.fixture
+def fresh_cut_memory():
+    from core.inference import prefix_boundary
+
+    prefix_boundary.clear()
+    yield
+    prefix_boundary.clear()
+
+
+def test_a_threadless_tool_loop_keeps_its_cut_between_rounds(monkeypatch, fresh_cut_memory):
+    from core.inference import checkpoint
+
+    monkeypatch.setattr(checkpoint, "CONTEXT_POLICY", "rolling")
+    rounds = 16
+    streams = [
+        _structured_tool_call("python", {"code": f"print(open('f{i}').read())"}, f"call_{i}")
+        for i in range(rounds)
+    ] + [[_sse({"content": "Done."}), _done()]]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 8192
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda candidate, *_a, **_k: sum(len(str(m.get("content") or "")) for m in candidate),
+    )
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool", lambda name, arguments, **_k: "x" * 1200
+    )
+
+    _run_tool_loop(
+        backend,
+        [{"role": "system", "content": "agent"}, {"role": "user", "content": "read every file"}],
+        [{"type": "function", "function": {"name": "python"}}],
+        max_tool_iterations = rounds,
+        max_tokens = 512,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest",
+    )
+
+    heads = [json.dumps(payload["messages"][:3]) for payload in payloads]
+    moves = sum(before != after for before, after in zip(heads, heads[1:]))
+    assert moves < len(payloads) // 2, moves
 
 
 def test_tool_loop_compacts_text_history_around_latest_audio(monkeypatch):
@@ -4139,8 +4327,7 @@ def test_connect_error_retry_is_bounded(monkeypatch):
 
 
 def test_pre_header_transport_errors_also_respawn(monkeypatch):
-    """A child that dies during prefill already accepted the socket, so it does
-    not surface as ConnectError. Nothing has streamed yet, so replay is safe."""
+    """Pre-header transport errors also respawn: nothing has streamed yet, so replay is safe."""
     for exc in (
         httpx.RemoteProtocolError("server disconnected without sending a response"),
         httpx.ReadError("connection reset by peer"),
@@ -4368,8 +4555,7 @@ def test_ordinary_json_with_name_key_is_shown_not_treated_as_tool_call(monkeypat
 
 
 def test_incomplete_bare_json_truncation_is_not_leaked(monkeypatch):
-    """If generation is cut off mid bare-JSON object (no closing brace), the held
-    fragment must be stripped at stream end rather than dumped to the user."""
+    """Held truncated bare-JSON text is stripped at stream end, not dumped to the user."""
 
     truncated = '{"name": "web_search", "parameters": {"query": "weather in S'
     stream = _streamed_content(truncated)
@@ -4578,8 +4764,7 @@ def test_gemma_wrapperless_execution_call_streams_instead_of_draining(monkeypatc
 
 
 def _usage_done(usage: dict, finish_reason: str = "stop") -> str:
-    """A terminal SSE chunk carrying llama-server's ``usage`` block, the way the
-    real server reports it on the final chunk of a completion."""
+    """Terminal SSE chunk with llama-server's usage block, as the real server sends it."""
     return (
         "data: "
         + json.dumps(
@@ -4633,8 +4818,7 @@ def test_metadata_event_omits_context_tokens_on_a_single_pass(monkeypatch):
 
 
 def test_metadata_event_omits_prompt_tokens_details_when_absent(monkeypatch):
-    """No KV-cache block from the server -> the key isn't fabricated, so the
-    route falls back to its 0-default instead of reading a bogus value."""
+    """No KV-cache block means the key is omitted, not fabricated; the route falls back to 0."""
     stream = [
         _sse({"content": "hi"}),
         _usage_done({"prompt_tokens": 5, "completion_tokens": 2}),
@@ -4962,9 +5146,7 @@ def test_gguf_rehearsal_name_after_prose_in_streaming_is_not_leaked(monkeypatch)
 
 
 def test_gguf_plain_answer_ending_with_tool_name_word_is_preserved(monkeypatch):
-    """End-of-stream flush: a plain answer that ENDS on a tool-name word with no
-    ``[ARGS]`` following is real prose and must not be dropped by the streaming
-    rehearsal hold."""
+    """Prose ending on a tool-name word is not dropped by the rehearsal hold unless [ARGS] follows."""
 
     first_stream = [
         _sse({"content": "I think "}),
@@ -4992,9 +5174,8 @@ def test_gguf_plain_answer_ending_with_tool_name_word_is_preserved(monkeypatch):
 
 
 def test_gguf_long_tool_name_split_rehearsal_is_not_capped_and_executes(monkeypatch):
-    """Finding 11: an explicitly marked MCP name longer than the 32-char buffer cap,
-    split before [ARGS]{...}, must still be held, so the name does not leak and the
-    call executes."""
+    """A marked MCP name over the 32-char cap, split before [ARGS], must still be held so the name
+    does not leak and the call executes."""
     name = "mcp__github__create_pull_request"
     assert len(name) >= 32, len(name)
 
@@ -5187,8 +5368,7 @@ def test_gguf_bare_json_call_not_replayed_in_next_turn_content(monkeypatch):
 
 
 def test_gguf_textual_fallback_caps_distinct_tool_calls_per_turn(monkeypatch):
-    """Textual fallback calls are capped at _MAX_TOOL_CALLS_PER_TURN; llama-server bounds structured
-    ones."""
+    """Textual fallback calls are capped at _MAX_TOOL_CALLS_PER_TURN, not by llama-server."""
     from core.inference.llama_cpp import _MAX_TOOL_CALLS_PER_TURN
 
     n = _MAX_TOOL_CALLS_PER_TURN + 4
@@ -5361,8 +5541,7 @@ def test_gguf_over_cap_does_not_ask_for_a_retry_when_the_range_check_ends_the_lo
     def _call(q):
         return '<tool_call>{"name":"web_search","arguments":{"query":"%s"}}</tool_call>' % q
 
-    # No-op turns burn the range without raising the executed-tool count; distinct keys
-    # avoid the duplicate limit.
+    # No-op turns burn the range, not the count; distinct keys avoid the duplicate limit.
     streams = [[_sse({"content": "".join(_call("q%d" % i) for i in range(6))}), _done()]]
     streams += [[_sse({"content": _call("q%d" % i)}), _done()] for i in range(5)]
     streams.append([_sse({"content": "".join(_call("z%d" % i) for i in range(10))}), _done()])
@@ -5409,6 +5588,35 @@ def test_gguf_textual_fallback_collapses_duplicate_tool_calls(monkeypatch):
     )
 
     assert len(calls) == 1, [c[0] for c in calls]
+
+
+def test_gguf_textual_fallback_keeps_two_identical_unseeded_studio_generations(monkeypatch):
+    from core.inference import tool_facts
+
+    name = "mcp__unsloth__generate_image"
+    tool_facts.note_mcp_tool(name, {"name": "generate_image"}, studio = True)
+    blocks = '<tool_call>{"name":"%s","arguments":{"prompt":"a cat"}}</tool_call>' % name * 2
+    first_stream = [_sse({"content": blocks}), _done()]
+    final_stream = [_sse({"content": "done"}), _done()]
+    backend, _payloads = _backend_and_payloads(monkeypatch, [first_stream, final_stream])
+
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda name, arguments, **_k: calls.append((name, arguments)) or "OK",
+    )
+    try:
+        list(
+            backend.generate_chat_completion_with_tools(
+                messages = [{"role": "user", "content": "two cats"}],
+                tools = [{"type": "function", "function": {"name": name}}],
+                max_tool_iterations = 1,
+            )
+        )
+    finally:
+        tool_facts.note_mcp_tool(name, {"name": "generate_image"})
+
+    assert calls == [(name, {"prompt": "a cat"})] * 2
 
 
 @pytest.mark.parametrize("deduplicate", [True, False])
@@ -5603,9 +5811,7 @@ def test_structured_tool_args_stream_to_provisional_card(monkeypatch):
 
 
 def test_text_tool_call_streams_args_and_reconciles_card(monkeypatch):
-    """A TEXT (XML) tool call must stream its raw call text as tool_args under the
-    id the stream-end parser assigns ("call_0"), so the provisional card and the
-    final tool_start reconcile."""
+    """Text tool calls stream raw text as tool_args under call_0 so the card reconciles with tool_start."""
 
     code = "print('hello')\n" + ("# filler\n" * 60)
     call_json = json.dumps({"name": "python", "arguments": {"code": code}})
@@ -5642,8 +5848,7 @@ def test_text_tool_call_streams_args_and_reconciles_card(monkeypatch):
 
 
 def test_ordinary_json_answer_streams_no_tool_args(monkeypatch):
-    """A large ordinary JSON answer (no enabled tool name) must not spawn a
-    provisional card or tool_args events; it stays a normal content answer."""
+    """Ordinary JSON with no enabled tool name must not spawn provisional cards or tool_args."""
 
     answer = json.dumps({"result": "fine", "data": ["x" * 40] * 12, "note": "not a tool call"})
     chunks = [answer[i : i + 64] for i in range(0, len(answer), 64)]
@@ -5694,9 +5899,7 @@ def test_provisional_text_card_closed_when_parse_fails(monkeypatch):
 
 
 def test_provisional_mcp_card_carries_server_display_name(tmp_path, monkeypatch):
-    """Regression: the early card for a large-argument MCP call must already
-    carry the server display name. Without it the card (and a cancelled turn's
-    saved history/export/search text) shows the internal uuid server id."""
+    """The early MCP card must carry the server display name, not the internal uuid server id."""
     from storage import mcp_servers_db
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -6419,8 +6622,7 @@ def test_refusing_a_call_also_stops_it_costing_the_window(monkeypatch):
 
 
 def test_reply_room_is_reclaimed_before_generating(monkeypatch):
-    """A prompt that fits can still leave no room for the reply, so compaction must run before
-    generating."""
+    """A prompt that fits can still leave no room for the reply, so compact before generating."""
     bulky = "<!DOCTYPE html>" + "z" * 30000
     prior_call = {
         "id": "call_done",
@@ -6751,6 +6953,27 @@ def test_the_decode_slot_is_asked_for_and_read_only_when_a_caller_wants_it(monke
     assert payloads[0].get("response_fields") == (["id_slot"] if wanted else None)
 
 
+def test_a_stop_sequence_keeps_the_decode_slot_in_the_narrowed_fields(monkeypatch):
+    final = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+    final["__verbose"] = {"id_slot": 3, "stopping_word": "5"}
+    stream = [_sse({"content": "1, 2"}), "data: " + json.dumps(final) + "\n", _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [stream])
+    seen = []
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "count"}],
+        _render_html_tools(),
+        stop = ["5"],
+        on_decode_slot = lambda url, slot: seen.append((url, slot)),
+    )
+
+    assert payloads[0]["response_fields"] == ["id_slot", "stopping_word"]
+    assert seen == [(backend.base_url, 3)]
+    [metadata] = [e for e in events if e.get("type") == "metadata"]
+    assert metadata["stop_sequence"] == "5"
+
+
 @pytest.mark.parametrize(
     "held",
     [
@@ -6759,9 +6982,7 @@ def test_the_decode_slot_is_asked_for_and_read_only_when_a_caller_wants_it(monke
     ],
 )
 def test_a_cancel_emits_the_blocked_object_the_gguf_guard_was_holding(monkeypatch, held):
-    """A completed blocked markerless call keeps the chain guard true while its suffix is
-    empty, so the whole object sits in the buffer as display text the parser never promotes.
-    The cancel arm returned without it and the reply vanished."""
+    """The cancel arm must emit the held blocked object, or the reply vanishes."""
     from core.inference.llama_cpp import _LlamaStreamCancelled
 
     backend = _make_backend(monkeypatch, [[_sse({"content": held})]], [])
@@ -7093,7 +7314,7 @@ def test_nested_object_schema_is_relaxed_on_the_wire_but_not_in_the_loop(monkeyp
 
 
 def test_an_mcp_tool_search_leaves_a_budget_of_one_for_the_tool_it_found(monkeypatch):
-    """Loading deferred MCP tools is not a tool round (#10997)."""
+    """Search preserves the execution budget and rendered prefix while expanding the decoding grammar."""
     from core.inference import tools as tools_mod
 
     ping = {
@@ -7104,7 +7325,7 @@ def test_an_mcp_tool_search_leaves_a_budget_of_one_for_the_tool_it_found(monkeyp
             "parameters": {"type": "object"},
         },
     }
-    monkeypatch.setattr(tools_mod, "mcp_tool_search_specs", lambda arguments: [ping])
+    monkeypatch.setattr(tools_mod, "mcp_tool_specs", lambda names: {name: ping for name in names})
     monkeypatch.setattr(tools_mod, "mcp_loadable_specs", lambda tools: [ping])
     monkeypatch.setattr(tools_mod, "mcp_record_loaded_tools", lambda *a: None)
     streams = [
@@ -7113,7 +7334,12 @@ def test_an_mcp_tool_search_leaves_a_budget_of_one_for_the_tool_it_found(monkeyp
         [_sse({"content": "Pinged."}), _done()],
     ]
     backend, payloads = _backend_and_payloads(monkeypatch, streams)
-    calls = _record_tool_calls(monkeypatch, "ok")
+    calls = _record_tool_calls(
+        monkeypatch,
+        lambda name: "Loaded 1 MCP tool.\n  schema: " + json.dumps(ping)
+        if name == "mcp_tool_search"
+        else "ok",
+    )
 
     _run_tool_loop(
         backend,
@@ -7123,13 +7349,14 @@ def test_an_mcp_tool_search_leaves_a_budget_of_one_for_the_tool_it_found(monkeyp
     )
 
     assert [name for name, _ in calls] == ["mcp_tool_search", "mcp__srv1__ping"]
-    assert "mcp__srv1__ping" in [t["function"]["name"] for t in payloads[1].get("tools", [])]
+    assert payloads[1]["tools"] == payloads[0]["tools"] + [ping]
+    assert payloads[1]["chat_template_kwargs"]["tools"] == payloads[0]["tools"]
+    assert payloads[2]["tools"] == payloads[0]["tools"]
 
 
 def test_budget_exhausted_final_pass_keeps_the_cached_tool_catalogue(monkeypatch):
-    # The template renders tools at the top of the system prompt. Dropping them on the final
-    # pass changed the prompt from its first tokens, so llama-server re-processed the whole
-    # conversation on that pass and again on the next turn.
+    # Tools render at the top of the prompt, so dropping them on the final pass forces a full
+    # reprocess.
     first = [_tool_call_sse("web_search", {"query": "flappy bird"}, "call_1"), _done()]
     final_stream = [_sse({"content": "Summary."}), _done()]
     backend, payloads = _backend_and_payloads(monkeypatch, [first, final_stream])
@@ -7351,3 +7578,957 @@ def test_appended_notice_keeps_an_image_part_an_image():
         {"type": "text", "text": "\n\nStop."},
     ]
     assert _with_appended_text("Over the cap.", "\n\nStop.") == "Over the cap.\n\nStop."
+
+
+def test_no_post_tool_nudge_when_only_the_user_can_unblock(monkeypatch):
+    """The tool said to ask the user and the model asked; that reply is the answer."""
+    streams = [
+        [_tool_call_sse("web_search", {"query": "music"}, "call_first"), _done()],
+        [_sse({"content": "Load the music model and I will make the song."}), _done()],
+        [_sse({"content": "unreachable"}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    _record_tool_calls(monkeypatch, "Error: [needs_user_load kind=audio page=Audio] Not loaded.")
+    messages = [{"role": "user", "content": "Make a song."}]
+    events = _run_tool_loop(
+        backend, messages, [_WEB_SEARCH_TOOL], max_tool_iterations = 3, nudge_tool_calls = True
+    )
+    content = "".join(e.get("text", "") for e in events if e.get("type") == "content")
+    assert len(payloads) == 2 and "I will make the song" in content
+
+
+def test_a_released_nudge_retry_records_its_reasoning_wrap(monkeypatch):
+    """A held-back retry shown after all must record its wrap, or its reasoning reads as answer."""
+    trace = "Think </think> and <tool_call>{}</tool_call> again."
+    streams = [
+        [
+            _sse({"reasoning_content": "Plan."}),
+            _sse({"content": "I will search the web now."}),
+            _done(),
+        ],
+        [
+            _sse({"reasoning_content": trace}),
+            _sse({"content": "The square "}),
+            _sse({"reasoning_content": "Check."}),
+            _sse({"content": "is red."}),
+            _done(),
+        ],
+    ]
+    backend, _ = _backend_and_payloads(monkeypatch, streams)
+    ledger = {"wrapped": 0}
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Make a red square."}],
+        [_web_search_tool()],
+        nudge_tool_calls = True,
+        reasoning_provenance = ledger,
+    )
+
+    content_texts = [event.get("text", "") for event in events if event.get("type") == "content"]
+    shown = f"<think>{trace}</think>The square <think>Check.</think>is red."
+    assert content_texts[-1] == shown
+    assert ledger["wraps"][-1] == {"len": len(trace)}
+    assert ledger["later"][-1] == {"len": len("Check."), "at": shown.index("<think>Check.")}
+
+
+def _screenshot_chain_payloads(monkeypatch, calls: int, context_overflow):
+    """A chain of one-screenshot MCP calls through the real loop; returns each request's messages."""
+    import base64 as _b64
+    import io as _io
+
+    from PIL import Image as _Image
+
+    from core.inference import mcp_images
+    from core.inference.context_window import estimate_messages_tokens_dense
+
+    def shot(index):
+        buffer = _io.BytesIO()
+        _Image.new("RGB", (64, 40), ((index * 37) % 256, (index * 91) % 256, 7)).save(
+            buffer, format = "PNG"
+        )
+        image = {"data": _b64.b64encode(buffer.getvalue()).decode(), "mimeType": "image/png"}
+        return "[1 image returned]\n" + mcp_images.SENTINEL + json.dumps([image])
+
+    streams = [
+        _structured_tool_call("mcp__d__screenshot", {"step": i}, f"call_{i}") for i in range(calls)
+    ] + [[_sse({"content": "Done."}), _done()]]
+    payloads: list[dict] = []
+    backend = _vision_backend(monkeypatch, streams, payloads, vision = True)
+    backend._effective_context_length = 65536
+    monkeypatch.setattr("core.inference.llama_cpp._mcp_image_tokens", lambda _backend: 300)
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_k: estimate_messages_tokens_dense(messages),
+    )
+    counter = iter(range(calls))
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda name, arguments, **_kwargs: shot(next(counter)),
+    )
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = [{"role": "user", "content": "Switch the desktop to dark mode."}],
+            tools = [{"type": "function", "function": {"name": "mcp__d__screenshot"}}],
+            max_tool_iterations = calls + 2,
+            permission_mode = "off",
+            context_overflow = context_overflow,
+        )
+    )
+    return [payload["messages"] for payload in payloads]
+
+
+def _image_count(messages) -> int:
+    return sum(
+        1
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    )
+
+
+def test_a_compacting_screenshot_chain_keeps_every_picture_append_only(monkeypatch):
+    """#18231: dropping the oldest picture past 8 shifted the prompt at its first image turn, so
+    llama-server re-read the whole chain on every call; with compaction on nothing is dropped."""
+    requests = _screenshot_chain_payloads(monkeypatch, 12, "truncate_oldest")
+
+    assert [_image_count(messages) for messages in requests] == list(range(13))
+    assert all(
+        requests[index][: len(requests[index - 1])] == requests[index - 1]
+        for index in range(1, len(requests))
+    )
+
+
+def test_without_compaction_the_screenshot_cap_still_steps(monkeypatch):
+    requests = _screenshot_chain_payloads(monkeypatch, 12, None)
+
+    assert [_image_count(messages) for messages in requests] == [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        5,
+        6,
+        7,
+        8,
+    ]
+
+
+def _mcp_match_exchange(names = ()):
+    from core.inference.tools import build_synthetic_search_exchange
+    exchange = build_synthetic_search_exchange(
+        tool_name = "mcp_tool_search",
+        call_prefix = "mcp_auto_",
+        status_label = "Finding MCP tools",
+        query = "move my page",
+        text = "Loaded 1 MCP tool. Call the one that fits directly, with the parameters in its schema:",
+        sources = None,
+    )
+    return {**exchange, "names": list(names)}
+
+
+@pytest.mark.parametrize(
+    "tool_choice, injected, docs",
+    [
+        (None, True, False),
+        (None, True, True),
+        ("none", False, False),
+        ({"type": "function", "function": {"name": "render_html"}}, False, False),
+    ],
+)
+def test_mcp_matches_arrive_as_a_search_after_the_message(monkeypatch, tool_choice, injected, docs):
+    from core.inference import tools
+
+    stream = [_sse({"content": "done"}), _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [stream])
+    exchange = _mcp_match_exchange()
+    user = {"role": "user", "content": "move it"}
+    # Docs on with no attachment: the card waits for a fit that never compacts.
+    monkeypatch.setattr(tools, "build_rag_autoinject", lambda *_a, **_kw: None)
+    backend._effective_context_length = 100_000
+
+    events = _run_tool_loop(
+        backend,
+        [user],
+        _render_html_tools(),
+        mcp_match_exchange = exchange,
+        tool_choice = tool_choice,
+        context_overflow = "truncate_oldest",
+        rag_scope = {"thread_id": "t1", "context_length": 100_000} if docs else None,
+    )
+
+    sent = payloads[0]["messages"]
+    if injected:
+        assert [m["role"] for m in sent[-3:]] == ["user", "assistant", "tool"]
+        assert sent[-3]["content"] == "move it"
+        assert sent[-2]["tool_calls"][0]["function"]["name"] == "mcp_tool_search"
+        assert sent[-1]["content"] == exchange["messages"][1]["content"]
+        ends = [e for e in events if e.get("type") == "tool_end"]
+        assert [e["tool_name"] for e in ends] == ["mcp_tool_search"]
+        assert ends[0]["result"] == exchange["messages"][1]["content"]
+    else:
+        assert sent[-1]["role"] == "user"
+        assert not any(e.get("type") == "tool_end" for e in events)
+
+
+_GEMMA4_TEMPLATE = (
+    Path(__file__).resolve().parent.parent / "assets" / "chat_templates" / "gemma-4.jinja"
+)
+# Older Gemma 4 templates, still embedded in many GGUFs, lack this branch.
+_GEMMA4_THOUGHT_AFTER_TOOL = (
+    "    {%- elif ns.prev_message_type == 'tool_response' and enable_thinking -%}\n"
+    "        {{- '<|channel>thought\\n' -}}\n"
+)
+_GEMMA4_THOUGHT_OFF_PREFILL = (
+    "        {%- if not enable_thinking -%}\n"
+    "            {{- '<|channel>thought\\n<channel|>' -}}\n"
+    "        {%- endif -%}\n"
+)
+_GEMMA4_SYSTEM_THINK = (
+    "    {%- if enable_thinking -%}\n"
+    "        {{- '<|think|>\\n' -}}\n"
+    "        {%- set ns.prev_message_type = 'think' -%}\n"
+    "    {%- endif -%}\n"
+)
+# Thinking set only in the system block; a tool result closes differently from a user message,
+# but the reply opens the same way after both.
+_FRESH_TURN_TEMPLATE = (
+    "<|start|>system<|message|>Reasoning: {{ 'high' if enable_thinking else 'low' }}<|end|>"
+    "{%- for m in messages if m.role in ('user', 'tool') -%}"
+    "{{ '<|start|>user<|message|>' + m.content + '<|end|>' if m.role == 'user' else '[' + m.content + ']' }}"
+    "{%- endfor -%}{% if add_generation_prompt %}<|start|>assistant{% endif %}"
+)
+
+
+def _apply_template_client(
+    template: str,
+    renders: list,
+    statuses = (),
+):
+    """httpx.Client stand-in answering /apply-template the way llama-server renders it."""
+    from transformers.utils.chat_template_utils import _compile_jinja_template
+
+    compiled = _compile_jinja_template(template)
+    statuses = list(statuses)
+
+    class _Response:
+        def __init__(self, status_code, prompt):
+            self.status_code = status_code
+            self._prompt = prompt
+
+        def json(self):
+            return {"prompt": self._prompt} if self.status_code == 200 else {}
+
+    class _Client:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, url, **kwargs):
+            assert url.endswith("/apply-template")
+            body = kwargs["json"]
+            messages = copy.deepcopy(body["messages"])
+            for message in messages:
+                for call in message.get("tool_calls") or ():
+                    call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+            if "thought probe" in messages[0]["content"]:
+                assert body["tools"], "a tool_use template is selected only with tools"
+                renders.append(body["chat_template_kwargs"])
+            status = statuses.pop(0) if statuses else 200
+            if status == "raise":
+                raise httpx.ReadTimeout("slow")
+            return _Response(
+                status,
+                compiled.render(
+                    messages = messages,
+                    tools = body.get("tools"),
+                    add_generation_prompt = body.get("add_generation_prompt", True),
+                    bos_token = "<bos>",
+                    # llama-server's own default when the request omits it.
+                    **{"enable_thinking": True, **body["chat_template_kwargs"]},
+                ),
+            )
+
+    return _Client
+
+
+def _gemma4_template(*removed: str) -> str:
+    template = _GEMMA4_TEMPLATE.read_text(encoding = "utf-8")
+    for branch in removed:
+        assert branch in template
+        template = template.replace(branch, "")
+    return template
+
+
+@pytest.mark.parametrize(
+    "template, enable_thinking, knowledge_base, injected, probed",
+    [
+        ((), True, False, True, True),
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), True, False, False, True),
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), False, False, True, False),
+        # Omitted: the server's default (on) decides.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), None, False, False, True),
+        # The knowledge-base search ends the prompt in a tool result either way.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL,), True, True, True, False),
+        # Thinking set only in the system block, as older E2B/E4B templates do.
+        ((_GEMMA4_THOUGHT_AFTER_TOOL, _GEMMA4_THOUGHT_OFF_PREFILL), True, False, False, True),
+        # Thinking changes nothing: nothing to lose.
+        (
+            (_GEMMA4_THOUGHT_AFTER_TOOL, _GEMMA4_THOUGHT_OFF_PREFILL, _GEMMA4_SYSTEM_THINK),
+            True,
+            False,
+            True,
+            True,
+        ),
+        (_FRESH_TURN_TEMPLATE, True, False, True, True),
+    ],
+)
+def test_mcp_search_is_not_injected_where_the_template_drops_thinking_after_a_tool(
+    monkeypatch, template, enable_thinking, knowledge_base, injected, probed
+):
+    from core.inference import tools
+    from core.inference.tools import build_synthetic_search_exchange
+
+    renders: list = []
+    monkeypatch.setattr(
+        llama_cpp.httpx,
+        "Client",
+        _apply_template_client(
+            template if isinstance(template, str) else _gemma4_template(*template), renders
+        ),
+    )
+    kb = build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "kb_auto_",
+        status_label = "Searching documents",
+        query = "ja, danke dir.",
+        text = "No matching passages.",
+        sources = None,
+    )
+    monkeypatch.setattr(
+        tools, "build_rag_autoinject", lambda *_a, **_kw: kb if knowledge_base else None
+    )
+
+    stream = [_sse({"content": "done"}), _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [stream])
+    backend._supports_reasoning = True
+    backend._effective_context_length = 100_000
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "ja, danke dir."}],
+        _render_html_tools(),
+        mcp_match_exchange = _mcp_match_exchange(),
+        enable_thinking = enable_thinking,
+    )
+
+    sent = payloads[0]["messages"]
+    ends = [e["tool_name"] for e in events if e.get("type") == "tool_end"]
+    assert ("mcp_tool_search" in ends) is injected
+    assert (sent[-1].get("name") == "mcp_tool_search") is injected
+    assert [r.get("enable_thinking") for r in renders] == (
+        [enable_thinking, False] * 2 + [enable_thinking] if probed else []
+    )
+
+
+@pytest.mark.parametrize(
+    "statuses, answers, renders_made",
+    [
+        ((), (True, True, True), 5),
+        # The template refused: kept as no.
+        ((400,), (False, False, False), 5),
+        # Busy or unreachable: kept as no until the retry window passes.
+        ((503,), (False, False, True), 10),
+        ((429,), (False, False, True), 10),
+        (("raise",), (False, False, True), 6),
+        ((503, "raise"), (False, False, True), 7),
+    ],
+)
+def test_the_thought_after_tool_probe_asks_again_only_after_an_unanswered_probe(
+    monkeypatch, statuses, answers, renders_made
+):
+    renders: list = []
+    client = _apply_template_client(_gemma4_template(_GEMMA4_THOUGHT_AFTER_TOOL), renders, statuses)
+    monkeypatch.setattr(llama_cpp.httpx, "Client", client)
+    now = [1000.0]
+    monkeypatch.setattr(llama_cpp.time, "monotonic", lambda: now[0])
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+    backend._supports_reasoning = True
+
+    seen = []
+    for step in range(3):
+        if step == 2:
+            now[0] += llama_cpp._THOUGHT_AFTER_TOOL_RETRY_S
+        seen.append(backend._template_drops_thinking_after_tool_result(True, None, None))
+    assert tuple(seen) == answers
+    assert len(renders) == renders_made
+    # The caller's other template kwargs are rendered too, so they are probed apart.
+    backend._template_drops_thinking_after_tool_result(True, None, {"verification": True})
+    assert len(renders) == renders_made + 5
+    assert all(r["verification"] is True for r in renders[-5:])
+
+
+# Stopped before the probe, or while its last render is in flight.
+@pytest.mark.parametrize("stop_at", [0, 5])
+def test_a_stopped_request_leaves_the_thought_after_tool_probe_unasked(monkeypatch, stop_at):
+    stopped = threading.Event()
+
+    class _Renders(list):
+        def append(self, item):
+            super().append(item)
+            if len(self) == stop_at:
+                stopped.set()
+
+    renders = _Renders()
+    client = _apply_template_client(_gemma4_template(_GEMMA4_THOUGHT_AFTER_TOOL), renders)
+    monkeypatch.setattr(llama_cpp.httpx, "Client", client)
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+    backend._supports_reasoning = True
+    if stop_at == 0:
+        stopped.set()
+
+    assert backend._template_drops_thinking_after_tool_result(True, None, None, stopped) is False
+    assert len(renders) == stop_at
+    # Nothing was remembered for the next request.
+    assert backend._template_drops_thinking_after_tool_result(True, None, None) is True
+    assert len(renders) == stop_at + 5
+
+
+def test_a_python_call_runs_with_the_analysis_its_classification_made(monkeypatch):
+    """Auto mode screens the code once: the run gets the handoff the approval check filled."""
+    from core.inference import tools as tools_mod
+
+    first_stream = _streamed_structured_tool_call("python", {"code": "print(1)"}, "call_py")
+    final_stream = [_sse({"content": "Done."}), _done()]
+    backend, _payloads = _backend_and_payloads(monkeypatch, [first_stream, final_stream])
+    seen: list = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda name, arguments, **kwargs: seen.append(kwargs.get("python_analyses")) or "OK",
+    )
+
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "run it"}],
+        [{"type": "function", "function": {"name": "python"}}],
+        confirm_tool_calls = True,
+        permission_mode = "auto",
+    )
+
+    assert len(seen) == 1
+    assert isinstance(seen[0], tools_mod.PythonCallAnalyses)
+    assert list(seen[0]._by_source) == ["print(1)"]
+
+
+@pytest.mark.parametrize(
+    "policy, tool_choice, whole_doc, sticky, reserve, audio, manual, complete, expected_passage",
+    [
+        ("checkpoint", None, True, 0, 0, False, False, "Complete document", "Complete document"),
+        (
+            "checkpoint",
+            "required",
+            True,
+            0,
+            0,
+            False,
+            False,
+            "Complete document",
+            "Complete document",
+        ),
+        (
+            "checkpoint",
+            {"type": "function", "function": {"name": "search_knowledge_base"}},
+            True,
+            0,
+            0,
+            False,
+            False,
+            "Complete document",
+            "Complete document",
+        ),
+        ("rolling", None, True, 0, 0, False, False, "Complete document", "Complete document"),
+        ("rolling", None, True, 0, 0, False, False, "Large document " * 50, "Partial passage"),
+        ("checkpoint", None, True, 2, 0, False, False, "Complete document", "Complete document"),
+        ("checkpoint", None, True, 2, 0, False, False, "Medium document " * 45, "Partial passage"),
+        ("rolling", None, True, 2, 0, False, False, "Medium document " * 45, "Partial passage"),
+        (
+            "rolling",
+            None,
+            True,
+            2,
+            0,
+            False,
+            False,
+            "Medium document " * 25,
+            "Medium document " * 25,
+        ),
+        ("rolling", None, True, 2, 300, False, False, "Medium document " * 25, "Partial passage"),
+        (
+            "rolling",
+            None,
+            True,
+            2,
+            100,
+            False,
+            False,
+            "Medium document " * 25,
+            "Medium document " * 25,
+        ),
+        (
+            "checkpoint",
+            None,
+            True,
+            0,
+            300,
+            False,
+            False,
+            "Medium document " * 25,
+            "Medium document " * 25,
+        ),
+        ("checkpoint", None, True, 0, 0, False, False, "Large document " * 50, "Partial passage"),
+        ("checkpoint", None, True, 0, 0, True, False, "Complete document", "Partial passage"),
+        ("checkpoint", None, True, 2, 0, False, True, "Medium document " * 25, "Partial passage"),
+        (
+            "checkpoint",
+            None,
+            True,
+            2,
+            0,
+            False,
+            True,
+            "Small whole document",
+            "Small whole document",
+        ),
+        (
+            "checkpoint",
+            None,
+            True,
+            2,
+            0,
+            False,
+            True,
+            "Small whole document " * 2,
+            "Partial passage",
+        ),
+        ("checkpoint", None, False, 0, 0, False, False, "", None),
+    ],
+)
+def test_first_context_fit_retries_whole_document_in_prompt_order(
+    monkeypatch,
+    policy,
+    tool_choice,
+    whole_doc,
+    sticky,
+    reserve,
+    audio,
+    manual,
+    complete,
+    expected_passage,
+):
+    from core.inference import tools
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 1000
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(len(str(m.get("content", ""))) for m in messages),
+    )
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        llama_cpp, "_keeps_compaction_boundary", lambda thread_id: thread_id == "t1"
+    )
+    recall_budgets = []
+    from core.inference import compaction_transcript
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(compaction_transcript, "path_for", lambda _thread_id: "/chat/transcript.md")
+    link = " Transcript at /chat/transcript.md."
+
+    def link_in_block(messages, _path):
+        system = messages[0]
+        if system["role"] != "system" or system["content"].endswith(link):
+            return messages
+        return [{**system, "content": system["content"] + link}, *messages[1:]]
+
+    monkeypatch.setattr(compaction_transcript, "link_in_block", link_in_block)
+
+    def archive_and_recall(conversation, *_a, recall_budget_tokens, **_kw):
+        recall_budgets.append(recall_budget_tokens)
+        if _kw["thread_id"]:
+            conversation = compaction_transcript.link_in_block(conversation, "/chat/transcript.md")
+        return dict(conversation = conversation, counts = {}, recalled = False)
+
+    monkeypatch.setattr(llama_cpp, "_archive_and_recall", archive_and_recall)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (sticky, True, manual)
+    )
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: reserve)
+    if manual:
+        from core.inference import checkpoint
+
+        # No carried-forward block, so the replay leaves the prompt smaller than it was.
+        monkeypatch.setattr(checkpoint, "MAX_TOKENS", 0)
+
+    def exchange(name, prefix, text):
+        return tools.build_synthetic_search_exchange(
+            tool_name = name,
+            call_prefix = prefix,
+            status_label = name,
+            query = "Summarize the document",
+            text = text,
+            sources = None,
+        )
+
+    def inject(
+        messages,
+        scope,
+        *,
+        whole_document_only = False,
+    ):
+        if not scope["whole_doc"]:
+            return None
+        if whole_document_only:
+            assert not any(
+                "ancient" in str(message.get("content"))
+                for message in messages
+                if message["role"] != "system"
+            )
+            assert not any(message.get("content") == "Partial passage" for message in messages)
+            text = complete
+        elif tool_choice is not None:
+            return None
+        else:
+            text = "Partial passage"
+        return {
+            **exchange("search_knowledge_base", "rag_auto_", text),
+            "whole_document": whole_document_only,
+        }
+
+    monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    audio_part = [{"type": "input_audio", "input_audio": {"data": "", "format": "wav"}}] * audio
+    mcp = exchange(tools.MCP_TOOL_SEARCH_NAME, "mcp_auto_", "Matching MCP tools")
+    catalog = [
+        {"type": "function", "function": {"name": name}}
+        for name in ["search_knowledge_base", tools.MCP_TOOL_SEARCH_NAME]
+    ]
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "ancient " * (5 if manual else 250)},
+                {"role": "assistant", "content": "Prior answer"},
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "Summarize the document"}, *audio_part],
+                },
+            ],
+            tools = catalog,
+            mcp_match_exchange = {**mcp, "names": []},
+            context_overflow = "truncate_oldest",
+            context_policy = policy,
+            compaction_headroom_ratio = 0.25,
+            thread_id = "t1" if policy == "rolling" else "t2",
+            max_tokens = 80,
+            max_tool_iterations = 2,
+            tool_choice = tool_choice,
+            rag_scope = {"thread_id": "t1", "context_length": 1000, "whole_doc": whole_doc},
+        )
+    )
+
+    sent = [m.get("content") for m in payloads[0]["messages"] if m["role"] == "tool"]
+    expected = [expected_passage] if expected_passage else []
+    if not isinstance(tool_choice, dict):
+        expected.append("Matching MCP tools")
+    assert sent == expected
+    assert payloads[0]["tool_choice"] == ("required" if isinstance(tool_choice, dict) else "auto")
+    assert [e["result"] for e in events if e["type"] == "tool_end"] == sent
+    truncation = next(e for e in events if e["type"] == "context_truncated")
+    assert truncation["fits"] and truncation["dropped_messages"] == 2
+    sent_size = sum(len(str(m.get("content", ""))) for m in payloads[0]["messages"])
+    if not audio:
+        # The fit's count leaves the transcript link out, as before.
+        assert truncation["prompt_tokens_after"] == sent_size - len(link)
+    from core.inference.context_window import prompt_budget, retrieval_budget
+
+    prompt = truncation["prompt_tokens_after"]
+    recall = retrieval_budget(1000, 80, prompt, reply_returns = True)
+    if expected_passage == complete:
+        target = prompt_budget(1000, 80)
+        ceiling = min(target - int(target * 0.25), truncation["prompt_tokens_before"])
+        recall = min(recall, ceiling - sent_size)
+    assert recall_budgets[0] == recall
+    if isinstance(tool_choice, dict):
+        assert [t["function"]["name"] for t in payloads[0]["tools"]] == ["search_knowledge_base"]
+    assert bool(truncation.get("checkpoint_started")) is (policy == "checkpoint" and not sticky)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "saved",
+        "last_call",
+        "threadless",
+        "degraded",
+        "current_turn_only",
+        "cap",
+        "batch",
+        "image_batch",
+        "noop_batch",
+    ],
+)
+def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypatch, case):
+    from core.inference import tools
+
+    url = "https://example.com/roadmap"
+    fact = "The confirmed release date is June 18."
+    page = (
+        "".join(f"Milestone {i} lists its owner, reviewers and rollout. " for i in range(300))
+        if case in ("batch", "image_batch", "noop_batch")
+        else "The roadmap lists the work remaining, the reviewers, and the rollout. " * 20
+    ) + fact
+    reads = []
+
+    def download_page(url, **_kwargs):
+        reads.append(url)
+        return "text", url, page
+
+    backend, payloads = _backend_and_payloads(
+        monkeypatch,
+        [
+            [
+                *(
+                    [_tool_call_sse("mcp__d__screenshot", {"step": 1}, "shot")]
+                    if case == "image_batch"
+                    else [_tool_call_sse("python", {"code": "print(1)"}, "off")]
+                    if case == "noop_batch"
+                    else []
+                ),
+                _tool_call_sse(
+                    "web_search",
+                    {"url": url},
+                    "read",
+                    index = int(case in ("image_batch", "noop_batch")),
+                ),
+                *(
+                    [_tool_call_sse("web_search", {"url": url + "/notes"}, "read2", index = 1)]
+                    if case == "batch"
+                    else []
+                ),
+                _done(),
+            ],
+            [_sse({"content": "Done."}), _done()],
+        ],
+    )
+    backend._effective_context_length = 8192
+    tool_specs = [_web_search_tool()]
+    if case == "image_batch":
+        backend._is_vision = backend._mmproj_accepts_image = True
+        monkeypatch.setattr(llama_cpp, "_mcp_image_tokens", lambda _backend: 300)
+        real_execute = tools.execute_tool
+        monkeypatch.setattr(
+            tools,
+            "execute_tool",
+            lambda name, arguments, **kw: _mcp_image_result()
+            if name.startswith("mcp__")
+            else real_execute(name, arguments, **kw),
+        )
+        tool_specs.append({"type": "function", "function": {"name": "mcp__d__screenshot"}})
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            (len(str(message.get("content", ""))) + 3) // 4 for message in messages
+        ),
+    )
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: 8192)
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda _: None)
+    monkeypatch.setattr(tools, "_download_page", download_page)
+    monkeypatch.setattr(
+        llama_cpp, "_can_reset_epoch", lambda thread_id, *_a, **_kw: bool(thread_id)
+    )
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: case == "degraded")
+    monkeypatch.setattr(
+        llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (0, True, False)
+    )
+    monkeypatch.setattr(llama_cpp, "_keeps_compaction_boundary", lambda thread_id: bool(thread_id))
+    monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: 0)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    if case == "cap":
+        monkeypatch.setattr(tools, "_MAX_OUTPUT_CHARS", 300)
+    request = "Read the roadmap and confirm the release date."
+    if case == "current_turn_only":
+        messages = [{"role": "user", "content": "Project notes " * 1700 + request}]
+    else:
+        messages = [
+            {
+                "role": "user",
+                "content": "Old project notes "
+                * {"batch": 1254, "image_batch": 1000, "noop_batch": 1000}.get(case, 1210),
+            },
+            {"role": "assistant", "content": "Earlier project summary " * 80},
+            {"role": "user", "content": request},
+        ]
+    events = _run_tool_loop(
+        backend,
+        messages,
+        tool_specs,
+        max_tool_iterations = 1 if case == "last_call" else 2,
+        permission_mode = "off",
+        context_overflow = "truncate_oldest",
+        context_policy = "checkpoint",
+        thread_id = None if case == "threadless" else "roadmap",
+    )
+    assert payloads[0]["messages"][0]["content"] == messages[0]["content"]
+    delivered = [
+        message["content"] for message in payloads[1]["messages"] if message["role"] == "tool"
+    ]
+    if case == "batch":
+        assert reads == [url, url + "/notes"]
+        assert len(delivered) == 2
+        return
+    if case in ("image_batch", "noop_batch"):
+        assert reads == [url]
+        assert delivered and delivered[-1].startswith(page[:200])
+        return
+    assert reads == [url]
+    tool_results = [event["result"] for event in events if event["type"] == "tool_end"]
+    if case == "last_call":
+        assert tool_results[0] == page
+        assert page in delivered[0]
+        assert any(event.get("dropped_messages") for event in events)
+    else:
+        assert tool_results == delivered
+    if case == "saved":
+        assert delivered == [page]
+        assert any(event.get("checkpoint_started") for event in events)
+    elif case == "cap":
+        assert delivered[0].startswith(page[:200])
+        assert "truncated to 300 chars" in delivered[0]
+    elif case != "last_call":
+        assert len(delivered) == 1 and fact not in delivered[0]
+        assert not any(event.get("checkpoint_started") for event in events)
+
+
+def test_saved_gguf_followup_keeps_the_latest_plain_reply_when_context_compacts(monkeypatch):
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    backend._effective_context_length = 1200
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            len(str(message.get("content", ""))) for message in messages
+        ),
+    )
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_kw: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Old planning notes. " * 100},
+                {"role": "assistant", "content": "Noted."},
+                *previous,
+                followup,
+            ],
+            tools = [],
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+            thread_id = "saved-plain-followup",
+            max_tokens = 100,
+        )
+    )
+
+    assert any(event.get("checkpoint_started") for event in events)
+    assert [message["content"] for message in payloads[0]["messages"][-3:]] == [
+        message["content"] for message in [*previous, followup]
+    ]
+
+
+@pytest.mark.parametrize("max_tool_iterations", [1, 0])
+def test_a_context_shrinking_respawn_keeps_the_latest_plain_reply(monkeypatch, max_tool_iterations):
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [httpx.ConnectError("server is down"), [_sse({"content": "OK"}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = 4096
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: sum(
+            len(str(message.get("content", ""))) for message in messages
+        ),
+    )
+
+    def fake_respawn():
+        backend._effective_context_length = 1200
+        return True
+
+    monkeypatch.setattr(backend, "_respawn_if_dead", fake_respawn)
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_kw: True)
+    monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
+    monkeypatch.setattr(
+        llama_cpp,
+        "_archive_and_recall",
+        lambda messages, *_a, **_kw: dict(conversation = messages, counts = {}, recalled = False),
+    )
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Old planning notes. " * 100},
+                {"role": "assistant", "content": "Noted."},
+                *previous,
+                followup,
+            ],
+            tools = [{"type": "function", "function": {"name": "python"}}],
+            max_tool_iterations = max_tool_iterations,
+            context_overflow = "truncate_oldest",
+            context_policy = "checkpoint",
+            thread_id = f"respawn-plain-followup-{max_tool_iterations}",
+            max_tokens = 100,
+        )
+    )
+
+    assert len(payloads) == 2 and len(payloads[0]["messages"]) == 6
+    assert any(event.get("checkpoint_started") for event in events)
+    assert [message["content"] for message in payloads[1]["messages"][-3:]] == [
+        message["content"] for message in [*previous, followup]
+    ]

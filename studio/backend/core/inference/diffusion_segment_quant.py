@@ -35,9 +35,7 @@ _MIN_CAPABILITY = {PRECISION_FP8: (8, 9), PRECISION_INT8: (8, 0)}
 
 # ── what is quantized ──────────────────────────────────────────────────────────────────────────────────────────────
 SEGMENTER_QUANT_FAMILY = "sam3"
-# The diffusion runtime's DEFAULT_MIN_LINEAR_FEATURES. Every DETR encoder / decoder, geometry, mask-decoder and
-# scoring Linear in SAM 3 is 256 wide, so this leaves all of them bf16; the ViT (1024 / 4736) and the CLIP text
-# encoder (1024 / 4096) are what gets quantized.
+# Keeps SAM 3's 256-wide DETR and mask Linears in bf16; only the ViT and CLIP text encoder quantize.
 SEGMENTER_MIN_FEATURES = 512
 SEGMENTER_CONVROT_GROUP = 256
 
@@ -51,11 +49,7 @@ def artifact_tag(scheme: str, rotated: bool = False) -> str:
     return scheme + ("-convrot" if rotated else "")
 
 
-# Name tokens left in bf16 on top of the size rule, per file. The sensitivity scan (one group quantized at a time,
-# 53 prompts) put the error in the first ViT blocks for every scheme (the text encoder, its projection and the late
-# ViT blocks cost a fraction of it; the 256-wide DETR / mask / scoring Linears, already bf16 by the size rule, cost as
-# much as a whole ViT half for 4% of the bytes). Each file keeps the smallest set of early blocks that brought it
-# inside the gate tolerance (or, for fp8, closest to it).
+# ViT blocks kept bf16 per file: smallest set inside the gate tolerance (fp8: closest).
 SEGMENTER_EXCLUDE_TOKENS: dict[str, tuple[str, ...]] = {
     "fp8": _first_vision_blocks(8),
     "int8": _first_vision_blocks(4),
@@ -82,8 +76,7 @@ def segmenter_filter_fn(
     select: Any = None,
     min_features: int = SEGMENTER_MIN_FEATURES,
 ) -> Any:
-    """The torchao ``quantize_`` filter for ``scheme``: the diffusion runtime's filter with SAM's exclusions.
-    ``select(fqn)`` narrows it further (the sensitivity scan quantizes one group at a time)."""
+    """Diffusion torchao filter for ``scheme`` plus SAM exclusions; ``select`` narrows it."""
     from .diffusion_transformer_quant import (
         _REQUIRE_BF16_SCHEMES,
         divisible_for_scheme,
@@ -112,10 +105,9 @@ def quantize_segmenter_(
     select: Any = None,
     min_features: int = SEGMENTER_MIN_FEATURES,
 ) -> dict:
-    """Quantize ``model`` (a dense bf16 Sam3Model) in place with the Studio runtime config; with ``convrot_group``,
-    rotate every selected Linear whose input width the group divides first. Returns the metadata fragment to record
-    (exclusions, filter facts, and the rotation contract when rotated). ``select`` / ``min_features`` exist for the
-    sensitivity scan; artifacts use the defaults, which the loader checks."""
+    """Quantizes in place; with convrot_group, rotates each selected Linear whose input width the
+    group divides first; select and min_features are for the sensitivity scan only; artifacts use
+    the defaults the loader checks."""
     from torchao.quantization import quantize_
 
     from .diffusion_transformer_quant import _REQUIRE_BF16_SCHEMES, _make_quant_config
@@ -171,9 +163,7 @@ def write_prequant_file(
     base_model_id: str,
     source_revision: Optional[str] = None,
 ) -> dict:
-    """Save a quantized Sam3Model (``quantize_segmenter_``'s output and fragment) as a segmenter prequant artifact:
-    the diffusion prequant safetensors container, v2 when a rotation is baked, with the canonical fingerprint.
-    Returns the metadata written."""
+    """Saves a quantized Sam3Model as a prequant artifact; v2 when rotated, with canonical fingerprint."""
     import safetensors
     import torch
     import torchao
@@ -322,9 +312,8 @@ def load_prequantized_segmenter(
     dequantize: bool = False,
     convrot_group: int = SEGMENTER_CONVROT_GROUP,
 ) -> tuple[Any, dict]:
-    """``(Sam3Model, info)`` from a segmenter prequant artifact. On CUDA the weights stay quantized unless
-    ``dequantize``; elsewhere they are dequantized to ``dtype``. Raises on anything wrong with the file (the caller
-    falls back to bf16)."""
+    """Loads a prequant artifact; on CUDA the weights stay quantized unless dequantize, and a bad
+    file raises so the caller uses bf16."""
     from .diffusion_convrot import apply_activation_rotation
     from .diffusion_prequant import _pin_kernel_preference, _verify_packed_fingerprint
     from .prequant_safetensors import load_prequant_safetensors
@@ -425,8 +414,7 @@ def unsupported_reason(
         return "quantized kernels run on CUDA only"
     from core._torchao_stub import is_stubbed, torch_is_rocm
 
-    # ROCm reports gfx versions through the CUDA capability API and these dynamic INT8 / FP8 paths are NVIDIA-only
-    # (diffusion_transformer_quant.dense_transformer_supported refuses ROCm for the same reason).
+    # ROCm reports gfx via the CUDA capability API; dynamic INT8/FP8 paths are NVIDIA-only.
     if torch_is_rocm():
         return "quantized kernels run on NVIDIA CUDA only (ROCm build)"
     if is_stubbed("torchao"):
@@ -457,9 +445,8 @@ def resolve_precision(
     available: tuple[str, ...] = QUANT_PRECISIONS,
     memory_tight: bool = False,
 ) -> tuple[str, str]:
-    """``(precision, why)`` for a run on ``device``. ``available`` is the quantized arms the variant ships (and, at
-    load, has on disk). bf16 when asked for, when nothing quantized can run here, when auto has no gated arm, or for
-    auto on CUDA unless ``memory_tight``. An explicit fp8 / int8 is honoured either way."""
+    """(precision, why) on ``device`` from ``available``: bf16 if asked or nothing quantized runs;
+    auto: bf16 with no gated arm or on CUDA unless memory_tight; explicit fp8/int8 honoured."""
     requested = requested_precision()
     if requested == PRECISION_BF16:
         return PRECISION_BF16, f"{ENV_PRECISION}=bf16"

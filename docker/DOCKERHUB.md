@@ -135,10 +135,13 @@ Turing has no bfloat16; Unsloth falls back to float16 there. These images are CU
 | `UNSLOTH_ALLOW_CPU=1` | Allow starting without a GPU (`latest` already does). Dropped when a GPU is visible, where it would turn off Unsloth's training patches. |
 | `UNSLOTH_STUDIO_SECURE=1` | Serve Unsloth Studio over a Cloudflare HTTPS link only, bound to loopback inside the container so no raw port is published. Fails closed if the tunnel does not come up. |
 | `UNSLOTH_STUDIO_CLOUDFLARE=1` | The same HTTPS link, with the local port still served. Not valid together with `UNSLOTH_STUDIO_SECURE=1`. |
+| `UNSLOTH_STUDIO_SSL_CERTFILE` | Serve Studio over HTTPS with this PEM certificate (full chain), a path inside the container (mount it). Needs `UNSLOTH_STUDIO_SSL_KEYFILE`; not valid with `UNSLOTH_STUDIO_SECURE=1` or `UNSLOTH_STUDIO_CLOUDFLARE=1`. |
+| `UNSLOTH_STUDIO_SSL_KEYFILE` | The PEM private key for `UNSLOTH_STUDIO_SSL_CERTFILE`. |
 | `UNSLOTH_JUPYTER_CLOUDFLARE=1` | Publish JupyterLab through a Cloudflare quick tunnel and print the URL. |
 | `UNSLOTH_SKIP_NOTEBOOK_REFRESH=1` | Do not refresh the notebooks from GitHub on start; the copy baked into the image is still used. |
 | `UNSLOTH_SKIP_NOTEBOOK_SYNC=1` | Do not set up the notebooks at all: nothing is created at `/workspace/unsloth-notebooks` or `/workspace/Unsloth Notebooks`. |
 | `HF_TOKEN`, `WANDB_API_KEY` | Forwarded to Hugging Face and Weights and Biases. |
+| `UNSLOTH_RAG_SOURCE_FOLDERS` | JSON array of folders inside the container, such as `'["/workspace/host/docs"]'`, that the Unsloth Studio owner can link as project or knowledge base sources from the browser. Unset: none. |
 | `UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S` | How long a training run gets to save a checkpoint when the container stops. Default `120`, and capped by `UNSLOTH_STUDIO_TRAINING_STOP_TIMEOUT_S` (default `600`). |
 
 On a CPU-only host a non-login `docker exec` is built from the image, not the container's first process, so `docker exec <c> python -c "import unsloth"` still asks for a GPU. Use `bash -lc '...'` or pass `-e UNSLOTH_ALLOW_CPU=1`.

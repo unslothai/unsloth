@@ -213,6 +213,44 @@ def test_generate_stream_resolves_an_unset_budget(monkeypatch):
     assert model.calls[0]["max_new_tokens"] == _WINDOW - _PROMPT_LEN
 
 
+def _run_prompt(
+    monkeypatch,
+    prompt,
+    begin_suppress = None,
+):
+    backend, model = _streaming_backend(monkeypatch)
+    model.generation_config = SimpleNamespace(begin_suppress_tokens = begin_suppress)
+    info = backend.models[backend.active_model_name]
+    info["chat_turn_end_eos_ids"] = [1, 50, 106]
+    info["tokenizer"].convert_tokens_to_ids = {"<|tool_response>": 50}.get
+    list(backend.generate_stream(prompt, temperature = 0.0, repetition_penalty = 1.0))
+    return model.calls[0]
+
+
+def test_generate_stream_blocks_a_second_handoff_after_a_tool_result(monkeypatch):
+    call = _run_prompt(monkeypatch, "response:f{}<tool_response|>")
+
+    assert call["eos_token_id"] == [1, 50, 106]
+    assert call["begin_suppress_tokens"] == [50]
+
+
+def test_generate_stream_keeps_the_checkpoints_own_first_token_suppression(monkeypatch):
+    # The explicit kwarg replaces the checkpoint's list, so it has to carry it.
+    call = _run_prompt(monkeypatch, "response:f{}<tool_response|>", begin_suppress = [7])
+    assert call["begin_suppress_tokens"] == [7, 50]
+
+    # No kwarg elsewhere: generate() applies the checkpoint's list itself.
+    other = _run_prompt(monkeypatch, "<|turn>model\n", begin_suppress = [7])
+    assert "begin_suppress_tokens" not in other
+
+
+def test_generate_stream_leaves_other_turns_free_to_hand_off(monkeypatch):
+    call = _run_prompt(monkeypatch, "<|turn>user\nhi<turn|>\n<|turn>model\n")
+
+    assert call["eos_token_id"] == [1, 50, 106]
+    assert "begin_suppress_tokens" not in call
+
+
 def test_generate_stream_passes_a_fitting_budget_through(monkeypatch):
     backend, model = _streaming_backend(monkeypatch)
 
@@ -354,6 +392,34 @@ def test_the_audio_input_path_resolves_an_unset_budget(monkeypatch):
 
     assert model.calls, "generate was never reached"
     assert model.calls[0]["max_new_tokens"] == _WINDOW - _PROMPT_LEN
+
+
+def test_the_audio_input_path_stops_when_cancelled(monkeypatch):
+    import threading
+
+    backend, model = _audio_backend(monkeypatch)
+    cancel = threading.Event()
+    list(
+        backend.generate_audio_input_response(
+            [{"role": "user", "content": "hi"}],
+            "",
+            object(),
+            0.0,
+            1.0,
+            0,
+            0.0,
+            8,
+            1.0,
+            cancel_event = cancel,
+        )
+    )
+
+    # The stream's own finally sets the event, so clear it to see the criteria follow it.
+    criteria = model.calls[0]["stopping_criteria"]
+    cancel.clear()
+    assert not any(c(None, None) for c in criteria)
+    cancel.set()
+    assert any(c(None, None) for c in criteria)
 
 
 def _rendered_audio_messages(

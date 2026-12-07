@@ -92,6 +92,12 @@ const MUTE_SCRIPT: &str = r#"((muted) => {
   window[key](muted);
 })"#;
 
+/// Pages are child webviews too, so they type the same stray key text (mac-stray-key-text.ts).
+#[cfg(target_os = "macos")]
+const STRAY_KEY_TEXT_SCRIPT: &str = r#"window.addEventListener("beforeinput", (event) => {
+  if (event.inputType === "insertText" && /^[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+$/.test(event.data ?? "")) event.preventDefault();
+}, true);"#;
+
 /// Pages get every plugin's init script too, but their commands are refused there (opener eats `_blank`
 /// clicks, dialog/notification stub `alert`/`confirm`/`Notification`); `PAGE_RESTORE_SCRIPT` undoes them.
 const PAGE_GUARD_SCRIPT: &str = r#"(() => {
@@ -116,6 +122,23 @@ const PAGE_GUARD_SCRIPT: &str = r#"(() => {
 })();"#;
 
 const PAGE_RESTORE_SCRIPT: &str = "window.__unslothPageGuard?.();";
+
+/// Studio's scrollbar in pages; first in the document, so a page's own scrollbar styles win.
+const PAGE_SCROLLBAR_SCRIPT: &str = r#"(() => {
+  const css = "::-webkit-scrollbar{width:8px;height:8px;background:transparent}"
+    + "::-webkit-scrollbar-track,::-webkit-scrollbar-track-piece,::-webkit-scrollbar-corner{background:transparent;border:none;box-shadow:none}"
+    + "::-webkit-scrollbar-thumb{background:rgb(99 99 99 / 0.54);border-radius:9999px;border:none;box-shadow:none}"
+    + "::-webkit-scrollbar-button{display:none;width:0;height:0}";
+  const add = () => {
+    const root = document.documentElement;
+    if (!root) return false;
+    const style = document.createElement("style");
+    style.textContent = css;
+    root.prepend(style);
+    return true;
+  };
+  if (!add()) new MutationObserver((_, seen) => add() && seen.disconnect()).observe(document, { childList: true });
+})();"#;
 
 /// Registered before the opener, dialog and notification plugins (`PAGE_GUARD_SCRIPT`).
 pub fn page_guard_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
@@ -349,6 +372,14 @@ const ASSIGNED_PORTS: u16 = 32768;
 
 const STUDIO_ADDRESS: &str = "this address is Unsloth's own";
 
+pub(crate) fn is_private_lan_literal<S>(host: &url::Host<S>) -> bool {
+    match host {
+        url::Host::Ipv4(ip) => ip.is_private(),
+        url::Host::Ipv6(ip) => ip.is_unique_local(),
+        url::Host::Domain(_) => false,
+    }
+}
+
 fn loopback_origin(url: &Url) -> Option<url::Origin> {
     let loopback = match url.host()? {
         url::Host::Domain(name) => name == "localhost",
@@ -358,8 +389,19 @@ fn loopback_origin(url: &Url) -> Option<url::Origin> {
     (loopback && matches!(url.scheme(), "http" | "https")).then(|| url.origin())
 }
 
+fn grantable_origin(url: &Url) -> Option<url::Origin> {
+    if matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host().is_some_and(|host| is_private_lan_literal(&host))
+    {
+        return Some(url.origin());
+    }
+    loopback_origin(url)
+}
+
 fn local_origin(url: &Url, own: &[u16]) -> Result<Option<url::Origin>, String> {
-    let Some(origin) = loopback_origin(url) else {
+    let Some(origin) = grantable_origin(url) else {
         return Ok(None);
     };
     let port = url.port_or_known_default();
@@ -393,6 +435,11 @@ fn grant_local(
     label_for(tab_id)?;
     let url = Url::parse(raw.trim()).map_err(|_| "not a URL".to_string())?;
     let origin = local_origin(&url, own)?.ok_or("not a local address")?;
+    if let url::Origin::Tuple(_, host, _) = &origin {
+        if is_private_lan_literal(host) && !crate::browser_proxy::remote_lan_host(host) {
+            return Err("Use a localhost address for a site on this computer.".into());
+        }
+    }
     views
         .inner
         .lock()
@@ -497,6 +544,10 @@ const BLOCKED_HOST_PREFIXES: &[&str] = &[
     r"localhost[:/]",
     r"[^/@]*\.localhost[:/]",
     r"[^/@]*\.local[:/]",
+    // A trailing dot is the same name to the resolver.
+    r"localhost\.[:/]",
+    r"[^/@]*\.localhost\.[:/]",
+    r"[^/@]*\.local\.[:/]",
     r"127\.",
     r"0\.",
     r"10\.",
@@ -519,6 +570,11 @@ fn content_rules_json(local: Option<&url::Origin>) -> String {
     for prefix in BLOCKED_HOST_PREFIXES {
         filters.push(format!("^[a-z]+://{prefix}"));
         filters.push(format!("^[a-z]+://[^/@]*@{prefix}"));
+    }
+    if matches!(local, Some(url::Origin::Tuple(_, host, _)) if is_private_lan_literal(host)) {
+        // WebKit can bypass the proxy for local requests: block all web subresources before the exception below.
+        filters.push("^https?://".into());
+        filters.push("^wss?://".into());
     }
     for scheme in ["tauri", "ipc", "asset", "file"] {
         filters.push(format!("^{scheme}:"));
@@ -1002,8 +1058,115 @@ fn page_user_agent() -> Option<String> {
 /// request on macOS without a prompt, so any page could open the microphone the app holds for
 /// dictation. `Default` is WebKit's own per-site prompt there and the platform default elsewhere
 /// (WebView2's prompt, WebKitGTK's deny), so only the silent grant goes away.
-fn page_permission(_kind: PermissionKind) -> PermissionResponse {
-    PermissionResponse::Default
+/// The user's camera and microphone settings can only turn that prompt into a refusal: nothing
+/// here returns `Allow`.
+fn page_permission(
+    rules: &CaptureRules,
+    page: Option<&Url>,
+    kind: PermissionKind,
+) -> PermissionResponse {
+    let site = page
+        .and_then(capture_origin)
+        .and_then(|origin| rules.sites.get(&origin));
+    let rule = match kind {
+        PermissionKind::Camera => site.map_or(rules.camera, |site| site.camera),
+        PermissionKind::Microphone => site.map_or(rules.microphone, |site| site.microphone),
+        _ => CaptureRule::Ask,
+    };
+    match rule {
+        CaptureRule::Ask => PermissionResponse::Default,
+        CaptureRule::Block => PermissionResponse::Deny,
+    }
+}
+
+const MAX_CAPTURE_SITES: usize = 500;
+const MAX_CAPTURE_ORIGIN_LEN: usize = 300;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureRule {
+    #[default]
+    Ask,
+    Block,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct CaptureSiteRule {
+    camera: CaptureRule,
+    microphone: CaptureRule,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CaptureRules {
+    camera: CaptureRule,
+    microphone: CaptureRule,
+    #[serde(default)]
+    sites: HashMap<String, CaptureSiteRule>,
+}
+
+#[derive(Default)]
+pub struct BrowserCaptureRules(Mutex<CaptureRules>);
+
+pub fn new_browser_capture_rules() -> BrowserCaptureRules {
+    BrowserCaptureRules::default()
+}
+
+/// The key site rules are stored and looked up under: `example.com.` is the same site.
+fn capture_origin(url: &Url) -> Option<String> {
+    let origin = crate::webview_permissions::permission_origin(url)?;
+    let Some(host) = url.host_str().and_then(|host| host.strip_suffix('.')) else {
+        return Some(origin);
+    };
+    let mut url = url.clone();
+    url.set_host(Some(host)).ok()?;
+    crate::webview_permissions::permission_origin(&url)
+}
+
+fn checked_capture_rules(rules: CaptureRules) -> Result<CaptureRules, String> {
+    if rules.sites.len() > MAX_CAPTURE_SITES {
+        return Err("too many site rules".into());
+    }
+    let mut sites = HashMap::with_capacity(rules.sites.len());
+    for (site, rule) in rules.sites {
+        let origin = (site.len() <= MAX_CAPTURE_ORIGIN_LEN)
+            .then(|| Url::parse(&site).ok())
+            .flatten()
+            .as_ref()
+            .and_then(capture_origin)
+            .ok_or("site rules need an http(s) origin")?;
+        sites.insert(origin, rule);
+    }
+    Ok(CaptureRules { sites, ..rules })
+}
+
+fn page_permission_for<R: Runtime>(
+    webview: &Webview<R>,
+    kind: PermissionKind,
+) -> PermissionResponse {
+    let Some(state) = webview.try_state::<BrowserCaptureRules>() else {
+        return PermissionResponse::Default;
+    };
+    let page = webview.url().ok();
+    let rules = state
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    page_permission(&rules, page.as_ref(), kind)
+}
+
+#[tauri::command]
+pub fn browser_capture_rules_set<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, BrowserCaptureRules>,
+    rules: CaptureRules,
+) -> Result<(), String> {
+    require_main(&webview)?;
+    let rules = checked_capture_rules(rules)?;
+    *state
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = rules;
+    Ok(())
 }
 
 /// Pages' own profile, proxied via `browser_proxy` (macOS: set on first load). Every
@@ -1013,7 +1176,8 @@ fn with_page_profile<R: Runtime>(
     app: &AppHandle<R>,
     local: Option<&LocalPage>,
 ) -> Result<WebviewBuilder<R>, String> {
-    let builder = builder.on_permission_request(|_, kind| page_permission(kind));
+    let builder =
+        builder.on_permission_request(|webview, kind| page_permission_for(&webview, kind));
     let proxy = match local {
         Some(local) => local.proxy.address,
         None => crate::browser_proxy::address()?,
@@ -1321,7 +1485,7 @@ async fn create_view<R: Runtime>(
     let label = label_for(tab_id)?;
     let tab = tab_id.to_string();
 
-    let origin = loopback_origin(&url);
+    let origin = grantable_origin(&url);
     let local = origin
         .clone()
         .map(|origin| -> Result<LocalPage, String> {
@@ -1463,9 +1627,12 @@ async fn create_view<R: Runtime>(
             _ => false,
         })
         .initialization_script(PAGE_RESTORE_SCRIPT)
+        .initialization_script(PAGE_SCROLLBAR_SCRIPT)
         .zoom_hotkeys_enabled(false)
         .devtools(cfg!(debug_assertions))
         .focused(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder.initialization_script_for_all_frames(STRAY_KEY_TEXT_SCRIPT);
     let builder = with_page_profile(builder, &app, local.as_ref())?;
 
     let (position, size) = logical_rect(caller, bounds);
@@ -1493,6 +1660,8 @@ async fn create_view<R: Runtime>(
     {
         let _ = apply_mute(&webview, true);
     }
+    #[cfg(windows)]
+    keep_blocks_unsaved(&webview);
     #[cfg(windows)]
     if let Some(origin) = origin {
         if let Err(error) = protect_local_frames(&webview, origin).await {
@@ -1523,6 +1692,61 @@ async fn create_view<R: Runtime>(
         );
     start_url_poll(&app);
     Ok(webview)
+}
+
+/// WebView2 saves a denial and stops asking, so a Block would outlast its rule: mark it unsaved.
+#[cfg(windows)]
+fn keep_blocks_unsaved<R: Runtime>(page: &Webview<R>) {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2PermissionRequestedEventArgs3, COREWEBVIEW2_PERMISSION_KIND,
+            COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        },
+        PermissionRequestedEventHandler,
+    };
+    use windows_core::Interface;
+    let app = page.app_handle().clone();
+    let label = page.label().to_string();
+    let hooked = page.with_webview(move |platform| {
+        let result = (|| -> windows_core::Result<()> {
+            let view = unsafe { platform.controller().CoreWebView2()? };
+            let mut token = 0;
+            unsafe {
+                view.add_PermissionRequested(
+                    &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                        args.PermissionKind(&mut kind)?;
+                        let kind = if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+                            PermissionKind::Camera
+                        } else if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                            PermissionKind::Microphone
+                        } else {
+                            return Ok(());
+                        };
+                        let blocked = app.get_webview(&label).is_some_and(|page| {
+                            matches!(page_permission_for(&page, kind), PermissionResponse::Deny)
+                        });
+                        if blocked {
+                            if let Ok(request) =
+                                args.cast::<ICoreWebView2PermissionRequestedEventArgs3>()
+                            {
+                                let _ = request.SetSavesInProfile(false);
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )
+            }
+        })();
+        if let Err(error) = result {
+            log::warn!("Could not keep blocked capture requests unsaved: {error}");
+        }
+    });
+    if let Err(error) = hooked {
+        log::warn!("Could not keep blocked capture requests unsaved: {error}");
+    }
 }
 
 // Wry's Windows navigation callback covers only the top document, so frames are filtered here.
@@ -1979,7 +2203,7 @@ pub async fn browser_view_navigate<R: Runtime>(
     let views = webview.state::<BrowserViews>();
     let url = parse_page_url(&views, &tab_id, &url, &own_ports(webview.app_handle()))?;
     let page = view(webview.app_handle(), &tab_id)?;
-    let origin = loopback_origin(&url);
+    let origin = grantable_origin(&url);
     let previous = views
         .inner
         .lock()
@@ -2658,17 +2882,213 @@ fn take_finished(
 mod tests {
     #[test]
     fn page_capture_requests_are_never_granted_silently() {
-        for kind in [
-            PermissionKind::Microphone,
-            PermissionKind::Camera,
-            PermissionKind::DisplayCapture,
-            PermissionKind::Other,
-        ] {
-            assert!(
-                !matches!(page_permission(kind), PermissionResponse::Allow),
-                "{kind:?} must not be granted without asking"
+        let rule_sets = [CaptureRule::Ask, CaptureRule::Block]
+            .into_iter()
+            .flat_map(|default| {
+                [CaptureRule::Ask, CaptureRule::Block].map(|site| capture_rules(default, site))
+            });
+        let pages = [
+            "https://ruled.example/",
+            "https://other.example/",
+            "about:blank",
+        ];
+        for rules in rule_sets {
+            for page in pages.iter().map(|page| Url::parse(page).ok()).chain([None]) {
+                for kind in [
+                    PermissionKind::Microphone,
+                    PermissionKind::Camera,
+                    PermissionKind::DisplayCapture,
+                    PermissionKind::Other,
+                ] {
+                    assert!(
+                        !matches!(
+                            page_permission(&rules, page.as_ref(), kind),
+                            PermissionResponse::Allow
+                        ),
+                        "{kind:?} must not be granted without asking"
+                    );
+                }
+            }
+        }
+    }
+
+    fn capture_rules(default: CaptureRule, site: CaptureRule) -> CaptureRules {
+        let site = CaptureSiteRule {
+            camera: site,
+            microphone: site,
+        };
+        CaptureRules {
+            camera: default,
+            microphone: default,
+            sites: HashMap::from([("https://ruled.example".to_string(), site)]),
+        }
+    }
+
+    fn capture_answer(rules: &CaptureRules, page: &str, kind: PermissionKind) -> &'static str {
+        match page_permission(rules, Url::parse(page).ok().as_ref(), kind) {
+            PermissionResponse::Deny => "deny",
+            PermissionResponse::Default => "default",
+            _ => "other",
+        }
+    }
+
+    #[test]
+    fn capture_site_rule_wins_over_the_default() {
+        let blocked_site = capture_rules(CaptureRule::Ask, CaptureRule::Block);
+        for kind in [PermissionKind::Camera, PermissionKind::Microphone] {
+            assert_eq!(
+                capture_answer(&blocked_site, "https://ruled.example/call", kind),
+                "deny"
+            );
+            assert_eq!(
+                capture_answer(&blocked_site, "https://other.example/", kind),
+                "default"
+            );
+            assert_eq!(
+                capture_answer(&blocked_site, "http://ruled.example/", kind),
+                "default"
+            );
+            assert_eq!(
+                capture_answer(&blocked_site, "https://ruled.example:8443/", kind),
+                "default"
             );
         }
+        let asking_site = capture_rules(CaptureRule::Block, CaptureRule::Ask);
+        for kind in [PermissionKind::Camera, PermissionKind::Microphone] {
+            assert_eq!(
+                capture_answer(&asking_site, "https://ruled.example/", kind),
+                "default"
+            );
+            assert_eq!(
+                capture_answer(&asking_site, "https://other.example/", kind),
+                "deny"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_rules_are_per_kind_and_leave_other_kinds_alone() {
+        let rules: CaptureRules = serde_json::from_str(
+            r#"{"camera":"block","microphone":"ask","sites":{"https://ruled.example":{"camera":"ask","microphone":"block"}}}"#,
+        )
+        .unwrap();
+        let rules = checked_capture_rules(rules).unwrap();
+        assert_eq!(
+            capture_answer(&rules, "https://other.example/", PermissionKind::Camera),
+            "deny"
+        );
+        assert_eq!(
+            capture_answer(&rules, "https://other.example/", PermissionKind::Microphone),
+            "default"
+        );
+        assert_eq!(
+            capture_answer(&rules, "https://ruled.example/", PermissionKind::Camera),
+            "default"
+        );
+        assert_eq!(
+            capture_answer(&rules, "https://ruled.example/", PermissionKind::Microphone),
+            "deny"
+        );
+        let all = capture_rules(CaptureRule::Block, CaptureRule::Block);
+        for kind in [PermissionKind::DisplayCapture, PermissionKind::Other] {
+            assert_eq!(
+                capture_answer(&all, "https://ruled.example/", kind),
+                "default"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_site_lookup_ignores_host_case_and_a_trailing_dot() {
+        let rules = capture_rules(CaptureRule::Ask, CaptureRule::Block);
+        for page in [
+            "https://RULED.Example/",
+            "https://ruled.example./",
+            "https://ruled.example:443/a",
+        ] {
+            assert_eq!(
+                capture_answer(&rules, page, PermissionKind::Camera),
+                "deny",
+                "{page}"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_page_without_an_http_origin_gets_the_default_rule() {
+        let asking = capture_rules(CaptureRule::Ask, CaptureRule::Block);
+        let blocking = capture_rules(CaptureRule::Block, CaptureRule::Ask);
+        for page in [
+            "about:blank",
+            "data:text/html,hi",
+            "file:///tmp/a.html",
+            "not a url",
+        ] {
+            assert_eq!(
+                capture_answer(&asking, page, PermissionKind::Microphone),
+                "default",
+                "{page}"
+            );
+            assert_eq!(
+                capture_answer(&blocking, page, PermissionKind::Microphone),
+                "deny",
+                "{page}"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_rules_from_the_app_are_validated_and_normalized() {
+        let with_site = |site: &str| {
+            let mut rules = CaptureRules::default();
+            rules
+                .sites
+                .insert(site.to_string(), CaptureSiteRule::default());
+            checked_capture_rules(rules)
+        };
+        let kept = with_site("HTTPS://Example.com./path?q=1").unwrap();
+        assert_eq!(
+            kept.sites.keys().collect::<Vec<_>>(),
+            ["https://example.com"]
+        );
+        for bad in [
+            "example.com",
+            "file:///etc/passwd",
+            "about:blank",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert!(with_site(bad).is_err(), "{bad}");
+        }
+        assert!(with_site(&format!(
+            "https://{}.example",
+            "a".repeat(MAX_CAPTURE_ORIGIN_LEN)
+        ))
+        .is_err());
+        let mut many = CaptureRules::default();
+        for index in 0..=MAX_CAPTURE_SITES {
+            many.sites.insert(
+                format!("https://site{index}.example"),
+                CaptureSiteRule::default(),
+            );
+        }
+        assert!(checked_capture_rules(many).is_err());
+        assert!(
+            serde_json::from_str::<CaptureRules>(r#"{"camera":"allow","microphone":"ask"}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_blocked_capture_request_is_not_saved_by_webview2() {
+        let source = include_str!("browser_webview.rs").replace("\r\n", "\n");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        assert!(code.contains("    #[cfg(windows)]\n    keep_blocks_unsaved(&webview);\n"));
+        let start = code.find("fn keep_blocks_unsaved").unwrap();
+        let body = &code[start..start + code[start..].find("\n}\n").unwrap()];
+        assert!(
+            body.contains("PermissionResponse::Deny") && body.contains(".SetSavesInProfile(false)")
+        );
     }
 
     #[test]
@@ -2740,6 +3160,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pages_drop_the_stray_key_text_studio_drops() {
+        let frontend = include_str!("../../frontend/src/lib/mac-stray-key-text.ts");
+        let pattern = frontend
+            .lines()
+            .find_map(|line| line.strip_prefix("const STRAY_KEY_TEXT = "))
+            .unwrap()
+            .trim_end_matches(';');
+        assert!(STRAY_KEY_TEXT_SCRIPT.contains(&format!("{pattern}.test(")));
+        assert!(STRAY_KEY_TEXT_SCRIPT.contains(r#"addEventListener("beforeinput""#));
+        assert!(STRAY_KEY_TEXT_SCRIPT.ends_with("}, true);"));
+        let source = include_str!("browser_webview.rs").replace("\r\n", "\n");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let restore = code
+            .find(".initialization_script(PAGE_RESTORE_SCRIPT)")
+            .unwrap();
+        let guard = code
+            .find(".initialization_script_for_all_frames(STRAY_KEY_TEXT_SCRIPT)")
+            .expect("page webviews must drop stray key text in every frame");
+        assert!(
+            guard > restore,
+            "PAGE_RESTORE_SCRIPT would remove the listener"
+        );
+    }
+
+    #[test]
+    fn pages_get_the_studio_scrollbar_first_in_the_document() {
+        let source = include_str!("browser_webview.rs").replace("\r\n", "\n");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        assert!(code.contains(".initialization_script(PAGE_SCROLLBAR_SCRIPT)"));
+        assert!(PAGE_SCROLLBAR_SCRIPT.contains("root.prepend(style)"));
+        assert!(PAGE_SCROLLBAR_SCRIPT.contains("border-radius:9999px"));
+        let studio = include_str!("../../frontend/src/index.css");
+        assert!(studio.contains("::-webkit-scrollbar {\n\twidth: 8px;"));
+    }
 
     #[test]
     fn the_internet_mark_keeps_where_not_secrets() {
@@ -2976,6 +3433,31 @@ mod tests {
     }
 
     #[test]
+    fn lan_access_requires_the_matching_tab_and_origin() {
+        for host in ["10.32.1.8", "172.16.1.8", "192.168.1.20", "[fd00::20]"] {
+            let views = new_browser_views();
+            let site = format!("http://{host}:8080");
+            assert!(parse_page_url(&views, "a", &site, &[]).is_err());
+            grant_local(&views, "a", &site, &[]).unwrap();
+            assert!(parse_page_url(&views, "a", &format!("{site}/dashboard"), &[]).is_ok());
+            assert!(parse_page_url(&views, "b", &site, &[]).is_err());
+            for other in [
+                format!("https://{host}:8080/"),
+                format!("http://{host}:8081/"),
+                "http://192.168.1.21:8080/".into(),
+            ] {
+                assert!(parse_page_url(&views, "a", &other, &[]).is_err());
+                assert!(!local_navigation_allowed(
+                    &Url::parse(&other).unwrap(),
+                    &Url::parse(&site).unwrap().origin(),
+                ));
+            }
+            assert!(parse_page_url(&views, "a", "https://example.org/", &[]).is_ok());
+            assert!(parse_page_url(&views, "a", &site, &[]).is_err());
+        }
+    }
+
+    #[test]
     fn opening_a_public_page_ends_the_tabs_local_grant() {
         let views = new_browser_views();
         grant_local(&views, "a", "http://localhost:17860", &[]).unwrap();
@@ -3001,7 +3483,7 @@ mod tests {
     }
 
     #[test]
-    fn studio_and_non_loopback_addresses_are_never_granted() {
+    fn studio_and_non_grantable_addresses_are_never_granted() {
         let views = new_browser_views();
         for url in [
             "http://localhost:8888/",
@@ -3024,7 +3506,9 @@ mod tests {
         }
         for url in [
             "http://localtest.me:3000/",
-            "http://192.168.1.10:3000/",
+            "http://169.254.1.10:3000/",
+            "http://[fe80::1]/",
+            "http://user@192.168.1.10/",
             "http://[::ffff:127.0.0.1]:3000/",
             "http://studio.local:3000/",
             "ws://localhost:3000/",
@@ -3070,6 +3554,31 @@ mod tests {
         }
         for url in ["http://127.0.0.1:17871/", "http://localhost:17870/"] {
             assert!(!excepted("http://127.0.0.1:17870/", url), "{url}");
+        }
+        let lan = "https://192.168.1.20:8443/";
+        assert!(excepted(lan, "https://192.168.1.20:8443/app.js"));
+        assert!(excepted(lan, "wss://192.168.1.20:8443/ws"));
+        assert!(!excepted(lan, "http://192.168.1.20:8443/app.js"));
+        assert!(!excepted(lan, "https://192.168.1.21:8443/app.js"));
+        let blocked = |granted: &str, url: &str| {
+            let origin = Url::parse(granted).unwrap().origin();
+            let rules: serde_json::Value =
+                serde_json::from_str(&content_rules_json(Some(&origin))).unwrap();
+            rules.as_array().unwrap().iter().any(|rule| {
+                rule["action"]["type"] == "block"
+                    && regex::Regex::new(rule["trigger"]["url-filter"].as_str().unwrap())
+                        .unwrap()
+                        .is_match(url)
+            })
+        };
+        for url in [
+            "https://example.com/a.js",
+            "http://example.com/a.js",
+            "wss://example.com/ws",
+            "ws://example.com/ws",
+        ] {
+            assert!(blocked(lan, url), "{url}");
+            assert!(!blocked("http://localhost/", url), "{url}");
         }
         assert!(excepted("http://localhost/", "http://localhost/app.js"));
         assert!(excepted("http://localhost/", "ws://localhost/hmr"));
@@ -3177,6 +3686,9 @@ mod tests {
             "ws://127.0.0.1:8080/",
             "https://user:pw@127.0.0.1/",
             "http://studio.localhost/",
+            "http://localhost.:8888/api/health",
+            "ws://studio.localhost./",
+            "http://printer.local./",
             "http://172.20.0.1/",
             "http://[::1]:8888/",
             "tauri://localhost/index.html",
