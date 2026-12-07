@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
 from core.inference.llama_cpp import LlamaCppBackend
-from core.inference.marco_reasoning import repair_marco_reasoning_stream
 import routes.inference as inference_route
 from .llama_backend_double import FakeLlamaCppBackend
 
@@ -582,6 +581,8 @@ def test_marco_keeps_the_held_answer_when_the_stream_stops_early(monkeypatch, to
 
 
 def test_marco_flushes_the_held_answer_before_a_stream_error():
+    from core.inference.marco_reasoning import repair_marco_reasoning_stream
+
     error = 'data: {"error":{"message":"boom"}}\n'
     frames = [_sse({"reasoning_content": "Plan.\n"}), _sse({"content": "Partial answer"}), error]
     rows = list(repair_marco_reasoning_stream(frames))
