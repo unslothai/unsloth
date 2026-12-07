@@ -263,24 +263,37 @@ def test_vulkan_buffers_count_only_on_cards_known_to_be_discrete():
     assert backend.vulkan_gpu_footprint_gb() is None
 
 
-def test_discrete_ordinals_need_a_read_device_type(monkeypatch):
+_TYPED_ROWS = [
+    {"index": 0, "is_igpu": False, "type_known": True},
+    {"index": 1, "is_igpu": True, "type_known": True},
+    # is_igpu reads False when the type lookup failed: unknown, not discrete.
+    {"index": 2, "is_igpu": False, "type_known": False},
+]
+
+
+def test_discrete_ordinals_need_a_read_device_type():
     from core.inference import llama_cpp
 
-    monkeypatch.setattr(
-        llama_cpp,
-        "_vulkan_probe_last_rows",
-        {
-            "/bin/llama-server": [
-                {"index": 0, "is_igpu": False, "type_known": True},
-                {"index": 1, "is_igpu": True, "type_known": True},
-                # is_igpu reads False when the type lookup failed: unknown, not discrete.
-                {"index": 2, "is_igpu": False, "type_known": False},
-            ]
-        },
-    )
-    assert LlamaCppBackend._vulkan_discrete_ordinals("/bin/llama-server") == frozenset({0})
-    # No probe of this binary yet: nothing is known to be discrete.
-    assert LlamaCppBackend._vulkan_discrete_ordinals("/other/llama-server") == frozenset()
+    with llama_cpp._load_probe_memo_scope():
+        llama_cpp._load_probe_memo_put("vulkan", "/bin/llama-server", _TYPED_ROWS)
+        assert LlamaCppBackend._vulkan_discrete_ordinals("/bin/llama-server") == frozenset({0})
+        # No probe of this binary in this load: nothing is known to be discrete.
+        assert LlamaCppBackend._vulkan_discrete_ordinals("/other/llama-server") == frozenset()
+    # Nor outside a load: an earlier load's enumeration may no longer hold.
+    assert LlamaCppBackend._vulkan_discrete_ordinals("/bin/llama-server") == frozenset()
+
+
+def test_a_failed_probe_in_this_load_classifies_nothing(monkeypatch, tmp_path):
+    from core.inference import llama_cpp
+
+    binary = str(tmp_path / "llama-server")
+    with llama_cpp._load_probe_memo_scope():
+        llama_cpp._load_probe_memo_put("vulkan", binary, _TYPED_ROWS)
+        assert LlamaCppBackend._vulkan_discrete_ordinals(binary) == frozenset({0})
+        # The same binary probed again and failing (here: its Vulkan lib is gone) returns no rows.
+        monkeypatch.setattr(llama_cpp, "_lib_dir_has_ggml_backend", lambda *_a: False)
+        assert LlamaCppBackend._run_vulkan_probe(binary) == []
+        assert LlamaCppBackend._vulkan_discrete_ordinals(binary) == frozenset()
 
 
 def test_every_spawn_records_the_vulkan_cards(monkeypatch, tmp_path):

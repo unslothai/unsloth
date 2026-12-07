@@ -40,22 +40,32 @@ interface GpuInventory {
   devices?: readonly { index?: number; is_displayed_gpu?: boolean | null }[];
 }
 
-/** Null when llama.cpp's GPUs are the displayed inventory ("cuda+vulkan" includes "cuda"); else the
- * ordinals of its separate inventory that the backend matched to a displayed card (a Vulkan build
- * beside CUDA or ROCm torch on the same card), possibly none. */
+/** llama.cpp's separate inventory against the displayed cards, by its ordinals. */
+export interface InferenceCards {
+  /** Matched by the backend to a displayed card (a Vulkan build beside CUDA or ROCm torch). */
+  displayed: ReadonlySet<number>;
+  /** Not a displayed card: marked false, or unmarked, as a cross-vendor or older inventory is. */
+  elsewhere: ReadonlySet<number>;
+  /** Marked null: the backend could not tell (one name, more Vulkan cards than displayed ones). */
+  unplaced: ReadonlySet<number>;
+}
+
+/** Null when llama.cpp's GPUs are the displayed inventory ("cuda+vulkan" includes "cuda"). */
 export function displayedInferenceCards(
   systemGpu: GpuInventory | null | undefined,
   inferenceGpu: GpuInventory | null | undefined,
-): ReadonlySet<number> | null {
+): InferenceCards | null {
   const systemBackend = systemGpu?.backend;
   const inferenceBackend = inferenceGpu?.backend;
   if (!systemBackend || !inferenceBackend) return null;
   if (inferenceBackend.split("+").includes(systemBackend)) return null;
-  return new Set(
-    (inferenceGpu?.devices ?? [])
-      .filter((device) => device.is_displayed_gpu === true && typeof device.index === "number")
-      .map((device) => device.index as number),
-  );
+  const cards = { displayed: new Set<number>(), elsewhere: new Set<number>(), unplaced: new Set<number>() };
+  for (const device of inferenceGpu?.devices ?? []) {
+    if (typeof device.index !== "number") continue;
+    const placement = device.is_displayed_gpu;
+    (placement === true ? cards.displayed : placement === null ? cards.unplaced : cards.elsewhere).add(device.index);
+  }
+  return cards;
 }
 
 type ShareEntry = {
@@ -69,12 +79,22 @@ type ShareEntry = {
   residentVulkanMib?: Readonly<Record<string, number>>;
 };
 
-/** MiB of a chat model on llama.cpp's separate inventory that sits on displayed cards. */
-function displayedVulkanMib(entry: ShareEntry, cards: ReadonlySet<number>): number {
-  return Object.entries(entry.residentVulkanMib ?? {}).reduce(
-    (sum, [ordinal, mib]) => (cards.has(Number(ordinal)) ? sum + mib : sum),
-    0,
-  );
+/** MiB of a chat model on llama.cpp's separate inventory that sits on displayed cards; null when
+ * that cannot be told: it may sit on one, but it has no per-card sizes (a size from RSS) or some
+ * sit on a card the backend could not place or the inventory does not list. */
+function displayedVulkanMib(entry: ShareEntry, cards: InferenceCards): number | null {
+  const sizes = entry.residentVulkanMib;
+  if (!sizes) {
+    // Every listed card is elsewhere (another vendor, an older backend): none of it is displayed.
+    return cards.displayed.size === 0 && cards.unplaced.size === 0 ? 0 : null;
+  }
+  let sum = 0;
+  for (const [ordinal, mib] of Object.entries(sizes)) {
+    const index = Number(ordinal);
+    if (cards.displayed.has(index)) sum += mib;
+    else if (!cards.elsewhere.has(index)) return null;
+  }
+  return sum;
 }
 
 /** `gpuOnly`: only models known to sit on the displayed GPUs. `inferenceCards`
@@ -83,11 +103,12 @@ function displayedVulkanMib(entry: ShareEntry, cards: ReadonlySet<number>): numb
 export function modelShares(
   entries: readonly ShareEntry[],
   gpuOnly = false,
-  inferenceCards: ReadonlySet<number> | null = null,
+  inferenceCards: InferenceCards | null = null,
 ): ModelShare[] {
+  // An untellable placement adds nothing here; poolSplit then leaves the VRAM bar unsplit.
   const mibOf = (entry: ShareEntry) =>
     gpuOnly && inferenceCards && entry.source === "chat"
-      ? displayedVulkanMib(entry, inferenceCards)
+      ? (displayedVulkanMib(entry, inferenceCards) ?? 0)
       : (entry.residentMib ?? 0);
   return entries
     .filter((entry) => mibOf(entry) > 0 && (!gpuOnly || entry.residentOnGpu === true))
@@ -177,7 +198,7 @@ export interface PoolSplitInput {
   showBreakdown: boolean;
   modelsInVram: boolean;
   /** displayedInferenceCards: null when llama.cpp runs on the displayed inventory. */
-  inferenceCards: ReadonlySet<number> | null;
+  inferenceCards: InferenceCards | null;
   processGb: number | null;
   ramUsedGb: number;
   ramTotalGb: number;
@@ -212,11 +233,13 @@ export function poolSplit(input: PoolSplitInput): PoolSplit {
       ? memoryShare(input.ramUsedGb, input.ramTotalGb, unslothRamGb)
       : null;
   // An unsized or unknown-pool model would read as Unsloth holding 0 GiB of VRAM.
+  const cards = input.inferenceCards;
   const unsized = input.entries.some(
     (entry) =>
       !((entry.residentMib ?? 0) > 0) ||
-      (typeof entry.residentOnGpu !== "boolean" &&
-        !(input.inferenceCards && entry.source === "chat")),
+      (cards && entry.source === "chat"
+        ? displayedVulkanMib(entry, cards) === null
+        : typeof entry.residentOnGpu !== "boolean"),
   );
   const vramShare =
     modelsInVram && !unsized && input.vramUsedGb !== null

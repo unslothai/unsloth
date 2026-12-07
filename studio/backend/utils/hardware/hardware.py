@@ -7782,30 +7782,37 @@ def mark_displayed_vulkan_devices(
 
     from . import nvidia
 
-    displayed_bus_ids: set = set()
+    # Displayed card index -> PCI bus id, by id only when every displayed card has one, else a card
+    # nvidia-smi missed would read as absent.
+    displayed_bus: dict = {}
     if gpu_info.get("backend") == "cuda" and any(dev.get("pci_id") for dev in vulkan):
         bus_ids = nvidia.get_pci_bus_ids()
-        displayed_bus_ids = {
-            bus_ids[d["index"]]
+        displayed_bus = {
+            d["index"]: bus_ids[d["index"]]
             for d in displayed
             if d.get("index_kind", "physical") == "physical" and d.get("index") in bus_ids
         }
-        # By id only when every displayed card has one, else a card nvidia-smi missed would read as absent.
-        if len(displayed_bus_ids) != len(displayed):
-            displayed_bus_ids = set()
+        if len(displayed_bus) != len(displayed):
+            displayed_bus = {}
+    matched_bus: set = set()
     by_name: dict = {}
     for dev in vulkan:
         if dev.get("shared_memory"):
             continue
-        key = nvidia._normalize_bus_id(dev.get("pci_id") or "") if displayed_bus_ids else None
+        key = nvidia._normalize_bus_id(dev.get("pci_id") or "") if displayed_bus else None
         if key is not None:
-            dev["is_displayed_gpu"] = key in displayed_bus_ids
+            dev["is_displayed_gpu"] = key in displayed_bus.values()
+            if dev["is_displayed_gpu"]:
+                matched_bus.add(key)
             continue
         name = card_name_key(dev.get("name") or "")
         if name:
             by_name.setdefault(name, []).append(dev)
+    # A displayed card the bus id already paired is not left for a name to claim again.
     displayed_names: dict = {}
     for d in displayed:
+        if displayed_bus.get(d.get("index")) in matched_bus:
+            continue
         name = card_name_key(d.get("name") or "")
         if name:
             displayed_names[name] = displayed_names.get(name, 0) + 1

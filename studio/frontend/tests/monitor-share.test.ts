@@ -142,19 +142,27 @@ test("llama.cpp on a separate, other-vendor inference GPU is not billed to the d
     { id: "gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 4096, residentOnGpu: true },
     { id: "img", name: "a/Image", source: "image", residentMib: 2048, residentOnGpu: true },
   ];
-  // A separate inventory with no displayed card among its devices.
-  assert.deepEqual(modelShares(entries, true, new Set()).map((model) => model.id), ["img"]);
+  // An unmarked separate inventory (cross-vendor, or an older backend): its cards are elsewhere.
+  const otherVendor = displayedInferenceCards({ backend: "rocm" }, { backend: "cuda", devices: [{ index: 0 }] });
+  assert.deepEqual(modelShares(entries, true, otherVendor).map((model) => model.id), ["img"]);
   assert.deepEqual(modelShares(entries, true, null).map((model) => model.id), ["gguf", "img"]);
   // The RAM split is untouched.
-  assert.deepEqual(modelShares(entries, false, new Set()).map((model) => model.id), ["gguf", "img"]);
+  assert.deepEqual(modelShares(entries, false, otherVendor).map((model) => model.id), ["gguf", "img"]);
+  // And the VRAM bar still splits: the model is known not to be on the displayed cards.
+  const split = poolSplit({
+    entries, showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: otherVendor,
+    processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 3, vramTotalGb: 24,
+  });
+  assert.deepEqual(split.vram?.map((segment) => [segment.kind, segment.gb]), [["unsloth", 2], ["unattributed", 1], ["free", 21]]);
 });
 
 test("a combined inference inventory that includes the displayed backend is not elsewhere", () => {
   // get_mixed_vulkan_inference_gpu_info: llama.cpp built with CUDA and Vulkan reports the CUDA cards too.
   const gpu = (backend: string | null | undefined) => ({ backend, devices: [] });
+  const none = { displayed: new Set(), elsewhere: new Set(), unplaced: new Set() };
   assert.equal(displayedInferenceCards(gpu("cuda"), gpu("cuda+vulkan")), null);
-  assert.deepEqual(displayedInferenceCards(gpu("cuda"), gpu("vulkan")), new Set());
-  assert.deepEqual(displayedInferenceCards(gpu("cuda"), gpu("rocm")), new Set());
+  assert.deepEqual(displayedInferenceCards(gpu("cuda"), gpu("vulkan")), none);
+  assert.deepEqual(displayedInferenceCards(gpu("cuda"), gpu("rocm")), none);
   assert.equal(displayedInferenceCards(gpu("cuda"), gpu(null)), null);
   assert.equal(displayedInferenceCards(gpu(undefined), gpu("vulkan")), null);
   assert.equal(displayedInferenceCards(null, null), null);
@@ -173,25 +181,47 @@ test("a Vulkan model is billed to the displayed cards its buffers sit on, and on
     ],
   };
   const cards = displayedInferenceCards(rocm, vulkan);
-  assert.deepEqual(cards, new Set([0]));
-  const split = (residentVulkanMib: Record<string, number>, vramUsedGb: number) =>
+  assert.deepEqual(cards, { displayed: new Set([0]), elsewhere: new Set([1]), unplaced: new Set([2]) });
+  const split = (sizes: Record<string, number> | undefined, vramUsedGb: number, residentMib?: number) =>
     poolSplit({
       entries: [{
         id: "chat:gguf", name: "a/Chat-GGUF", source: "chat",
-        residentMib: Object.values(residentVulkanMib).reduce((a, b) => a + b, 0),
-        residentOnGpu: true, residentVulkanMib,
+        residentMib: residentMib ?? Object.values(sizes ?? {}).reduce((a, b) => a + b, 0),
+        ...(sizes ? { residentOnGpu: true, residentVulkanMib: sizes } : {}),
       }],
       showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
       processGb: 17.3, ramUsedGb: 30.5, ramTotalGb: 31.1, vramUsedGb, vramTotalGb: 24,
-    }).vram?.map((segment) => [segment.kind, Number(segment.gb.toFixed(2))]);
+    }).vram?.map((segment) => [segment.kind, Number(segment.gb.toFixed(2))]) ?? null;
   // On the displayed card: counted instead of reading as 0 GiB.
   assert.deepEqual(split({ "0": 22 * 1024 }, 22.4), [["unsloth", 22], ["unattributed", 0.4], ["free", 1.6]]);
-  // Split across a displayed card and one the backend could not place: only the displayed part.
-  assert.deepEqual(split({ "0": 6 * 1024, "2": 2 * 1024 }, 9), [["unsloth", 6], ["unattributed", 3], ["free", 15]]);
-  // Pinned to a card that is not displayed (an AMD card beside a CUDA-displayed NVIDIA one): nothing.
+  // Pinned to a card known not to be displayed (an AMD card beside a CUDA-displayed NVIDIA one): nothing.
   assert.deepEqual(split({ "1": 8 * 1024 }, 3), [["unsloth", 0], ["unattributed", 3], ["free", 21]]);
-  // An older backend sends no per-ordinal sizes, so the model stays off the displayed cards.
-  assert.deepEqual(modelShares([{ id: "g", name: "g", source: "chat", residentMib: 4096, residentOnGpu: true }], true, cards), []);
+  // On a card the backend could not place, alone or beside a displayed one: the bar is left unsplit.
+  assert.equal(split({ "2": 8 * 1024 }, 9), null);
+  assert.equal(split({ "0": 6 * 1024, "2": 2 * 1024 }, 9), null);
+  // On an ordinal the inventory does not list: unsplit too.
+  assert.equal(split({ "5": 8 * 1024 }, 9), null);
+  // A displayed card, but a size from RSS (no per-card buffers): unsplit, not 0 GiB.
+  assert.equal(split(undefined, 9, 2441), null);
+});
+
+test("two identical cards, one displayed: an unplaceable model leaves the bar unsplit", () => {
+  // The backend marks both same-named Vulkan cards null when torch shows only one.
+  const cards = displayedInferenceCards(
+    { backend: "cuda", devices: [{ index: 0 }] },
+    { backend: "vulkan", devices: [{ index: 0, is_displayed_gpu: null }, { index: 1, is_displayed_gpu: null }] },
+  );
+  const split = poolSplit({
+    entries: [{
+      id: "chat:gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 8192,
+      residentOnGpu: true, residentVulkanMib: { "1": 8192 },
+    }],
+    showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: cards,
+    processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 9, vramTotalGb: 24,
+  });
+  assert.equal(split.vram, null);
+  // The RAM bar is unaffected.
+  assert.ok(split.ram);
 });
 
 test("CPU is a core row, so Detailed view offers no CPU load option that would do nothing", async () => {

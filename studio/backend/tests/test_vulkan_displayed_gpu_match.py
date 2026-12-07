@@ -69,6 +69,21 @@ def test_nvidia_matches_by_pci_bus_id_when_every_card_has_one(monkeypatch):
     assert _marks(info) == [True, True, False]
 
 
+def test_a_card_paired_by_bus_id_is_not_claimed_again_by_name(monkeypatch):
+    monkeypatch.setattr(nvidia, "get_pci_bus_ids", lambda: {0: (0, "01:00.0")})
+    cuda = {
+        "backend": "cuda",
+        "devices": [{"index": 0, "index_kind": "physical", "name": "NVIDIA GeForce RTX 3090"}],
+    }
+    # The first Vulkan 3090 is the displayed one by bus id; the second has no id to compare.
+    info = _vulkan(
+        {"index": 0, "name": "NVIDIA GeForce RTX 3090", "shared_memory": False, "pci_id": "0000:01:00.0"},
+        {"index": 1, "name": "NVIDIA GeForce RTX 3090", "shared_memory": False},
+    )
+    mark_displayed_vulkan_devices(cuda, info)
+    assert _marks(info) == [True, False]
+
+
 def test_the_vulkan_inventory_carries_the_probe_pci_id():
     row = {"index": 0, "name": "X", "is_igpu": False, "free_mib": 1024, "total_mib": 2048, "pci_id": "0000:01:00.0"}
     assert hardware._vulkan_inference_device(row, lambda free, _shared: free)["pci_id"] == "0000:01:00.0"

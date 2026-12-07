@@ -9567,6 +9567,10 @@ def _load_probe_memo_get(kind, binary):
 
 
 def _load_probe_memo_put(kind, binary, rows) -> None:
+    # Every Vulkan probe of the load, armed or not, empty included: the launch classifies its cards here.
+    scoped = getattr(_LOAD_PROBE_STATE, "vulkan_rows", None) if kind == "vulkan" else None
+    if scoped is not None:
+        scoped[binary] = list(rows)
     if not _load_probe_memo_armed():
         return
     store = getattr(_LOAD_PROBE_STATE, "rows", None)
@@ -9603,10 +9607,12 @@ def _load_probe_memo_scope():
         getattr(_LOAD_PROBE_STATE, "metal_transient", None),
         getattr(_LOAD_PROBE_STATE, "logged", None),
         getattr(_LOAD_PROBE_STATE, "companion_listings", None),
+        getattr(_LOAD_PROBE_STATE, "vulkan_rows", None),
     )
     _LOAD_PROBE_STATE.metal_transient = {}
     _LOAD_PROBE_STATE.logged = set()
     _LOAD_PROBE_STATE.companion_listings = {}
+    _LOAD_PROBE_STATE.vulkan_rows = {}
     try:
         yield
     finally:
@@ -9616,6 +9622,7 @@ def _load_probe_memo_scope():
             _LOAD_PROBE_STATE.metal_transient,
             _LOAD_PROBE_STATE.logged,
             _LOAD_PROBE_STATE.companion_listings,
+            _LOAD_PROBE_STATE.vulkan_rows,
         ) = prev
 
 
@@ -9666,8 +9673,6 @@ def _apple_wired_headroom_bytes_for_load() -> Optional[int]:
 
 # Display reads only (/api/system would spawn the probe per poll); a GPU memory event or fresh_reads() skips it.
 _VULKAN_INVENTORY_TTL_S = 30.0
-# Last successful Vulkan probe rows per binary: a launch reads its discrete cards here, never re-probing.
-_vulkan_probe_last_rows: dict = {}
 _vulkan_inventory_lock = threading.Lock()
 _vulkan_inventory_cache: dict = {}
 
@@ -17857,7 +17862,6 @@ class LlamaCppBackend:
         rows.sort(key = lambda r: r["index"])
         if rows:
             _outcome = "devices"
-            _vulkan_probe_last_rows[binary] = [dict(row) for row in rows]
         else:
             # Unparseable output is not proof of zero devices.
             _outcome = "error" if result.stdout.strip() else "none"
@@ -17867,9 +17871,10 @@ class LlamaCppBackend:
 
     @staticmethod
     def _vulkan_discrete_ordinals(binary: Optional[str]) -> frozenset[int]:
-        """Vulkan ordinals the last probe of ``binary`` read as discrete cards; an unread device type
-        (an older probe, a failed registry lookup) is not one, and no probe yet means none."""
-        rows = _vulkan_probe_last_rows.get(binary) or ()
+        """Vulkan ordinals this load's latest probe of ``binary`` read as discrete cards. An unread
+        device type (an older probe, a failed registry lookup) is not one, and a failed or absent
+        probe in this load means none: an earlier load's enumeration may no longer hold."""
+        rows = (getattr(_LOAD_PROBE_STATE, "vulkan_rows", None) or {}).get(binary) or ()
         return frozenset(
             int(row["index"]) for row in rows if row.get("type_known") and not row.get("is_igpu")
         )
