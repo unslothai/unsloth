@@ -123,16 +123,6 @@ def test_list_omits_transcript_and_orders_oldest_first():
     assert db.list_subagents("nobody") == []
 
 
-def test_delete_for_parent_removes_only_that_parent():
-    db.upsert_subagent(record("sa_1"))
-    db.upsert_subagent(record("sa_2"))
-    db.upsert_subagent(record("sa_3", parentThreadId = "parent-2"))
-    assert db.delete_subagents_for_parent("parent-1") == 2
-    assert db.get_subagent("sa_1") is None
-    assert db.get_subagent("sa_3") is not None
-    assert db.delete_subagents_for_parent("parent-1") == 0
-
-
 def test_records_are_per_account():
     db.upsert_subagent(record("sa_owner"))
     assert run_as(ALICE, db.get_subagent, "sa_owner") is None

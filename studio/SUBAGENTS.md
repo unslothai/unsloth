@@ -67,7 +67,6 @@ Per-account like the other Studio stores (mirror `storage/scheduled_tasks_db.py`
 def upsert_subagent(record: dict) -> None      # insert or replace by record["id"]
 def get_subagent(subagent_id: str) -> dict | None   # full record incl. "transcript"
 def list_subagents(parent_thread_id: str) -> list[dict]  # summaries (no "transcript"), oldest first
-def delete_subagents_for_parent(parent_thread_id: str) -> int
 ```
 
 ### Record

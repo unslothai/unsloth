@@ -173,10 +173,3 @@ def list_subagents(parent_thread_id: str) -> list[dict]:
             (parent_thread_id,),
         ).fetchall()
         return [_summary_from_row(row) for row in rows]
-
-
-def delete_subagents_for_parent(parent_thread_id: str) -> int:
-    with _connect("BEGIN IMMEDIATE") as conn:
-        return conn.execute(
-            "DELETE FROM subagents WHERE parent_thread_id = ?", (parent_thread_id,)
-        ).rowcount
