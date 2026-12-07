@@ -604,3 +604,46 @@ def test_fp32_real_flex_kernel_matches_rows(monkeypatch):
         )
     print(f"[pg-qwen4] fp32 flex max |PG - row| logp = {worst:.3e}")
     assert worst < 1e-3
+
+
+def _stock_conv(fn):
+    # Undo the tree wrappers an earlier test left on the module namespace.
+    while getattr(fn, "_unsloth_tree_recurrent", False):
+        fn = dict(zip(fn.__code__.co_freevars, (c.cell_contents for c in fn.__closure__)))["op"]
+    return fn
+
+
+def test_ple_conv_in_another_namespace_behind_packing_wrapper(exact_ops, monkeypatch):
+    # Unsloth's compiler rebinds the PLE layer's _short_conv from its cache module (its own globals, transformers'
+    # __name__), and packing binds a boundary wrapper on each PLE instance that calls the method captured then. The
+    # GDN walk never reaches that conv: PrefixGrouper must still route it along the tree.
+    from types import FunctionType
+
+    from unsloth.utils import packing
+
+    cls = qwen4_moe_modeling.Qwen4MoeTextPLELayer
+    original = cls.__dict__["_short_conv"]
+    stock = _stock_conv(qwen4_moe_modeling.causal_conv1d_fn)
+
+    def causal_conv1d_fn(*args, **kwargs):
+        return stock(*args, **kwargs)
+
+    space = dict(qwen4_moe_modeling.__dict__, causal_conv1d_fn = causal_conv1d_fn)
+    moved = FunctionType(
+        original.__code__, space, original.__name__, original.__defaults__, original.__closure__
+    )
+    monkeypatch.setattr(cls, "_short_conv", moved)
+    model = _model("qwen4_moe")
+    ples = [m for m in model.modules() if type(m) is cls]
+    assert ples
+    for m in ples:
+        packing._wrap_ple_boundaries(m)
+        m._unsloth_varlen = None
+    model.train()
+    assert pg.prefix_seg_info_applied(model) is True
+    assert getattr(space["causal_conv1d_fn"], "_unsloth_tree_recurrent", False)
+    groups = _groups(seed = 3, spec = SPECS[0])
+    _use_dense(exact_ops, groups)
+    worst_lp, worst_grad, _ = _parity(model, groups)
+    assert worst_lp < 1e-10
+    assert worst_grad < 1e-10

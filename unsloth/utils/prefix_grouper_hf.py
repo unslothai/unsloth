@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import functools
 import os
+import sys
+import types
 from typing import Optional
 
 import torch
@@ -522,11 +524,64 @@ def _gdn_tree_ready(
     plan = _tree_gdn_plan(model, families)
     if not plan:
         return False
+    # The walk above starts at each class forward; a PLE layer calls its conv through `self._short_conv`, an
+    # attribute the walk cannot follow, and packing may have bound its own `_short_conv` on the instance that
+    # calls the class method captured at that time. Patch every namespace those functions read the conv from.
+    plan = list(plan)
+    for space in _ple_conv_spaces(ples):
+        if not any(space is known for known, _ in plan):
+            plan.append((space, _GDN_OP_NAMES[:1]))
     ops = {"causal_conv1d_fn": tree_conv_op, "torch_chunk_gated_delta_rule": tree_chunk_op}
-    return all(
-        _patch_tree_recurrent_namespace(space, {name: ops[name] for name in names})
-        for space, names in plan
-    )
+    for space, names in plan:
+        if not _patch_tree_recurrent_namespace(space, {name: ops[name] for name in names}):
+            return False
+        # Unsloth's compiled modeling files keep transformers' __name__, and Dynamo resolves an inlined function's
+        # globals through sys.modules[__name__]: a block-compiled layer would trace the stock kernel and drop the
+        # tree. Mirror the wrappers there, as packing does for its kwargs probes.
+        alias = _alias_namespace(space)
+        if alias is not None:
+            for name in names:
+                if callable(alias.get(name)) and not getattr(
+                    alias[name], "_unsloth_tree_recurrent", False
+                ):
+                    alias[name] = space[name]
+    return True
+
+
+def _ple_conv_spaces(ples):
+    spaces, seen = [], set()
+    for module in ples:
+        todo = [
+            (getattr(type(module), "_short_conv", None), 0),
+            (module.__dict__.get("_short_conv", None), 0),
+        ]
+        while todo:
+            fn, depth = todo.pop()
+            fn = getattr(fn, "__func__", fn)
+            if not isinstance(fn, types.FunctionType) or id(fn) in seen:
+                continue
+            seen.add(id(fn))
+            if "causal_conv1d_fn" in fn.__code__.co_names and callable(
+                fn.__globals__.get("causal_conv1d_fn")
+            ):
+                if not any(fn.__globals__ is space for space in spaces):
+                    spaces.append(fn.__globals__)
+            if depth >= 4:
+                continue
+            todo.append((getattr(fn, "__wrapped__", None), depth + 1))
+            for cell in fn.__closure__ or ():
+                try:
+                    todo.append((cell.cell_contents, depth + 1))
+                except ValueError:
+                    pass
+    return spaces
+
+
+def _alias_namespace(space):
+    name = space.get("__name__") if isinstance(space, dict) else None
+    module = sys.modules.get(name) if isinstance(name, str) else None
+    alias = getattr(module, "__dict__", None)
+    return alias if isinstance(alias, dict) and alias is not space else None
 
 
 def _gdn_kwargs_mode(module) -> bool:
