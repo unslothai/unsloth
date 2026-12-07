@@ -3391,7 +3391,6 @@ export function ChatPage({
   const cloudCompactionThreshold =
     isExternalModel && autoCompactEnabled
       ? cloudCompactionTrigger({
-          // A display-only window is one the server never compacts against.
           contextLength: reportedExternalWindow?.displayOnly ? null : cloudContextWindow,
           autoCompactTokens: activeExternalProvider?.autoCompactTokens,
           autoCompactPercent: autoCompactPercentForModel(
