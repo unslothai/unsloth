@@ -1117,6 +1117,14 @@ class AudioCppBackend:
             raise RuntimeError(f"{model.display_name} needs a reference clip to clone.")
         emotion = audio_inputs.get("emotion") if clone.emotion_audio else None
         request_options = {name: _option_string(value) for name, value in options.items()}
+        # VibeVoice: reference is options.voice_samples, not voice_ref (they cannot combine).
+        if clone.reference_option == "voice_samples":
+            request_options["voice_samples"] = str(reference)
+        elif clone.reference_option:
+            raise RuntimeError(
+                f"{model.display_name} uses an unsupported clone reference option "
+                f"({clone.reference_option})."
+            )
         body: dict[str, Any] = {"model": server.model_id}
         spoken = speech_input(model, text)
         description = str(instructions or "").strip()
@@ -1127,7 +1135,8 @@ class AudioCppBackend:
             body["text"] = spoken
         else:
             body["input"] = spoken
-        body["voice_ref"] = str(reference)
+        if clone.reference_option != "voice_samples":
+            body["voice_ref"] = str(reference)
         if emotion:
             body["audio"] = str(emotion)
         transcript = str(reference_text or "").strip()
