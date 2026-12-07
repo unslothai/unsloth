@@ -15,7 +15,3 @@ export function loadFailureToastParts(message: string): {
   const [summary, ...rest] = visible.trim().split("\n");
   return { summary, detail: rest.join("\n").trim() };
 }
-
-// A failed load stays until it is closed: Sonner pauses its timer only on hover or a hidden page,
-// so behind another window the error was gone before it could be read (#21169).
-export const LOAD_FAILURE_TOAST_DURATION = Number.POSITIVE_INFINITY;

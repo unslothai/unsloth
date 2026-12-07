@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LOAD_FAILURE_TOAST_DURATION } from "@/lib/model-error-message";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isAccountOwner } from "@/features/auth";
@@ -506,13 +507,13 @@ export function useAudioModelSlot({
           });
           modelErrorToast((error as Error).message, {
             id: toastId,
-            duration: 12000,
+            duration: LOAD_FAILURE_TOAST_DURATION,
             action: action && { label: action.label, onClick: action.onClick },
           });
         } else if (isCurrent()) {
           modelErrorToast(
             error instanceof Error ? error.message : "Model load failed.",
-            { id: toastId },
+            { id: toastId, duration: LOAD_FAILURE_TOAST_DURATION },
           );
         } else {
           toast.dismiss(toastId);
@@ -550,7 +551,7 @@ export function useAudioModelSlot({
             if (isCurrent())
               modelErrorToast(
                 `Could not reload ${restore.label}: ${restoreError instanceof Error ? restoreError.message : "Model load failed."}`,
-                { id: restoreToastId },
+                { id: restoreToastId, duration: LOAD_FAILURE_TOAST_DURATION },
               );
             else toast.dismiss(restoreToastId);
           }

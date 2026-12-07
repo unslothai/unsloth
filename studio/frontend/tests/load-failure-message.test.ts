@@ -4,10 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
-import {
-  LOAD_FAILURE_TOAST_DURATION,
-  loadFailureToastParts,
-} from "../src/features/chat/lib/load-failure-message.ts";
+import { loadFailureToastParts } from "../src/features/chat/lib/load-failure-message.ts";
+import { LOAD_FAILURE_TOAST_DURATION } from "../src/lib/model-error-message.ts";
 
 test("runtime output and log path stay out of the toast", () => {
   const message =
@@ -52,18 +50,36 @@ test("only diagnostic block boundaries are stripped", () => {
   });
 });
 
-test("a failed model load stays on screen until it is closed (#21169)", () => {
+// Every error toast between the markers must outlive a window left in the background.
+function assertPersistentErrorToasts(file: string, start: string, end: string, count: number) {
+  const src = readSrc(file);
+  const from = src.indexOf(start);
+  assert.ok(from >= 0, `${file}: ${start}`);
+  const region = src.slice(from, src.indexOf(end, from));
+  const calls = [...region.matchAll(/toast\.error\(|modelErrorToast\(/g)].map((m) =>
+    region.slice(m.index),
+  );
+  assert.equal(calls.length, count, `${file}: error toasts in the load failure path`);
+  for (const call of calls) {
+    const args = call.slice(0, call.indexOf(");"));
+    assert.match(args, /duration: LOAD_FAILURE_TOAST_DURATION/, `${file}: ${args.slice(0, 80)}`);
+  }
+}
+
+test("failed model loads stay on screen until they are closed (#21169)", () => {
   // Sonner never starts a close timer for an infinite duration.
   assert.equal(LOAD_FAILURE_TOAST_DURATION, Number.POSITIVE_INFINITY);
-  const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
-  const failure = runtime.slice(runtime.indexOf("loadFailureToastParts(message)"));
-  const [shownAgain, replacesProgress] = failure.split("} else {", 2);
-  for (const branch of [shownAgain, replacesProgress.slice(0, replacesProgress.indexOf("throw err;"))]) {
-    assert.match(branch, /toast\.error\(title, \{[^}]*duration: LOAD_FAILURE_TOAST_DURATION/);
+  const chat = "features/chat/hooks/use-chat-model-runtime.ts";
+  assertPersistentErrorToasts(chat, "loadFailureToastParts(message)", "throw err;", 2);
+  assertPersistentErrorToasts(chat, "modelErrorToast(message, {", "finally {", 1);
+  for (const page of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+    const start = "function reportLoadFailure(";
+    assertPersistentErrorToasts(page, start, "\n}\n", page.includes("video") ? 4 : 3);
   }
-  assert.match(
-    runtime,
-    /modelErrorToast\(message, \{\s*id: toastId,\s*closeButton: true,\s*duration: LOAD_FAILURE_TOAST_DURATION,/,
-    "the NPU load failure stays too",
+  assertPersistentErrorToasts(
+    "features/audio/hooks/use-audio-model-slot.ts",
+    "const failure = audioFailureOf(error);",
+    "} finally {",
+    3,
   );
 });

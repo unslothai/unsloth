@@ -62,10 +62,8 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
-import {
-  LOAD_FAILURE_TOAST_DURATION,
-  loadFailureToastParts,
-} from "../lib/load-failure-message";
+import { loadFailureToastParts } from "../lib/load-failure-message";
+import { LOAD_FAILURE_TOAST_DURATION } from "@/lib/model-error-message";
 import { isSettingsRouteAbsent } from "@/features/settings/api/settings-route-absent";
 import {
   failureLogPath,
