@@ -153,3 +153,25 @@ def test_a_cache_only_tokenizer_reads_its_padding_side_offline(monkeypatch):
 
     assert _checkpoint_padding_side(Tokenizer(), "/local/weights", "") == "left"
     assert seen == [True]
+
+
+def test_a_tokenizer_json_padding_direction_is_honoured(tmp_path):
+    import json
+
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    folder = _bert_folder(tmp_path)
+    vocab = {w: i for i, w in enumerate((tmp_path / "vocab.txt").read_text().split("\n"))}
+    backend = Tokenizer(models.WordLevel(vocab, unk_token = "[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    backend.enable_padding(direction = "left", pad_id = 0, pad_token = "[PAD]")
+    for name in ("tokenizer_config.json", "vocab.txt", "special_tokens_map.json", "tokenizer.json"):
+        (folder / name).unlink(missing_ok = True)
+    backend.save(str(folder / "tokenizer.json"))
+    (folder / "tokenizer_config.json").write_text(
+        json.dumps({"tokenizer_class": "PreTrainedTokenizerFast", "pad_token": "[PAD]"}),
+        encoding = "utf-8",
+    )
+    stock = _stock(folder, "mean", save = False)
+
+    _assert_matches(_fast(folder), stock, "left")

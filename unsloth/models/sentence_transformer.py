@@ -287,12 +287,33 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
     for name, folder in sources:
         try:
             side = get_tokenizer_config(name, subfolder = folder, **hub_kwargs).get("padding_side")
+            if side is None and getattr(text_tokenizer, "is_fast", False):
+                # Without a config value a fast tokenizer takes tokenizer.json's padding direction.
+                side = _tokenizer_json_padding_side(name, folder, **hub_kwargs)
         except Exception as exception:
             logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
             continue
         if side in ("left", "right"):
             return side
     return getattr(type(text_tokenizer), "padding_side", None)
+
+
+def _tokenizer_json_padding_side(name, subfolder, **hub_kwargs):
+    from transformers.utils import cached_file
+
+    path = cached_file(
+        name,
+        "tokenizer.json",
+        subfolder = subfolder,
+        _raise_exceptions_for_missing_entries = False,
+        _raise_exceptions_for_connection_errors = False,
+        **hub_kwargs,
+    )
+    if path is None:
+        return None
+    with open(path, encoding = "utf-8") as file:
+        padding = json.load(file).get("padding")
+    return padding.get("direction", "").lower() if isinstance(padding, dict) else None
 
 
 def _ensure_sentence_attention_masks(model):
