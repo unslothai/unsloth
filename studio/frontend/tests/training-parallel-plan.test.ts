@@ -380,3 +380,29 @@ test("a refused choice shows only the refusal, not the mode it resolved to", () 
     /\{!plan\.error && \(\s*<div className="flex flex-wrap items-center gap-2">/,
   );
 });
+
+test("Auto offload becomes Off beside a layout that cannot block swap, a typed count is kept", async () => {
+  const { offloadForLayout } = await import("../src/features/training/lib/parallel-plan.ts");
+  for (const fields of [
+    { parallel_mode: "fsdp2" as const },
+    { parallel_mode: "tp" as const },
+    { parallel_mode: "pp" as const },
+    { parallel_mode: "cp" as const },
+    { parallel_mode: "ep" as const },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2,tp=2" },
+    { parallel_mode: "custom" as const, parallel_spec: "fsdp=1,cp=2" },
+  ]) {
+    assert.equal(offloadForLayout("auto", fields), 0, JSON.stringify(fields));
+    assert.equal(offloadForLayout(8, fields), 8, JSON.stringify(fields));
+  }
+  for (const fields of [
+    {},
+    { parallel_mode: "auto" as const },
+    { parallel_mode: "single" as const },
+    { parallel_mode: "layer_split" as const },
+    { parallel_mode: "ddp" as const },
+    { parallel_mode: "custom" as const, parallel_spec: "dp=2" },
+  ]) {
+    assert.equal(offloadForLayout("auto", fields), "auto", JSON.stringify(fields));
+  }
+});
