@@ -5510,7 +5510,6 @@ export function ChatPage({
                     <NativeAttachmentOwnerScopeContext.Provider
                       value={baseAttachmentOwnerScope}
                     >
-                      {/* The meter sits in the header, but its report reads this runtime's selected branch. */}
                       {contextMeterHost && active && !baseBackgrounded && createPortal(
                         <LiveContextUsageBar
                           // Keyed like the adapter's run (resolvedThreadId || "__default"), local ids included.
@@ -5527,7 +5526,6 @@ export function ChatPage({
                           )}
                           compactUnknownAsIcon={view.mode === "single"}
                           used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
-                          // A cloud model shows its catalogued window; null when the catalogue has none.
                           total={isExternalModel ? cloudContextWindow : loadedContextLength}
                           cloud={isExternalModel}
                           compactAt={cloudCompactAt}

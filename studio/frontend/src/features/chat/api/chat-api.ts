@@ -538,7 +538,6 @@ export interface ChatCountTokensResponse {
     tools: number;
     messages: number;
     tool_names: string[];
-    // Subsets of system and tools; older servers omit these fields.
     memory_tokens?: number;
     skill_tokens?: number;
     mcp_tokens?: number;

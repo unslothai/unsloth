@@ -47578,8 +47578,6 @@ async def _mlx_count_chat_tokens(
 
 
 def _omit_context_section(instructions, messages, text):
-    """Remove one injected block from the system channel of a counterfactual render."""
-
     def without(content):
         before, found, after = content.rpartition(text)
         return before.rstrip() + after if found else content

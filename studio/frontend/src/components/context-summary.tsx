@@ -19,7 +19,6 @@ function exactTokenLabel(tokens: number): string {
   return tokens.toLocaleString();
 }
 
-/** Non-overlapping token counts, supplied by the consumer for one context window. */
 export type ContextSummaryData = {
   used: number;
   capacity: number;
@@ -27,13 +26,10 @@ export type ContextSummaryData = {
     key: string;
     label: string;
     tokens: number;
-    /** CSS color shared by the track and its legend marker. */
     color: string;
     detail?: ReactNode;
   }[];
-  /** Unused capacity earmarked by the consumer, separate from prompt usage. */
   reserve?: { tokens: number; label: string; freeLabel?: string };
-  /** Optional inventories outside the token allocation (e.g. deferred tools). */
   inventories?: readonly { key: string; label: string; items: readonly string[] }[];
   compactAt?: number | null;
   prompt?: string | null;

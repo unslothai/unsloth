@@ -10,8 +10,7 @@ const scopeLabels = {
   project: "context.memoryProject",
 } as const;
 
-/** Reads only while expanded. Supply a stable loader for the current conversation and
- * budget. Omit onEnabledChange to present read-only memory. */
+/** Reads only while expanded; `load` must be referentially stable. */
 export function ContextMemorySection({
   title,
   load,

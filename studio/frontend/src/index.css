@@ -71,7 +71,6 @@
 }
 
 @layer components {
-	/* The bar and the first marker start at the same inset. Wrapped labels keep their gutter. */
 	.context-row-label {
 		position: relative;
 		display: block;

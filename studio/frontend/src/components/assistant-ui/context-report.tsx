@@ -56,7 +56,6 @@ export const ContextReport: FC = () => {
   ) : null;
 };
 
-// Mounted by the header popover only while open, inside the visible chat runtime.
 export function ContextPanel({
   cloud,
   usage,

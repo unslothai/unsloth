@@ -6861,7 +6861,6 @@ def test_chat_count_reports_memory_skills_and_only_rendered_mcp_tools(tmp_path, 
             {**MCP_TOOL_PAYLOAD[0], "name": "scan"},
         ],
     )
-    # A deterministic listing with one deferred schema, using the real server scope/cache.
     monkeypatch.setattr(tools_mod, "_mcp_listing", lambda listed: listed[0][2][:1])
     body = _counted_body(
         _count_request(
