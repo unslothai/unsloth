@@ -21162,6 +21162,8 @@ def _npu_load_response(
         context_length_fitted = None,
         supports_reasoning = model.reasoning,
         reasoning_style = "enable_thinking",
+        # ryzenai-server reads no thinking switch.
+        reasoning_always_on = model.reasoning and not getattr(model, "uses_flm", True),
         supports_tools = model.tools,
     )
 
@@ -21183,7 +21185,10 @@ def _npu_flm_args(request: LoadRequest, model, requested_ctx: Optional[int]) -> 
     prefill chunk to the context it resolves, which under Auto only the load knows."""
     from core.inference.npu_flm_args import NPU_FLM_FIELDS, build_flm_args
 
-    if all(getattr(request, field) is None for field in NPU_FLM_FIELDS):
+    # FastFlowLM settings: an ONNX Runtime GenAI model has no flm to pass them to.
+    if not getattr(model, "uses_flm", True) or all(
+        getattr(request, field) is None for field in NPU_FLM_FIELDS
+    ):
         return None
     try:
         return build_flm_args(
@@ -25310,6 +25315,9 @@ async def _slot_status(current_subject: str):
                 context_length_fitted = None,
                 supports_reasoning = _npu_model.reasoning,
                 reasoning_style = "enable_thinking",
+                # ryzenai-server reads no thinking switch.
+                reasoning_always_on = _npu_model.reasoning
+                and not getattr(_npu_model, "uses_flm", True),
                 supports_tools = _npu_model.tools,
                 llama_cpp_supports_mtp = _supports_mtp,
             )
@@ -34341,6 +34349,18 @@ def _refuse_npu_chat_request(payload, *, supports_vision: bool, supports_tools: 
             )
 
 
+def _join_text_parts(message):
+    """Content parts as one string of their text, joined as vLLM joins text parts; the lemonade
+    proxy drops every other part kind an ONNX model can be sent."""
+    content = message.content
+    if not isinstance(content, list):
+        return message
+    texts = [part.text for part in content if getattr(part, "type", None) == "text"]
+    if not texts:
+        return message
+    return message.model_copy(update = {"content": "\n".join(texts)})
+
+
 async def _npu_chat_completions(payload, request: Request, current_subject: str):
     """Proxy NPU chat, rejecting unsupported parameters.
 
@@ -34394,6 +34414,10 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         update["messages"] = [
             ChatMessage.model_validate(message)
             for message in _openai_messages_for_passthrough(payload, vision = True)
+        ]
+    if getattr(upstream, "text_content_only", False):
+        update["messages"] = [
+            _join_text_parts(message) for message in update.get("messages", payload.messages)
         ]
     upstream_payload = payload.model_copy(update = update)
     response = await _proxy_to_external_provider(
