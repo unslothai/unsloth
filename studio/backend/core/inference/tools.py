@@ -52,6 +52,8 @@ from contextvars import ContextVar
 # What a truncated result costs besides its body, charged where the cut is decided rather than held back in advance.
 from .context_window import _RESULT_NOTICE_RESERVE, compaction_receipt_field
 from .browser_agent import (
+    BROWSER_CONTENT_CLOSE,
+    BROWSER_CONTENT_OPEN,
     BROWSER_TOOL_NAMES,
     execute_browser_tool,
     is_browser_tool,
@@ -134,7 +136,7 @@ from core.inference.tool_confinement import ToolConfinementUnavailable, account_
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from pathlib import Path
-from utils.paths.storage_roots import RetiredAccountError, ensure_dir
+from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
 from . import os_sandbox
 
@@ -2022,6 +2024,15 @@ def _join_escaped_newlines(text: str) -> str:
 
 
 def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str]:
+    posix = _shell_is_posix() if posix is None else posix
+    blocked = _scan_blocked_shell_words(command, posix = posix)
+    # The shell runs only python here; the inert body was screened as Python instead of as shell words.
+    if posix and blocked and _is_screened_python_heredoc(command):
+        return set()
+    return blocked
+
+
+def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[str]:
     """Matches blocked names only at command position, not as arguments; `posix` names the shell dialect."""
     blocked: set[str] = set()
 
@@ -2203,7 +2214,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
                 break
             _name, _sep, _value = nxt.partition("=")
             if _sep and _value:
-                blocked |= _find_blocked_commands(_value, posix = posix)
+                blocked |= _scan_blocked_shell_words(_value, posix = posix)
 
     # find -exec/-execdir and fd -x/-X/--exec/--exec-batch all invoke CMD directly.
     for i, tok in enumerate(tokens):
@@ -2369,13 +2380,13 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
                 continue  # skip Windows switches like /s, /q, /v:on
             prev_base = os.path.basename(prev).lower()
             if is_unix_c and prev_base in _SHELLS:
-                blocked |= _find_blocked_commands(tokens[i + 1], posix = posix)
+                blocked |= _scan_blocked_shell_words(tokens[i + 1], posix = posix)
             elif is_win_c and prev_base in _SHELLS_WIN:
                 # The cmd lexer keeps quote marks, so `"powershell` would match nothing.
                 payload = tokens[i + 1]
                 if len(payload) > 1 and payload[0] == '"' and payload[-1] == '"':
                     payload = payload[1:-1]
-                blocked |= _find_blocked_commands(payload, posix = posix)
+                blocked |= _scan_blocked_shell_words(payload, posix = posix)
                 # cmd runs a leading quoted path as the program (`cmd /c "C:\x y\pwsh.exe" -c ...`); `""prog" args"`
                 # loses its outer pair first. The posix lexer already handed that path over as one token.
                 if lexed_posix:
@@ -2398,7 +2409,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             j += 2 if _win_switch(tokens[j].lower()) in _START_SWITCHES_WITH_VALUE else 1
         # A quoted first argument is the window title, so the program is the next token.
         if j < len(tokens):
-            blocked |= _find_blocked_commands(tokens[j], posix = posix)
+            blocked |= _scan_blocked_shell_words(tokens[j], posix = posix)
             if not _is_start_title(tokens[j]):
                 blocked |= {_blocked_program_path(tokens[j], program_slot = True)} - {""}
         if j + 1 < len(tokens) and _is_start_title(tokens[j]):
@@ -2407,7 +2418,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             while k < len(tokens) and _win_switch(tokens[k].lower()) in _START_SWITCHES:
                 k += 2 if _win_switch(tokens[k].lower()) in _START_SWITCHES_WITH_VALUE else 1
             if k < len(tokens):
-                blocked |= _find_blocked_commands(tokens[k], posix = posix)
+                blocked |= _scan_blocked_shell_words(tokens[k], posix = posix)
                 blocked |= {_blocked_program_path(tokens[k], program_slot = True)} - {""}
 
     # sed `e COMMAND` runs a shell command; screen it like `bash -c`.
@@ -2451,7 +2462,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             for variant in _sed_program_variants(alternative, sed_vars or {}):
                 for payload in _sed_exec_payloads(variant):
                     if payload:
-                        blocked |= _find_blocked_commands(payload, posix = posix)
+                        blocked |= _scan_blocked_shell_words(payload, posix = posix)
 
     return blocked
 
@@ -7538,6 +7549,43 @@ def _python_reads_stdin_program(words: list) -> "bool | None":
     return True
 
 
+_QUOTED_PYTHON_STDIN = re.compile(
+    r"[ \t]*python(?:3(?:\.[0-9]+)?)?(?:[ \t]+-)?[ \t]*"
+    r"""<<(?P<strip_tabs>-?)[ \t]*(?P<quote>["'])(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)[ \t]*"""
+)
+
+
+def _python_heredoc_is_high_risk(body: list[str]) -> bool:
+    cookie = next(filter(None, map(_SOURCE_ENCODING_RE.match, body[:2])), None)
+    if cookie and cookie.group(1).lower().replace("_", "-") not in (
+        "utf-8",
+        "utf8",
+        "ascii",
+        "latin-1",
+    ):
+        return True
+    return _inline_python_is_high_risk("\n".join(body))
+
+
+def _is_screened_python_heredoc(command: str) -> bool:
+    if len(command) > _MAX_TERMINAL_SCAN_CHARS or "\r" in command or "\0" in command:
+        return False
+    header, _, rest = command.partition("\n")
+    match = _QUOTED_PYTHON_STDIN.fullmatch(header)
+    if not match:
+        return False
+    lines = rest.rstrip("\n").split("\n")
+    if match["strip_tabs"]:
+        lines = [line.lstrip("\t") for line in lines]
+    # Bash ends the body at the first terminator line and runs what follows as shell.
+    if lines[-1] != match["delimiter"] or match["delimiter"] in lines[:-1]:
+        return False
+    try:
+        return not _python_heredoc_is_high_risk(lines[:-1])
+    except (RecursionError, ValueError):
+        return False
+
+
 def _heredoc_feeds_risky_program(command: str, depth: int) -> bool:
     """Heredocs taken in shell order, each owned by its simple command: Python executing stdin gets
     the body screened. Other interpreters, a second stdin redirection, expansions in an unquoted
@@ -7664,18 +7712,9 @@ def _heredoc_feeds_risky_program(command: str, depth: int) -> bool:
                 return True
             if not reads:
                 continue
-            program = "\n".join(body)
-            cookie = next(filter(None, map(_SOURCE_ENCODING_RE.match, body[:2])), None)
-            if cookie and cookie.group(1).lower().replace("_", "-") not in (
-                "utf-8",
-                "utf8",
-                "ascii",
-                "latin-1",
-            ):
+            if not quoted and re.search(r"[$`]|\\[\\$`\n]", "\n".join(body) + "\n"):
                 return True
-            if not quoted and re.search(r"[$`]|\\[\\$`\n]", program + "\n"):
-                return True
-            if _inline_python_is_high_risk(program):
+            if _python_heredoc_is_high_risk(body):
                 return True
     return False
 
@@ -9884,6 +9923,31 @@ def _sandbox_temp_dir(workdir: str) -> str:
     return temp_dir
 
 
+# Leaves room under macOS's 104-byte AF_UNIX limit for multiprocessing's pymp-*/listener-* sockets.
+_PROJECT_TEMP_ROOT_MAX = 40
+_project_temp_dirs: dict[tuple[str, str], str] = {}
+_project_temp_lock = threading.Lock()
+
+
+def _project_tool_temp_dir(workdir: str) -> str:
+    """Scratch outside the project, kept across calls so a `nohup cmd &` job keeps its TMPDIR."""
+    real_workdir = os.path.realpath(workdir)
+    if os_sandbox._is_within(str(shared_tmp_root().resolve()), real_workdir):
+        raise OSError("Studio's temporary storage is inside the project working folder")
+    root = str(tmp_root().resolve())
+    if sys.platform != "win32" and len(root) > _PROJECT_TEMP_ROOT_MAX and os.path.isdir("/tmp"):
+        short = os.path.realpath("/tmp")
+        if not os_sandbox._is_within(short, real_workdir):
+            root = short
+    key = (root, real_workdir)
+    with _project_temp_lock:
+        path = _project_temp_dirs.get(key)
+        if path is None or not os.path.isdir(path) or os.path.islink(path):
+            path = tempfile.mkdtemp(prefix = "project-tool-", dir = root)
+            _project_temp_dirs[key] = path
+        return path
+
+
 def _is_sandbox_temp_dir(temp_dir: str, workdir: str) -> bool:
     """Exact stored spelling and a real directory, not a link, since os.walk does not follow links."""
     try:
@@ -9961,11 +10025,16 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
     return os.pathsep.join(deduped), git_ext
 
 
-def _build_safe_env(workdir: str, shell: "str | None" = None) -> dict[str, str]:
+def _build_safe_env(
+    workdir: str,
+    shell: "str | None" = None,
+    *,
+    private_temp_dir: "str | None" = None,
+) -> dict[str, str]:
     """Env is built from a whitelist, not inherited; user-writable PATH entries could shadow commands."""
     path, git_ext = _safe_path(shell)
     venv = os.environ.get("VIRTUAL_ENV")
-    temp_dir = _sandbox_temp_dir(workdir)
+    temp_dir = private_temp_dir or _sandbox_temp_dir(workdir)
     _ensure_sandbox_site_bytecode()
     env = {
         "PATH": path,
@@ -9984,12 +10053,11 @@ def _build_safe_env(workdir: str, shell: "str | None" = None) -> dict[str, str]:
     }
     if venv:
         env["VIRTUAL_ENV"] = venv
+    if private_temp_dir is not None or sys.platform == "win32":
+        env.update(TEMP = temp_dir, TMP = temp_dir)
     # Windows needs SystemRoot for Python/subprocess to work.
     if sys.platform == "win32":
         env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
-        # Windows honours TEMP/TMP, not TMPDIR; unset, a child falls back to GetTempPath and writes outside the workdir.
-        env["TEMP"] = temp_dir
-        env["TMP"] = temp_dir
         # Path.home() ignores HOME on Windows; a workdir USERPROFILE would instead send pip's cache to .\pip in the cwd.
         env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(workdir)
         # Restrict PATHEXT so cwd .BAT/.CMD cannot hijack bare names (#7317).
@@ -10133,7 +10201,7 @@ def _is_secret_env_value(value: str) -> bool:
     return _URL_USERINFO_RE.search(value) is not None or _SECRET_VALUE_RE.search(value) is not None
 
 
-def _build_bypass_env(workdir: str) -> dict[str, str]:
+def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) -> dict[str, str]:
     """Bypass env: host minus credential vars, HOME at workdir; not enough alone, since a same-UID child reads parent env via procfs, so callers must also harden."""
     env = {
         k: v
@@ -10142,10 +10210,10 @@ def _build_bypass_env(workdir: str) -> dict[str, str]:
         and not _is_secret_env_value(v)
         and not _is_cred_location_env_name(k)
     }
-    temp_dir = _sandbox_temp_dir(workdir)
+    temp_dir = private_temp_dir or _sandbox_temp_dir(workdir)
     env["HOME"] = workdir
     env["TMPDIR"] = temp_dir
-    # Repoint TEMP/TMP/TMPDIR so writes land in the session sandbox on every OS.
+    # Windows also needs TEMP and TMP for callers of GetTempPath.
     env["TEMP"] = temp_dir
     env["TMP"] = temp_dir
     # Bypass inherits the operator's PYTHONPATH, so prepend.
@@ -10160,6 +10228,41 @@ def _build_bypass_env(workdir: str) -> dict[str, str]:
     env.setdefault("MPLBACKEND", "Agg")
     env["PYTHONUNBUFFERED"] = "1"
     return env
+
+
+def _host_gh_config_dir() -> str:
+    """Follow gh's config lookup using Studio's environment before the home rewrite."""
+    if path := os.environ.get("GH_CONFIG_DIR"):
+        return path
+    if path := os.environ.get("XDG_CONFIG_HOME"):
+        return os.path.join(path, "gh")
+    if sys.platform == "win32" and (path := os.environ.get("APPDATA")):
+        return os.path.join(path, "GitHub CLI")
+    return os.path.join(os.path.expanduser("~"), ".config", "gh")
+
+
+_HOST_GH_SHIM_DIR: str | None = None
+
+
+def _host_gh_shim_dir() -> str | None:
+    """macOS gh finds its keychain token through HOME, so a PATH shim gives gh alone the real one."""
+    global _HOST_GH_SHIM_DIR
+    if sys.platform != "darwin":
+        return None
+    if _HOST_GH_SHIM_DIR and os.path.isfile(os.path.join(_HOST_GH_SHIM_DIR, "gh")):
+        return _HOST_GH_SHIM_DIR
+    gh = shutil.which("gh")
+    if gh is None:
+        return None
+    shim_dir = tempfile.mkdtemp(prefix = "unsloth-gh-")
+    shim = os.path.join(shim_dir, "gh")
+    with open(shim, "w", encoding = "utf-8") as script:
+        script.write(
+            f'#!/bin/sh\nHOME={shlex.quote(os.path.expanduser("~"))} exec {shlex.quote(gh)} "$@"\n'
+        )
+    os.chmod(shim, 0o755)
+    _HOST_GH_SHIM_DIR = shim_dir
+    return shim_dir
 
 
 # Read by _sandbox_preexec after the fork, so it is resolved here first: the settings store cannot be read in the child.
@@ -13740,8 +13843,9 @@ _FULL_ACCESS_CLAUSE = {
     ),
     "terminal": (
         " The code sandbox is disabled, so absolute paths do resolve as the shell "
-        "resolves them. Python you launch from here is the exception: it loads the "
-        "same shim as the python tool and gets the same rewrites, so a create "
+        "resolves them. HOME and Windows profile directories point to the working directory. "
+        "Python you launch from here is the exception: it loads the same shim as "
+        "the python tool and gets the same rewrites, so a create "
         "under a directory that does not exist lands in the working directory."
     ),
 }
@@ -13827,6 +13931,20 @@ TERMINAL_TOOL_FULL_ACCESS = {
     "function": {
         **TERMINAL_TOOL["function"],
         "description": _to_full_access(TERMINAL_TOOL["function"]["description"], "terminal"),
+        "parameters": {
+            **TERMINAL_TOOL["function"]["parameters"],
+            "properties": {
+                **TERMINAL_TOOL["function"]["parameters"]["properties"],
+                "use_host_gh_config": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true for a requested GitHub CLI (gh) operation that needs the host's "
+                        "existing login or config, such as opening a pull request. Uses the host's "
+                        "GitHub CLI config directory for this command."
+                    ),
+                },
+            },
+        },
     },
 }
 
@@ -15381,7 +15499,7 @@ def execute_tool(
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT
     )
     if is_browser_tool(name):
-        return execute_browser_tool(
+        result = execute_browser_tool(
             name,
             arguments,
             cancel_event = cancel_event,
@@ -15390,6 +15508,7 @@ def execute_tool(
             website_policy = website_policy,
             timeout = effective_timeout,
         )
+        return _fit_result_to_room(result, name)
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
@@ -15673,6 +15792,7 @@ def execute_tool(
                 thread_id = thread_id,
                 tool_execution_mode = tool_execution_mode,
                 host_access_approved = host_access_approved,
+                use_host_gh_config = arguments.get("use_host_gh_config") is True,
             )
     if name == "view_image":
         from .view_image import view_image
@@ -15783,6 +15903,10 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         return "Searching earlier conversation is unavailable on this server."
     if not conversation_archive.enabled():
         return "Searching earlier conversation is unavailable on this server."
+    # Offered before the first trim; skip retrieval (and an embedder start) on an empty scope.
+    if not conversation_archive.has_archive(str(thread_id)):
+        # Not "nothing was removed": a trim whose archive write failed also lands here.
+        return "No earlier turns of this conversation have been archived, so there is nothing to search."
 
     # Clamped: a negative top_k slices as out[:-1], nearly the whole pool.
     requested = _opt_int((arguments or {}).get("top_k"))
@@ -18519,6 +18643,10 @@ def _exact_prefix_chars(
             per_char = (prior_spent - spent) / (prior_chars - chars)
             if per_char > 0:
                 fitted = min(fitted, chars - int((spent - token_budget) / per_char))
+            else:
+                # Removing characters did not save a token. Bisect toward the
+                # floor so a plateau cannot consume every remaining probe.
+                fitted = min(fitted, (chars + floor) // 2)
         previous = (chars, spent)
         # The floor still applies, and stopping here saves a round trip that cannot change the answer.
         if fitted <= floor:
@@ -18723,6 +18851,15 @@ def _render_page(page, max_chars: int | None = None) -> str:
     return _truncate_page_text(site_links.strip(text), max_chars)
 
 
+def _is_ddgs_servfail(exc: BaseException) -> bool:
+    # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
+    message = str(exc)
+    return (
+        message.startswith("DNSError:")
+        and " > DNS error: error response: Server Failure" in message
+    )
+
+
 def _search_failure_message(exc: BaseException, timeout: int) -> str:
     """ddgs raises for empty sweeps too, so a generic Search failed message would misreport them."""
     name = type(exc).__name__
@@ -18743,6 +18880,11 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
     if name == "TimeoutException":
         budget = f" within {timeout}s" if timeout else ""
         return f"Search failed: the search engines did not respond{budget}."
+    if _is_ddgs_servfail(exc):
+        return (
+            "Search failed: a DNS lookup failed while contacting a search engine. "
+            "Check your network or VPN DNS settings, or read a known URL directly."
+        )
     # Only the base exception, so a subclass that happens to quote the phrase stays an error.
     if name == "DDGSException" and _DDGS_EMPTY_SWEEP in str(exc):
         return EMPTY_SEARCH_RESULTS[0]
@@ -18936,8 +19078,7 @@ def _ddgs_http1_replay(args, kwargs, config):
 
 
 def _install_ddgs_http1_retry() -> None:
-    """Replay a ddgs request once over plain HTTP/1.1 after a connection reset (#12638): primp has
-    no HTTP/1.1-only mode. Successful requests are untouched; wraps each class once; never raises."""
+    """Retry a connection reset or primp DNS SERVFAIL once with httpx and its system resolver."""
     try:
         import inspect
 
@@ -18994,7 +19135,8 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
             return orig_request(self, *args, **kwargs)
         except Exception as exc:
             config = getattr(self, "_unsloth_http1_config", None)
-            if config is None or not _is_connection_reset(exc):
+            dns_servfail = _is_ddgs_servfail(exc)
+            if config is None or not (dns_servfail or _is_connection_reset(exc)):
                 raise
             timeout = config.get("timeout")
             if timeout:
@@ -19002,6 +19144,13 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
                 if timeout <= 0:
                     raise
             client = getattr(self, "client", None)
+            proxy = config.get("proxy")
+            if dns_servfail:
+                import httpx
+
+                # primp may have taken its proxy from the environment. Keep it on the DNS retry.
+                proxy = proxy or getattr(client, "proxy", None)
+                timeout = httpx.Timeout(timeout, connect = _search_connect_timeout(timeout))
             # httpx's jar only: primp 0.15 (ddgs 9.8.0) get_cookies aborts the process on a miss.
             cookies = getattr(client, "cookies", None)
             # httpx may lack primp's zstd decoder, so let it pick accept-encoding.
@@ -19010,7 +19159,7 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
             replay = {
                 "headers": headers,
                 "cookies": cookies,
-                "proxy": config.get("proxy"),
+                "proxy": proxy,
                 "timeout": timeout,
                 "verify": config.get("verify", True),
                 "follow_redirects": follow_redirects,
@@ -19750,10 +19899,10 @@ def _check_signal_escape_patterns(code: str):
         for arg in args_nodes:
             s = _extract_string_from_node(arg)
             if s is not None:
-                found |= _find_blocked_commands(s)
+                found |= _scan_blocked_shell_words(s)
             strs = _extract_strings_from_list(arg)
             for s in strs:
-                found |= _find_blocked_commands(s)
+                found |= _scan_blocked_shell_words(s)
         return found
 
     _STAR_EXPORTS = frozenset(
@@ -23126,7 +23275,42 @@ def _fit_result_to_room(text, name = None):
     body, suffix = _split_frontend_suffix(text, name)
     if not body:
         return text
-    fitted = _truncate(body, _other_tool_result_char_budget(name))
+    cap = _other_tool_result_char_budget(name)
+    if is_browser_tool(name) and body.startswith("Error:"):
+        # The tool loop records success or failure from this prefix.
+        limit = _dense_char_limit(body, cap, reserve_tokens = _appended_by_the_loop(body))
+        return body[: max(len("Error:"), limit)] + suffix
+    if is_browser_tool(name) and body.startswith(BROWSER_CONTENT_OPEN):
+        if len(body) <= _dense_char_limit(body, cap):
+            return text
+        # Page content cannot contain the closing fence. Keep the trusted footer,
+        # screenshot dimensions and image envelope intact when shortening the page.
+        page, close, footer = body[len(BROWSER_CONTENT_OPEN) :].partition(BROWSER_CONTENT_CLOSE)
+        # A navigation or snapshot can open the same numbered file as a read.
+        # Its original page boundary would skip rows after we shorten it.
+        page, numbered_file = re.subn(
+            r"\A(File: [^\n]*\n(?:[^\n]*? )?)Lines \d+-\d+ of (\d+)\."
+            r"(?: browser_read_file with start_line \d+ reads on\.)?",
+            r"\1File lines: \2.",
+            page,
+            count = 1,
+        )
+        hint = (
+            "\n[Resume with browser_read_file at the first incomplete or unseen start_line.]"
+            if numbered_file or name == "browser_read_file"
+            else "\n[Browser output truncated.]"
+        )
+        tail = hint + close + footer
+        framing = BROWSER_CONTENT_OPEN + tail
+        limit = _dense_char_limit(
+            page,
+            max(0, cap - len(framing)),
+            reserve_tokens = _text_token_cost(framing, _window_context_tokens()),
+        )
+        if not limit:
+            return _zero_room_stub(len(body), None, True) + suffix
+        return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
+    fitted = _truncate(body, cap)
     return fitted + suffix if fitted is not body else text
 
 
@@ -24832,7 +25016,15 @@ def _python_exec(
         with os.fdopen(fd, "w", encoding = source_encoding) as f:
             f.write(code)
 
-        safe_env = _build_bypass_env(workdir) if disable_sandbox else _build_safe_env(workdir)
+        # Managed accounts keep their outer boundary (some confinement objects are placeholders).
+        use_launch_planner = confinement is None or not confinement.confines
+        chosen = _chosen_project(session_id, workdir) if use_launch_planner else None
+        private_temp_dir = _project_tool_temp_dir(workdir) if chosen is not None else None
+        safe_env = (
+            _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
+            if disable_sandbox
+            else _build_safe_env(workdir, private_temp_dir = private_temp_dir)
+        )
         if disable_sandbox:
             # Match the sandboxed Python path without changing bypass shell I/O.
             safe_env = dict(safe_env)
@@ -24859,9 +25051,7 @@ def _python_exec(
         )
         if base_preexec is _sandbox_preexec:
             _refresh_sandbox_memory_limit()
-        # Managed accounts keep their own boundary as the outer contract; `confines`, not `is not None` (placeholder).
-        if confinement is None or not confinement.confines:
-            chosen = _chosen_project(session_id, workdir)
+        if use_launch_planner:
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
                     argv = (sys.executable, "-u", tmp_path),
@@ -24872,6 +25062,7 @@ def _python_exec(
                     timeout_seconds = timeout,
                     execution_kind = "python",
                     cancel_event = cancel_event,
+                    private_temp_dir = private_temp_dir,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
                 user_folder = chosen is not None,
@@ -24998,12 +25189,20 @@ def _bash_exec(
     *,
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
+    use_host_gh_config: bool = False,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
     if not command or not command.strip():
         return "No command provided."
+    gh_config_dir = None
+    if use_host_gh_config:
+        if not disable_sandbox:
+            return "Execution error: Using the host GitHub CLI config requires Full access."
+        gh_config_dir = _host_gh_config_dir()
+        if _is_secret_env_value(gh_config_dir):
+            return "Execution error: The GitHub CLI config path contains a credential."
 
     # Refused in every mode: this install's bearer would reach the serving provider.
     try:
@@ -25036,7 +25235,7 @@ def _bash_exec(
             unescaped = command.replace("^", "")
             blocked = set().union(
                 *(
-                    _find_blocked_commands(text, posix = posix)
+                    _scan_blocked_shell_words(text, posix = posix)
                     for text in (command, unescaped, _cmd_reading(command))
                     for posix in (False, True)
                 )
@@ -25104,11 +25303,22 @@ def _bash_exec(
         call_token = _call_started(workdir)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
+        chosen = _chosen_project(session_id, workdir)
+        chosen_folder = chosen is not None
+        private_temp_dir = _project_tool_temp_dir(workdir) if chosen_folder else None
         safe_env = (
-            _build_bypass_env(workdir)
+            _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
-            else _build_safe_env(workdir, shell = profile if profile == "cmd_isolated" else None)
+            else _build_safe_env(
+                workdir,
+                shell = profile if profile == "cmd_isolated" else None,
+                private_temp_dir = private_temp_dir,
+            )
         )
+        if gh_config_dir is not None:
+            safe_env["GH_CONFIG_DIR"] = gh_config_dir
+            if gh_shim_dir := _host_gh_shim_dir():
+                safe_env["PATH"] = gh_shim_dir + os.pathsep + safe_env.get("PATH", "")
         popen_kwargs = dict(
             stdout = subprocess.PIPE,
             stderr = subprocess.STDOUT,
@@ -25131,8 +25341,6 @@ def _bash_exec(
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.
-        chosen = _chosen_project(session_id, workdir)
-        chosen_folder = chosen is not None
         folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
         host_folder = chosen_folder and not folder_sandboxed
         forced_required = profile == "cmd_isolated" and requested_mode == "auto" and not host_folder
@@ -25158,6 +25366,7 @@ def _bash_exec(
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
                     egress_proxy = bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
+                    private_temp_dir = private_temp_dir,
                 ),
                 host_access_approved = host_reach_approved,
                 user_folder = chosen_folder,

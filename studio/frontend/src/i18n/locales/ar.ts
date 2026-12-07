@@ -131,6 +131,10 @@ export const ar = {
     removeFromMessage: "إزالة من الرسالة",
   },
   browser: {
+    lanGrant: {
+      title: "هل تسمح بموقع الشبكة الخاصة هذا؟",
+      description: "يمكن لاستخدام المتصفح قراءة {origin} والتفاعل معه في علامة التبويب هذه. ينتهي الوصول عند مغادرة الموقع أو إغلاق علامة التبويب.",
+    },
     drafts: {
       title: "إلغاء تحميل صفحة تحتوي على نص مُدخل؟",
       description: "للحفاظ على سرعة استجابة الدردشة، يستمر تشغيل ثلاث صفحات مخفية فقط تحتوي على نص مُدخل. ستؤدي المتابعة إلى إلغاء تحميل {pages}، وقد يُفقد النص غير المحفوظ. يعيدك الإلغاء إلى علامة التبويب السابقة.",
@@ -756,7 +760,6 @@ export const ar = {
     copyFailed: "تعذّر نسخ الأمر",
     copiedRunIt: "تم نسخ الأمر. شغّله في طرفية على الكمبيوتر الذي يشغّل Unsloth، ثم بدّل إلى عالٍ.",
     ownerOnly: "لا يمكن تثبيته إلا للمالك، من الكمبيوتر الذي يشغّل Unsloth.",
-    windowsNote: "يحتاج إلى خطوة مسؤول بعد كل إعادة تشغيل. MXC معاينة وليس حدًا أمنيًا.",
     running: "جارٍ الإعداد. وافق على طلب كلمة المرور أو المسؤول على الكمبيوتر الذي يشغّل Unsloth…",
     succeeded: "وضع حماية نظام التشغيل جاهز. تم تفعيل المستوى العالي.",
     stillUnavailable: "اكتمل الإعداد، لكن وضع حماية نظام التشغيل لا يجتاز الفحص بعد.",
@@ -1414,7 +1417,7 @@ export const ar = {
       apiKeys: "API",
       remoteLan: "الوصول عن بُعد والشبكة المحلية",
       about: "حول",
-      data: "البيانات",
+      data: "البيانات والأرشيف",
       knowledge: "المعرفة",
       agents: "الوكلاء",
       debugging: "السجلات",
@@ -2850,6 +2853,14 @@ export const ar = {
         autoOpenDescription: "يفتح لوحة صغيرة عند وصول حركة مرور إلى API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "حمل المعالج على جميع الأنوية.",
+        ramHint: "ذاكرة النظام المستخدمة من الإجمالي.",
+        swapHint: "ذاكرة نُقلت إلى القرص بسبب نقص الذاكرة. الاستخدام الكثيف يبطئ النماذج.",
+        vramHint: "ذاكرة بطاقة الرسوميات المستخدمة من الإجمالي.",
+        gpuLoadHint: "مدى انشغال بطاقة الرسوميات.",
+        temperatureHint: "حرارة بطاقة الرسوميات. تتباطأ البطاقة عند ارتفاع حرارتها.",
+        powerHint: "الطاقة التي تسحبها بطاقة الرسوميات من حدّها الأقصى.",
         disk: "القرص",
         modelsDisk: "قرص النماذج",
         vram: "VRAM",
@@ -3523,6 +3534,16 @@ export const ar = {
       sourceUpdated: "تمت إضافة {count} رسالة جديدة من {source}.",
       sourceUpToDate: "محادثات {source} محدَّثة بالفعل.",
       importedSourcePartial: "تعذّر استيراد بعض محادثات {source}.",
+      importFromUnsloth: "الاستيراد من تثبيت Unsloth آخر",
+      importFromUnslothDescription:
+        "ادمج المحادثات والمشاريع من تثبيت Unsloth آخر، مثل تثبيت أقدم أو نسخة من حاسوب آخر.",
+      importFromUnslothDialogDescription:
+        "تُنسخ المحادثات والمشاريع إلى جانب ما لديك. إعادة استيراد المجلد نفسه تضيف الجديد فقط.",
+      importFromUnslothFolder: "مجلد Unsloth",
+      importFromUnslothFolderHint:
+        "المجلد الذي يحتوي على studio.db، وعادةً يكون .unsloth/studio في المجلد الرئيسي للتثبيت الآخر.",
+      importFromUnslothFound: "عُثر عليه على هذا الحاسوب",
+      importFromUnslothChatCount: "{count} محادثة",
       clearHistory: "مسح سجل المحادثات",
       clearHistoryDescription: "حذف سجل المحادثات من هذا الجهاز.",
       clearAction: "مسح",
@@ -3637,7 +3658,7 @@ export const ar = {
         deleteArchivedWarning: "سيتم حذف المحادثات المؤرشفة ({count}) ورسائلها نهائيًا. لا يمكن التراجع عن هذا الإجراء.",
         deleting: "جارٍ الحذف...",
       },
-      title: "البيانات",
+      title: "البيانات والأرشيف",
       backToData: "العودة إلى البيانات",
       exportFailed: "تعذّر تصدير المحادثات",
       description:
@@ -4264,6 +4285,7 @@ export const ar = {
       advancedSettings: "الإعدادات المتقدمة",
       defaultAdvancedSettings: "الإعدادات الافتراضية",
       nonDefaultAdvancedSettings: "{count} غير افتراضي",
+      ggufQuant: "تكميم GGUF",
     },
     datasetPicker: {
       noun: "مجموعات البيانات",
@@ -4320,7 +4342,10 @@ export const ar = {
       reasonEmptyId: "أدخل معرّف نموذج أو مسار نموذج محلي.",
       reasonInvalidHubId:
         "أدخل معرّفًا صالحًا لنموذج Hugging Face بصيغة مستودع أو مالك/مستودع، دون نقاط أو شرطات متتالية ودون اللاحقة .git (بحد أقصى 96 حرفًا لكل جزء).",
-      reasonGguf: "لا يمكن استخدام نماذج GGUF للتدريب.",
+      reasonGguf:
+        "لا يمكن تدريب إلا ملف GGUF تم تنزيله بالفعل على هذا الجهاز. نزّله في المحادثة أولًا.",
+      reasonGgufNeedsLora:
+        "التدريب على GGUF يدرّب LoRA على أوزان GGUF نفسها. اختر LoRA كطريقة للتدريب.",
       reasonAdapter:
         "لا يمكن استخدام مخرجات المهايئ كنماذج أساسية للتدريب.",
       reasonNotTrainable: "هذا النموذج الموجود على الجهاز غير قابل للتدريب.",
@@ -4593,6 +4618,8 @@ export const ar = {
       drafterDraftSteps: "رموز المسودة",
       maxSteps: "الحد الأقصى للخطوات",
       epochs: "الحقب (Epochs)",
+      modelDefaultsReplacedEdits:
+        "تم تطبيق الإعدادات الموصى بها لـ {model}. تم استبدال: {fields}.",
       useMaxSteps: "استخدام الحد الأقصى للخطوات",
       useEpochs: "استخدام الحقب",
       stepGuidancePass: "حوالي {steps} خطوة تعني مرورًا واحدًا على صفوفك البالغة {rows} بدفعة فعلية قدرها {batch}.",
@@ -4638,7 +4665,7 @@ export const ar = {
       memory: "الذاكرة",
       optimizer: "المُحسِّن",
       optimizerTooltip:
-        "خوارزمية التحسين. تقلّل الخيارات ذات 8 بت استهلاك الذاكرة. يُنصح بخيار Fused لنماذج الرؤية.",
+        "خوارزمية التحسين. تقلّل الخيارات ذات 8 بت استهلاك الذاكرة. يُنصح بخيار Fused لنماذج الرؤية. عادةً ما يحتاج Lion وAdEMAMix إلى معدل تعلّم أقل من AdamW.",
       optimizerTooltipMlx:
         "خوارزمية التحسين. AdamW هو الخيار الافتراضي. يستخدم Lion ذاكرة أقل، لكنه يحتاج عادةً إلى معدل تعلم أقل.",
       lrScheduler: "مُجدوِل معدل التعلم",
@@ -4647,10 +4674,18 @@ export const ar = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "خطي",
@@ -4686,6 +4721,20 @@ export const ar = {
       offloadLayersTooltip: "يُبقي طبقات فك الترميز في ذاكرة النظام وينقل كل طبقة إلى وحدة معالجة الرسومات قبل تشغيلها مباشرة، فيمكن تدريب نموذج أكبر من ذاكرة الفيديو باستخدام LoRA. الوضع التلقائي ينقل إلى ذاكرة النظام أقل عدد من الطبقات يكفي لملاءمة النموذج، والعدد المحدد ينقل هذا العدد بالضبط. يتطلب نقاط التحقق للتدرج.",
       offloadOff: "إيقاف",
       offloadAuto: "تلقائي",
+      ggufInt8Base: "قاعدة GGUF بدقة int8",
+      ggufInt8BaseTooltip: "LoRA على ملف GGUF: تعمل أوزان القاعدة المجمّدة بدقة int8 لتدريب أسرع. على وحدة GPU واحدة تنتقل أوزان GGUF إلى ذاكرة RAM للنظام أثناء التدريب، فتحمل الـ GPU نحو 1 بايت لكل وزن بدلًا منها؛ مع عدة وحدات GPU، أو عند قلة RAM الحرة، تضيف نحو 1 بايت من VRAM لكل وزن. الوضع التلقائي يشغّلها حيث قيست أسرع وحيث تتسع النسخة في VRAM الحرة.",
+      ggufInt8On: "تشغيل",
+      loraBasePrecision: "دقة قاعدة LoRA",
+      loraBasePrecisionTooltip: "يُكمّم أوزان القاعدة المجمّدة أثناء تحميل النموذج بدقة 16 بت، بدلاً من QLoRA بدقة 4 بت. يحتفظ FP8 LoRA بقاعدة 16 بت وينفّذ ضرب المصفوفات بدقة FP8 (NVIDIA L4 / RTX 40 أو أحدث). يخزّن FP8 وFP8 block الأوزان بدقة FP8 (H100 أو أحدث). يخزّنها NVFP4 وMXFP4 في 4 بت. لـ LoRA فقط؛ ويُوقف QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "التدريب المراعي للتكميم: يحاكي صيغة التكميم هذه أثناء التدريب كي يبقى النموذج دقيقاً بعد تصديره بها. يتدرّب على قاعدة 16 بت، لذا يستهلك ذاكرة VRAM أكثر من QLoRA.",
+      fullFinetuningPrecision: "دقة الضبط الدقيق الكامل",
+      fullFinetuningPrecisionTooltip: "للضبط الدقيق الكامل فقط. يشغّل INT8 معظم عمليات ضرب المصفوفات في الطبقات الخطية بدقة INT8 بدلًا من 16 بت؛ وتبقى الأوزان والمحسِّن والنموذج المحفوظ بدقة 16 بت ولا يتغير استهلاك الذاكرة. قيس أسرع بنحو 1.3x لكل خطوة على RTX 3090 وRTX 5090 مع خسارة تقييم في حدود 0.2% تقريبًا؛ ولم تُقَس وحدات GPU الأخرى بعد. أكثر فائدة على وحدات GPU التي لا تدعم FP8 مثل RTX 30. NVIDIA فقط؛ يوقف QAT.",
+      precisionDefault: "افتراضي",
+      offloadOptimizerState: "نقل حالة المُحسِّن إلى الذاكرة",
+      offloadOptimizerStateTooltip: "يحتفظ بحالة المُحسِّن في ذاكرة النظام وينقلها إلى وحدة GPU في كل خطوة. يحرر معظم ذاكرة VRAM التي يستخدمها المُحسِّن، وهو أكثر فائدة في الضبط الدقيق الكامل. يستخدم المزيد من ذاكرة النظام ويجعل كل خطوة أبطأ قليلاً.",
+      asyncCheckpoint: "حفظ نقاط التحقق في الخلفية",
+      asyncCheckpointTooltip: "يكتب نقاط التحقق في الخلفية بينما يستمر التدريب، فلا يتوقف التدريب عند كل حفظ إلا لفترة قصيرة. يستخدم ذاكرة نظام إضافية للنسخة. عمليات FSDP2 والتوازي الموتري والأنبوبي والخبراء تحفظ بالطريقة العادية وترفض هذا الإعداد.",
       offloadCount: "عدد",
       offloadVramBudget: "حد ذاكرة الفيديو (GiB)",
       offloadVramBudgetTooltip: "أقصى ذاكرة فيديو يستخدمها هذا التدريب. الوضع التلقائي يفرّغ طبقات كافية للبقاء تحته، ويمكن لتدريبين مشاركة بطاقة واحدة بأخذ كل منهما جزءًا. اتركه فارغًا لاستخدام البطاقة كاملة.",
@@ -4753,6 +4802,8 @@ export const ar = {
         learningRatePositive: "أدخل معدل تعلم أكبر من صفر.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        cptLoraTargetRequired:
+          "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:
           "تحتاج نماذج القرارات إلى الأعمدة state وquestions وgold (أو answers). الأعمدة الناقصة: {columns}.",
         decisionOwnerOnly: "يمكن لمالك Unsloth فقط ضبط نماذج القرارات.",
@@ -5042,6 +5093,8 @@ export const ar = {
     sectionBundled: "مضمّنة",
     sectionBundledHint: "تأتي مع Unsloth. للقراءة فقط.",
     linked: "رابط",
+    agentOnly: "للوكيل فقط",
+    agentOnlyHint: "user-invocable: false. يمكن للنموذج تحميل هذه المهارة، لكنها لا تظهر في قائمة @.",
     discardTitle: "هل تريد تجاهل التغييرات؟",
     discardDescription: "ستُفقد التعديلات غير المحفوظة على {name}.",
     discard: "تجاهل",
@@ -5258,12 +5311,11 @@ export const ar = {
       projectNone: "بلا",
       model: "النموذج",
       modelLoaded: "أي نموذج محمّل",
-      modelOnDevice: "على هذا الجهاز",
       modelNote: "إذا لم يكن هذا النموذج محمّلًا عند تشغيل المهمة، يسألك Unsloth أولًا.",
       modelNoteAllowed: "ينتقل إلى هذا النموذج فقط أثناء ابتعادك عن Unsloth، ثم يعود إلى ما كان لديك.",
-      modelEmpty: "نزّل نموذجًا من مركز النماذج أو أضف اتصالًا لاختيار نموذج آخر.",
       modelMissing: "{model} (ليس على هذا الجهاز)",
       modelIncompatible: "{model} (لا يدعم إخراج النص)",
+      modelAdapter: "{model} محوّل (adapter). اختر النموذج الذي دمجته فيه أو صدّرته إليه.",
       allowLoad: "التبديل تلقائيًا أثناء ابتعادي",
       allowLoadHint:
         "عندما يحين موعد هذه المهمة ولم تستخدم Unsloth منذ 5 دقائق، تحمّل هذا النموذج دون سؤال وتنفّذ المهمة ثم تعود إلى النموذج الذي كان لديك. إذا كنت تستخدم Unsloth أو يجري تدريب في ذلك الوقت، يتم تخطي التشغيل ويبقى نموذجك كما هو. عند إيقاف الخيار، يسأل Unsloth قبل التحميل.",
@@ -5824,7 +5876,8 @@ export const ar = {
     monitor: {
       dragHandleLabel: "انقل شاشة المراقبة المباشرة. مفاتيح الأسهم تحركها قليلًا، والنقر المزدوج يعيدها إلى مكانها.",
       reconnecting: "جارٍ إعادة الاتصال...",
-      resizeHint: "اسحب جانبًا أو زاوية لتغيير العرض. انقر نقرًا مزدوجًا لإعادته.",
+      dragHint: "اسحب للتحريك. انقر نقرًا مزدوجًا لإعادة الموضع.",
+      resizeHint: "اسحب جانبًا أو زاوية لتغيير الحجم. انقر نقرًا مزدوجًا لإعادته.",
     },
   },
   projectsPage: {

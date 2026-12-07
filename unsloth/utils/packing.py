@@ -22,7 +22,7 @@ import os
 import sys
 from collections import OrderedDict
 from collections.abc import Mapping
-from functools import wraps
+from functools import lru_cache, wraps
 from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
@@ -509,7 +509,7 @@ def _stateful_mixer_kind(module) -> Optional[str]:
     chunked scan) / "short_conv" / "ple" take boundary metadata, "unsupported" leaks with no kernel
     fix (Mamba1 selective scan, lightning attention, RWKV), None is stateless."""
     name = type(module).__name__
-    if name == "Qwen4ExpTextPLELayer":
+    if name in ("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"):
         return "ple"
     if name.endswith("GatedDeltaNet"):
         if hasattr(module, "conv1d"):
@@ -1298,11 +1298,12 @@ def _wrap_ple_boundaries(module) -> None:
             return None
         return varlen
 
+    # transformers >= 5.25 passes decoder kwargs to both; the gapped call drops them (rows no longer match the layout).
     @wraps(conv_orig)
-    def short_conv(hidden_states, past_key_values):
+    def short_conv(hidden_states, past_key_values, **kwargs):
         varlen = packed_input(hidden_states, past_key_values)
         if varlen is None:
-            return conv_orig(hidden_states, past_key_values)
+            return conv_orig(hidden_states, past_key_values, **kwargs)
         output = _ple_gapped_call(
             conv_orig, hidden_states, varlen, module.short_conv_state_len, 0, past_key_values
         )
@@ -1310,10 +1311,10 @@ def _wrap_ple_boundaries(module) -> None:
         return output
 
     @wraps(embedding_orig)
-    def ngram_embedding(input_ids, past_key_values):
+    def ngram_embedding(input_ids, past_key_values, **kwargs):
         varlen = packed_input(input_ids, past_key_values)
         if varlen is None:
-            return embedding_orig(input_ids, past_key_values)
+            return embedding_orig(input_ids, past_key_values, **kwargs)
         # Boundaries need not hold EOS: synthetic EOS history resets the n-gram hash like a separate forward.
         output = _ple_gapped_call(
             embedding_orig,
@@ -1907,12 +1908,57 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         model.forward = types.MethodType(forward_with_varlen, model)
         model._unsloth_varlen_forward_wrapped = True
 
+    _install_compression_mask_varlen(model)
     _wrap_generate_clears_varlen(model, hybrid_modules)
     model._unsloth_hybrid_opt_in_device = (
         None if torch_varlen_only else _hybrid_opt_in_device(hybrid_modules)
     )
     HYBRID_PACKING_STATS["patched"] += 1
     return True
+
+
+@lru_cache(maxsize = None)
+def _builds_compression_mask(cls) -> bool:
+    try:
+        source = inspect.getsource(cls.forward)
+    except (OSError, TypeError):
+        return False
+    return "create_compression_mask(" in source
+
+
+def _install_compression_mask_varlen(model) -> None:
+    """Qwen4 on transformers >= 5.26 builds its indexed-attention mask with create_compression_mask, which
+    keeps packed documents apart only from cu_seq_lens_q (position_ids no longer reach it). Hand the text
+    model the packed row's boundaries; the hook sits on the text model, so a vision tower never sees them."""
+    for module in model.modules():
+        if getattr(module, "_unsloth_compression_varlen_hook", False):
+            continue
+        if not _builds_compression_mask(type(module)):
+            continue
+
+        def pre_hook(mod, args, kwargs):
+            varlen = _PACKED[0]
+            if varlen is None or kwargs.get("cu_seq_lens_q") is not None:
+                return None
+            embeds = kwargs.get("inputs_embeds")
+            ids = kwargs.get("input_ids")
+            if ids is None and args:
+                ids = args[0]
+            row = embeds if embeds is not None else ids
+            if not isinstance(row, torch.Tensor) or row.shape[0] != 1:
+                return None
+            cu_seqlens = varlen[0].to(row.device)
+            total = row.shape[1]
+            if int(cu_seqlens[-1]) > total:
+                return None
+            if int(cu_seqlens[-1]) < total:
+                # A pad_to_multiple_of tail is its own segment.
+                cu_seqlens = torch.cat([cu_seqlens, cu_seqlens.new_full((1,), total)])
+            kwargs["cu_seq_lens_q"] = cu_seqlens
+            return args, kwargs
+
+        module.register_forward_pre_hook(pre_hook, with_kwargs = True)
+        module._unsloth_compression_varlen_hook = True
 
 
 def _wrap_generate_clears_varlen(model, hybrid_modules) -> None:

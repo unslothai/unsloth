@@ -610,12 +610,15 @@ def exercise_permission_mode_controls(page, shoot):
     pick_sandbox_level(menu, current = "Low", target = "High")
     setup = page.get_by_role("alertdialog")
     expect(setup.get_by_role("heading", name = "OS sandbox is not available")).to_be_visible()
-    # The command rides on Copy command (and Settings > Sandbox), not as a block of text in the popup.
     expect(setup).not_to_contain_text("apt-get install -y bubblewrap")
+    expect(setup.get_by_role("button", name = "Copy command")).to_have_count(0)
+    expect(setup.get_by_role("button", name = "Close")).to_be_visible()
+    manual = setup.get_by_role("button", name = "Run it manually instead")
+    expect(manual).to_have_attribute("aria-expanded", "false")
+    manual.click()
+    expect(manual).to_have_attribute("aria-expanded", "true")
+    expect(setup.locator("code")).to_contain_text("apt-get install -y bubblewrap")
     expect(setup.get_by_role("button", name = "Copy command")).to_be_visible()
-    expect(setup.get_by_role("button", name = "Copy command")).to_have_attribute(
-        "title", re.compile(r"apt-get install -y bubblewrap")
-    )
     expect(setup.get_by_role("button", name = "Learn more")).to_be_visible()
     if setup.get_by_role("button", name = "Install sandbox").count() != 0:
         fail("setup popup offered Install sandbox to a request the server did not allow")
@@ -877,7 +880,7 @@ def exercise_floating_monitor_geometry(page):
                 if (!(monitor && content)) return false;
                 // DEFAULT_SYSTEM reports a 0 GiB RAM total; a real payload never does.
                 const readout = content.innerText.match(
-                    /([\d.]+)\s*GiB\s*\/\s*([\d.]+)\s*GiB/
+                    /([\d.]+)\s*\/\s*([\d.]+)\s*GiB/
                 );
                 if (!readout || !(Number.parseFloat(readout[2]) > 0)) return false;
                 // The rows commit a pass before the panel resizes to them, so the
@@ -1025,12 +1028,12 @@ def exercise_floating_monitor_geometry(page):
     wait_for_settled(monitor)
     wait_for_box("viewport restore", lambda box: is_inside(box, viewport))
 
-    # Only width is user-set; height follows the content, so a corner drag adds no space.
     resize_start = drag_monitor_to(0, 0)
     _, resized_box = resize_monitor_by(40, 40)
     expect_close(resized_box["width"], resize_start["width"] + 40, "resize width")
-    if resized_box["height"] > resize_start["height"] + tolerance:
-        fail(f"a wider card grew taller: {resize_start!r} -> {resized_box!r}")
+    proportional = resize_start["height"] * resized_box["width"] / resize_start["width"]
+    if not (resize_start["height"] + tolerance < resized_box["height"] <= proportional + 4):
+        fail(f"a wider card did not scale in proportion: {resize_start!r} -> {resized_box!r}")
     expect_close(resized_box["x"], resize_start["x"], "resize left edge")
     expect_close(resized_box["y"], resize_start["y"], "resize top edge")
     content_fits("corner resize")

@@ -851,6 +851,39 @@ def test_conv_frames_is_a_frame_batched_conv2d(monkeypatch):
     assert F.conv_frames(x, w3[:, :, -1:], b, (1, 1, 1), (0, 1, 1), (1, 1, 1)) is None
 
 
+def _shortcut_2d(cin, cout):
+    sc = torch.nn.Conv2d(cin, cout, 1)
+    sc._padding = (
+        0,
+        0,
+        0,
+        0,
+    )  # Qwen-Image-2.1 image-only causal conv padding
+    return sc
+
+
+def test_2d_shortcut_bias_rides_the_residual_add(monkeypatch):
+    mod = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_wan")
+    torch.manual_seed(0)
+    block = mod.WanResidualBlock(8, 16).eval()
+    block.conv_shortcut = _shortcut_2d(8, 16)
+    assert F._conv_kind(block.conv_shortcut) == "2d"
+    with torch.no_grad():
+        block.conv_shortcut.bias.normal_()
+    x = torch.randn(1, 8, 1, 5, 6).contiguous(memory_format = torch.channels_last_3d)
+    fast = F._fast_wan_resblock(block)
+    monkeypatch.setenv(F.BIAS_FOLD_ENV, "0")
+    F.ENGAGED.clear()
+    with torch.inference_mode():
+        ref = fast(x)
+    assert F.ENGAGED.get("bias_fold", 0) == 0
+    monkeypatch.setenv(F.BIAS_FOLD_ENV, "1")
+    with torch.inference_mode():
+        out = fast(x)
+    assert F.ENGAGED.get("bias_fold", 0) == 1
+    assert torch.allclose(out, ref, atol = 1e-5)
+
+
 def test_wan_shortcut_bias_fold_matches_stock(monkeypatch):
     mod = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_wan")
     torch.manual_seed(0)
