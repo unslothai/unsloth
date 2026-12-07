@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The look the chat's preview cards share: the HTML and React card, and the card for an HTML file a tool wrote.
+"use client";
+
+// Shared by the fenced-page card and the tool-written HTML file card.
 
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";

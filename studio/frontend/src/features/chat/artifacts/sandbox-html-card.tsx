@@ -3,9 +3,6 @@
 
 "use client";
 
-// An HTML file a tool wrote gets the card a fenced page gets, without the model pasting the
-// page into chat. The file stays the source: each open reads it again.
-
 import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
 import { saveSandboxFile } from "@/components/assistant-ui/sandbox-download";
 import type { SandboxFile } from "@/components/assistant-ui/sandbox-files";
@@ -77,7 +74,6 @@ const opener = createSandboxHtmlOpener({ load: loadSandboxFile, openTab: openFil
 
 type Failure = Extract<SandboxHtmlTextResult, { ok: false }>["reason"];
 
-/** True while the chat showing now is still the one that asked for the page. */
 function whileThisChatShows(): StillWanted {
   const chat = useBrowserStore.getState().chat;
   return () => useBrowserStore.getState().chat === chat;
@@ -109,7 +105,7 @@ function SandboxHtmlCard({
   const shownView = useShownFileView(sandboxHtmlOpenKey(sessionId, file));
   const [busy, setBusy] = useState(false);
   const [missing, setMissing] = useState(false);
-  // The fetch outlives a card scrolled out of the message window; the tab still opens.
+  // The fetch outlives a card scrolled out of the message window.
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -141,7 +137,7 @@ function SandboxHtmlCard({
   const openDefault = () => {
     setBusy(true);
     let failure: Failure | null = null;
-    // Called in the click itself: it opens the tab before the page is read, for the popup blocker.
+    // Synchronous in the click so the popup blocker allows the tab.
     void openInDefaultBrowser(async () => {
       const result = await opener.readText({ sessionId, file, maxBytes: EXTERNAL_PAGE_MAX_BYTES });
       if (result.ok) return result.text;
@@ -162,7 +158,6 @@ function SandboxHtmlCard({
   const copy = () =>
     void copyToClipboardFrom(async () => {
       const result = await opener.readText({ sessionId, file });
-      // Read fine: a card that said the file was gone is wrong now.
       if (mountedRef.current) setMissing(!result.ok && result.reason === "missing");
       if (result.ok) return result.text;
       throw new Error(result.reason);
@@ -178,14 +173,13 @@ function SandboxHtmlCard({
       },
     );
 
-  // Once per page: the registry outlives this mount, so a remounted message stays quiet.
+  // Once per page: the registry outlives this mount.
   const autoOpenAttemptedRef = useRef(false);
   useEffect(() => {
     if (autoOpen === "never" || autoOpen === "wait" || autoOpenAttemptedRef.current) return;
     autoOpenAttemptedRef.current = true;
-    // A declined page takes its claim too: turning the preference on later opens nothing old.
+    // A declined page takes its claim too, so turning the preference on later opens nothing old.
     if (!sandboxHtmlAutoOpens.claim(autoOpenClaim) || autoOpen === "declined") return;
-    // Quiet: a page that opens by itself raises no toast when its file is already gone.
     void opener
       .open({
         sessionId,
@@ -288,7 +282,6 @@ function SandboxHtmlCard({
 
 function SandboxHtmlCards({ sessionId, files }: { sessionId: string; files: SandboxFile[] }) {
   const messageId = useAuiState(({ message }) => message.id);
-  // Two calls in one reply can write the same file; each is its own page to show.
   const toolCallId = useAuiState(({ part }) => (part.type === "tool-call" ? part.toolCallId : null));
   const messageCreatedAtMs = useAuiState(({ message }) =>
     message.createdAt instanceof Date ? message.createdAt.getTime() : null,
@@ -318,7 +311,6 @@ function SandboxHtmlCards({ sessionId, files }: { sessionId: string; files: Sand
   );
 }
 
-/** Preview cards for the HTML files one tool call wrote; nothing for a call that wrote none. */
 export function SandboxHtmlPreviews({
   sessionId,
   files,

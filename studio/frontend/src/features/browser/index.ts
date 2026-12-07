@@ -134,7 +134,7 @@ export function useShownHtmlView(key: string): FileViewMode | null {
   return useShownView(htmlOpenKey(key));
 }
 
-/** The view showing the file opened under `key` (the one given to `openFileInBrowser`), or null. */
+/** Like `useShownHtmlView`, for a file opened with `openFileInBrowser`. */
 export function useShownFileView(key: string): FileViewMode | null {
   return useShownView(`file:${key}`);
 }
