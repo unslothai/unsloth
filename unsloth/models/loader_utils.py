@@ -2639,6 +2639,57 @@ def _fp8_dequantize_quantization_config(model_config):
         return None
 
 
+def _keep_fp8_checkpoint_for_int8(
+    old_model_name,
+    new_model_name,
+    revision = None,
+    token = None,
+    trust_remote_code = False,
+    qat_scheme = None,
+    fast_inference = False,
+    full_finetuning = False,
+):
+    """True when the mapper swapped a fine-grained (block) FP8 repo for its 16-bit sibling on a load the int8
+    LoRA base will take: loading the FP8 checkpoint and converting it to int8 layer by layer skips a 16-bit copy
+    of every Linear on the GPU (and half the download)."""
+    if not isinstance(old_model_name, str) or not isinstance(new_model_name, str):
+        return False
+    lower = old_model_name.lower()
+    if lower == new_model_name.lower() or os.path.isdir(old_model_name):
+        return False
+    block = FLOAT_TO_FP8_BLOCK_MAPPER.get(lower)
+    if block is None or block.lower() != lower:
+        return False
+    try:
+        from .float8_training import int8_lora_auto_expected
+
+        if not int8_lora_auto_expected(
+            full_finetuning = full_finetuning,
+            qat_scheme = qat_scheme,
+            fast_inference = fast_inference,
+        ):
+            return False
+        from transformers import AutoConfig
+
+        config = AutoConfig.from_pretrained(
+            old_model_name, revision = revision, token = token, trust_remote_code = trust_remote_code
+        )
+    except Exception:
+        return False
+    quant = getattr(config, "quantization_config", None)
+    if quant is None:
+        quant = getattr(getattr(config, "text_config", None), "quantization_config", None)
+    if not isinstance(quant, dict):
+        quant = getattr(quant, "to_dict", lambda: None)()
+    if not isinstance(quant, dict):
+        return False
+    method = quant.get("quant_method", "")
+    if str(getattr(method, "value", method)).lower() != "fp8":
+        return False
+    block_size = quant.get("weight_block_size")
+    return isinstance(block_size, (list, tuple)) and len(block_size) == 2
+
+
 def _fp8_load_as_is(
     model_name,
     revision = None,
