@@ -363,7 +363,7 @@ def _default_packing_batch_fixed_reason(config):
     """Why default packing may not change this run's batch size and gradient accumulation, or None.
 
     Multi-GPU (documents per step include the world size), DeepSpeed (its config can hard-code
-    train_batch_size) and FSDP: packing there at the user's batch would cut optimizer steps per epoch."""
+    train_batch_size), FSDP and UNSLOTH_GLOBAL_BATCH_SIZE (it resets gradient accumulation after the shrink)."""
 
     def _env_true(name):
         return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
@@ -411,6 +411,8 @@ def _default_packing_batch_fixed_reason(config):
     )
     if getattr(config, "fsdp", None) or fsdp_config_set or _env_true("ACCELERATE_USE_FSDP"):
         return "FSDP"
+    if os.environ.get("UNSLOTH_GLOBAL_BATCH_SIZE", "").strip() not in ("", "0"):
+        return "UNSLOTH_GLOBAL_BATCH_SIZE"
     return None
 
 
@@ -420,8 +422,8 @@ def _default_packing_batch_fixed(config):
     if reason is None:
         return False
     print(
-        f"Unsloth: Default packing skipped: {reason}, where Unsloth does not change the batch size or "
-        f"gradient accumulation, and packing at them would cut optimizer steps per epoch. Training unpacked; "
+        f"Unsloth: Default packing skipped: {reason}, where Unsloth cannot shrink the batch size and "
+        f"gradient accumulation to match, so packing would cut optimizer steps per epoch. Training unpacked; "
         f"set packing = True in SFTConfig to pack anyway."
     )
     return True

@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from auth.authentication import get_current_subject
 from auth.policy import OwnerOnly
-from core.external_import import sources, sync
+from core.external_import import setup, sources, sync
 from core.external_import import unsloth as unsloth_source
 from loggers import get_logger
 from utils.account_context import is_owner_context
@@ -22,7 +22,19 @@ router = APIRouter()
 
 logger = get_logger(__name__)
 
-SourceKey = Literal["cursor", "claude", "codex", "opencode"]
+SourceKey = Literal[
+    "cursor",
+    "claude",
+    "codex",
+    "opencode",
+    "dsh",
+    "lmstudio",
+    "ollama",
+    "jan",
+    "pi",
+    "gemini",
+    "hermes",
+]
 
 
 class ExternalImportStatus(BaseModel):
@@ -37,6 +49,8 @@ class ExternalImportResult(BaseModel):
     messages: int = 0
     skipped: int = 0
     warnings: list[str] = []
+    instructions_added: bool = False
+    mcp_servers_added: int = 0
 
 
 class UnslothInstall(BaseModel):
@@ -51,6 +65,27 @@ class UnslothImportRequest(BaseModel):
 class ImportRequest(BaseModel):
     # Project keys to leave out (and keep leaving out on sync); None keeps the stored selection.
     excluded: Optional[list[str]] = None
+    chats: bool = True
+    instructions: bool = False
+    mcpServers: list[str] = []
+
+
+class SetupInstructions(BaseModel):
+    path: str
+    chars: int
+    imported: bool
+
+
+class SetupMcpServer(BaseModel):
+    name: str
+    address: str
+    local: bool
+    added: bool
+
+
+class SetupPreview(BaseModel):
+    instructions: Optional[SetupInstructions] = None
+    mcpServers: list[SetupMcpServer] = []
 
 
 class SourceProjectPreview(BaseModel):
@@ -146,10 +181,11 @@ def external_import_status(source: SourceKey, current_subject: str = Depends(get
         return ExternalImportStatus()
     try:
         chats = sources()[source].session_count()
+        available = bool(chats) or setup.has_setup(source)
     except (OSError, sqlite3.Error) as exc:
         logger.warning("external_import_status_failed", source = source, error = str(exc))
         return ExternalImportStatus()
-    return ExternalImportStatus(available = bool(chats), chats = chats)
+    return ExternalImportStatus(available = available, chats = chats)
 
 
 @router.get(
@@ -187,6 +223,15 @@ def update_import_selection(
     return ImportSourceState(**sync.source_states().get(source, {}))
 
 
+@router.get(
+    "/{source}/setup",
+    response_model = SetupPreview,
+    dependencies = [Depends(get_current_subject), OwnerOnly],
+)
+def external_import_setup(source: SourceKey, current_subject: str = Depends(get_current_subject)):
+    return SetupPreview(**setup.preview(source))
+
+
 # Authenticate first: until the bearer is resolved the request carries the default (owner) account.
 @router.post(
     "/{source}",
@@ -198,14 +243,25 @@ def external_import(
     body: Optional[ImportRequest] = None,
     current_subject: str = Depends(get_current_subject),
 ):
-    try:
-        summary = sync.import_source(source, excluded = body.excluded if body else None)
-    except OSError as exc:
-        raise log_and_http_error(
-            exc,
-            500,
-            f"Could not read {sources()[source].label}'s conversations.",
-            event = "external_import_failed",
-            log = logger,
-        ) from exc
-    return ExternalImportResult(**vars(summary))
+    body = body or ImportRequest()
+    result = ExternalImportResult()
+    if body.chats:
+        try:
+            summary = sync.import_source(source, excluded = body.excluded)
+        except OSError as exc:
+            raise log_and_http_error(
+                exc,
+                500,
+                f"Could not read {sources()[source].label}'s conversations.",
+                event = "external_import_failed",
+                log = logger,
+            ) from exc
+        result = ExternalImportResult(**vars(summary))
+    if body.instructions or body.mcpServers:
+        added, servers, warnings = setup.import_setup(
+            source, instructions = body.instructions, mcp_servers = body.mcpServers
+        )
+        result.instructions_added = added
+        result.mcp_servers_added = servers
+        result.warnings = [*result.warnings, *warnings]
+    return result

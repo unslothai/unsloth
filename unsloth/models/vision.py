@@ -287,7 +287,11 @@ from ._utils import (
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from ._frozen_prefix import install_frozen_prefix_skip
-from .float8_training import enable_fp8_lora, restore_fp8_lora_for_inference
+from .float8_training import (
+    enable_fp8_lora,
+    fp8_checkpoint_before_peft,
+    restore_fp8_lora_for_inference,
+)
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._uma_safetensors import is_integrated_unified_memory_gpu
 from ._lora_fold_generate import lora_fold_generate as _lora_fold_generate
@@ -6869,12 +6873,13 @@ class FastBaseModel:
             loftq_config, lora_dropout, bias, init_lora_weights, model, r
         )
 
-        # Prefer the caller's ORIGINAL explicit leaf list over the scoped regex so an attention-only request does not train experts, but only while MLP and language families are both in scope: with finetune_mlp_modules or finetune_language_layers False the scoped regex already dropped the experts.
+        # Original leaf list only while MLP and language are both in scope; else a generated regex is not read for experts.
         _moe_module_detect = _select_moe_detection_targets(
             _moe_detect_target,
             target_modules,
             finetune_mlp_modules = finetune_mlp_modules,
             finetune_language_layers = finetune_language_layers,
+            auto_regex = _target_modules_auto_regex,
         )
 
         # Widen to per-expert submodules before expert detection; never for vision-only.
@@ -7046,6 +7051,7 @@ class FastBaseModel:
         from ._utils import block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
 
+        fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
         with (
             fast_lora_init() as fast,

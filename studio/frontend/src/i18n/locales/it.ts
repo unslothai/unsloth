@@ -757,7 +757,6 @@ export const it = {
     copyFailed: "Impossibile copiare il comando",
     copiedRunIt: "Comando copiato. Eseguilo in un terminale del computer dove gira Unsloth, poi passa ad Alto.",
     ownerOnly: "Solo il proprietario può installarla, dal computer su cui gira Unsloth.",
-    windowsNote: "Richiede un passaggio da amministratore dopo ogni riavvio. MXC è un'anteprima, non un confine di sicurezza.",
     running: "Configurazione in corso. Approva la richiesta di password o di amministratore sul computer su cui gira Unsloth…",
     succeeded: "La sandbox del sistema è pronta. Sandbox Alto è attivo.",
     stillUnavailable: "La configurazione è terminata, ma la sandbox del sistema non supera ancora la verifica.",
@@ -3436,6 +3435,16 @@ export const it = {
       sourceUpdated: "Aggiunti {count} nuovi messaggi da {source}.",
       sourceUpToDate: "Le conversazioni di {source} sono già aggiornate.",
       importedSourcePartial: "Alcune conversazioni di {source} non sono state importate.",
+      importFromUnsloth: "Importa da un'altra installazione di Unsloth",
+      importFromUnslothDescription:
+        "Unisci chat e progetti da un'altra installazione di Unsloth, ad esempio una più vecchia o una copia da un altro computer.",
+      importFromUnslothDialogDescription:
+        "Chat e progetti vengono copiati accanto ai tuoi. Importando di nuovo la stessa cartella si aggiunge solo ciò che è nuovo.",
+      importFromUnslothFolder: "Cartella di Unsloth",
+      importFromUnslothFolderHint:
+        "La cartella che contiene studio.db, di solito .unsloth/studio nella cartella home dell'altra installazione.",
+      importFromUnslothFound: "Trovato su questo computer",
+      importFromUnslothChatCount: "{count} chat",
       clearHistory: "Cancella la cronologia delle chat",
       clearHistoryDescription:
         "Elimina la cronologia delle chat da questo dispositivo.",
@@ -4317,6 +4326,7 @@ export const it = {
       advancedSettings: "Impostazioni avanzate",
       defaultAdvancedSettings: "Predefinite",
       nonDefaultAdvancedSettings: "{count} non predefinite",
+      ggufQuant: "Quantizzazione GGUF",
     },
     datasetPicker: {
       noun: "dataset",
@@ -4657,6 +4667,8 @@ export const it = {
       drafterDraftSteps: "Token di bozza",
       maxSteps: "Step massimi",
       epochs: "Epoche",
+      modelDefaultsReplacedEdits:
+        "Impostazioni consigliate applicate per {model}. Sostituito: {fields}.",
       useMaxSteps: "Usa gli step massimi",
       useEpochs: "Usa le epoche",
       stepGuidancePass: "Circa {steps} passi sono un passaggio sulle tue {rows} righe con un batch effettivo di {batch}.",
