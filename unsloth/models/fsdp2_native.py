@@ -1473,6 +1473,24 @@ def _float32_kept_param_ids(model):
     return {id(p) for name, p in model.named_parameters() if keep.search(name)}
 
 
+def _frozen_dtype_mismatch(model, param_dtype):
+    """Frozen floating dtype other than a 16-bit param_dtype holding over a minority of frozen elements, else None."""
+    if param_dtype not in (torch.bfloat16, torch.float16):
+        return None
+    kept = _float32_kept_param_ids(model)
+    total = 0
+    other = {}
+    for p in model.parameters():
+        if p.requires_grad or not _floating(p) or _is_quantized_param(p) or id(p) in kept:
+            continue
+        total += p.numel()
+        if p.dtype != param_dtype:
+            other[p.dtype] = other.get(p.dtype, 0) + p.numel()
+    if not other or sum(other.values()) <= _REPLICATE_MINORITY_FRACTION * total:
+        return None
+    return max(other, key = other.get)
+
+
 def _unify_dtypes(
     model,
     units,
@@ -2529,6 +2547,15 @@ def _all_trainable_float32(model):
     return bool(trainable) and all(p.dtype == torch.float32 for p in trainable)
 
 
+def _fit_gathers_as_stored(model, config, param_dtype):
+    """Replicated-frozen fit layout gathers float32 LoRA masters as stored (no 16-bit cast anywhere)."""
+    return (
+        config.param_dtype is None
+        and param_dtype in (torch.bfloat16, torch.float16)
+        and _all_trainable_float32(model)
+    )
+
+
 def _agree_over_ranks(
     dist,
     device,
@@ -2932,6 +2959,28 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         layout.replicate_frozen = False
         layout.root_only = False
         layout.reasons.append("replicate_frozen=False (fully_shard has no ignored_params)")
+    mismatched = (
+        _frozen_dtype_mismatch(model, param_dtype)
+        if layout.replicate_frozen and not _fit_gathers_as_stored(model, config, param_dtype)
+        else None
+    )
+    if mismatched is not None:
+        # Replicated weights skip the gather's param_dtype cast, so a float32 base meets 16-bit activations.
+        if (
+            config.shard_frozen is None
+            and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not True
+        ):
+            layout.replicate_frozen = False
+            layout.root_only = False
+            layout.reasons.append(
+                f"replicate_frozen=False (frozen weights are {mismatched}, param_dtype {param_dtype})"
+            )
+        else:
+            raise ValueError(
+                f"Unsloth: native FSDP2 cannot keep the frozen weights replicated: they are {mismatched} "
+                f"but compute runs in {param_dtype}. Load the model in {param_dtype}, or shard them "
+                "(shard_frozen = True / UNSLOTH_FSDP2_REPLICATE_FROZEN=0)."
+            )
     from .fsdp2_reduce import half_transport_mode
 
     transport_mode = half_transport_mode()
@@ -3065,12 +3114,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     if extra_units:
         check_shard_units(model, units + extra_units, ignored_params = None)
     gather_dtype = param_dtype
-    if (
-        config.param_dtype is None
-        and layout.replicate_frozen
-        and param_dtype in (torch.bfloat16, torch.float16)
-        and _all_trainable_float32(model)
-    ):
+    if layout.replicate_frozen and _fit_gathers_as_stored(model, config, param_dtype):
         # Fit layout: only trainable params are sharded; gather float32 LoRA masters as they are (a
         # 16-bit gather moves grad norms off one GPU); the 4-bit storage stays 16-bit.
         gather_dtype = None

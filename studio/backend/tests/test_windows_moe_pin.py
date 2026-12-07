@@ -363,7 +363,20 @@ def test_rocm_prices_the_implicit_default_prompt_cache(monkeypatch, tmp_path):
     assert got is None
 
 
-def test_windows_keeps_the_default_prompt_cache(backend, monkeypatch):
+def test_windows_prices_the_implicit_default_prompt_cache(backend, monkeypatch):
+    keep_free = max(lc._WIN_MOE_PIN_FREE_MIB, int(65536 * lc._WIN_MOE_PIN_FREE_FRAC))
+    got = _cache_cap(
+        backend, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 45056, planned_mib = None
+    )
+    assert got == 61440 - keep_free - 45056 - lc._LLAMA_SERVER_HOST_MIB
+    got = _cache_cap(
+        backend, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 32768, planned_mib = None
+    )
+    assert got is None
+
+
+def test_the_default_prompt_cache_is_untouched_where_the_rule_does_not_apply(backend, monkeypatch):
+    backend._n_experts = 0
     got = _cache_cap(
         backend, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 45056, planned_mib = None
     )
