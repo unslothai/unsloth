@@ -1714,16 +1714,6 @@ def _effective_headroom_ratio(compaction_headroom_ratio: Optional[float] = None)
     return _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
 
 
-def _compaction_headroom_tokens(
-    context_length: int,
-    max_tokens: Optional[int],
-    compaction_headroom_ratio: Optional[float] = None,
-) -> int:
-    """Freeing only the shortfall rewrites history again on the next tool call, so add headroom."""
-    budget = prompt_budget(context_length, max_tokens)
-    return int(budget * _effective_headroom_ratio(compaction_headroom_ratio))
-
-
 def _compaction_change_note(
     before: list[dict], after: list[dict], count_prefix: Callable[[list[dict]], int]
 ) -> str:
@@ -44291,11 +44281,6 @@ class LlamaCppBackend:
                                 conversation,
                                 protect_last = 1,
                                 tokens_to_free = _prompt_now - _reply_target,
-                                headroom_tokens = _compaction_headroom_tokens(
-                                    self._effective_context_length,
-                                    _iteration_max_tokens,
-                                    compaction_headroom_ratio,
-                                ),
                                 fits = lambda fitted: _fit_count_tokens(
                                     fitted, safe_tools, _reasoning_kw
                                 )
@@ -45889,11 +45874,6 @@ class LlamaCppBackend:
                                         tokens_to_free = turn_overflow_tokens(
                                             self._effective_context_length, _turn_tokens
                                         ),
-                                        headroom_tokens = _compaction_headroom_tokens(
-                                            self._effective_context_length,
-                                            max_tokens,
-                                            compaction_headroom_ratio,
-                                        ),
                                         fits = lambda fitted: turn_is_servable(
                                             self._effective_context_length,
                                             max_tokens,
@@ -46231,11 +46211,6 @@ class LlamaCppBackend:
                                                 self._effective_context_length,
                                                 _result_max_tokens,
                                                 0,
-                                            ),
-                                            headroom_tokens = _compaction_headroom_tokens(
-                                                self._effective_context_length,
-                                                _result_max_tokens,
-                                                compaction_headroom_ratio,
                                             ),
                                             fits = lambda fitted: tool_result_budget(
                                                 self._effective_context_length,

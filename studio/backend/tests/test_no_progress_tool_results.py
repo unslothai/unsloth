@@ -425,7 +425,6 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
     backend._effective_context_length = 65536
     monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
     monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
-    monkeypatch.setattr(_lc, "_compaction_headroom_tokens", lambda *_a, **_k: 0)
     received: list[object] = []
 
     def _record(*_args, **kwargs):
