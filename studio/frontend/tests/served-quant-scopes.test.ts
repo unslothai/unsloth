@@ -40,7 +40,22 @@ test("the API monitor lists a local primary once, under the monitor's name, not 
   assert.match(served, /name: byPath\s*\?\s*activeModel/);
   assert.match(served, /id: byPath \? activeId : monitorSelection\(model\.id\)\.id,/);
   const overlay = readSrc("features/api-monitor/api-monitor-overlay.tsx");
-  assert.match(overlay, /modelIdsMatch\(model\.checkpoint \?\? model\.id, residentCheckpoint\)/);
+  // Only the entry `active` names: Chat's resident can be a kept slot.
+  assert.match(
+    overlay,
+    /modelIdsMatch\(publicModelId\(model\.checkpoint \?\? model\.id\), activeId\) &&\s*modelIdsMatch\(model\.checkpoint \?\? model\.id, residentCheckpoint\)/,
+  );
+});
+
+test("the API page's Run settings open on the live config Chat holds for the monitor's model", () => {
+  const controls = readSrc("features/api-monitor/components/api-model-load-controls.tsx");
+  assert.match(
+    controls,
+    /activeModelCheckpoint:\s*runtimeIsResident && runtimeCheckpoint === residentCheckpoint\s*\?\s*runtimeCheckpoint\s*:\s*null,/,
+  );
+  const picker = readSrc("components/assistant-ui/composer-model-picker/composer-model-picker.tsx");
+  // Either id: a Hub row matches the public id, the Run settings target Chat's path.
+  assert.match(picker, /\[checkpoint, source\?\.activeModelCheckpoint\]\.some\(/);
 });
 
 test("a settings reload checks the chats of the quant it reloads", () => {

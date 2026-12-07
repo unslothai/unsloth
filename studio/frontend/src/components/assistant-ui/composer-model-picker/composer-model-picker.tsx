@@ -3658,12 +3658,16 @@ export function ComposerModelPicker({
 
   const configResident =
     configTarget !== null &&
-    modelConfigTargetIsResident({
-      target: configTarget,
-      selectedId: checkpoint,
-      activeGgufVariant: activeVariant,
-      loaded: source?.loaded ?? false,
-    });
+    [checkpoint, source?.activeModelCheckpoint].some(
+      (selectedId) =>
+        selectedId != null &&
+        modelConfigTargetIsResident({
+          target: configTarget,
+          selectedId,
+          activeGgufVariant: activeVariant,
+          loaded: source?.loaded ?? false,
+        }),
+    );
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [openSide, setOpenSide] = useState(side);

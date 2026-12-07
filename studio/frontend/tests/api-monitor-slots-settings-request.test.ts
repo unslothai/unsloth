@@ -18,7 +18,7 @@ const {
   runSettingsRequest,
   slotsSettingsRequest,
 } = await import("../src/features/api-monitor/slots-settings-request.ts");
-const { modelConfigTarget } = await import(
+const { modelConfigTarget, modelConfigTargetIsResident } = await import(
   "../src/features/model-picker/model-config/model-config-handoff.ts"
 );
 
@@ -123,8 +123,8 @@ test("the readout is offered only when the picker takes the target for the monit
     residentMatchesMonitor(GGUF, { ...monitor, ggufVariant: "Q8_0" }),
     false,
   );
-  // A file-picked GGUF: Chat holds the path, the monitor its bare stem. The picker cannot tie
-  // them, so Run settings would open on stored settings rather than the loaded ones.
+  // A file-picked GGUF: Chat holds the path, the monitor its bare stem; only the server's
+  // resident checkpoint ties them.
   const picked = {
     ...GGUF,
     checkpoint: "/home/user/models/qwen3-4b-Q4_K_M.gguf",
@@ -195,14 +195,30 @@ test("a kept quant beside its repo's other quant saves under the repo, not its s
   assert.equal(request.meta.ggufVariant, "Q8_0");
 });
 
+// The API page's picker checks the target against Chat's checkpoint, so the gate must imply it.
+function pickerTakesLiveSettings(resident: ResidentRunTarget, monitorVariant: string | null): boolean {
+  const request = runSettingsRequest(resident, "req");
+  return (
+    request !== null &&
+    request.meta.ggufVariant === undefined &&
+    modelConfigTargetIsResident({
+      target: modelConfigTarget(request.id, request.meta),
+      selectedId: resident.checkpoint,
+      activeGgufVariant: monitorVariant,
+    })
+  );
+}
+
 test("a model Chat loaded from a local file matches the monitor's file-stem id through the server's path", () => {
   for (const path of ["/models/Qwen3-4B-Q4_K_M.gguf", "C:\\Models\\Qwen3-4B-Q4_K_M.gguf"]) {
-    const resident = { ...GGUF, checkpoint: path, ggufVariant: null };
-    const monitor = { id: "Qwen3-4B-Q4_K_M", ggufVariant: null };
+    // /status labels a standalone .gguf with the quant in its file name.
+    const resident = { ...GGUF, checkpoint: path, ggufVariant: "Q4_K_M" };
+    const monitor = { id: "Qwen3-4B-Q4_K_M", ggufVariant: "Q4_K_M" };
     assert.equal(checkpointNamesMonitor(path, monitor.id), true);
     // The monitor never reports the path, so the stem alone can't pick between two files.
     assert.equal(residentMatchesMonitor(resident, monitor), false);
     assert.equal(residentMatchesMonitor(resident, { ...monitor, checkpoint: path }), true);
+    assert.equal(pickerTakesLiveSettings(resident, monitor.ggufVariant), true);
   }
 });
 
@@ -232,13 +248,14 @@ test("a file-picker load listed by its file name matches the monitor's stem", ()
   const resident = {
     ...GGUF,
     checkpoint: label,
-    ggufVariant: null,
+    ggufVariant: "Q8_0",
     nativePathToken: "token",
     nativePathExpiresAtMs: 2_000,
   };
   const monitor = { id: "gemma-3-270m-it-Q8_0", ggufVariant: "Q8_0", checkpoint: label };
   assert.equal(residentMatchesMonitor(resident, { ...monitor, checkpoint: null }, 1_000), false);
   assert.equal(residentMatchesMonitor(resident, monitor, 1_000), true);
+  assert.equal(pickerTakesLiveSettings({ ...resident, nativePathExpiresAtMs: null }, "Q8_0"), true);
   // An expired lease still can't apply settings.
   assert.equal(residentMatchesMonitor(resident, monitor, 2_000), false);
 });

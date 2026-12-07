@@ -73,7 +73,10 @@ export function runSettingsRequest(
       source: "local",
       isLora: resident.isLora,
       loadId: resident.loadId,
-      ggufVariant: resident.ggufVariant ?? undefined,
+      // Keyed by bare path, as Chat keys it (residentModelConfigTarget).
+      ggufVariant: isStandaloneGgufPath(resident.checkpoint)
+        ? undefined
+        : (resident.ggufVariant ?? undefined),
       nativePathToken: resident.nativePathToken ?? undefined,
       nativePathExpiresAtMs: resident.nativePathExpiresAtMs,
       isGguf: resident.isGguf,
@@ -120,7 +123,7 @@ export function slotsSettingsRequest(
     : null;
 }
 
-/** The monitor names a local load by its file stem, never its path (`_monitor_active_model`). */
+/** The monitor names a local load by its public id, never its path (`_monitor_active_model`). */
 export function checkpointNamesMonitor(
   checkpoint: string | null | undefined,
   monitorId: string,
@@ -128,7 +131,7 @@ export function checkpointNamesMonitor(
   return Boolean(checkpoint?.trim()) && modelIdsMatch(publicModelId(checkpoint ?? ""), monitorId);
 }
 
-/** Residency test; a file-picked GGUF or a stale quant fails it and opens on stored settings. */
+/** Residency test; a stale quant fails it. A local load matches through the server's resident checkpoint. */
 export function residentMatchesMonitor(
   resident: ResidentRunTarget | null,
   monitor: {

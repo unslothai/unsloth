@@ -4,6 +4,7 @@
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { modelIdsMatch, publicModelId } from "@/features/hub/lib/model-identity";
+import { splitQuantSuffix } from "@/features/model-picker/model-config/model-identity";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
 import { useNpuDisplayNames } from "@/features/npu/use-npu-display-name";
 import type {
@@ -309,13 +310,15 @@ function ApiMonitorPanel({
   const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
   const servedNames = useMemo(() => {
     const active = data?.active_model;
+    const activeId = active ? (splitQuantSuffix(active)?.[0] ?? active) : null;
     const names = loadedModels
-      // A local primary comes back from /status as its path; `active` already names it.
+      // /status can list a local primary by its path or file name; `active` already names it.
       .filter(
         (model) =>
           !(
-            active &&
+            activeId &&
             publicModelId(model.id) !== model.id.trim() &&
+            modelIdsMatch(publicModelId(model.checkpoint ?? model.id), activeId) &&
             modelIdsMatch(model.checkpoint ?? model.id, residentCheckpoint)
           ),
       )
