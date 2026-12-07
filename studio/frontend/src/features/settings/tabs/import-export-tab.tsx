@@ -221,7 +221,6 @@ export function ImportExportTab() {
     void refreshCount();
     void refreshOverview();
     const vars = { source };
-    // Setup rides along with the chats line; on its own it is the whole message.
     const setupNote = [
       result.instructionsAdded && t("settings.importExport.addedInstructions"),
       result.mcpServersAdded > 0 &&

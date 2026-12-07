@@ -13,7 +13,6 @@ from core.external_import.setup import MCP_READERS
 from .test_external_import_other_apps import _chat, _texts
 from .test_external_import_sources import isolated_project_workspaces  # noqa: F401
 
-# The columns the reader uses, with Hermes's types and defaults (persistence/sqlite/_schema_ddl.py).
 _SCHEMA = """
     CREATE TABLE sessions (
         id TEXT PRIMARY KEY, source TEXT NOT NULL, session_key TEXT, model_config TEXT,

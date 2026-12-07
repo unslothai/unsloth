@@ -32,7 +32,6 @@ def _locate() -> Path:
         return Path.home() / "Library" / "Application Support" / "Ollama"
     if os.name == "nt":
         return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "Ollama"
-    # No Linux desktop app; a copied folder can still be named with UNSLOTH_OLLAMA_HOME.
     return Path.home() / ".ollama"
 
 

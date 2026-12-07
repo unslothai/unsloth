@@ -289,7 +289,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         ).fetchall()
         undone = None
         if {"active", "compacted"} <= have:
-            # An undo deactivates the tail it replaced; its newest row marks the rewrite.
             undone = conn.execute(
                 f"SELECT MAX(id), MIN(id) FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
                 " AND active = 0 AND compacted = 0"

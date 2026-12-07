@@ -207,7 +207,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         updated_ms = max(iso_ms(meta.get("lastUpdated")) or 0, updated),
     )
     if rewrites:
-        # A rewind replaces turns, so the ledger re-bases on what it kept instead of slicing by count.
         transcript.revision = f"rewind{rewrites}"
         transcript.inherited = sum(1 for turn in turns if turn[0] in kept and turn[2])
     return transcript

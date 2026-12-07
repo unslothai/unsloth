@@ -154,7 +154,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             if version.get("type") == "multiStep"
             else _user_parts(home, version.get("content"))
         )
-        # Another version is another message, so a switched answer joins as a branch.
         turns.append((str(index) if selected == 0 else f"{index}.{selected}", role, parts, None))
     started = data.get("createdAt")
     last = data.get("userLastMessagedAt")

@@ -48,7 +48,6 @@ export async function* zipEntries(
   };
 
   for (let event = await next(); event; event = await next()) {
-    // Leftover data of an entry the reader stopped early.
     if (event.kind !== "file") continue;
     const state = { done: false };
     const readEntry = async function* (): AsyncGenerator<Uint8Array> {

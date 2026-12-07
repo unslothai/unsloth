@@ -30,7 +30,6 @@ _MAX_CONFIG_BYTES = 4 << 20
 class McpServer:
     name: str
     address: str
-    # Headers for a URL, environment variables for a command: Studio keeps both in one field.
     headers: dict[str, str] = field(default_factory = dict)
 
     @property
@@ -205,7 +204,6 @@ def _instructions(key: str) -> tuple[Optional[Path], str]:
 
 
 def _identity(address: str, headers) -> str:
-    # The same command or URL with other keys or env is a different server.
     if isinstance(headers, str):
         try:
             headers = json.loads(headers)
@@ -256,7 +254,6 @@ def preview(key: str) -> dict:
 def import_setup(
     key: str, *, instructions: bool, mcp_servers: list[str]
 ) -> tuple[bool, int, list[str]]:
-    """(instructions added, servers added, warnings); repeating it adds nothing twice."""
     from storage import mcp_servers_db
 
     warnings: list[str] = []

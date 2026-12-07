@@ -676,7 +676,6 @@ export function recordToConversation(
   input: unknown,
   fallbackTitle: string,
 ): ParsedConversation | null {
-  // ChatGPT and Claude data exports become the messages shape below.
   const record = serviceExportToRecord(input) ?? input;
   if (isOpenWebUIRecord(record)) {
     return openWebUIRecordToConversation(record, fallbackTitle);
