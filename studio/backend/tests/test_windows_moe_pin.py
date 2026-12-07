@@ -294,16 +294,17 @@ def _linux_guarded(
 
 
 # (build, experts, total GiB, available GiB, pinned GiB) -> load mode none (True) or mmap (False).
-# 32 GiB host: the share cap is 16 GiB; the rule pins while max(6 GiB, 15%) = 6 GiB stays free.
+# 32 GiB host: the share cap is 16 GiB; the rule pins while max(6 GiB, 15%) = 6 GiB plus the 4 GiB load
+# margin stays free.
 @pytest.mark.parametrize(
     "libs, n_experts, total_gib, avail_gib, need_gib, pins",
     [
         (_ROCM, 256, 32, 28, 18, True),  # past the 50% share, 10 GiB left free
-        (_ROCM, 256, 32, 28, 23, False),  # would leave 5 GiB: keep mmap
+        (_ROCM, 256, 32, 28, 19, False),  # would leave 9 GiB, under 6 + 4: keep mmap
         (_ROCM, 256, 32, 20, 18, False),  # RAM-tight: keep mmap
         (_ROCM, 256, 32, 28, 12, True),  # under the share: unchanged
-        (_ROCM, 256, 64, 60, 40, True),  # 15% of 64 GiB = 9.6 GiB floor
-        (_ROCM, 256, 64, 60, 52, False),
+        (_ROCM, 256, 64, 60, 46, True),  # 15% of 64 GiB = 9.6 GiB floor + 4 GiB
+        (_ROCM, 256, 64, 60, 47, False),
         (_ROCM, 256, 16, 15, 9, False),  # a 16 GiB host keeps the share cap
         (_ROCM, 0, 32, 28, 18, False),  # dense: share cap
         (_CUDA, 256, 32, 28, 18, False),  # Linux CUDA: share cap
@@ -340,9 +341,47 @@ def test_rocm_prompt_cache_keeps_the_free_floor(monkeypatch, tmp_path):
     got = _cache_cap(
         b, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 14336, planned_mib = 13312
     )
-    assert got == 30720 - 6144 - 14336 - lc._LLAMA_SERVER_HOST_MIB
+    assert (
+        got == 30720 - 6144 - lc._ROCM_MOE_PIN_LOAD_MARGIN_MIB - 14336 - lc._LLAMA_SERVER_HOST_MIB
+    )
     monkeypatch.setenv("UNSLOTH_ROCM_MOE_PIN", "0")
     got = _cache_cap(
         b, monkeypatch, avail_mib = 30720, total_mib = 32768, host_mib = 14336, planned_mib = 13312
     )
     assert got == 13312
+
+
+def test_the_rocm_load_margin_is_measured_not_zero():
+    assert lc._ROCM_MOE_PIN_LOAD_MARGIN_MIB == 4 * 1024
+
+
+def _past_share_flag(monkeypatch, tmp_path, libs, platform, *, need_gib):
+    _linux_build(monkeypatch, tmp_path, libs)
+    if platform == "win32":
+        monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "win32"))
+        monkeypatch.setattr(
+            LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True)
+        )
+    b = LlamaCppBackend.__new__(LlamaCppBackend)
+    b._n_experts = 256
+    b._rocm_pin_past_share = False
+    kept = _guarded(
+        b, monkeypatch, avail_mib = 28 * 1024, total_mib = 32 * 1024, need_mib = need_gib * 1024
+    )
+    return kept, b._rocm_pin_past_share
+
+
+def test_a_rocm_pin_past_the_share_is_flagged_for_the_cache_check(monkeypatch, tmp_path):
+    # Admitted only by the ROCm rule: the caller keeps it only together with the expert cache.
+    assert _past_share_flag(monkeypatch, tmp_path, _ROCM, "linux", need_gib = 18) == (True, True)
+
+
+def test_a_rocm_pin_under_the_share_is_not_flagged(monkeypatch, tmp_path):
+    # Main's share cap admits it on its own: no cache needed, as before.
+    assert _past_share_flag(monkeypatch, tmp_path, _ROCM, "linux", need_gib = 12) == (True, False)
+
+
+def test_the_windows_rule_is_never_flagged(monkeypatch, tmp_path):
+    assert _past_share_flag(
+        monkeypatch, tmp_path, ["ggml-base.dll", "ggml-cuda.dll"], "win32", need_gib = 18
+    ) == (True, False)

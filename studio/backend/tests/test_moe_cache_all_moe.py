@@ -218,3 +218,85 @@ def test_the_completed_raise_is_priced_on_the_host(
     assert max(priced) > GIB
     expected = "2048" if ram_holds_full_raise else str(lc._MOE_SPILL_PARTIAL_N_UBATCHES[0])
     assert placement._ubatch_values(cmd) == [expected], cmd
+
+
+# unsloth#21549: on ROCm a spilled MoE is pinned past the RAM share cap only together with the expert
+# cache (measured +36% decode with it; without it, no faster than mmap and the host swapped).
+
+
+def _rocm_pin(monkeypatch, *, past_share):
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        if past_share:
+            self._rocm_pin_past_share = True
+        return True
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+
+
+@pytest.mark.parametrize(
+    "arch, ident", [("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF"), ("qwen4exp", "unsloth/Qwen4-GGUF")]
+)
+def test_a_rocm_pin_past_the_share_without_the_cache_keeps_mmap(
+    tmp_path, _moe_cache_host, monkeypatch, arch, ident
+):
+    # No expert cache for this load (switched off here; on the 32 GB R9700 run RAM could not hold it),
+    # so the pin past the share is dropped and the load stays memory-mapped.
+    _rocm_pin(monkeypatch, past_share = True)
+    monkeypatch.setenv(lc._MOE_CACHE_ENV, "off")
+    _backend, cmd = _spilled_arch(tmp_path, arch, ident, expert_used = 8)
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "arch, ident", [("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF"), ("qwen4exp", "unsloth/Qwen4-GGUF")]
+)
+def test_a_rocm_pin_past_the_share_with_the_cache_pins(
+    tmp_path, _moe_cache_host, monkeypatch, arch, ident
+):
+    _rocm_pin(monkeypatch, past_share = True)
+    _backend, cmd = _spilled_arch(tmp_path, arch, ident, expert_used = 8)
+    assert _flag(cmd, "--load-mode") == "none", cmd
+    assert placement._has_moe_cache(cmd), cmd
+
+
+def test_a_rocm_pin_within_the_share_needs_no_cache(tmp_path, _moe_cache_host, monkeypatch):
+    # Main's rule (under half of RAM) is untouched: pinned with the cache off, as before.
+    _rocm_pin(monkeypatch, past_share = False)
+    monkeypatch.setenv(lc._MOE_CACHE_ENV, "off")
+    _backend, cmd = _spilled_arch(tmp_path, "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8)
+    assert _flag(cmd, "--load-mode") == "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+
+
+def test_a_rocm_cache_pin_the_host_cannot_hold_keeps_mmap(tmp_path, _moe_cache_host, monkeypatch):
+    # The first check prices the --fit spill; with the cache more experts move to the host, so the
+    # pin is priced again at the cached plan. Refused there, the load stays memory-mapped.
+    monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    calls = []
+
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        calls.append(fit_kwargs.get("host_only_bytes", 0))
+        self._rocm_pin_past_share = True
+        return len(calls) == 1
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)
+    _backend, cmd = _spilled_arch(tmp_path, "qwen4exp", "unsloth/Qwen4-GGUF")
+    assert _flag(cmd, "--load-mode") != "none", cmd
+    assert not placement._has_moe_cache(cmd), cmd
+    # The second pricing carries the cached plan's host experts.
+    assert len(calls) >= 2 and calls[1] > calls[0], calls

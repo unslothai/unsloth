@@ -8877,6 +8877,10 @@ _WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
 # pages mapped, so the host experts are evicted and re-read from disk every token (RX 9060 XT: 14 tok/s mmap
 # vs 50.9 pinned). "off" keeps the share cap.
 _ROCM_MOE_PIN_ENV = "UNSLOTH_ROCM_MOE_PIN"
+# On top of that floor the ROCm rule keeps 4 GiB free for the load itself. Measured on an R9700 (Qwen4-35B-A3B,
+# about 34 GB held with the expert cache): every launch that left about 10 GB free after the load pushed 8-22 GB
+# of other memory to swap while the pinned copies were made; 15 GB or more left free swapped nothing.
+_ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
@@ -19531,6 +19535,23 @@ class LlamaCppBackend:
                 hi = mid - 1
         return lo if lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
 
+    def _pin_within_share(
+        self, fit_kwargs: Mapping[str, Any], growth_bytes: int, total: int
+    ) -> bool:
+        """The pinned host weights plus the growth stay under the safe share of total RAM."""
+        frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
+        return (
+            self._fit_derived_load_mode(
+                **{
+                    **fit_kwargs,
+                    "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
+                    "avail_mib": int(total * frac) + _HOST_RAM_HEADROOM_MIB,
+                    "announce": False,
+                }
+            )
+            == self._FIT_LOAD_MODE
+        )
+
     def _pinned_load_mode_keeps(
         self,
         fit_kwargs: Mapping[str, Any],
@@ -19568,13 +19589,17 @@ class LlamaCppBackend:
         total = self._host_memory_capacity_mib()
         if not total:
             return True
-        if total > _WIN_MOE_PIN_MIN_TOTAL_MIB and LlamaCppBackend._moe_pin_ignores_share(
+        win_rule = LlamaCppBackend._win_moe_pin_ignores_share(self)
+        rocm_rule = not win_rule and LlamaCppBackend._rocm_moe_pin_ignores_share(
             self, fit_kwargs.get("gpus") or ()
-        ):
+        )
+        if total > _WIN_MOE_PIN_MIN_TOTAL_MIB and (win_rule or rocm_rule):
             avail = fit_kwargs.get("avail_mib")
             if avail is None:
                 avail = self._available_system_memory_mib()
             keep_free = max(_WIN_MOE_PIN_FREE_MIB, int(total * _WIN_MOE_PIN_FREE_FRAC))
+            if rocm_rule:
+                keep_free += _ROCM_MOE_PIN_LOAD_MARGIN_MIB
             if (
                 avail is not None
                 and self._fit_derived_load_mode(
@@ -19587,6 +19612,9 @@ class LlamaCppBackend:
                 )
                 == self._FIT_LOAD_MODE
             ):
+                if rocm_rule and not self._pin_within_share(fit_kwargs, growth_bytes, total):
+                    # Admitted past the share only for the expert cache; the caller keeps mmap without it.
+                    self._rocm_pin_past_share = True
                 return True
         frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
         if (
@@ -19612,6 +19640,9 @@ class LlamaCppBackend:
                 )
             return False
         return True
+
+    # Set by _pinned_load_mode_keeps when only the ROCm rule admitted the pin (past the share cap).
+    _rocm_pin_past_share = False
 
     # Only ever reassigned, so the shared default is safe; the --cache-ram pair this launch sized.
     _sized_cache_ram_flags: list[str] = []
@@ -29630,6 +29661,7 @@ class LlamaCppBackend:
                 _moe_cache_lazy_table = False
                 # The fit held the load without paging, but pinning it was refused (RAM share / growth).
                 _pin_refused = False
+                _rocm_pin_for_cache_only = False
                 _pin_for_cache_kwargs: Optional[dict] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
@@ -34960,6 +34992,7 @@ class LlamaCppBackend:
                             _fit_env,
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                         )
+                        self._rocm_pin_past_share = False
                         if not self._pinned_load_mode_keeps(
                             _fit_load_mode_kwargs,
                             self._llama_server_growth_bytes(
@@ -34971,6 +35004,7 @@ class LlamaCppBackend:
                         ):
                             _fit_load_mode = None
                             _pin_refused = True
+                        _rocm_pin_for_cache_only = self._rocm_pin_past_share
                     if self._moe_cache_on_any_spill(model_path):
                         _spill_mtp_share = _moe_resident_share_now()
                     if _moe_cache_candidate:
@@ -35182,6 +35216,41 @@ class LlamaCppBackend:
                                 "MoE cache: the load stays memory-mapped and the cache needs a "
                                 "pinned load; launching without --moe-cache-mib."
                             )
+                    if _rocm_pin_for_cache_only and _moe_cache_candidate and _moe_cache_ram_ok:
+                        # The pin was priced before the cache moved more experts to the host; price
+                        # what the cached load really pins (measured: about the "Host RAM" peak).
+                        _rocm_table = _moe_table_bytes if _moe_cache_lazy_table else 0
+                        if not self._pinned_load_mode_keeps(
+                            {
+                                **_fit_load_mode_kwargs,
+                                "model_size": max(
+                                    1, _fit_load_mode_kwargs["model_size"] - _moe_host_expert_bytes
+                                ),
+                                "host_only_bytes": max(
+                                    0, _fit_load_mode_kwargs["host_only_bytes"] - _rocm_table
+                                )
+                                + _moe_host_expert_bytes,
+                                "lazy_read_bytes": _fit_load_mode_kwargs.get("lazy_read_bytes", 0)
+                                + _rocm_table,
+                            },
+                            _cache_growth_floor,
+                            announce = False,
+                        ):
+                            _moe_cache_ram_ok = False
+                    if _rocm_pin_for_cache_only and not (
+                        _moe_cache_candidate and _moe_cache_ram_ok
+                    ):
+                        # ROCm pins past the share only for the expert cache: without it, a pinned
+                        # spill decoded no faster than mmap and pushed the host into swap.
+                        _fit_load_mode = None
+                        _pin_refused = True
+                        _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                        logger.info(
+                            "Load mode: keeping mmap; on ROCm the spilled experts are pinned past "
+                            "%d%% of RAM only together with the expert cache, which this load "
+                            "does not get.",
+                            int(_PINNED_HOST_SAFE_FRAC * 100),
+                        )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # The cache the full raise counted on is not added: residency decides again.
                         _partial = _partial_raise(cached = False)
