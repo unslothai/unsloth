@@ -127,9 +127,11 @@ def _scaled_file(
     scalar: bool = True,
     fp8_rest: bool = False,
     prefix: str = "",
+    marker_elems: int = 0,
 ):
     """The legacy scaled layout (``.scale_weight`` / ``.scale_input``), with or without the marker; ``fp8_rest``
-    stores biases and norms as unscaled fp8 too, ``prefix`` puts every key (marker included) under a container."""
+    stores biases and norms as unscaled fp8 too, ``prefix`` puts every key (marker included) under a container.
+    ``marker_elems`` 2 is the legacy full_precision_matrix_mult marker."""
     _dense, layers, norm = _dense_tensors()
     fp8 = getattr(torch, fmt)
     tensors = {k: v.to(fp8) if fp8_rest else v for k, v in norm.items()}
@@ -140,7 +142,7 @@ def _scaled_file(
         tensors[f"{layer}.scale_input"] = torch.ones(()) if scalar else torch.ones(1)
         tensors[f"{layer}.bias"] = bias.to(fp8) if fp8_rest else bias.clone()
     if marker:
-        tensors["scaled_fp8"] = torch.zeros(2, dtype = fp8)
+        tensors["scaled_fp8"] = torch.zeros(marker_elems, dtype = fp8)
     tensors = {prefix + k: v for k, v in tensors.items()}
     return _save(tmp_path / name, tensors), tensors
 
@@ -485,3 +487,22 @@ def test_plain_fp8_pricing_follows_the_switch(tmp_path, monkeypatch):
     assert seen[-1] is True
     d.DiffusionBackend._comfy_single_file_resident_mib(path, fam, target, "base/repo", lora = True)
     assert seen[-1] is False
+
+
+@pytest.mark.parametrize("backend", ["torchao", "native"])
+def test_a_two_element_marker_runs_every_layer_at_full_precision(tmp_path, backend):
+    """A 2-element ``scaled_fp8`` marker is the legacy full_precision_matrix_mult flag: every scaled layer stays fp8
+    and widens per forward, with outputs bit-identical to the same file widened at load."""
+    if backend == "torchao":
+        pytest.importorskip("torchao")
+    marked, _tensors = _scaled_file(tmp_path, "marked.safetensors", marker = True, marker_elems = 2)
+    scan = cq.refuse_comfy_quant(marked)
+    assert all(layer.full_precision_mm for layer in scan.layers.values())
+    got = _load(marked, scan, fp8_backend = backend)
+    want = _load(marked, scan, fp8_backend = None)
+    info = got._unsloth_comfy_quant
+    assert info["fp8"] == 0 and info["fp8_stored"] == 10 and info["full_precision_mm"] == 10
+    x = torch.randn(4, 9, DIM, dtype = torch.bfloat16)
+    for name, layer in want.named_modules():
+        if isinstance(layer, nn.Linear):
+            assert torch.equal(got.get_submodule(name)(x), layer(x)), name

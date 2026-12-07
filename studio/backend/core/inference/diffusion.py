@@ -12925,6 +12925,10 @@ class DiffusionBackend:
                                     fp8_widen_chosen = self._fp8_widen_for(
                                         single_file_path, target, loras
                                     ),
+                                    # a LoRA needs dense Linears: full-precision layers keep their runtime then
+                                    full_precision_storage = comfy_fp8_storage(
+                                        target, lora = _has_active_lora(loras)
+                                    ),
                                 )
                                 comfy_compile = comfy_torchao_quantized(transformer)
                                 if _comfy_fp8_plan is not None and comfy_compile:
