@@ -1830,7 +1830,7 @@ test("only small screens change: every phone class and branch is gated on the mo
   assert.doesNotMatch(picker, /pointer-coarse:/);
   assert.match(picker, /const smallScreen = useIsMobile\(\);/);
   assert.match(picker, /data-pill-detail=\{chipDetail\}/);
-  assert.match(picker, /setChipTipOpen\(next && !chipIconOnly\(\)\)/);
+  assert.match(picker, /setChipTipOpen\(next && chipTip && !chipIconOnly\(\)\)/);
   assert.match(picker, /isMobileViewport\(\) &&\s+label instanceof HTMLElement/);
   const css = readSrc("index.css");
   const small = css.slice(css.indexOf("@media (width < 48rem) {"));

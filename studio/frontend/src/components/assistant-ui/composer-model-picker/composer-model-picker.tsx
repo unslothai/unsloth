@@ -23,6 +23,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { usePlatformStore } from "@/config/env";
 import { audioPickSearch } from "@/features/audio/route-search";
 import { useIsAccountOwner } from "@/features/auth";
@@ -4030,6 +4031,8 @@ export function ComposerModelPicker({
     undefined;
   const [chipTipOpen, setChipTipOpen] = useState(false);
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
+  const effortTip = showEffort && !(modelLoading || pending);
+  const chipTip = effortTip || chipDetail !== undefined;
   // Small icon-only chips use their index.css tooltip, which carries the detail.
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
@@ -5512,7 +5515,9 @@ export function ComposerModelPicker({
       <Tooltip
         delayDuration={400}
         open={chipTipOpen}
-        onOpenChange={(next) => setChipTipOpen(next && !chipIconOnly())}
+        onOpenChange={(next) =>
+          setChipTipOpen(next && chipTip && !chipIconOnly())
+        }
       >
         <TooltipTrigger asChild={true}>
           <PopoverTrigger asChild={true}>
@@ -5598,11 +5603,11 @@ export function ComposerModelPicker({
           side="top"
           className="tooltip-compact flex items-center gap-1.5"
         >
-          {chipDetail ?? "Select effort"}
-          {modelPickerShortcut && !pane ? (
-            <kbd className="rounded-full bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] px-1 py-px text-ui-10 font-medium leading-none dark:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]">
+          {effortTip ? "Select effort" : chipDetail}
+          {effortTip && modelPickerShortcut ? (
+            <ShortcutKbd>
               {modelPickerShortcut}
-            </kbd>
+            </ShortcutKbd>
           ) : null}
         </TooltipContent>
       </Tooltip>
