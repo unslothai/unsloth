@@ -628,7 +628,9 @@ export function ChatSettingsPanel({
     const result = await applyLlamaUpdate();
     if (result.ok) {
       const reloadHint = result.reloadRequired
-        ? ` Reload your model to enable ${speculativeDrafterLabel}.`
+        ? /reloaded/i.test(result.message ?? "")
+          ? " Your model was reloaded."
+          : ` Reload your model to enable ${speculativeDrafterLabel}.`
         : "";
       toast.success(
         `llama.cpp updated to ${result.tag ?? "the latest build"}.${reloadHint}`,

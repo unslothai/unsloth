@@ -839,8 +839,6 @@ export const vi = {
       "Đã sao chép lệnh. Hãy chạy lệnh trong terminal trên máy tính đang chạy Unsloth, rồi chuyển sang mức Cao.",
     ownerOnly:
       "Chỉ chủ sở hữu mới có thể cài đặt, từ máy tính đang chạy Unsloth.",
-    windowsNote:
-      "Cần một bước quản trị viên sau mỗi lần khởi động lại. MXC là bản xem trước, không phải ranh giới bảo mật.",
     running:
       "Đang thiết lập. Hãy chấp thuận yêu cầu nhập mật khẩu hoặc cấp quyền quản trị viên trên máy tính đang chạy Unsloth…",
     succeeded: "Sandbox của hệ điều hành đã sẵn sàng. Sandbox mức Cao đã bật.",
@@ -3789,6 +3787,16 @@ export const vi = {
       sourceUpdated: "Đã thêm {count} tin nhắn mới từ {source}.",
       sourceUpToDate: "Các cuộc trò chuyện {source} đã được cập nhật đầy đủ.",
       importedSourcePartial: "Không thể nhập một số cuộc trò chuyện {source}.",
+      importFromUnsloth: "Nhập từ một bản cài đặt Unsloth khác",
+      importFromUnslothDescription:
+        "Gộp các cuộc trò chuyện và dự án từ một bản cài đặt Unsloth khác, chẳng hạn bản cũ hơn hoặc bản sao từ máy tính khác.",
+      importFromUnslothDialogDescription:
+        "Các cuộc trò chuyện và dự án được sao chép vào cùng với của bạn. Nhập lại cùng thư mục chỉ thêm những gì mới.",
+      importFromUnslothFolder: "Thư mục Unsloth",
+      importFromUnslothFolderHint:
+        "Thư mục chứa studio.db, thường là .unsloth/studio trong thư mục chính của bản cài đặt kia.",
+      importFromUnslothFound: "Tìm thấy trên máy tính này",
+      importFromUnslothChatCount: "{count} cuộc trò chuyện",
       clearHistory: "Xóa lịch sử trò chuyện",
       clearHistoryDescription: "Xóa lịch sử trò chuyện khỏi thiết bị này.",
       clearAction: "Xóa",
@@ -4567,6 +4575,7 @@ export const vi = {
       advancedSettings: "Cài đặt nâng cao",
       defaultAdvancedSettings: "Mặc định",
       nonDefaultAdvancedSettings: "{count} mục khác mặc định",
+      ggufQuant: "Lượng tử hóa GGUF",
     },
     datasetPicker: {
       noun: "tập dữ liệu",
@@ -4912,6 +4921,8 @@ export const vi = {
       drafterDraftSteps: "Token nháp",
       maxSteps: "Số bước tối đa",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "Đã áp dụng cài đặt được đề xuất cho {model}. Đã thay thế: {fields}.",
       useMaxSteps: "Dùng số bước tối đa",
       useEpochs: "Dùng epoch",
       stepGuidancePass: "Khoảng {steps} bước là một lượt qua {rows} dòng của bạn với batch hiệu dụng {batch}.",

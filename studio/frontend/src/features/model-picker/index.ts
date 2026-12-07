@@ -46,7 +46,11 @@ export {
   type ApiModelOverrides,
 } from "./api/model-overrides";
 export { useActiveModelConfig } from "./hooks/use-active-model-config";
-export { useVllmAvailable, useVllmPlatform } from "./hooks/use-vllm-available";
+export {
+  useCheckpointEngineInstalled,
+  useVllmAvailable,
+  useVllmPlatform,
+} from "./hooks/use-vllm-available";
 export { ManagedEngineOfferDialog } from "./components/managed-engine-offer-dialog";
 export {
   confirmManagedEngineIfNeeded,
