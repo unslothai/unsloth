@@ -2529,6 +2529,7 @@ fn main() {
         .manage(new_close_to_tray_state())
         .manage(gpu_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
+        .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
         .manage(browser_webview::new_browser_views())
         .manage(browser_webview::new_browser_capture_rules())
@@ -2630,6 +2631,9 @@ fn main() {
             native_file_dialogs::download_logs_to_downloads,
             native_file_dialogs::pick_native_chat_import,
             native_file_dialogs::read_native_chat_import_chunk,
+            native_file_dialogs::pick_native_chat_import_batch,
+            native_file_dialogs::open_native_chat_import_batch_file,
+            native_file_dialogs::release_native_chat_import_batch,
             native_file_dialogs::pick_native_training_config,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,

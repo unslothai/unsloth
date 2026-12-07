@@ -298,6 +298,16 @@ const TABS: TabDef[] = [
     icon: PersonalizationIcon,
   },
   {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: Download01Icon,
+  },
+  {
+    id: "data",
+    labelKey: "settings.tabs.data",
+    icon: DatabaseSettingIcon,
+  },
+  {
     id: "sandbox",
     labelKey: "settings.tabs.sandbox",
     icon: ShieldCogIcon,
@@ -346,16 +356,6 @@ const TABS: TabDef[] = [
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
-  },
-  {
-    id: "data",
-    labelKey: "settings.tabs.data",
-    icon: DatabaseSettingIcon,
-  },
-  {
-    id: "import-export",
-    labelKey: "settings.tabs.importExport",
-    icon: Download01Icon,
   },
   {
     id: "library",

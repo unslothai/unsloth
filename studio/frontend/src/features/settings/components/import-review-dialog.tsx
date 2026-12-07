@@ -20,13 +20,13 @@ import {
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
+import { MessageCircleIcon } from "@/lib/hugeicons-derived";
+import { ProjectIcon } from "@/lib/project-icon";
 import {
-  Chatting01Icon,
-  File01Icon,
-  Folder01Icon,
+  Brain03Icon,
   InformationCircleIcon,
   McpServerIcon,
-  Settings02Icon,
+  Settings01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -42,13 +42,13 @@ import {
 
 type Checked = boolean | "indeterminate";
 
-function allOf(values: boolean[]): Checked {
+export function allOf(values: boolean[]): Checked {
   if (values.length > 0 && values.every(Boolean)) return true;
   return values.some(Boolean) ? "indeterminate" : false;
 }
 
 /** One line of the picker: icon, title and detail, then expand, info and the checkbox. */
-function ItemRow({
+export function ItemRow({
   icon,
   tile = false,
   title,
@@ -311,7 +311,7 @@ export function ImportReviewDialog({
       }}
     >
       <DialogContent
-        className="gap-5 p-7 sm:max-w-[calc(560px*var(--ui-space-scale,1))]"
+        className="gap-5 p-7 sm:max-w-[calc(620px*var(--ui-space-scale,1))]"
         showCloseButton={!busy}
       >
         <DialogHeader>
@@ -359,7 +359,7 @@ export function ImportReviewDialog({
               <ItemRow
                 icon={
                   <HugeiconsIcon
-                    icon={Settings02Icon}
+                    icon={Settings01Icon}
                     strokeWidth={1.75}
                     className="size-5"
                   />
@@ -387,7 +387,7 @@ export function ImportReviewDialog({
                     tile={true}
                     icon={
                       <HugeiconsIcon
-                        icon={File01Icon}
+                        icon={Brain03Icon}
                         strokeWidth={1.75}
                         className="size-5"
                       />
@@ -458,7 +458,7 @@ export function ImportReviewDialog({
               <ItemRow
                 icon={
                   <HugeiconsIcon
-                    icon={Folder01Icon}
+                    icon={ProjectIcon}
                     strokeWidth={1.75}
                     className="size-5"
                   />
@@ -483,7 +483,7 @@ export function ImportReviewDialog({
                     tile={true}
                     icon={
                       <HugeiconsIcon
-                        icon={Folder01Icon}
+                        icon={ProjectIcon}
                         strokeWidth={1.75}
                         className="size-5"
                       />
@@ -510,7 +510,7 @@ export function ImportReviewDialog({
               <ItemRow
                 icon={
                   <HugeiconsIcon
-                    icon={Chatting01Icon}
+                    icon={MessageCircleIcon}
                     strokeWidth={1.75}
                     className="size-5"
                   />
@@ -536,6 +536,7 @@ export function ImportReviewDialog({
           <Button
             type="button"
             variant="ghost"
+            size="sm"
             disabled={busy}
             onClick={() => onOpenChange(false)}
           >
@@ -543,12 +544,12 @@ export function ImportReviewDialog({
           </Button>
           <Button
             type="button"
-            variant="dark"
-            className="rounded-full px-5"
+            variant="outline"
+            size="sm"
             disabled={busy || loading || !importsAnything}
             onClick={() => void confirm()}
           >
-            {busy && <Spinner className="mr-1.5 size-3.5" />}
+            {busy && <Spinner className="size-3.5 mr-1.5" />}
             {mode === "import"
               ? busy
                 ? t("settings.chat.importingAction")
