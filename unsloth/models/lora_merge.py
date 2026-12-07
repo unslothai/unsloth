@@ -90,9 +90,12 @@ def _densify_fp8(base, dtype, out_dtype):
 
 def _restore_fp8(base):
     cls, saved = base.__dict__.pop(_FP8_MERGE_STATE)
-    del base._parameters["weight"]
+    device = base._parameters.pop("weight").device
     _swap_class(base, cls)
     for name, param in saved.items():
+        # Module.to() never saw the stashed tensors: follow the dense weight's device.
+        if param is not None and param.device != device:
+            param.data = param.data.to(device)
         base.register_parameter(name, param)
 
 
