@@ -11770,8 +11770,7 @@ class LlamaCppBackend:
             return False
         # Stand-down asks the user to update llama.cpp; the identical request must reload once repaired.
         if (
-            speculative_type
-            in ("auto", "mtp", "mtp+ngram", "dspark", *_DFLASH_SPEC_MODES, "ngram")
+            speculative_type in ("auto", "mtp", "mtp+ngram", "dspark", *_DFLASH_SPEC_MODES, "ngram")
             and self.spec_binary_fallback_can_retry()
         ):
             return False

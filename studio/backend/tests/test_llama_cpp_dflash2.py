@@ -144,7 +144,6 @@ class TestDflash2Canonicalization:
             SEPARATE_DRAFT_MODEL_SPEC_TYPES,
             VALID_SPECULATIVE_TYPES,
         )
-
         for value in ("dflash2", "draft-dflash2"):
             assert value in VALID_SPECULATIVE_TYPES
             assert value in DRAFT_N_MAX_SPEC_TYPES
