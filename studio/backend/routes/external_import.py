@@ -65,7 +65,6 @@ class UnslothImportRequest(BaseModel):
 class ImportRequest(BaseModel):
     # Project keys to leave out (and keep leaving out on sync); None keeps the stored selection.
     excluded: Optional[list[str]] = None
-    # False brings only the setup below.
     chats: bool = True
     instructions: bool = False
     mcpServers: list[str] = []
@@ -182,7 +181,6 @@ def external_import_status(source: SourceKey, current_subject: str = Depends(get
         return ExternalImportStatus()
     try:
         chats = sources()[source].session_count()
-        # Instructions or MCP servers alone still make a setup-only import worth offering.
         available = bool(chats) or setup.has_setup(source)
     except (OSError, sqlite3.Error) as exc:
         logger.warning("external_import_status_failed", source = source, error = str(exc))

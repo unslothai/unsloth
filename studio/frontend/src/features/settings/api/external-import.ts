@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-// The tools most people bring chats from get their own rows; the rest share the Other apps picker.
 export const PRIMARY_IMPORT_SOURCES = ["claude", "codex", "cursor"] as const;
 // The first is the picker's default.
 export const OTHER_IMPORT_SOURCES = [
@@ -89,15 +88,12 @@ function toResult(result: ImportResponse): ExternalImportResult {
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
 export type ExternalImportChoice = {
-  /** Projects to leave out now and on every later sync. */
   excluded: string[];
-  /** False brings only the setup. */
   chats: boolean;
   instructions: boolean;
   mcpServers: string[];
 };
 
-/** Omitting the choice imports chats with the saved project selection, and no setup. */
 export async function importExternalChats(
   source: ExternalImportSource,
   choice?: ExternalImportChoice,

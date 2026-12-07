@@ -23,7 +23,6 @@ from core.external_import import (
 
 
 def _locate() -> Path:
-    """JAN_DATA_FOLDER, else the custom folder in Settings, else the app-data default."""
     if folder := (os.environ.get("JAN_DATA_FOLDER") or "").strip():
         return Path(folder).expanduser()
     if sys.platform == "darwin":

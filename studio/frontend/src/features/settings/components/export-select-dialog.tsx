@@ -53,7 +53,6 @@ const RECENTS = "";
 
 const projectKey = (thread: ThreadRecord) => thread.projectId ?? RECENTS;
 
-/** "Select items to export": projects, archived chats, a time range and a format, then one download. */
 export function ExportSelectDialog({
   open,
   onOpenChange,

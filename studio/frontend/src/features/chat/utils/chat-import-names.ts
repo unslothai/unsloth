@@ -19,7 +19,6 @@ export function isChatImportName(path: string): boolean {
   return (CHAT_IMPORT_EXTENSIONS as readonly string[]).includes(extension);
 }
 
-/** Chat exports only, in path order, so a folder imports the same way every time. */
 export function chatImportOrder<T extends { path: string }>(entries: T[]): T[] {
   return entries
     .filter(({ path }) => isChatImportName(path))

@@ -29,7 +29,6 @@ _MAX_CONFIG_BYTES = 4 << 20
 @dataclass
 class McpServer:
     name: str
-    # http(s) URL, or the command line for a local (stdio) server.
     address: str
     # Headers for a URL, environment variables for a command: Studio keeps both in one field.
     headers: dict[str, str] = field(default_factory = dict)
@@ -55,7 +54,6 @@ def _strings(value) -> dict[str, str]:
 
 
 def _server(name: str, spec: dict) -> Optional[McpServer]:
-    """The mcpServers shape Claude Code, Cursor, Gemini CLI, LM Studio and Jan share."""
     from core.inference.mcp_client import join_stdio_command
 
     url = spec.get("url") or spec.get("httpUrl") or spec.get("serverUrl")
@@ -131,7 +129,6 @@ def _opencode_servers() -> list[McpServer]:
 def _json_servers(source: str, *relative: str) -> Callable[[], list[McpServer]]:
     def read() -> list[McpServer]:
         servers = _read_json(sources()[source].home().joinpath(*relative)).get("mcpServers")
-        # Jan marks switched-off servers inactive.
         if isinstance(servers, dict):
             servers = {
                 k: v

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * ChatGPT and Claude data exports (Settings > Export data): each `conversations.json` record becomes
- * the `{title, created_at, messages}` shape the JSON importer already reads, tool calls included.
- */
+/** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
 
 type Json = Record<string, unknown>;
 
@@ -297,7 +294,6 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
   };
 }
 
-/** A ChatGPT or Claude export record in the OpenAI messages shape; null for anything else. */
 export function serviceExportToRecord(
   record: unknown,
 ): OpenAIStyleRecord | null {

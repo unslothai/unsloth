@@ -129,7 +129,6 @@ fn is_chat_import_path(path: &Path) -> bool {
         })
 }
 
-/// (relative name with `/` separators, path, size), sorted by name.
 fn walk_chat_import_folder(root: &Path, max_files: usize) -> Vec<(String, PathBuf, u64)> {
     fn walk(
         dir: &Path,
@@ -1310,7 +1309,6 @@ pub async fn pick_native_chat_import(
     open_selected_import(&registry, selected_path)
 }
 
-/// `None` when the dialog is cancelled or nothing in the selection is a chat export.
 #[tauri::command]
 pub async fn pick_native_chat_import_batch(
     webview: tauri::Webview,

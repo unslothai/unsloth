@@ -107,7 +107,6 @@ def _texts(rows):
 
 def _fixture(home):
     conn = _db(home / "state.db")
-    # A CLI chat compressed once: the root's history, then the continuation's.
     _session(
         conn,
         "s1",
@@ -140,7 +139,6 @@ def _fixture(home):
     _message(conn, "s1", "user", "Undone turn", 1005.0, active = 0, compacted = 0)
     _session(conn, "s1b", 1100.0, parent_session_id = "s1", cwd = "/Users/me/code/app")
     _message(conn, "s1b", "user", "Summary of earlier turns", 1100.0, _compressed_summary = 1)
-    # The kept tail copied into the continuation, same uid.
     _message(conn, "s1b", "assistant", "Two tests fail.", 1004.0, message_uid = "a1")
     _message(
         conn,
@@ -156,7 +154,6 @@ def _fixture(home):
         1101.0,
     )
     _message(conn, "s1b", "assistant", "Fixed.", 1102.0, finish_reason = "stop")
-    # A subagent run, a /branch copy, an empty session and a gateway chat.
     _session(
         conn,
         "sub",

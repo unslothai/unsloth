@@ -47,7 +47,6 @@ export function allOf(values: boolean[]): Checked {
   return values.some(Boolean) ? "indeterminate" : false;
 }
 
-/** One line of the picker: icon, title and detail, then expand, info and the checkbox. */
 export function ItemRow({
   icon,
   tile = false,
@@ -141,10 +140,6 @@ export function ItemRow({
   );
 }
 
-/**
- * "Select items to import": tools & setup, projects and chats, each with a checkbox. "customize"
- * shows only the project list and saves it for the next import and sync, one source at a time.
- */
 export function ImportReviewDialog({
   mode,
   sources,
@@ -237,8 +232,7 @@ export function ImportReviewDialog({
   }, [open, source, mode]);
 
   const listed = projects ?? [];
-  // Chat apps keep no folders: their chats are one Recents entry, picked by the chats row on
-  // import; customize has no chats row, so it lists that entry alone.
+  // Chat apps keep no folders, so customize lists their one Recents entry.
   const folders = listed.filter((p) => p.key !== "");
   const projectRows = mode === "customize" ? listed : folders;
   const chosen = listed.filter((p) => !excluded.has(p.key));

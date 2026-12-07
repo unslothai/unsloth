@@ -28,7 +28,6 @@ _LOG = re.compile(r"^session(?:\.v(\d+))?\.jsonl(?:\.zstd)?$")
 
 
 def _log(session_dir: Path) -> Path | None:
-    """The newest format's log: a migration writes ``session.vN`` beside the old file."""
     logs = [(int(m.group(1) or 0), p) for p in session_dir.iterdir() if (m := _LOG.match(p.name))]
     return (
         max(logs, key = lambda item: (item[0], item[1].name.endswith(".jsonl")))[1] if logs else None
@@ -54,7 +53,6 @@ def _sessions(home: Path) -> list[tuple[Path, dict]]:
         for session_dir in sorted(project.iterdir()):
             log = _log(session_dir) if session_dir.is_dir() else None
             header = _header(log) if log else {}
-            # Subagent and side sessions repeat work their parent shows.
             if (
                 not header
                 or header.get("origin") in ("subagent", "side")

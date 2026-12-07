@@ -28,6 +28,5 @@ test("the browser pickers offer what the desktop picker and the importer take", 
   const importer = readSrc("features/chat/utils/chat-import.ts");
   assert.match(importer, /\/\\.\(\?:csv\|md\|markdown\)\$\/i\.test\(source\.name\)/);
   for (const extension of ["csv", "md", "markdown"]) assert.ok(extensions.includes(extension), extension);
-  // A zip is opened as an archive and its chat files imported one by one.
   assert.match(importer, /\/\\\.zip\$\/i\.test\(source\.name\)/);
 });

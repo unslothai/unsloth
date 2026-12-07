@@ -658,9 +658,6 @@ def test_sync_keeps_chats_deleted_by_clearing_history_deleted(claude_home, monke
     assert client.post("/api/import/claude").json()["new_chats"] == 1
 
 
-# Tools & setup
-
-
 def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(claude_home, codex_home):
     from core import agents_md
     from storage import mcp_servers_db
@@ -711,7 +708,6 @@ def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(claude
     assert servers["files"]["url"] == "npx -y server-files /tmp"
     assert json.loads(servers["files"]["headers_json"]) == {"TOKEN": "x"}
     assert not servers["files"]["is_enabled"] and not servers["docs"]["is_enabled"]
-    # Nothing is added twice, and chats were left alone.
     again = client.post(
         "/api/import/claude",
         json = {"chats": False, "instructions": True, "mcpServers": ["files", "docs"]},
@@ -738,7 +734,6 @@ def test_setup_brings_instructions_into_memory_and_mcp_servers_turned_off(claude
 
 
 def test_setup_imports_without_tomllib(tmp_path):
-    # Python < 3.11 has no tomllib; with no tomli either, the backend must still start.
     import subprocess
     import sys
 

@@ -201,7 +201,6 @@ def list_projects(home: Path) -> list[SourceProject]:
         folder = project_root(str(row["cwd"] or ""))
         if folder not in projects:
             projects[folder] = SourceProject(folder, folder_name(folder) if folder else "", [])
-        # One database holds every session, so the session is addressed as <database>/<id>.
         projects[folder].sessions.append(db / session_id)
     return list(projects.values())
 

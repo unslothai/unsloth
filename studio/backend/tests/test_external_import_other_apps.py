@@ -402,7 +402,6 @@ def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):
     ]
     _write(path, entries)
     run_import(pi.SOURCE)
-    # /tree back to "Hi": a same-length replacement branch, then a longer one.
     entries.append(msg("e3", "e1", "assistant", "New reply"))
     _write(path, entries)
     run_import(pi.SOURCE)

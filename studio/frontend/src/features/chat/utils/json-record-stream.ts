@@ -10,7 +10,6 @@ export interface ImportSource {
   name: string;
   size?: number;
   chunks(): AsyncIterable<TextChunk>;
-  /** Raw bytes, for archives. */
   bytes?(): AsyncIterable<Uint8Array>;
 }
 

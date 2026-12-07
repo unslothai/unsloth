@@ -47,7 +47,6 @@ def _chat_ids(home: Path) -> list[str]:
 
 
 def list_projects(home: Path) -> list[SourceProject]:
-    # One database holds every chat, so a chat is addressed as <database>/<id>.
     sessions = [home / "db.sqlite" / chat_id for chat_id in _chat_ids(home)]
     return [SourceProject(None, "", sessions)] if sessions else []
 
@@ -122,7 +121,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             else:
                 open_calls.append(part)
             parts.append(part)
-        # Same-second rows keep their order.
         turns.append((str(row["id"]), row["role"], parts, stamp + index if stamp else None))
     return linear_transcript(
         "ollama",

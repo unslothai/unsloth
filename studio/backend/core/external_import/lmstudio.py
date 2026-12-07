@@ -35,7 +35,6 @@ def _strip_channels(text: str) -> str:
 
 
 def _locate() -> Path:
-    """The home pointer file, else the older ~/.cache/lm-studio, else ~/.lmstudio."""
     try:
         pointer = (Path.home() / ".lmstudio-home-pointer").read_text(encoding = "utf-8").strip()
     except OSError:
@@ -134,7 +133,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     data = data if isinstance(data, dict) else {}
     home = next((p.parent for p in path.parents if p.name == "conversations"), path.parent)
     turns = []
-    # Messages with several versions: the selection changes when the user picks another answer.
     selections, first_choice = [], None
     for index, message in enumerate(data.get("messages") or []):
         versions = message.get("versions") if isinstance(message, dict) else None
@@ -184,7 +182,6 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
-    # <created ms>.conversation.json, unique across chat folders.
     session_key = lambda path: path.name.split(".", 1)[0],
     locate = _locate,
 )

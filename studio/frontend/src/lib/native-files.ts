@@ -260,7 +260,6 @@ export interface NativeChatImportBatch {
   files: { name: string; size: number }[];
 }
 
-/** Several files, or every chat export under a folder; each is opened by index when imported. */
 export async function pickNativeChatImportBatch(folder: boolean): Promise<NativeChatImportBatch | null> {
   if (!isTauri) {
     return null;

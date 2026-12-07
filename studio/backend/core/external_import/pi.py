@@ -26,7 +26,6 @@ from core.external_import import (
 
 
 def _roots(home: Path) -> list[Path]:
-    # PI_CODING_AGENT_SESSION_DIR puts every session in one flat folder.
     flat = (os.environ.get("PI_CODING_AGENT_SESSION_DIR") or "").strip()
     roots = [home / "sessions"] + ([Path(flat).expanduser()] if flat else [])
     return [root for root in roots if root.is_dir()]
