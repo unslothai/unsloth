@@ -17,11 +17,19 @@ from core.flows.registry import FlowNodeError, NodeContext, handler
 from core.flows.schema import MAX_FOREACH_ITEMS
 
 _DICE_TERM = re.compile(r"([+-]?)\s*(?:(\d*)d(\d+)|(\d+))", re.I)
+_DICE_SHAPE = re.compile(r"[+-]?(?:\d*d\d+|\d+)", re.I)
 
 
 def roll(spec: str, rng: random.Random) -> tuple[int, list[int]]:
     text = (spec or "").replace(" ", "")
-    if not text or not re.fullmatch(r"([+-]?(\d*d\d+|\d+))+", text, re.I):
+    # One term at a time: one pattern over the whole roll backtracks without bound on a bad one.
+    pos = 0
+    while pos < len(text):
+        term = _DICE_SHAPE.match(text, pos)
+        if term is None:
+            break
+        pos = term.end()
+    if not text or pos < len(text):
         raise FlowNodeError(f"{spec!r} is not a dice roll like 2d6+1")
     total, rolls = 0, []
     for sign, count, sides, flat in _DICE_TERM.findall(text):
