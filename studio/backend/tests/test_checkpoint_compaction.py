@@ -3889,6 +3889,8 @@ def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notic
 
     assert truncation["checkpoint_started"]
     assert request in fitted and screenshot in fitted and fitted[-1] is notice
+    roles = [m["role"] for m in fitted]
+    assert ("user", "user") not in zip(roles, roles[1:])
 
 
 def test_a_later_screenshot_does_not_move_the_saved_boundary():
@@ -4010,7 +4012,7 @@ def test_a_kept_screenshot_never_displaces_the_saved_tool_answer(replay, image_p
             sticky_dropped = depth,
         )
 
-    assert report["fits"] and report["kept_turns"] >= 1
+    assert report["fits"] and report["kept_turns"] == 2
     assert request in fitted and answer in fitted
     assert report["prompt_tokens_after"] == priced_count(fitted)
 

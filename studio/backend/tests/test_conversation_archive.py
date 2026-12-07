@@ -4901,6 +4901,8 @@ def test_a_later_checkpoint_archives_a_shortened_tool_answer_on_its_source_branc
     ]
     # A restated turn is archived whole by the reset itself, so there is no partial copy to keep.
     assert sum("Deployment log." in text for text in texts) == 1 + (retry_sibling and not restated)
+    # Restated copies map back to the archived turn instead of a second, shorter pair.
+    assert sum("ZQX-9915" in text for text in texts) == 1
     assert not any("Output compacted" in text for text in texts)
     assert (
         "propose a plan"
