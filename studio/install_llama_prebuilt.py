@@ -35,11 +35,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace as dataclasses_replace
 
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator, Union
 
 # Put studio/ on sys.path so prebuilt_core resolves when run as a script or via importlib.
@@ -368,6 +369,10 @@ class AssetChoice:
     unmanifested_digest: bool = False
     gfx_target: str | None = None
     mapped_targets: list[str] | None = None
+    # Opt-in (UNSLOTH_LLAMA_COMPANION_VULKAN): Vulkan archive that donates only ggml-vulkan.dll.
+    companion_vulkan_name: str | None = None
+    companion_vulkan_url: str | None = None
+    companion_vulkan_sha256: str | None = None
 
 
 @dataclass(frozen = True)
@@ -1426,6 +1431,15 @@ def direct_upstream_release_plan(
         )
     for attempt in verified:
         attempt.unmanifested_digest = True
+    if host.is_windows and host.is_x86_64:
+        # No manifest here, so the companion archive needs its GitHub digest too.
+        attach_companion_vulkan(
+            verified,
+            assets,
+            companion_vulkan_asset_candidates(release_tag),
+            release_asset_digests(release),
+            require_hash = True,
+        )
     return InstallReleasePlan(
         requested_tag = requested_tag,
         llama_tag = release_tag,
@@ -4107,6 +4121,34 @@ def resolve_asset_choice(host: HostInfo, llama_tag: str) -> AssetChoice:
     return resolve_upstream_asset_choice(host, llama_tag)
 
 
+def _approved_hash_map(checksums: ApprovedReleaseChecksums) -> dict[str, str]:
+    """Asset name -> SHA256 from llama-prebuilt-sha256.json (empty when the release has none)."""
+    return {name: approved.sha256 for name, approved in checksums.artifacts.items()}
+
+
+def _with_published_companion_vulkan(
+    attempts: list[AssetChoice],
+    release: PublishedReleaseBundle,
+    checksums: ApprovedReleaseChecksums,
+) -> list[AssetChoice]:
+    """attach_companion_vulkan for a published release: manifest windows-vulkan x64 assets first."""
+    published_names = [
+        artifact.asset_name
+        for artifact in sorted(release.artifacts, key = lambda a: (a.rank, a.asset_name))
+        if artifact.install_kind == "windows-vulkan"
+        and any(
+            token in f"{artifact.bundle_profile or ''} {artifact.asset_name}".lower()
+            for token in ("x64", "x86_64", "amd64")
+        )
+    ]
+    return attach_companion_vulkan(
+        attempts,
+        release.assets,
+        companion_vulkan_asset_candidates(release.upstream_tag, published_names),
+        _approved_hash_map(checksums),
+    )
+
+
 def resolve_release_asset_choice(
     host: HostInfo,
     llama_tag: str,
@@ -4156,7 +4198,9 @@ def resolve_release_asset_choice(
                 selection_host, published_attempts
             )
             try:
-                return apply_approved_hashes(pin_attempts, checksums)
+                return _with_published_companion_vulkan(
+                    apply_approved_hashes(pin_attempts, checksums), release, checksums
+                )
             except PrebuiltFallback as exc:
                 log(
                     "published Windows CUDA assets ignored for install planning: "
@@ -4173,7 +4217,12 @@ def resolve_release_asset_choice(
             selection_host,
             resolve_windows_cuda_choices(selection_host, llama_tag, upstream_assets),
         )
-        return apply_approved_hashes(upstream_attempts, checksums)
+        return attach_companion_vulkan(
+            apply_approved_hashes(upstream_attempts, checksums),
+            upstream_assets,
+            companion_vulkan_asset_candidates(llama_tag),
+            _approved_hash_map(checksums),
+        )
 
     published_choice: AssetChoice | None = None
     if host.is_windows and host.is_x86_64:
@@ -4623,6 +4672,127 @@ def paired_runtime_dll_patterns(choice: AssetChoice) -> list[str]:
     if choice.install_kind in _WINDOWS_CUDA_INSTALL_KINDS:
         return ["cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll"]
     return []
+
+
+COMPANION_VULKAN_ENV = "UNSLOTH_LLAMA_COMPANION_VULKAN"
+COMPANION_VULKAN_DLL = "ggml-vulkan.dll"
+
+
+def companion_vulkan_enabled() -> bool:
+    """True when UNSLOTH_LLAMA_COMPANION_VULKAN is 1/true/yes/on."""
+    raw = os.environ.get(COMPANION_VULKAN_ENV, "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def companion_vulkan_asset_candidates(
+    release_tag: str, published_names: Iterable[str] = ()
+) -> list[str]:
+    """Windows x64 Vulkan archive names to try: manifest-listed first, then the upstream name."""
+    names = [name for name in published_names if name]
+    upstream_name = f"llama-{release_tag}-bin-win-vulkan-x64.zip"
+    if upstream_name not in names:
+        names.append(upstream_name)
+    return names
+
+
+def attach_companion_vulkan(
+    attempts: list[AssetChoice],
+    assets: dict[str, str],
+    candidate_names: Iterable[str],
+    approved_hashes: dict[str, str] | None,
+    *,
+    require_hash: bool = False,
+) -> list[AssetChoice]:
+    """Pair each Windows x64 CUDA attempt with the release's Vulkan archive (opt-in, fail soft).
+
+    approved_hashes maps asset name to SHA256 (llama-prebuilt-sha256.json or release digests).
+    When it lists anything, or require_hash is set, an unlisted Vulkan archive is skipped
+    rather than installed unverified; an empty map means the release ships no checksum asset.
+    """
+    if not companion_vulkan_enabled():
+        return attempts
+    cuda_attempts = [a for a in attempts if a.install_kind == "windows-cuda"]
+    if not cuda_attempts:
+        return attempts
+    hashes = approved_hashes or {}
+    for name in candidate_names:
+        url = assets.get(name)
+        if not url:
+            continue
+        sha256 = hashes.get(name)
+        if sha256 is None and (hashes or require_hash):
+            log(
+                f"warning: {COMPANION_VULKAN_ENV}: {name} has no approved SHA256; "
+                "skipping the companion ggml-vulkan.dll"
+            )
+            return attempts
+        if sha256 is None:
+            log(
+                f"warning: {COMPANION_VULKAN_ENV}: release has no checksum asset; "
+                f"{name} will be installed unverified"
+            )
+        for attempt in cuda_attempts:
+            attempt.companion_vulkan_name = name
+            attempt.companion_vulkan_url = url
+            attempt.companion_vulkan_sha256 = sha256
+        return attempts
+    log(
+        f"warning: {COMPANION_VULKAN_ENV}: no Windows x64 Vulkan archive in this release; "
+        "installing the CUDA bundle without ggml-vulkan.dll"
+    )
+    return attempts
+
+
+def install_companion_vulkan_dll(choice: AssetChoice, overlay_dir: Path, work_dir: Path) -> bool:
+    """Extract only ggml-vulkan.dll from the companion archive into overlay_dir; warn, never raise."""
+    if not (choice.companion_vulkan_name and choice.companion_vulkan_url):
+        return False
+    if not companion_vulkan_enabled() or choice.install_kind != "windows-cuda":
+        return False
+    destination = overlay_dir / COMPANION_VULKAN_DLL
+    try:
+        # ggml-vulkan.dll loads only beside a dynamic-backend ggml-cuda.dll build.
+        if not (overlay_dir / "ggml-cuda.dll").is_file():
+            log(
+                f"warning: {COMPANION_VULKAN_ENV}: ggml-cuda.dll not found in {overlay_dir}; "
+                "skipping the companion ggml-vulkan.dll"
+            )
+            return False
+        archive = work_dir / choice.companion_vulkan_name
+        log(f"downloading companion Vulkan archive {choice.companion_vulkan_name}")
+        download_file_verified(
+            choice.companion_vulkan_url,
+            archive,
+            expected_sha256 = choice.companion_vulkan_sha256,
+            label = f"companion Vulkan archive {choice.companion_vulkan_name}",
+        )
+        with zipfile.ZipFile(archive) as bundle:
+            members = [
+                info
+                for info in bundle.infolist()
+                if not info.is_dir()
+                and PurePosixPath(info.filename.replace("\\", "/")).name.lower()
+                == COMPANION_VULKAN_DLL
+            ]
+            if not members:
+                log(
+                    f"warning: {COMPANION_VULKAN_ENV}: {choice.companion_vulkan_name} "
+                    f"has no {COMPANION_VULKAN_DLL}; skipping"
+                )
+                return False
+            # Written by fixed name only, so ggml.dll/ggml-base.dll/ggml-cuda.dll are never touched.
+            tmp_path = destination.with_name(destination.name + ".tmp")
+            with bundle.open(members[0]) as src, open(tmp_path, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.replace(tmp_path, destination)
+        log(f"installed companion {COMPANION_VULKAN_DLL} from {choice.companion_vulkan_name}")
+        return True
+    except Exception as exc:
+        log(
+            f"warning: {COMPANION_VULKAN_ENV}: could not install {COMPANION_VULKAN_DLL} "
+            f"from {choice.companion_vulkan_name}: {exc}"
+        )
+        return False
 
 
 def runtime_patterns_for_choice(choice: AssetChoice) -> list[str]:
@@ -5334,6 +5504,7 @@ def install_from_archives(
                 paired_runtime_dll_patterns(choice),
                 required = False,
             )
+        install_companion_vulkan_dll(choice, overlay_dir, work_dir)
         copy_globs(
             source_dir,
             install_dir,
