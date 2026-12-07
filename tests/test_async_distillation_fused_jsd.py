@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import math
 import importlib.util
 import sys
 import types
@@ -374,6 +375,51 @@ def test_fused_matches_trl_chunked_loss_and_fp64_oracle(
             _rel(a, exact),
             _rel(b, exact),
         )
+
+
+@pytest.mark.parametrize("beta", [0.0, 0.5])
+def test_confident_student_tail_matches_fp64(tmp_path, zoo_kernel, beta):
+    # The student puts all but 5e-11 .. 2e-4 of its mass on the teacher's candidates: TRL's log(1 - sum p) of fp32 scores
+    # cancels (tail ~10% off, hidden grad off), the kernel's tail matches the fp64 run.
+    import inspect
+
+    if "return_score_tail" not in inspect.signature(zoo_kernel).parameters:
+        pytest.skip(reason = "unsloth_zoo fused_linear_logprobs predates return_score_tail")
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, zoo_kernel)
+    case = _inputs(n = 40, seed = 5)
+    h, w = case["h"], case["w"].clone()
+    k = case["ids"].shape[-1]
+    w[: h.shape[0]] += h * 24.0 / h.norm(dim = -1, keepdim = True) ** 2  # row r's top id is r
+    ids = (h @ w.t()).topk(k, -1).indices
+    t = torch.log_softmax(
+        torch.randn(ids.shape, generator = torch.Generator().manual_seed(1), dtype = torch.float64), -1
+    ) + math.log(0.95)
+    case.update(w = w, ids = ids, t = t, mask = torch.ones_like(ids, dtype = torch.bool))
+    tail = torch.log_softmax(h @ w.t(), -1).scatter(-1, ids, float("-inf")).logsumexp(-1).exp()
+    assert 1e-12 < float(tail.min()) and float(tail.max()) < 1e-3, (tail.min(), tail.max())
+    # fp64 oracle: TRL's loss with an fp64 head matmul and without its 1 - 1e-7 clamp (fp64 resolves these tails).
+    source = TRL_SOURCE.replace("max=-1e-7", "max=-1e-300")
+    source = source.replace(
+        "hidden_chunk.float() @ lm_head_weight.float().t()", "hidden_chunk @ lm_head_weight.t()"
+    )
+    assert source.count("-1e-300") == 1 and "hidden_chunk @ lm_head_weight.t()" in source
+    exact = _trl_copy(tmp_path, "fake_trl_fp64", source)
+    kw = dict(beta = beta, tail = True)
+    want = _run(stock, case, torch.float32, **kw)
+    got = _run(head, case, torch.float32, **kw)
+    oracle = _run(exact, case, torch.float64, **kw)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 1, "stock": 0}
+    print(
+        "loss",
+        _rel(got[0][0], oracle[0][0]),
+        _rel(want[0][0], oracle[0][0]),
+        "grad",
+        _rel(got[1], oracle[1]),
+        _rel(want[1], oracle[1]),
+    )
+    assert _rel(got[0][0], oracle[0][0]) < 1e-5, _rel(got[0][0], oracle[0][0])
+    assert _rel(got[1], oracle[1]) < 1e-4, (_rel(got[1], oracle[1]), _rel(want[1], oracle[1]))
 
 
 def test_kill_switch_and_unsupported_inputs_run_trl_bitwise(tmp_path, zoo_kernel, monkeypatch):
