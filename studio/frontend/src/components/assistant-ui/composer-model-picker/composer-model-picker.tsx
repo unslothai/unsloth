@@ -4667,7 +4667,12 @@ export function ComposerModelPicker({
                   <ModelRowMenu
                     ariaLabel={`More options for ${row.label}`}
                     cachePath={
-                      row.gguf || row.cached ? { repoId: row.id } : undefined
+                      row.gguf || row.cached
+                        ? {
+                            repoId: row.id,
+                            path: (row.gguf ?? row.cached)?.cache_path,
+                          }
+                        : undefined
                     }
                     onReveal={revealFor(row)}
                     details={
@@ -4986,7 +4991,13 @@ export function ComposerModelPicker({
           <ModelRowMenu
             ariaLabel={`More options for ${row.label} ${variant.quant}`}
             cachePath={
-              row.gguf ? { repoId: row.id, variant: variant.quant } : undefined
+              row.gguf
+                ? {
+                    repoId: row.id,
+                    variant: variant.quant,
+                    path: variant.cache_ref ?? variant.cache_path,
+                  }
+                : undefined
             }
             update={updateFor(row, variant)}
             del={deleteQuantFor(row, variant)}
