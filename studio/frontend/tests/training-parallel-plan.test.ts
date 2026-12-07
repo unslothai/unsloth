@@ -271,6 +271,28 @@ test("the plan request carries packing, which decides pipeline parallel", () => 
   assert.match(key, /s\.packing/);
 });
 
+test("the plan request names a GGUF selection, so the backend sizes the GGUF", () => {
+  const hook = readFileSync(
+    new URL(
+      "../src/features/training/hooks/use-parallel-plan.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const fields = hook.slice(
+    hook.indexOf("const PLAN_FIELDS"),
+    hook.indexOf("] as const"),
+  );
+  assert.match(fields, /"model_format"/);
+  assert.match(fields, /"model_local_path"/);
+  const key = hook.slice(
+    hook.indexOf("const planKey"),
+    hook.indexOf("const override"),
+  );
+  assert.match(key, /s\.modelFormat/);
+  assert.match(key, /s\.modelLocalPath/);
+});
+
 test("ticking every GPU again returns to 'all GPUs' (null)", () => {
   const all = [0, 1, 2, 3];
   const without2 = toggleGpuSelection(null, 2, all);

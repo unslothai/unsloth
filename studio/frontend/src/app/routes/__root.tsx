@@ -103,6 +103,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { AppProvider } from "../provider";
 import { useDesktopShellReady } from "../desktop-shell-ready";
+import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
 import { hasAppMenus, useAppMenuActions } from "../use-app-menu-actions";
@@ -868,6 +869,7 @@ function RootLayout() {
       {/* These side-effect-only mounts stay last so they cannot shift existing React useId paths. */}
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
+      {!isAuthFlowRoute && <BlockedOriginPrompt />}
     </>
   );
 

@@ -1280,6 +1280,57 @@ def _vocabulary_of(tokenizer) -> Optional[list]:
     return _tokenizer_strings(inner)
 
 
+_RENDERER_PROBE_TURN = ({"role": "user", "content": "hi"},)
+_RENDERER_PROBE_HISTORY = (
+    {"role": "user", "content": "hi"},
+    {"role": "assistant", "content": "a", "reasoning_content": "r"},
+    {"role": "user", "content": "again"},
+)
+
+
+def renderer_reasoning_flags(target) -> Optional[dict]:
+    """detect_reasoning_flags for a renderer with no template text, found by rendering since its
+    signature may be ``**kwargs``; None when enable_thinking changes nothing."""
+    from core.inference.llama_cpp import _REASONING_EFFORT_SCALE, detect_reasoning_flags
+
+    def render(messages = _RENDERER_PROBE_TURN, **kwargs):
+        try:
+            out = target.apply_chat_template(
+                [dict(m) for m in messages], tokenize = False, add_generation_prompt = True, **kwargs
+            )
+        except Exception:
+            return None
+        return out if isinstance(out, str) else None
+
+    on = render(enable_thinking = True)
+    off = render(enable_thinking = False)
+    if on is None or off is None or on == off:
+        return None
+    flags = dict(detect_reasoning_flags(None), supports_reasoning = True)
+    accepted = {
+        level: out
+        for level in _REASONING_EFFORT_SCALE
+        if level != "none"
+        and (out := render(enable_thinking = True, reasoning_effort = level)) is not None
+    }
+    # A renderer that accepts any string never told us which levels it supports.
+    checks_level = render(enable_thinking = True, reasoning_effort = "not-a-level") is None
+    if checks_level and len(set(accepted.values())) > 1:
+        flags["reasoning_style"] = "enable_thinking_effort"
+        flags["reasoning_effort_levels"] = list(accepted)
+        flags["reasoning_effort_default"] = next(
+            (level for level, out in accepted.items() if out == on), None
+        )
+    kept = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = True)
+    dropped = render(_RENDERER_PROBE_HISTORY, enable_thinking = True, preserve_thinking = False)
+    if kept is not None and dropped is not None and kept != dropped:
+        flags["supports_preserve_thinking"] = True
+        flags["preserve_thinking_default"] = (
+            render(_RENDERER_PROBE_HISTORY, enable_thinking = True) == kept
+        )
+    return flags
+
+
 def mapped_chat_template(model_info: dict, active_model_name):
     """Resolved on a copy, since get_chat_template mutates the tokenizer and other requests render it."""
     if not isinstance(model_info, dict):
@@ -1309,6 +1360,74 @@ def mapped_chat_template(model_info: dict, active_model_name):
         return None  # unresolved, so retry next turn rather than pinning None
     model_info["mapped_chat_template"] = mapped
     return mapped
+
+
+_THOUGHT_PROBE_QUESTION = "Studio thought probe question."
+_THOUGHT_PROBE_RESULT = "Studio thought probe result."
+THOUGHT_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "thought_probe",
+        "description": "Studio thought probe.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+def drops_thinking_after_tool_result(render) -> bool:
+    """True when thinking changes the prompt, yet a reply after a tool result gets neither a thought
+    opener nor the reply opening a user message gets: the template opens no thought there.
+    ``render(messages, thinking, add_generation_prompt)`` returns the prompt or None; an
+    unanswerable render reads as False."""
+    question = [{"role": "user", "content": _THOUGHT_PROBE_QUESTION}]
+    after_tool = question + [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_thought_probe",
+                    "type": "function",
+                    "function": {"name": "thought_probe", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "name": "thought_probe",
+            "tool_call_id": "call_thought_probe",
+            "content": _THOUGHT_PROBE_RESULT,
+        },
+    ]
+
+    prompts = {
+        (marker, thinking): render(copy.deepcopy(messages), thinking, True)
+        for messages, marker in (
+            (question, _THOUGHT_PROBE_QUESTION),
+            (after_tool, _THOUGHT_PROBE_RESULT),
+        )
+        for thinking in (True, False)
+    }
+    bare = render(copy.deepcopy(question), True, False)
+    if not isinstance(bare, str) or not all(
+        isinstance(p, str) and marker in p for (marker, _), p in prompts.items()
+    ):
+        return False
+    question_on = prompts[_THOUGHT_PROBE_QUESTION, True]
+    # Thinking that changes nothing (always on, or absent) has nothing to lose.
+    if question_on == prompts[_THOUGHT_PROBE_QUESTION, False]:
+        return False
+    if not question_on.startswith(bare):
+        return False
+    opener = question_on[len(bare) :]
+
+    def _tail(thinking):
+        prompt = prompts[_THOUGHT_PROBE_RESULT, thinking]
+        return prompt[prompt.rindex(_THOUGHT_PROBE_RESULT) + len(_THOUGHT_PROBE_RESULT) :]
+
+    tool_on = _tail(True)
+    # Kept: a thought opened after the tool result, or the reply opened as after a question.
+    return tool_on == _tail(False) and not tool_on.endswith(opener)
 
 
 def _is_processor(obj) -> bool:
