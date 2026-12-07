@@ -85,7 +85,6 @@ def test_nvidia_only_paths_decline_on_a_tag_only_rocm_wheel(amd_sdk_wheel, monke
     from core.inference import (
         diffusion_compile_config,
         diffusion_flux2_rope,
-        diffusion_flux3_rope,
         diffusion_nvfp4_install,
         diffusion_render_thread,
         video_nvenc,
@@ -95,10 +94,20 @@ def test_nvidia_only_paths_decline_on_a_tag_only_rocm_wheel(amd_sdk_wheel, monke
     assert video_nvenc.nvenc_gpu() is None
     assert diffusion_compile_config._device_capability() is None
     assert diffusion_flux2_rope.wanted(torch.float16, "cuda") is False
-    assert diffusion_flux3_rope.wanted("cuda") is False
     reason = diffusion_nvfp4_install._host_refusal("cuda")
     assert reason is not None and "ROCm" in reason
     assert diffusion_render_thread.enabled() is False
+
+
+def test_flux3_rope_runs_on_a_tag_only_rocm_wheel_under_the_rocm_switch(amd_sdk_wheel, monkeypatch):
+    """FLUX.3's eager RoPE kernel runs on ROCm like FLUX.1 / FLUX.2 (diffusion_rocm_fused), off with its switch."""
+    from core.inference import diffusion_flux3_rope
+
+    monkeypatch.setattr(diffusion_flux3_rope, "_kernel", lambda: (lambda x, cos, sin: None))
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_FUSED_ROPE", raising = False)
+    assert diffusion_flux3_rope.wanted("cuda") is True
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FUSED_ROPE", "0")
+    assert diffusion_flux3_rope.wanted("cuda") is False
 
 
 def test_cuda_build_keeps_the_nvidia_answers(monkeypatch):

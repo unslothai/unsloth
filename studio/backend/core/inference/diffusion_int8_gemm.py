@@ -364,10 +364,16 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         ws_ptr,
         b_ptr,
         c_ptr,
+        r_ptr,
+        g_ptr,
         M,
         N,
         K,
         stride_cm,
+        stride_rm,
+        T,
+        stride_gb,
+        stride_gt,
         HAS_BIAS: tl.constexpr,
         XS_FP32: tl.constexpr,
         WS_FP32: tl.constexpr,
@@ -375,6 +381,9 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
         GROUP_M: tl.constexpr,
+        NATIVE: tl.constexpr = False,  # i8mm_dq's native epilogue, op for op
+        RES: tl.constexpr = False,
+        ACT: tl.constexpr = 0,
     ):
         pid = tl.program_id(0)
         num_pid_m = tl.cdiv(M, BLOCK_M)
@@ -399,16 +408,36 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         rn = offs_n % N
         xs = tl.load(xs_ptr + rm).to(tl.float32)
         ws = tl.load(ws_ptr + rn).to(tl.float32)
-        if XS_FP32:
-            y = acc.to(tl.float32)
+        if NATIVE:
+            y = tl.extra.cuda.libdevice.mul_rn(
+                tl.extra.cuda.libdevice.int2float_rn(acc), xs[:, None]
+            )
+            if HAS_BIAS:
+                y = tl.extra.cuda.libdevice.fma_rn(
+                    y, ws[None, :], tl.load(b_ptr + rn).to(tl.float32)[None, :]
+                )
+            else:
+                y = tl.extra.cuda.libdevice.mul_rn(y, ws[None, :])
+            if RES:
+                gb = (rm // T) * stride_gb + (rm % T) * stride_gt
+                g = tl.load(g_ptr + gb[:, None] + rn[None, :]).to(tl.float32)
+                r = tl.load(r_ptr + rm[:, None] * stride_rm + rn[None, :]).to(tl.float32)
+                y = tl.extra.cuda.libdevice.fma_rn(_rbf16(y), g, r)
+            if ACT == 1:
+                y = _rbf16(y)
+                inner = (y + y * y * y * 0.044715) * 0.7978845608028654
+                y = (y * 0.5) * (tl.extra.cuda.libdevice.tanh(inner) + 1.0)
         else:
-            y = _rbf16(tl.extra.cuda.libdevice.int2float_rn(acc))
-        y = _rbf16(y * xs[:, None])
-        y = tl.extra.cuda.libdevice.mul_rn(y, ws[None, :])
-        if not WS_FP32:
-            y = _rbf16(y)
-        if HAS_BIAS:
-            y = tl.extra.cuda.libdevice.add_rn(y, tl.load(b_ptr + rn).to(tl.float32)[None, :])
+            if XS_FP32:
+                y = acc.to(tl.float32)
+            else:
+                y = _rbf16(tl.extra.cuda.libdevice.int2float_rn(acc))
+            y = _rbf16(y * xs[:, None])
+            y = tl.extra.cuda.libdevice.mul_rn(y, ws[None, :])
+            if not WS_FP32:
+                y = _rbf16(y)
+            if HAS_BIAS:
+                y = tl.extra.cuda.libdevice.add_rn(y, tl.load(b_ptr + rn).to(tl.float32)[None, :])
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
         tl.store(c_ptrs, y.to(tl.bfloat16), mask = mask)
@@ -530,7 +559,20 @@ def _tensor_descriptor() -> Any:
     return TensorDescriptor
 
 
-def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
+def _launch_tma(
+    a: Any,
+    w: Any,
+    xs: Any,
+    ws: Any,
+    bias: Any,
+    cfg: tuple,
+    native: bool = False,
+    residual: Any = None,
+    gate: Any = None,
+    tokens: int = 1,
+    act: int = 0,
+) -> Any:
+    """``_launch`` with host TMA descriptors for A / W; same epilogues and arguments."""
     import torch
     import triton
 
@@ -541,6 +583,10 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
     bm, bn, bk, gm, warps, stages = cfg
     out = torch.empty((m, n), device = a.device, dtype = torch.bfloat16)
     grid = (triton.cdiv(m, bm) * triton.cdiv(n, bn),)
+    res = residual is not None
+    if res:
+        sgb = gate.stride(0) if gate.shape[0] > 1 else 0
+        sgt = gate.stride(1) if gate.shape[1] > 1 else 0
     with torch.cuda.device(a.device):
         k.i8mm_dq_tma[grid](
             desc.from_tensor(a, [bm, bk]),
@@ -549,10 +595,16 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             ws,
             bias if bias is not None else ws,
             out,
+            residual if res else out,
+            gate if res else ws,
             m,
             n,
             kk,
             out.stride(0),
+            residual.stride(0) if res else 0,
+            max(1, int(tokens)),
+            sgb if res else 0,
+            sgt if res else 0,
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
             WS_FP32 = ws.dtype != torch.bfloat16,
@@ -563,6 +615,9 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = False,
+            NATIVE = bool(native),
+            RES = res,
+            ACT = int(act),
         )
     return out
 
