@@ -19234,7 +19234,6 @@ class DiffusionBackend:
                 if peak_probe is None and state.speed_deferred:
                     _open_deferred_peak_window(state)
                 decode_restores: list = []
-                # one request: a FLUX.3 chunk after the first reuses its references' VAE latents
                 flux3_reference_scope = open_flux3_reference_scope()
                 try:
                     previewer = _start_previewer()

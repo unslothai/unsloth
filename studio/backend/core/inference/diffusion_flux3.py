@@ -244,14 +244,10 @@ def _bridge_reference_preprocess(mp: Any) -> bool:
     return True
 
 
-# A request renders each image in its own modular call (``_generation_chunks``), and each call VAE-encoded the same
-# references again. Inside ``flux3_reference_scope`` (one request) the first call's latents serve the rest: same
-# pixels, same VAE state, same device, so the same latents. Kill switch ``=0``.
 REFERENCE_REUSE_ENV = "UNSLOTH_DIFFUSION_FLUX3_REFERENCE_REUSE"
 # ``Flux3AutoVaeEncoderStep`` -> ``Flux3VaeEncoderSequentialStep`` -> ``Flux3VaeEncoderStep``
 FLUX3_VAE_ENCODE_STEP = ("vae_encoder", "image_conditioning", "encode")
 _REFERENCE_LATENTS = contextvars.ContextVar("unsloth_flux3_reference_latents", default = None)
-# distinct reference sets one request keeps (a batch of requests can carry several)
 _REFERENCE_ENTRIES = 4
 REFERENCE_STATS = {"hits": 0, "misses": 0, "bypassed": 0}
 
@@ -267,8 +263,6 @@ def reference_reuse_disabled() -> bool:
 
 
 class _ReferenceLatents:
-    """One request's encodes: ``(VAE key, exact condition images, latents)``, newest last."""
-
     __slots__ = ("entries",)
 
     def __init__(self) -> None:
@@ -303,8 +297,6 @@ class _ReferenceLatents:
 
 
 def open_reference_scope() -> Any:
-    """Start one request's reference reuse; the token for :func:`close_reference_scope`. Inside an open scope (or
-    switched off) it opens nothing."""
     if _REFERENCE_LATENTS.get() is not None or reference_reuse_disabled():
         return None
     return _REFERENCE_LATENTS.set(_ReferenceLatents())
@@ -316,7 +308,6 @@ def close_reference_scope(token: Any) -> None:
 
 
 def flux3_reference_scope():
-    """``open_reference_scope`` / ``close_reference_scope`` as a context manager."""
     import contextlib
 
     @contextlib.contextmanager
@@ -342,7 +333,7 @@ def _reference_vae_key(components: Any) -> Optional[tuple]:
     try:
         device = torch.device(components._execution_device)
         key = _vae_key(vae, torch.empty(0, device = device), None)
-    except Exception:  # noqa: BLE001 - an unreadable VAE or device encodes every call
+    except Exception:  # noqa: BLE001
         return None
     if key is None:
         return None
@@ -390,8 +381,7 @@ def _reusing_encode_step(stock: type) -> type:
 
 
 def _bridge_reference_encode(mp: Any) -> bool:
-    """Make the modular pipeline's reference VAE step reuse a request's latents (``flux3_reference_scope``). Only a
-    step that maps ``condition_images`` to ``image_cond_latents`` by the posterior mode (no generator) is bridged."""
+    """Bridge only a deterministic encode (posterior mode, no generator or sampling); anything else stays stock."""
     import inspect
 
     step = getattr(mp, "_blocks", None)
@@ -407,7 +397,7 @@ def _bridge_reference_encode(mp: Any) -> bool:
         inputs = {param.name for param in step.inputs}
         outputs = {param.name for param in step.intermediate_outputs}
         source = inspect.getsource(inspect.unwrap(stock.__call__))
-    except Exception:  # noqa: BLE001 - an unreadable step keeps encoding every call
+    except Exception:  # noqa: BLE001
         return False
     if (
         inputs != {"condition_images"}
@@ -1004,7 +994,6 @@ class _Flux3KleinPipelineMixin:
                 rewind_static_step_skip(self)
             trajectories[0] += 1
 
-        # rows rendered one call each reuse the references' latents (inside the engine's request scope, that one)
         reference_scope = open_reference_scope()
         try:
             by_row: dict = {}

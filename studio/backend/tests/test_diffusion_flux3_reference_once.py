@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A multi-image FLUX.3 edit VAE-encodes its references once per request (the engine runs one modular call per
-image), and every image is bit-identical to today's. Tiny random FLUX.3, CPU fp32."""
-
 import contextlib
 
 import numpy as np
@@ -23,7 +20,7 @@ REPO = "trl-internal-testing/tiny-Qwen3VLForConditionalGeneration"
 try:
     from huggingface_hub import constants as _hub_constants
     _HUB_CACHE = _hub_constants.HF_HUB_CACHE
-except Exception:  # noqa: BLE001 - no hub: the fixtures skip
+except Exception:  # noqa: BLE001
     _HUB_CACHE = None
 SIZE = 64
 STEPS = 2
@@ -37,7 +34,7 @@ def _tiny_pipe(distilled: bool):
 
     try:
         path = snapshot_download(REPO, local_files_only = True, cache_dir = _HUB_CACHE)
-    except Exception as exc:  # noqa: BLE001 - LocalEntryNotFoundError and friends
+    except Exception as exc:  # noqa: BLE001
         pytest.skip(f"{REPO} not in the Hub cache: {exc}")
     torch.manual_seed(0)
     config = transformers.Qwen3VLConfig.from_pretrained(path)
@@ -93,7 +90,6 @@ def _reference(seed: int = 0, size: tuple = (80, 72)) -> Image.Image:
 
 
 def _scope():
-    # Before the fix there is no scope: the request runs as it always did.
     scope = getattr(f3, "flux3_reference_scope", None)
     return scope() if scope is not None else contextlib.nullcontext()
 
@@ -122,8 +118,6 @@ def _engine_request(
     scoped = True,
     **kwargs,
 ):
-    """What ``DiffusionBackend.generate`` does for a FLUX.3 request: one modular call per image (one chunk each),
-    the same reference objects in every call."""
     pipe._test_encodes.clear()
     with _scope() if scoped else contextlib.nullcontext():
         images = [_render(pipe, [seed], image, **kwargs)[0] for seed in seeds]
@@ -161,7 +155,6 @@ def test_single_image_request_is_unchanged(distilled):
 
 
 def test_one_call_rendering_rows_alone_encodes_once(distilled, monkeypatch):
-    # rows the call cannot batch render one modular call each, inside one pipeline call
     monkeypatch.setenv(f3.BATCH_ROWS_ENV, "0")
     ref = _reference(4)
     distilled._test_encodes.clear()
@@ -237,7 +230,6 @@ def test_text_to_image_encodes_nothing(distilled):
 
 
 def test_scope_reaches_the_render_thread(distilled, monkeypatch):
-    # the engine opens the scope on its own thread; each chunk's pipeline call runs on the render thread
     from core.inference import diffusion_render_thread as render_thread
 
     monkeypatch.setattr(render_thread, "enabled", lambda: True)
