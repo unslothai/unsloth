@@ -293,7 +293,6 @@ def _linux_guarded(
     return _guarded(b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, need_mib = need_mib)
 
 
-# True = load mode none (pinned): it pins only if max(6 GiB, 15% of RAM) + 4 GiB stay free.
 @pytest.mark.parametrize(
     "libs, n_experts, total_gib, avail_gib, need_gib, pins",
     [
@@ -350,7 +349,6 @@ def test_rocm_prompt_cache_keeps_the_free_floor(monkeypatch, tmp_path):
 
 
 def test_rocm_prices_the_implicit_default_prompt_cache(monkeypatch, tmp_path):
-    # 64 GiB host, 60 GiB free, 44 GiB pinned: the unnamed 8 GiB default would leave 7 GiB free.
     _linux_build(monkeypatch, tmp_path, _ROCM)
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._n_experts = 256
@@ -359,7 +357,6 @@ def test_rocm_prices_the_implicit_default_prompt_cache(monkeypatch, tmp_path):
         b, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 45056, planned_mib = None
     )
     assert got == 61440 - keep_free - 45056 - lc._LLAMA_SERVER_HOST_MIB
-    # A default that keeps the floor stays the default.
     got = _cache_cap(
         b, monkeypatch, avail_mib = 61440, total_mib = 65536, host_mib = 20480, planned_mib = None
     )

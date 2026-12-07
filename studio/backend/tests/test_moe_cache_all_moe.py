@@ -220,9 +220,6 @@ def test_the_completed_raise_is_priced_on_the_host(
     assert placement._ubatch_values(cmd) == [expected], cmd
 
 
-# unsloth#21549: a ROCm spill is pinned past the RAM share only together with the expert cache.
-
-
 def _rocm_pin(monkeypatch, *, past_share):
     monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
 
@@ -274,7 +271,6 @@ def test_a_rocm_pin_within_the_share_needs_no_cache(tmp_path, _moe_cache_host, m
 
 
 def test_a_rocm_cache_pin_the_host_cannot_hold_keeps_mmap(tmp_path, _moe_cache_host, monkeypatch):
-    # The cached plan moves more experts to the host, so the pin is priced again there and refused.
     monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
     calls = []
 
@@ -311,9 +307,7 @@ def test_a_rocm_cache_pin_reads_the_table_lazily_before_giving_up(
     ):
         calls.append((fit_kwargs.get("host_only_bytes", 0), fit_kwargs.get("lazy_read_bytes", 0)))
         self._rocm_pin_past_share = True
-        # The table leaves the footprint once (host_only_bytes), never again as lazy_read_bytes.
         assert calls[-1][1] == calls[0][1], calls
-        # First check passes; at the cached plan only a load that reads the table lazily is admitted.
         return len(calls) == 1 or (len(calls) >= 3 and calls[-1][0] < calls[1][0])
 
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps)

@@ -19480,7 +19480,7 @@ class LlamaCppBackend:
         ):
             return False
         try:
-            # Only a static build probes the host; a ROCm torch or AMD host does not make another build HIP.
+            # Judge the build itself: a ROCm torch or AMD host does not make another build HIP.
             backends = LlamaCppBackend._installed_ggml_backends()
             if backends and "hip" not in backends:
                 return False
@@ -19503,7 +19503,6 @@ class LlamaCppBackend:
         """The sized prompt cache, lowered until a pin the Windows MoE rule admitted still keeps it."""
         total = self._host_memory_capacity_mib()
         gpus = fit_kwargs.get("gpus") or ()
-        # None launches llama.cpp's default: the ROCm rule prices it (its pin check left it out).
         if planned_mib is None and not LlamaCppBackend._rocm_moe_pin_ignores_share(self, gpus):
             return None
         if (
@@ -19637,7 +19636,6 @@ class LlamaCppBackend:
             return False
         return True
 
-    # Set by _pinned_load_mode_keeps when only the ROCm rule admitted the pin (past the share cap).
     _rocm_pin_past_share = False
 
     # Only ever reassigned, so the shared default is safe; the --cache-ram pair this launch sized.
@@ -35213,7 +35211,7 @@ class LlamaCppBackend:
                                 "pinned load; launching without --moe-cache-mib."
                             )
                     if _rocm_pin_for_cache_only and _moe_cache_candidate and _moe_cache_ram_ok:
-                        # The pin was priced before the cache moved experts to the host; re-price the cached load.
+
                         def _rocm_cached_pin_keeps(lazy_table: bool) -> bool:
                             _table = _moe_table_bytes if lazy_table else 0
                             return self._pinned_load_mode_keeps(
@@ -35227,8 +35225,7 @@ class LlamaCppBackend:
                                     "host_only_bytes": max(
                                         0, _fit_load_mode_kwargs["host_only_bytes"] - _table
                                     )
-                                    # Leaving host_only_bytes is the table's whole discount: the managed
-                                    # table already left model_size, so no lazy_read_bytes on top.
+                                    # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
                                     + _moe_host_expert_bytes,
                                 },
                                 _cache_growth_floor,
@@ -35247,7 +35244,6 @@ class LlamaCppBackend:
                     if _rocm_pin_for_cache_only and not (
                         _moe_cache_candidate and _moe_cache_ram_ok
                     ):
-                        # Without the expert cache, a pin past the share is no faster than mmap and the host swaps.
                         _fit_load_mode = None
                         _pin_refused = True
                         _moe_cache_ram_ok = _moe_cache_lazy_table = False
