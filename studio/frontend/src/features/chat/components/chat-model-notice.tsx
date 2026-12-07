@@ -18,6 +18,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { modelDisplayName } from "../../model-picker/model-config/model-identity";
+import { npuDisplayNameNow } from "@/features/npu";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   type ChatHistoryUpdatedDetail,
@@ -25,12 +26,13 @@ import {
 import { externalModelLabel } from "../lib/external-model-label";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { getStoredChatThread } from "../utils/chat-history-storage";
+import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
 import {
   type ChatModelAutoSwitch,
   type ChatModelSwitchTarget,
   type LoadedChatModelSlot,
   chatModelIsResident,
-  chatModelLoadedTarget,
+  chatModelAutoSwitchTarget,
   chatModelSelectableId,
   createChatModelHistoryReader,
   stepChatModelAutoSwitch,
@@ -40,10 +42,7 @@ import {
 export function useChatCreatedModel(
   threadId: string | undefined,
 ): ChatModelSwitchTarget | null {
-  // Keyed by the chat it was read for, not a bare value. Clearing it in the effect is a frame late:
-  // the effect is passive, so the first render for the incoming chat has already committed with
-  // the outgoing chat's model, painting the wrong notice. Answering only for a matching key makes
-  // that render impossible rather than brief.
+  // Keyed by chat: clearing in a passive effect is a frame late and paints the old chat's model.
   const [read, setRead] = useState<{
     threadId: string;
     model: ChatModelSwitchTarget | null;
@@ -92,20 +91,18 @@ type ChatModelNoticeProps = {
   active: boolean;
   /** The saved chat on screen, or undefined for an unsent New Chat. */
   threadId: string | undefined;
-  /** The model the composer will actually send to. */
   checkpoint: string;
   activeGgufVariant: string | null;
-  /** Every model that can be selected right now, by id. */
   selectableModelIds: ReadonlySet<string>;
   loadedModels: readonly LoadedChatModelSlot[];
   onSwitch: (target: ChatModelSwitchTarget) => void;
   onAutoSwitch: (
     target: ChatModelSwitchTarget,
     stillWanted: () => boolean,
-  ) => void;
+  ) => Promise<void> | null;
 };
 
-/** Adopts a chat's last used model when it is still loaded, else only offers it: a local load evicts. */
+/** Adopts a chat's model only if loaded or connected; otherwise it is offered, since a local load evicts. */
 export function ChatModelNotice({
   active,
   threadId,
@@ -123,9 +120,13 @@ export function ChatModelNotice({
   const loadedTarget = useMemo(
     () =>
       createdModel && !resident
-        ? chatModelLoadedTarget(createdModel, loadedModels)
+        ? chatModelAutoSwitchTarget(
+            createdModel,
+            loadedModels,
+            selectableModelIds,
+          )
         : null,
-    [createdModel, resident, loadedModels],
+    [createdModel, resident, loadedModels, selectableModelIds],
   );
   // A send that moves the chat to another model before the switch lands drops the switch.
   const createdKey = createdModel
@@ -136,6 +137,7 @@ export function ChatModelNotice({
     createdKeyRef.current = createdKey;
   }, [createdKey]);
   const autoSwitchRef = useRef<ChatModelAutoSwitch>({ settled: false });
+  const [retryTick, setRetryTick] = useState(0);
   // Unmounting (Compare, a Project) ends the open too, so a pending switch must not land after it.
   useEffect(
     () => () => {
@@ -148,18 +150,26 @@ export function ChatModelNotice({
       threadId,
       active,
       resident,
+      writePending: threadId ? persistChatModelSelection.isPending(threadId) : false,
       loadedTarget,
       modelLoading: useChatRuntimeStore.getState().modelLoading,
     });
     autoSwitchRef.current = state;
     if (switchTo) {
       const key = createdKeyRef.current;
-      onAutoSwitch(
+      const deferred = onAutoSwitch(
         switchTo,
         () => autoSwitchRef.current === state && createdKeyRef.current === key,
       );
+      if (deferred) {
+        const retry = { threadId, settled: false };
+        autoSwitchRef.current = retry;
+        void deferred.then(() => {
+          if (autoSwitchRef.current === retry) setRetryTick((tick) => tick + 1);
+        });
+      }
     }
-  }, [active, threadId, resident, loadedTarget, onAutoSwitch]);
+  }, [active, threadId, resident, loadedTarget, onAutoSwitch, retryTick]);
   // Drop the portaled UI off-route, retaining the successful read and history subscription.
   if (!active) return null;
   if (!createdModel || resident) return null;
@@ -175,6 +185,7 @@ export function ChatModelNotice({
   const switchTarget = { ...createdModel, modelId: selectableId };
   const label =
     externalModelLabel(createdModel.modelId) ??
+    npuDisplayNameNow(createdModel.modelId) ??
     modelDisplayName(createdModel.modelId);
   return (
     <Popover key={threadId}>

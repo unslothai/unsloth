@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inpaint mask settings: AUTOMATIC1111's "Mask blur" and "Inpaint area: Only masked" (diffusers padding_mask_crop).
-
-Unset / 0 / False leave the request exactly as before."""
+"""Inpaint mask blur and only-masked crop (padding_mask_crop); unset, 0 or False is a no-op."""
 
 from __future__ import annotations
 
@@ -33,10 +31,8 @@ def mask_is_empty(mask: Any) -> bool:
 
 
 def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
-    """``image`` pasted over ``source`` through the (blurred) ``mask``, as A1111's apply_overlay does.
-
-    Inpaint pipelines binarize the mask they are handed, so without this a blur only moves the hard edge.
-    A non-PIL output (a latent or tensor return) is returned unchanged."""
+    """Pastes image over source through the blurred mask as A1111 does; inpaint pipelines binarize
+    the mask, so a blur would only move the hard edge; non-PIL output is returned unchanged."""
     from PIL import Image
 
     if not isinstance(image, Image.Image):
@@ -49,6 +45,48 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
     mode = image.mode
     out = Image.composite(image.convert("RGB"), source.convert("RGB"), mask.convert("L"))
     return out if mode == "RGB" else out.convert(mode)
+
+
+_OVERLAY_FIX_MARK = "_unsloth_crop_overlay_scaled"
+
+
+def fix_crop_overlay_scale(pipe: Any) -> bool:
+    """Scale the only-masked render into the crop box; True when patched.
+
+    ``Flux2ImageProcessor._resize_and_crop`` is a pure centre crop, so diffusers <= 0.43 pastes a
+    magnified centre (fixed in diffusers #15186, whose own apply_overlay retires this).
+    """
+    proc = getattr(pipe, "image_processor", None)
+    if proc is None or getattr(proc, _OVERLAY_FIX_MARK, False):
+        return False
+    try:
+        from diffusers.image_processor import VaeImageProcessor
+    except Exception:  # noqa: BLE001 - no diffusers, nothing to fix
+        return False
+    cls = type(proc)
+    if (
+        not isinstance(proc, VaeImageProcessor)
+        or getattr(cls, "_resize_and_crop", None) is VaeImageProcessor._resize_and_crop
+        or getattr(cls, "apply_overlay", None) is not VaeImageProcessor.apply_overlay
+    ):
+        return False
+    stock = proc.apply_overlay
+
+    def apply_overlay(
+        mask,
+        init_image,
+        image,
+        crop_coords = None,
+    ):
+        if crop_coords is not None:
+            x, y, x2, y2 = crop_coords
+            # Exactly box sized after this, so the stock call's own centre crop is the identity.
+            image = VaeImageProcessor._resize_and_crop(proc, image, x2 - x, y2 - y)
+        return stock(mask, init_image, image, crop_coords)
+
+    proc.apply_overlay = apply_overlay
+    setattr(proc, _OVERLAY_FIX_MARK, True)
+    return True
 
 
 def resolve_padding(only_masked: Optional[bool], padding: Optional[int]) -> Optional[int]:

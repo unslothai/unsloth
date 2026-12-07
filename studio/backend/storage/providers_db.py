@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SQLite storage for external LLM provider configurations.
-
-Same pattern as studio_db.py (module-level functions, raw sqlite3, WAL, per-function connections). API keys are
-NOT stored here: they live only in the browser (localStorage) and are sent encrypted per-request. Enabled model
-selections and discovered catalog IDs are stored server-side so remote Unsloth clients see the same connection
-state (#7281).
-"""
+"""SQLite for LLM providers; API keys stay in the browser and are sent encrypted per request"""
 
 from __future__ import annotations
 
@@ -24,7 +18,12 @@ from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
-from models.providers import ProviderReasoningConfig, normalize_provider_reasoning_config
+from models.providers import (
+    ProviderReasoningConfig,
+    normalize_auto_compact_percent_by_model,
+    normalize_provider_extra_headers,
+    normalize_provider_reasoning_config,
+)
 from storage.studio_db import connect_studio_db
 from utils.paths import studio_db_path, ensure_dir
 
@@ -41,12 +40,7 @@ _LEGACY_CUSTOM_PRESET_TYPES = {
 
 
 def _migrate_legacy_custom_provider_types(conn: sqlite3.Connection) -> None:
-    """Align rows created before Custom had its own backend provider types.
-
-    Older Studio builds saved every OpenAI-compatible connection as ``openai``. A
-    non-OpenAI URL may still be an OpenAI reverse proxy, so only an exact built-in
-    custom/preset label is sufficient evidence to change the stored provider type.
-    """
+    """Rows saved as openai change type only on an exact built-in label; a URL may be an OpenAI proxy."""
     updates: list[tuple[str, str]] = []
     rows = conn.execute(
         "SELECT id, display_name, base_url FROM llm_providers WHERE provider_type = 'openai'"
@@ -60,8 +54,7 @@ def _migrate_legacy_custom_provider_types(conn: sqlite3.Connection) -> None:
         except ValueError:
             host = ""
 
-        # A display name is user-editable metadata. Never let it turn an OpenAI-managed
-        # endpoint into a custom connection, even if it happens to equal a preset label.
+        # Display name is user-editable; never let it turn an OpenAI endpoint into a custom one.
         if host == "api.openai.com" or host.endswith(
             (".openai.azure.com", ".services.ai.azure.com")
         ):
@@ -112,11 +105,44 @@ def _decode_reasoning_config(raw) -> Optional[dict]:
         return None
 
 
-def _row_models(row: sqlite3.Row) -> tuple[list[str], list[str]]:
+def _encode_extra_headers(headers) -> Optional[str]:
+    normalized = normalize_provider_extra_headers(headers)
+    if not normalized:
+        return None
+    return json.dumps(normalized)
+
+
+def _encode_auto_compact_by_model(limits) -> Optional[str]:
+    normalized = normalize_auto_compact_percent_by_model(limits)
+    return json.dumps(normalized) if normalized else None
+
+
+def _decode_auto_compact_by_model(raw) -> dict[str, int]:
+    if not raw:
+        return {}
+    try:
+        return normalize_auto_compact_percent_by_model(json.loads(raw))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
+def _decode_extra_headers(raw) -> dict[str, str]:
+    if not raw:
+        return {}
+    try:
+        return normalize_provider_extra_headers(json.loads(raw))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
+def _row_models(row: sqlite3.Row) -> tuple[list[str], list[str], list[str]]:
     return (
         _decode_models_json(row["models_json"] if "models_json" in row.keys() else None),
         _decode_models_json(
             row["available_models_json"] if "available_models_json" in row.keys() else None
+        ),
+        _decode_models_json(
+            row["manual_models_json"] if "manual_models_json" in row.keys() else None
         ),
     )
 
@@ -143,6 +169,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE llm_providers ADD COLUMN available_models_json TEXT NOT NULL DEFAULT '[]'"
         )
+    if "manual_models_json" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE llm_providers ADD COLUMN manual_models_json TEXT NOT NULL DEFAULT '[]'"
+        )
     added_api_type = "api_type" not in existing_cols
     if added_api_type:
         conn.execute(
@@ -151,8 +181,18 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         _migrate_legacy_custom_provider_types(conn)
     if "max_output_tokens" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN max_output_tokens INTEGER")
+    if "auto_compact_tokens" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_tokens INTEGER")
+    if "auto_compact_percent" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent INTEGER")
+    if "auto_compact_percent_by_model_json" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN auto_compact_percent_by_model_json TEXT")
+    if "compaction_mode" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN compaction_mode TEXT")
     if "reasoning_config_json" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN reasoning_config_json TEXT")
+    if "extra_headers_json" not in existing_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN extra_headers_json TEXT")
     if "shared" not in existing_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN shared INTEGER NOT NULL DEFAULT 0")
     # ALTER TABLE persists independently in SQLite, but its one-time data migration does not.
@@ -184,12 +224,8 @@ def get_connection() -> sqlite3.Connection:
 
 @contextmanager
 def provider_bundle_transaction() -> Iterator[sqlite3.Connection]:
-    """Atomically mutate a provider row and its saved credentials. Provider metadata and encrypted credentials
-    share ``studio.db``, so a single SQLite write transaction prevents other processes from observing a new
-    endpoint with the previous key (or the inverse) while a provider edit is in progress.
-    """
-    # Ensure both tables exist before opening the transaction. The credential module commits schema
-    # initialization on its own connection.
+    """One SQLite write transaction, so no other process sees a new endpoint paired with the old key."""
+    # Both tables must exist before the transaction; credential_secrets commits its own schema.
     from storage import credential_secrets
 
     credential_secrets.ensure_schema()
@@ -217,21 +253,32 @@ def create_provider(
     max_output_tokens: Optional[int] = None,
     api_type: str = "chat_completions",
     reasoning_config: Optional[dict] = None,
+    extra_headers: Optional[dict] = None,
     shared: bool = False,
+    auto_compact_tokens: Optional[int] = None,
+    compaction_mode: Optional[str] = None,
+    auto_compact_percent: Optional[int] = None,
+    auto_compact_percent_by_model: Optional[dict] = None,
+    manual_models: Optional[list[str]] = None,
+    *,
+    connection: sqlite3.Connection | None = None,
 ) -> None:
     """Insert a new provider configuration."""
     reasoning_json = _encode_reasoning_config(reasoning_config)
+    extra_headers_json = _encode_extra_headers(extra_headers)
     now = datetime.now(timezone.utc).isoformat()
-    conn = get_connection()
+    conn = connection or get_connection()
     try:
         conn.execute(
             """
             INSERT INTO llm_providers (
                 id, provider_type, display_name, base_url,
                 models_json, available_models_json, max_output_tokens, api_type,
-                reasoning_config_json, shared, created_at, updated_at
+                reasoning_config_json, extra_headers_json, shared, auto_compact_tokens,
+                compaction_mode, auto_compact_percent, auto_compact_percent_by_model_json,
+                manual_models_json, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -243,14 +290,22 @@ def create_provider(
                 max_output_tokens,
                 api_type,
                 reasoning_json,
+                extra_headers_json,
                 1 if shared else 0,
+                auto_compact_tokens,
+                compaction_mode,
+                auto_compact_percent,
+                _encode_auto_compact_by_model(auto_compact_percent_by_model),
+                _encode_models_json(manual_models),
                 now,
                 now,
             ),
         )
-        conn.commit()
+        if connection is None:
+            conn.commit()
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 def update_provider(
@@ -265,7 +320,13 @@ def update_provider(
     connection: sqlite3.Connection | None = None,
     api_type: str | None = None,
     reasoning_config: dict | None | object = _UNSET,
+    extra_headers: dict | None | object = _UNSET,
     shared: bool | None = None,
+    auto_compact_tokens: int | None | object = _UNSET,
+    compaction_mode: str | None | object = _UNSET,
+    auto_compact_percent: int | None | object = _UNSET,
+    auto_compact_percent_by_model: dict | None | object = _UNSET,
+    manual_models: Optional[list[str]] = None,
 ) -> bool:
     """Update fields on an existing provider. Returns True if a row was updated."""
     updates = []
@@ -288,12 +349,30 @@ def update_provider(
     if available_models is not None:
         updates.append("available_models_json = ?")
         params.append(_encode_models_json(available_models))
+    if manual_models is not None:
+        updates.append("manual_models_json = ?")
+        params.append(_encode_models_json(manual_models))
     if max_output_tokens is not _UNSET:
         updates.append("max_output_tokens = ?")
         params.append(max_output_tokens)
+    if auto_compact_tokens is not _UNSET:
+        updates.append("auto_compact_tokens = ?")
+        params.append(auto_compact_tokens)
+    if compaction_mode is not _UNSET:
+        updates.append("compaction_mode = ?")
+        params.append(compaction_mode)
+    if auto_compact_percent is not _UNSET:
+        updates.append("auto_compact_percent = ?")
+        params.append(auto_compact_percent)
+    if auto_compact_percent_by_model is not _UNSET:
+        updates.append("auto_compact_percent_by_model_json = ?")
+        params.append(_encode_auto_compact_by_model(auto_compact_percent_by_model))
     if reasoning_config is not _UNSET:
         updates.append("reasoning_config_json = ?")
         params.append(_encode_reasoning_config(reasoning_config))
+    if extra_headers is not _UNSET:
+        updates.append("extra_headers_json = ?")
+        params.append(_encode_extra_headers(extra_headers))
     if shared is not None:
         updates.append("shared = ?")
         params.append(1 if shared else 0)
@@ -318,23 +397,30 @@ def update_provider(
             conn.close()
 
 
-def delete_provider(id: str) -> bool:
+def delete_provider(id: str, *, connection: sqlite3.Connection | None = None) -> bool:
     """Delete a provider by ID. Returns True if a row was deleted."""
-    conn = get_connection()
+    conn = connection or get_connection()
     try:
         cursor = conn.execute("DELETE FROM llm_providers WHERE id = ?", (id,))
-        conn.commit()
+        if connection is None:
+            conn.commit()
         return cursor.rowcount > 0
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 def _row_to_provider(row: sqlite3.Row) -> dict:
     data = dict(row)
     data["reasoning_config"] = _decode_reasoning_config(data.pop("reasoning_config_json", None))
-    models, available_models = _row_models(row)
+    data["extra_headers"] = _decode_extra_headers(data.pop("extra_headers_json", None))
+    data["auto_compact_percent_by_model"] = _decode_auto_compact_by_model(
+        data.pop("auto_compact_percent_by_model_json", None)
+    )
+    models, available_models, manual_models = _row_models(row)
     data["models"] = models
     data["available_models"] = available_models
+    data["manual_models"] = manual_models
     data["shared"] = bool(data.get("shared"))
     return data
 

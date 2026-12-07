@@ -109,7 +109,6 @@ function ComboboxInput({
 }: ComboboxPrimitive.Input.Props & {
   showTrigger?: boolean;
   showClear?: boolean;
-  /** Optional leading content (e.g. a search icon) rendered before the input. */
   startAddon?: React.ReactNode;
 }): React.ReactElement {
   return (
@@ -170,7 +169,7 @@ function ComboboxContent({
         anchor={anchor}
         // Base UI's default padding is 5.
         collisionPadding={useWindowChromeCollisionPadding(5)}
-        className="isolate z-[120] pointer-events-auto"
+        className="isolate z-[120] modal-pe-live pointer-events-auto"
       >
         <ComboboxPrimitive.Popup
           ref={snappedRef}
@@ -179,8 +178,7 @@ function ComboboxContent({
           data-chips={!!anchor}
           onWheel={(event) => {
             onWheel?.(event);
-            // Dialog scroll locks cancel native wheel scrolling on this body-portaled popup, so
-            // scroll the list by hand while one is active.
+            // Dialog scroll locks cancel native wheel scrolling on this body-portaled popup.
             if (!document.body.hasAttribute("data-scroll-locked")) return;
             const list = event.currentTarget.querySelector<HTMLElement>(
               '[data-slot="combobox-list"]',
@@ -216,7 +214,7 @@ function ComboboxList({
       ref={listRef}
       data-slot="combobox-list"
       className={cn(
-        "no-scrollbar max-h-[min(calc(--spacing(72)---spacing(9)),calc(var(--available-height)---spacing(9)))] scroll-py-1 overflow-y-auto p-1 data-empty:p-0 overflow-y-auto overscroll-contain",
+        "no-scrollbar max-h-[min(calc(--spacing(72)---spacing(9)),calc(var(--available-height)---spacing(9)))] scroll-py-1 overflow-y-auto overflow-x-hidden p-1 data-empty:p-0 overflow-y-auto overscroll-contain",
         className,
       )}
       {...props}

@@ -4,7 +4,10 @@
 """disable_sandbox skips safety checks and the blocklist; run with PYTHONPATH=studio/backend."""
 
 import io
+import json
 import os
+import shlex
+import shutil
 import sys
 
 import pytest
@@ -100,8 +103,9 @@ def captured_popen(monkeypatch):
     cap = {}
 
     def fake_popen(cmd, **kwargs):
-        cap["cmd"] = cmd
-        cap["kwargs"] = kwargs
+        # First call only: on macOS a later `ps` Popen would replace the tool launch.
+        cap.setdefault("cmd", cmd)
+        cap.setdefault("kwargs", kwargs)
         return _FakeProc()
 
     monkeypatch.setattr(tools.subprocess, "Popen", fake_popen)
@@ -133,7 +137,13 @@ def test_python_sandboxed_uses_sandbox_preexec_and_safe_env(captured_prepared_la
     monkeypatch.setenv("HF_TOKEN", "secret-abc")
     _python_exec("print(1)", None, 5, "t", disable_sandbox = False)
     kwargs = captured_prepared_launch["kwargs"]
-    assert _carries(kwargs["preexec_fn"], tools._sandbox_preexec)
+    if "preexec_fn" in kwargs:
+        assert _carries(kwargs["preexec_fn"], tools._sandbox_preexec)
+    else:
+        # The same setup without a Python pre-exec: setsid and umask by Popen, the rest by setpriv/prlimit.
+        argv = captured_prepared_launch["prepared"].argv
+        assert kwargs["start_new_session"] is True and kwargs["umask"] == 0o077
+        assert argv[1:5] == ("--no-new-privs", "--pdeathsig", "KILL", "--")
     assert "HF_TOKEN" not in kwargs["env"]
 
 
@@ -142,7 +152,8 @@ def test_python_bypass_uses_bypass_preexec_and_bypass_env(captured_popen, monkey
     monkeypatch.setenv("HOSTVAR", "benign-xyz")
     monkeypatch.setenv("HF_TOKEN", "secret-abc")
     _python_exec("print(1)", None, 5, "t", disable_sandbox = True)
-    assert captured_popen["kwargs"]["preexec_fn"] is tools._bypass_preexec
+    assert captured_popen["kwargs"]["start_new_session"] is True
+    assert "preexec_fn" not in captured_popen["kwargs"]
     env = captured_popen["kwargs"]["env"]
     assert env.get("HOSTVAR") == "benign-xyz"
     assert env.get("PYTHONIOENCODING") == "utf-8"
@@ -158,8 +169,7 @@ def test_bash_blocklist_enforced_when_sandboxed(captured_popen):
 def test_bash_blocklist_skipped_when_bypassed(captured_popen):
     out = _bash_exec("rm -rf /", None, 5, "t", disable_sandbox = True)
     assert out == "FAKEOUT"
-    # Windows resolves bash to an absolute path (Git for Windows), so compare the
-    # program name rather than the spelling of argv[0].
+    # Git for Windows gives an absolute argv[0] path, so compare the program name.
     shell = os.path.basename(captured_popen["cmd"][0]).lower()
     assert shell in ("bash", "bash.exe", "cmd", "cmd.exe")
 
@@ -168,7 +178,8 @@ def test_bash_blocklist_skipped_when_bypassed(captured_popen):
 def test_bash_bypass_uses_bypass_preexec(captured_popen, monkeypatch):
     monkeypatch.delenv("PYTHONIOENCODING", raising = False)
     _bash_exec("echo hi", None, 5, "t", disable_sandbox = True)
-    assert captured_popen["kwargs"]["preexec_fn"] is tools._bypass_preexec
+    assert captured_popen["kwargs"]["start_new_session"] is True
+    assert "preexec_fn" not in captured_popen["kwargs"]
     assert "PYTHONIOENCODING" not in captured_popen["kwargs"]["env"]
 
 
@@ -241,6 +252,145 @@ def _multi_turn(turns):
             return
 
     return _gen
+
+
+def test_host_gh_config_uses_gh_config_precedence(monkeypatch, tmp_path):
+    explicit = str(tmp_path / "Explicit")
+    xdg = tmp_path / "XDG"
+    appdata = tmp_path / "AppData" / "Roaming"
+    default = os.path.join(os.path.expanduser("~"), ".config", "gh")
+    monkeypatch.setenv("GH_CONFIG_DIR", explicit)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    assert tools._host_gh_config_dir() == explicit
+    monkeypatch.delenv("GH_CONFIG_DIR")
+    assert tools._host_gh_config_dir() == str(xdg / "gh")
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        assert tools._host_gh_config_dir() == str(appdata / "GitHub CLI")
+    monkeypatch.delenv("APPDATA")
+    assert tools._host_gh_config_dir() == default
+
+
+def test_full_access_tool_loop_applies_host_gh_config_to_one_call(
+    captured_prepared_launch, monkeypatch, tmp_path
+):
+    config_home = tmp_path / "Host config"
+    monkeypatch.delenv("GH_CONFIG_DIR", raising = False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "Host profile"))
+
+    for use_host_config in (False, True, False):
+        args = {"command": "gh auth status"}
+        if use_host_config:
+            args["use_host_gh_config"] = True
+        list(
+            run_safetensors_tool_loop(
+                single_turn = _multi_turn([_tool_call("terminal", json.dumps(args)), "done"]),
+                messages = [{"role": "user", "content": "Use my GitHub CLI login"}],
+                tools = [tools.TERMINAL_TOOL_FULL_ACCESS],
+                execute_tool = tools.execute_tool,
+                session_id = "gh-config-session",
+                confirm_tool_calls = True,
+                bypass_permissions = True,
+            )
+        )
+        prepared = captured_prepared_launch.pop("prepared")
+        env = prepared.env
+        assert prepared.execution_record.effective_mode == "full"
+        assert env.get("GH_CONFIG_DIR") == (str(config_home / "gh") if use_host_config else None)
+        assert env["HOME"] == env["USERPROFILE"] == prepared.workdir
+        assert not {"GH_TOKEN", "GITHUB_TOKEN", "XDG_CONFIG_HOME"} & env.keys()
+
+
+def test_host_gh_shim_gives_only_gh_the_real_home_on_macos(monkeypatch, tmp_path):
+    real_gh = tmp_path / "bin dir" / "gh"
+    monkeypatch.setattr(tools, "_HOST_GH_SHIM_DIR", None)
+    monkeypatch.setattr(tools.shutil, "which", lambda name: str(real_gh))
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert tools._host_gh_shim_dir() is None
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    shim_dir = tools._host_gh_shim_dir()
+    shim = os.path.join(shim_dir, "gh")
+    try:
+        assert os.access(shim, os.X_OK)
+        with open(shim, encoding = "utf-8") as script:
+            assert script.read() == (
+                f"#!/bin/sh\nHOME={shlex.quote(os.path.expanduser('~'))} "
+                f'exec {shlex.quote(str(real_gh))} "$@"\n'
+            )
+        assert tools._host_gh_shim_dir() == shim_dir
+    finally:
+        shutil.rmtree(shim_dir)
+
+    monkeypatch.setattr(tools.shutil, "which", lambda name: None)
+    assert tools._host_gh_shim_dir() is None
+
+
+def test_full_access_puts_the_gh_shim_on_path_only_with_host_gh_config(
+    captured_prepared_launch, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(tools, "_host_gh_shim_dir", lambda: str(tmp_path))
+    for use_host_config in (True, False):
+        tools.execute_tool(
+            "terminal",
+            {"command": "gh auth status", "use_host_gh_config": use_host_config},
+            disable_sandbox = True,
+        )
+        env = captured_prepared_launch.pop("prepared").env
+        assert (env["PATH"].split(os.pathsep)[0] == str(tmp_path)) is use_host_config
+        assert "GH_TOKEN" not in env
+
+
+def test_sandboxed_terminal_refuses_host_gh_config(captured_prepared_launch):
+    result = tools.execute_tool(
+        "terminal",
+        {"command": "gh auth status", "use_host_gh_config": True},
+        tool_execution_mode = "software",
+        host_access_approved = True,
+    )
+    assert "requires Full access" in result
+    assert "prepared" not in captured_prepared_launch
+
+
+def test_full_access_gh_config_does_not_restore_credential_values(
+    captured_prepared_launch, monkeypatch
+):
+    monkeypatch.setenv("GH_CONFIG_DIR", "https://user:fixture@example.invalid/config")
+    result = tools.execute_tool(
+        "terminal",
+        {"command": "gh auth status", "use_host_gh_config": True},
+        disable_sandbox = True,
+    )
+    assert "contains a credential" in result
+    assert "fixture" not in result
+    assert "prepared" not in captured_prepared_launch
+
+
+@pytest.mark.skipif(shutil.which("gh") is None, reason = "needs the GitHub CLI")
+def test_real_gh_reads_the_host_login_only_when_asked(monkeypatch, tmp_path):
+    for name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))
+    monkeypatch.setattr(tools, "_HOST_GH_SHIM_DIR", None)
+    config = tools._host_gh_config_dir()
+    os.makedirs(config)
+    with open(os.path.join(config, "hosts.yml"), "w", encoding = "utf-8") as hosts:
+        hosts.write("github.com:\n    user: fixture\n    oauth_token: fixture-host-login\n")
+    for use_host_config in (False, True):
+        out = tools.execute_tool(
+            "terminal",
+            {"command": "gh auth token", "use_host_gh_config": use_host_config},
+            disable_sandbox = True,
+        )
+        assert ("fixture-host-login" in out) is use_host_config, out
 
 
 def test_loop_forwards_disable_sandbox_and_does_not_gate():
@@ -669,3 +819,16 @@ def test_anthropic_request_model_bypass_default_false():
     assert AnthropicMessagesRequest.model_fields["bypass_permissions"].default is False
     req = AnthropicMessagesRequest(model = "x", messages = [], max_tokens = 8)
     assert bool(req.bypass_permissions) is False
+
+
+@_POSIX_ONLY
+def test_bypass_child_leads_its_own_session():
+    # Every kill path is killpg based, so the bypass child must not share the server's session.
+    out = _python_exec(
+        "import os; print('LEADER=' + str(os.getsid(0) == os.getpid() == os.getpgid(0)))",
+        None,
+        30,
+        "test-bypass-session",
+        disable_sandbox = True,
+    )
+    assert "LEADER=True" in out

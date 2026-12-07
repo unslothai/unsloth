@@ -14,15 +14,19 @@ import {
 import { useIsAccountOwner } from "@/features/auth";
 import { SettingsRow } from "@/features/settings/components/settings-row";
 import { SettingsSection } from "@/features/settings/components/settings-section";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { isEngineGpuDevice, useGpuDevices } from "@/hooks/use-gpu-info";
 import { formatGiB } from "@/lib/memory/format";
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useRef, useState } from "react";
+import { engineDisplayName, isStackEngine } from "@/lib/managed-engine";
 import {
   type EngineStatus,
+  hasPrecisionChoice,
   type InferenceEngine,
   changeEngine,
+  enginesForModel,
   precisionAfterEngineSwitch,
   isEngineReady,
   supportsPrecision,
@@ -30,7 +34,8 @@ import {
 } from "../api/engines";
 import { useEngines } from "../hooks/use-engines";
 
-const names = { vllm: "vLLM", sglang: "SGLang" };
+const nameOf = (engine: EngineStatus) =>
+  engineDisplayName(engine.engine, [engine]);
 const PRECISION_LABELS = [
   ["bf16", "BF16 (16-bit)"],
   ["fp16", "FP16 (16-bit)"],
@@ -54,6 +59,8 @@ export function EngineInstall({
   onUse?: () => void;
 }) {
   const t = useT();
+  const locale = useLocale();
+  useTimeFormat();
   const isOwner = useIsAccountOwner();
   const useAfterInstall = useRef(false);
   // Off once an install starts, until it fails or stops: the next poll may not show it running yet.
@@ -80,6 +87,16 @@ export function EngineInstall({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const running = engine.job.state === "running";
+  // A retry clears the last failure: the same message coming back must read as a new attempt.
+  const failed = engine.job.state === "error" && !confirm && !busy;
+  const finishedAt = engine.job.finished_at;
+  const lastAttempt =
+    typeof finishedAt === "number"
+      ? new Intl.DateTimeFormat(
+          locale,
+          withTimeFormat({ timeStyle: "medium" }, locale),
+        ).format(finishedAt * 1000)
+      : null;
   const canInstall = !engine.in_use && isOwner && !engine.unsupported_reason;
   // The dialog's user already asked to load, so skip the extra "Install engine" click there.
   const showConfirm =
@@ -98,7 +115,7 @@ export function EngineInstall({
       if (operation === "cancel") {
         useAfterInstall.current = false;
       }
-      await changeEngine(engine.engine, operation);
+      await changeEngine(engine.engine, operation, engine.current);
       setConfirm(false);
     } catch (err) {
       useAfterInstall.current = false;
@@ -142,9 +159,11 @@ export function EngineInstall({
           className={cn(
             "flex flex-wrap items-center gap-2",
             centered && "justify-center",
+            management && "justify-end",
           )}
         >
-          {engine.installed && (
+          {/* Settings shows the version under the engine name. */}
+          {engine.installed && !management && (
             <span>
               {t("managedEngines.installed", {
                 version: engine.installed_version ?? "",
@@ -196,7 +215,7 @@ export function EngineInstall({
       {showConfirm && (
         <section
           aria-label={t("managedEngines.installTitle", {
-            engine: names[engine.engine],
+            engine: nameOf(engine),
           })}
           className={cn(
             centered ? "space-y-1 text-muted-foreground" : "space-y-3 rounded-lg border p-3",
@@ -205,17 +224,17 @@ export function EngineInstall({
           <p>
             {engine.download_bytes
               ? t("managedEngines.confirmSized", {
-                  engine: names[engine.engine],
+                  engine: nameOf(engine),
                   version: engine.version,
                   size: formatGiB(engine.download_bytes / 1024 ** 3),
                 })
               : t("managedEngines.confirm", {
-                  engine: names[engine.engine],
+                  engine: nameOf(engine),
                   version: engine.version,
                 })}
           </p>
           {wslNoticeKey(engine) && (
-            <p>{t(wslNoticeKey(engine)!, { engine: names[engine.engine] })}</p>
+            <p>{t(wslNoticeKey(engine)!, { engine: nameOf(engine) })}</p>
           )}
           <p>{t("managedEngines.background")}</p>
           <div className={cn("flex gap-2", centered && "justify-center pt-3")}>
@@ -237,12 +256,17 @@ export function EngineInstall({
           </div>
         </section>
       )}
-      {(error || engine.job.state === "error") && (
+      {(error || failed) && (
         <p role="alert" className="whitespace-pre-wrap text-destructive">
           {error || t("managedEngines.failed")}
         </p>
       )}
-      {engine.job.state === "error" && (
+      {failed && !error && lastAttempt && (
+        <p className="text-muted-foreground">
+          {t("managedEngines.lastAttempt", { time: lastAttempt })}
+        </p>
+      )}
+      {failed && (
         <details>
           <summary>{t("managedEngines.details")}</summary>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-ui-11">
@@ -260,21 +284,40 @@ export function EngineInstall({
   );
 }
 
-export function InferenceEnginesSection() {
+export function InferenceEnginesSection({
+  ref,
+}: { ref?: Ref<HTMLElement> } = {}) {
   const t = useT();
   const isOwner = useIsAccountOwner();
   const { engines, error } = useEngines();
-  // Why the engine can't be installed, shown under its name.
-  const engineNote = (engine: EngineStatus) =>
-    engine.unsupported_reason ||
-    (isOwner || engine.installed ? undefined : t("managedEngines.ownerRequired"));
+  const engineNote = (engine: EngineStatus) => {
+    const installed = engine.installed
+      ? t("managedEngines.installed", {
+          version: engine.installed_version ?? "",
+        })
+      : undefined;
+    const blocked =
+      engine.unsupported_reason ||
+      (isOwner || engine.installed
+        ? undefined
+        : t("managedEngines.ownerRequired"));
+    if (installed && blocked) {
+      return (
+        <>
+          <span className="block">{installed}</span>
+          <span className="block">{blocked}</span>
+        </>
+      );
+    }
+    return installed ?? blocked;
+  };
   const rows = (
     <>
       {error && <p role="alert">{error}</p>}
       {engines.map((engine) => (
         <SettingsRow
           key={engine.engine}
-          label={names[engine.engine]}
+          label={nameOf(engine)}
           description={engineNote(engine)}
         >
           <EngineInstall engine={engine} management={true} />
@@ -284,6 +327,7 @@ export function InferenceEnginesSection() {
   );
   return (
     <SettingsSection
+      ref={ref}
       title={t("managedEngines.title")}
       description={t("managedEngines.description")}
     >
@@ -293,6 +337,7 @@ export function InferenceEnginesSection() {
 }
 
 export function InferenceEnginePicker({
+  expanded,
   value,
   onChange,
   onReadyChange,
@@ -309,7 +354,9 @@ export function InferenceEnginePicker({
   seed = null,
   onSeedChange,
   onGpuChange,
+  isGguf = false,
 }: {
+  expanded: boolean;
   value: InferenceEngine;
   onChange: (engine: InferenceEngine) => void;
   onReadyChange: (ready: boolean) => void;
@@ -328,8 +375,10 @@ export function InferenceEnginePicker({
   seed?: number | null;
   onSeedChange: (seed: number | null) => void;
   onGpuChange: (ids: number[]) => void;
+  isGguf?: boolean;
 }) {
-  const { engines, error } = useEngines();
+  const { engines: allEngines, error } = useEngines();
+  const engines = enginesForModel(allEngines, { isGguf });
   const t = useT();
   const devices = useGpuDevices(true)?.filter(isEngineGpuDevice);
   // The backend's default for an unpicked GPU, so a first pick cannot keep a hidden GPU 0.
@@ -340,6 +389,7 @@ export function InferenceEnginePicker({
       : [0];
   const selected = engines.find((engine) => engine.engine === value);
   const ready = value === "auto" || isEngineReady(selected);
+  const stackOptions = isStackEngine(value);
   useEffect(() => {
     onReadyChange(ready);
   }, [ready, onReadyChange]);
@@ -352,14 +402,17 @@ export function InferenceEnginePicker({
   }, [selected, precision, onPrecisionChange]);
   if (
     value === "auto" &&
-    engines.length > 0 &&
+    (isGguf || allEngines.length > 0) &&
     engines.every((engine) => engine.unsupported_reason)
   ) {
     return null;
   }
+  if (value === "auto" && !engines.some((engine) => engine.installed)) {
+    return null;
+  }
   return (
-    <div className="space-y-2 rounded-lg border p-3">
-      <div className="flex items-center justify-between gap-3 text-ui-13">
+    <div hidden={!expanded} className="space-y-2">
+      <div className="config-row flex min-h-8 items-center justify-between gap-3 text-ui-13">
         <span>{t("managedEngines.picker")}</span>
         <Select
           value={value}
@@ -386,7 +439,7 @@ export function InferenceEnginePicker({
                 value={engine.engine}
                 disabled={!!engine.unsupported_reason}
               >
-                {names[engine.engine]}
+                {nameOf(engine)}
                 {engine.installed
                   ? ""
                   : ` (${t("managedEngines.installRequired")})`}
@@ -402,12 +455,12 @@ export function InferenceEnginePicker({
       )}
       {selected && (
         <>
-          {selected.platform !== "rocm" && (
+          {stackOptions && selected.platform !== "rocm" && (
             <p className="text-ui-12 text-muted-foreground">
               {t("managedEngines.scope")}
             </p>
           )}
-          {devices && devices.length > 0 && (
+          {!isGguf && devices && devices.length > 0 && (
             <div
               role="group"
               aria-label={t("managedEngines.gpu")}
@@ -428,7 +481,7 @@ export function InferenceEnginePicker({
                       {device.index}: {device.name}
                     </span>
                     <Switch
-                      className="panel-switch shrink-0"
+                      className="shrink-0"
                       aria-label={`GPU ${device.index}: ${device.name}`}
                       checked={checked}
                       disabled={checked && selectedGpuIds.length === 1}
@@ -445,7 +498,7 @@ export function InferenceEnginePicker({
                   </label>
                 );
               })}
-              {selectedGpuIds.length > 1 && (
+              {stackOptions && selectedGpuIds.length > 1 && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-3 text-ui-13">
                     <span>{t("managedEngines.parallelism")}</span>
@@ -487,148 +540,154 @@ export function InferenceEnginePicker({
               )}
             </div>
           )}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3 text-ui-13">
-              <span>{t("managedEngines.precision")}</span>
-              <Select
-                value={precision}
-                onValueChange={(value) =>
-                  onPrecisionChange(value as typeof precision)
-                }
-              >
-                <SelectTrigger
-                  className="w-44"
-                  aria-label={t("managedEngines.precision")}
+          {hasPrecisionChoice(selected) && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-3 text-ui-13">
+                <span>{t("managedEngines.precision")}</span>
+                <Select
+                  value={precision}
+                  onValueChange={(value) =>
+                    onPrecisionChange(value as typeof precision)
+                  }
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">
-                    {t("managedEngines.precisionAuto")}
-                  </SelectItem>
-                  {PRECISION_LABELS.map(([value, label]) => (
-                    <SelectItem
-                      key={value}
-                      value={value}
-                      disabled={!supportsPrecision(selected, value)}
-                    >
-                      {label}
+                  <SelectTrigger
+                    className="w-44"
+                    aria-label={t("managedEngines.precision")}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">
+                      {t("managedEngines.precisionAuto")}
                     </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <p className="text-ui-12 text-muted-foreground">
-              {t("managedEngines.precisionHelp")}
-            </p>
-          </div>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3 text-ui-13">
-              <span>{t("managedEngines.kvCache")}</span>
-              <Select
-                value={kvCacheDtype}
-                onValueChange={(value) =>
-                  onKvCacheDtypeChange(value as typeof kvCacheDtype)
-                }
-              >
-                <SelectTrigger
-                  className="w-44"
-                  aria-label={t("managedEngines.kvCache")}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">
-                    {t("managedEngines.precisionAuto")}
-                  </SelectItem>
-                  <SelectItem value="fp8">
-                    {t("managedEngines.kvCacheFp8")}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <p className="text-ui-12 text-muted-foreground">
-              {t("managedEngines.kvCacheHelp")}
-            </p>
-          </div>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3 text-ui-13">
-              <span>{t("managedEngines.gpuMemory")}</span>
-              <Select
-                value={
-                  gpuMemoryUtilization == null
-                    ? "auto"
-                    : String(gpuMemoryUtilization)
-                }
-                onValueChange={(value) =>
-                  onGpuMemoryUtilizationChange(
-                    value === "auto" ? null : Number(value),
-                  )
-                }
-              >
-                <SelectTrigger
-                  className="w-44"
-                  aria-label={t("managedEngines.gpuMemory")}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">
-                    {t("managedEngines.gpuMemoryAuto")}
-                  </SelectItem>
-                  {/* A stored value off the preset list stays selectable. */}
-                  {[
-                    ...new Set([
-                      ...GPU_MEMORY_LIMITS,
-                      ...(gpuMemoryUtilization == null
-                        ? []
-                        : [gpuMemoryUtilization]),
-                    ]),
-                  ]
-                    .sort((a, b) => b - a)
-                    .map((fraction) => (
-                      <SelectItem key={fraction} value={String(fraction)}>
-                        {`${Math.round(fraction * 100)}%`}
+                    {PRECISION_LABELS.map(([value, label]) => (
+                      <SelectItem
+                        key={value}
+                        value={value}
+                        disabled={!supportsPrecision(selected, value)}
+                      >
+                        {label}
                       </SelectItem>
                     ))}
-                </SelectContent>
-              </Select>
+                  </SelectContent>
+                </Select>
+              </div>
+              <p className="text-ui-12 text-muted-foreground">
+                {t("managedEngines.precisionHelp")}
+              </p>
             </div>
-            <p className="text-ui-12 text-muted-foreground">
-              {t("managedEngines.gpuMemoryHelp")}
-            </p>
-          </div>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3 text-ui-13">
-              <span>{t("managedEngines.seed")}</span>
-              <Input
-                className="w-44"
-                type="number"
-                inputMode="numeric"
-                min={0}
-                max={2 ** 31 - 1}
-                step={1}
-                aria-label={t("managedEngines.seed")}
-                placeholder={t("managedEngines.seedPlaceholder")}
-                value={seed ?? ""}
-                onChange={(event) => {
-                  const raw = event.target.value.trim();
-                  const next = Number(raw);
-                  onSeedChange(
-                    raw !== "" &&
-                      Number.isInteger(next) &&
-                      next >= 0 &&
-                      next <= 2 ** 31 - 1
-                      ? next
-                      : null,
-                  );
-                }}
-              />
-            </div>
-            <p className="text-ui-12 text-muted-foreground">
-              {t("managedEngines.seedHelp")}
-            </p>
-          </div>
+          )}
+          {stackOptions && (
+            <>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-ui-13">
+                  <span>{t("managedEngines.kvCache")}</span>
+                  <Select
+                    value={kvCacheDtype}
+                    onValueChange={(value) =>
+                      onKvCacheDtypeChange(value as typeof kvCacheDtype)
+                    }
+                  >
+                    <SelectTrigger
+                      className="w-44"
+                      aria-label={t("managedEngines.kvCache")}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">
+                        {t("managedEngines.precisionAuto")}
+                      </SelectItem>
+                      <SelectItem value="fp8">
+                        {t("managedEngines.kvCacheFp8")}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <p className="text-ui-12 text-muted-foreground">
+                  {t("managedEngines.kvCacheHelp")}
+                </p>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-ui-13">
+                  <span>{t("managedEngines.gpuMemory")}</span>
+                  <Select
+                    value={
+                      gpuMemoryUtilization == null
+                        ? "auto"
+                        : String(gpuMemoryUtilization)
+                    }
+                    onValueChange={(value) =>
+                      onGpuMemoryUtilizationChange(
+                        value === "auto" ? null : Number(value),
+                      )
+                    }
+                  >
+                    <SelectTrigger
+                      className="w-44"
+                      aria-label={t("managedEngines.gpuMemory")}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">
+                        {t("managedEngines.gpuMemoryAuto")}
+                      </SelectItem>
+                      {/* A stored value off the preset list stays selectable. */}
+                      {[
+                        ...new Set([
+                          ...GPU_MEMORY_LIMITS,
+                          ...(gpuMemoryUtilization == null
+                            ? []
+                            : [gpuMemoryUtilization]),
+                        ]),
+                      ]
+                        .sort((a, b) => b - a)
+                        .map((fraction) => (
+                          <SelectItem key={fraction} value={String(fraction)}>
+                            {`${Math.round(fraction * 100)}%`}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <p className="text-ui-12 text-muted-foreground">
+                  {t("managedEngines.gpuMemoryHelp")}
+                </p>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3 text-ui-13">
+                  <span>{t("managedEngines.seed")}</span>
+                  <Input
+                    className="w-44"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={2 ** 31 - 1}
+                    step={1}
+                    aria-label={t("managedEngines.seed")}
+                    placeholder={t("managedEngines.seedPlaceholder")}
+                    value={seed ?? ""}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      const next = Number(raw);
+                      onSeedChange(
+                        raw !== "" &&
+                          Number.isInteger(next) &&
+                          next >= 0 &&
+                          next <= 2 ** 31 - 1
+                          ? next
+                          : null,
+                      );
+                    }}
+                  />
+                </div>
+                <p className="text-ui-12 text-muted-foreground">
+                  {t("managedEngines.seedHelp")}
+                </p>
+              </div>
+            </>
+          )}
           <EngineInstall
             key={selected.engine}
             engine={selected}

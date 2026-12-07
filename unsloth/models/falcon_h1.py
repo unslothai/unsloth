@@ -11,6 +11,7 @@
 
 from .loader_utils import DEFAULT_DEVICE_MAP
 from .llama import *
+from ._cache_kwarg import pop_cache_kwarg
 import os
 from ._utils import __version__
 from unsloth_zoo.utils import Version, _get_dtype
@@ -109,7 +110,6 @@ def FalconH1Attention_fast_forward(
     V = V.view(bsz, q_len, n_kv_heads, head_dim).transpose(1, 2)
     seq_info = get_packed_info_from_kwargs(kwargs, hidden_states.device)
 
-    # Falcon H1 multiplies key states by a multiplier.
     K = K * self.config.key_multiplier
 
     Q = Q.transpose(1, 2)
@@ -323,7 +323,6 @@ def FalconH1Attention_fast_forward_inference(
     Kn = self.paged_attention_K[:kv_seq_len].permute(1, 2, 0, 3)
     Vn = self.paged_attention_V[:kv_seq_len].permute(1, 2, 0, 3)
 
-    # Handle sliding windows
     sliding_window = getattr(self.config, "sliding_window", None)
     if sliding_window is not None and kv_seq_len > sliding_window:
         start = kv_seq_len - sliding_window
@@ -344,8 +343,7 @@ def FalconH1Attention_fast_forward_inference(
 
     if bsz == 1:
         Qn *= self.scalar
-        # (Q * scalar) @ K beats (Q @ K) * scalar for stopping overflows; see ggerganov/llama.cpp#7805
-        # (comment 2153349963).
+        # Scale Q before Q @ K to avoid overflow; see ggerganov/llama.cpp 7805.
         A = _gqa_decode_scores(Qn, Knn, self.attention[:, :, :, :cached_len])
         A[:] = torch_nn_functional_softmax(A, dim = -1, dtype = torch.float32)
         A = _gqa_decode_values(A, Vnn, Qn)
@@ -362,6 +360,12 @@ def FalconH1Attention_fast_forward_inference(
     A = A.reshape(bsz, 1, attention_size)
     A = fast_linear_forward(self.o_proj, A, out = self.temp_O)
     return A, (Kn, Vn)
+
+
+def _attention_input(layer, hidden_states):
+    # Every released Falcon-H1 config uses 1.0: skip the extra kernel and saved activation.
+    multiplier = layer.attention_in_multiplier
+    return hidden_states if multiplier == 1 else hidden_states * multiplier
 
 
 # Ported from transformers models/falcon_h1/modeling_falcon_h1.py
@@ -398,7 +402,7 @@ def FalconH1DecoderLayer_fast_forward(
         residual = hidden_states
         hidden_states = fast_rms_layernorm_inference(self.input_layernorm, hidden_states)
         attention_hidden_states, self_attn_weights, present_key_value = self.self_attn(
-            hidden_states = hidden_states,
+            hidden_states = _attention_input(self, hidden_states),
             causal_mask = causal_mask,
             attention_mask = attention_mask,
             position_ids = position_ids,
@@ -440,7 +444,7 @@ def FalconH1DecoderLayer_fast_forward(
         mamba_hidden_states = mamba_hidden_states * self.ssm_out_multiplier
 
         attention_hidden_states, self_attn_weights, present_key_value = self.self_attn(
-            hidden_states = hidden_states,
+            hidden_states = _attention_input(self, hidden_states),
             causal_mask = causal_mask,
             attention_mask = attention_mask,
             position_ids = position_ids,
@@ -455,7 +459,6 @@ def FalconH1DecoderLayer_fast_forward(
 
         hidden_states = mamba_hidden_states + attention_hidden_states
 
-        # Residual connection after attention + Mamba.
         hidden_states = residual + hidden_states
 
         residual = hidden_states
@@ -498,17 +501,11 @@ def _FalconH1_fast_forward_inference(
         bsz, q_len, hd = X.shape
         assert q_len == 1
         # Get saved buffers to reduce memory movement
-        residual = torch.empty(
-            (bsz, q_len, hd), dtype = torch.float32, device = f"{DEVICE_TYPE_TORCH}:0"
-        )
-        _XX = torch.empty((2, bsz, q_len, hd), dtype = torch.float32, device = f"{DEVICE_TYPE_TORCH}:0")
+        residual = torch.empty((bsz, q_len, hd), dtype = torch.float32, device = X.device)
+        _XX = torch.empty((2, bsz, q_len, hd), dtype = torch.float32, device = X.device)
         XX, XX2 = _XX[0], _XX[1]
-        variance = torch.empty(
-            (bsz, q_len, 1), dtype = torch.float32, device = f"{DEVICE_TYPE_TORCH}:0"
-        )
-        temp_mlp = torch.empty(
-            (2, bsz, 1, mlp_size), dtype = X.dtype, device = f"{DEVICE_TYPE_TORCH}:0"
-        )
+        variance = torch.empty((bsz, q_len, 1), dtype = torch.float32, device = X.device)
+        temp_mlp = torch.empty((2, bsz, 1, mlp_size), dtype = X.dtype, device = X.device)
         temp_gate, temp_up = temp_mlp[0], temp_mlp[1]
         seq_len = past_key_values[0][0].shape[-2]
         if bsz != 1:
@@ -544,7 +541,7 @@ def _FalconH1_fast_forward_inference(
             )
             attention_hidden_states, present_key_value = attention_fast_forward_inference(
                 decoder_layer.self_attn,
-                hidden_states = X * decoder_layer.attention_in_multiplier,
+                hidden_states = _attention_input(decoder_layer, X),
                 past_key_value = past_key_values[idx],
                 position_ids = position_ids,
                 attention_mask = attention_mask,
@@ -602,8 +599,7 @@ def _FalconH1_fast_forward_inference(
     return FalconH1Model_fast_forward_inference_custom
 
 
-# Separate prepare_inputs_for_generation for Hybrid FalconH1, which has its own cache type
-# FalconHybridMambaAttentionDynamicCache.
+# FalconH1 has its own cache type, FalconHybridMambaAttentionDynamicCache.
 def _fast_prepare_inputs_for_generation(
     self,
     input_ids,
@@ -616,11 +612,11 @@ def _fast_prepare_inputs_for_generation(
     **kwargs,
 ):
     # Overwritten -- has a unique cache type, `FalconHybridMambaAttentionDynamicCache`
+    # transformers 5.24 generate passes the cache as `cache`; the fast forward reads past_key_values.
+    past_key_values = pop_cache_kwarg(kwargs, past_key_values)
     empty_past_kv = past_key_values is None
 
-    # Slice input_ids through cache_position to keep only unprocessed tokens, except: with
-    # input_embeds input_ids may be missing entries; some generation methods slice input_ids
-    # themselves; and with synced GPUs cache_position may go out of bounds.
+    # Slice input_ids to unprocessed tokens, except with input_embeds or synced-GPU overflow.
     if not empty_past_kv:
         if (
             inputs_embeds is not None  # Exception 1
@@ -641,7 +637,6 @@ def _fast_prepare_inputs_for_generation(
         if not empty_past_kv:
             position_ids = position_ids[:, -input_ids.shape[1] :]
 
-    # inputs_embeds are only used in the 1st generation step.
     if inputs_embeds is not None and empty_past_kv:
         model_inputs = {"inputs_embeds": inputs_embeds}
     else:
@@ -701,8 +696,7 @@ class FastFalconH1Model(FastLlamaModel):
         PeftModelForCausalLM.forward = PeftModel_fast_forward
         fix_prepare_inputs_for_generation(FalconH1ForCausalLM)
 
-        # Static KV Cache landed in 4.38.0 and made training much slower (#168,
-        # huggingface/transformers#27931), so the old rotary embeddings are retained.
+        # Static KV cache (4.38.0) made training slower, so the old rotary embeddings are kept.
         import transformers.models.falcon_h1.modeling_falcon_h1
 
         transformers.models.falcon_h1.modeling_falcon_h1.FalconH1RotaryEmbedding = (

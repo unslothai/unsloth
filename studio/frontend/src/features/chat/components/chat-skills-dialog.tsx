@@ -38,6 +38,7 @@ import {
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -89,7 +90,7 @@ const SECTIONS: ReadonlyArray<SkillRecord["source"]> = ["agents", "claude", "bun
 // `*` is the bulk-change sentinel because skill names cannot contain it.
 const ALL_SKILLS = "*";
 
-// A shadowed row shares its name with the one that wins, so skills are keyed by source too.
+// Shadowed rows share a name, so skills are keyed by source too.
 const keyOf = (skill: SkillRecord) => `${skill.source}:${skill.name}`;
 
 function describe(cause: unknown): string | undefined {
@@ -148,7 +149,7 @@ export function ChatSkillsDialog({
     () => new Map(),
   );
   const inflight = useRef(new Set<string>());
-  // Bumped when the catalog changes, so a read started before that change cannot land after it.
+  // Bumped on catalog change so a stale read cannot land after it.
   const manifestGeneration = useRef(0);
   const [pending, setPending] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -185,18 +186,14 @@ export function ChatSkillsDialog({
         ? t("skills.sourceClaude")
         : t("skills.sourceBundled");
 
-  const query = searchQuery.trim().toLowerCase();
+  const query = searchQuery.trim();
   const narrowed = query !== "";
-  const filtered = useMemo(
-    () =>
-      skills.filter(
-        (skill) =>
-          !query ||
-          skill.name.toLowerCase().includes(query) ||
-          skill.description.toLowerCase().includes(query),
-      ),
-    [skills, query],
-  );
+  const filtered = useMemo(() => {
+    const terms = searchTerms(query);
+    return skills.filter((skill) =>
+      matchesSearch(terms, skill.name, skill.description),
+    );
+  }, [skills, query]);
   const sections = SECTIONS.map((source) => ({
     source,
     skills: filtered.filter((skill) => skill.source === source),
@@ -234,10 +231,9 @@ export function ChatSkillsDialog({
       });
   };
 
-  // Keyed by name, so only the readable (winning) row may use it; a shadowed copy shares the name.
+  // Only the winning row may use a name-keyed manifest; a shadowed copy shares the name.
   const manifest = readable ? (manifests.get(selected.name) ?? null) : null;
 
-  // A catalog refresh may mean a changed file: re-read the open one, keep any draft.
   const [seenSkills, setSeenSkills] = useState(skills);
   if (skills !== seenSkills) {
     setSeenSkills(skills);
@@ -644,6 +640,11 @@ export function ChatSkillsDialog({
                   {view.kind === "new" ? t("skills.newSkill") : (selected?.name ?? "")}
                 </DialogTitle>
                 {selected ? sourceBadge(selected.source) : null}
+                {selected?.user_invocable === false ? (
+                  <Badge variant="outline" title={t("skills.agentOnlyHint")}>
+                    {t("skills.agentOnly")}
+                  </Badge>
+                ) : null}
                 {dirty && view.kind === "skill" ? (
                   <span className="shrink-0 text-xs text-muted-foreground">{t("skills.unsaved")}</span>
                 ) : null}
@@ -931,7 +932,6 @@ function SkillRow({
   const t = useT();
   const usable = skill.valid && !skill.shadowed;
   const descriptionId = useId();
-  // The details button covers the row and the switch sits above it; only those two take pointer events.
   return (
     <div
       className={cn(
@@ -957,11 +957,15 @@ function SkillRow({
         />
         {skill.shadowed ? <Badge variant="secondary">{t("skills.shadowed")}</Badge> : null}
         {skill.linked ? <Badge variant="outline">{t("skills.linked")}</Badge> : null}
+        {skill.user_invocable === false ? (
+          <Badge variant="outline" title={t("skills.agentOnlyHint")}>
+            {t("skills.agentOnly")}
+          </Badge>
+        ) : null}
         {skill.valid ? null : <Badge variant="destructive">{t("skills.invalid")}</Badge>}
       </div>
-      {/* Lowercase text reads lower than its box, so the controls drop to its x-height. */}
       <Switch
-        className="pointer-events-auto translate-y-[0.11em] text-ui-14"
+        className="pointer-events-auto self-start mt-[calc(var(--text-ui-14)*0.3865)] text-ui-14"
         checked={usable && skill.enabled}
         disabled={!usable || changing}
         aria-label={t(skill.enabled ? "skills.disable" : "skills.enable", { name: skill.name })}
@@ -980,8 +984,7 @@ function SkillRow({
   );
 }
 
-// Fill and padding live on the wrapper so the scrollbar clears the rounded corners in every engine.
-// A label, so clicking the padding still focuses the field.
+// Fill and padding live on the wrapper so the scrollbar clears the rounded corners.
 function ScrollField({ htmlFor, children }: { htmlFor: string; children: ReactNode }): ReactElement {
   return (
     <label

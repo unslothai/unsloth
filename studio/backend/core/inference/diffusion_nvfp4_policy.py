@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-layer NVFP4 policies for the image DiTs: a named set of layers at 4 bits over an fp8 model.
-
-A policy puts a named set of layers at 4 bits over fp8: a memory lever, not a speed win, so nvfp4
-sits BELOW fp8 in the image auto order. FAILS CLOSED: exact suffixes and asserted counts per rule.
-"""
+"""Per-layer NVFP4 policies for image DiTs: 4-bit layer sets over fp8, a memory lever not a speed
+win, so the image auto order puts nvfp4 below fp8; fails closed"""
 
 from __future__ import annotations
 
@@ -150,7 +147,10 @@ QWEN21_R020 = NVFP4Policy(
     policy_id = "qwen21_r020_v1",
     version = 1,
     family = "qwen-image-2.1",
-    base_repos = ("qwen/qwen-image-2.1",),
+    # Turbo is a distill of the same 32-block DiT (identical linear names and shapes) and quantizes its own weights at
+    # load (no hosted artifact). Without a policy every linear went nvfp4: LPIPS 0.10 against its bf16 render on a G4,
+    # where this assignment (ComfyUI arm, same layers) scored 0.011.
+    base_repos = ("qwen/qwen-image-2.1", "qwen/qwen-image-2.1-turbo"),
     rules = (
         Rule(suffix = "norm_out.linear", precision = PRECISION_NVFP4, expect = 1),
         *_per_block("attn.to_k", "transformer_blocks", (5, 7, 13) + tuple(range(15, 28))),
@@ -221,6 +221,17 @@ def resolve_policy(family: Any, base_repo: Any = None) -> Optional[NVFP4Policy]:
     return None
 
 
+_ADAPTER_BASE_SEGMENT = "base_layer"
+
+
+def _is_adapter_linear(fqn: str) -> bool:
+    return any(part.startswith("lora_") for part in fqn.split("."))
+
+
+def _logical_fqn(fqn: str) -> str:
+    return ".".join(part for part in fqn.split(".") if part != _ADAPTER_BASE_SEGMENT)
+
+
 def assign_precisions(
     transformer: Any,
     policy: NVFP4Policy,
@@ -248,15 +259,17 @@ def assign_precisions(
         require_bf16 = True,
         require_divisible = require_divisible,
     )
+    # Adapter Linears stay bf16 outside the policy; base Linears are matched without PEFT's base_layer hop.
     linears = [
         (fqn, module)
         for fqn, module in transformer.named_modules()
-        if isinstance(module, torch.nn.Linear)
+        if isinstance(module, torch.nn.Linear) and not _is_adapter_linear(fqn)
     ]
     modules = dict(linears)
+    logical = {fqn: _logical_fqn(fqn) for fqn, _ in linears}
     admitted = {fqn for fqn, module in linears if base_filter(module, fqn)}
     for admit in policy.admit:
-        hits = sorted(fqn for fqn, _ in linears if admit.matches(fqn))
+        hits = sorted(fqn for fqn, _ in linears if admit.matches(logical[fqn]))
         if len(hits) != admit.expect:
             raise PolicyMismatch(
                 f"policy {policy.policy_id!r} admits {admit.suffix!r} expecting "
@@ -273,7 +286,9 @@ def assign_precisions(
         admitted.update(hits)
     assignment: dict = {}
     for rule in policy.rules:
-        hits = sorted(fqn for fqn in admitted if fqn not in assignment and rule.matches(fqn))
+        hits = sorted(
+            fqn for fqn in admitted if fqn not in assignment and rule.matches(logical[fqn])
+        )
         if len(hits) != rule.expect:
             raise PolicyMismatch(
                 f"policy {policy.policy_id!r} rule {rule.prefix}{rule.suffix!r} -> "
@@ -300,8 +315,9 @@ def policy_metadata(
     assignment: Mapping,
     *,
     activation_scales_baked: bool = False,
-    gptq: bool = False,
+    refined: bool = False,
 ) -> dict:
+    from .diffusion_nvfp4_gate import REFINED_FIELD
     counts = Counter(assignment.values())
     return {
         NVFP4_POLICY_KEY: {
@@ -313,7 +329,7 @@ def policy_metadata(
                 fqn for fqn, precision in assignment.items() if precision == PRECISION_NVFP4
             ),
             "activation_scales_baked": bool(activation_scales_baked),
-            "gptq": bool(gptq),
+            REFINED_FIELD: bool(refined),
         }
     }
 

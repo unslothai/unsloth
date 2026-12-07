@@ -16,12 +16,15 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)
         break
 
+import collections
 import contextlib
 import errno
+import functools
 import itertools
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -50,6 +53,11 @@ for _up in Path(__file__).resolve().parents:
         if str(_repo_shared) not in sys.path:
             sys.path.insert(0, str(_repo_shared))
         break
+
+# pytest 9.2's monkeypatch deletes a torch config entry on undo instead of restoring it; see torch_config_guard.py.
+from torch_config_guard import install_monkeypatch_fix  # noqa: E402
+
+install_monkeypatch_fix()
 
 # Let the diffusion patch backend lazily import unsloth_zoo on a CPU-only test host: unsloth_zoo runs accelerator
 # detection at import and raises without a GPU unless this is set. setdefault so an explicit override wins.
@@ -91,17 +99,293 @@ def _skills_home_root(tmp_path_factory):
 _skills_home_counter = itertools.count()
 
 
+@pytest.fixture
+def tmp_cache_home_allowed(monkeypatch, tmp_path_factory):
+    """Lets a Hugging Face cache home live under pytest's base temp directory.
+
+    macOS denies /private/var as a system folder, and pytest's tmp_path is always under /private/var/folders,
+    so set_hf_cache_home(tmp_path / ...) raises "System folders cannot be used" there. Only paths inside the
+    base temp are exempt; every other path keeps the real verdict.
+    """
+    from hub.storage import scan_folders
+
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
+    real = scan_folders.is_denied_system_path
+
+    def is_denied_system_path(path):
+        return False if scan_folders.is_within_any(path, [base]) else real(path)
+
+    monkeypatch.setattr(scan_folders, "is_denied_system_path", is_denied_system_path)
+
+
+@pytest.fixture
+def tmp_grants_allowed(monkeypatch, tmp_path_factory):
+    """Lets an approved sandbox grant name a path under pytest's base temp (macOS denies /private/var)."""
+    from storage import studio_db
+
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
+    real = studio_db.is_denied_system_path
+
+    def is_denied_system_path(path):
+        try:
+            inside = os.path.commonpath([base, path]) == base
+        except ValueError:
+            inside = False
+        return False if inside else real(path)
+
+    monkeypatch.setattr(studio_db, "is_denied_system_path", is_denied_system_path)
+
+
+@pytest.fixture(scope = "session", autouse = True)
+def _plain_structlog_tracebacks():
+    """Without setup_logging, structlog's default rich formatter lexes each frame's file from line 1:
+    seconds per logged exception in the 2 MB llama_cpp.py, which the tool-loop tests log constantly."""
+    try:
+        import structlog
+        from structlog import _config as structlog_config
+    except ImportError:
+        yield
+        return
+    renderer_cls = structlog.dev.ConsoleRenderer
+    plain = structlog.dev.plain_traceback
+    # The builtin list too: reset_defaults() copies it shallowly, so its renderer comes back.
+    candidates = [
+        *getattr(structlog_config, "_BUILTIN_DEFAULT_PROCESSORS", ()),
+        *structlog.get_config()["processors"],
+    ]
+    renderers = list({id(p): p for p in candidates if isinstance(p, renderer_cls)}.values())
+    # structlog 25.5 added the public property; 24.1 to 25.4 keep the formatter in _exception_formatter.
+    attr = (
+        "exception_formatter"
+        if isinstance(getattr(renderer_cls, "exception_formatter", None), property)
+        else "_exception_formatter"
+    )
+    previous = [
+        (renderer, getattr(renderer, attr)) for renderer in renderers if hasattr(renderer, attr)
+    ]
+    for renderer, _ in previous:
+        setattr(renderer, attr, plain)
+
+    try:
+        yield
+    finally:
+        for renderer, formatter in previous:
+            setattr(renderer, attr, formatter)
+
+
+@functools.lru_cache(maxsize = 1)
+def _unsloth_zoo_installed() -> bool:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        version("unsloth_zoo")
+    except PackageNotFoundError:
+        return False
+    return True
+
+
+@pytest.fixture(autouse = True)
+def _muon_stand_in_without_unsloth():
+    """trainer.py builds every TrainingArguments through unsloth.optimizers.muon. Without unsloth_zoo
+    (the Studio backend shards) importing it raises in unsloth/_gpu_init.py, the worker logs that
+    instead of building a config, and trainer tests see none. Real modules already loaded win."""
+    if "unsloth.optimizers.muon" in sys.modules or _unsloth_zoo_installed():
+        yield
+        return
+    try:
+        from ._muon_stand_in import use_muon_stand_in
+    except ImportError:
+        from _muon_stand_in import use_muon_stand_in
+    with pytest.MonkeyPatch.context() as mp:
+        use_muon_stand_in(mp)
+        yield
+
+
+@pytest.fixture(autouse = True)
+def _no_real_windows_commit_reading(monkeypatch):
+    """Tests fake the host's RAM; on a Windows runner the real commit headroom would otherwise leak
+    into the llama.cpp pre-launch check (the commit-check tests fake their own)."""
+    module = sys.modules.get("core.inference.llama_cpp")
+    if module is not None and hasattr(module, "_windows_host_commit_headroom_mib"):
+        monkeypatch.setattr(module, "_windows_host_commit_headroom_mib", lambda: None)
+
+
+@pytest.fixture(autouse = True)
+def _dspark_auto_build_gate_open(request):
+    """Open the gate for fake binaries; own MonkeyPatch, as helpers call monkeypatch.undo()."""
+    module = sys.modules.get("core.inference.llama_cpp")
+    backend = getattr(module, "LlamaCppBackend", None)
+    if "dspark_auto_build_gate" in request.node.nodeid or not hasattr(
+        backend, "_dspark_auto_build_allowed"
+    ):
+        yield
+        return
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            backend, "_dspark_auto_build_allowed", classmethod(lambda cls, binary = None: True)
+        )
+        yield
+
+
 @pytest.fixture(autouse = True)
 def _no_vae_structural_verdict_cache(monkeypatch):
-    """Structural VAE fusion verdicts persist under Studio's cache root; tests must not read or write the real one
-    (the cache tests turn it on against a temp dir)."""
+    """VAE fusion verdicts persist in Studio's cache root; tests must not touch the real one."""
     monkeypatch.setenv("UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE", "0")
 
 
 @pytest.fixture(autouse = True)
+def _no_stored_vae_decode_plans(monkeypatch):
+    """Kept Wan decode plans persist in Studio's cache root; tests opt in with their own file."""
+    monkeypatch.setenv("UNSLOTH_VIDEO_VAE_PLAN_STORE", "0")
+
+
+def _cuda_device_info_from_the_test_torch():
+    """The devices the test's fake torch describes; none for the real torch (never this host's driver)."""
+    torch = sys.modules.get("torch")
+    cuda = getattr(torch, "cuda", None)
+    props = getattr(cuda, "get_device_properties", None)
+    if props is None or str(getattr(props, "__module__", "") or "").startswith("torch"):
+        return []
+    try:
+        count = int(cuda.device_count())
+    except Exception:
+        return None
+    devices = []
+    for ordinal in range(count):
+        try:
+            p = props(ordinal)
+        except Exception:
+            devices.append(None)
+            continue
+        integrated = bool(getattr(p, "is_integrated", False) or getattr(p, "integrated", False))
+        devices.append(
+            (
+                f"0000:{ordinal + 1:02x}:00.0",
+                integrated,
+                int(getattr(p, "total_memory", 0) or 0),
+                str(getattr(p, "name", "") or ""),
+            )
+        )
+    return devices
+
+
+def _c_cuda_mask():
+    """CUDA_VISIBLE_DEVICES as cuInit reads it: the C environment, which os.environ writes reach."""
+    import ctypes
+
+    getenv = ctypes.CDLL(None).getenv
+    getenv.restype, getenv.argtypes = ctypes.c_char_p, [ctypes.c_char_p]
+    raw = getenv(b"CUDA_VISIBLE_DEVICES")
+    return None if raw is None else raw.decode(errors = "replace").strip()
+
+
+# A run hiding every GPU must not open CUDA contexts; a CPU test reaching real CUDA init fails.
+_SESSION_HID_GPUS = os.name != "nt" and _c_cuda_mask() in ("", "-1")
+_cuda_init_state = {"cpu_test": False, "attempts": []}
+
+
+def _refuse_cuda_init_once_unhidden(torch):
+    c = getattr(torch, "_C", None)
+    real = getattr(c, "_cuda_init", None)
+    if real is None or getattr(real, "_studio_cpu_test_check", False):
+        return
+
+    def _cuda_init(*a, **k):
+        mask = _c_cuda_mask()
+        if _cuda_init_state["cpu_test"] and mask not in ("", "-1"):
+            import traceback
+            _cuda_init_state["attempts"].append(
+                (mask, "".join(traceback.format_stack(limit = 12)[:-1]))
+            )
+            raise RuntimeError("a CPU test initialised CUDA after unhiding the GPUs (refused)")
+        return real(*a, **k)
+
+    _cuda_init._studio_cpu_test_check = True
+    c._cuda_init = _cuda_init
+
+
+class _AfterTorchImport:
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
+        if name != "torch" or "torch" in sys.modules:
+            return None
+        sys.meta_path.remove(self)
+        spec = _ilu.find_spec("torch")
+        if spec is None or spec.loader is None:
+            return spec
+        exec_module = spec.loader.exec_module
+
+        def _exec(module):
+            exec_module(module)
+            _refuse_cuda_init_once_unhidden(module)
+
+        spec.loader.exec_module = _exec
+        return spec
+
+
+if _SESSION_HID_GPUS:
+    if "torch" in sys.modules:
+        _refuse_cuda_init_once_unhidden(sys.modules["torch"])
+    else:
+        sys.meta_path.insert(0, _AfterTorchImport())
+
+
+@pytest.fixture(autouse = True)
+def _no_cuda_context_from_a_cpu_test(request):
+    if not _SESSION_HID_GPUS or request.node.get_closest_marker("gpu") is not None:
+        yield
+        return
+    _cuda_init_state["cpu_test"], _cuda_init_state["attempts"] = True, []
+    try:
+        yield
+    finally:
+        _cuda_init_state["cpu_test"] = False
+    if _cuda_init_state["attempts"]:
+        mask, stack = _cuda_init_state["attempts"][0]
+        pytest.fail(
+            f"this CPU test initialised CUDA with CUDA_VISIBLE_DEVICES={mask!r} after the run had hidden "
+            f"every GPU; its next device call opens a context on each card it names. Fake the device query (torch.cuda, "
+            f"utils.hardware.nvidia.get_cuda_device_info) or mark the test gpu. First call:\n{stack}",
+            pytrace = False,
+        )
+
+
+@pytest.fixture(autouse = True)
+def _no_real_cuda_device_query(monkeypatch):
+    try:
+        from utils.hardware import nvidia
+    except Exception:
+        return
+    monkeypatch.setattr(
+        nvidia, "get_cuda_device_info", _cuda_device_info_from_the_test_torch, raising = False
+    )
+    monkeypatch.setattr(nvidia, "_CUDA_DEVICE_INFO_CACHE", {}, raising = False)
+
+
+@pytest.hookimpl(trylast = True)
+def pytest_collection_modifyitems(config, items):
+    """After xdist tags grouped tests; see tests/_shared/xdist_group_check.py."""
+    from xdist_group_check import check
+    check(config, items)
+
+
+@pytest.fixture(autouse = True)
+def _no_deleted_torch_config_entries():
+    """A test that leaves a dynamo / inductor config entry deleted errors at its own teardown; see
+    tests/_shared/torch_config_guard.py."""
+    from torch_config_guard import check_after_test, install_delete_recorder
+
+    install_delete_recorder()
+    yield
+    check_after_test()
+
+
+@pytest.fixture(autouse = True)
 def _zoo_without_gdn_decode_kernel(monkeypatch):
-    # Whether Qwen3.5 / Qwen3-Next ask for causal-conv1d depends on the installed unsloth_zoo; pin the
-    # older-zoo answer so results do not follow the host. Tests of the newer zoo patch it back.
+    # Pin the older-zoo causal-conv1d answer for Qwen3.5/Qwen3-Next so results ignore the host.
     ssm_runtime = sys.modules.get("utils.ssm_runtime")
     if ssm_runtime is None:
         try:
@@ -112,9 +396,69 @@ def _zoo_without_gdn_decode_kernel(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _sd_cpp_windows_rocm_ignores_the_host_dlls(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", "1")
+
+
+@pytest.fixture(autouse = True)
+def _cpu_test_host_is_not_a_cpu_only_studio(monkeypatch):
+    # The CPU-only GGUF rule would refuse mocked GPU-path loads here; tests of the rule delete this env.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+
+
+@pytest.fixture(autouse = True)
+def _linux_idle_card_limits(monkeypatch):
+    # Multi-GPU decision tables assume Linux idle limits; Windows/WSL-rule tests delete these.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "1024")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", "5")
+
+
+@pytest.fixture(autouse = True)
+def _no_real_codex_release_lookup(monkeypatch):
+    # The Codex catalog would ask npm for the latest CLI release; tests of that lookup delete this env.
+    monkeypatch.setenv("UNSLOTH_CODEX_CLIENT_VERSION", "0.172.0")
+
+
+@pytest.fixture(autouse = True)
 def _no_real_mxc_drive_aliases(monkeypatch):
     # Windows hosts would map real drive letters; MXC tests opt back in.
     monkeypatch.setenv("UNSLOTH_MXC_DRIVE_ALIAS", "0")
+
+
+@pytest.fixture(autouse = True)
+def _no_sdpa_align_wrapper_left_installed():
+    # _maybe_compile_transformer installs it for a compiled diffusion run; tests that drive it never reach the
+    # training loop's uninstall, and the wrapper's cache_key_tag suffix then leaks into every later test.
+    yield
+    sdpa_align = sys.modules.get("core.training.diffusion_sdpa_align")
+    if sdpa_align is not None and sdpa_align.installed():
+        sdpa_align.uninstall_sdpa_align_without_guard()
+
+
+@pytest.fixture(autouse = True)
+def _no_nvfp4_weight_quant_patch_left_installed():
+    # quantize_transformer installs it process-wide for an NVFP4 load. A test that drives the real quantize
+    # leaves torchao's NVFP4Tensor.to_nvfp4 rewritten to 4over6, so every later "torchao reference" in that
+    # worker is the patch itself and max6 parity fails against it.
+    yield
+    weight_quant = sys.modules.get("core.inference.diffusion_nvfp4_weight_quant")
+    if weight_quant is not None:
+        weight_quant.uninstall_nvfp4_weight_quant_patch()
+
+
+@pytest.fixture(autouse = True)
+def _forget_multigpu_card_names():
+    # probe_devices caches each ordinal's torch.cuda.get_device_name per process. A test that probes on the
+    # CPU runner caches "" for every card, and later tests that fake "Tesla T4" then see a primary and
+    # secondary of different models.
+    def _forget():
+        multigpu = sys.modules.get("core.inference.diffusion_multigpu")
+        if multigpu is not None:
+            multigpu._NAMES.clear()
+
+    _forget()
+    yield
+    _forget()
 
 
 @pytest.fixture(autouse = True)
@@ -124,6 +468,132 @@ def _forget_hub_unreachable_verdict():
         reach = sys.modules.get("core.inference.hub_reachability")
         if reach is not None:
             reach._UNREACHABLE.clear()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
+def _forget_hub_gguf_listings():
+    def _forget():
+        gguf = sys.modules.get("hub.utils.gguf")
+        if gguf is not None:
+            gguf._hub_listings.clear()
+            gguf._hub_rate_limited.clear()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
+def _forget_mcp_discovery_state():
+    # Discovery caches key on server id reused as s1 by tests; leftovers make later ones skip.
+    def _forget():
+        client = sys.modules.get("core.inference.mcp_client")
+        if client is not None:
+            client._tool_cache.clear()
+            client._probe_cooloff_until.clear()
+            if client._mcp_sessions:
+                try:
+                    client.close_mcp_sessions(all_accounts = True)
+                except AttributeError:
+                    # Stand-in sessions lack close(), so AttributeError here is expected.
+                    pass
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
+def _restore_diffusers_active_attention_backend():
+    # diffusers' ModelMixin.set_attention_backend also sets the process-wide active backend, which every
+    # processor without its own backend dispatches to: a test that set "_native_cudnn" left later CPU
+    # forwards with no SDPA kernel ("No viable backend for scaled_dot_product_attention").
+    dispatch = sys.modules.get("diffusers.models.attention_dispatch")
+    registry = getattr(dispatch, "_AttentionBackendRegistry", None)
+    before = getattr(registry, "_active_backend", None)
+    yield
+    if registry is None:
+        dispatch = sys.modules.get("diffusers.models.attention_dispatch")
+        registry = getattr(dispatch, "_AttentionBackendRegistry", None)
+        if registry is None:
+            return
+        try:  # first imported during this test: its default is the environment's, read at import
+            before = dispatch.AttentionBackendName(dispatch.DIFFUSERS_ATTN_BACKEND)
+        except Exception:
+            return
+    if getattr(registry, "_active_backend", None) != before:
+        registry._active_backend = before
+
+
+_DYNAMO_PROCESS_KNOBS = ("suppress_errors", "recompile_limit", "cache_size_limit")
+
+
+def _dynamo_own_knobs(cfg):
+    # Only the config's own entries. Reading an alias (cache_size_limit -> recompile_limit on torch 2.6+) runs
+    # importlib.import_module, which at teardown re-imported torch into tests that had taken it out of
+    # sys.modules and blocked imports ("_has_torch_function already has a docstring").
+    entries = getattr(cfg, "_config", None) or {}
+    return [
+        k
+        for k in _DYNAMO_PROCESS_KNOBS
+        if k in entries and getattr(entries[k], "alias", None) is None
+    ]
+
+
+@pytest.fixture(autouse = True)
+def _restore_dynamo_process_knobs():
+    # The DiT trainer's compile step sets dynamo's suppress_errors (and a 64 recompile limit) process-wide, so a
+    # later test on the same xdist worker that turns on fail_on_recompile_limit_hit died with "Dynamo configs
+    # suppress_error and fail_on_recompile_limit_hit can not both be active at the same time".
+    dynamo = sys.modules.get("torch._dynamo")
+    cfg = getattr(dynamo, "config", None)
+    before = {k: getattr(cfg, k) for k in _dynamo_own_knobs(cfg)} if cfg is not None else None
+    yield
+    if cfg is None:
+        dynamo = sys.modules.get("torch._dynamo")
+        cfg = getattr(dynamo, "config", None)
+        if cfg is None:
+            return
+        # first imported during this test: its defaults are the module's own
+        before = {}
+        for k in _dynamo_own_knobs(cfg):
+            default = cfg._config[k].default
+            if isinstance(default, (bool, int)):
+                before[k] = default
+    for k, v in before.items():
+        if getattr(cfg, k, v) != v:
+            setattr(cfg, k, v)
+
+
+@pytest.fixture(autouse = True)
+def _uninstall_sdpa_align_wrapper():
+    # The DiT trainer's compile step wraps inductor's SDPA layout constraint and appends its cache_key_tag; only the
+    # full run's finally takes it out. A test that called the compile step alone left both on the xdist worker, and
+    # test_diffusion_cache_tag_contexts.py then read "|unsloth_sdpa_align=unguarded;..." for its own tags.
+    yield
+    align = sys.modules.get("core.training.diffusion_sdpa_align")
+    if align is not None and align.installed():
+        align.uninstall_sdpa_align_without_guard()
+
+
+@pytest.fixture(autouse = True)
+def _forget_queued_media_requests():
+    def _forget():
+        video_routes = sys.modules.get("routes.video")
+        if video_routes is not None:
+            video_routes._VIDEO_QUEUE.clear()
+            video_routes._page_outcomes.clear()
+            video_routes._admitting.clear()
+        video_queue = sys.modules.get("core.inference.video_queue")
+        if video_queue is not None:
+            video_queue.reset()
+        batching = sys.modules.get("core.inference.image_request_batching")
+        if batching is not None:
+            batching._OPEN.clear()
 
     _forget()
     yield
@@ -169,6 +639,18 @@ def _forget_embedding_device_setting():
 
 
 @pytest.fixture(autouse = True)
+def _forget_stt_device_setting():
+    def _forget():
+        settings = sys.modules.get("utils.stt_device_settings")
+        if settings is not None:
+            settings.forget_cached_stt_device()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
 def _no_background_sandbox_probes(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DISABLE_SANDBOX_WARMUP", "1")
 
@@ -207,8 +689,7 @@ def _isolate_agent_skills(_skills_home_root, monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _contain_installer_venv_root(tmp_path_factory, monkeypatch):
-    """test_torchao_select runs install_python_stack in process, so it would rewrite this venv's
-    manifest."""
+    """Stops test_torchao_select's in-process install_python_stack rewriting the venv manifest."""
     for _up in _iso.parents:
         _shared = _up / "tests" / "_shared"
         if (_shared / "installer_venv_root.py").is_file():
@@ -307,6 +788,47 @@ def _isolate_studio_home(_studio_home_root, monkeypatch):
             monkeypatch.setattr(module, "_schema_ready", set())
 
 
+def _drain_sandbox_movers(timeout: float = 30.0) -> None:
+    import threading
+
+    from .thread_drain import join_when_started
+    for thread in threading.enumerate():
+        if thread.name == "sandbox-migrate" and not join_when_started(thread, timeout = timeout):
+            raise RuntimeError("a background sandbox migration did not finish within 30s")
+
+
+@pytest.fixture(autouse = True)
+def _no_sandbox_mover_outlives_its_test(monkeypatch):
+    # get_sandbox_workdir's background mover reads the legacy root from HOME when scheduled, so one
+    # left running moves the next test's legacy folder into the previous test's root; requesting
+    # monkeypatch drains it before HOME is restored, so no late mover reads the real home.
+    _drain_sandbox_movers()
+    yield
+    _drain_sandbox_movers()
+
+
+@pytest.fixture(autouse = True)
+def _no_crash_watchdog_outlives_its_test(monkeypatch):
+    # Every load arms the crash watchdog, and one left running replays a real load_model in a later test.
+    llama = sys.modules.get("core.inference.llama_cpp")
+    backend = getattr(llama, "LlamaCppBackend", None)
+    if backend is None:
+        yield
+        return
+    armed = []
+    start = backend._start_mtp_crash_watchdog
+
+    @functools.wraps(start)
+    def _tracked(self):
+        armed.append(self)
+        return start(self)
+
+    monkeypatch.setattr(backend, "_start_mtp_crash_watchdog", _tracked)
+    yield
+    for armed_backend in armed:
+        armed_backend._stop_mtp_crash_watchdog()
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",
@@ -370,8 +892,7 @@ def _isolate_xet_health_home(tmp_path_factory):
 
 @pytest.fixture(autouse = True)
 def _isolate_xet_health_state():
-    """Keep the persisted Xet health verdict out of the real HF home, or a stalled machine starts on
-    HTTP."""
+    """Keep the Xet health verdict out of the real HF home, or stalled machines start on HTTP."""
     # Load like the shim: a bare unsloth_zoo import raises on CPU-only hosts.
     from utils.hf_xet_fallback import _load_optional
 
@@ -428,18 +949,36 @@ def _forget_the_cached_owner_identity():
         lifetime._owner_identity = None
 
 
+_REAL_OS_NAME = os.name
+
+
 @pytest.fixture(autouse = True)
 def _isolate_wal_keepers():
-    """Close the WAL keepers a test opened, so a later test's assertion on _wal_keepers sees only
-    its own."""
-    from storage import studio_db
+    """Close WAL keepers a test opened, so later _wal_keepers assertions see only their own."""
+    from storage import rag_db, studio_db
 
     before = set(studio_db._wal_keepers)
     unsupported = set(studio_db._wal_unsupported)
+    rag_before = set(rag_db._wal_keepers)
+    rag_enabled = rag_db._wal_keepers_enabled
+    rag_db.start_wal_keepers()
     yield
-    for path in set(studio_db._wal_keepers) - before:
-        studio_db.close_wal_keeper_for(path)
-    studio_db._wal_unsupported.intersection_update(unsupported)
+    # Runs before monkeypatch undoes a faked os.name; a WindowsPath cannot be built here.
+    patched_os_name, os.name = os.name, _REAL_OS_NAME
+    try:
+        for path in set(studio_db._wal_keepers) - before:
+            studio_db.close_wal_keeper_for(path)
+        studio_db._wal_unsupported.intersection_update(unsupported)
+        for path in set(rag_db._wal_keepers) - rag_before:
+            rag_db.close_wal_keeper_for(path)
+        if rag_enabled:
+            rag_db.start_wal_keepers()
+        else:
+            rag_db.close_wal_keeper()
+        # Per-test homes: drop the reader so handles never pile up (and Windows can delete the folder).
+        studio_db.close_settings_readers()
+    finally:
+        os.name = patched_os_name
 
 
 @pytest.fixture(autouse = True)
@@ -495,17 +1034,134 @@ def _hf_cache_is_empty(_empty_hf_hub_cache, monkeypatch):
     monkeypatch.setattr(constants, "HF_HUB_CACHE", _empty_hf_hub_cache)
 
 
+_REAL_APPLE_METAL_BUDGET = None
+
+
 @pytest.fixture(autouse = True)
 def _no_live_metal_wired_ceiling(monkeypatch):
     """Keep Metal context verdicts off the host's live GPU memory."""
+    import inspect
+
     from core.inference.llama_cpp import LlamaCppBackend
 
+    global _REAL_APPLE_METAL_BUDGET
+    if _REAL_APPLE_METAL_BUDGET is None:
+        _REAL_APPLE_METAL_BUDGET = inspect.getattr_static(
+            LlamaCppBackend, "_apple_metal_memory_budget_bytes"
+        )
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_wired_ceiling_bytes", staticmethod(lambda: 0)
     )
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_wired_headroom_bytes", staticmethod(lambda: None)
     )
+    # On a Mac the real budget is non-zero, which sends every GGUF load down the Metal
+    # context-fit path and adds its "cannot size the KV cache" notice to loads that tests
+    # written against a CPU or CUDA host expect to be silent. Tests of the budget itself,
+    # or of the Metal path, set it explicitly or ask for real_apple_metal_budget.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
+    )
+
+
+@pytest.fixture
+def real_apple_metal_budget(monkeypatch):
+    """The real budget probe, for the tests of the probe itself."""
+    from core.inference.llama_cpp import LlamaCppBackend
+    monkeypatch.setattr(
+        LlamaCppBackend, "_apple_metal_memory_budget_bytes", _REAL_APPLE_METAL_BUDGET
+    )
+
+
+# Below the ephemeral range on Linux (32768+), macOS and Windows (49152+), one block per xdist worker.
+_ENGINE_PORT_BASE = 21000
+_ENGINE_PORT_SPAN = 10000
+_ENGINE_PORTS_PER_WORKER = 250
+_engine_port_counter = itertools.count()
+
+
+_engine_port_slots = {}
+
+
+def _engine_port_block(slot, worker_count):
+    """(first port, size); past 40 workers blocks shrink so each stays disjoint inside the span.
+    Without a controller slot a replacement gwN (N >= count) uses the span's spare blocks first."""
+    count = max(worker_count, 1)
+    size = min(_ENGINE_PORTS_PER_WORKER, _ENGINE_PORT_SPAN // count)
+    if size < 1:
+        raise RuntimeError(f"{count} xdist workers do not fit {_ENGINE_PORT_SPAN} engine ports")
+    return _ENGINE_PORT_BASE + (slot % (_ENGINE_PORT_SPAN // size)) * size, size
+
+
+@pytest.hookimpl(optionalhook = True)
+def pytest_configure_node(node):
+    """A replacement gets a new gwN, so hand it the lowest free slot, not one derived from N."""
+    taken = set(_engine_port_slots.values())
+    slot = next(i for i in itertools.count() if i not in taken)
+    _engine_port_slots[node.gateway.id] = slot
+    node.workerinput["engine_port_slot"] = slot
+
+
+@pytest.hookimpl(optionalhook = True)
+def pytest_testnodedown(node, error):
+    _engine_port_slots.pop(node.gateway.id, None)
+
+
+@pytest.fixture
+def engine_port_block():
+    return _engine_port_block
+
+
+@pytest.fixture
+def engine_port_slot_hooks(monkeypatch):
+    """The controller-side slot hooks, on an empty slot table."""
+    monkeypatch.setitem(globals(), "_engine_port_slots", {})
+    return pytest_configure_node, pytest_testnodedown
+
+
+@pytest.fixture(autouse = True)
+def _engine_ports_no_other_worker_can_take(monkeypatch, request):
+    """_free_port frees a port the engine binds later; bind(0) can take it and answer /health, so a
+    timed-out start reads ready; worker ports sit below the range bind(0) never hands out."""
+    module = sys.modules.get("core.inference.managed_engine")
+    if module is None:
+        return
+    import socket
+
+    count = os.environ.get("PYTEST_XDIST_WORKER_COUNT", "")
+    slot = getattr(request.config, "workerinput", {}).get("engine_port_slot")
+    if slot is None:
+        worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]
+        slot = int(worker) if worker.isdigit() else 0
+    base, size = _engine_port_block(slot, int(count) if count.isdigit() else 1)
+
+    def _worker_port(limit = None):
+        for _ in range(size):
+            port = base + next(_engine_port_counter) % size
+            with socket.socket() as sock:
+                try:
+                    sock.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+            return port
+        raise RuntimeError("no free engine port left in this worker's block")
+
+    _worker_port.__wrapped__ = module._free_port
+    monkeypatch.setattr(module, "_free_port", _worker_port)
+
+
+@pytest.fixture
+def real_engine_free_port(monkeypatch):
+    """The real allocator, for the tests of the allocator itself."""
+    from core.inference import managed_engine
+    monkeypatch.setattr(managed_engine, "_free_port", managed_engine._free_port.__wrapped__)
+
+
+@pytest.fixture(autouse = True)
+def _not_on_metal(monkeypatch):
+    """Keep co-residency verdicts off the host's device: on a Mac they take the Metal paths."""
+    from core.inference import gpu_residency
+    monkeypatch.setattr(gpu_residency, "_on_metal", lambda: False)
 
 
 @pytest.fixture(autouse = True)
@@ -519,11 +1175,15 @@ def _no_leftover_generation_account(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _assume_bare_metal(monkeypatch):
-    """Force the Metal paravirtual detector False: on a Mac or macOS runner, fixture state would
-    mismatch."""
+    """Force Metal paravirtual detector False; on macOS runners fixture state would mismatch."""
     from core.inference import llama_cpp
 
     monkeypatch.setattr(llama_cpp, "_metal_device_is_paravirtual", lambda: False)
+    monkeypatch.setattr(llama_cpp, "_metal_device_looks_paravirtual_quick", lambda: False)
+    # A test that hides MLX and torch must not reach the host's real Metal device instead.
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_metal_framework_working_set_bytes", lambda: 0)
     # The route rebinds the detector as a module global, so patching llama_cpp alone is not enough.
     try:
         from routes import inference as routes_inference
@@ -728,8 +1388,7 @@ def _outbound_network_guard():
 
         patch.setattr(hf_http, "time", _NoBackoffClock())
 
-    # A configured proxy would be dialled instead of the test server, so bypass it via NO_PROXY.
-    # Bypass, not allow, so the proxy cannot carry Hub traffic. Session scope for session fixtures.
+    # Bypass, not allow, the configured proxy via NO_PROXY so it cannot carry Hub traffic.
     if any(os.environ.get(name) for name in _PROXY_ENV_VARS):
         combined = no_proxy_with_test_servers(
             os.environ.get("NO_PROXY"), os.environ.get("no_proxy")
@@ -789,6 +1448,12 @@ def _hub_reachable_without_probing(monkeypatch):
     )
 
 
+@pytest.fixture(autouse = True)
+def _no_hub_mirror_probe(monkeypatch):
+    """Saving a mirror endpoint would start a background probe; test_hub_mirror_probe.py turns it back on."""
+    monkeypatch.setenv("UNSLOTH_STUDIO_HUB_PROBE", "0")
+
+
 @pytest.fixture(scope = "session")
 def studio_server(request):
     """Yields (base_url, api_key): UNSLOTH_E2E_BASE_URL if set, else a managed server started lazily."""
@@ -837,19 +1502,22 @@ def api_key(studio_server):
 
 
 @pytest.fixture(scope = "session")
-def linkable_temp_base(tmp_path_factory):
+def linkable_temp_base():
     """Scratch under the home dir: macOS temp paths under /private/var are denied as system dirs."""
-    basetemp = tmp_path_factory.getbasetemp()
     root = Path.home() / ".unsloth-test-tmp"
-    base = root / basetemp.name
-    base.mkdir(parents = True, exist_ok = True)
-    for stale in root.iterdir():
-        if stale.name != basetemp.name and not (basetemp.parent / stale.name).exists():
-            shutil.rmtree(stale, ignore_errors = True)
+    root.mkdir(parents = True, exist_ok = True)
+    # Concurrent pytest sessions (and interrupted runs) must never share cleanup ownership.
+    base = Path(tempfile.mkdtemp(prefix = "session-", dir = root))
     try:
         yield base
     finally:
         shutil.rmtree(base, ignore_errors = True)
+
+
+@pytest.fixture
+def linkable_tmp_path(linkable_temp_base):
+    """An isolated directory accepted by the real local-folder validators on every OS."""
+    return Path(tempfile.mkdtemp(prefix = "workspace-", dir = linkable_temp_base))
 
 
 @pytest.fixture
@@ -865,14 +1533,24 @@ def rag_home(tmp_path, monkeypatch, linkable_temp_base):
         root.mkdir(parents = True, exist_ok = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(root))
     monkeypatch.setattr(rag_db, "_schema_ready", set())
-    return root
+    yield root
+    from core.rag import vec_cache
+
+    # A background build still holding the db would block its removal on Windows.
+    vec_cache.drain()
+    vec_cache.clear()
 
 
 @pytest.fixture
 def rag_conn(rag_home):
     """A fresh RAG connection bound to the isolated ``rag_home`` database."""
+    import sqlite3
+
     from storage import rag_db
 
+    # Skip if sqlite3 cannot load extensions (macos-15); other sqlite-vec failures still error.
+    if not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"):
+        pytest.skip("sqlite-vec cannot be loaded by this Python's sqlite3")
     conn = rag_db.get_connection()
     try:
         yield conn
@@ -977,8 +1655,16 @@ def healthy_diffusers(monkeypatch):
                 return object
             raise AttributeError(name)
 
+    from core.inference import diffusion_families as _df
+
+    # A present class below its floor is refused, so a healthy stand-in must also clear every floor.
+    version = str(getattr(_real, "__version__", "0.39.0"))
+    for floor in _df._PIPELINE_MIN_DIFFUSERS.values():
+        if not _df._installed_at_least(version, floor):
+            version = floor
+
     proxy = _AnyPipeline("diffusers")
-    proxy.__version__ = str(getattr(_real, "__version__", "0.39.0"))
+    proxy.__version__ = version
     for attr in ("__path__", "__file__", "__spec__", "__loader__"):
         if _real is not None and hasattr(_real, attr):
             setattr(proxy, attr, getattr(_real, attr))
@@ -1005,8 +1691,7 @@ def real_prequant_safe_globals(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _no_carried_over_hardware_measurements():
-    """Clear the torch build and GPU inventory caches per test, since their 60 second TTL outlives a
-    test."""
+    """Clear torch build and GPU inventory caches per test; their 60s TTL outlives a test."""
     from utils.hardware import hardware as _hw
 
     def _clear():
@@ -1045,8 +1730,7 @@ def _process_shutdown_latch_is_clear():
 
 @pytest.fixture(autouse = True)
 def _no_leaked_inventory_handles():
-    """Empty the per-request handle table per test: its ContextVar is never reset, so handles leak
-    onward."""
+    """Empty the handle table per test; its ContextVar is never reset, so handles leak onward."""
     try:
         from hub.utils import host_paths
     except Exception:  # optional deps absent on some CI legs
@@ -1170,3 +1854,12 @@ def _kernel_lock_dir(tmp_path_factory):
 def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
     # Tests never take (or create) the environment's real kernel install locks.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", _kernel_lock_dir)
+
+
+@pytest.fixture(autouse = True)
+def _fresh_remote_image_cache(monkeypatch):
+    # Each test owns its fetch stub, so a URL another test fetched must not answer from cache.
+    route = sys.modules.get("routes.inference")
+    if route is not None and hasattr(route, "_REMOTE_IMAGE_CACHE"):
+        monkeypatch.setattr(route, "_REMOTE_IMAGE_CACHE", collections.OrderedDict())
+        monkeypatch.setattr(route, "_remote_image_cache_chars", 0)

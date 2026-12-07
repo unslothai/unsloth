@@ -7,6 +7,7 @@ import {
   isOllamaModelId,
   modelIdsMatch,
   publicModelId,
+  withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 import type {
   LoraModelOption,
@@ -80,7 +81,7 @@ export function chatModelLoadedTarget(
   loadedModels: readonly LoadedChatModelSlot[],
 ): ChatModelSwitchTarget | null {
   for (const slot of loadedModels) {
-    const checkpoint = slot.checkpoint ?? slot.id;
+    const checkpoint = withoutNamedQuant(slot.checkpoint ?? slot.id, slot.quant);
     // undefined = the slot's quant is still being looked up: wait for it rather than guess.
     if (
       slot.quant === undefined ||
@@ -104,6 +105,19 @@ export function chatModelLoadedTarget(
   return null;
 }
 
+export function chatModelAutoSwitchTarget(
+  createdModel: ChatModelSwitchTarget,
+  loadedModels: readonly LoadedChatModelSlot[],
+  selectableModelIds: ReadonlySet<string>,
+): ChatModelSwitchTarget | null {
+  if (isExternalModelId(createdModel.modelId)) {
+    return selectableModelIds.has(createdModel.modelId)
+      ? { modelId: createdModel.modelId, ggufVariant: null }
+      : null;
+  }
+  return chatModelLoadedTarget(createdModel, loadedModels);
+}
+
 export type ChatModelAutoSwitch = { threadId?: string; settled: boolean };
 
 /** Settles once the open chat is on its model, so a later pick inside it is never undone. */
@@ -113,6 +127,7 @@ export function stepChatModelAutoSwitch(
     threadId: string | undefined;
     active: boolean;
     resident: boolean;
+    writePending: boolean;
     loadedTarget: ChatModelSwitchTarget | null;
     modelLoading: boolean;
   },
@@ -128,7 +143,9 @@ export function stepChatModelAutoSwitch(
     return { state, switchTo: null };
   }
   if (input.resident) {
-    return { state: { ...state, settled: true }, switchTo: null };
+    return input.writePending
+      ? { state, switchTo: null }
+      : { state: { ...state, settled: true }, switchTo: null };
   }
   if (!input.loadedTarget) {
     return { state, switchTo: null };
@@ -223,8 +240,7 @@ export function createChatModelHistoryReader(
       }
       emit(chatModelSwitchTargetFromThread(thread));
     },
-    // Every history event for this thread lands here, renames and archives included, so the model is
-    // compared before a new object is handed to the caller.
+    // Renames and archives land here too, so compare the model before emitting.
     applyUpdate(thread: ChatModelThreadSnapshot): void {
       if (disposed || thread.id !== threadId) {
         return;
@@ -247,12 +263,9 @@ export function createChatModelHistoryReader(
   };
 }
 
-/** The picker metadata a "Switch back" has to carry, or undefined when the id needs none. A local
- *  or fine-tuned row is in neither `/api/models/list` nor the external ids, so with no metadata
- *  `isGguf` resolves false and the /load request drops the llama.cpp flags. A Hub repo resolves
- *  itself, and a synthesized `source: "hub"` would only route an on-disk model into the download
- *  manager, so just the variant travels. The remembered config stays off both branches:
- *  `stageOrLoad` already falls back to `rememberedConfigFor`. */
+/** Picker metadata a Switch back must carry, or undefined. Local/fine-tuned rows are in no list,
+ *  so without it isGguf resolves false and /load drops the llama.cpp flags. Hub repos need only
+ *  the variant. */
 export function chatModelSwitchMeta(
   target: ChatModelSwitchTarget,
   loraModels: readonly LoraModelOption[],
@@ -266,12 +279,14 @@ export function chatModelSwitchMeta(
   const isLocal = row.source === "local";
   return {
     source: isLocal ? "local" : row.source === "exported" ? "exported" : "lora",
-    // local folders and merged or gguf exports are not adapters.
     isLora:
-      !isLocal && row.exportType !== "merged" && row.exportType !== "gguf",
-    // every row here is already on disk.
+      !isLocal &&
+      !row.ggufBase &&
+      row.exportType !== "merged" &&
+      row.exportType !== "gguf",
     isDownloaded: true,
-    isGguf: row.isDirectGguf === true || Boolean(ggufVariant),
+    isGguf:
+      row.isDirectGguf === true || Boolean(row.ggufBase) || Boolean(ggufVariant),
     ...(ggufVariant ? { ggufVariant } : {}),
   };
 }

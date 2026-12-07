@@ -15,6 +15,7 @@ export {
   LLAMA_BACKENDS,
   isLlamaBackend,
   llamaBackendSelectionNeedsApply,
+  llamaBackendUnavailableKey,
   visibleLlamaBackendOptions,
 } from "./llama-backend-payload";
 export type {
@@ -23,19 +24,24 @@ export type {
   LlamaBackendOption,
   LlamaBackendStatus,
   LlamaBackendSwitchStarted,
+  LlamaBackendUnavailableKey,
   LlamaEffectiveBackend,
 } from "./llama-backend-payload";
 
-/**
- * Always refetches: the payload describes the install on disk and an in-flight
- * job, both of which change under it.
- */
+/** Always refetches; with forceRefresh, maxAgeSeconds allows a server resolve at most that old. */
 export async function loadLlamaBackendStatus(
   forceRefresh = false,
+  maxAgeSeconds?: number,
 ): Promise<LlamaBackendStatus> {
-  const res = await authFetch(
-    `/api/llama/backend${forceRefresh ? "?force_refresh=true" : ""}`,
-  );
+  const query = new URLSearchParams();
+  if (forceRefresh) {
+    query.set("force_refresh", "true");
+    if (maxAgeSeconds !== undefined) {
+      query.set("max_age_seconds", String(maxAgeSeconds));
+    }
+  }
+  const qs = query.toString();
+  const res = await authFetch(`/api/llama/backend${qs ? `?${qs}` : ""}`);
   if (!res.ok) {
     throw new Error(
       await readFastApiError(res, "Failed to load llama.cpp backend status"),
@@ -44,7 +50,7 @@ export async function loadLlamaBackendStatus(
   return parseLlamaBackendStatus(await res.json());
 }
 
-/** Start the switch. Progress arrives through loadLlamaBackendStatus().job. */
+/** Progress arrives through loadLlamaBackendStatus().job. */
 export async function switchLlamaBackend(
   backend: LlamaBackend,
 ): Promise<LlamaBackendSwitchStarted> {

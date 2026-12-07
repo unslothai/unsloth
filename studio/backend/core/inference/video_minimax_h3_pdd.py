@@ -1,21 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 PDD (parallel decoding distillation) checkpoints: the stacked output-head bank.
-
-A PDD ``with_heads`` file stores ``pdd_steps`` (32) video and audio output heads stacked along the rows of
-``final_layer.video_out`` / ``final_layer.audio_out`` (``[32 * 96, 5376]`` and ``[32 * 32, 5376]``): head 0 is a full
-head and every later head is an offset from it. One sampler step from ``sigma`` to ``sigma_next`` covers a contiguous
-run of fine intervals on the unshifted grid, and consumes head 0 plus the dt-weighted mean of the offsets it spans.
-This matches ComfyUI's PDD head selection (``FinalLayer.forward`` / ``_pdd_head``) term for term.
-
-Graph safety: the ``(sigma, sigma_next)`` pair is a device tensor on each bank (``pdd_state``), rewritten in place by
-a forward pre-hook on the denoiser before every call, and the head selection is pure tensor math on it. Nothing about
-the step is a Python constant, so a CUDA graph replays it with new sigmas and torch.compile never specializes on it.
-
-A ``without_heads`` bake keeps the plain single heads and needs an external head bank applied by a custom node, which
-Studio does not have, so it is refused rather than run as a plain trunk (that renders wrong output with no error).
-"""
+"""32 heads; step = head 0 + dt-weighted offset mean; device sigma pair rewritten by pre-hook so
+CUDA graphs/torch.compile never specialize; Arc keeps float64 on host; without_heads refused."""
 
 from __future__ import annotations
 
@@ -75,8 +62,7 @@ def h3_pdd_heads_from_header(
     audio_dim: Optional[int] = None,
     filename: Optional[str] = None,
 ) -> int:
-    """Heads per stream of a ComfyUI-layout H3 file (1 for a plain denoiser). Raises ``ValueError`` for a PDD file
-    Studio cannot run correctly: a trunk without its bank, or a bank whose shapes disagree."""
+    """Heads per stream (1 if plain); ValueError on a PDD trunk without its bank or bad shapes."""
     name = os.path.basename(str(filename or "")) or "this checkpoint"
     metadata = header.get("__metadata__") or {}
     video = header.get(VIDEO_HEAD_KEY) or {}
@@ -121,15 +107,35 @@ def h3_pdd_heads_in_file(
 
 # ── the head-bank math (shared by every bank and by the tests' oracle comparisons) ──
 
+_FP64_BY_DEVICE: dict = {}
+
+
+def device_has_fp64(device: Any) -> bool:
+    """CPU/CUDA/ROCm yes, XPU per has_fp64 (Arc raises without it), MPS no; unknown is no."""
+    kind = getattr(device, "type", None)
+    if kind is None:
+        import torch
+        device = torch.device(device)
+        kind = device.type
+    if kind in ("cpu", "cuda", "meta"):
+        return True
+    key = (kind, getattr(device, "index", None))
+    known = _FP64_BY_DEVICE.get(key)
+    if known is None:
+        known = False
+        if kind == "xpu":
+            try:
+                import torch
+                index = key[1] if key[1] is not None else torch.xpu.current_device()
+                known = bool(torch.xpu.get_device_properties(index).has_fp64)
+            except Exception:  # noqa: BLE001
+                known = False
+        _FP64_BY_DEVICE[key] = known
+    return known
+
 
 def pdd_head_weights(state: Any, heads: int) -> Any:
-    """Per-head blend weights ``(heads,)`` float64 for one step, from ``state = [sigma, sigma_next, select_shift,
-    stream_shift]`` (float64). Head 0 gets 0 here: it is always added whole.
-
-    ComfyUI: ``start, stop = round((1 - unshift(sigma)) * n), round((1 - unshift(sigma_next)) * n)`` with the unshift
-    in float32 (the sampler's sigma dtype), ``start = min(start, n - 1)``, ``stop = max(stop, start + 1)``, then
-    ``dt`` of the stream's shifted ``n``-interval grid over ``[start, stop)`` normalised to sum 1, applied to heads
-    ``max(start, 1) .. stop - 1``. Same here, as masks instead of slices so no index ever reaches the host."""
+    """Per-head float64 masks (heads,), unshift in float32; head 0 gets 0, always added whole."""
     import torch
 
     sig = state[0:2].to(torch.float32)
@@ -175,17 +181,14 @@ def _bank_class():
                 torch.empty(self.heads * self.out_features, self.in_features, dtype = dtype)
             )
             self.bias = nn.Parameter(torch.empty(self.heads * self.out_features, dtype = dtype))
-            # [sigma, sigma_next, select (video) shift, this stream's shift], float64. A plain tensor attribute, not a
-            # buffer: a module-wide .to(bfloat16) must not round the sigmas, and offload must not move it.
+            # float64 state; not a buffer: .to(bfloat16) and offload cannot round or move it.
             self.pdd_state = torch.tensor([1.0, 0.0, 12.0, 12.0], dtype = torch.float64)
 
         def extra_repr(self) -> str:
             return f"in_features={self.in_features}, out_features={self.out_features}, heads={self.heads}"
 
         def _own_state(self, device: Any = None) -> Any:
-            """``pdd_state`` as a normal (non-inference) tensor on ``device``. The first render moves it to the
-            GPU inside the pipeline's inference_mode; a tensor made there is an inference tensor, and the next
-            render's set_shifts (outside inference_mode) could not write it."""
+            """Non-inference pdd_state on device: inference tensors break later set_shifts."""
             state = self.pdd_state
             if state.is_inference() or (device is not None and state.device != device):
                 with torch.inference_mode(False):
@@ -203,9 +206,15 @@ def _bank_class():
 
         def forward(self, hidden_states: Any) -> Any:
             state = self.pdd_state
-            if state.device != hidden_states.device:
-                state = state.to(hidden_states.device)
-            w = pdd_head_weights(state, self.heads).to(hidden_states.dtype)
+            device = hidden_states.device
+            if device_has_fp64(device):
+                if state.device != device:
+                    state = state.to(device)
+                w = pdd_head_weights(state, self.heads).to(hidden_states.dtype)
+            else:
+                if state.device.type != "cpu":
+                    state = state.cpu()
+                w = pdd_head_weights(state, self.heads).to(hidden_states.dtype).to(device)
             weight = self.weight.to(hidden_states.dtype)
             bias = self.bias.to(hidden_states.dtype)
             rows = weight.view(self.heads, self.out_features, self.in_features)
@@ -239,9 +248,8 @@ _SIGMA_POSITIONS = (3, 4, 7)
 def h3_pdd_sigma_pair(
     timestep: Any, timestep_indices: Any, video_indices: Any, sample_sigmas: Any
 ) -> Any:
-    """``[sigma, sigma_next]`` float64 on the device, without a host sync. ``sigma`` is the generated video rows'
-    sigma (conditioning rows sit at a larger t, so it is the largest video-row sigma), clamped like ComfyUI's; the
-    next one is the schedule entry after the nearest, the last entry for the last step (sigma 0)."""
+    """[sigma, sigma_next] float64 on device (host if no float64), no host sync; sigma: the largest
+    video-row sigma, clamped as ComfyUI; sigma_next is the next entry (last on last step)."""
     import torch
 
     rows = timestep_indices.index_select(0, video_indices.reshape(-1).to(timestep_indices.device))
@@ -250,7 +258,10 @@ def h3_pdd_sigma_pair(
     sigmas = sample_sigmas.reshape(-1).to(device = sigma.device, dtype = torch.float32)
     i = (sigmas - sigma).abs().argmin()
     nxt = sigmas.index_select(0, (i + 1).clamp(max = sigmas.shape[0] - 1).reshape(1))[0]
-    return torch.stack([sigma, nxt]).to(torch.float64)
+    pair = torch.stack([sigma, nxt])
+    if not device_has_fp64(pair.device):
+        pair = pair.cpu()
+    return pair.to(torch.float64)
 
 
 class _Schedule:
@@ -308,7 +319,6 @@ def install_h3_pdd_heads(model: Any, heads: int) -> bool:
 
 
 def h3_pdd_heads(module: Any) -> int:
-    """Heads per stream of an installed bank, 0 otherwise."""
     try:
         return int((getattr(module, "__dict__", None) or {}).get(HEADS_ATTR) or 0)
     except (TypeError, ValueError):
@@ -353,8 +363,6 @@ def pipe_h3_pdd_heads(pipe: Any) -> int:
 def bind_h3_pdd_render(
     pipe: Any, video_shift: Optional[float], audio_shift: Optional[float]
 ) -> int:
-    """Bind every PDD denoiser of an H3 pipeline to its video scheduler for this render; returns the head count
-    (0: no PDD denoiser, nothing changed)."""
     scheduler = getattr(pipe, "scheduler", None)
     heads = 0
     for module in _components(pipe):
@@ -364,6 +372,5 @@ def bind_h3_pdd_render(
 
 
 def h3_pdd_num_inference_steps(steps: int) -> int:
-    """The MiniMax-H3 scheduler's grid size for ``steps`` model evaluations: its grid holds the terminal 0
-    (``linspace(1, 0, n)``), so ComfyUI's 8-step simple schedule (``1, 7/8, ..., 1/8, 0`` before the shift) is 9."""
+    """Grid holds terminal 0 (linspace(1, 0, n)): steps + 1 points, e.g. 8 steps gives 9."""
     return int(steps) + 1

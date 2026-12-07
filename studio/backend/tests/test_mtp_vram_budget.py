@@ -23,8 +23,7 @@ sys.modules.setdefault("loggers", _loggers_stub)
 
 sys.modules.setdefault("structlog", _types.ModuleType("structlog"))
 
-# Only stub httpx when missing; a stub shadows names huggingface_hub.errors imports
-# and leaks via sys.modules for the whole session.
+# Only stub httpx if missing: a stub shadows huggingface_hub.errors and leaks via sys.modules.
 try:
     import httpx as _httpx_real  # noqa: F401
 except ImportError:
@@ -165,9 +164,10 @@ class TestEmbeddedDraftKv:
         assert unified == 5120 * bytes_per_cell
         assert separate == 5376 * bytes_per_cell
 
-    def test_embedded_draft_kv_floored_at_f16(self):
+    def test_embedded_draft_kv_floored_at_f16_on_vulkan(self):
         # Single-layer head: quantized draft KV fits less than f16 (llama.cpp#24102), so floor at f16.
         b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: True
         f16 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
         q8 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q8_0", draft_cache_type_v = "q8_0")
         q4 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0")
@@ -175,14 +175,30 @@ class TestEmbeddedDraftKv:
         assert q8 == f16 and q4 == f16
         assert f32 == pytest.approx(f16 * 2.0)
 
-    def test_draft_kv_split_axes_no_under_reserve(self):
+    def test_quantized_embedded_draft_kv_adds_dequant_off_vulkan(self):
+        # CUDA / HIP: a quantized head cache grows draft compute by about an f16 KV (A100 q4_0: +896 MiB).
         b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: False
+        f16 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
+        q4 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0")
+        f32 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f32", draft_cache_type_v = "f32")
+        q4_only = b._nextn_kv_bytes(65536, _kv_bytes_per_elem("q4_0"), _kv_bytes_per_elem("q4_0"))
+        assert q4 == f16 + q4_only and f16 < q4 < 2 * f16
+        assert f32 == pytest.approx(f16 * 2.0)
+
+    @pytest.mark.parametrize("vulkan", [True, False])
+    def test_draft_kv_split_axes_no_under_reserve(self, vulkan):
+        b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: vulkan
         both_q4 = b._mtp_draft_kv_bytes(
             131072, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0"
         )
         k_only = b._mtp_draft_kv_bytes(131072, draft_cache_type_k = "q4_0")
         both_f16 = b._mtp_draft_kv_bytes(131072, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
-        assert both_q4 == k_only == both_f16
+        if vulkan:
+            assert both_q4 == k_only == both_f16
+        else:
+            assert both_f16 < both_q4 < k_only < 2 * both_f16
 
     def test_flash_attn_off_uses_model_wide_v_width(self):
         b = _make_backend(n_layers = 2)
@@ -972,15 +988,19 @@ class TestExtraArgsMtpDetection:
 
     def test_load_model_clears_inherited_split_mode_on_layer(self):
         compact = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
-        assert 'env.get("LLAMA_ARG_SPLIT_MODE")' in compact
-        assert '_inherited_sm!="layer"' in compact
-        assert 'env.pop("LLAMA_ARG_SPLIT_MODE",None)' in compact
-        assert 'env.pop("LLAMA_ARG_TENSOR_SPLIT",None)' in compact
+        assert "self._reconcile_split_mode_env(env,tensor_parallel=tensor_parallel)" in compact
+        for sm in ("none", "row", "tensor", " Row "):
+            env = {"LLAMA_ARG_SPLIT_MODE": sm, "LLAMA_ARG_TENSOR_SPLIT": "1,1", "X": "1"}
+            LlamaCppBackend._reconcile_split_mode_env(env, tensor_parallel = False)
+            assert env == {"X": "1"}, sm
+        env = {"LLAMA_ARG_SPLIT_MODE": "layer", "LLAMA_ARG_TENSOR_SPLIT": "1,1"}
+        LlamaCppBackend._reconcile_split_mode_env(env, tensor_parallel = False)
+        assert env == {"LLAMA_ARG_SPLIT_MODE": "layer", "LLAMA_ARG_TENSOR_SPLIT": "1,1"}
 
     def test_load_model_clears_tensor_split_env_in_tensor_mode(self):
-        src = inspect.getsource(LlamaCppBackend.load_model)
-        compact = "".join(src.split())
-        assert compact.count('env.pop("LLAMA_ARG_TENSOR_SPLIT",None)') >= 2
+        env = {"LLAMA_ARG_SPLIT_MODE": "tensor", "LLAMA_ARG_TENSOR_SPLIT": "1,1"}
+        LlamaCppBackend._reconcile_split_mode_env(env, tensor_parallel = True)
+        assert env == {"LLAMA_ARG_SPLIT_MODE": "tensor"}
 
     def test_load_model_layer_compute_buffer_fallback(self):
         compact = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
@@ -1003,8 +1023,7 @@ class TestExtraArgsMtpDetection:
 
 
 def test_qwen36_class_regression_picks_lower_ctx_with_mtp():
-    """A 24 GB card that auto-picks a high context without MTP must pick a
-    strictly lower one once the MTP draft reserve is accounted for."""
+    """A 24 GB card with MTP must auto-pick a strictly lower context than without it."""
     b = _make_backend()
     b._can_estimate_kv = lambda: True
     b._estimate_kv_cache_bytes = lambda n, _t = None, **_k: 0 if n <= 0 else int(n * 66_000)
@@ -1033,8 +1052,7 @@ class TestUnemittableCacheTypeFallsBackToTheEnvBudget:
 
     @staticmethod
     def _budget_type(cache_type_kv, env):
-        """The cache type load_model resolves for the reserve, via the same
-        precedence chain: extras, then the field, then a heavier inherited env."""
+        """Extras, then the field, then a heavier inherited env decide the reserved cache type."""
         from core.inference.llama_cpp import (
             _VALID_CACHE_TYPES,
             _env_main_cache_type_for_budget,
@@ -1048,15 +1066,13 @@ class TestUnemittableCacheTypeFallsBackToTheEnvBudget:
         return resolved
 
     def test_an_unknown_type_does_not_shadow_a_heavier_inherited_env(self):
-        """q3_K is not emittable, so the child really runs the inherited f32.
-        Budgeting "q3_K" prices it at _kv_bytes_per_elem's 2.0 unknown default --
-        a clean 2x under-reservation, in the one mode with no --fit valve."""
+        """q3_K is not emittable, so the child runs inherited f32; budgeting q3_K prices it at the
+        2.0 unknown default of _kv_bytes_per_elem, a 2x under-reservation with no --fit valve."""
         env = {"LLAMA_ARG_CACHE_TYPE_K": "f32", "LLAMA_ARG_CACHE_TYPE_V": "f32"}
         assert self._budget_type("q3_K", env) == "f32"
 
     def test_an_emittable_type_still_wins_over_the_env(self):
-        """q8_0 IS emitted, so it overrides the env on both axes and must be what
-        the budget prices -- the whole point of #8939."""
+        """Emitted q8_0 overrides the env on both axes, so the budget must price it (#8939)."""
         env = {"LLAMA_ARG_CACHE_TYPE_K": "f32", "LLAMA_ARG_CACHE_TYPE_V": "f32"}
         assert self._budget_type("q8_0", env) == "q8_0"
 
@@ -1064,8 +1080,7 @@ class TestUnemittableCacheTypeFallsBackToTheEnvBudget:
         assert self._budget_type("q3_K", {}) is None
 
     def test_the_loader_applies_the_guard_before_the_env_adoption(self):
-        """Source-pinned: the order is what makes it work. Adopting the env first
-        would leave the unemittable string in place."""
+        """Source-pinned: the guard must precede env adoption, or the unemittable string stays."""
         load = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
         guard = load.find("notin_VALID_CACHE_TYPES")
         adopt = load.find("cache_type_kv=_env_main_cache_type_for_budget()")
@@ -1084,15 +1099,13 @@ class TestAnUnsetInheritedCacheAxisIsStillF16:
 
     @pytest.mark.parametrize("var", ["LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"])
     def test_one_quantized_axis_alone_does_not_adopt_a_lighter_scalar(self, var):
-        """The effective pair is (q4_0, f16) either way round, whose heavier axis
-        is f16 -- the f16 default reserve, which is already conservative."""
+        """Either order gives (q4_0, f16), whose heavier axis f16 is already conservative."""
         assert self._budget({var: "q4_0"}) is None
         assert self._budget({var: "q8_0"}) is None
 
     @pytest.mark.parametrize("var", ["LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"])
     def test_one_heavier_axis_alone_is_still_adopted(self, var):
-        """f32 on one axis is heavier than the f16 default on the other, so it
-        must still be budgeted -- the case the helper exists for."""
+        """f32 on one axis outweighs the f16 default on the other, so it must be budgeted."""
         assert self._budget({var: "f32"}) == "f32"
 
     def test_both_axes_quantized_is_adopted(self):
@@ -1122,10 +1135,101 @@ class TestAnUnsetInheritedCacheAxisIsStillF16:
         assert self._budget({"LLAMA_ARG_CACHE_TYPE_K": "f16"}) is None
 
     def test_the_under_reservation_it_prevents(self):
-        """On an arch with key_length > value_length the swap lands the cheap type
-        on the LARGER tensor. Driven through the real estimator."""
+        """When key_length > value_length, the swap puts the cheap type on the larger tensor."""
         from core.inference.llama_cpp import _effective_main_cache_types
 
         env = {"LLAMA_ARG_CACHE_TYPE_V": "q4_0"}
         assert _effective_main_cache_types(None, env) == ("f16", "q4_0")
         assert self._budget(env) is None
+
+
+def _qwen4_35b_a3b_backend():
+    """Qwen4-35B-A3B UD-Q4_K_XL header dims (GR33N, 2026-12-04)."""
+    b = _make_backend(n_kv_heads = 2, n_heads = 16, embedding_length = 2048, n_layers = 41)
+    b._architecture = "qwen4exp"
+    b._context_length = 1048576
+    b._ssm_inner_size = 4096
+    b._ssm_state_size = 128
+    b._ssm_group_count = 16
+    b._ssm_conv_kernel = 4
+    b._ssm_time_step_rank = 32
+    b._vocab_size = 248320
+    # Every fourth layer and the NextN block keep a ratio-4 compressed index cache.
+    b._compress_ratios = [0, 0, 0, 4] * 10 + [4]
+    b._indexer_key_length = 128
+    return b
+
+
+def _pin_build(monkeypatch, build):
+    monkeypatch.setattr(
+        LlamaCppBackend, "probe_build_number", classmethod(lambda cls, binary = None: build)
+    )
+
+
+class TestGdnReplayRollbackCopies:
+    # llama-server b12969 Vulkan, R9700, -c 104192 --parallel 1 -fa on, draft-mtp n_max 2:
+    # target "RS buffer size = 68.13 MiB (1 cells, 40 layers, 1 seqs 2 rs_seq replay)",
+    # "R (f32): 5.62 MiB, S (f32): 62.13 MiB",
+    # draft context "KV buffer size = 203.50 MiB" + "50.88 MiB" and no recurrent state.
+
+    def test_replay_build_reserves_no_rollback_copies(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        assert b._target_keeps_rollback_copies() is False
+
+    @pytest.mark.parametrize("build", [12675, None])
+    def test_pre_replay_or_unknown_build_keeps_copies(self, monkeypatch, build):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, build)
+        assert b._target_keeps_rollback_copies() is True
+
+    def test_non_gdn_recurrent_target_keeps_copies(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        b._architecture = "nemotron_h_moe"
+        _pin_build(monkeypatch, 12969)
+        assert b._target_keeps_rollback_copies() is True
+
+    def test_replay_build_trades_rollback_copies_for_pending_columns(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        state = b._rollback_state_bytes(1)
+        kw = dict(spec_draft_n_max = 2, n_ubatch = 512, flash_attn = True)
+        _pin_build(monkeypatch, 12675)
+        kept = {n: b._estimate_mtp_overhead_bytes(104192, n_parallel = n, **kw) for n in (1, 4)}
+        _pin_build(monkeypatch, 12969)
+        for slots in (1, 4):
+            replay = b._estimate_mtp_overhead_bytes(104192, n_parallel = slots, **kw)
+            pending = b._rs_replay_pending_bytes(slots, 2)
+            assert kept[slots] - replay == 2 * slots * state - pending
+        # 30 layers x 3 pending x f32: conv 8192 (R 5.62 vs 2.81 MiB), k 2048 + v 4096 + gate/beta 64 (S 62.13 vs 60).
+        assert b._rs_replay_pending_bytes(1, 2) / MIB == pytest.approx(2.8125 + 2.1313, abs = 1e-4)
+        rs = state + b._rs_replay_pending_bytes(1, 2)
+        assert rs / MIB == pytest.approx(5.625 + 62.13, abs = 0.005)
+
+    def test_replay_pending_columns_scale_with_draft_depth(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        per_column = 30 * (8192 + 2048 + 4096 + 2 * 32) * 4
+        for n_max in (1, 2, 6):
+            assert b._target_spec_state_bytes(1, n_max) == per_column * (n_max + 1)
+        assert b._target_spec_state_bytes(1, 0) == 0
+
+        # Target KV + RS as allocated: 2035.00 + 508.75 + 68.13 MiB.
+        main = b._estimate_kv_cache_bytes(104192, "f16", n_ubatch = 512, flash_attn = True)
+        assert main / MIB == pytest.approx(2035.00 + 508.75 + 68.13, rel = 0.01)
+        # The draft KV it still charges is the one llama.cpp allocates: 203.50 + 50.88 MiB.
+        assert b._mtp_draft_kv_bytes(104192) / MIB == pytest.approx(203.50 + 50.875, abs = 0.01)
+
+    def test_dt_rank_falls_back_to_v_heads(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        pinned = b._rs_replay_pending_bytes(2, 3)
+        b._ssm_time_step_rank = None
+        assert b._rs_replay_pending_bytes(2, 3) == pinned
+
+    def test_kda_replay_prices_conv_and_pending_rows(self):
+        b = _qwen4_35b_a3b_backend()
+        b._ssm_inner_size = None
+        b._kda_head_dim = 128
+        b._n_kv_heads_by_layer = [0, 0, 0, 2] * 10 + [2]
+        # 30 KDA layers: q/k/v conv (3 x n_k) + spk, spv (n_k each) + spgb (2 x n_k), n_k = 16 x 128.
+        assert b._rs_replay_pending_bytes(1, 2) == 30 * 7 * 16 * 128 * 3 * 4

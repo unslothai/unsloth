@@ -15,6 +15,7 @@ const {
   mmprojLoadNotice,
   loadFallbackNotice,
   CPU_FALLBACK_MESSAGE,
+  cpuFallbackMessage,
 } = await import("../src/features/chat/utils/mmproj-fallback.ts");
 
 const IMAGE_INPUT_AVAILABLE = /Image input remains available/;
@@ -151,8 +152,25 @@ test("a CPU-offloaded projector under a CPU fallback does not claim vision is ac
   );
   assert.equal(notice.title, "PaddleOCR loaded on CPU");
   assert.match(notice.description ?? "", /GPU acceleration is disabled/);
-  assert.match(notice.description ?? "", /Image input remains available/);
+  assert.doesNotMatch(notice.description ?? "", /vision projector/);
   assert.equal(notice.degraded, true);
+});
+
+test("every CPU fallback reason says why the model is on the CPU", () => {
+  const noDevice = loadFallbackNotice("X loaded", "vulkan_no_device", null);
+  assert.equal(noDevice.title, "X loaded on CPU");
+  assert.equal(noDevice.description, cpuFallbackMessage("vulkan_no_device"));
+  assert.match(noDevice.description ?? "", /No usable Vulkan GPU was found/);
+  assert.equal(noDevice.degraded, true);
+
+  const stall = loadFallbackNotice("X loaded", "vulkan_startup_stall", "cpu_offload");
+  assert.equal(stall.title, "X loaded on CPU");
+  assert.match(stall.description ?? "", /stopped responding during startup/);
+  assert.doesNotMatch(stall.description ?? "", /vision projector/);
+
+  assert.equal(cpuFallbackMessage("vulkan_startup_crash"), CPU_FALLBACK_MESSAGE);
+  assert.equal(cpuFallbackMessage("something"), null);
+  assert.equal(cpuFallbackMessage(null), null);
 });
 
 test("each fallback alone still reads exactly as it did before", () => {
@@ -161,9 +179,9 @@ test("each fallback alone still reads exactly as it did before", () => {
   assert.equal(cpuOnly.description, CPU_FALLBACK_MESSAGE);
 
   const offload = loadFallbackNotice("X loaded", null, "cpu_offload");
-  assert.equal(offload.title, "X loaded with vision on CPU");
-  assert.equal(offload.description, mmprojFallbackMessage("cpu_offload"));
-  assert.equal(offload.title, mmprojLoadNotice("X", "cpu_offload").title);
+  assert.equal(offload.title, "X loaded");
+  assert.equal(offload.description, undefined);
+  assert.equal(offload.degraded, false);
 
   const textOnly = loadFallbackNotice(
     "X loaded",
@@ -182,4 +200,25 @@ test("a clean load is not degraded and carries no description", () => {
   assert.equal(notice.title, "X loaded");
   assert.equal(notice.description, undefined);
   assert.equal(notice.degraded, false);
+});
+
+test("a placement note is said on a success toast and gives way to any warning", () => {
+  const note = "All 31 layers are on the GPU. The expert weights of 7 layers are on the CPU.";
+  const informed = loadFallbackNotice("X loaded", null, null, null, note);
+  assert.equal(informed.title, "X loaded");
+  assert.equal(informed.description, note);
+  assert.equal(informed.degraded, false);
+  const withProjector = loadFallbackNotice("X loaded", null, "cpu_offload", null, note);
+  assert.equal(withProjector.title, "X loaded");
+  assert.equal(withProjector.description, note);
+  assert.equal(withProjector.degraded, false);
+  const split = { titleSuffix: ", partly on CPU", description: "38 of 60 layers are on the GPU." };
+  assert.equal(
+    loadFallbackNotice("X loaded", null, null, split, note).description,
+    split.description,
+  );
+  assert.doesNotMatch(
+    loadFallbackNotice("X loaded", "vulkan_startup_crash", null, null, note).description ?? "",
+    /expert weights/,
+  );
 });

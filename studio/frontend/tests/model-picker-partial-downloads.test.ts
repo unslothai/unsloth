@@ -368,8 +368,8 @@ test("listing a partial never makes it auto-loadable", () => {
 
 test("a partial GGUF repo carries its own menu, not an empty gutter", () => {
   // A partial repo has no complete quant row, so its own row must offer delete and reveal.
-  const start = PICKERS.indexOf("const renderDownloadedGgufRow");
-  const row = PICKERS.slice(start, PICKERS.indexOf("\n  };", start));
+  const start = PICKERS.indexOf("const DownloadedGgufDeviceRow");
+  const row = PICKERS.slice(start, PICKERS.indexOf("\n});", start));
   assert.ok(row.includes("const isPartialRepo = c.partial === true;"));
   assert.match(
     row,
@@ -378,17 +378,20 @@ test("a partial GGUF repo carries its own menu, not an empty gutter", () => {
   );
   assert.match(
     row,
-    /\) : \(\n\s*<span aria-hidden="true" className=\{cn\(ROW_ACTIONS_CLASS, "h-6"\)\}/,
-    "and a complete repo still only reserves the gutter",
+    /\) : \([\s\S]*?<span\s+className=\{cn\(\s*ROW_ACTIONS_PINNED_CLASS,\s*"h-6 max-md:h-auto max-md:self-stretch",?\s*\)\}\s*>\s*\{soleQuantPending \? null : \(/,
+    "and a complete repo's gutter holds only the expand chevron",
   );
-  assert.ok(row.includes("cachePath={{ repoId: c.repo_id }}"), "reveal");
+  assert.ok(
+    row.includes("cachePath={{ repoId: c.repo_id, path: c.cache_path }}"),
+    "reveal opens the row's own cache copy",
+  );
   assert.ok(row.includes('title: "Delete cached model?"'), "delete");
 });
 
 test("the partial repo delete says it removes the repo, because it does", () => {
   // No variant means a whole-repo delete, which may remove other formats too.
-  const start = PICKERS.indexOf("const renderDownloadedGgufRow");
-  const row = PICKERS.slice(start, PICKERS.indexOf("\n  };", start));
+  const start = PICKERS.indexOf("const DownloadedGgufDeviceRow");
+  const row = PICKERS.slice(start, PICKERS.indexOf("\n});", start));
   assert.ok(
     row.includes("and everything downloaded under it from disk"),
     "the copy states the real scope",
@@ -437,7 +440,7 @@ test("a partial pick carries no load identity", () => {
 test("configure carries the same rule, because Run replays its metadata", () => {
   // onRun spreads this meta back into a select, so a stray loadId would reach the load path.
   assert.equal(
-    PICKERS.split("onConfigure(c.repo_id, selectMeta)").length - 1,
+    PICKERS.split("actions.get().configure(c.repo_id, selectMeta)").length - 1,
     1,
   );
   const selector = read(
@@ -457,10 +460,10 @@ test("a partial row keeps its buttons on screen instead of hiding them behind ho
     ),
     "the pinned variant exists and is built from the shared one",
   );
-  const gguf = PICKERS.slice(PICKERS.indexOf("const renderDownloadedGgufRow"));
+  const gguf = PICKERS.slice(PICKERS.indexOf("const DownloadedGgufDeviceRow"));
   assert.ok(
     gguf
-      .slice(0, gguf.indexOf("\n  };"))
+      .slice(0, gguf.indexOf("\n});"))
       .includes("<span className={ROW_ACTIONS_PINNED_CLASS}>"),
     "GGUF partial repo row",
   );
@@ -572,7 +575,7 @@ test("a torn quant inside the expander keeps its own menu", () => {
   // A partial still occupies disk, so its quant row needs reveal and delete.
   assert.match(
     PICKERS,
-    /\{\(v\.downloaded \|\| v\.partial === true\) &&\n\s*\(allowPin \|\|/,
+    /const variantHasMenu = \(v: GgufVariantDetail\): boolean =>\n\s*\(v\.downloaded === true \|\| v\.partial === true\) &&\n\s*Boolean\(\n\s*allowPin \|\|/,
     "the menu follows disk, not completeness",
   );
   // Pinning an unloadable quant would put a dead row at the top of the list.
@@ -581,7 +584,8 @@ test("a torn quant inside the expander keeps its own menu", () => {
     /pin=\{\n\s*allowPin && v\.downloaded\n\s*\? \{/,
     "pin stays for complete quants only",
   );
-  assert.ok(PICKERS.includes("{v.downloaded && onConfigure && ("));
+  // Settings follow loadability: only a local folder short a shard has nothing to configure.
+  assert.ok(PICKERS.includes("{!unusableLocal && onConfigure && ("));
 });
 
 test("a torn quant is labelled, not left looking undownloaded", () => {
@@ -618,4 +622,28 @@ test("a GGUF's borrowed companion base is not offered as a picker row", () => {
   const filter = INVENTORY.slice(start, INVENTORY.indexOf(".map(", start));
   assert.match(filter, /!row\.companion &&/);
   assert.match(filter, /!row\.companionPrefetch &&/);
+});
+
+test("every row whose delete targets one cache copy reveals that same copy", () => {
+  const pickers = read(
+    "../src/features/model-picker/components/model-selector/pickers.tsx",
+  );
+  const composer = read(
+    "../src/components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const hubRows = read("../src/features/hub/catalog/models-catalog-rows.tsx");
+  assert.match(
+    pickers,
+    /variant: variant\.quant,\s*path:\s*variant\.cache_ref \?\?\s*variant\.cache_path \?\?/,
+  );
+  assert.match(pickers, /variant: v\.quant, path: v\.cache_ref \?\? v\.cache_path \}/);
+  assert.match(composer, /repoId: row\.id,\s*path: \(row\.gguf \?\? row\.cached\)\?\.cache_path,/);
+  assert.match(
+    composer,
+    /variant: variant\.quant,\s*path: variant\.cache_ref \?\? variant\.cache_path,/,
+  );
+  assert.match(
+    hubRows,
+    /repoId: deletableRepoId,\s*path: row\.kind === "cache" \? row\.cachePath : undefined,/,
+  );
 });

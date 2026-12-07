@@ -24,8 +24,8 @@ import os
 import sys
 import threading
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterator, Optional
-from .host_pinning import host_pinning_allowed
+from typing import Any, Callable, Iterable, Iterator, Optional
+from .host_pinning import consume_cuda_error, host_pinning_allowed
 from .rocm_bf16 import is_rocm_torch
 
 
@@ -40,11 +40,7 @@ MEMORY_MODES = (
     MEMORY_MODE_LOW_VRAM,
 )
 
-# none -- all weights resident (fastest; fits only with room). model -- enable_model_cpu_offload(): one top-level
-# module on the GPU at a time. group -- apply_group_offloading() on the transformer: stream a few blocks at a time
-# with a prefetch stream. streaming -- group-offload the transformer and leaf-offload text encoders that cannot fit
-# whole. sequential -- enable_sequential_cpu_offload(): submodule-level (broken for GGUF through diffusers 0.39, kept
-# as an escape hatch).
+# Offload tiers; sequential is broken for GGUF via diffusers 0.39, kept as an escape hatch.
 OFFLOAD_NONE = "none"
 OFFLOAD_MODEL = "model"
 OFFLOAD_GROUP = "group"
@@ -65,8 +61,7 @@ METAL_WORKING_SET = "metal_working_set"
 _host_memory_reclaim_warning_logged = False
 _host_memory_reclaim_unsupported_logged = False
 
-# Optional: a Python without _ctypes must not break the inference stack that imports this module.
-# Must stay a module attribute, not a lazy local: the reclaimer tests monkeypatch it.
+# Optional (no _ctypes); a module attribute because the reclaimer tests monkeypatch it.
 try:
     import ctypes
 except Exception:  # noqa: BLE001
@@ -327,7 +322,7 @@ def _pin_host_weights(
     import torch
 
     mode = _pin_mode()
-    if mode == "off" or not torch.cuda.is_available() or not host_pinning_allowed():
+    if mode == "off" or not torch.cuda.is_available() or not host_pinning_allowed(device):
         return 0
     # (name, owner tensor, inner attribute or None, the tensor to pin)
     params: list = []
@@ -367,7 +362,7 @@ def _pin_host_weights(
         slots.append((len(chunks) - 1, off))
         off += size
         left -= size
-    exact = exact and _exact_pin_supported()
+    exact = exact and _exact_pin_supported(device)
     if exact:
         # The same slots, so the device copies are unchanged; only the host side loses the rounding.
         used = [0] * len(chunks)
@@ -404,7 +399,9 @@ def _pin_host_weights(
                     type(module).__name__,
                     exc,
                 )
-            return _pin_host_weights(module, host, logger, buffer_host = buffer_host, layout = layout)
+            return _pin_host_weights(
+                module, host, logger, buffer_host = buffer_host, layout = layout, device = device
+            )
     bufs: list = []
     placed: list = []
     try:
@@ -459,10 +456,10 @@ EXACT_PIN_ENV = "UNSLOTH_VIDEO_EXACT_PIN"
 _EXACT_PIN_PAGE = 4096
 
 
-def _exact_pin_supported() -> bool:
+def _exact_pin_supported(device: Any = None) -> bool:
     if (os.environ.get(EXACT_PIN_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
-    return _fast_pin_supported()
+    return _fast_pin_supported(device)
 
 
 def _pin_host_weights_exact(
@@ -630,8 +627,7 @@ def _same_view(tensor: Any, view: Any) -> bool:
 
 
 def _prune_pin_layout(layout: list, host: dict, buffer_host: dict) -> None:
-    """Drop, in place, the layout entries whose kept host weight is no longer their pinned view, and the chunks left
-    with none: the layout's own references would otherwise keep those pinned chunks alive."""
+    """Drops stale layout entries and empty chunks in place so pinned chunks are freed."""
     kept = []
     for buf, entries in layout:
         live = []
@@ -831,8 +827,7 @@ def _wrap_cpu_offload_hook(
         module.__dict__[_KEEP_ATTR] = state
     state.setdefault("owner", {})
     host, owner, version = state["host"], state["owner"], state["version"]
-    # Plain buffers too (torchao-free int8): the stock offload re-copied them every call, 6.3 s vs a 1.2 s denoise on Wan2.2-5B.
-    # Kept while the device copy is the same tensor at the same version.
+    # Plain buffers too: the stock offload re-copied them every call.
     buffer_host = state.setdefault("buffer_host", {})
     buffer_version = state.setdefault("buffer_version", {})
 
@@ -947,8 +942,7 @@ def _wrap_cpu_offload_hook(
         if not layout:
             out = pre_forward(mod, *args, **kwargs)
         else:
-            # Offload the previous component through its kept hook here, so the stock pre_forward finds it on the
-            # host and skips its empty_cache: the freed chunks stay in the caching allocator for this onload.
+            # Offload prev so stock pre_forward skips empty_cache; freed chunks stay cached.
             prev = getattr(hook, "prev_module_hook", None)
             prev_model = getattr(prev, "model", None)
             if (
@@ -959,9 +953,7 @@ def _wrap_cpu_offload_hook(
             ):
                 prev.offload()
 
-            # The stock pre_forward offloads the previous component, then calls module.to(device) only if the module
-            # is not there yet. Shadow that one call so the pinned chunks go up first; module.to then moves whatever
-            # the chunks did not cover (unpinned or replaced weights) exactly as before.
+            # Shadow module.to (called by stock pre_forward) so pinned chunks upload first.
             def _put_back_to() -> None:
                 if prior_to is None:
                     mod.__dict__.pop("to", None)
@@ -1017,17 +1009,52 @@ def _wrap_cpu_offload_hook(
     setattr(hook, _KEEP_ATTR, True)
 
 
+def offload_host_copy(module: Any, name: str, tensor: Any) -> Any:
+    """The keep-cpu host tensor for ``name`` while ``tensor`` is on the device unchanged since its onload (``_init_hook``'s
+    re-point rule: same object, version and storage), else None."""
+    state = getattr(module, "__dict__", {}).get(_KEEP_ATTR)
+    if (
+        not isinstance(state, dict)
+        or getattr(getattr(tensor, "device", None), "type", "cpu") == "cpu"
+    ):
+        return None
+    try:
+        kept = (state.get("host") or {}).get(name)
+        if kept is not None:
+            seen = (state.get("version") or {}).get(name)
+            if (
+                (state.get("owner") or {}).get(name) is tensor
+                and seen is not None
+                and seen[0] is tensor
+                and seen[1] == tensor._version
+                and seen[2] == _tensor_ptr(tensor)
+            ):
+                return kept
+            return None
+        kept = (state.get("buffer_host") or {}).get(name)
+        seen = (state.get("buffer_version") or {}).get(name)
+        if (
+            kept is not None
+            and seen is not None
+            and seen[0] is tensor
+            and seen[1] == _buffer_version(tensor)
+            and seen[2] == tensor.data_ptr()
+        ):
+            return kept
+    except Exception:  # noqa: BLE001 - a state mid-update: the caller reads the device copy
+        return None
+    return None
+
+
 def reclaim_offload_host_memory(offload_policy: str, logger: Any = None) -> bool:
-    """Return unused allocator pages after whole-model CPU offload, without touching live
-    tensors, Python GC, or device caches. Unsupported allocators and failures are non-fatal."""
+    """Free unused allocator pages after whole-model offload; live tensors, GC, caches intact; non-fatal."""
     if offload_policy != OFFLOAD_MODEL:
         return False
     return reclaim_host_memory(logger = logger)
 
 
 def reclaim_host_memory(logger: Any = None) -> bool:
-    """Return freed allocator pages to the OS regardless of offload policy (unload / teardown).
-    Best effort: unsupported allocators and failures return False."""
+    """Return allocator pages to OS for any offload policy; False if unsupported or failed."""
     global _host_memory_reclaim_warning_logged
     global _host_memory_reclaim_unsupported_logged
     try:
@@ -1058,6 +1085,80 @@ def reclaim_host_memory(logger: Any = None) -> bool:
         return False
 
 
+LOAD_HEAP_TRIM_ENV = "UNSLOTH_DIFFUSION_LOAD_HEAP_TRIM"
+_load_heap_trim_warning_logged = False
+
+
+def _rss_anon_mib() -> Optional[int]:
+    try:
+        with open("/proc/self/status", encoding = "utf-8") as status:
+            for line in status:
+                if line.startswith("RssAnon:"):
+                    return int(line.split()[1]) >> 10
+    except Exception:  # noqa: BLE001 - not Linux, or no procfs
+        return None
+    return None
+
+
+def trim_host_heap_after_load(logger: Any = None) -> bool:
+    """Return heap freed by a load to OS (glibc keeps it); tensors and pinned caches untouched."""
+    if _env_off(LOAD_HEAP_TRIM_ENV):
+        return False
+    try:
+        reclaim = _resolve_host_memory_reclaimer()
+        if reclaim is None:
+            return False
+        import time
+
+        before = _rss_anon_mib()
+        began = time.perf_counter()
+        reclaim()
+        took = time.perf_counter() - began
+        after = _rss_anon_mib()
+        if logger is not None:
+            if before is not None and after is not None:
+                logger.info(
+                    "diffusion.memory: returned %d MiB of freed heap to the OS after the load (%.0f ms)",
+                    before - after,
+                    took * 1000,
+                )
+            else:
+                logger.info(
+                    "diffusion.memory: returned freed heap to the OS after the load (%.0f ms)",
+                    took * 1000,
+                )
+        return True
+    except Exception as exc:  # noqa: BLE001 - a trim never fails a load
+        global _load_heap_trim_warning_logged
+        if logger is not None and not _load_heap_trim_warning_logged:
+            _load_heap_trim_warning_logged = True
+            try:
+                logger.warning("diffusion.memory: heap trim after the load failed: %s", exc)
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+
+# "=1" re-enables per-request denoiser promotion (video residency, image whole tier) under Low VRAM.
+LOW_VRAM_PROMOTE_ENV = "UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE"
+
+
+def keeps_denoiser_streamed(memory_mode: Optional[str]) -> bool:
+    """True under Low VRAM (no per-request promotion). Never raises: an unreadable mode returns False."""
+    try:
+        mode = normalize_memory_mode(memory_mode)
+    except Exception:  # noqa: BLE001
+        return False
+    if mode != MEMORY_MODE_LOW_VRAM:
+        return False
+    return (os.environ.get(LOW_VRAM_PROMOTE_ENV) or "").strip().lower() not in (
+        "1",
+        "on",
+        "true",
+        "yes",
+    )
+
+
 def normalize_memory_mode(value: Optional[str]) -> Optional[str]:
     """Lower/strip a requested mode (accepting dashes); None passes through. Raises ValueError
     for an unsupported mode so the route rejects it as a 4xx before any GPU work."""
@@ -1086,19 +1187,24 @@ class DeviceMemory:
     total_mib: Optional[int] = None
     # Metal's recommended working set when it bounds free / total (mps); None everywhere else.
     metal_working_set_mib: Optional[int] = None
+    # Non-driver reading that bounded free / total (WINDOWS_COMMIT_CREDIT), else None.
+    credit_basis: Optional[str] = None
 
     @property
     def is_unified(self) -> bool:
         return self.memory_kind in ("unified_memory", "system_memory")
 
     def as_public_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "backend": self.backend,
             "device": self.device,
             "memory_kind": self.memory_kind,
             "free_mib": self.free_mib,
             "total_mib": self.total_mib,
         }
+        if self.credit_basis is not None:
+            out["credit_basis"] = self.credit_basis
+        return out
 
 
 @dataclass(frozen = True)
@@ -1112,9 +1218,7 @@ class MemoryPlan:
     device_memory: DeviceMemory
     estimates: dict[str, Optional[int]]
     reasons: tuple[str, ...] = ()
-    # Under group offload, stream the TEXT ENCODERS alongside the transformer instead of keeping them resident.
-    # Defaulted so every existing construction is unchanged; set only where that is what makes group offload fit at
-    # all (see plan_diffusion_memory).
+    # Off by default; set only when streaming text encoders is what makes group offload fit at all.
     stream_text_encoders: bool = False
     # False only on the tier keeping the transformer resident and streaming just the text encoders.
     stream_transformer: bool = True
@@ -1127,6 +1231,10 @@ class MemoryPlan:
     # cannot take the whole-module offload a blind fallback would choose).
     fallback_plan: Optional["MemoryPlan"] = field(default = None, compare = False, repr = False)
     layer_split: Optional[Any] = None
+    # Group offload on the primary with these companions resident on ``parked_ordinal`` (diffusion_multigpu
+    # park_beside_stream): set when no split fits and the second card would otherwise sit idle.
+    parked_ordinal: Optional[int] = None
+    parked_components: Optional[tuple[str, ...]] = None
 
     @property
     def engages_offload(self) -> bool:
@@ -1150,6 +1258,14 @@ class MemoryPlan:
                 list(self.secondary_components) if self.secondary_components is not None else None
             ),
             **(
+                {
+                    "parked_ordinal": self.parked_ordinal,
+                    "parked_components": list(self.parked_components or ()),
+                }
+                if self.parked_ordinal is not None
+                else {}
+            ),
+            **(
                 {"layer_split": self.layer_split.as_public_dict()}
                 if self.layer_split is not None
                 else {}
@@ -1164,8 +1280,8 @@ def snapshot_device_memory(target: Any) -> DeviceMemory:
     backend = getattr(target, "backend", device)
 
     if device == "cuda":
-        free, total, kind = _cuda_memory(backend)
-        return DeviceMemory(backend, device, kind, free, total)
+        free, total, kind, basis = _cuda_memory_reading(backend)
+        return DeviceMemory(backend, device, kind, free, total, credit_basis = basis)
     if device == "xpu":
         free, total = _xpu_memory()
         return DeviceMemory(backend, device, "discrete_vram", free, total)
@@ -1182,8 +1298,7 @@ def snapshot_device_memory(target: Any) -> DeviceMemory:
         metal = DeviceMemory(
             backend, device, "unified_memory", ws_free, ws_total, metal_working_set_mib = working_set
         )
-        # The working set only widens the RAM reading: on an idle Mac with more RAM available than the working set,
-        # 15% of it can leave less than RAM minus 20%, and a load that fit under the RAM reading must keep fitting.
+        # Working set only widens the RAM reading, so a load that fit RAM must keep fitting.
         if free is not None and total is not None:
             ram_budget = int(free) - _reserve_mib("unified_memory", int(total))
             if ram_budget > int(ws_free) - _reserve_mib(METAL_WORKING_SET, ws_total):
@@ -1207,9 +1322,6 @@ def _metal_working_set_mib() -> tuple[Optional[int], int]:
 
 
 def _graph_held_cache_bytes(device: Optional[int] = None) -> int:
-    """Bytes inside ``memory_reserved() - memory_allocated()`` that ordinary allocations cannot reuse: the CUDA graph
-    pools (per-block pools whole, the whole-step graphs' shared pool's unallocated part). ``device`` None counts every
-    block pool and reads the whole-step pool on the current card."""
     held = 0
     try:
         from .diffusion_block_graph import pool_bytes as _block_graph_pool_bytes
@@ -1232,6 +1344,12 @@ def _graph_held_cache_bytes(device: Optional[int] = None) -> int:
         with scope:
             held += int(live_pool_free_bytes())
     except Exception:  # noqa: BLE001 -- no graph layer: nothing held
+        pass
+    try:
+        # The VAE tile decoder's replicas each capture into their own private pool, kept between renders.
+        from .diffusion_vae_canvas import tile_graph_pool_free_bytes
+        held += int(tile_graph_pool_free_bytes(device))
+    except Exception:  # noqa: BLE001
         pass
     return held
 
@@ -1260,6 +1378,49 @@ def cuda_reclaimable_bytes(device: Optional[int] = None) -> Optional[int]:
     return reclaimable - _graph_held_cache_bytes(pool_device)
 
 
+def cuda_graph_held_bytes(device: Optional[int] = None) -> int:
+    """Unused bytes this process's CUDA graph pools hold on ``device`` (the current card when None): what
+    ``cuda_reclaimable_bytes`` leaves uncredited and dropping the graphs hands back. 0 when unreadable."""
+    if device is None:
+        try:
+            import torch
+            device = int(torch.cuda.current_device())
+        except Exception:  # noqa: BLE001 - no current CUDA device: nothing to credit
+            return 0
+    return max(0, int(_graph_held_cache_bytes(device)))
+
+
+# Studio's own idle CUDA graphs may be dropped so a request the guard would otherwise refuse fits; "0" keeps them.
+GUARD_RELEASE_GRAPHS_ENV = "UNSLOTH_DIFFUSION_GUARD_RELEASE_GRAPHS"
+
+
+def guard_release_graphs_enabled() -> bool:
+    return not _env_off(GUARD_RELEASE_GRAPHS_ENV)
+
+
+def graph_release_fits(verdict_kwargs: dict, held: Callable[[], int]) -> int:
+    """The idle CUDA graph bytes to release, or 0: nonzero only when the activation guard falls short at
+    ``verdict_kwargs`` (refused, or admitted only by 'allow oversized') and crediting ``held()`` (read only then: an
+    allocator snapshot) as free makes it fit."""
+    card = verdict_kwargs.get("device_memory")
+    if card is None or getattr(card, "free_mib", None) is None:
+        return 0
+    # Both overrides off: the env one must release graphs exactly like the per-request one.
+    plain = {**verdict_kwargs, "allow_oversized": False, "env_override": False}
+    if image_activation_verdict(**plain).action != ACTIVATION_REFUSE:
+        return 0
+    held_bytes = int(held() or 0)
+    if held_bytes <= 0:
+        return 0
+    free = int(card.free_mib) + int(held_bytes) // (1024 * 1024)
+    if card.total_mib is not None:
+        free = min(free, int(card.total_mib))
+    credited = replace(card, free_mib = free)
+    if image_activation_verdict(**{**plain, "device_memory": credited}).action == ACTIVATION_REFUSE:
+        return 0
+    return held_bytes
+
+
 def cuda_reusable_cache_bytes(device: Any = None) -> int:
     """``cuda_reclaimable_bytes`` (excludes CUDA graph pools) floored at 0 for any device form; resolved to an int
     index because ``_graph_held_cache_bytes`` would silently skip the graph-pool count for a torch.device."""
@@ -1267,37 +1428,20 @@ def cuda_reusable_cache_bytes(device: Any = None) -> int:
     if device is not None:
         try:
             import torch
-            index = device if isinstance(device, int) else torch.device(device).index
+            if not isinstance(device, int):
+                parsed = torch.device(device)
+                if parsed.type != "cuda":
+                    return 0  # a CPU / other device holds no CUDA cache: index None would read the current card
+                index = parsed.index
+            else:
+                index = device
         except Exception:  # noqa: BLE001 - unparseable: read the current card
             index = None
     return max(0, cuda_reclaimable_bytes(index) or 0)
 
 
 def reclaimable_snapshot_device_memory(target: Any) -> DeviceMemory:
-    """``snapshot_device_memory`` with the caching allocator's RECLAIMABLE bytes credited back as free,
-    without flushing it.
-
-    ``torch.cuda.mem_get_info`` reports driver-level free memory, so every block the caching
-    allocator holds for reuse counts as used even though the next allocation would take it straight
-    back, and a card that has already generated looks much smaller than it is.
-    ``settled_snapshot_device_memory`` fixes that with ``empty_cache()``, right once per load but
-    wrong per generation: releasing every cached block forces the next forward back to
-    ``cudaMalloc`` for all its activations, the exact cost the caching allocator exists to avoid.
-
-    ``memory_reserved() - memory_allocated()`` is that same figure without the flush. Adding it back
-    deliberately over-estimates at the margin, because this feeds a REFUSAL and over-estimating free
-    memory can only make the guard quieter, never more trigger-happy.
-
-    Only the process's own allocator is credited. Host memory pinned by ``enable_model_cpu_offload``
-    lives outside it and is not counted here, which is correct: it is not device memory this
-    generation can allocate into.
-
-    A captured CUDA graph's pool (``diffusion_cuda_graph``) is mostly reserved but not allocated, yet ordinary
-    allocations cannot reuse it while a graph holds it (on a block-streamed denoiser it also holds the
-    prefetch window), so its unallocated bytes are not credited (its allocated part is already outside the
-    difference).
-
-    Falls back to the plain snapshot on any failure or non-cuda device."""
+    """Credits reserved-minus-allocated as free without flushing; cuda only, own allocator only, CUDA graph pool uncredited, plain snapshot on failure."""
     if getattr(target, "device", "cpu") != "cuda":
         return snapshot_device_memory(target)
     snapshot = snapshot_device_memory(target)
@@ -1317,17 +1461,7 @@ def reclaimable_snapshot_device_memory(target: Any) -> DeviceMemory:
 
 
 def _settle_delay(delay_s: float) -> float:
-    """How long to wait between the retried reads, honouring ``UNSLOTH_SETTLE_DELAY_S``.
-
-    The retry loop rejects a TRANSIENT undercount, and the ``max`` over the reads does that whatever
-    the spacing; the spacing only gives a real transient time to clear on a live card, so production
-    keeps the full second.
-
-    A test reaching this through ``_plan_memory`` cannot pass ``delay_s`` and pays the wait for
-    nothing, since its snapshots are stubs whose answers do not change with time
-    (``test_diffusion_backend.py`` alone spent 142s of a 328s suite here). Callers that can pass
-    ``delay_s = 0`` already do.
-    """
+    """Spacing of memory re-reads so a transient undercount can clear; UNSLOTH_SETTLE_DELAY_S overrides."""
     override = os.environ.get("UNSLOTH_SETTLE_DELAY_S")
     if override is None:
         return delay_s
@@ -1337,27 +1471,37 @@ def _settle_delay(delay_s: float) -> float:
         return delay_s  # a typo in the env must not change production behaviour
 
 
+# Kill switch for the unified-memory stable stop below (default on).
+SETTLE_STABLE_ENV = "UNSLOTH_SETTLE_UNIFIED_STABLE_STOP"
+
+
+def _settle_stable_tolerance_mib(total_mib: int) -> int:
+    """Read-to-read drift still counted as stable on a unified pool: OS jitter, far below any plan threshold."""
+    return max(256, int(total_mib) // 200)
+
+
+def _settle_stable(prev: DeviceMemory, nxt: DeviceMemory) -> bool:
+    """Unified / system memory only: two consecutive reads agree, so nothing is being released or taken. Discrete
+    VRAM keeps its full spacing (a transient tenant on a busy card is what that spacing waits out)."""
+    if (os.environ.get(SETTLE_STABLE_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not (prev.is_unified and nxt.is_unified):
+        return False
+    if None in (prev.free_mib, nxt.free_mib, nxt.total_mib):
+        return False
+    return abs(int(nxt.free_mib) - int(prev.free_mib)) <= _settle_stable_tolerance_mib(
+        nxt.total_mib
+    )
+
+
 def settled_snapshot_device_memory(
     target: Any,
     attempts: int = 3,
     delay_s: float = 1.0,
+    *,
+    can_stop: Optional[Callable[[DeviceMemory], bool]] = None,
 ) -> DeviceMemory:
-    """``snapshot_device_memory`` hardened against TRANSIENT free-VRAM undercounts on cuda.
-
-    ``torch.cuda.mem_get_info`` is device-wide and instantaneous: a neighbouring process (or a
-    just-spawned subprocess context) briefly holding tens of GB at the wrong moment makes an
-    empty card look full, and the planner then silently declines the resident/quant fast path
-    (measured on B200: a cold FLUX.2-dev int8 load saw free < 74 GB on an idle 183 GB card and
-    fell back to offloaded GGUF; the identical retry saw >= 124 GB and went resident). Settle
-    the allocator (synchronize + empty_cache, best-effort) and take the MAX free over a few
-    spaced reads: a transient can only SHRINK free, so the max rejects transient undercounts
-    while a persistent tenant still caps every read. Non-cuda targets keep the single read.
-
-    On mps the budget is system memory, and torch's MPS caching allocator holds the previous
-    pipeline's freed buffers as reserved -- which reads as used system memory. Release them first,
-    or a swap is budgeted against a pool that only looks too small
-    (torch.mps.empty_cache: "Releases all unoccupied cached memory currently held by the caching
-    allocator so that those can be used in other GPU applications")."""
+    """Max free over spaced reads (a transient only shrinks free); on mps, empty_cache first so freed pool is not budgeted as used memory."""
     device = getattr(target, "device", "cpu")
     if device == "mps":
         try:
@@ -1372,68 +1516,99 @@ def settled_snapshot_device_memory(
         return snapshot_device_memory(target)
     try:
         import torch
-        from .diffusion_cuda_graph import synchronize_outside_capture
+        from .diffusion_cuda_graph import sync_other_cards, synchronize_outside_capture
 
         synchronize_outside_capture()
+        sync_other_cards(torch, synchronize_outside_capture)
         torch.cuda.empty_cache()
     except Exception:  # noqa: BLE001 - settle is best-effort; the snapshot below still runs
         pass
-    best = snapshot_device_memory(target)
+    best = prev = snapshot_device_memory(target)
     delay_s = _settle_delay(delay_s)
-    for _ in range(max(0, attempts - 1)):
+    for attempt in range(max(0, attempts - 1)):
         if best.free_mib is not None and best.total_mib is not None:
             # Free already within the reserve of total: nothing transient to wait out.
             if best.free_mib >= best.total_mib - max(2048, int(best.total_mib * 0.10)):
                 break
+        if attempt == 0 and can_stop is not None and can_stop(best):
+            break
         try:
             import time
             time.sleep(delay_s)
         except Exception:  # noqa: BLE001
             break
         nxt = snapshot_device_memory(target)
+        stable = _settle_stable(prev, nxt)
+        prev = nxt
         if nxt.free_mib is not None and (best.free_mib is None or nxt.free_mib > best.free_mib):
             best = nxt
+        if stable:
+            break
     return best
 
 
 def _cuda_memory(backend: str) -> tuple[Optional[int], Optional[int], str]:
+    return _cuda_memory_reading(backend)[:3]
+
+
+def _cuda_memory_reading(
+    backend: str, *, ordinal: Optional[int] = None
+) -> tuple[Optional[int], Optional[int], str, Optional[str]]:
     try:
         import torch
 
-        # Not torch.cuda.mem_get_info directly: on Windows ROCm its free half is an over-report that does not track
-        # residency, and this feeds the activation refusal that exists BECAUSE Windows WDDM spills to host RAM instead
-        # of raising (#8403). Imported lazily to keep this module free of backend imports at module scope.
+        # Not torch.cuda.mem_get_info: ROCm over-reports free memory on Linux and Windows.
         from utils.hardware import trusted_mem_get_info
 
-        free, total = trusted_mem_get_info()
+        free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
         kind = "discrete_vram"
         try:
-            # Query the CURRENT device (mem_get_info reports it); hardcoding 0 would inspect the wrong GPU and
-            # misclassify it.
-            props = torch.cuda.get_device_properties(torch.cuda.current_device())
+            # Current device, not 0: mem_get_info reports the current one.
+            props = torch.cuda.get_device_properties(
+                torch.cuda.current_device() if ordinal is None else ordinal
+            )
             if bool(getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
                 kind = "unified_memory"  # e.g. Jetson / integrated SoC
         except Exception:
             pass
         free_mib, total_mib = int(free // (1024 * 1024)), int(total // (1024 * 1024))
-        # A ROCm APU sets the same integrated flag and reaches `unified_memory` too, but
-        # its free reading is wrong in the OPPOSITE direction (Windows HIP reports
-        # free == total, #7072): crediting host memory would enlarge an over-report.
+        # ROCm APUs over-report free (free == total on Windows HIP): never credit host memory.
         if kind == "unified_memory" and not _torch_is_rocm(torch):
+            commit = _windows_integrated_commit_credit_mib(free_mib, total_mib)
+            if commit is not None:
+                return commit[0], commit[1], kind, WINDOWS_COMMIT_CREDIT
             free_mib, total_mib = _unified_reclaimable_memory_mib(free_mib, total_mib)
-        return free_mib, total_mib, kind
+        return free_mib, total_mib, kind, None
     except Exception:
-        return None, None, "discrete_vram"
+        return None, None, "discrete_vram", None
+
+
+WINDOWS_COMMIT_CREDIT = "windows_commit"
+_WIN_IGPU_COMMIT_CAP_ENV = "UNSLOTH_DIFFUSION_WIN_IGPU_COMMIT_CAP"
+
+
+def _windows_integrated_commit_credit_mib(
+    free_mib: int, total_mib: int
+) -> Optional[tuple[int, int]]:
+    """Windows iGPU (RTX Spark): mem_get_info counts carve-out plus shared RAM, charged to commit 1:1; no reserve here."""
+    if sys.platform != "win32":
+        return None
+    if os.environ.get(_WIN_IGPU_COMMIT_CAP_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    try:
+        from utils import host_memory
+        reading = host_memory.windows_commit_mib()
+    except Exception:  # noqa: BLE001
+        return None
+    if reading is None:
+        return None
+    available_mib, limit_mib = reading
+    capacity = min(int(total_mib), int(limit_mib))
+    return min(int(free_mib), int(available_mib), capacity), capacity
 
 
 def _torch_is_rocm(torch) -> bool:
-    """Whether this torch is a ROCm build.
-
-    ``version.hip`` alone is not the test: AMD SDK and Radeon wheels leave it unset and
-    tag ``__version__`` only, and reading one as CUDA would credit host memory onto an
-    APU's already optimistic free reading. Taken from ``LlamaCppBackend`` so the two
-    cannot drift, restated inline only for an import that cannot be satisfied.
-    """
+    """Delegates to LlamaCppBackend so the two agree; version.hip alone misses some ROCm builds."""
     try:
         from core.inference.llama_cpp import LlamaCppBackend
         return LlamaCppBackend._torch_is_rocm(torch)
@@ -1442,25 +1617,7 @@ def _torch_is_rocm(torch) -> bool:
 
 
 def _unified_reclaimable_memory_mib(free_mib: int, total_mib: int) -> tuple[int, int]:
-    """Credit reclaimable page cache back to an integrated CUDA device's free reading.
-
-    ``cudaMemGetInfo`` reports the kernel's ``MemFree`` here, which counts the page cache
-    as used, so a model's own download collapses the budget the load that follows is
-    measured against: ``flux.2-klein`` refused at "about 0 GB usable (of the 3 GB
-    currently free)" on a 121 GiB machine (#9919). That cache is reclaimed on demand.
-
-    ``MemAvailable`` is the kernel's estimate of what an allocation can have without
-    swapping, a floor rather than an optimistic figure, and it is clamped to the driver
-    reading and the device total, so a genuinely full machine is refused as it is today.
-
-    Through the llama.cpp helper, which caps it by the cgroup remainder, then applied
-    AGAIN as a ceiling: as a lower bound it is thrown away whenever the driver's
-    host-wide ``MemFree`` is larger, the normal case in a container.
-
-    Returns the CAPACITY too, since on this device it is the same pool. ``_reserve_mib``
-    takes 20% of the total, so leaving a 32 GiB container's at the host's 121 GiB
-    reserved 24 GiB and left about 8 GiB usable. Uncapped hosts keep the device total.
-    """
+    """Credits page cache via MemAvailable, clamped to driver reading and device total; also returns capacity (cgroup LIMIT, not remainder)."""
     available_mib = _available_system_memory_mib()
     cgroup_mib = _cgroup_available_memory_mib()
     if available_mib is None:
@@ -1468,13 +1625,9 @@ def _unified_reclaimable_memory_mib(free_mib: int, total_mib: int) -> tuple[int,
     else:
         credited = max(free_mib, min(int(available_mib), total_mib))
     if cgroup_mib is not None and int(cgroup_mib) <= credited:
-        # `<=`, not `<`: the host reading is cgroup-capped already, so equality is the
-        # ordinary result in a container, not a sign that the limit does not bind.
+        # `<=`: the host reading is already cgroup-capped, so equality is normal in a container.
         credited = int(cgroup_mib)
-    # Capacity is a separate question, and a finite limit answers it whether or not the
-    # remainder is what caps the free reading: a tighter host figure does not make a
-    # 64 GiB container a 121 GiB device. The LIMIT, never the remainder, which shrinks
-    # as the container fills and would refuse a model that fits once one is evicted.
+    # Capacity is the cgroup LIMIT, never the remainder, which shrinks as the container fills.
     limit_mib = _cgroup_memory_limit_mib()
     if limit_mib is None:
         capacity = total_mib
@@ -1622,13 +1775,7 @@ def safetensors_prefix_mib(path: Any, prefix: str) -> Optional[int]:
 
 
 def estimate_gguf_resident_mib(storage_mib: Optional[int]) -> Optional[int]:
-    """Approximate the RESIDENT device size of a GGUF transformer under ``GGUFQuantizationConfig``.
-
-    Weights stay PACKED as quantised bytes; ``GGUFLinear.forward`` dequantises each transiently
-    for its matmul and frees it, so the persistent footprint is ~= on-disk size, not unpacked
-    bf16. Measured on Z-Image-Turbo: Q2_K 3.64 -> 3.68 GiB, Q8_0 7.22 -> 7.25 GiB resident. The
-    transient dequant is covered by the separate runtime headroom. (The prior per-quant expansion
-    assumed a full unpack that never happens, over-estimating Q2 ~7.6x and forcing needless offload.)"""
+    """GGUF weights stay packed, so resident size is about the on-disk size, not unpacked bf16."""
     if storage_mib is None:
         return None
     return int(storage_mib * 1.05)  # margin for allocator + bf16 norms/biases
@@ -1637,10 +1784,7 @@ def estimate_gguf_resident_mib(storage_mib: Optional[int]) -> Optional[int]:
 def estimate_safetensors_dense_mib(
     storage_mib: Optional[int], *, fp8_upcast: bool = False
 ) -> Optional[int]:
-    """Resident size of a safetensors checkpoint, in MiB.
-
-    Usually loads near on-disk size (None passes through). Exception: ``fp8_upcast`` -- an fp8
-    single-file transformer loads with no quantization_config, so diffusers upcasts to bf16 (~2x)."""
+    """Upcast fp8 checkpoints load as bf16 with no quantization_config, so resident size is about 2x."""
     if storage_mib is None:
         return None
     if fp8_upcast:
@@ -1676,16 +1820,118 @@ def estimate_image_runtime_mib(
     return max(1024, int(8192 * max(0.25, pixel_scale) * _family_activation_multiplier(family)))
 
 
+# Pipelines whose denoiser prefills the reference images' K/V once and keeps them for every later step.
+_REFERENCE_KV_PIPELINES = frozenset({"Flux2KleinKVPipeline"})
+# Measured over the analytic size: A100-40 bf16, FLUX.2 klein 9B KV at 1024x1024 with 1 / 2 / 4 1024x1024 references
+# peaked 1.7 / 4.7 / 9.6 GiB over klein 9B on the same render, a slope of ~2.4 GiB per reference against 2.0 analytic.
+_REFERENCE_KV_MARGIN = 1.2
+# Flux2KleinKVPipeline brings a reference over 1 MP down to 1 MP before encoding it.
+_REFERENCE_KV_MAX_PIXELS = 1024 * 1024
+
+
+def reference_kv_cache_mib(
+    pipe: Any,
+    images: Any,
+    batch_size: int = 1,
+) -> int:
+    """MiB of the reference K/V cache a prefix-KV pipeline (FLUX.2 klein 9B KV) holds from step 0 to the end of the
+    denoise: every reference token's key and value in every double and single block, in the compute dtype, per
+    batch image. About 2 KiB per reference pixel in bf16 (32 blocks x 2 x 4096 x 2 bytes / 256 pixels per token).
+    0 for any other pipeline, no images, or an unreadable config (the guard then prices as before)."""
+    if type(pipe).__name__ not in _REFERENCE_KV_PIPELINES:
+        return 0
+    try:
+        config = getattr(getattr(pipe, "transformer", None), "config", None)
+        layers = int(getattr(config, "num_layers", 0) or 0) + int(
+            getattr(config, "num_single_layers", 0) or 0
+        )
+        inner = int(getattr(config, "num_attention_heads", 0) or 0) * int(
+            getattr(config, "attention_head_dim", 0) or 0
+        )
+        if layers <= 0 or inner <= 0:
+            return 0
+        side = max(1, int(getattr(pipe, "vae_scale_factor", 8) or 8)) * 2
+        tokens = 0
+        for image in images or ():
+            size = getattr(image, "size", None)
+            if not size or len(size) != 2:
+                continue
+            w, h = int(size[0]), int(size[1])
+            area = w * h
+            if area > _REFERENCE_KV_MAX_PIXELS:
+                scale = (_REFERENCE_KV_MAX_PIXELS / float(area)) ** 0.5
+                w, h = int(w * scale), int(h * scale)
+            tokens += (w // side) * (h // side)
+        if tokens <= 0:
+            return 0
+        dtype = getattr(getattr(pipe, "transformer", None), "dtype", None)
+        itemsize = int(getattr(dtype, "itemsize", 0) or 0)
+        # Quantized weights still compute (and cache) K/V in the activation dtype: never price under 2 bytes.
+        itemsize = max(2, itemsize) if getattr(dtype, "is_floating_point", True) else 2
+        cache_bytes = tokens * layers * 2 * inner * itemsize * max(1, int(batch_size or 1))
+        return int(cache_bytes * _REFERENCE_KV_MARGIN / float(1 << 20) + 0.5)
+    except Exception:  # noqa: BLE001 - a broken probe prices nothing extra, as before this term existed
+        return 0
+
+
+FLUX3_TOKEN_PRICED_ENV = "UNSLOTH_DIFFUSION_FLUX3_TOKEN_PRICED"
+# FLUX.3 Klein conditioned denoise on CUDA 8.x: MiB of allocated peak above baseline per 1024 sequence tokens, worst
+# over speed off/default, L4 + A100-40, 2048x2048 with 0/4/6/10 refs. dense (bf16/fp16): 105.6-115.7; quantized (int8
+# compiled, the only quantized tier measured): 62.9-75.6. B200 eager reads ~220 per 1k tokens: not covered.
+_FLUX3_SM8X_DENOISE_MIB_PER_KTOKEN = {"dense": 116.0, "quantized": 76.0}
+_FLUX3_TOKEN_MARGIN = 1.25
+# Text tokens always charged; FLUX.3's window grows with the prompt (max_sequence_length 8192), so a longer prompt
+# is priced from its UTF-8 length: at most one token per 2 bytes plus 64 for the chat template (L4 runs used 80).
+_FLUX3_TEXT_TOKENS = 512
+
+_FLUX3_PATCH_PIXELS = 16
+_FLUX3_REFERENCE_TOKENS = (1024 // _FLUX3_PATCH_PIXELS) ** 2
+
+
+def flux3_prompt_tokens(prompt_bytes: Optional[int]) -> int:
+    """Conservative FLUX.3 text-token count for a prompt of ``prompt_bytes`` UTF-8 bytes, never under 512."""
+    return max(_FLUX3_TEXT_TOKENS, int(prompt_bytes or 0) // 2 + 64)
+
+
+def flux3_conditioned_denoise_mib(
+    *,
+    width: Optional[int],
+    height: Optional[int],
+    references: int,
+    batch_size: int = 1,
+    dense: bool,
+    capability: Optional[tuple],
+    rocm: bool = False,
+    text_tokens: Optional[int] = None,
+) -> Optional[int]:
+    """Token-priced FLUX.3 edit denoise MiB, margin included. None (flat estimate stands) without references, off CUDA
+    8.x, on ROCm, or with ``UNSLOTH_DIFFUSION_FLUX3_TOKEN_PRICED=0``: the rate was measured on L4 / A100-40 only."""
+    try:
+        refs = int(references or 0)
+        if refs <= 0 or rocm or _env_off(FLUX3_TOKEN_PRICED_ENV):
+            return None
+        if not capability or int(capability[0]) != 8:
+            return None
+        rate = _FLUX3_SM8X_DENOISE_MIB_PER_KTOKEN["dense" if dense else "quantized"]
+        if rate <= 0:
+            return None
+        w = max(64, int(width or DEFAULT_IMAGE_WIDTH))
+        h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
+        tokens = (
+            (w // _FLUX3_PATCH_PIXELS) * (h // _FLUX3_PATCH_PIXELS)
+            + refs * _FLUX3_REFERENCE_TOKENS
+            + max(_FLUX3_TEXT_TOKENS, int(text_tokens or 0))
+        )
+        batch = max(1, int(batch_size or 1))
+        return int(math.ceil(tokens / 1024.0 * rate * _FLUX3_TOKEN_MARGIN * batch))
+    except Exception:  # noqa: BLE001 - unknown keeps the flat estimate
+        return None
+
+
 def estimate_video_runtime_mib(
     *, width: Optional[int], height: Optional[int], num_frames: Optional[int]
 ) -> int:
-    """Per-call activation / latent / decode headroom for a video generation.
-
-    The pixel-area image estimator undershoots video: the VAE DECODE is the peak -- the clip
-    materialises as num_frames full-res fp32 frames plus decoder intermediates. Scale by the
-    decoded-clip footprint (frames x H x W x 3 x 4 bytes) with a 3x factor for intermediates +
-    the export copy, on top of a fixed denoise-side base.
-    """
+    """VAE decode is the video peak: decoded frames times 3 for intermediates and export."""
     w = max(64, int(width or 768))
     h = max(64, int(height or 512))
     frames = max(1, int(num_frames or 121))
@@ -1717,8 +1963,7 @@ _ACTIVATION_MARGIN = 1.2
 _MEASURED_IMAGE_ACTIVATION_MIB: dict[
     str, tuple[tuple[int, int, int, int, int], tuple[int, int, int, int, int]]
 ] = {
-    # text encoder, denoise, untiled decode, tiled decode (all at 1024x1024), max(denoise, tiled decode) at 2048x2048
-    # Qwen-Image-2.1 tiled decode: one 512 px tile (diffusion_vae_tiling), unfused bf16, the worst case.
+    # Text encoder, denoise, untiled/tiled decode at 1024x1024; max at 2048x2048; Qwen tiles are 512 px.
     "qwen-image-2.1": ((1_849, 666, 7_648, 1_697, 2_479), (1_849, 2_489, 7_648, 1_697, 9_602)),
     "flux.1": ((288, 892, 2_666, 2_456, 2_674), (288, 892, 2_666, 2_456, 2_674)),
     "flux.2-klein": ((1_516, 1_160, 2_645, 2_456, 3_876), (1_516, 1_205, 2_677, 2_456, 3_924)),
@@ -1737,21 +1982,51 @@ _MEASURED_IMAGE_ACTIVATION_MIB: dict[
     "z-image": ((744, 1_199, 2_666, 2_456, 4_327), (744, 1_271, 2_669, 2_456, 4_327)),
     # SDXL base, T4 fp16, 1024 (2048 tiled decode 2_455; untiled 7_706 left to the OOM retry); compiled unmeasured.
     "sdxl": ((9, 327, 2_434, 2_434, 2_455), (9, 327, 2_434, 2_434, 2_455)),
+    # Lumina-Image-2.0, worst per column over tiers / A100 / L4; decode = the first compiled-tier decode (cudnn workspace).
+    "lumina-2": ((1_130, 486, 4_497, 4_497, 4_497), (1_130, 486, 4_497, 4_497, 4_497)),
 }
 # U-Nets cannot stream encoders on group tiers: the measurement only decides all-resident vs whole-module offload.
 _RESIDENT_ONLY_CALIBRATED = frozenset({"sdxl"})
+# A plain bf16 denoiser keeps the whole-module tier the flat plan would take over the measured resident-transformer
+# tier: Lumina-2's encoder is as large as its DiT, and streaming it per prompt was 1% slower per render (L4, 16 GiB).
+_CALIBRATED_KEEPS_WHOLE_MODULE = frozenset({"lumina-2"})
+
+
+def _resident_only_hint(family: Optional[str]) -> bool:
+    parts = str(family or "").split()
+    return bool(parts) and parts[0] in _RESIDENT_ONLY_CALIBRATED
 
 
 def calibrated_image_activation(
-    family: Optional[str], *, max_speed: bool = True
+    family: Optional[str],
+    *,
+    max_speed: bool = True,
+    compute_bytes: int = 2,
 ) -> Optional[CalibratedImageActivation]:
+    """``compute_bytes`` 4 (float32 compute) scales every column 2x, only for ``FP32_CALIBRATED_FAMILIES``: the
+    tables were measured at 16-bit, and every other fp32-promoted family keeps the flat estimate (None)."""
     measured = _MEASURED_IMAGE_ACTIVATION_MIB.get(str(family or ""))
     if measured is None:
         return None
+    widen = 1.0
+    if int(compute_bytes or 2) > 2:
+        if not fp32_calibrated(family):
+            return None
+        widen = int(compute_bytes) / 2.0
     return CalibratedImageActivation(
-        *(int(v * _ACTIVATION_MARGIN) for v in measured[1 if max_speed else 0]),
+        *(int(v * _ACTIVATION_MARGIN * widen) for v in measured[1 if max_speed else 0]),
         resident_only = str(family or "") in _RESIDENT_ONLY_CALIBRATED,
     )
+
+
+# fp16-only GPUs: price float32 compute at 2x the 16-bit table (FLUX.3 T4 peaks measured below that); without it the
+# flat 8 GiB estimate streams even a 3.5 GiB GGUF denoiser through pageable host memory.
+FP32_CALIBRATED_ENV = "UNSLOTH_DIFFUSION_FP32_CALIBRATED"
+FP32_CALIBRATED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base"})
+
+
+def fp32_calibrated(family: Optional[str]) -> bool:
+    return str(family or "") in FP32_CALIBRATED_FAMILIES and not _env_off(FP32_CALIBRATED_ENV)
 
 
 # ComfyUI's minimum_inference_memory() (comfy/model_management.py); activations are priced separately here.
@@ -1791,17 +2066,15 @@ def _reserve_mib(memory_kind: str, base: int) -> int:
     if memory_kind == "system_memory":
         return max(1024, int(base * 0.10))
     if memory_kind == _ROCM_APU_POOL:
-        # The amdgpu GTT pool of an APU whose host RAM already covers the OS: still shared with the CPU side, so it
-        # keeps the uncapped 10%.
+        # APU amdgpu GTT pool, RAM covers the OS: CPU-shared, so it keeps the uncapped 10%.
         return max(2048, int(base * 0.10))
     # Fixed, not a share: a capped 10% kept 2.4-4 GiB idle on 24-40 GiB cards.
     return discrete_reserve_mib(base)
 
 
 def _rocm_linux_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
-    """Linux ROCm APU whose host RAM outside the pool's free part already covers the unified OS reserve: the pool is
-    the amdgpu GTT cap, below physical RAM, so reserving 20% of it too reserves twice. Not Windows (HIP over-reports
-    free, #7072); unknown readings answer False."""
+    """Linux ROCm APU whose RAM outside the pool covers the OS reserve (amdgpu GTT cap is below RAM,
+    so 20% reserves twice); not Windows (HIP over-reports free, #7072); unknown is False."""
     if (
         memory.memory_kind != "unified_memory"
         or str(getattr(memory, "device", None) or "").split(":")[0] != "cuda"
@@ -2009,13 +2282,12 @@ def _planner_reserve_mib(memory: DeviceMemory, base: int) -> int:
     )
 
 
-def _safe_device_budget_mib(memory: DeviceMemory) -> Optional[int]:
-    """Free memory minus a headroom reserve (room for fragmentation + other tenants). None when
-    free memory is unknown."""
+def _safe_device_budget_mib(memory: DeviceMemory, *, free_adjustment_mib: int = 0) -> Optional[int]:
+    """Free memory minus headroom for fragmentation and other tenants; None if free is unknown."""
     if memory.free_mib is None:
         return None
     base = memory.total_mib or memory.free_mib
-    return max(0, int(memory.free_mib) - _planner_reserve_mib(memory, base))
+    return max(0, int(memory.free_mib) + free_adjustment_mib - _planner_reserve_mib(memory, base))
 
 
 def _fast_device_budget_mib(memory: DeviceMemory) -> Optional[int]:
@@ -2067,8 +2339,7 @@ def prequant_seed_device(
 
 # Oldest torchao measured bit-exact under streamed group offload; 0.17 int8 (v1, no copy stream) ran 14x slower.
 _TORCHAO_GROUP_OFFLOAD_MIN = {"int8": (0, 18), "fp8": (0, 17)}
-# torchao 0.17 already ships the pinnable Int8Tensor (hosted int8 checkpoints) and its v1 int8 weights get the pin
-# ops (install_torchao_v1_int8_pin_ops): without this a fresh install (torchao 0.17) got fp8 whenever it offloaded.
+# Without install_torchao_v1_int8_pin_ops, fresh torchao 0.17 installs got fp8 when offloading.
 INT8_STREAM_TORCHAO17_ENV = "UNSLOTH_DIFFUSION_INT8_STREAM_TORCHAO17"
 _TORCHAO17_INT8_STREAM_MIN = (0, 17)
 
@@ -2155,6 +2426,30 @@ def _model_offload_fits_quantised(plan: Any) -> bool:
         return False
 
 
+def _low_vram_whole_module(
+    plan: Any,
+    reason: str = "the quantised denoiser cannot stream; whole-module offload of every component",
+) -> Optional[Any]:
+    """The whole-module form of a streamed low_vram plan, or None for any other plan."""
+    if (
+        getattr(plan, "offload_policy", None) != OFFLOAD_GROUP
+        or (getattr(plan, "estimates", None) or {}).get("low_vram_streamed") is None
+    ):
+        return None
+    try:
+        return replace(
+            plan,
+            offload_policy = OFFLOAD_MODEL,
+            stream_text_encoders = False,
+            stream_transformer = True,
+            vae_tiling = True,
+            vae_slicing = True,
+            reasons = tuple(plan.reasons) + (reason,),
+        )
+    except Exception:  # noqa: BLE001 - a duck-typed plan keeps the old refusal
+        return None
+
+
 def torchao_offload_plan(
     plan: Any,
     scheme: Optional[str],
@@ -2171,10 +2466,12 @@ def torchao_offload_plan(
         return plan
     if policy not in (OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING):
         return None
-    if not torchao_scheme_streams(scheme, torchao_version = torchao_version):
-        return None
-    if not _torchao_stream_pinnable(plan, reclaimable_host_mib):
-        return None
+    if not torchao_scheme_streams(
+        scheme, torchao_version = torchao_version
+    ) or not _torchao_stream_pinnable(plan, reclaimable_host_mib):
+        # low_vram streams by default; a scheme that cannot stream keeps the whole-module tier it had before.
+        whole = _low_vram_whole_module(plan)
+        return whole if whole is not None and _model_offload_fits_quantised(whole) else None
     if policy != OFFLOAD_MODEL:
         return plan
     return torchao_streaming_plan(plan)
@@ -2332,9 +2629,8 @@ _V1_INT8_PIN_OPS_INSTALLED = False
 
 
 def install_torchao_v1_int8_pin_ops() -> bool:
-    """Register ``is_pinned`` / ``pin_memory`` on torchao's v1 int8 classes so group offload streams them (else
-    synchronous copies, 14x slower). Re-wraps the same int8 data, scale and zero point, so outputs stay bit-identical.
-    Only where torchao ships the classes without the ops (<= 0.17)."""
+    """Adds is_pinned / pin_memory to torchao v1 int8 classes so group offload streams them (else
+    14x slower); re-wraps same int8 data, bit-identical; torchao <= 0.17 only."""
     global _V1_INT8_PIN_OPS_INSTALLED
     if _V1_INT8_PIN_OPS_INSTALLED:
         return True
@@ -2380,12 +2676,16 @@ def install_torchao_v1_int8_pin_ops() -> bool:
                 )
             return t.pin_memory()
 
-        # diffusers restores / record_streams torchao weights via ``tensor_data_names``, which v1 lacks: the payload stayed
-        # on the GPU after offload.
+        # v1 lacks tensor_data_names, so diffusers could not restore it; payload stayed on GPU after offload.
+        # diffusers after #15383 rebuilds wrappers through __tensor_flatten__ (nested v1 included): nothing to patch.
         from diffusers.hooks import group_offloading as go
 
-        restore = go._restore_torchao_tensor
-        if not getattr(restore, "_unsloth_v1_int8", False):
+        from . import diffusion_go_compat as go_compat
+
+        if not go_compat.is_legacy(go) and not go_compat.is_generic(go):
+            return False
+        restore = go._restore_torchao_tensor if go_compat.is_legacy(go) else None
+        if restore is not None and not getattr(restore, "_unsloth_v1_int8", False):
 
             def _restore_v1(param: Any, source: Any) -> None:
                 if isinstance(source, LAQT):
@@ -2398,8 +2698,8 @@ def install_torchao_v1_int8_pin_ops() -> bool:
             _restore_v1._unsloth_v1_int8 = True
             go._restore_torchao_tensor = _restore_v1
 
-        record = go._record_stream_torchao_tensor
-        if not getattr(record, "_unsloth_v1_int8", False):
+        record = go._record_stream_torchao_tensor if go_compat.is_legacy(go) else None
+        if record is not None and not getattr(record, "_unsloth_v1_int8", False):
 
             def _record_v1(param: Any, stream: Any) -> None:
                 if isinstance(param, (LAQT, AQT)):
@@ -2459,12 +2759,19 @@ def _pipe_denoisers_hold_torchao(pipe: Any) -> bool:
 
 
 def _holds_fp8_stored(module: Any) -> bool:
-    """Whether ``module`` holds fp8-STORED Linears; codes and scales are buffers, so a parameter scan reads it dense."""
+    """Module holds fp8-stored or packed nvfp4/mxfp8 Linears (codes in buffers, not params)."""
     if module is None:
         return False
     try:
         from .diffusion_comfy_quant import fp8_stored_layers
-        return fp8_stored_layers(module) > 0
+        from .diffusion_grouped_int8 import grouped_packed_layers
+        from .diffusion_packed_block import packed_block_layers
+
+        return (
+            fp8_stored_layers(module) > 0
+            or packed_block_layers(module) > 0
+            or grouped_packed_layers(module) > 0
+        )
     except Exception:  # noqa: BLE001 - unreadable: today's parameter verdict stands
         return False
 
@@ -2488,12 +2795,7 @@ def _pipe_denoisers_hold_packed(pipe: Any) -> bool:
 
 
 def plan_fits_total_capacity(plan: Any) -> bool:
-    """Whether ``plan``'s resident requirement fits TOTAL device capacity under the standard
-    reserve + the 0.85 resident margin -- i.e. an offload decision can only stem from the
-    instantaneous FREE reading (something else held VRAM at snapshot time), never from the
-    device being too small. Used to retry a declined resident/quant plan once with a fresh
-    settled snapshot instead of trusting a single transient undercount. False on any missing
-    input (unknown sizes keep today's behaviour)."""
+    """Separates a free-memory dip from a too-small device; False on any missing input so unknown sizes keep current behaviour."""
     try:
         required = plan.estimates.get("resident_required_mib")
         budget = total_capacity_budget_mib(plan.device_memory)
@@ -2504,9 +2806,23 @@ def plan_fits_total_capacity(plan: Any) -> bool:
     return int(required) <= budget
 
 
+def mps_plan_tight(plan: Any) -> bool:
+    """Whether an Apple MPS plan, which stays resident whatever it needs (unified memory), needs more than the 0.85
+    share of its budget a discrete plan stays resident in. False on every other device or when a size is unknown."""
+    try:
+        if plan.device_memory.device != "mps":
+            return False
+        required = plan.estimates.get("resident_required_mib")
+        budget = plan.estimates.get("safe_device_budget_mib")
+    except Exception:  # noqa: BLE001 - malformed plan: not tight
+        return False
+    if required is None or budget is None:
+        return False
+    return int(required) > int(int(budget) * 0.85)
+
+
 def total_capacity_budget_mib(memory: DeviceMemory) -> Optional[int]:
-    """TOTAL capacity minus the same reserve the free budget takes, times the 0.85 resident margin. None when the
-    total is unknown. Shared with the dense prefetch gate so the two cannot disagree."""
+    """None if total unknown; else (total - free reserve) x 0.85, shared with prefetch gate."""
     total = memory.total_mib
     if total is None:
         return None
@@ -2519,11 +2835,10 @@ UNIFIED_OVERSIZE_ENV = "UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_LOAD"
 UNIFIED_OVERSIZE_REQUEST_FIELD = "allow_oversized_load"
 # Must match the Settings switch label and location in frontend unified-memory-load-refusal.ts.
 UNIFIED_OVERSIZE_SETTING_LABEL = "Allow oversized model loads"
-UNIFIED_OVERSIZE_SETTING_LOCATION = "Settings > System > Model memory"
+UNIFIED_OVERSIZE_SETTING_LOCATION = "Settings > System > Model loading"
 UNIFIED_OVERSIZE_REFUSAL_CODE = "unified-memory-load"
 
-# Unlike the env var, the per-load flag does NOT lift the MPS allocator cap: that cap is process-wide and set once,
-# and keeping it turns an over-commit into an MPS OOM rather than the OS killing the process.
+# Per-load flag does not lift the process-wide MPS cap; over-commit then OOMs, not an OS kill.
 _UNIFIED_OVERSIZE_REQUESTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "unsloth_diffusion_allow_oversized_load", default = False
 )
@@ -2594,10 +2909,7 @@ def _unified_oversize_source() -> str:
 
 
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
-    """``memory`` at CAPACITY (free = total), so the verdict does not depend on what is loaded right now.
-
-    On mps the snapshot picks the RAM or working-set view from the CURRENT free reading; re-read RAM here so the
-    same pick is not judged against the smaller working set just because something is resident."""
+    """Unified memory: free = total; mps RAM is re-read so residents don't shrink the pick."""
     capacity = replace(memory, free_mib = memory.total_mib)
     if getattr(memory, "device", None) != "mps" or memory.metal_working_set_mib is None:
         return capacity
@@ -2619,8 +2931,7 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     """Ignores the overrides."""
     try:
         memory = plan.device_memory
-        # ``system_memory`` (plain CPU) is deliberately excluded: it is an opt-in fringe path, it has swap, and it is
-        # not what gets Metal-killed. Only the accelerator-on-system-pool case is guarded.
+        # system_memory excluded: the CPU path has swap and is not Metal-killed.
         if getattr(memory, "memory_kind", None) != "unified_memory":
             return None
         estimates = plan.estimates
@@ -2754,6 +3065,12 @@ def _sum_required(*values: Optional[int]) -> Optional[int]:
     return total
 
 
+_UNPRICED_REFERENCE_RESIDENT_REASON = (
+    "measured activations fit resident with headroom, and the flat estimate a reference request is sized from "
+    "still fits the budget; streaming the text encoders would cost a host transfer on every new prompt"
+)
+
+
 def plan_diffusion_memory(
     *,
     target: Any,
@@ -2766,40 +3083,17 @@ def plan_diffusion_memory(
     requested_mode: Optional[str] = None,
     explicit_offload: bool = False,
     calibrated_activation: Optional[CalibratedImageActivation] = None,
+    unpriced_reference_activation: Optional[CalibratedImageActivation] = None,
 ) -> MemoryPlan:
-    """Pick an offload policy plus VAE memory savers for the current load.
-
-    ``model_dense_mib`` is the resident size of all weights; ``companion_dense_mib`` is just the
-    companions, which stay resident under group offload while the transformer streams block by
-    block. ``text_encoder_dense_mib`` is the TEXT-ENCODER share of that companion total, which
-    unlocks a second group tier; None means "no split available" and reproduces the pre-split
-    decision exactly. ``explicit_offload`` is the back-compat ``cpu_offload=True`` request (forces
-    model offload).
-
-    Policies by speed/VRAM tradeoff:
-
-    none  - everything resident: fastest, highest VRAM.
-
-    group - stream the transformer, companions resident: near-resident speed, moderate cut.
-
-    group + streamed text encoders - as above, but the encoders stream too: they run ONCE, before
-    step 0, so this costs one extra host-to-device pass per call rather than a per-step one.
-
-    model - offload every component: lowest VRAM, slow.
-
-    streaming - stream transformer blocks and text-encoder leaves when one component cannot fit.
-    """
+    """Encoders run once before step 0, so streaming them adds one transfer pass per call, not per step.
+    ``unpriced_reference_activation`` only lifts an auto pick to all-resident while the flat estimate still fits."""
     mode = normalize_memory_mode(requested_mode) or MEMORY_MODE_AUTO
     can_offload = bool(getattr(target, "supports_model_cpu_offload", False))
     budget = _safe_device_budget_mib(device_memory)
     required = _sum_required(model_dense_mib, runtime_headroom_mib, base_overhead_mib)
     # The resident floor under group offload: companions stay, the transformer streams.
     group_floor = _sum_required(companion_dense_mib, runtime_headroom_mib, base_overhead_mib)
-    # A SECOND floor, for the same tier with the text encoders streamed as well. The encoders are the largest companion
-    # on most families (Z-Image: 8.0 of 8.2 GB) and they are used exactly once, before step 0, so holding them resident
-    # for the whole denoise reserves their bytes for nothing. Streaming them leaves the VAE as the only resident
-    # companion. Computed only when BOTH terms are known: an unknown split must reproduce the previous decision, never
-    # guess a smaller floor. Clamped at 0 because the two terms can come from different sources.
+    # Second floor with text encoders streamed too; computed only when both terms are known, and clamped at 0 since they can differ in source.
     group_floor_streamed_te = (
         _sum_required(
             max(0, int(companion_dense_mib) - int(text_encoder_dense_mib)),
@@ -2819,6 +3113,13 @@ def plan_diffusion_memory(
         if model_dense_mib is not None
         and text_encoder_dense_mib is not None
         and int(text_encoder_dense_mib) > 0
+        else None
+    )
+    unpriced_reference_measured = (
+        _sum_required(
+            model_dense_mib, unpriced_reference_activation.headroom(False), base_overhead_mib
+        )
+        if unpriced_reference_activation is not None
         else None
     )
     reasons: list[str] = []
@@ -2855,9 +3156,7 @@ def plan_diffusion_memory(
             and resident_transformer_floor <= budget
         )
 
-    # The best tier available when the weights do not fit resident, in speed order: plain group (companions resident)
-    # beats group with streamed encoders (one extra host-to-device pass per CALL) beats whole-module offload (every
-    # component paged per STEP -- the 48-minute case).
+    # Speed order: group, group + streamed encoders, then whole-module offload (per-step paging).
     def _offload_tier() -> tuple[str, bool, bool]:
         if _resident_transformer_fits():
             return OFFLOAD_GROUP, True, False
@@ -2877,8 +3176,7 @@ def plan_diffusion_memory(
     )
 
     if not can_offload or device_memory.is_unified:
-        # MPS / CPU cannot stream to a separate device; on unified memory offload just shuffles bytes within the same
-        # pool.
+        # No separate device to stream to on MPS/CPU; unified memory offload just shuffles bytes in one pool.
         policy = OFFLOAD_NONE
         if device_memory.is_unified:
             reasons.append("unified/system memory: CPU offload frees no device memory")
@@ -2911,14 +3209,31 @@ def plan_diffusion_memory(
         policy = OFFLOAD_GROUP
         reasons.append("balanced requested; streamed block-level transformer offload")
     elif mode == MEMORY_MODE_LOW_VRAM:
-        policy = OFFLOAD_MODEL
-        reasons.append("low_vram requested; whole-module offload of every component")
+        # Streams the denoiser and text encoders (lowest tier): whole-module keeps the denoiser
+        # resident, above balanced when it outweighs the encoders; setup failure falls back.
+        policy = OFFLOAD_GROUP
+        stream_text_encoders = True
+        estimates["low_vram_streamed"] = 1
+        reasons.append(
+            "low_vram requested; denoiser blocks and text-encoder layers streamed (the lowest tier)"
+        )
     elif budget is None or required is None:
         policy = OFFLOAD_NONE
         reasons.append("device budget or model size unknown; staying resident")
     elif required <= int(budget * 0.85):
         policy = OFFLOAD_NONE
         reasons.append("weights fit resident with headroom")
+    elif (
+        unpriced_reference_measured is not None
+        # the legacy cpu_offload flag turns a resident pick into whole-module offload, slower than the streamed tier
+        and not (explicit_offload and normalize_memory_mode(requested_mode) is None)
+        and required <= budget
+        and unpriced_reference_measured <= int(budget * 0.85)
+    ):
+        # reference requests are sized flat, so the flat need must still fit the whole budget
+        policy = OFFLOAD_NONE
+        estimates["unpriced_reference_measured_mib"] = unpriced_reference_measured
+        reasons.append(_UNPRICED_REFERENCE_RESIDENT_REASON)
     elif _resident_transformer_fits():
         policy = OFFLOAD_GROUP
         stream_text_encoders = True
@@ -2933,8 +3248,7 @@ def plan_diffusion_memory(
         reasons.append(_STREAMED_TE_REASON)
     else:
         policy = OFFLOAD_MODEL
-        # Both group tiers also fail when the companion split is simply UNKNOWN, and reporting that as "exceeds
-        # budget" sends anyone reading the log looking for a card that is too small.
+        # An UNKNOWN companion split fails the group tiers too; don't report it as 'exceeds budget'.
         if group_floor is None:
             reasons.append(
                 "companion size unknown, so no streamed tier can be sized; "
@@ -2956,11 +3270,14 @@ def plan_diffusion_memory(
         policy = OFFLOAD_MODEL
         reasons.append("explicit cpu_offload overrides resident placement")
 
-    # VAE savers cap the high-res decode spike. Slicing (one image at a time) is EXACT, so enable it on any offload
-    # tier. Tiling is only bit-identical for a single tile (<=1MP), so restrict it to the lowest tiers. Group offload
-    # keeps the VAE resident.
+    # VAE slicing is exact on any tier; tiling is bit-identical only for one tile (<= 1 MP).
     any_offload = policy != OFFLOAD_NONE or device_memory.backend in ("mps", "cpu")
-    tile = policy in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL) or device_memory.backend in ("mps", "cpu")
+    # low_vram keeps the tiled decode it had under whole-module offload: the decode can be the peak of a video call.
+    tile = (
+        policy in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL)
+        or "low_vram_streamed" in estimates
+        or device_memory.backend in ("mps", "cpu")
+    )
     if (
         calibrated_activation is not None
         and mode == MEMORY_MODE_AUTO
@@ -2987,7 +3304,10 @@ def plan_diffusion_memory(
             stream_transformer = stream_transformer,
         )
         if faster is not None:
+            flat_streamed = policy == OFFLOAD_GROUP and stream_transformer
             policy, stream_text_encoders, stream_transformer, tile, reason = faster
+            if flat_streamed and policy == OFFLOAD_GROUP and not stream_transformer:
+                estimates["calibrated_over_streamed_transformer"] = 1
             any_offload = policy != OFFLOAD_NONE
             reasons.append(reason)
             estimates["calibrated_headroom_mib"] = calibrated_activation.headroom(tile)
@@ -3027,6 +3347,7 @@ def plan_diffusion_memory(
     if split is not None:
         estimates["multigpu_primary_required_mib"] = split.primary_required_mib
         estimates["multigpu_secondary_required_mib"] = split.secondary_required_mib
+        estimates["multigpu_secondary_headroom_mib"] = split.secondary_headroom_mib
         return MemoryPlan(
             requested_mode = mode,
             offload_policy = OFFLOAD_NONE,
@@ -3059,9 +3380,8 @@ def _multigpu_companion_split(
     text_encoder_dense_mib: Optional[int] = None,
     calibrated_activation: Optional[CalibratedImageActivation] = None,
 ) -> Any:
-    """The multi-GPU companion split for this plan, or None (one card: every existing decision unchanged). Only for
-    ``auto`` / ``fast`` on a discrete CUDA card that is the primary of a multi-card selection; explicit offload modes
-    and the legacy ``cpu_offload`` flag keep their meaning."""
+    """Companion split for this plan, or None on one card; only for auto / fast on a discrete CUDA
+    primary of a multi-card selection; explicit modes and cpu_offload are unchanged."""
     from .diffusion_multigpu import (
         current_selection,
         plan_companion_split,
@@ -3242,11 +3562,7 @@ def _calibrated_faster_tier(
 
 
 def _streamable_components(pipe: Any, torch: Any) -> dict[str, tuple[Any, str]]:
-    """Component name -> (module, group-offload type) for what streaming keeps off the device.
-
-    Every denoiser streams block by block; every text encoder streams leaf by leaf. Anything else
-    (the VAE, an image encoder) has no granular hook here and stays resident, so this is also the
-    set ``refine_memory_plan_for_components`` is allowed to size the policy against."""
+    """Only denoisers and text encoders can be streamed; the VAE and other components stay resident."""
     streamed: dict[str, tuple[Any, str]] = {}
     for name in ("transformer", "transformer_2", "unconditional_transformer"):
         module = getattr(pipe, name, None)
@@ -3256,6 +3572,121 @@ def _streamable_components(pipe: Any, torch: Any) -> dict[str, tuple[Any, str]]:
         if str(name).startswith("text_encoder") and isinstance(module, torch.nn.Module):
             streamed[str(name)] = (module, "leaf_level")
     return streamed
+
+
+# "0" keeps run-once companions resident under streaming offload.
+STREAM_RUN_ONCE_COMPANIONS_ENV = "UNSLOTH_VIDEO_STREAM_RUN_ONCE_COMPANIONS"
+# Run once per request before step 0 (LTX-2 text connectors).
+_RUN_ONCE_COMPANION_CLASSES = ("LTX2TextConnectors",)
+
+
+def run_once_companions(pipe: Any) -> dict[str, Any]:
+    """Run-once companions to stream leaf by leaf with the encoders, keeping them off the card for the denoise."""
+    if _env_off(STREAM_RUN_ONCE_COMPANIONS_ENV):
+        return {}
+    components = getattr(pipe, "components", None)
+    if not isinstance(components, dict):
+        return {}
+    return {
+        str(name): module
+        for name, module in components.items()
+        if type(module).__name__ in _RUN_ONCE_COMPANION_CLASSES
+        and callable(getattr(module, "parameters", None))
+    }
+
+
+# "0" keeps run-once companions resident under group offload (the streaming tier keeps its own switch above).
+GROUP_RUN_ONCE_COMPANIONS_ENV = "UNSLOTH_VIDEO_GROUP_RUN_ONCE_COMPANIONS"
+
+
+def group_streams_run_once_companions(*, stream_transformer: bool = True) -> bool:
+    """Run-once companions stream only beside a streamed DiT, which takes the room they free."""
+    return (
+        bool(stream_transformer)
+        and not _env_off(GROUP_RUN_ONCE_COMPANIONS_ENV)
+        and not _env_off(STREAM_RUN_ONCE_COMPANIONS_ENV)
+    )
+
+
+def group_run_once_companions(
+    pipe: Any,
+    *,
+    stream_transformer: bool = True,
+    use_stream: bool = True,
+) -> dict[str, Any]:
+    """Run-once companions ``_apply_group_offload`` streams leaf by leaf: a copy stream is needed (an integrated GPU
+    shares the host RAM, so moving them frees nothing)."""
+    if not use_stream or not group_streams_run_once_companions(
+        stream_transformer = stream_transformer
+    ):
+        return {}
+    return run_once_companions(pipe)
+
+
+# Plan estimate set by refine_memory_plan_for_components when the card fits the streaming tier only with the run-once
+# companions streamed too: _apply_streaming_offload then streams them unpinned rather than resident.
+STREAM_COMPANIONS_UNPINNED_KEY = "stream_run_once_companions_unpinned"
+
+
+def streams_companions_unpinned(plan: Any) -> bool:
+    """Whether ``plan`` needs its run-once companions off the card even when the host cannot pin them."""
+    return bool((getattr(plan, "estimates", None) or {}).get(STREAM_COMPANIONS_UNPINNED_KEY))
+
+
+def _run_once_companions_pin(dit_mib: int, leaf_mib: int, companion_mib: int, device: Any) -> bool:
+    """Pin budget fits the companions too; unpinned streaming is slower than resident."""
+    forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
+    if forced in ("0", "off", "false", "no") or not host_pinning_allowed(device):
+        return False
+    if forced in ("1", "on", "true", "yes"):
+        return True
+    budget = None if _pinned_memory_capped() else _pin_budget_mib()
+    return budget is not None and budget > 0 and dit_mib + leaf_mib + companion_mib <= budget
+
+
+def _stream_companion_unpinned(
+    module: Any,
+    onload: Any,
+    logger: Any = None,
+) -> bool:
+    """Unpinned leaf offload: a refused pin cannot surface at onload; False removes its hooks."""
+    try:
+        import inspect
+
+        import torch
+        from diffusers.hooks import apply_group_offloading
+
+        params = inspect.signature(apply_group_offloading).parameters
+        kwargs: dict[str, Any] = {
+            "onload_device": torch.device(onload),
+            "offload_device": torch.device("cpu"),
+            "offload_type": "leaf_level",
+        }
+        for key, value in (
+            ("use_stream", False),
+            ("non_blocking", False),
+            ("record_stream", False),
+            ("low_cpu_mem_usage", True),
+        ):
+            if key in params:
+                kwargs[key] = value
+        apply_group_offloading(module, **kwargs)
+    except Exception as exc:  # noqa: BLE001 -- the caller keeps it resident
+        _remove_group_offload_hooks(module)
+        if logger is not None:
+            logger.warning(
+                "diffusion.memory: unpinned leaf offload unavailable for %s (%s); keeping it resident",
+                type(module).__name__,
+                exc,
+            )
+        return False
+    if logger is not None:
+        logger.info(
+            "diffusion.memory: streaming %s leaf by leaf unpinned (host pin budget short): plain copies once per "
+            "request, off the card for the denoise and the decode",
+            type(module).__name__,
+        )
+    return True
 
 
 def _module_storage_bytes(module: Any, seen: set[int]) -> int:
@@ -3296,12 +3727,7 @@ def _balanced_fit_check_enabled() -> bool:
 
 
 def refine_balanced_plan_for_components(pipe: Any, plan: MemoryPlan) -> MemoryPlan:
-    """Fit-check an explicit ``memory_mode=balanced`` plan against the LOADED companions.
-
-    Balanced never checked the budget, so Qwen-Image-2.1 int8 kept its 9 GiB fp8 encoder resident and OOMed at 16 /
-    12 / 8 GB. Judged after the load because the pre-load estimate can be the dense encoder size (16.7 vs 9.0 GB).
-    Walks only the streamed tiers: encoders streamed too, else whole-module offload (granular streaming for torchao
-    denoisers, which cannot take per-forward ``Module.to()``)."""
+    """Fit-checks balanced plans on the loaded encoders, since pre-load estimates can be the dense size."""
     if not _balanced_fit_check_enabled():
         return plan
     if getattr(plan, "requested_mode", None) != MEMORY_MODE_BALANCED:
@@ -3373,18 +3799,16 @@ def refine_balanced_plan_for_components(pipe: Any, plan: MemoryPlan) -> MemoryPl
     )
 
 
-def refine_memory_plan_for_components(pipe: Any, plan: MemoryPlan) -> MemoryPlan:
-    """Replace whole-module offload when a loaded component cannot fit on the device.
+def refine_memory_plan_for_components(
+    pipe: Any,
+    plan: MemoryPlan,
+    *,
+    headroom_mib: int = 0,
+) -> MemoryPlan:
+    """Switches to granular streaming only when a loaded component cannot fit; keeps whole-module offload if all fit, and checks streamed parts fit together.
 
-    The coarse planner runs before the pipeline exists; at this point the weights are still on CPU,
-    so their actual packed storage is a better signal than family or cache estimates. Keep
-    whole-module offload when every component fits, preserving its faster execution; when one
-    cannot, use granular streaming so no forward needs to materialise that component in full.
-
-    Only a STREAMABLE component justifies the switch, and only if the components streaming cannot
-    hook still fit resident TOGETHER: whole-module offload onloads one at a time, streaming holds
-    all of them at once, so refining past either bound would trade one OOM for another.
-    """
+    ``headroom_mib``: what the component's own phase holds beside it (a whole-module onload holds the component AND
+    that phase's activations at once); the caller prices it per phase. 0 (the image path) is the bare size check."""
     if plan.offload_policy != OFFLOAD_MODEL:
         return plan
     budget = plan.estimates.get("safe_device_budget_mib")
@@ -3402,6 +3826,16 @@ def refine_memory_plan_for_components(pipe: Any, plan: MemoryPlan) -> MemoryPlan
         if _pipe_denoisers_hold_torchao(pipe):
             return plan
         streamable = _streamable_components(pipe, torch)
+        # Companions resident if unpinnable; streamed only if they won't fit beside the rest.
+        companions = (
+            {}
+            if getattr(plan.device_memory, "is_unified", False)
+            else {
+                name: module
+                for name, module in run_once_companions(pipe).items()
+                if name not in streamable and isinstance(module, torch.nn.Module)
+            }
+        )
 
         sizes: dict[str, int] = {}
         mib = 1024 * 1024
@@ -3415,31 +3849,48 @@ def refine_memory_plan_for_components(pipe: Any, plan: MemoryPlan) -> MemoryPlan
     streamed_sizes = {n: m for n, m in sizes.items() if n in streamable}
     if not streamed_sizes:
         return plan
-    largest_name, largest_mib = max(streamed_sizes.items(), key = lambda item: item[1])
-    if largest_mib <= int(budget):
+    beside = max(0, int(headroom_mib or 0))
+
+    def need(name: str) -> int:
+        # the headroom is the denoise phase's: a text encoder runs in its own phase and keeps the bare check
+        return streamed_sizes[name] + (beside if streamable[name][1] == "block_level" else 0)
+
+    largest_name = max(streamed_sizes, key = need)
+    largest_mib = streamed_sizes[largest_name]
+    if need(largest_name) <= int(budget):
         return plan
+    if streamable[largest_name][1] != "block_level":
+        beside = 0
     # what streaming leaves resident, all at once: over budget here means streaming OOMs too
     resident_mib = sum(m for n, m in sizes.items() if n not in streamable)
+    companions_unpinned = False
     if resident_mib > int(budget):
-        return plan
+        # Only streaming the companions as well fits: they then stream even when the host cannot pin them
+        # (STREAM_COMPANIONS_UNPINNED_KEY tells _apply_streaming_offload), never resident.
+        without = resident_mib - sum(sizes.get(n, 0) for n in companions)
+        if not companions or without > int(budget):
+            return plan
+        resident_mib, companions_unpinned = without, True
 
     estimates = dict(plan.estimates)
     estimates["largest_component_mib"] = largest_mib
     estimates["streaming_resident_mib"] = resident_mib
+    if companions_unpinned:
+        estimates[STREAM_COMPANIONS_UNPINNED_KEY] = 1
     return replace(
         plan,
         offload_policy = OFFLOAD_STREAMING,
         estimates = estimates,
         reasons = plan.reasons
         + (
-            f"loaded {largest_name} is {largest_mib} MiB, above the {int(budget)} MiB "
-            "device budget; streaming transformer blocks and text-encoder layers",
+            f"loaded {largest_name} is {largest_mib} MiB"
+            + (f" (+{beside} MiB runtime headroom)" if beside else "")
+            + f", above the {int(budget)} MiB device budget; streaming transformer blocks and text-encoder layers",
         ),
     )
 
 
-# The flat planner reserves 8192 MiB/MP of activations: Qwen-Image-2.1 (16525 MiB of weights, 1849 MiB measured peak)
-# streamed its encoder on 24 GB.
+# Flat planner's 8192 MiB/MP activation reserve overstates peaks, so it streams models that fit.
 MEASURED_ACTIVATION_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION"
 PARTIAL_RESIDENT_ENV = "UNSLOTH_DIFFUSION_PARTIAL_RESIDENT"
 
@@ -3447,12 +3898,30 @@ PARTIAL_RESIDENT_ENV = "UNSLOTH_DIFFUSION_PARTIAL_RESIDENT"
 # int8 / fp8 denoisers on the compiled tiers (Qwen-Image-2.1: encoder 1849 streamed, denoise 1442, decode 1730).
 # FLUX.1 / Z-Image: their worst phase is the untiled 16-channel VAE decode (_MEASURED_IMAGE_ACTIVATION_MIB).
 # MOSS-Image: 2905 MiB worst-phase peak fully streamed (B200 capped at 16 GiB).
+# Qwen-Image-Edit-2511: 6046 MiB whole render (1024^2, one 1024^2 source, 40 steps, true CFG 3), int8 DiT + encoder.
+# Qwen-Image-2512 t2i: 6032 MiB whole render (1024^2, 20 steps, true CFG 4), int8 DiT + encoder, recorded on sm_120.
 _MEASURED_IMAGE_PEAK_MIB: dict[str, int] = {
     "qwen-image-2.1": 1849,
     "flux.1": 2666,
     "z-image": 2666,
     "moss-image": 2976,
+    "qwen-image-edit": 6046,
+    "qwen-image": 6032,
 }
+# "0": Qwen-Image-Edit places from its learned peak only.
+MEASURED_ACTIVATION_QWEN_EDIT_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_QWEN_EDIT"
+# "0": Qwen-Image / Qwen-Image-2512 text-to-image places from its learned peak only.
+MEASURED_ACTIVATION_QWEN_IMAGE_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_QWEN_IMAGE"
+# Streamed tier: peak reserved above resident weights AND the prefetch window (the resident seed already pads it).
+# Qwen-Image t2i has its own figure: the borrowed Edit figure (3824) left 3.5 GiB unused at a 16 GiB budget.
+_MEASURED_STREAMED_IMAGE_PEAK_MIB: dict[str, int] = {
+    "qwen-image-edit": 3824,
+    "qwen-image": 2560,
+}
+MEASURED_ACTIVATION_STREAMED_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_STREAMED"
+# "0": Qwen-Image t2i streams with the borrowed Edit figure again.
+QWEN_IMAGE_STREAMED_SEED_ENV = "UNSLOTH_DIFFUSION_QWEN_IMAGE_STREAMED_SEED"
+_QWEN_IMAGE_BORROWED_STREAMED_MIB = 3824
 _MEASURED_PEAK_SPEED_MODES = ("default", "max")
 _MEASURED_PEAK_MARGIN = 1.15
 _MEASURED_PEAK_ROUND_MIB = 256
@@ -3468,8 +3937,7 @@ _MEASURED_DENSE_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
     "qwen-image": (4248, 40900),
 }
 _MEASURED_DENSE_SPEED_MODES = ("off",)
-# Dense fp16 / fp32 denoisers (pre-Ampere cards: T4, V100, Turing) on the default and max tiers, seeded from the
-# family's measured peaks instead of the flat 8 GiB per megapixel estimate. "0" restores the flat estimate.
+# Pre-Ampere dense fp16/fp32 on default/max tiers: measured peaks; "0" = flat 8 GiB/MP.
 MEASURED_ACTIVATION_DENSE_TIERS_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_DENSE_TIERS"
 
 
@@ -3481,16 +3949,96 @@ _MEASURED_DENSE_BF16_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
     "flux.1": (3581, 23800),
     # Not seeded: FLUX.2-klein-4B's 2446 used a tiled decode; Qwen-Image-2.1's 5486 was recorded resident, unstreamed.
 }
+# Dense bf16 per tier (also "off" when the eager table lacks the family), 1024^2, encoders streamed: family -> ({tier:
+# worst whole-render peak MiB}, largest DiT MiB covered). Read only beside a resident transformer, to size the encoders.
+_MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
+    # A100-SXM4-40GB, 25 steps, worst of one image and a request of four (default); eager: its untiled VAE decode
+    "qwen-image-2.1": ({"default": 3212, "off": 4432}, 13600),
+    # FLUX.2 klein 4B (7393 MiB DiT; not the 9B), 4 steps, sliced untiled decode: RTX 4090 2349, L4 2382-2409
+    "flux.2-klein": ({"default": 2560}, 7800),
+}
+
+
+# Small-host int8 DiT, eager, 1024^2: family -> (peak MiB above weights, DiT MiB covered); T4 fp16 4
+# steps: 4B 2805, 9B 2459, the 4B's covers both; "0" = learned peak alone.
+MEASURED_ACTIVATION_SMALL_HOST_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_SMALL_HOST"
+_MEASURED_SMALL_HOST_INT8_EAGER_PEAK_MIB: dict[str, tuple[int, int]] = {
+    "flux.2-klein": (2805, 8700),
+}
+
+
+# Small-host memory-mapped dense DiT, 1024^2: family -> ({tier: whole-render MiB above the resident weights, prefetch
+# window included (learned-peak scale)}, largest loaded DiT MiB covered). Qwen-Image-2.1 T4 fp16: learned 2006-2071.
+# "off" = Auto on fp16 (fp16_compile_explicit_only), T4 learned 3189; "eager" learned 1846.
+MEASURED_ACTIVATION_SMALL_HOST_DENSE_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_SMALL_HOST_DENSE"
+_MEASURED_SMALL_HOST_DENSE_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
+    "qwen-image-2.1": ({"default": 2560, "off": 3328, "eager": 2560}, 13700),
+}
 
 
 def _env_off(name: str) -> bool:
     return (os.environ.get(name) or "").strip().lower() in ("0", "off", "false", "no")
 
 
-def dense_bf16_seeded(family: Optional[str]) -> bool:
-    return not _env_off(MEASURED_ACTIVATION_BF16_ENV) and (
-        str(family or "").lower() in _MEASURED_DENSE_BF16_EAGER_PEAK_MIB
+def _small_host_mapped_denoiser(pipe: Any) -> bool:
+    try:
+        from .diffusion_small_host import mapped_denoiser
+        return mapped_denoiser(pipe)
+    except Exception:  # noqa: BLE001 - unreadable: not the small-host dense route
+        return False
+
+
+def _small_host_dense_seed_mib(
+    family: Optional[str], speed_mode: Optional[str], dit_mib: Optional[int]
+) -> Optional[int]:
+    """Seed MiB for a small-host dense denoiser of ``dit_mib`` loaded MiB, or None (unmeasured: the flat plan)."""
+    if _env_off(MEASURED_ACTIVATION_SMALL_HOST_DENSE_ENV) or dit_mib is None:
+        return None
+    entry = _MEASURED_SMALL_HOST_DENSE_PEAK_MIB.get(str(family or "").lower())
+    if entry is None or not 0 < int(dit_mib) <= entry[1]:
+        return None
+    return entry[0].get(str(speed_mode or ""))
+
+
+def _small_host_int8_seed_mib(
+    family: Optional[str], speed_mode: Optional[str], int8_dit_mib: int, widen: int
+) -> Optional[int]:
+    """Seed MiB for a small-host int8 denoiser (``widen`` = the compute element size), or None."""
+    if _env_off(MEASURED_ACTIVATION_SMALL_HOST_ENV):
+        return None
+    entry = _MEASURED_SMALL_HOST_INT8_EAGER_PEAK_MIB.get(str(family or "").lower())
+    if entry is None or str(speed_mode or "") not in _MEASURED_DENSE_SPEED_MODES:
+        return None
+    if not 0 < int(int8_dit_mib) <= entry[1]:
+        return None
+    return entry[0] * max(2, int(widen)) // 2
+
+
+def pipe_small_host_int8(pipe: Any) -> bool:
+    """Whether the small-host route stored this pipe's denoiser as int8 weights (diffusion_small_host.mark)."""
+    info = getattr(pipe, "_unsloth_small_host", None)
+    comps = info.get("components") if isinstance(info, dict) else None
+    if not isinstance(comps, dict):
+        return False
+    return any(
+        str(comps.get(name, "")).startswith("int8 weights")
+        for name in ("transformer", "transformer_2", "unconditional_transformer")
     )
+
+
+def dense_bf16_seeded(
+    family: Optional[str],
+    speed_mode: Optional[str] = None,
+    transformer_resident: bool = False,
+) -> bool:
+    """The eager table for any plan; the compiled-tier table for ``speed_mode`` only beside a resident transformer."""
+    if _env_off(MEASURED_ACTIVATION_BF16_ENV):
+        return False
+    name = str(family or "").lower()
+    if name in _MEASURED_DENSE_BF16_EAGER_PEAK_MIB:
+        return True
+    tiers = _MEASURED_DENSE_BF16_TIER_PEAK_MIB.get(name)
+    return bool(transformer_resident and tiers is not None and str(speed_mode or "") in tiers[0])
 
 
 def _dense_seed_mib(
@@ -3507,18 +4055,20 @@ def _dense_seed_mib(
     GiB DiT would then be kept partly resident, which ran slower per step than streaming it whole (3.8-4.4 vs 3.2-3.6
     s/step). ``tier_seeds``: the target is where the phase table was measured (NVIDIA with a sub-quadratic attention
     kernel, ``diffusion._measured_target``); elsewhere (math-only attention, ROCm) the tiers keep the flat estimate.
-    ``bf16``: the bf16 table, eager tier and ``tier_seeds`` targets only (all it was measured on)."""
+    ``bf16``: the bf16 tables (eager, or the compiled tier measured) on ``tier_seeds`` targets only (all they were
+    measured on)."""
     if bf16:
-        entry = _MEASURED_DENSE_BF16_EAGER_PEAK_MIB.get(family)
-        if (
-            entry is None
-            or not tier_seeds
-            or _env_off(MEASURED_ACTIVATION_BF16_ENV)
-            or speed_mode not in _MEASURED_DENSE_SPEED_MODES
-            or not 0 < dense_mib <= entry[1]
-        ):
+        if not tier_seeds or _env_off(MEASURED_ACTIVATION_BF16_ENV):
             return None
-        return entry[0]
+        entry = _MEASURED_DENSE_BF16_EAGER_PEAK_MIB.get(family)
+        if speed_mode in _MEASURED_DENSE_SPEED_MODES and entry is not None:
+            peak, cover = entry
+        else:
+            tiers, cover = _MEASURED_DENSE_BF16_TIER_PEAK_MIB.get(family, ({}, 0))
+            peak = tiers.get(speed_mode)
+        if peak is None or not 0 < dense_mib <= cover:
+            return None
+        return peak
     entry = _MEASURED_DENSE_EAGER_PEAK_MIB.get(family)
     if entry is None or not 0 < dense_mib <= entry[1] * widen // 2:
         return None
@@ -3551,8 +4101,13 @@ def measured_image_runtime_mib(
     dense_tier_seeds: bool = False,
     phase: Optional[str] = None,
     dense_bf16: bool = False,
+    small_host_int8: bool = False,
+    streamed: bool = False,
+    small_host_dense: bool = False,
 ) -> Optional[int]:
     """Measured runtime headroom for ``family`` at this size, or None (unmeasured: use the flat estimate).
+    ``streamed``: use ``_MEASURED_STREAMED_IMAGE_PEAK_MIB`` (window excluded) where present.
+    ``small_host_dense``: the small-host route's memory-mapped dense denoiser (``_MEASURED_SMALL_HOST_DENSE_PEAK_MIB``).
     ``phase`` (``diffusion_measured_peaks.PHASES``) reads that phase's learned peak instead of the whole render's.
     ``dense_transformer_mib`` selects the dense eager table; ``compute_bytes`` scales it (fp32 Qwen-Image: 8480 vs 4248).
 
@@ -3569,7 +4124,14 @@ def measured_image_runtime_mib(
     seed: Optional[int] = None
     if dense_transformer_mib is not None and _env_off(MEASURED_ACTIVATION_DENSE_ENV):
         return None
-    if static_seed and dense_transformer_mib is not None:
+    if small_host_dense and dense_transformer_mib is not None:
+        # whole render only: no phase split was measured on this route
+        seed = (
+            _small_host_dense_seed_mib(family, speed_mode, int(dense_transformer_mib))
+            if phase is None
+            else None
+        )
+    elif static_seed and dense_transformer_mib is not None:
         seed = _dense_seed_mib(
             str(family or "").lower(),
             str(speed_mode or ""),
@@ -3578,8 +4140,24 @@ def measured_image_runtime_mib(
             dense_tier_seeds,
             bf16 = dense_bf16,
         )
+    elif small_host_int8 and dense_transformer_mib is not None and phase is None:
+        seed = _small_host_int8_seed_mib(
+            family, speed_mode, int(dense_transformer_mib), max(2, int(compute_bytes or 2))
+        )
     elif static_seed and str(speed_mode or "") in _MEASURED_PEAK_SPEED_MODES:
         seed = _MEASURED_IMAGE_PEAK_MIB.get(str(family or "").lower())
+        if streamed and phase is None and not _env_off(MEASURED_ACTIVATION_STREAMED_ENV):
+            seed = _MEASURED_STREAMED_IMAGE_PEAK_MIB.get(str(family or "").lower(), seed)
+            if str(family or "").lower() == "qwen-image" and _env_off(QWEN_IMAGE_STREAMED_SEED_ENV):
+                seed = _QWEN_IMAGE_BORROWED_STREAMED_MIB
+        if str(family or "").lower() == "qwen-image-edit" and _env_off(
+            MEASURED_ACTIVATION_QWEN_EDIT_ENV
+        ):
+            seed = None
+        if str(family or "").lower() == "qwen-image" and _env_off(
+            MEASURED_ACTIVATION_QWEN_IMAGE_ENV
+        ):
+            seed = None
         if seed is None and phase_seeds:
             phases = _MEASURED_IMAGE_ACTIVATION_MIB.get(str(family or "").lower())
             if phases is not None:
@@ -3632,6 +4210,15 @@ def learned_peak_label(
     ):
         if value is not None:
             label = f"{label}|{name}:{value}"
+    # AdaLN precompute keeps the modulation weights off the card: its peaks never size a load without it.
+    transformer = getattr(pipe, "transformer", None)
+    state = (
+        getattr(transformer, "__dict__", {}).get("_unsloth_adaln")
+        if transformer is not None
+        else None
+    )
+    if state is not None and getattr(state, "active", False):
+        label = f"{label}|adaln:on"
     return label
 
 
@@ -3642,6 +4229,15 @@ LEARNED_PEAKS_CFG_OFF_ENV = "UNSLOTH_DIFFUSION_LEARNED_PEAKS_CFG_OFF"
 
 def cfg_off_peaks_enabled() -> bool:
     return not _env_off(LEARNED_PEAKS_CFG_OFF_ENV)
+
+
+# Deferred profiles record and price their own tier's learned peak; 0 = flat estimate for compiled renders.
+TIER_PEAKS_ENV = "UNSLOTH_DIFFUSION_TIER_PEAKS"
+TIER_MOVED_ATTR = "_unsloth_peak_tier_moved"
+
+
+def tier_peaks_enabled() -> bool:
+    return not _env_off(TIER_PEAKS_ENV)
 
 
 def without_cfg_off(label: str) -> str:
@@ -3829,8 +4425,7 @@ def _group_nbytes(group: Any) -> int:
 
 
 def _streaming_state(module: Any) -> Optional[bool]:
-    """True when ``module`` streams offload groups, False when it sits on the card, None when neither can be told
-    (whole-module / sequential offload, weights off the card without hooks)."""
+    """True if streaming offload groups, False if on the card, None if neither can be told."""
     try:
         groups = _offload_groups(module) or ()
         if any(not getattr(g, "_unsloth_resident", False) for g in groups):
@@ -3846,15 +4441,33 @@ def _streaming_state(module: Any) -> Optional[bool]:
         return None
 
 
-def _encoder_stream_window_mib(pipe: Any) -> Optional[int]:
+# "0": legacy pad of ``depth + 1`` copies of the largest encoder leaf on the whole render's peak.
+ENCODER_PAD_PHASE_ENV = "UNSLOTH_DIFFUSION_ENCODER_PAD_PHASE"
+
+
+def encoder_pad_phase_enabled() -> bool:
+    return not _env_off(ENCODER_PAD_PHASE_ENV)
+
+
+def _window_of(sizes: list, depth: int, legacy: bool) -> int:
+    """MiB ``depth + 1`` groups of ``sizes`` (bytes) hold in flight: the largest ones (``legacy``: the largest, again)."""
+    if not sizes:
+        return 0
+    ordered = sorted((int(x) for x in sizes), reverse = True)
+    nbytes = ordered[0] * (depth + 1) if legacy else sum(ordered[: depth + 1])
+    return -(-nbytes // (1024 * 1024))
+
+
+def _encoder_stream_window_mib(pipe: Any, legacy: bool = True) -> Optional[int]:
     """MiB a load that streams the text encoders (leaf-level groups) holds in flight that a render with them resident
-    did not: ``depth + 1`` of the largest leaf of each resident encoder, less the streamed leaves' window of a
-    partially resident one. None when an encoder's placement is unknown."""
+    did not: ``depth + 1`` of the largest leaf of each resident encoder (``legacy``; else the ``depth + 1`` largest
+    leaves), less the streamed leaves' window of a partially resident one. None when an encoder's placement is unknown."""
     try:
         import torch
 
         from .diffusion_offload_prefetch import prefetch_depth
 
+        depth = int(prefetch_depth())
         total = 0
         for name, module in (getattr(pipe, "components", {}) or {}).items():
             if not str(name).startswith("text_encoder") or not isinstance(module, torch.nn.Module):
@@ -3865,7 +4478,7 @@ def _encoder_stream_window_mib(pipe: Any) -> Optional[int]:
             groups = list(_offload_groups(module) or ()) if state else []
             if state and not any(getattr(g, "_unsloth_resident", False) for g in groups):
                 continue  # fully streamed during the render: its whole window is in the peak
-            largest = 0
+            leaves: list = []
             for sub in module.modules():
                 seen: set[int] = set()
                 nbytes = 0
@@ -3873,24 +4486,30 @@ def _encoder_stream_window_mib(pipe: Any) -> Optional[int]:
                     if id(t) not in seen:
                         seen.add(id(t))
                         nbytes += sum(_storage_nbytes(t))
-                largest = max(largest, nbytes)
-            window = -(-largest * (prefetch_depth() + 1) // (1024 * 1024))
+                if nbytes:
+                    leaves.append(nbytes)
+            window = _window_of(leaves, depth, legacy)
             if state:
-                # some leaves resident: the peak holds the largest STREAMED leaf's window, a fully streamed encoder
-                # the largest of all; pad the difference
-                streamed = max(
-                    (
-                        _group_nbytes(g)
-                        for g in groups
-                        if not getattr(g, "_unsloth_resident", False)
-                    ),
-                    default = 0,
-                )
-                window = max(0, window - -(-streamed * (prefetch_depth() + 1) // (1024 * 1024)))
+                # partially resident: pad the fully streamed window less the streamed leaves' window
+                streamed = [
+                    _group_nbytes(g) for g in groups if not getattr(g, "_unsloth_resident", False)
+                ]
+                window = max(0, window - _window_of(streamed, depth, legacy))
             total += window
         return total
     except Exception:  # noqa: BLE001
         return None
+
+
+def encoder_window_pad_mib(pipe: Any) -> Optional[tuple[int, int]]:
+    """``(share of stream_window_pad_mib, prompt-encode phase window)``; None when off, unknown or nothing is resident."""
+    if not encoder_pad_phase_enabled():
+        return None
+    share = _encoder_stream_window_mib(pipe)
+    window = _encoder_stream_window_mib(pipe, legacy = False)
+    if not share or window is None:
+        return None
+    return int(share), int(window)
 
 
 def vae_saver_tag(tiling: Any, slicing: Any) -> str:
@@ -3918,8 +4537,12 @@ def denoiser_quant_label(pipe: Any) -> str:
         if classes:
             return "torchao:" + "+".join(sorted(classes)) + _quant_variant_tag(dits)
         dtypes: set[str] = set()
+        from .diffusion_compile_cache import _adapter_path
+
         for dit in dits:
-            for param in dit.parameters():
+            for name, param in dit.named_parameters():
+                if _adapter_path(name):
+                    continue
                 if type(param).__name__ == "GGUFParameter":
                     return "gguf"
                 if param.dtype in (torch.int8, torch.uint8):
@@ -3946,7 +4569,7 @@ def _quant_variant_tag(dits: list) -> str:
 
         from .diffusion_compile_cache import graph_variant
 
-        variants = [graph_variant(dit) for dit in dits]
+        variants = [graph_variant(dit, skip_adapters = True) for dit in dits]
         if any(isinstance(v.get("weights"), str) for v in variants):
             return "#unknown"
         blob = json.dumps(variants, sort_keys = True, default = str)
@@ -3987,9 +4610,7 @@ def _loaded_component_mib(pipe: Any) -> Optional[dict[str, tuple[int, str]]]:
 
 
 RESIDENT_DIT_ENV = "UNSLOTH_DIFFUSION_RESIDENT_DIT"
-# Whole-resident tier slack: 10% of the card, min 1 GiB, instead of the flat reserve + base overhead sized for an
-# unmeasured activation. Free memory is read after CUDA init and the measured peak covers encode, steps and decode, so
-# the slack only covers fragmentation and lazily loaded kernels.
+# Resident slack: 10% of card (min 1 GiB) for fragmentation and lazy kernels; peak covers the rest.
 _RESIDENT_DIT_SLACK_FRACTION = 0.10
 _RESIDENT_DIT_SLACK_MIN_MIB = 1024
 
@@ -4018,6 +4639,83 @@ def _resident_dit_fits(memory: Any, dit_mib: int, headroom_mib: int, other_mib: 
 
 STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
+# "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
+TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
+EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
+TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
+TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
+
+
+def _mark_te_yields(pipe: Any, yields: bool) -> None:
+    try:
+        setattr(pipe, TE_YIELDS_ATTR, bool(yields))
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if str(name).startswith("text_encoder") and module is not None:
+                setattr(module, TE_YIELDS_ATTR, bool(yields))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def te_yields_to_edit(pipe: Any) -> bool:
+    return bool(getattr(pipe, TE_YIELDS_ATTR, False))
+
+
+def _free_reading_untrusted() -> bool:
+    """True where ``mem_get_info``'s free half over-reports (Windows ROCm, utils.hardware); False when unknown."""
+    try:
+        from utils.hardware import rocm_windows_free_is_untrusted
+        return bool(rocm_windows_free_is_untrusted())
+    except Exception:  # noqa: BLE001 - no hardware helper: the reading stands, as for every other placement
+        return False
+
+
+def _resident_te_room_mib(
+    memory: Any, encoders_mib: int, dit_mib: int, headroom_mib: int, other_mib: int
+) -> int:
+    """Encoder MiB resident beside a whole transformer: free less slack, measured peak, other components and the
+    transformer (no reserve: free already excludes the CUDA context). 0 when off, unreadable or on Windows ROCm."""
+    free = getattr(memory, "free_mib", None)
+    if free is None or _env_off(TE_RESIDENT_ROOM_ENV) or _free_reading_untrusted():
+        return 0
+    return min(
+        int(encoders_mib),
+        max(
+            0,
+            int(free)
+            - _resident_dit_slack_mib(memory)
+            - int(other_mib)
+            - int(headroom_mib)
+            - int(dit_mib),
+        ),
+    )
+
+
+@functools.lru_cache(maxsize = 1)
+def _diffusers_takes_block_modules() -> bool:
+    """Whether the installed diffusers' ``apply_group_offloading`` accepts ``block_modules``."""
+    try:
+        import inspect
+
+        from diffusers.hooks import apply_group_offloading
+        return "block_modules" in inspect.signature(apply_group_offloading).parameters
+    except Exception:  # noqa: BLE001 - no diffusers / unreadable: the stock grouping
+        return False
+
+
+def _block_stacks(module: Any) -> list:
+    """The block stacks block-level group offload streams: ``ModuleList`` / ``Sequential`` children, plus the stacks of
+    the ModuleDicts ``_dict_block_modules`` hands to diffusers as ``block_modules``."""
+    import torch
+
+    stacks = []
+    dicts = set(_dict_block_modules(module)) if _diffusers_takes_block_modules() else set()
+    for name, child in module.named_children():
+        if isinstance(child, (torch.nn.ModuleList, torch.nn.Sequential)):
+            stacks.append(child)
+        elif name in dicts:
+            stacks.extend(child.values())
+    return stacks
+
 
 def _stream_window_mib(pipe: Any) -> int:
     """Device MiB the block prefetcher holds in flight: ``depth + 1`` of the largest denoiser block, or -1."""
@@ -4032,9 +4730,7 @@ def _stream_window_mib(pipe: Any) -> int:
                 continue
             if not isinstance(module, torch.nn.Module):
                 continue
-            for child in module.children():
-                if not isinstance(child, (torch.nn.ModuleList, torch.nn.Sequential)):
-                    continue
+            for child in _block_stacks(module):
                 for block in child:
                     seen: set[int] = set()
                     nbytes = 0
@@ -4063,6 +4759,128 @@ def _streamed_dit_room_mib(memory: Any, headroom_mib: int, other_mib: int, windo
         - int(headroom_mib)
         - int(window_mib),
     )
+
+
+# Size a streamed denoiser's resident blocks from the denoise phase (encode/decode release around it); "0" = whole-render peak.
+DENOISE_PHASE_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_DENOISE_PHASE_RESIDENCY"
+_PHASE_DENOISE_COLUMN = 1
+_PHASE_UNTILED_DECODE_COLUMN = 2
+_PHASE_TILED_DECODE_COLUMN = 3
+
+
+def denoise_phase_residency_enabled() -> bool:
+    return not _env_off(DENOISE_PHASE_RESIDENCY_ENV)
+
+
+# (denoise, tiled decode) MiB, streamed int8, default tier, 1024^2, window excluded, no margin; measured on an L4 at
+# 6 GiB. The resident table (901 / 2437) left ~2 GiB unused. "0" = the resident table.
+STREAMED_PHASE_SEED_ENV = "UNSLOTH_DIFFUSION_STREAMED_PHASE_SEED"
+_MEASURED_STREAMED_PHASE_MIB: dict[str, tuple[int, int]] = {
+    "flux.3-klein": (308, 904),
+}
+
+
+def _streamed_phase_seed(
+    family: Optional[str], speed_mode: Optional[str], quant: Optional[str], tiled: bool
+) -> Optional[tuple[int, int]]:
+    if _env_off(STREAMED_PHASE_SEED_ENV) or not tiled or str(speed_mode or "") != "default":
+        return None
+    if "int8" not in str(quant or "").split("|", 1)[0].lower():
+        return None
+    return _MEASURED_STREAMED_PHASE_MIB.get(str(family or "").lower())
+
+
+def _top_level_group_mib(pipe: Any) -> Optional[int]:
+    """MiB of largest top-level group, onloaded whole if not resident; None if unreadable."""
+    try:
+        import torch
+
+        largest = 0
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if str(name) not in ("transformer", "transformer_2", "unconditional_transformer"):
+                continue
+            if not isinstance(module, torch.nn.Module):
+                continue
+            blocks: set[int] = set()
+            for child in _block_stacks(module):
+                blocks.update(id(t) for t in (*child.parameters(), *child.buffers()))
+            seen: set[int] = set()
+            nbytes = 0
+            for t in (*module.parameters(), *module.buffers()):
+                if id(t) in seen or id(t) in blocks:
+                    continue
+                seen.add(id(t))
+                nbytes += sum(_storage_nbytes(t))
+            largest = max(largest, -(-nbytes // (1024 * 1024)))
+        return largest
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _denoise_phase_reserve(
+    pipe: Any,
+    *,
+    family: Optional[str],
+    speed_mode: Optional[str],
+    quant: Optional[str],
+    static_seed: bool,
+    window_mib: int,
+    tiled: bool,
+) -> Optional[tuple[int, tuple[int, int, bool]]]:
+    """``(denoise MiB, (decode peak MiB, bucket pixels, quadratic))`` for a 1024x1024 render, or None.
+
+    The denoise MiB is what the steps allocate above the resident weights besides the prefetch window (margin
+    included): the larger of the static denoise seed (``_MEASURED_IMAGE_ACTIVATION_MIB``, window excluded) and this
+    build's learned pre-decode peak less the part of the window it is sure to hold (learned peaks are on the streamed
+    scale, ``stream_window_pad_mib``, at the prefetch depth they were recorded with), so no window is charged twice. The decode peak (no margin) is the larger of the
+    static decode seed for the VAE savers in force and the learned unpadded decode phase. None when neither source
+    covers both phases, when a learned whole-render peak has no consistent phase split (its phases are unknown), or
+    when the switch is off."""
+    if not denoise_phase_residency_enabled() or _env_off(MEASURED_ACTIVATION_ENV):
+        return None
+    try:
+        from .diffusion_measured_peaks import (
+            PHASE_DECODE_UNPADDED,
+            PHASE_PRE_DECODE,
+            lookup_bucket,
+        )
+
+        name = str(family or "").lower()
+        denoise = decode = None
+        pixels, quadratic = DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT, False
+        phases = _MEASURED_IMAGE_ACTIVATION_MIB.get(name)
+        if (
+            static_seed
+            and phases is not None
+            and bool(getattr(pipe, "_unsloth_phase_seeds", False))
+            and str(speed_mode or "") in _MEASURED_PEAK_SPEED_MODES
+        ):
+            row = phases[1 if speed_mode == "max" else 0]
+            streamed = _streamed_phase_seed(family, speed_mode, quant, tiled)
+            if streamed is not None:
+                row = (row[0], streamed[0], row[2], streamed[1], row[4])
+            denoise = int(math.ceil(row[_PHASE_DENOISE_COLUMN] * _MEASURED_PEAK_MARGIN))
+            decode = int(row[_PHASE_TILED_DECODE_COLUMN if tiled else _PHASE_UNTILED_DECODE_COLUMN])
+        if quant is not None:
+            whole = lookup_bucket(family = family, quant = quant, speed_mode = speed_mode)
+            if whole is not None:
+                split = learned_phase_split(family, quant, speed_mode)
+                if split is None:
+                    return None
+                from .diffusion_offload_prefetch import prefetch_depth
+
+                # Depth not in key: credit only the depth-1 sample, avoiding double-credit.
+                held = max(0, int(window_mib)) * 2 // (prefetch_depth() + 1)
+                learned_pre = int(math.ceil(split[PHASE_PRE_DECODE] * _MEASURED_PEAK_MARGIN)) - held
+                denoise = max(int(denoise or 0), learned_pre, 0)
+                decode = max(int(decode or 0), int(split[PHASE_DECODE_UNPADDED]))
+                pixels, quadratic = int(split["pixels"]), bool(split["quadratic"])
+        if denoise is None or not decode:
+            return None
+        step = _MEASURED_PEAK_ROUND_MIB
+        return int(-(-int(denoise) // step) * step), (int(decode), int(pixels), bool(quadratic))
+    except Exception:  # noqa: BLE001 - unreadable: the whole-render placement
+        return None
 
 
 def _denoiser_compute_bytes(pipe: Any) -> Optional[int]:
@@ -4094,14 +4912,29 @@ def refine_plan_from_loaded_weights(
     logger: Any = None,
     **labels: Optional[str],
 ) -> MemoryPlan:
-    """Re-place a streamed ``auto`` load from its LOADED weights; the denoiser has priority over the text encoders.
-
-    The flat plan keeps the encoders resident once their floor fits, and their bytes come out of the denoiser's room.
-    The encoders-streamed plan is taken only when it keeps strictly more of the denoiser resident; plans where the
-    encoders cost nothing are unchanged."""
+    """Re-place a streamed auto load from loaded weights, denoiser first; flat plan keeps encoders
+    resident once their floor fits; streamed encoders only if more denoiser stays resident."""
     refined = _refine_plan_from_loaded_weights(
         pipe, plan, family = family, speed_mode = speed_mode, logger = logger, **labels
     )
+    chosen = _refine_streamed_alternative(pipe, plan, refined, family, speed_mode, logger, labels)
+    _mark_te_yields(
+        pipe,
+        bool((getattr(chosen, "estimates", None) or {}).get("te_yields_to_edit"))
+        and bool(getattr(chosen, "resident_text_encoder_mib", None)),
+    )
+    return chosen
+
+
+def _refine_streamed_alternative(
+    pipe: Any,
+    plan: MemoryPlan,
+    refined: MemoryPlan,
+    family: Optional[str],
+    speed_mode: Optional[str],
+    logger: Any,
+    labels: dict,
+) -> MemoryPlan:
     if (
         getattr(plan, "requested_mode", None) != MEMORY_MODE_AUTO
         or plan.offload_policy != OFFLOAD_GROUP
@@ -4197,8 +5030,7 @@ _OFFLOAD_COST_PROBES: dict = {}
 
 
 def _offload_cost_measurements() -> Optional[tuple[float, float]]:
-    """(pinned host-to-device GiB/s, bf16 GEMM TFLOPS) of the current CUDA device, cached per device; None off CUDA.
-    Best of a few runs, so a transient stall on a shared card is not read as the card."""
+    """(pinned H2D GiB/s, bf16 TFLOPS), cached per device; best of a few runs; None off CUDA."""
     result = None
     key = None
     try:
@@ -4282,10 +5114,12 @@ def prefer_whole_module_offload(
     *,
     logger: Any = None,
     steps: Optional[int] = None,
+    family: Optional[str] = None,
 ) -> MemoryPlan:
     """``refined``, or whole-module offload in its place where it beats streaming. With ``steps`` the switch is
     priced from this card's measured bandwidth and bf16 throughput (RTX PRO 6000 streams faster at 4 steps, B200 does
     not); unmeasurable or without ``steps`` it is kept. Plain bf16 only: an fp16 T4 run pointed the other way.
+    A ``_CALIBRATED_KEEPS_WHOLE_MODULE`` family's measured plan is priced as the streamed plan it replaced.
     """
     switch = (os.environ.get(WHOLE_MODULE_OFFLOAD_ENV) or "auto").strip().lower()
     if switch in ("0", "off", "false", "no", "never"):
@@ -4294,11 +5128,16 @@ def prefer_whole_module_offload(
         if (
             getattr(refined, "requested_mode", None) != MEMORY_MODE_AUTO
             or refined.offload_policy != OFFLOAD_GROUP
-            or not bool(getattr(refined, "stream_transformer", True))
             or getattr(refined, "secondary_ordinal", None) is not None
         ):
             return refined
         est = refined.estimates
+        calibrated = bool(
+            str(family or "") in _CALIBRATED_KEEPS_WHOLE_MODULE
+            and est.get("calibrated_over_streamed_transformer")
+        )
+        if not calibrated and not bool(getattr(refined, "stream_transformer", True)):
+            return refined
         model_dense, companions = est.get("model_dense_mib"), est.get("companion_dense_mib")
         floors = [
             int(f)
@@ -4318,7 +5157,7 @@ def prefer_whole_module_offload(
         # A refined plan pinning the whole denoiser runs every step resident: kept.
         sizes = _loaded_component_mib(pipe) or {}
         dit = sum(m for m, r in sizes.values() if r == "dit") or transformer
-        if int(getattr(refined, "resident_transformer_mib", None) or 0) >= dit:
+        if not calibrated and int(getattr(refined, "resident_transformer_mib", None) or 0) >= dit:
             return refined
         reason = _WHOLE_MODULE_KEPT_REASON.format(dit = transformer, floor = floor)
         priced: dict = {}
@@ -4353,6 +5192,8 @@ def prefer_whole_module_offload(
                     declined = _WHOLE_MODULE_DECLINED_REASON.format(**fields)
                     if logger is not None:
                         logger.info("diffusion.memory: %s", declined)
+                    if calibrated:
+                        return refined
                     if per_request_whole_enabled():
                         try:
                             setattr(
@@ -4370,6 +5211,10 @@ def prefer_whole_module_offload(
                 reason += _WHOLE_MODULE_COST_REASON.format(**fields)
         if logger is not None:
             logger.info("diffusion.memory: %s", reason)
+        kept = dict(refined.estimates)
+        if calibrated:
+            # the generate guard prices it as main's flat whole-module plan
+            kept.pop("calibrated_headroom_mib", None)
         return replace(
             refined,
             offload_policy = OFFLOAD_MODEL,
@@ -4380,7 +5225,7 @@ def prefer_whole_module_offload(
             resident_transformer_mib = None,
             resident_text_encoder_mib = None,
             reasons = refined.reasons + (reason,),
-            estimates = {**refined.estimates, "whole_module_kept_below_floor_mib": floor, **priced},
+            estimates = {**kept, "whole_module_kept_below_floor_mib": floor, **priced},
         )
     except Exception as exc:  # noqa: BLE001 - keep the streamed refinement
         if logger is not None:
@@ -4565,6 +5410,11 @@ def _refine_plan_from_loaded_weights(
         dit = sum(m for m, r in sizes.values() if r == "dit")
         encoders = sum(m for m, r in sizes.values() if r == "text_encoder")
         other = sum(m for m, r in sizes.values() if r == "other")
+        # a priced LoRA set's forward sits beside every phase's measured peak
+        from .diffusion_lora_memory import load_reserve_mib as lora_load_reserve_mib
+
+        lora_mib = lora_load_reserve_mib(pipe)
+        priced_other = other + lora_mib
         if dit <= 0:
             return plan
         dense_mib = None if _pipe_denoisers_hold_torchao(pipe) else dit
@@ -4580,7 +5430,13 @@ def _refine_plan_from_loaded_weights(
             and compute_bytes is None
             and not packed
             and not fp8_stored
-            and dense_bf16_seeded(family)
+            and dense_bf16_seeded(
+                family,
+                speed_mode,
+                transformer_resident = policy == OFFLOAD_GROUP
+                and bool(getattr(plan, "stream_text_encoders", False))
+                and not bool(getattr(plan, "stream_transformer", True)),
+            )
             and _denoiser_is_dense_bf16(pipe)
             and bool(getattr(pipe, "_unsloth_dense_tier_seeds", False))
         )
@@ -4588,6 +5444,25 @@ def _refine_plan_from_loaded_weights(
             fp8_stored
             or (dense_mib is not None and ((compute_bytes is None and not dense_bf16) or packed))
         )
+        small_host_int8 = bool(
+            packed and not fp8_stored and compute_bytes is not None and pipe_small_host_int8(pipe)
+        )
+        # memory-mapped stored weights cast per call: no dense table measured it, its own seed sizes it
+        small_host_dense = bool(
+            dense_mib is not None
+            and not packed
+            and not fp8_stored
+            and not dense_bf16
+            and policy == OFFLOAD_GROUP
+            and bool(getattr(plan, "stream_text_encoders", False))
+            and bool(getattr(plan, "stream_transformer", True))
+            and _small_host_mapped_denoiser(pipe)
+            and _small_host_dense_seed_mib(family, speed_mode, dense_mib) is not None
+            # measured with sub-quadratic SDPA on NVIDIA: math-only / ROCm keep the flat plan
+            and bool(getattr(pipe, "_unsloth_dense_tier_seeds", False))
+        )
+        if small_host_dense:
+            static_seed = False
         quant = learned_peak_label(pipe, attention, model, vae, te, cache, graphs)
         try:
             pipe._unsloth_peak_identity = (family, quant, speed_mode)
@@ -4604,6 +5479,8 @@ def _refine_plan_from_loaded_weights(
             dense_tier_seeds = bool(getattr(pipe, "_unsloth_dense_tier_seeds", False)),
             static_seed = static_seed,
             dense_bf16 = dense_bf16,
+            small_host_int8 = small_host_int8,
+            small_host_dense = small_host_dense,
         )
         if headroom is None:
             return plan
@@ -4613,7 +5490,7 @@ def _refine_plan_from_loaded_weights(
             family = family, quant = read_quant, speed_mode = speed_mode
         ) or (None, None, False)
         overhead = int(plan.estimates.get("base_overhead_mib") or DEFAULT_BASE_OVERHEAD_MIB)
-        floor = headroom + overhead + other
+        floor = headroom + overhead + priced_other
         estimates = dict(plan.estimates)
         estimates.update(
             measured_runtime_headroom_mib = headroom,
@@ -4624,15 +5501,27 @@ def _refine_plan_from_loaded_weights(
             measured_compute_bytes = compute_bytes,
             measured_static_seed = static_seed,
             measured_dense_bf16 = dense_bf16,
+            measured_small_host_int8 = small_host_int8,
+            measured_small_host_dense = small_host_dense,
             measured_learned_cfg_off = bool(cfg_off_only and learned),
+            # tier / phase seed measured on text-to-image: unpriced references size flat (measured_request_extra_mib)
+            measured_omits_references = bool(
+                getattr(pipe, "_unsloth_unpriced_references", False)
+                and str(speed_mode or "") in _MEASURED_PEAK_SPEED_MODES
+                and (
+                    (dense_mib is not None and getattr(pipe, "_unsloth_dense_tier_seeds", False))
+                    or (dense_mib is None and getattr(pipe, "_unsloth_phase_seeds", False))
+                )
+            ),
             loaded_transformer_mib = dit,
             loaded_text_encoder_mib = encoders,
             loaded_other_mib = other,
         )
+        if lora_mib:
+            estimates["lora_activation_mib"] = lora_mib
         if _env_off(PARTIAL_RESIDENT_ENV):
             return plan
-        # The flat plan's hooks stay installed and whole groups are kept resident within the room, so an oversized
-        # request can stream them again (release_resident_groups) and run exactly as the flat plan would.
+        # Flat hooks stay installed; release_resident_groups lets an oversized request stream groups again.
         stream_te = bool(getattr(plan, "stream_text_encoders", False))
         # The whole-render peak includes the stream prefetch window, which an all-resident placement never allocates:
         # all-resident is checked against the unpadded peak, else encoders against the padded pre-decode phase. Extra
@@ -4675,27 +5564,95 @@ def _refine_plan_from_loaded_weights(
                 dit_room < dit
                 # torchao denoisers only: the slack was measured on the int8 route, not the dense eager table
                 and dense_mib is None
+                and not small_host_dense
                 and (policy == OFFLOAD_STREAMING or stream_te)
-                and _resident_dit_fits(memory, dit, headroom, other)
+                and _resident_dit_fits(memory, dit, headroom, priced_other)
             ):
                 # pin it whole; during the encode it drops back to the flat room (install_encode_release)
                 encode_room = int(dit_room)
                 dit_room, room, whole_dit = dit, dit, True
             elif (
-                dit_room < dit and dense_mib is None and (policy == OFFLOAD_STREAMING or stream_te)
+                dit_room < dit
+                and (dense_mib is None or small_host_dense)
+                and (policy == OFFLOAD_STREAMING or stream_te)
             ):
                 # partial: the encode keeps the flat room (install_encode_release)
                 window = _stream_window_mib(pipe)
-                streamed_room = min(_streamed_dit_room_mib(memory, headroom, other, window), dit)
+                streamed_headroom = headroom
+                if static_seed and not small_host_int8:
+                    streamed_headroom = min(
+                        headroom,
+                        measured_image_runtime_mib(
+                            family,
+                            speed_mode,
+                            compute_bytes = compute_bytes or 2,
+                            quant = read_quant,
+                            phase_seeds = bool(getattr(pipe, "_unsloth_phase_seeds", False)),
+                            static_seed = static_seed,
+                            streamed = True,
+                        )
+                        or headroom,
+                    )
+                streamed_room = min(
+                    # the small-host dense seed already holds the window (the learned scale)
+                    _streamed_dit_room_mib(
+                        memory, streamed_headroom, priced_other, 0 if small_host_dense else window
+                    ),
+                    dit,
+                )
+                phase_reserve = None
+                if window >= 0 and not small_host_dense:
+                    phase_reserve = _denoise_phase_reserve(
+                        pipe,
+                        family = family,
+                        speed_mode = speed_mode,
+                        quant = read_quant,
+                        static_seed = static_seed and not small_host_int8,
+                        window_mib = window,
+                        tiled = "tiled" in planned_vae_saver_tag(pipe, plan),
+                    )
+                    top = _top_level_group_mib(pipe) if phase_reserve is not None else None
+                    if top is None:
+                        phase_reserve = None
+                    if phase_reserve is not None:
+                        phase_room = min(
+                            _streamed_dit_room_mib(memory, phase_reserve[0], priced_other, window),
+                            dit,
+                        )
+                        if (
+                            phase_reserve[0] >= streamed_headroom
+                            or phase_room <= streamed_room
+                            # the top-level group goes resident first; one that misses is onloaded whole for every
+                            # forward beside the block window, which the denoise seed (measured resident) omits
+                            or phase_room < top
+                        ):
+                            phase_reserve = None
+                        else:
+                            streamed_room = phase_room
                 if streamed_room > dit_room:
                     encode_room = int(dit_room)
                     dit_room, room, wide_dit = streamed_room, streamed_room, True
                     estimates["stream_window_mib"] = window
+                    if streamed_headroom < headroom:
+                        estimates["measured_streamed_headroom_mib"] = streamed_headroom
+                        # seed covers denoise only; flat encode room on top overran at 16 GiB
+                        encode_room = 0
+                    if phase_reserve is not None:
+                        decode_peak, decode_pixels, decode_quadratic = phase_reserve[1]
+                        # the encode keeps the flat room, the decode streams the shortfall again
+                        estimates.update(
+                            measured_denoise_phase_headroom_mib = phase_reserve[0],
+                            decode_lend_transformer_mib = int(streamed_room),
+                            measured_decode_peak_mib = decode_peak,
+                            measured_decode_peak_pixels = decode_pixels,
+                            measured_decode_peak_quadratic = decode_quadratic,
+                        )
         te_room = (
             min(max(0, room - dit_room), encoders) if stream_te and policy == OFFLOAD_GROUP else 0
         )
         lend = 0
         phase_headroom = None
+        flat_te_room = te_room
         if split is not None and not whole_dit and not wide_dit:
             phase_te_room = te_room
             if (
@@ -4718,7 +5675,103 @@ def _refine_plan_from_loaded_weights(
                     measured_decode_peak_quadratic = split["quadratic"],
                     decode_lend_text_encoder_mib = lend,
                 )
-        if dit_room <= 0 and te_room <= 0:
+        reference_cut = 0
+        reference = None
+        te_yields = False
+        if (
+            policy == OFFLOAD_GROUP
+            and stream_te
+            and not whole_dit
+            and not wide_dit
+            and (not bool(getattr(plan, "stream_transformer", True)) or dit_room >= dit)
+        ):
+            # The resident transformer must also hold an edit's denoise, else the first edit streams it mid-render.
+            reference = _load_reference_need(
+                pipe,
+                family = family,
+                speed_mode = speed_mode,
+                quant = read_quant,
+                static_seed = static_seed,
+            )
+            if reference is not None:
+                basis = phase_headroom if lend > 0 and phase_headroom is not None else headroom
+                spare = max(
+                    0, int(room) + int(headroom) - int(basis) - int(dit_room) - int(te_room)
+                )
+                short = max(0, int(reference[1]) - int(basis) - spare)
+                # An edit's guard releases free-room encoder groups first, so they count toward covering the reference.
+                cover = int(te_room)
+                if dense_mib is None and short > cover and not _env_off(EDIT_WIDE_TE_COVER_ENV):
+                    cover = max(
+                        cover, _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+                    )
+                # Cut the encoder only when a render-time release of it could not cover the reference.
+                reference_cut = int(te_room) if short > cover else 0
+                te_yields = int(te_room) < short <= cover
+                te_room -= reference_cut
+                if lend > 0:
+                    lend = max(0, lend - reference_cut)
+                    estimates["decode_lend_text_encoder_mib"] = lend
+                estimates.update(
+                    measured_reference_phase_mib = reference[0],
+                    measured_reference_need_mib = reference[1],
+                    measured_reference_reserve_mib = int(basis) + spare + reference_cut,
+                    measured_reference_te_cut_mib = reference_cut,
+                )
+        whole_beside = (
+            # the transformer is held whole: unhooked by the group plan, or pinned whole on the streaming tier
+            (policy == OFFLOAD_GROUP and stream_te and not wide_dit and not whole_dit
+             and (not bool(getattr(plan, "stream_transformer", True)) or dit_room >= dit))
+            or (policy == OFFLOAD_STREAMING and whole_dit)
+        )  # fmt: skip
+        if (
+            whole_beside
+            and te_room < encoders
+            # torchao only (slack measured there); an edit's encoder cut stays sized on the flat room
+            and dense_mib is None
+            and not reference_cut
+        ):
+            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+            # a decode lend yields to the wider room when that keeps more (priced on the whole-render peak + slack)
+            unlend = lend > 0 and wide_te > te_room
+            ref_update: dict = {}
+            if unlend and reference is not None:
+                spare = max(0, int(room) - int(dit_room) - int(flat_te_room))
+                short = max(0, int(reference[1]) - int(headroom) - spare)
+                wide_cover = (
+                    int(flat_te_room)
+                    if _env_off(EDIT_WIDE_TE_COVER_ENV)
+                    else max(int(flat_te_room), int(wide_te))
+                )
+                if short > wide_cover:
+                    unlend = False
+                    wide_te = te_room
+                else:
+                    te_yields = te_yields or short > int(flat_te_room)
+                    ref_update = {
+                        "measured_reference_reserve_mib": int(headroom) + spare,
+                        "measured_reference_te_cut_mib": 0,
+                    }
+            if unlend:
+                for key in (
+                    "measured_phase_headroom_mib",
+                    "measured_phase_all_resident",
+                    "measured_decode_peak_mib",
+                    "measured_decode_peak_pixels",
+                    "measured_decode_peak_quadratic",
+                    "decode_lend_text_encoder_mib",
+                ):
+                    estimates.pop(key, None)
+                estimates.update(ref_update)
+                estimates["lent_resident_text_encoder_mib"] = int(te_room)
+                lend, phase_headroom, te_room = 0, None, flat_te_room
+            if wide_te > te_room:
+                estimates["flat_resident_text_encoder_mib"] = int(te_room)
+                estimates["resident_te_slack_mib"] = _resident_dit_slack_mib(memory)
+                te_room = wide_te
+        if te_yields and te_room > 0:
+            estimates["te_yields_to_edit"] = True
+        if dit_room <= 0 and te_room <= 0 and not reference_cut:
             return plan
         if whole_dit or wide_dit:
             estimates["resident_dit_slack_mib"] = _resident_dit_slack_mib(memory)
@@ -4741,6 +5794,7 @@ def _refine_plan_from_loaded_weights(
                 )
                 + f" and {int(te_room)} MiB of the {encoders} MiB "
                 f"encoders stay resident (measured peak {headroom} MiB"
+                + (f" + {lora_mib} MiB for the LoRA forward" if lora_mib else "")
                 + (
                     (
                         f"; {phase_headroom} MiB without the streaming window, every weight resident"
@@ -4753,12 +5807,24 @@ def _refine_plan_from_loaded_weights(
                 )
                 + "); the rest streams"
                 + (
+                    f" ({reference_cut} MiB of the encoders stream instead so the transformer also holds a "
+                    f"{estimates['measured_reference_need_mib']} MiB edit denoise)"
+                    if reference_cut
+                    else ""
+                )
+                + (
                     f" (whole transformer within free memory less a {_resident_dit_slack_mib(memory)} MiB slack;"
                     f" {encode_room} MiB of it while the encoders run)"
                     if whole_dit
                     else f" (free memory less a {_resident_dit_slack_mib(memory)} MiB slack and a "
-                    f"{estimates.get('stream_window_mib')} MiB prefetch window; {encode_room} MiB of it while the "
-                    "encoders run)"
+                    f"{estimates.get('stream_window_mib')} MiB prefetch window"
+                    + (
+                        f", sized from the {estimates['measured_denoise_phase_headroom_mib']} MiB denoise phase"
+                        " (the decode may stream part of it again)"
+                        if estimates.get("measured_denoise_phase_headroom_mib") is not None
+                        else ""
+                    )
+                    + f"; {encode_room} MiB of it while the encoders run)"
                     if wide_dit
                     else ""
                 ),
@@ -4796,10 +5862,12 @@ def _keep_groups_resident(
     device: Any,
     logger: Any = None,
     only: Optional[set] = None,
+    last: Optional[Callable[[Any], bool]] = None,
 ) -> int:
     """Make whole offload groups of a streamed ``module`` resident within ``room_mib`` (top-level group first, then
     blocks in order); their onload / offload become no-ops and the rest keeps streaming. Returns the MiB kept.
-    ``only`` (group ids): a restore pins back what its own release streamed, not an enclosing release's groups."""
+    ``only`` (group ids): a restore pins back what its own release streamed, not an enclosing release's groups.
+    ``last``: groups it accepts are considered after every other one (a vision tower a text prompt never runs)."""
     if room_mib is None or int(room_mib) <= 0 or _env_off(PARTIAL_RESIDENT_ENV):
         return 0
     try:
@@ -4811,7 +5879,11 @@ def _keep_groups_resident(
             return 0
         top = [g for g in groups if getattr(g, "offload_leader", None) is module]
         ordered = top + [g for g in groups if getattr(g, "offload_leader", None) is not module]
-        is_torchao = getattr(go, "_is_torchao_tensor", lambda t: False)
+        if last is not None:
+            ordered = [g for g in ordered if not last(g)] + [g for g in ordered if last(g)]
+        from . import diffusion_go_compat as go_compat
+
+        is_torchao = go_compat.is_wrapper_or_false(go)
         onload = torch.device(device)
         left = int(room_mib) * 1024 * 1024
         kept = 0
@@ -4854,9 +5926,7 @@ def _keep_groups_resident(
             module._unsloth_resident_device = onload
         except AttributeError:
             pass
-        # Tied weights (an LM head sharing the embedding, as in Qwen3 text encoders) sit in two groups. A resident
-        # group next to a streamed partner breaks: the partner's offload points the shared tensor back at its host
-        # copy and the resident group's no-op onload never brings it back. Such groups go resident together or not.
+        # Tied groups stay together: a streamed partner's offload repoints the shared tensor.
         tied = _tied_group_closures(ordered, _tensors)
         done: set = set()
         for group in ordered:
@@ -4896,7 +5966,7 @@ def _keep_groups_resident(
                             lambda t: not _placed_on(t, onload.type, is_torchao),
                             lambda t, cpu = cpu: cpu.get(t, t),
                             onload,
-                            go._swap_torchao_tensor,
+                            go_compat.swap_fn(go) or go._swap_torchao_tensor,
                         )
                     except Exception as exc:  # noqa: BLE001 - the stock move still places the group
                         placed = set()
@@ -4916,7 +5986,7 @@ def _keep_groups_resident(
                         continue
                     moved = cpu.get(t, t).to(onload)
                     if is_torchao(t):
-                        go._swap_torchao_tensor(t, moved)
+                        go_compat.swap(t, moved, go)
                     else:
                         t.data = moved
             for i, member in enumerate(closure):
@@ -4953,6 +6023,28 @@ def _keep_groups_resident(
         if logger is not None:
             logger.warning("diffusion.memory: partial residency skipped (%s)", exc)
         return 0
+
+
+_VISION_SUBMODULES = ("visual", "vision_tower", "vision_model")
+
+
+def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
+    """Predicate for offload groups under a vision tower (placed last: text prompts never run them); None if absent."""
+    try:
+        vision: set = set()
+        for name, sub in module.named_modules():
+            if any(part in _VISION_SUBMODULES for part in str(name).split(".")):
+                vision.add(id(sub))
+        if not vision:
+            return None
+
+        def _test(group: Any) -> bool:
+            members = list(getattr(group, "modules", None) or ())
+            return bool(members) and all(id(m) in vision for m in members)
+
+        return _test
+    except Exception:  # noqa: BLE001 - module order stands
+        return None
 
 
 def _tied_group_closures(groups: list, tensors_of: Callable[[Any], list]) -> dict:
@@ -5013,6 +6105,8 @@ def _resident_tensors(group: Any) -> list:
 
 
 def _release_group(group: Any) -> None:
+    # resident encoder groups with a dropped host copy get it back first
+    rebuild_dropped_host_copy(group)
     onload_, offload_ = getattr(group, "_unsloth_streamed_hooks", (None, None))
     for name, fn in (("onload_", onload_), ("offload_", offload_)):
         if fn is not None:
@@ -5025,8 +6119,7 @@ def _release_group(group: Any) -> None:
 
 
 def _release_group_range(owner: Any, group: Any) -> None:
-    """A released group's weights are on their host copies again: its stable re-pin range gives the physical memory
-    back (the addresses stay reserved)."""
+    """On host copies again; the re-pin range frees physical memory, addresses stay reserved."""
     if "_unsloth_repin_range" in getattr(group, "__dict__", {}):
         from .diffusion_stable_arena import release_group_range
         release_group_range(owner, group, _resident_tensors(group))
@@ -5039,19 +6132,19 @@ def release_resident_groups(
     denoisers_only: bool = False,
     reason: str = "an oversized request",
     device: Any = None,
+    encoders_only: bool = False,
 ) -> Optional[Callable[[], None]]:
     """Stream resident offload groups again until ``need_mib`` is freed (text encoders first, then the denoiser's
     blocks from the last); returns a callable pinning exactly those groups again, or None when nothing was resident.
     A request larger than the measured placement reserved (reference images, a bigger canvas, a batch) then runs as
-    the flat plan. ``denoisers_only`` leaves the text encoders' groups alone (the prompt encode needs them).
-    ``device``: only modules resident on that card."""
+    the flat plan. ``denoisers_only`` leaves the text encoders' groups alone (the prompt encode needs them);
+    ``encoders_only`` streams only theirs (``diffusion_te_residency``). ``device``: only modules resident on that card."""
     released: list = []
     streamed: set = set()
+    by_module: dict = {}
 
     def restore(strict: bool = False) -> None:
-        """Pin the released groups again. ``strict``: raise when any of them is still not resident afterwards (the
-        re-pin catches its own failures and leaves those groups streamed, which callers that must retry need to
-        know)."""
+        """Re-pin; strict raises if a group stays streamed, since re-pin catches its failures."""
         for module in released:
             _keep_groups_resident(
                 module,
@@ -5078,6 +6171,7 @@ def release_resident_groups(
             for m in (getattr(pipe, "components", {}) or {}).values()
             if getattr(m, "_unsloth_resident_room", None)
             and not (denoisers_only and _is_text_encoder_module(pipe, m))
+            and not (encoders_only and not _is_text_encoder_module(pipe, m))
         ]
         if device is not None:
             from .diffusion_vae_oom import _same_card
@@ -5090,12 +6184,39 @@ def release_resident_groups(
             return None
         modules.sort(key = lambda m: 0 if _is_text_encoder_module(pipe, m) else 1)
         left = int(need_mib) * 1024 * 1024
+        # Groups the load kept no host copy of get theirs back in one batch (one slab, one sync) before any streams.
+        pending: list = []
+        budget = left
+        for module in modules:
+            for group in reversed(_offload_groups(module) or []):
+                if budget <= 0:
+                    break
+                if not getattr(group, "_unsloth_resident", False):
+                    continue
+                for member in [group, *(getattr(group, "_unsloth_tied_groups", None) or [])]:
+                    if getattr(member, "_unsloth_resident", False) and member not in pending:
+                        pending.append(member)
+                        budget -= int(getattr(member, "_unsloth_resident_bytes", 0))
+        # every group this release frees already held a host copy: nothing below copies back from the card
+        copied_before = not any(getattr(m, _HOST_DROPPED_ATTR, None) for m in pending)
+        try:
+            rebuild_dropped_host_copies(pending)
+        except Exception as exc:  # noqa: BLE001 - a group still without a host copy stays resident below
+            if logger is not None:
+                logger.warning(
+                    "diffusion.memory: copying resident groups back to the host failed (%s)", exc
+                )
         for module in modules:
             for group in reversed(_offload_groups(module) or []):
                 if left <= 0:
                     break
                 if not getattr(group, "_unsloth_resident", False):
                     continue
+                if any(
+                    getattr(m, _HOST_DROPPED_ATTR, None)
+                    for m in [group, *(getattr(group, "_unsloth_tied_groups", None) or [])]
+                ):
+                    continue  # no host copy to stream from: it stays resident, later groups may still free room
                 # Before demoting: a release that fails part way must still wait on the copy stream.
                 state = getattr(module, "_unsloth_stream_state", None)
                 if isinstance(state, dict):
@@ -5108,6 +6229,7 @@ def release_resident_groups(
                         continue
                     # Recorded before demoting: a release that fails part way is still re-pinned by ``restore``.
                     streamed.add(id(member))
+                    by_module.setdefault(id(module), set()).add(id(member))
                     _release_group(member)
                     _release_group_range(module, member)
                     left -= int(getattr(member, "_unsloth_resident_bytes", 0))
@@ -5127,7 +6249,10 @@ def release_resident_groups(
                 (int(need_mib) * 1024 * 1024 - max(left, 0)) >> 20,
                 reason,
             )
-
+        restore.released_mib = (int(need_mib) * 1024 * 1024 - left) >> 20  # take_deferred_restore
+        restore.parts = [(module, frozenset(by_module.get(id(module), ()))) for module in released]
+        restore.encoders_only = all(_is_text_encoder_module(pipe, m) for m in released)
+        restore.copied_before = copied_before
         return restore
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
         if logger is not None:
@@ -5136,17 +6261,391 @@ def release_resident_groups(
         return restore if released else None
 
 
+# Restoring after every oversized request costs a host-to-device round trip per render; wait for one that needs them.
+DEFERRED_RESTORE_ATTR = "_unsloth_deferred_resident_restore"
+
+
+def _phase_placement(pipe: Any) -> bool:
+    reserve = getattr(pipe, "_unsloth_measured_reserve", None) or ()
+    return bool(
+        len(reserve) > MEASURED_RESERVE_DENOISE_PHASE_INDEX
+        and reserve[MEASURED_RESERVE_DENOISE_PHASE_INDEX]
+        and denoise_phase_residency_enabled()
+    )
+
+
+def chained_restore(first: Callable[[], None], second: Callable[[], None]) -> Callable[[], None]:
+    def restore() -> None:
+        try:
+            first()
+        finally:
+            second()
+
+    restore.released_mib = int(getattr(first, "released_mib", 0) or 0) + int(
+        getattr(second, "released_mib", 0) or 0
+    )
+    parts = (getattr(first, "parts", None), getattr(second, "parts", None))
+    if all(p is not None for p in parts):
+        restore.parts = list(parts[0]) + list(parts[1])
+        restore.encoders_only = bool(getattr(first, "encoders_only", False)) and bool(
+            getattr(second, "encoders_only", False)
+        )
+    restore.copied_before = bool(getattr(first, "copied_before", False)) and bool(
+        getattr(second, "copied_before", False)
+    )
+    return restore
+
+
+_BG_RESTORE_ATTR = "_unsloth_background_te_restore"
+_BG_RESTORE_CHUNK_MIB = 256
+_BG_RESTORE_QUIET_S = 0.25
+_BG_RESTORE_POLL_S = 0.02
+_BG_RESTORE_DRIFT_MIB = 256
+
+
+def _bg_restore_free_mib(device: Any) -> Optional[int]:
+    from .diffusion_te_residency import live_free_mib
+    live = live_free_mib(device)
+    return None if live is None else int(live[0])
+
+
+class _BackgroundRestore:
+    def __init__(
+        self, pipe: Any, parts: list, lock: Any, busy: Callable[[], bool], logger: Any
+    ) -> None:
+        import threading
+        import weakref
+
+        self.pipe = weakref.ref(pipe)
+        self.pending = [(module, set(ids)) for module, ids in parts if ids]
+        self.lock = lock
+        self.busy = busy
+        self.logger = logger
+        self.stop = threading.Event()
+        # The request thread's card (a device scope there), so ``"cuda"`` resolves to the same one here.
+        self.cuda_index: Optional[int] = None
+        try:
+            import torch
+            if torch.cuda.is_available():
+                self.cuda_index = torch.cuda.current_device()
+        except Exception:  # noqa: BLE001
+            self.cuda_index = None
+        self.restored_mib = 0
+        self.free_at_start: Optional[int] = None
+        self.flushed = False
+        self.thread = threading.Thread(target = self._run, name = "unsloth-te-restore", daemon = True)
+
+    def _left(self) -> list:
+        return [(module, ids) for module, ids in self.pending if ids]
+
+    def _chunk(self) -> bool:
+        import torch
+
+        left = self._left()
+        if not left:
+            return False
+        if not self.flushed:
+            self.flushed = True
+            device = getattr(left[0][0], "_unsloth_resident_device", None)
+            if device is not None and torch.device(device).type == "cuda":
+                from .diffusion_cuda_graph import synchronize_outside_capture
+                synchronize_outside_capture(device)
+                torch.cuda.empty_cache()
+        module, ids = left[0]
+        groups = _offload_groups(module) or ()
+        ids.intersection_update(id(g) for g in groups)
+        budget = _BG_RESTORE_CHUNK_MIB << 20
+        chunk: set = set()
+        for group in groups:
+            if id(group) not in ids or id(group) in chunk:
+                continue
+            # a tied set is one unit
+            members = (group, *(getattr(group, "_unsloth_tied_groups", None) or ()))
+            chunk.update(id(m) for m in members)
+            tensors = {id(t): t for m in members for t in _resident_tensors(m)}
+            budget -= sum(sum(_storage_nbytes(t)) for t in tensors.values())
+            if budget <= 0:
+                break
+        if not chunk:
+            return True
+        device = module._unsloth_resident_device
+        free = _bg_restore_free_mib(device) if torch.device(device).type == "cuda" else None
+        if free is not None:
+            if self.free_at_start is None:
+                self.free_at_start = free
+            chunk_mib = ((_BG_RESTORE_CHUNK_MIB << 20) - budget) >> 20
+            if (
+                free + self.restored_mib < self.free_at_start - _BG_RESTORE_DRIFT_MIB
+                or free - chunk_mib < _DECODE_SLACK_MIB
+            ):
+                self.stop.set()
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.memory: background re-pin paused, %d MiB free (%d MiB at its start)",
+                        free,
+                        self.free_at_start,
+                    )
+                return False
+        self.restored_mib += _keep_groups_resident(
+            module,
+            module._unsloth_resident_room,
+            module._unsloth_resident_device,
+            None,
+            only = chunk,
+        )
+        ids.difference_update(chunk)
+        return True
+
+    def _run(self) -> None:
+        import time
+        quiet_since: Optional[float] = None
+        try:
+            if self.cuda_index is not None:
+                import torch
+                torch.cuda.set_device(self.cuda_index)
+            while not self.stop.is_set() and self.pipe() is not None and self._left():
+                if self.busy() or self.lock.locked():
+                    quiet_since = None
+                    time.sleep(_BG_RESTORE_POLL_S)
+                    continue
+                now = time.monotonic()
+                if quiet_since is None:
+                    quiet_since = now
+                if now - quiet_since < _BG_RESTORE_QUIET_S:
+                    time.sleep(_BG_RESTORE_POLL_S)
+                    continue
+                if not self.lock.acquire(blocking = False):
+                    quiet_since = None
+                    continue
+                try:
+                    if self.stop.is_set() or self.busy():
+                        continue
+                    self._chunk()
+                finally:
+                    self.lock.release()
+            if not self._left() and self.logger is not None:
+                self.logger.info(
+                    "diffusion.memory: re-pinned %d MiB of yielded text-encoder groups between requests",
+                    self.restored_mib,
+                )
+        except Exception as exc:  # noqa: BLE001
+            if self.logger is not None:
+                self.logger.warning("diffusion.memory: background re-residency stopped: %s", exc)
+            self.pending = []
+
+    def leftover(self) -> Optional[Callable[[], None]]:
+        left = [(module, frozenset(ids)) for module, ids in self._left()]
+        if not left:
+            return None
+
+        def restore() -> None:
+            for module, ids in left:
+                _keep_groups_resident(
+                    module,
+                    module._unsloth_resident_room,
+                    module._unsloth_resident_device,
+                    self.logger,
+                    only = set(ids),
+                )
+
+        restore.parts = left
+        restore.encoders_only = True
+        restore.released_mib = 0
+        return restore
+
+
+def background_restore_enabled() -> bool:
+    return not _env_off(TE_BACKGROUND_RESTORE_ENV)
+
+
+def restore_in_background(
+    pipe: Any,
+    restore: Optional[Callable[[], None]],
+    *,
+    lock: Any,
+    busy: Callable[[], bool],
+    logger: Any = None,
+) -> bool:
+    if (
+        restore is None
+        or not background_restore_enabled()
+        or not te_yields_to_edit(pipe)
+        or not getattr(restore, "encoders_only", False)
+        or getattr(restore, "parts", None) is None
+    ):
+        return False
+    try:
+        job = _BackgroundRestore(pipe, list(restore.parts), lock, busy, logger)
+        if not job.pending:
+            return False
+        setattr(pipe, _BG_RESTORE_ATTR, job)
+        job.thread.start()
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def take_background_restore(pipe: Any) -> Optional[Callable[[], None]]:
+    """Stop ``pipe``'s background re-pin (call holding the generation lock) and return what it left streamed."""
+    job = getattr(pipe, _BG_RESTORE_ATTR, None)
+    if job is None:
+        return None
+    try:
+        setattr(pipe, _BG_RESTORE_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    job.stop.set()
+    return job.leftover()
+
+
+def pause_background_restore(pipe: Any) -> None:
+    job = getattr(pipe, _BG_RESTORE_ATTR, None)
+    if job is not None:
+        job.stop.set()
+    # a held restore's idle re-pin too: what it left re-pins at the next guard
+    _stop_idle_restore(pipe)
+
+
+def _drop_background_restore(pipe: Any, timeout: Optional[float]) -> None:
+    job = getattr(pipe, _BG_RESTORE_ATTR, None)
+    if job is None:
+        return
+    job.stop.set()
+    # its encoder modules would otherwise outlive the teardown's cache clear
+    job.pending = []
+    try:
+        setattr(pipe, _BG_RESTORE_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    if job.thread.is_alive():
+        job.thread.join(timeout)
+
+
+def defer_resident_restore(
+    pipe: Any,
+    restore: Optional[Callable[[], None]],
+    *,
+    lock: Any = None,
+    busy: Optional[Callable[[], bool]] = None,
+    logger: Any = None,
+) -> bool:
+    """Hold ``restore`` (an oversized request's ``release_resident_groups``) on ``pipe`` instead of running it, for a
+    placement sized from the denoise phase, or encoder groups whose pinned host copies re-pin off the oversized
+    request's own time: on idle time after it (with ``lock`` / ``busy``, like the #21515 re-pin), and whatever is left
+    at the next request's guard. True when held; False: the caller restores now."""
+    # only a release that found every copy already made defers; one that copied back from the card restores at the end
+    # of its own request, as before the idle copy existed
+    pinned = (
+        keep_resident_encoder_pins_enabled()
+        and bool(getattr(restore, "copied_before", False))
+        and restore_reads_pinned_copies(restore)
+    )
+    if restore is None or not (_phase_placement(pipe) or pinned):
+        return False
+    try:
+        _stop_idle_restore(
+            pipe
+        )  # its progress lands on the restore it worked for, before any chaining
+        held = getattr(pipe, DEFERRED_RESTORE_ATTR, None)
+        setattr(
+            pipe, DEFERRED_RESTORE_ATTR, restore if held is None else chained_restore(held, restore)
+        )
+    except Exception:  # noqa: BLE001 - unheld: restore now
+        return False
+    if pinned and lock is not None and busy is not None and background_restore_enabled():
+        try:
+            job = _BackgroundRestore(pipe, list(restore.parts), lock, busy, logger)
+            if job.pending:
+                setattr(pipe, _IDLE_RESTORE_ATTR, job)
+                job.thread.start()
+        except Exception:  # noqa: BLE001 - the next request's guard re-pins it
+            pass
+    return True
+
+
+_IDLE_RESTORE_ATTR = "_unsloth_idle_deferred_restore"
+
+
+def _stop_idle_restore(pipe: Any, timeout: Optional[float] = None) -> None:
+    """Stop a held restore's idle re-pin (the caller holds the generation lock, so no chunk is in flight) and take
+    what it re-pinned off the held restore's streamed MiB. ``timeout`` (teardown): also drop its modules and join."""
+    job = getattr(pipe, _IDLE_RESTORE_ATTR, None)
+    if job is None:
+        return
+    job.stop.set()
+    try:
+        setattr(pipe, _IDLE_RESTORE_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    repinned = int(getattr(job, "restored_mib", 0) or 0)
+    held = getattr(pipe, DEFERRED_RESTORE_ATTR, None)
+    if repinned and held is not None:
+        try:
+            held.released_mib = max(0, int(getattr(held, "released_mib", 0) or 0) - repinned)
+        except Exception:  # noqa: BLE001
+            pass
+    if timeout is not None:
+        job.pending = []
+        if job.thread.is_alive():
+            job.thread.join(timeout)
+
+
+# A held restore carries on while the next request's own release is at least this close to what it streamed out.
+_DEFER_TOLERANCE_MIB = 256
+
+
+def _unused_room_mib(pipe: Any) -> int:
+    """MiB of the placement's resident rooms its whole groups left unused (free memory a request may count on)."""
+    room = placed = 0
+    for module in (getattr(pipe, "components", {}) or {}).values():
+        if not getattr(module, "_unsloth_resident_room", None):
+            continue
+        room += int(module._unsloth_resident_room)
+        placed += sum(
+            int(getattr(g, "_unsloth_resident_bytes", 0) or 0)
+            for g in (_offload_groups(module) or ())
+        )
+    return max(0, room - (placed >> 20))
+
+
+def take_deferred_restore(pipe: Any, extra_mib: int) -> tuple[Optional[Callable[[], None]], int]:
+    """At a request's guard: ``(restore to carry on, MiB the request must still release)``. For a placement sized from
+    the denoise phase the request's MiB (priced against its room) first counts the room its whole groups left unused.
+    A request releasing about as much as a held restore streamed out (or more) keeps those groups streamed and
+    releases only the rest; any other request (one the placement was sized for, or a much smaller release) pins them
+    back first."""
+    _stop_idle_restore(pipe)
+    extra = int(extra_mib or 0)
+    if extra > 0 and _phase_placement(pipe):
+        extra = max(0, extra - _unused_room_mib(pipe))
+    held = getattr(pipe, DEFERRED_RESTORE_ATTR, None)
+    if held is None:
+        return None, extra
+    try:
+        setattr(pipe, DEFERRED_RESTORE_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    streamed = int(getattr(held, "released_mib", 0) or 0)
+    if extra > 0 and extra + _DEFER_TOLERANCE_MIB >= streamed:
+        return held, max(0, extra - streamed)
+    held()
+    return None, extra
+
+
 DECODE_LEND_ATTR = "_unsloth_decode_lend"
 # Kept free beside the decode's learned peak x margin when deciding whether lent encoder groups must stream again.
 _DECODE_SLACK_MIB = 256
 
 
 def decode_lend_from_plan(plan: Any) -> Optional[tuple[int, int, int, bool]]:
-    """``(lent MiB, decode peak MiB, bucket pixels, quadratic)`` when ``plan`` lent encoder residency to the decode."""
+    """``(lent MiB, decode peak MiB, bucket pixels, quadratic)`` when ``plan`` lent encoder residency, or denoiser
+    residency sized from the denoise phase, to the decode."""
     estimates = getattr(plan, "estimates", None) or {}
     lend = estimates.get("decode_lend_text_encoder_mib")
     if not lend or not getattr(plan, "resident_text_encoder_mib", None):
-        return None
+        lend = estimates.get("decode_lend_transformer_mib")
+        if not lend or not getattr(plan, "resident_transformer_mib", None):
+            return None
     return (
         int(lend),
         int(estimates.get("measured_decode_peak_mib") or 0),
@@ -5273,7 +6772,7 @@ def hook_resident_denoiser(
         return False
     dit_mib = _module_pin_mib(transformer)
     # the load's _torchao_stream_pinnable rule: unpinned, the apply copies the whole transformer to pageable host RAM
-    if not _streamed_pin_plan(dit_mib, 0)[0]:
+    if not _streamed_pin_plan(dit_mib, 0, device = onload)[0]:
         if logger is not None:
             logger.info(
                 "diffusion.memory: the resident transformer keeps no offload hooks (%d MiB cannot be pinned)",
@@ -5308,7 +6807,7 @@ def hook_resident_denoiser(
             _torchao_group_offload_kwargs(transformer, gkwargs, pinned_mib),
             logger,
         )
-        if not _pin_top_level_group(transformer, logger, pinned_mib):
+        if not _pin_top_level_group(transformer, logger, pinned_mib, device = onload):
             _skip_top_level_copy_back(transformer, logger)
         if gkwargs.get("record_stream"):
             install_group_prefetch(transformer, onload, logger)
@@ -5320,12 +6819,22 @@ def hook_resident_denoiser(
             ):
                 raise RuntimeError("not every offload group stayed resident")
     except Exception as exc:  # noqa: BLE001 - the guard still refuses what cannot fit
-        # the apply already moved the weights to their host copies: back to the card, as before the call (a return
-        # that itself fails raises: the caller owns the way back)
+        # Weights are on host copies; a return to the card that fails raises to the caller.
         _unhook_and_return(transformer, onload, torch_hooks)
         if logger is not None:
             logger.warning("diffusion.memory: resident transformer left without hooks (%s)", exc)
         return False
+    # The weights left the card and came back at new addresses: a resident CUDA graph re-reads them before a replay.
+    _bump_placement_epoch()
+    if resident and _resident_graph_over(transformer):
+        # Its graph re-records once at these addresses; later re-pins of streamed groups land where they last did.
+        try:
+            from .diffusion_stable_arena import want_stable_repin
+            why = want_stable_repin(transformer)
+        except Exception as exc:  # noqa: BLE001 - re-pins move the stock way and the graph re-records
+            why = str(exc)
+        if why is not None and logger is not None:
+            logger.info("diffusion.memory: resident transformer re-pins the stock way (%s)", why)
     if logger is not None:
         logger.info(
             "diffusion.memory: the resident transformer takes offload hooks (%d MiB kept resident) so this request "
@@ -5333,6 +6842,17 @@ def hook_resident_denoiser(
             kept,
         )
     return True
+
+
+def _resident_graph_over(module: Any) -> bool:
+    try:
+        from .diffusion_cuda_graph import wrappers_over
+    except Exception:  # noqa: BLE001
+        return False
+    return any(
+        getattr(w, "module", None) is module and getattr(w, "placement", None) is None
+        for w in wrappers_over(module)
+    )
 
 
 _FORWARD_HOOK_DICTS = (
@@ -5357,6 +6877,7 @@ def _unhook_and_return(transformer: Any, onload: Any, torch_hooks: Optional[dict
     for attr in (PREFETCHER_ATTR, "_unsloth_stream_state"):
         transformer.__dict__.pop(attr, None)
     _return_module_tensors(transformer, onload)
+    _bump_placement_epoch()
 
 
 def return_torchao_denoiser(
@@ -5401,7 +6922,9 @@ def _return_module_tensors(module: Any, onload: Any) -> None:
     import torch
     from diffusers.hooks import group_offloading as go
 
-    is_torchao = getattr(go, "_is_torchao_tensor", lambda t: False)
+    from . import diffusion_go_compat as go_compat
+
+    is_torchao = go_compat.is_wrapper_or_false(go)
     for t in [*module.parameters(), *module.buffers()]:
         if _placed_on(t, onload.type, is_torchao):
             continue
@@ -5410,7 +6933,7 @@ def _return_module_tensors(module: Any, onload: Any) -> None:
             moved = type(t).__tensor_unflatten__(
                 {name: getattr(t, name).to(onload) for name in names}, ctx, t.size(), t.stride()
             )
-            go._swap_torchao_tensor(t, moved)
+            go_compat.swap(t, moved, go)
         else:
             t.data = t.data.to(onload)
     if onload.type == "cuda":
@@ -5449,13 +6972,145 @@ def _is_text_encoder_module(pipe: Any, module: Any) -> bool:
     return False
 
 
+# "0": pin the denoiser back after every text encoder instead of once per encode_prompt call.
+ENCODE_RELEASE_ONCE_ENV = "UNSLOTH_DIFFUSION_ENCODE_RELEASE_ONCE"
+# "0": the prompt encode always streams the whole surplus, even when free memory holds the encoder's need.
+ENCODE_SHORTFALL_ENV = "UNSLOTH_DIFFUSION_ENCODE_SHORTFALL"
+_ENCODE_SLACK_MIB = 512
+# Per token, in hidden_size x 2 bytes (plus one per layer: output_hidden_states keeps every layer).
+_ENCODE_TOKEN_HIDDEN_FACTOR = 32
+# Vision inputs are not priced.
+_ENCODE_VISUAL_KWARGS = (
+    "pixel_values",
+    "pixel_values_videos",
+    "image_grid_thw",
+    "video_grid_thw",
+    "images",
+)
+
+
+def _encoder_width(module: Any) -> tuple[Optional[int], int, int]:
+    config = getattr(module, "config", None)
+    for cfg in (config, getattr(config, "text_config", None)):
+        hidden = getattr(cfg, "hidden_size", None) or getattr(cfg, "d_model", None)
+        if hidden:
+            heads = (
+                getattr(cfg, "num_attention_heads", None) or getattr(cfg, "num_heads", None) or 1
+            )
+            layers = (
+                getattr(cfg, "num_hidden_layers", None) or getattr(cfg, "num_layers", None) or 0
+            )
+            return int(hidden), int(heads), int(layers)
+    return None, 1, 0
+
+
+def encode_need_mib(module: Any, args: Any, kwargs: Any) -> Optional[int]:
+    """MiB per encoder call: depth+1 largest streamed groups + activations; None if unpriceable"""
+    try:
+        import torch
+
+        from .diffusion_offload_prefetch import prefetch_depth
+
+        kwargs = kwargs or {}
+        if any(kwargs.get(name) is not None for name in _ENCODE_VISUAL_KWARGS):
+            return None
+        ids = kwargs.get("input_ids")
+        if ids is None:
+            ids = next(
+                (
+                    a
+                    for a in (args or ())
+                    if isinstance(a, torch.Tensor)
+                    and a.dim() == 2
+                    and not torch.is_floating_point(a)
+                ),
+                None,
+            )
+        if ids is None:
+            embeds = kwargs.get("inputs_embeds")
+            if not isinstance(embeds, torch.Tensor) or embeds.dim() != 3:
+                return None
+            batch, tokens = int(embeds.shape[0]), int(embeds.shape[1])
+        elif isinstance(ids, torch.Tensor) and ids.dim() == 2:
+            batch, tokens = int(ids.shape[0]), int(ids.shape[1])
+        else:
+            return None
+        hidden, heads, layers = _encoder_width(module)
+        if not hidden:
+            return None
+        streamed = sorted(
+            (
+                _group_nbytes(g)
+                for g in (_offload_groups(module) or ())
+                if not getattr(g, "_unsloth_resident", False)
+            ),
+            reverse = True,
+        )
+        window = sum(streamed[: prefetch_depth() + 1])
+        acts = (
+            batch
+            * tokens
+            * (hidden * 2 * (_ENCODE_TOKEN_HIDDEN_FACTOR + layers) + heads * tokens * 4)
+        )
+        return (
+            int(math.ceil((window + acts) / float(1 << 20) * _MEASURED_PEAK_MARGIN))
+            + _ENCODE_SLACK_MIB
+        )
+    except Exception:  # noqa: BLE001 - unpriced: the whole surplus streams
+        return None
+
+
+def encode_available_mib(device: Any = None) -> Optional[int]:
+    """Driver free less the VRAM Budget reserve, plus allocator cache outside CUDA graph pools, in MiB."""
+    try:
+        import torch
+
+        dev = torch.device(device if device is not None else "cuda")
+        if dev.type != "cuda":
+            return None
+        if dev.index is None:
+            dev = torch.device("cuda", torch.cuda.current_device())
+        free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
+        free -= user_budget_reserve_bytes(dev, total)
+        cached = max(
+            0,
+            int(torch.cuda.memory_reserved(dev))
+            - int(torch.cuda.memory_allocated(dev))
+            - _graph_held_cache_bytes(dev.index),
+        )
+        # clamp after adding the cache: a reserve larger than driver free still claims part of it
+        return max(free + cached, 0) >> 20
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _encode_device(pipe: Any) -> Any:
+    for module in (getattr(pipe, "components", {}) or {}).values():
+        device = getattr(module, "_unsloth_resident_device", None)
+        if device is not None and getattr(module, "_unsloth_resident_room", None):
+            return device
+    return None
+
+
+def encode_release_mib(pipe: Any, module: Any, args: Any, kwargs: Any, surplus: int) -> int:
+    """Only the shortfall (ComfyUI's ``free_memory(memory_required - free)``), at most ``surplus``; unpriced: all."""
+    if _env_off(ENCODE_SHORTFALL_ENV):
+        return surplus
+    need = encode_need_mib(module, args, kwargs)
+    if need is None:
+        return surplus
+    available = encode_available_mib(_encode_device(pipe))
+    if available is None:
+        return surplus
+    return max(0, min(int(surplus), int(need) - int(available)))
+
+
 def install_encode_release(
     pipe: Any,
     plan: Any,
     logger: Any = None,
 ) -> int:
-    """While a text encoder runs, stream the whole-resident (or widened partial) denoiser back to the flat room (the
-    partial placement's encode state); pin it back on return. Returns the number of encoders hooked."""
+    """Stream denoiser to flat room during encodes, pin back per prompt; return hooked count."""
     estimates = getattr(plan, "estimates", None) or {}
     encode_room = estimates.get("encode_resident_transformer_mib")
     whole = getattr(plan, "resident_transformer_mib", None)
@@ -5464,6 +7119,10 @@ def install_encode_release(
     surplus = int(whole) - max(int(encode_room), 0)
     if surplus <= 0:
         return 0
+    from .diffusion_multigpu import parked_components
+
+    if any(str(n).startswith("text_encoder") for n in parked_components(pipe)):
+        return 0  # the encoders run on another card: the denoiser keeps its room on this one
     try:
         import weakref
 
@@ -5475,23 +7134,46 @@ def install_encode_release(
             pipe_ref = lambda: pipe  # noqa: E731 - not weak-referenceable
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
         pending: list = []
+        asked = [0]
+        active = [0]
 
-        def _before(module: Any, args: Any) -> None:
+        def _before(
+            module: Any,
+            args: Any,
+            kwargs: Any = None,
+        ) -> None:
+            active[0] += 1
             owner = pipe_ref()
-            if owner is None or pending:
+            if owner is None or active[0] > 1:
                 return  # nested encoder call: the outer one already released
+            # Each encoder prices its own shortfall; a prompt never streams more than the surplus in total.
+            need = min(
+                encode_release_mib(owner, module, args, kwargs, surplus),
+                surplus - asked[0],
+            )
+            if need <= 0:
+                return
+            asked[0] += need
             restore = release_resident_groups(
-                owner, surplus, logger, denoisers_only = True, reason = "the prompt encode"
+                owner, need, logger, denoisers_only = True, reason = "the prompt encode"
             )
             # No empty_cache: the allocator frees cached segments and retries on OOM; flushing per prompt cost a sync.
-            pending.append(restore)
+            if restore is not None:
+                pending.append(restore)
+
+        # encode_prompt calls in flight: their encoders keep one release and the outermost return pins back
+        scope = [0]
+
+        def _restore_pending() -> None:
+            asked[0] = 0
+            while pending:
+                pending.pop()()
 
         def _after(module: Any, args: Any, output: Any) -> None:
-            if not pending:
-                return
-            restore = pending.pop()
-            if restore is not None:
-                restore()
+            active[0] = max(0, active[0] - 1)
+            if active[0] > 0 or scope[0] > 0:
+                return  # the next encoder of this prompt reuses the room; encode_prompt's return pins back
+            _restore_pending()
 
         before = disable(_before) if callable(disable) else _before
         after = disable(_after) if callable(disable) else _after
@@ -5500,12 +7182,35 @@ def install_encode_release(
             if not str(name).startswith("text_encoder") or not isinstance(module, torch.nn.Module):
                 continue
             handles = (
-                module.register_forward_pre_hook(before),
+                module.register_forward_pre_hook(before, with_kwargs = True),
                 # always_call: an encode that raises (cancel, OOM) still pins the denoiser back
                 module.register_forward_hook(after, always_call = True),
             )
             module._unsloth_encode_release = handles
             hooked += 1
+        encode = getattr(pipe, "encode_prompt", None)
+        if (
+            hooked > 1
+            and callable(encode)
+            and not _env_off(ENCODE_RELEASE_ONCE_ENV)
+            and not getattr(encode, "_unsloth_encode_release_scope", False)
+        ):
+
+            @functools.wraps(encode)
+            def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+                scope[0] += 1
+                try:
+                    return encode(*args, **kwargs)
+                finally:
+                    scope[0] -= 1
+                    if scope[0] == 0:
+                        _restore_pending()
+
+            encode_prompt._unsloth_encode_release_scope = True
+            try:
+                pipe.encode_prompt = encode_prompt
+            except Exception:  # noqa: BLE001 - a read-only attribute keeps the per-encoder pin-back
+                pass
         if hooked and logger is not None:
             logger.info(
                 "diffusion.memory: the prompt encode streams %d MiB of the resident transformer (%d MiB stay), "
@@ -5526,6 +7231,271 @@ def install_encode_release(
         return 0
 
 
+MEASURED_RESERVE_DENOISE_PHASE_INDEX = 13
+
+DERIVED_REFERENCE_PRICE_ENV = "UNSLOTH_DIFFUSION_DERIVED_REFERENCE_PRICE"
+# References priced by token count, not the flat 8192 MiB/MP (Qwen-Image-2.1 edit 1024^2: 3271-3447 MiB, 2061 K/V cache).
+_DERIVED_REFERENCE_FAMILIES = frozenset({"qwen-image-2.1"})
+
+
+def derived_reference_pricing_enabled() -> bool:
+    return not _env_off(DERIVED_REFERENCE_PRICE_ENV)
+
+
+def _reference_pixels_per_token(pipe: Any) -> Optional[int]:
+    try:
+        scale = int(getattr(pipe, "vae_scale_factor", 0) or 0)
+        config = getattr(getattr(pipe, "transformer", None), "config", None)
+        patch = int(getattr(config, "patch_size", 1) or 1) if config is not None else 0
+    except Exception:  # noqa: BLE001
+        return None
+    if scale <= 0 or patch <= 0:
+        return None
+    return (scale * patch) ** 2
+
+
+def _prefix_kv_bytes_per_token(pipe: Any, compute_bytes: int) -> Optional[int]:
+    """Condition K/V cache bytes per cached token (0: no prefix cache; None: unreadable)."""
+    transformer = getattr(pipe, "transformer", None)
+    config = getattr(transformer, "config", None)
+    if transformer is None or config is None:
+        return None
+    try:
+        from .diffusion_prefix_kv import _takes_prefix_kv
+
+        if not _takes_prefix_kv(transformer) or not getattr(config, "causal_condition", False):
+            return 0
+        layers = int(getattr(config, "num_layers", 0) or 0)
+        heads = int(
+            getattr(config, "num_key_value_heads", None)
+            or getattr(config, "num_attention_heads", 0)
+            or 0
+        )
+        head_dim = int(getattr(config, "attention_head_dim", 0) or 0)
+    except Exception:  # noqa: BLE001
+        return None
+    if layers <= 0 or heads <= 0 or head_dim <= 0:
+        return None
+    return layers * 2 * heads * head_dim * max(1, int(compute_bytes or 2))
+
+
+def derived_reference_need_mib(
+    pipe: Any,
+    *,
+    family: Optional[str],
+    phase_mib: int,
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int = 1,
+    reference_pixels: int = 0,
+    cfg: Optional[bool] = None,
+    compute_bytes: int = 2,
+    quadratic_attention: bool = False,
+) -> Optional[int]:
+    """Denoise MiB of a reference request: ``phase_mib`` scaled by joint sequence / 1024^2 plus the condition K/V cache,
+    doubled under CFG. None keeps the flat allowance (unmeasured family, kill switch, quadratic attention, unreadable)."""
+    if not derived_reference_pricing_enabled() or quadratic_attention:
+        return None
+    name = (str(family or "").split() or [""])[0].lower()
+    if name not in _DERIVED_REFERENCE_FAMILIES or not phase_mib or int(reference_pixels or 0) <= 0:
+        return None
+    per_token = _reference_pixels_per_token(pipe)
+    kv_bytes = _prefix_kv_bytes_per_token(pipe, compute_bytes)
+    if per_token is None or kv_bytes is None:
+        return None
+    batch = max(1, int(batch_size or 1))
+    target = max(64, int(width or DEFAULT_IMAGE_WIDTH)) * max(
+        64, int(height or DEFAULT_IMAGE_HEIGHT)
+    )
+    reference = int(reference_pixels)
+    bucket = float(DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT)
+    branches = 1 if cfg is False else 2
+    activation = float(phase_mib) * max(1.0, (target + reference) * batch / bucket) * branches
+    cache = (reference // per_token) * batch * branches * kv_bytes / float(1 << 20)
+    step = _MEASURED_PEAK_ROUND_MIB
+    total = activation + cache * _MEASURED_PEAK_MARGIN
+    return int(-(-total // step) * step)
+
+
+# "0": the load places for text-to-image only; an edit's reference then streams resident groups mid-render.
+EDIT_LOAD_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_EDIT_LOAD_PLACEMENT"
+# ``_unsloth_measured_reserve`` slot: (denoise phase MiB, MiB the placement covers).
+MEASURED_RESERVE_REFERENCE_INDEX = 14
+# Whether the small-host dense seed (``_MEASURED_SMALL_HOST_DENSE_PEAK_MIB``) sized the load.
+MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX = 15
+
+
+def edit_load_placement_enabled() -> bool:
+    return derived_reference_pricing_enabled() and not _env_off(EDIT_LOAD_PLACEMENT_ENV)
+
+
+def _default_reference_pixels(family: str) -> int:
+    """Uses the request path's helpers so the load and the render-time guard price the same image."""
+    try:
+        from .diffusion_conditioning import default_reference_pixels
+        from .diffusion_families import _FAMILIES
+
+        fam = next((f for f in _FAMILIES if str(f.name).lower() == family), None)
+        return default_reference_pixels(fam) if fam is not None else 0
+    except Exception:  # noqa: BLE001 - unreadable: no edit placement
+        return 0
+
+
+def _reference_output_within(
+    family: Optional[str],
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int = 1,
+) -> bool:
+    pixels = (
+        max(64, int(width or DEFAULT_IMAGE_WIDTH))
+        * max(64, int(height or DEFAULT_IMAGE_HEIGHT))
+        * max(1, int(batch_size or 1))
+    )
+    side = 0
+    try:
+        from .diffusion_families import _FAMILIES
+
+        name = (str(family or "").split() or [""])[0].lower()
+        fam = next((f for f in _FAMILIES if str(f.name).lower() == name), None)
+        side = int(getattr(fam, "edit_output_resolution", None) or 0) if fam is not None else 0
+    except Exception:  # noqa: BLE001
+        side = 0
+    return pixels <= max(DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT, side * side)
+
+
+def _load_reference_need(
+    pipe: Any,
+    *,
+    family: Optional[str],
+    speed_mode: Optional[str],
+    quant: Optional[str],
+    static_seed: bool,
+) -> Optional[tuple[int, int]]:
+    """(denoise phase MiB, denoise MiB) of a guidance-free default edit; None when unpriced or switched off."""
+    name = (str(family or "").split() or [""])[0].lower()
+    if not edit_load_placement_enabled() or name not in _DERIVED_REFERENCE_FAMILIES:
+        return None
+    phases = _MEASURED_IMAGE_ACTIVATION_MIB.get(name)
+    if (
+        phases is None
+        or not static_seed
+        or not bool(getattr(pipe, "_unsloth_phase_seeds", False))
+        or str(speed_mode or "") not in _MEASURED_PEAK_SPEED_MODES
+    ):
+        return None
+    reference = _default_reference_pixels(name)
+    if not reference:
+        return None
+    step = _MEASURED_PEAK_ROUND_MIB
+    row = phases[1 if speed_mode == "max" else 0]
+    phase = int(math.ceil(row[_PHASE_DENOISE_COLUMN] * _MEASURED_PEAK_MARGIN))
+    phase = int(-(-phase // step) * step)
+    need = derived_reference_need_mib(
+        pipe,
+        family = family,
+        phase_mib = phase,
+        width = DEFAULT_IMAGE_WIDTH,
+        height = DEFAULT_IMAGE_HEIGHT,
+        reference_pixels = reference,
+        cfg = False,
+    )
+    if need is None:
+        return None
+    if quant is not None:
+        learned = measured_image_runtime_mib(
+            family, speed_mode, quant = with_workflow(quant, "edit"), static_seed = False
+        )
+        if learned is not None:
+            need = max(int(need), int(learned))
+    return phase, int(need)
+
+
+def load_covered_reference_need_mib(
+    pipe: Any,
+    *,
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int = 1,
+    reference_pixels: int = 0,
+    cfg: Optional[bool] = None,
+    quadratic_attention: bool = False,
+) -> Optional[int]:
+    reserve = getattr(pipe, "_unsloth_measured_reserve", None) or ()
+    if len(reserve) <= MEASURED_RESERVE_REFERENCE_INDEX or int(reference_pixels or 0) <= 0:
+        return None
+    covered = reserve[MEASURED_RESERVE_REFERENCE_INDEX]
+    if not covered or not edit_load_placement_enabled():
+        return None
+    return derived_reference_need_mib(
+        pipe,
+        family = reserve[1],
+        phase_mib = int(covered[0]),
+        width = width,
+        height = height,
+        batch_size = batch_size,
+        reference_pixels = int(reference_pixels),
+        cfg = cfg,
+        compute_bytes = reserve[4] if len(reserve) > 4 and reserve[4] else 2,
+        quadratic_attention = quadratic_attention,
+    )
+
+
+def static_reference_release_mib(pipe: Any, need_mib: int) -> Optional[int]:
+    reserve = getattr(pipe, "_unsloth_measured_reserve", None)
+    if not reserve or len(reserve) <= MEASURED_RESERVE_REFERENCE_INDEX:
+        return None
+    covered = reserve[MEASURED_RESERVE_REFERENCE_INDEX]
+    if not covered:
+        return None
+    return max(0, int(need_mib) - max(int(reserve[0]), int(covered[1])))
+
+
+def live_reference_shortfall_mib(
+    pipe: Any,
+    need_mib: int,
+    device: Any = None,
+) -> Optional[int]:
+    """MiB ``need_mib`` lacks in free memory now (driver free less budget reserve, plus reusable cache); None if unreadable."""
+    try:
+        import torch
+
+        dev = torch.device(device if device is not None else "cuda")
+        if dev.type != "cuda":
+            return None
+        if dev.index is None:
+            dev = torch.device("cuda", torch.cuda.current_device())
+        free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
+        free -= user_budget_reserve_bytes(dev, total)
+        cached = max(
+            0,
+            int(torch.cuda.memory_reserved(dev))
+            - int(torch.cuda.memory_allocated(dev))
+            - _graph_held_cache_bytes(dev.index),
+        )
+        return max(0, int(need_mib) + _DECODE_SLACK_MIB - ((free + cached) >> 20))
+    except Exception:  # noqa: BLE001 - unreadable: the planned release stands
+        return None
+
+
+def placement_measured_activation(pipe: Any) -> Optional[CalibratedImageActivation]:
+    """The measured activation row the load placed ``pipe`` from (its family, speed tier and compute width, as recorded
+    in ``_unsloth_measured_reserve``), else None: the generate guard then keeps the flat estimate. Never raises."""
+    try:
+        reserve = getattr(pipe, "_unsloth_measured_reserve", None) or ()
+        if len(reserve) < 3:
+            return None
+        family, speed_mode = reserve[1], reserve[2]
+        compute_bytes = reserve[4] if len(reserve) > 4 and reserve[4] else 2
+        return calibrated_image_activation(
+            family,
+            max_speed = str(speed_mode or "").strip().lower() == "max",
+            compute_bytes = int(compute_bytes),
+        )
+    except Exception:  # noqa: BLE001 - unknown keeps the flat estimate
+        return None
+
+
 def measured_request_extra_mib(
     pipe: Any,
     *,
@@ -5536,16 +7506,76 @@ def measured_request_extra_mib(
     cfg: Optional[bool] = None,
     unpriced_references: bool = False,
     workflow: Optional[str] = None,
+    tier_peak_mib: Optional[int] = None,
+    reference_pixels: int = 0,
+    quadratic_attention: bool = False,
 ) -> int:
-    """MiB a request needs beyond what the measured placement reserved (0 when it fits or none was made). ``workflow``:
+    """MiB a request needs beyond what the measured placement reserved; plus a priced LoRA forward past its load reserve."""
+    extra = _measured_request_extra_mib(
+        pipe,
+        width = width,
+        height = height,
+        batch_size = batch_size,
+        condition_pixels = condition_pixels,
+        cfg = cfg,
+        unpriced_references = unpriced_references,
+        workflow = workflow,
+        tier_peak_mib = tier_peak_mib,
+        reference_pixels = reference_pixels,
+        quadratic_attention = quadratic_attention,
+    )
+    if not getattr(pipe, "_unsloth_measured_reserve", None) or not getattr(
+        pipe, "_unsloth_loras", None
+    ):
+        return extra
+    from .diffusion_lora_memory import request_extra_mib as lora_request_extra_mib
+
+    return extra + lora_request_extra_mib(
+        pipe,
+        width = width,
+        height = height,
+        batch_size = batch_size,
+        extra_pixels = max(int(condition_pixels or 0), int(reference_pixels or 0)),
+    )
+
+
+def _measured_request_extra_mib(
+    pipe: Any,
+    *,
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int = 1,
+    condition_pixels: int = 0,
+    cfg: Optional[bool] = None,
+    unpriced_references: bool = False,
+    workflow: Optional[str] = None,
+    tier_peak_mib: Optional[int] = None,
+    reference_pixels: int = 0,
+    quadratic_attention: bool = False,
+) -> int:
+    """MiB a request needs beyond what the measured placement reserved (0 when it fits or none was made).  ``tier_peak_mib``:
+    a deferred profile's tier peak (``TIER_MOVED_ATTR``), raising eager pricing; None keeps the flat estimate. ``workflow``:
     a workflow other than text-to-image also reads the peak recorded under its own key (``with_workflow``). ``cfg``:
     whether the request runs classifier-free guidance (None: unknown, treated as running it). ``unpriced_references``:
     the request carries reference images whose latents join the denoiser's sequence but are not in
     ``condition_pixels`` (FLUX.2 Klein's primary reference): a placement made from a dense default / max tier seed,
-    measured on text-to-image, then sizes the request from the flat estimate."""
+    measured on text-to-image, then sizes the request from the flat estimate.
+
+    A placement that sized its resident blocks from the denoise phase (``MEASURED_RESERVE_DENOISE_PHASE_INDEX``) holds
+    only that phase's reserve while the steps run: a request it was sized for (text-to-image, at most the 1024x1024
+    bucket, no condition images or tier peak, within the whole-render reserve) releases nothing, its encode and decode
+    priced by their own hooks; any other request is priced against the denoise reserve, which first streams the blocks
+    the phase sizing added. ``reference_pixels`` (unweighted): priced by ``derived_reference_need_mib`` when set."""
+    from .diffusion_lora_memory import priced as lora_priced
+
     reserve = getattr(pipe, "_unsloth_measured_reserve", None)
     if not reserve:
         return 0
+    phase = (
+        reserve[MEASURED_RESERVE_DENOISE_PHASE_INDEX]
+        if len(reserve) > MEASURED_RESERVE_DENOISE_PHASE_INDEX
+        else None
+    )
     headroom, family, speed_mode = reserve[:3]
     dense_mib = reserve[3] if len(reserve) > 3 else None
     compute_bytes = reserve[4] if len(reserve) > 4 and reserve[4] else 2
@@ -5557,13 +7587,18 @@ def measured_request_extra_mib(
         dense_transformer_mib = dense_mib,
         compute_bytes = compute_bytes,
     )
-    # A seeded family keeps the seed and the learned peak the load placed from: a peak this session's renders recorded
-    # after the load only places the NEXT load, it must not stream resident groups for a request the same size as one
-    # that just completed. An unseeded family was placed from its learned peak, which is all there is to check against.
+    # Seeded families keep their seed and load-time peak; a later peak only places the next load, so
+    # a same-size request must not stream resident groups. Unseeded: learned peak only.
     sized["phase_seeds"] = bool(getattr(pipe, "_unsloth_phase_seeds", False))
     sized["dense_tier_seeds"] = bool(getattr(pipe, "_unsloth_dense_tier_seeds", False))
     sized["static_seed"] = bool(reserve[8]) if len(reserve) > 8 and reserve[8] is not None else True
     sized["dense_bf16"] = bool(len(reserve) > 10 and reserve[10])
+    sized["small_host_int8"] = bool(len(reserve) > 11 and reserve[11])
+    sized["streamed"] = bool(len(reserve) > 12 and reserve[12])
+    sized["small_host_dense"] = bool(
+        len(reserve) > MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
+        and reserve[MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX]
+    )
     need = measured_image_runtime_mib(family, speed_mode, **sized)
     learned = reserve[5] if len(reserve) > 5 else None
     # placed from a peak recorded without CFG: a request that runs it doubles the denoiser batch no measurement covers
@@ -5573,17 +7608,47 @@ def measured_request_extra_mib(
         (dense_mib is not None and sized["dense_tier_seeds"])
         or (dense_mib is None and sized["phase_seeds"])
     )
+    tier_moved = bool(getattr(pipe, TIER_MOVED_ATTR, False))
+    tier_peak = int(tier_peak_mib) if tier_moved and tier_peak_mib else None
+    if (
+        tier_peak is None
+        and tier_moved
+        and sized["dense_bf16"]
+        and isinstance(identity, tuple)
+        and len(identity) == 3
+        and identity[2] not in (None, speed_mode)
+    ):
+        # a deferred profile's engaged tier with a bf16 seed of its own: priced from it until it records a peak, not
+        # from the flat estimate (which streamed resident encoder groups out and back on every compiled render)
+        tier_peak = _dense_seed_mib(
+            str(family or "").lower(),
+            str(identity[2]),
+            int(dense_mib or 0),
+            max(2, int(compute_bytes or 2)),
+            sized["dense_tier_seeds"],
+            bf16 = True,
+        )
+        if tier_peak is not None:
+            tier_peak = measured_image_runtime_mib(
+                family, str(identity[2]), **{**sized, "static_seed": True}
+            )
     if (unpriced_references and tier_seeded) or (
-        # the bf16 seed is eager-only like a learned peak: same invalidation
-        (learned or need is None or sized["dense_bf16"])
+        # eager-only seeds: same invalidation as a learned peak
+        (
+            learned
+            or need is None
+            or sized["dense_bf16"]
+            or sized["small_host_int8"]
+            or sized["small_host_dense"]
+        )
         and (
             getattr(pipe, "_unsloth_peak_static", False)
-            or getattr(pipe, "_unsloth_loras", None)
+            or (tier_moved and tier_peak is None)
+            or (getattr(pipe, "_unsloth_loras", None) and lora_priced(pipe) is None)
             or cfg_unmeasured
         )
     ):
-        # the learned peak no longer describes this pipeline (runtime LoRA adapters, a planned VAE saver that did not
-        # engage): requests size from the flat estimate
+        # Learned peak stale (unpriced LoRA, VAE saver not engaged): size from flat estimate.
         flat = estimate_image_runtime_mib(
             width = width,
             height = height,
@@ -5591,10 +7656,9 @@ def measured_request_extra_mib(
             family = family,
             condition_pixels = condition_pixels,
         )
-        return max(0, int(flat) - int(headroom))
+        return max(0, int(flat) - int(phase or headroom))
     if learned:
-        # the learned peak the load reserved, scaled here (not reread from the store, which another worker may evict
-        # or a failed write may leave empty while this pipeline stays loaded)
+        # Scaled from the load-reserved peak, not the store (may be evicted or left empty).
         from .diffusion_measured_peaks import resolution_bucket
 
         w = max(64, int(width or DEFAULT_IMAGE_WIDTH))
@@ -5624,32 +7688,109 @@ def measured_request_extra_mib(
                 need = max(need, stored)
     if need is None and isinstance(identity, tuple) and len(identity) == 3:
         need = measured_image_runtime_mib(family, speed_mode, quant = identity[1], **sized)
+    if tier_peak is not None:
+        need = tier_peak if need is None else max(int(need), tier_peak)
+    base_need = need
+    own_learned = None
     cond = max(0, int(condition_pixels or 0)) * max(1, int(batch_size or 1))
     allowance = int(
         8192 * cond / float(DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT) * _MEASURED_PEAK_MARGIN
     )
     if need is not None:
         need += allowance
+    sized_for = True  # the request is the one the placement was sized for (``phase`` pricing)
     if isinstance(identity, tuple) and len(identity) == 3:
         keyed = with_workflow(identity[1], workflow)
         if keyed != identity[1]:
-            own = None
-            if (
-                cfg is False
+            sized_for = False  # another workflow: its denoise phase was never measured against the placement
+            off = (
+                with_workflow(f"{without_cfg_off(identity[1])}|{CFG_OFF_PART}", workflow)
+                if cfg is False
                 and getattr(pipe, "_unsloth_peak_expects_cfg", False)
                 and cfg_off_peaks_enabled()
-            ):
-                # a guidance-off render on a CFG-capable family records ``|cfg:off`` before the workflow part
-                off = with_workflow(f"{without_cfg_off(identity[1])}|{CFG_OFF_PART}", workflow)
-                own = measured_image_runtime_mib(family, speed_mode, quant = off, **sized)
-            if own is None:
-                own = measured_image_runtime_mib(family, speed_mode, quant = keyed, **sized)
+                else None
+            )
+
+            def _own(**kw: Any) -> Optional[int]:
+                found = None
+                if off is not None:
+                    found = measured_image_runtime_mib(family, speed_mode, quant = off, **kw)
+                if found is None:
+                    found = measured_image_runtime_mib(family, speed_mode, quant = keyed, **kw)
+                return found
+
+            own = _own(**sized)
+            # Learned peak only: the pixel-scaled static seed must not raise the token price.
+            own_learned = _own(**{**sized, "static_seed": False}) if own is not None else None
             if own is not None:
-                # the learned workflow peak is the other complete estimate: it was measured with the condition images
-                # resident, so the allowance is not charged on top of it
+                # Learned workflow peak: condition images resident, so no allowance is charged.
                 need = own if need is None else max(need, own)
     if need is None:
         return 0
+    covered = (
+        reserve[MEASURED_RESERVE_REFERENCE_INDEX]
+        if len(reserve) > MEASURED_RESERVE_REFERENCE_INDEX
+        else None
+    )
+    if (
+        not phase
+        and covered
+        and allowance > 0
+        and int(reference_pixels or 0) > 0
+        and tier_peak is None
+        and base_need is not None
+        and (
+            int(base_need) <= int(headroom)
+            or _reference_output_within(family, width, height, batch_size)
+        )
+    ):
+        # only the steps grow with the reference (encode and decode run under their own hooks)
+        derived = load_covered_reference_need_mib(
+            pipe,
+            width = width,
+            height = height,
+            batch_size = batch_size,
+            reference_pixels = int(reference_pixels),
+            cfg = cfg,
+            quadratic_attention = quadratic_attention,
+        )
+        if derived is not None:
+            if own_learned is not None:
+                derived = max(int(derived), int(own_learned))
+            return max(0, int(derived) - max(int(headroom), int(covered[1])))
+    if phase:
+        pixels = (
+            max(64, int(width or DEFAULT_IMAGE_WIDTH))
+            * max(64, int(height or DEFAULT_IMAGE_HEIGHT))
+            * max(1, int(batch_size or 1))
+        )
+        within = (
+            tier_peak is None
+            and pixels <= DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT
+            and base_need is not None
+            and int(base_need) <= int(headroom)
+        )
+        if sized_for and allowance == 0 and within and int(need) <= int(headroom):
+            return 0
+        if within and allowance > 0 and int(reference_pixels or 0) > 0:
+            # encode and decode run under their own hooks; only the steps grow with the reference
+            derived = derived_reference_need_mib(
+                pipe,
+                family = family,
+                phase_mib = int(phase),
+                width = width,
+                height = height,
+                batch_size = batch_size,
+                reference_pixels = int(reference_pixels),
+                cfg = cfg,
+                compute_bytes = compute_bytes,
+                quadratic_attention = quadratic_attention,
+            )
+            if derived is not None:
+                if own_learned is not None:
+                    derived = max(int(derived), int(own_learned))
+                return max(0, int(derived) - int(phase))
+        return max(0, int(need) - int(phase))
     return max(0, int(need) - int(headroom))
 
 
@@ -5661,19 +7802,7 @@ def apply_memory_plan(
     placement_device: Optional[str] = None,
     logger: Any = None,
 ) -> tuple[str, bool]:
-    """Apply ``plan`` to a built diffusers pipeline: enable the VAE savers then place / offload
-    the weights. Exactly one placement call runs (fully resident or wired for offload, never both).
-
-    Returns the ``(offload_policy, vae_tiling)`` ACTUALLY engaged, which can differ from the plan:
-    tiling is a no-op where there's no tiling control, and group / sequential offload fall back to
-    whole-module offload if unsupported (e.g. sequential is broken for GGUF through diffusers 0.39).
-
-    ``placement_device`` is the INDEXED string when a card was selected ("cuda:1"), and is what
-    every diffusers handoff below receives. A bare "cuda" is not equivalent to the CPU-offload
-    APIs: ``enable_model_cpu_offload`` reads the index off the device and, finding none, falls
-    back to ``_offload_gpu_id = 0`` and onloads to cuda:0 (pipeline_utils.py, diffusers 0.39), so
-    the modules would page onto the very card the selection existed to avoid while generation ran
-    on another. ``device`` stays bare for anything reading it as a policy string."""
+    """placement_device must be indexed (cuda:1); a bare cuda lets CPU offload fall back to cuda:0."""
     placement = placement_device or device
     try:
         pipe._unsloth_applied_plan = None
@@ -5686,8 +7815,7 @@ def apply_memory_plan(
         _enable_vae_saver(pipe, "enable_vae_slicing", "enable_slicing", logger)
 
     def _fallback_to_model_offload() -> None:
-        # The GROUP plan set vae_tiling=False (the VAE stays resident). Dropping to whole-module offload is the low-VRAM
-        # case where the decode spike can OOM, so turn tiling on now.
+        # Group plan set vae_tiling=False; model-offload fallback can OOM on decode, so enable tiling.
         nonlocal tiling_engaged
         pipe.enable_model_cpu_offload(device = placement)
         keep_cpu_weights_on_offload(pipe, logger)
@@ -5695,7 +7823,39 @@ def apply_memory_plan(
             tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)
 
     policy = plan.offload_policy
-    if policy == OFFLOAD_MODEL:
+    from .diffusion_tp2 import PlacementError as _TPPlacementError
+    from .diffusion_tp2 import is_installed as _tp_installed
+
+    tp_denoiser = _tp_installed(getattr(pipe, "transformer", None))
+    if tp_denoiser and policy not in (OFFLOAD_NONE, OFFLOAD_GROUP):
+        # every other tier moves or hooks the denoiser, whose shards it cannot see (diffusion_tp2)
+        raise _TPPlacementError(
+            f"offload policy {policy!r} cannot keep a tensor-parallel denoiser resident"
+        )
+    unet_whole = (
+        _low_vram_whole_module(
+            plan,
+            "group offload streams transformer blocks only; the U-Net takes whole-module offload",
+        )
+        if getattr(pipe, "transformer", None) is None
+        else None
+    )
+    if unet_whole is not None and getattr(pipe, "unet", None) is not None:
+        # Group offload streams only transformer blocks; U-Nets take the whole-module tier.
+        policy = OFFLOAD_MODEL
+        try:
+            pipe._unsloth_applied_plan = unet_whole
+        except Exception:  # noqa: BLE001
+            pass
+    if policy == OFFLOAD_MODEL and _stream_unet_instead_of_model_offload(pipe, placement, logger):
+        policy = OFFLOAD_GROUP
+        try:
+            pipe._unsloth_applied_plan = replace(
+                plan, offload_policy = OFFLOAD_GROUP, stream_text_encoders = True
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    elif policy == OFFLOAD_MODEL:
         pipe.enable_model_cpu_offload(device = placement)
         keep_cpu_weights_on_offload(pipe, logger)
     elif policy == OFFLOAD_GROUP:
@@ -5711,9 +7871,17 @@ def apply_memory_plan(
         resident_te_mib = getattr(plan, "resident_text_encoder_mib", None)
         if resident_te_mib and group_kwargs["stream_text_encoders"]:
             group_kwargs["resident_text_encoder_mib"] = int(resident_te_mib)
+        parked_ordinal = getattr(plan, "parked_ordinal", None)
+        if parked_ordinal is not None and getattr(plan, "parked_components", None):
+            group_kwargs["parked"] = (int(parked_ordinal), tuple(plan.parked_components))
         _set_group_offload_failure(pipe, None)
         applied = _apply_group_offload(pipe, placement, logger, **group_kwargs)
         failure = getattr(pipe, _GROUP_OFFLOAD_FAILURE_ATTR, None)
+        if not applied and tp_denoiser:
+            # the fallbacks below stream or whole-module offload the denoiser: TP must be undone first
+            raise _TPPlacementError(
+                f"the encoders could not be group offloaded beside the shards ({failure})"
+            )
         if not applied and failure is not None and _is_oom(failure):
             _set_group_offload_failure(pipe, None)  # the retry records its own failure, if any
             lowered = _retry_group_offload_lower(pipe, plan, placement, logger, failure)
@@ -5739,12 +7907,27 @@ def apply_memory_plan(
             policy = OFFLOAD_MODEL
     elif policy == OFFLOAD_STREAMING:
         resident_mib = getattr(plan, "resident_transformer_mib", None)
-        if resident_mib:
+        resident_te_mib = getattr(plan, "resident_text_encoder_mib", None)
+        unpinned = streams_companions_unpinned(plan)
+        if resident_mib and resident_te_mib:
             _apply_streaming_offload(
-                pipe, placement, logger, resident_transformer_mib = int(resident_mib)
+                pipe,
+                placement,
+                logger,
+                resident_transformer_mib = int(resident_mib),
+                resident_text_encoder_mib = int(resident_te_mib),
+                stream_companions_unpinned = unpinned,
+            )
+        elif resident_mib:
+            _apply_streaming_offload(
+                pipe,
+                placement,
+                logger,
+                resident_transformer_mib = int(resident_mib),
+                stream_companions_unpinned = unpinned,
             )
         else:
-            _apply_streaming_offload(pipe, placement, logger)
+            _apply_streaming_offload(pipe, placement, logger, stream_companions_unpinned = unpinned)
     elif policy == OFFLOAD_SEQUENTIAL:
         try:
             pipe.enable_sequential_cpu_offload(device = placement)
@@ -5804,6 +7987,153 @@ def apply_memory_plan(
         with fast_upload(modules, placement, logger = logger):
             pipe.to(placement)
     return policy, tiling_engaged
+
+
+UNET_STREAM_ENV = "UNSLOTH_DIFFUSION_UNET_STREAM"
+# Measured SDXL 1024^2, 25 steps, diffusers 0.41, L4 bf16 / T4 fp16; MiB above weights.
+_MEASURED_UNET_OFFLOAD_DENOISE_MIB = 817
+# Streamed: worst phase is the VAE decode (L4 bf16).
+_MEASURED_UNET_STREAMED_PEAK_MIB = 2435
+# force_upcast fp16 VAE (T4) decodes in fp32.
+_MEASURED_UNET_STREAMED_FP32_DECODE_PEAK_MIB = 3228
+_UNET_STREAM_SLACK_MIB = 512
+# 333 MiB above weights at 1024^2 (168 prefetch + 165 activations); 2048^2: 168 + 4 x 165.
+_MEASURED_UNET_STREAMED_DENOISE_MIB = 828
+# =0: size the resident leaves from the decode peak for the whole render (no lending, the #16295 sizing).
+UNET_STREAM_LEND_ENV = "UNSLOTH_DIFFUSION_UNET_STREAM_LEND"
+
+
+def unet_stream_lends_decode() -> bool:
+    """Resident UNet leaves are sized from the denoise peak and lent to the VAE decode (release_for_decode streams the
+    shortfall again before the decode and re-pins it after), as ComfyUI unloads part of the UNet for its decode."""
+    return not _env_off(UNET_STREAM_LEND_ENV)
+
+
+def unet_decode_lend(fp32_decode: bool = False) -> tuple[int, int, int, bool]:
+    """The ``DECODE_LEND_ATTR`` tuple of a streamed UNet: the decode's measured peak above the weights at 1024^2,
+    scaled linearly with the canvas (a tiled decode grows slower: it releases more than it needs, never less)."""
+    peak = (
+        _MEASURED_UNET_STREAMED_FP32_DECODE_PEAK_MIB
+        if fp32_decode
+        else _MEASURED_UNET_STREAMED_PEAK_MIB
+    )
+    return (peak, peak, DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT, False)
+
+
+def _measured_reserve_mib(peak_mib: int) -> int:
+    step = _MEASURED_PEAK_ROUND_MIB
+    return int(-(-(peak_mib * _MEASURED_PEAK_MARGIN) // step) * step)
+
+
+def unet_stream_room_mib(
+    free_mib: int,
+    unet_mib: int,
+    vae_mib: int,
+    *,
+    fp32_decode: bool = False,
+    lend: Optional[bool] = None,
+) -> Optional[int]:
+    """None if whole-module offload fits; else MiB of UNet leaves to keep resident. ``lend`` (default: the kill switch
+    ``UNSLOTH_DIFFUSION_UNET_STREAM_LEND``): sized from the denoise peak, the decode borrows the shortfall through
+    release_for_decode; off: sized so the decode fits beside every resident leaf for the whole render."""
+    if unet_mib + _measured_reserve_mib(_MEASURED_UNET_OFFLOAD_DENOISE_MIB) <= free_mib:
+        return None
+    if lend is None:
+        lend = unet_stream_lends_decode()
+    if lend:
+        peak = _MEASURED_UNET_STREAMED_DENOISE_MIB
+    else:
+        peak = (
+            _MEASURED_UNET_STREAMED_FP32_DECODE_PEAK_MIB
+            if fp32_decode
+            else _MEASURED_UNET_STREAMED_PEAK_MIB
+        )
+    reserve = _measured_reserve_mib(peak) + _UNET_STREAM_SLACK_MIB
+    return max(0, int(free_mib) - int(vae_mib) - reserve)
+
+
+def _vae_decodes_in_fp32(vae: Any) -> bool:
+    try:
+        import torch
+        first = next(iter(vae.parameters()), None)
+        return (
+            first is not None
+            and first.dtype == torch.float16
+            and bool(getattr(getattr(vae, "config", None), "force_upcast", False))
+        )
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _stream_unet_instead_of_model_offload(
+    pipe: Any,
+    placement: str,
+    logger: Any = None,
+) -> bool:
+    """Stream a UNet too large for whole-module offload (which OOMs on step one) leaf by leaf."""
+    if _env_off(UNET_STREAM_ENV):
+        return False
+    try:
+        import torch
+
+        unet = getattr(pipe, "unet", None)
+        if not isinstance(unet, torch.nn.Module) or getattr(pipe, "transformer", None) is not None:
+            return False
+        onload = torch.device(placement)
+        if onload.type != "cuda" or not torch.cuda.is_available():
+            return False
+        free, total = (int(x) for x in torch.cuda.mem_get_info(onload))
+        free_mib = max(0, free - user_budget_reserve_bytes(onload, total)) >> 20
+
+        def _mib(m: Any) -> int:
+            if not isinstance(m, torch.nn.Module):
+                return 0
+            ts = {id(t): t for t in list(m.parameters()) + list(m.buffers())}
+            return sum(t.numel() * t.element_size() for t in ts.values()) >> 20
+
+        unet_mib = _mib(unet)
+        vae = getattr(pipe, "vae", None)
+        fp32_decode = vae is not None and _vae_decodes_in_fp32(vae)
+        lend = unet_stream_lends_decode()
+        room = unet_stream_room_mib(
+            free_mib, unet_mib, _mib(vae), fp32_decode = fp32_decode, lend = lend
+        )
+        if room is None:
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    _set_group_offload_failure(pipe, None)
+    applied = _apply_group_offload(
+        pipe,
+        placement,
+        logger,
+        stream_text_encoders = True,
+        resident_transformer_mib = room or None,
+        denoiser = "unet",
+    )
+    if applied:
+        try:
+            # deferred speed profile would rebuild weights outside the leaf hooks; read by _engage_deferred_speed
+            pipe._unsloth_unet_streamed = True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            # the leaves were sized from the denoise peak: the decode borrows its shortfall (release_for_decode)
+            setattr(
+                pipe, DECODE_LEND_ATTR, unet_decode_lend(fp32_decode) if lend and room else None
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    if logger is not None:
+        logger.info(
+            "diffusion.memory: UNet (%d MiB) does not fit %d MiB free for whole-module offload; %s",
+            unet_mib,
+            free_mib,
+            f"streaming it leaf by leaf, {room} MiB kept resident"
+            if applied
+            else "streaming failed, whole-module offload",
+        )
+    return applied
 
 
 _GROUP_OFFLOAD_FAILURE_ATTR = "_unsloth_group_offload_failure"
@@ -5898,8 +8228,7 @@ def _retry_group_offload_lower(
 
 
 def _enable_vae_saver(pipe: Any, pipe_method: str, vae_method: str, logger: Any) -> bool:
-    """Turn on a VAE memory saver, trying the pipeline shortcut first then the VAE submodule
-    (some pipelines, e.g. Z-Image, only expose it on ``pipe.vae``). Returns whether it engaged."""
+    """Returns whether it engaged: pipe_method on pipe, then vae_method on pipe.vae (Z-Image)."""
     for owner, method in ((pipe, pipe_method), (getattr(pipe, "vae", None), vae_method)):
         fn = getattr(owner, method, None)
         if not callable(fn):
@@ -5914,11 +8243,7 @@ def _enable_vae_saver(pipe: Any, pipe_method: str, vae_method: str, logger: Any)
 
 
 def _pin_vision_embedding_device(module: Any) -> int:
-    """Keep a leaf-offloaded Qwen3-VL vision tower's position embeddings on the compute device.
-
-    ``Qwen3VLVisionModel.fast_pos_embed_interpolate`` reads ``self.pos_embed.weight.device`` while
-    group offload still holds that weight on the CPU, so every image-conditioned Qwen-Image-2.1 call
-    on a streamed encoder raised a device mismatch. The result follows ``grid_thw``'s device."""
+    """Keeps Qwen3-VL's vision pos_embed on the compute device; group offload leaves it on CPU."""
     import types
 
     walk = getattr(module, "modules", None)
@@ -5969,6 +8294,45 @@ def _module_host_mib(module: Any) -> int:
         return 0
 
 
+_HOST_PAGE = 4096
+
+
+def _page_bytes(nbytes: int) -> int:
+    return -(-int(nbytes) // _HOST_PAGE) * _HOST_PAGE
+
+
+def _module_registered_mib(module: Any) -> int:
+    """Pinned host MiB of ``module`` in registered host memory (``registered_host_copy``): each tensor page-rounded."""
+    try:
+        total = sum(
+            _page_bytes(nbytes)
+            for tensor in _unique_tensors(module)
+            for nbytes in _storage_nbytes(tensor)
+            if nbytes > 0
+        )
+        return -(-total // (1024 * 1024))
+    except Exception:  # noqa: BLE001 - priced as the per-tensor pin
+        return _module_host_mib(module)
+
+
+def _module_offload_registered_mib(module: Any) -> int:
+    """Registered MiB a group offload pins: page-rounded, counted once per owning submodule (UMT5's tied embedding pins twice)."""
+    try:
+        total = 0
+        for sub in module.modules():
+            seen: set[int] = set()
+            for tensor in list(sub.parameters(recurse = False)) + list(sub.buffers(recurse = False)):
+                if id(tensor) in seen:
+                    continue
+                seen.add(id(tensor))
+                total += sum(
+                    _page_bytes(nbytes) for nbytes in _storage_nbytes(tensor) if nbytes > 0
+                )
+        return -(-total // (1024 * 1024))
+    except Exception:  # noqa: BLE001 - priced as the per-tensor pin
+        return _module_host_mib(module)
+
+
 def _unique_tensors(module: Any) -> list:
     seen: set[int] = set()
     out = []
@@ -5991,6 +8355,51 @@ def _module_pin_mib(module: Any) -> int:
         return _module_host_mib(module)
 
 
+# Block-level offload groups only direct ModuleList children; split FLUX.3's ModuleDict of block stacks too ("0": off).
+GROUP_OFFLOAD_DICT_BLOCKS_ENV = "UNSLOTH_DIFFUSION_GROUP_OFFLOAD_DICT_BLOCKS"
+_DICT_BLOCK_CLASSES = frozenset({"Flux3Transformer2DModel"})
+
+
+def _dict_block_modules(module: Any) -> list[str]:
+    """Direct children of ``module`` that are ModuleDicts of block stacks."""
+    if _env_off(GROUP_OFFLOAD_DICT_BLOCKS_ENV) or type(module).__name__ not in _DICT_BLOCK_CLASSES:
+        return []
+    try:
+        import torch
+
+        names = []
+        for name, child in module.named_children():
+            if (
+                isinstance(child, torch.nn.ModuleDict)
+                and len(child) > 0
+                and all(
+                    isinstance(v, (torch.nn.ModuleList, torch.nn.Sequential))
+                    for v in child.values()
+                )
+            ):
+                names.append(name)
+        return names
+    except Exception:  # noqa: BLE001 - unreadable: the stock grouping
+        return []
+
+
+def _with_dict_block_modules(
+    apply: Callable[..., Any], module: Any, kwargs: dict[str, Any]
+) -> dict[str, Any]:
+    if kwargs.get("offload_type", "block_level") != "block_level" or "block_modules" in kwargs:
+        return kwargs
+    names = _dict_block_modules(module)
+    if not names:
+        return kwargs
+    try:
+        import inspect
+        if "block_modules" not in inspect.signature(apply).parameters:
+            return kwargs
+    except (TypeError, ValueError):
+        return kwargs
+    return {**kwargs, "block_modules": names}
+
+
 def _apply_group_offloading_packed(
     apply: Callable[..., Any],
     module: Any,
@@ -6004,10 +8413,15 @@ def _apply_group_offloading_packed(
     pages, so overlap is unchanged. Lazy (``low_cpu_mem_usage``) and unstreamed applies run as before."""
     from .diffusion_pinned_arena import packable_bytes, pinned_arena_for_group_offload
 
+    if type(module).__name__ == "Flux3Transformer2DModel":
+        # merged groups live outside the module tree: drop them before the hooks take the weights
+        from .diffusion_flux_convrot_fused import retire_merged_linears
+        retire_merged_linears(module, logger)
+    kwargs = _with_dict_block_modules(apply, module, kwargs)
     pack = (
         bool(kwargs.get("use_stream"))
         and not kwargs.get("low_cpu_mem_usage", False)
-        and host_pinning_allowed()
+        and host_pinning_allowed(kwargs.get("onload_device"))
     )
     expected = None
     if pack:
@@ -6054,8 +8468,40 @@ def _pin_budget_mib() -> Optional[int]:
     available = _available_system_memory_mib()
     if total is None or available is None:
         return None
+    available = _pin_available_mib(int(available))
+    if sys.platform == "win32":
+        # page-locked pages are charged to the commit limit; physical availability alone does not see it (#13432)
+        headroom = _windows_commit_headroom_mib()
+        if headroom is None:
+            return None
+        available = min(available, int(headroom))
     reserve = max(_PIN_RESERVE_MIN_MIB, int(int(total) * _PIN_RESERVE_FRACTION))
-    return max(0, int(available) - reserve)
+    return max(0, available - reserve)
+
+
+# 0 restores the stricter cgroup reading that counts mapped file pages on the active list as used.
+PIN_CREDIT_MAPPED_ENV = "UNSLOTH_DIFFUSION_PIN_CREDIT_MAPPED"
+
+
+def _pin_available_mib(available_mib: int) -> int:
+    """Under a cgroup limit, the reading with clean mapped page cache credited (pins replace the checkpoint's mmap
+    views), taken whole rather than added to ``available_mib``: the lists move between two samples."""
+    if str(os.environ.get(PIN_CREDIT_MAPPED_ENV, "")).strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return available_mib
+    try:
+        from utils import host_memory
+
+        headroom = host_memory.credited_cgroup_headroom_mib()
+        if headroom is None:
+            return available_mib
+        return int(host_memory.usable_mib(host_memory.system_available_mib(), headroom))
+    except Exception:  # noqa: BLE001 - the uncredited reading still stands
+        return available_mib
 
 
 def _remove_group_offload_hooks(module: Any) -> None:
@@ -6077,10 +8523,16 @@ def _remove_group_offload_hooks(module: Any) -> None:
         pass
 
 
+# "0" treats native Windows as capped again (streamed weights stay pageable, as WSL2).
+WINDOWS_PIN_STREAMED_ENV = "UNSLOTH_WINDOWS_PIN_STREAMED"
+
+
 def _pinned_memory_capped() -> bool:
-    """Windows (WDDM) and WSL2 cap pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation)."""
+    """WSL2 caps pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation). Native Windows CUDA does not
+    (31.5 GiB pinned on an RTX 5090): it pins within ``_pin_budget_mib``. Windows ROCm stays capped (unmeasured)."""
     if sys.platform == "win32":
-        return True
+        torch = sys.modules.get("torch")
+        return _env_off(WINDOWS_PIN_STREAMED_ENV) or (torch is not None and is_rocm_torch(torch))
     try:
         with open("/proc/version", "r", encoding = "utf-8") as f:
             return "microsoft" in f.read().lower()
@@ -6092,10 +8544,11 @@ def _streamed_pin_plan(
     transformer_mib: int,
     encoder_mib: int,
     logger: Any = None,
+    device: Any = None,
 ) -> tuple[bool, bool]:
-    """(pin transformer, pin encoders), transformer first."""
+    """(pin transformer, pin encoders), transformer first. ``device``: the onload target the pins serve."""
     forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
-    if forced in ("0", "off", "false", "no") or not host_pinning_allowed():
+    if forced in ("0", "off", "false", "no") or not host_pinning_allowed(device):
         return False, False
     if forced in ("1", "on", "true", "yes"):
         return True, True
@@ -6128,7 +8581,11 @@ def install_group_offload_torchao_swap_retry() -> bool:
         from diffusers.hooks import group_offloading as go
     except Exception:  # noqa: BLE001 - no group offload in this diffusers
         return False
-    original = getattr(go, "_swap_torchao_tensor", None)
+    from . import diffusion_go_compat as go_compat
+
+    # the name diffusers' own onload / offload calls: _swap_torchao_tensor, or _swap_wrapper_tensor after #15383
+    name = go_compat.swap_name(go) or go_compat.LEGACY_SWAP
+    original = getattr(go, name, None)
     if original is None or getattr(original, "_unsloth_swap_retry", False):
         return False
 
@@ -6145,7 +8602,7 @@ def install_group_offload_torchao_swap_retry() -> bool:
             original(param, source)
 
     _swap_torchao_tensor._unsloth_swap_retry = True
-    go._swap_torchao_tensor = _swap_torchao_tensor
+    setattr(go, name, _swap_torchao_tensor)
     return True
 
 
@@ -6163,16 +8620,856 @@ def request_background_pins(pipe: Any) -> None:
         pass
 
 
-def _background_pin_enabled() -> bool:
+def _background_pin_enabled(device: Any = None) -> bool:
     return (os.environ.get(BACKGROUND_PIN_ENV) or "").strip().lower() not in (
         "0",
         "off",
         "false",
         "no",
-    ) and host_pinning_allowed()
+    ) and host_pinning_allowed(device)
+
+
+# "0": image-load streamed encoders pin into slabs up front instead of on a background worker.
+ENCODER_BACKGROUND_PIN_ENV = "UNSLOTH_DIFFUSION_ENCODER_BACKGROUND_PIN"
+# "0": an encoder that does not fit the pin budget whole pins nothing instead of a fitting prefix.
+PARTIAL_ENCODER_PIN_ENV = "UNSLOTH_DIFFUSION_PARTIAL_ENCODER_PIN"
+_ENCODER_PIN_REQUEST_ATTR = "_unsloth_background_encoder_pin_requested"
+_PARTIAL_PIN_MIN_MIB = 256
+# "0": old behaviour (power-of-two pin price, no partial encoder prefix).
+VIDEO_EXACT_PIN_PLAN_ENV = "UNSLOTH_VIDEO_EXACT_PIN_PLAN"
+_CAST_WRITES_PENDING_ATTR = "_unsloth_cast_writes_pending"
+
+
+def request_background_encoder_pins(pipe: Any) -> None:
+    """Mark ``pipe`` so the next group offload defers its streamed encoder pins; denoisers still pin up front."""
+    try:
+        setattr(pipe, _ENCODER_PIN_REQUEST_ATTR, True)
+    except Exception:  # noqa: BLE001 - a pipe refusing attributes pins eagerly, as before
+        pass
+
+
+def finish_encoder_pins_at_load(pipe: Any, logger: Any = None) -> float:
+    """Wait for the encoder pins; left running into the first prompt they cost what they saved (FLUX.1 B200)."""
+    if pipe is None:
+        return 0.0
+    start_background_pins(pipe)
+    waited = finish_background_pins(pipe)
+    if waited >= 0.5 and logger is not None:
+        logger.info("diffusion.memory: the load waited %.1f s for the encoder pins", waited)
+    return waited
+
+
+# "0": an image load pins (and keeps) the host copy of every text-encoder offload group, resident ones too.
+RESIDENT_HOST_DROP_ENV = "UNSLOTH_DIFFUSION_DROP_RESIDENT_HOST_COPY"
+_HOST_DROPPED_ATTR = "_unsloth_host_dropped"
+# "0": no idle-time pinned copy of a resident text encoder (a release copies it back from the card first, and the
+# restore runs at the end of the oversized request, as before).
+KEEP_RESIDENT_ENCODER_PINS_ENV = "UNSLOTH_DIFFUSION_KEEP_RESIDENT_ENCODER_PINS"
+_PINNED_COPY_ATTR = "_unsloth_pinned_host_copy"
+_BG_HOST_COPY_ATTR = "_unsloth_bg_host_copy"
+
+
+_BG_HOST_COPY_PIECE_MIB = 64
+_COPY_RETRY = object()
+
+
+def _group_holds_pinned_copy(group: Any) -> bool:
+    """Whether ``group`` keeps a pinned host copy of every weight (built on idle time, or the load's own pin)."""
+    if getattr(group, _HOST_DROPPED_ATTR, None):
+        return False
+    if getattr(group, _PINNED_COPY_ATTR, False):
+        return True
+    try:
+        import torch
+
+        cpu = getattr(group, "cpu_param_dict", None)
+        if not isinstance(cpu, dict):
+            return False
+        # a group with no weights of its own (a leaf-level remainder) has nothing to copy
+        pinned = all(type(src) is torch.Tensor and src.is_pinned() for src in cpu.values())
+    except Exception:  # noqa: BLE001 - unknown: not cheap
+        return False
+    if pinned:
+        setattr(group, _PINNED_COPY_ATTR, True)
+    return pinned
+
+
+def _registered_on(device: Any, nbytes: int) -> Optional[Any]:
+    """Register the slab with ``device`` current: its finalizer syncs that card, not the thread's current one."""
+    index = getattr(device, "index", None)
+    if index is None:
+        return registered_pinned_empty(nbytes)
+    import torch
+
+    with torch.cuda.device(index):
+        return registered_pinned_empty(nbytes)
+
+
+class _BackgroundHostCopy:
+    """Pinned host copies of a resident text encoder's dropped groups, built on idle time and never in a render's way.
+    The device-to-host copy runs on its own stream without the generation lock (the resident weights are read-only),
+    in ``_BG_HOST_COPY_PIECE_MIB`` pieces; a request queued or running drops the group in flight (and its device
+    refs), which restarts in the next quiet spell. A finished group's copy is installed under a non-blocking take of
+    the lock, only if the group is still resident and still without a host copy (a release may have rebuilt it
+    meanwhile). Each group starts only while the pin budget still holds it. Until a group has its copy, a release
+    copies it back from the card."""
+
+    def __init__(
+        self, pipe: Any, modules: list, lock: Any, busy: Callable[[], bool], logger: Any
+    ) -> None:
+        import threading
+        import weakref
+
+        self.pipe = weakref.ref(pipe)
+        self.modules = modules
+        self.lock = lock
+        self.busy = busy
+        self.logger = logger
+        self.stop = threading.Event()
+        self.copied = 0
+        self.paused = 0
+        self.stage = "start"
+        # quiet confirmed and not interrupted since: the next group starts at once, not after another quiet spell
+        self.quiet_ok = False
+        self.stream: Any = None
+        self.cuda_index: Optional[int] = None
+        try:
+            import torch
+            if torch.cuda.is_available():
+                self.cuda_index = torch.cuda.current_device()
+        except Exception:  # noqa: BLE001
+            self.cuda_index = None
+        self.thread = threading.Thread(target = self._run, name = "unsloth-te-host-copy", daemon = True)
+
+    def _next_group(self) -> Optional[Any]:
+        for module in self.modules:
+            for group in _offload_groups(module) or []:
+                if getattr(group, "_unsloth_resident", False) and getattr(
+                    group, _HOST_DROPPED_ATTR, None
+                ):
+                    return group
+        return None
+
+    def _next_chunk(self) -> list:
+        group = self._next_group()
+        return [] if group is None else [group]
+
+    def _stopped(self, why: str) -> None:
+        if self.logger is not None:
+            self.logger.info(
+                "diffusion.memory: idle-time pinned copy of the resident text encoder stopped at %.1f GiB: %s",
+                self.copied / 2**30,
+                why,
+            )
+
+    def _quiet(self) -> bool:
+        quiet = not (self.stop.is_set() or self.busy() or self.lock.locked())
+        if not quiet:
+            self.quiet_ok = False
+        return quiet
+
+    def _wait_quiet(self) -> bool:
+        """Block until a quiet spell of ``_BG_RESTORE_QUIET_S``; False when stopped or the pipeline is gone."""
+        import time
+
+        self.stage = "wait_quiet"
+        if self.quiet_ok and self._quiet():
+            return True
+
+        quiet_since: Optional[float] = None
+        while not self.stop.is_set() and self.pipe() is not None:
+            if not self._quiet():
+                quiet_since = None
+                time.sleep(_BG_RESTORE_POLL_S)
+                continue
+            now = time.monotonic()
+            if quiet_since is None:
+                quiet_since = now
+            if now - quiet_since >= _BG_RESTORE_QUIET_S:
+                self.quiet_ok = True
+                return True
+            time.sleep(_BG_RESTORE_POLL_S)
+        return False
+
+    def _copy_group(self, group: Any) -> bool:
+        """Copy ``group`` (tied partners included) to one pinned slab and install it; False to stop the job."""
+        members = [group, *(getattr(group, "_unsloth_tied_groups", None) or [])]
+        members = [m for m in members if getattr(m, _HOST_DROPPED_ATTR, None)]
+        if not members or not getattr(group, "_unsloth_resident", False):
+            # a release streamed it (and rebuilt its copy) since it was picked: next group
+            return True
+        keys: dict = {}
+        for member in members:
+            for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
+                keys.setdefault(id(t), t)
+        # Sizes only: device tensors are read after registration, so a request arriving meanwhile can free them.
+        sizes, devices = self._device_sizes(keys)
+        if not sizes or any(dev.type != "cuda" for dev in devices):
+            self._stopped("a group has no device weights to copy")
+            return False
+        device = devices[0]
+        offsets: dict = {}
+        total = 0
+        for key, nbytes in sizes.items():
+            offsets[key] = total
+            total += -(-nbytes // _REBUILD_ALIGN) * _REBUILD_ALIGN
+        budget = None if _pinned_memory_capped() else _pin_budget_mib()
+        if budget is None or (total >> 20) > budget or not host_pinning_allowed(device):
+            if self.logger is not None:
+                self.logger.info(
+                    "diffusion.memory: idle-time pinned copy of the resident text encoder stopped at %.1f GiB "
+                    "(pin budget %s MiB)",
+                    self.copied / 2**30,
+                    budget,
+                )
+            return False
+        self.stage = f"register {total >> 20} MiB"
+        slab = _registered_on(device, total)
+        if slab is None:
+            self._stopped(
+                f"no registered pin for {total >> 20} MiB"
+            )  # releases keep copying back from the card
+            return False
+        box = [slab]
+        del slab
+        hosts = None
+        installed = False
+        try:
+            if not getattr(group, "_unsloth_resident", False) or any(
+                not getattr(m, _HOST_DROPPED_ATTR, None) for m in members
+            ):
+                return True
+            lives = {key: (t.data if hasattr(t, "data") else t) for key, t in keys.items()}
+            if any(
+                getattr(getattr(live, "device", None), "type", None) != "cuda"
+                or int(live.nbytes) != sizes[key]
+                for key, live in lives.items()
+            ):
+                self._stopped("a group has no device weights to copy")
+                return False
+            self.stage = "copy"
+            hosts = self._copy_into(lives, offsets, box[0])
+            if hosts is _COPY_RETRY:
+                return True
+            # drop the device views before waiting on the lock, so a release can free their memory
+            nbytes = sum(sizes.values())
+            del lives
+            self.stage = "install"
+            while True:
+                if self.stop.is_set() or self.pipe() is None:
+                    return False
+                if self.lock.acquire(blocking = False):
+                    break
+                if not self._wait_quiet():
+                    return False
+            try:
+                if not getattr(group, "_unsloth_resident", False):
+                    return True
+                for member in members:
+                    if not getattr(member, _HOST_DROPPED_ATTR, None):
+                        continue
+                    cpu = member.cpu_param_dict
+                    for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
+                        cpu[t] = hosts[id(t)]
+                    setattr(member, _HOST_DROPPED_ATTR, None)
+                    setattr(member, _PINNED_COPY_ATTR, True)
+                installed = True
+                self.copied += nbytes
+            finally:
+                self.lock.release()
+            return True
+        finally:
+            lives = hosts = None
+            if installed:
+                box.clear()  # the installed views keep the slab alive: no finalizer runs here
+            else:
+                self._drop_outside_capture(box)
+
+    @staticmethod
+    def _device_sizes(keys: dict) -> tuple:
+        sizes: dict = {}
+        devices: list = []
+        for key, t in keys.items():
+            live = t.data if hasattr(t, "data") else t
+            sizes[key] = int(live.nbytes)
+            if live.device not in devices:
+                devices.append(live.device)
+        return sizes, devices
+
+    def _drop_outside_capture(self, box: list) -> None:
+        """Drop the slab's last ref under a capture hold: its finalizer's device sync breaks a recording."""
+        import time
+
+        from .diffusion_cuda_graph import hold_off_capture
+
+        while box:
+            with hold_off_capture() as clear:
+                if clear:
+                    box.clear()
+                    return
+            self.stage = "capture held (slab drop)"
+            time.sleep(_BG_RESTORE_POLL_S)
+
+    def _copy_into(self, lives: dict, offsets: dict, slab: Any) -> Optional[dict]:
+        """Device-to-host copies into ``slab`` on a side stream, in pieces; the host views by tensor key, or
+        ``_COPY_RETRY`` when a request arrived (the group restarts in the next quiet spell)."""
+        import time
+
+        import torch
+
+        from .diffusion_cuda_graph import hold_off_capture
+
+        device = next(iter(lives.values())).device
+        if self.stream is None:
+            self.stream = torch.cuda.Stream(device = device)
+        stream = self.stream
+        piece = _BG_HOST_COPY_PIECE_MIB << 20
+        hosts: dict = {}
+        with torch.no_grad():
+            for key, live in lives.items():
+                off = offsets[key]
+                nbytes = int(live.nbytes)
+                host = slab[off : off + nbytes].view(live.dtype).view(live.shape)
+                flat = live.reshape(-1).view(torch.uint8) if live.is_contiguous() else None
+                dst = slab[off : off + nbytes]
+                start = 0
+                while start < nbytes:
+                    if not self._quiet():
+                        self.paused += 1
+                        # drop this group's device refs: a release during the request must free its memory
+                        return _COPY_RETRY
+                    self.stage = "copy piece"
+                    with hold_off_capture() as clear:
+                        if clear:
+                            stream.wait_stream(torch.cuda.current_stream(device))
+                            with torch.cuda.stream(stream):
+                                if flat is None:
+                                    host.copy_(live, non_blocking = True)
+                                    start = nbytes
+                                else:
+                                    end = min(nbytes, start + piece)
+                                    dst[start:end].copy_(flat[start:end], non_blocking = True)
+                                    start = end
+                            # Sync before the hold ends: a copy in flight beside a recording broke capture (sm120 Windows).
+                            stream.synchronize()
+                    if not clear:
+                        self.stage = "capture held"
+                        time.sleep(_BG_RESTORE_POLL_S)
+                hosts[key] = host
+        return hosts
+
+    def _run(self) -> None:
+        try:
+            if self.cuda_index is not None:
+                import torch
+                torch.cuda.set_device(self.cuda_index)
+            while not self.stop.is_set() and self.pipe() is not None:
+                group = self._next_group()
+                if group is None:
+                    break
+                if not self._wait_quiet():
+                    break
+                if not self._copy_group(group):
+                    self.stop.set()
+                    break
+            if not self.stop.is_set() and self.logger is not None and self.copied:
+                self.logger.info(
+                    "diffusion.memory: pinned a %.1f GiB host copy of the resident text encoder on idle time "
+                    "(paused %d time(s) for a request)",
+                    self.copied / 2**30,
+                    self.paused,
+                )
+        except Exception as exc:  # noqa: BLE001 - releases keep copying back from the card
+            if self.logger is not None:
+                self.logger.warning("diffusion.memory: idle-time host copy stopped: %s", exc)
+
+
+def cheap_encoder_release_mib(pipe: Any) -> int:
+    """MiB of resident text-encoder groups an oversized request can free without any copy (every one holds its pinned
+    host copy), else 0. Freeing all of them gives the request the free memory a streamed encoder leaves."""
+    if not keep_resident_encoder_pins_enabled():
+        return 0
+    total = 0
+    try:
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if not str(name).startswith("text_encoder") or not getattr(
+                module, "_unsloth_resident_room", None
+            ):
+                continue
+            for group in _offload_groups(module) or []:
+                if not getattr(group, "_unsloth_resident", False):
+                    continue
+                if not _group_holds_pinned_copy(group):
+                    return 0
+                total += int(getattr(group, "_unsloth_resident_bytes", 0) or 0)
+    except Exception:  # noqa: BLE001 - unknown: release only what the request needs
+        return 0
+    return total >> 20
+
+
+def start_host_copy_build(
+    pipe: Any,
+    *,
+    lock: Any,
+    busy: Callable[[], bool],
+    logger: Any = None,
+) -> bool:
+    """Start (once per load) the idle-time pinned copy of resident text-encoder groups the load dropped; True if started."""
+    if (
+        not keep_resident_encoder_pins_enabled()
+        or getattr(pipe, _BG_HOST_COPY_ATTR, None) is not None
+    ):
+        return False
+    try:
+        modules = [
+            m
+            for name, m in (getattr(pipe, "components", {}) or {}).items()
+            if str(name).startswith("text_encoder") and getattr(m, "_unsloth_idle_host_copy", False)
+        ]
+        if not modules:
+            return False
+        job = _BackgroundHostCopy(pipe, modules, lock, busy, logger)
+        if not job._next_chunk():
+            return False
+        setattr(pipe, _BG_HOST_COPY_ATTR, job)
+        job.thread.start()
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: building a pinned host copy of the resident text encoder on idle time "
+                "(%.1f GiB to copy)",
+                sum(
+                    int(getattr(g, "_unsloth_resident_bytes", 0) or 0)
+                    for m in modules
+                    for g in (_offload_groups(m) or [])
+                    if getattr(g, "_unsloth_resident", False)
+                    and getattr(g, _HOST_DROPPED_ATTR, None)
+                )
+                / 2**30,
+            )
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def drop_host_copy_build(pipe: Any, timeout: Optional[float] = None) -> None:
+    job = getattr(pipe, _BG_HOST_COPY_ATTR, None)
+    if job is None:
+        return
+    job.stop.set()
+    job.modules = []
+    try:
+        setattr(pipe, _BG_HOST_COPY_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    if job.thread.is_alive():
+        job.thread.join(timeout)
+
+
+def encoder_placed_mib(pipe: Any) -> int:
+    """MiB of text-encoder groups the placement made resident, streamed by a release now or not (each module's
+    ``_unsloth_resident_room`` is the budget left when it was placed, so summing those over-counts)."""
+    total = 0
+    try:
+        for name, module in (getattr(pipe, "components", {}) or {}).items():
+            if str(name).startswith("text_encoder") and getattr(
+                module, "_unsloth_resident_room", None
+            ):
+                for group in _offload_groups(module) or []:
+                    total += int(getattr(group, "_unsloth_resident_bytes", 0) or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+    return total >> 20
+
+
+def keep_resident_encoder_pins_enabled() -> bool:
+    return not _env_off(KEEP_RESIDENT_ENCODER_PINS_ENV)
+
+
+def restore_reads_pinned_copies(restore: Any) -> bool:
+    """Whether every group ``restore`` re-pins is a text encoder group with a pinned host copy (cheap to re-pin later)."""
+    try:
+        parts = getattr(restore, "parts", None)
+        if not parts or not getattr(restore, "encoders_only", False):
+            return False
+        for module, ids in parts:
+            if not ids:
+                continue
+            for group in _offload_groups(module) or []:
+                if id(group) in ids and not _group_holds_pinned_copy(group):
+                    return False
+        return True
+    except Exception:  # noqa: BLE001 - unknown: restore now
+        return False
+
+
+def _resident_host_drop_enabled() -> bool:
+    return not _env_off(RESIDENT_HOST_DROP_ENV)
+
+
+def drop_resident_host_copies(
+    groups: list,
+    logger: Any = None,
+    label: str = "",
+) -> tuple[list, int]:
+    """Free the pageable host copy of each resident group (its weights live on the card); returns ``(kept, bytes)``:
+    the groups that still need a pin, and the bytes freed. A group whose eviction ever streams it again gets an exact
+    copy back from the card first (``rebuild_dropped_host_copy``). Tied partners drop together or not at all."""
+    import torch
+
+    def droppable(group: Any) -> bool:
+        if not getattr(group, "_unsloth_resident", False) or getattr(
+            group, "offload_to_disk_path", None
+        ):
+            return False
+        cpu = getattr(group, "cpu_param_dict", None)
+        if not isinstance(cpu, dict) or not cpu:
+            return False
+        for t, src in cpu.items():
+            if (
+                type(src) is not torch.Tensor
+                or src.device.type != "cpu"
+                or src.is_pinned()
+                # the weight itself must be on the card, not reading this host copy
+                or getattr(t, "device", None) is None
+                or t.device.type == "cpu"
+            ):
+                return False
+        return True
+
+    kept: list = []
+    dropped: set = set()
+    freed = 0
+    for group in groups:
+        if id(group) in dropped:
+            continue
+        closure = [group, *(getattr(group, "_unsloth_tied_groups", None) or [])]
+        if not all(droppable(g) for g in closure):
+            kept.append(group)
+            continue
+        seen: set = set()
+        for member in closure:
+            cpu = member.cpu_param_dict
+            for src in cpu.values():
+                key = (src.data_ptr(), src.nbytes)
+                if key not in seen:
+                    seen.add(key)
+                    freed += int(src.nbytes)
+            setattr(member, _HOST_DROPPED_ATTR, list(cpu.keys()))
+            cpu.clear()
+            dropped.add(id(member))
+    if freed and logger is not None:
+        try:
+            logger.info(
+                "diffusion.memory: %s keeps no host copy of its %d resident offload groups (%.1f GiB not pinned); "
+                "an eviction copies them back from the card",
+                label,
+                len(dropped),
+                freed / 2**30,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    return kept, freed
+
+
+def rebuild_dropped_host_copy(group: Any) -> int:
+    """Give ``group`` (and its tied partners) host copies of their device weights again; returns bytes copied."""
+    return rebuild_dropped_host_copies([group])
+
+
+_REBUILD_ALIGN = 512
+
+
+def rebuild_dropped_host_copies(groups: Iterable[Any]) -> int:
+    """Host copies of the device weights of every dropped group in ``groups`` (tied partners included), in one
+    registered slab filled by device-to-host copies; returns bytes copied. Each tensor shared by tied partners is
+    copied once. Without a registered slab (refused, or no CUDA) each tensor gets its own pageable copy."""
+    import torch
+
+    members: list = []
+    seen_groups: set = set()
+    for group in groups:
+        for member in [group, *(getattr(group, "_unsloth_tied_groups", None) or [])]:
+            if id(member) not in seen_groups and getattr(member, _HOST_DROPPED_ATTR, None):
+                seen_groups.add(id(member))
+                members.append(member)
+    if not members:
+        return 0
+    tensors: dict = {}
+    for member in members:
+        for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
+            tensors.setdefault(id(t), t)
+    lives = {key: (t.data if hasattr(t, "data") else t) for key, t in tensors.items()}
+    offsets: dict = {}
+    total = 0
+    for key, live in lives.items():
+        offsets[key] = total
+        total += -(-int(live.nbytes) // _REBUILD_ALIGN) * _REBUILD_ALIGN
+    device = next((live.device for live in lives.values() if live.device.type == "cuda"), None)
+    slab = None
+    # Pin only if allowed and fits host RAM now; else pageable (release never waits on a pin).
+    budget = None if device is None or _pinned_memory_capped() else _pin_budget_mib()
+    if (
+        device is not None
+        and host_pinning_allowed(device)
+        and budget is not None
+        and (total >> 20) <= budget
+    ):
+        try:
+            slab = registered_pinned_empty(total)
+        except Exception:  # noqa: BLE001 - per-tensor pageable copies below
+            slab = None
+    hosts: dict = {}
+    with torch.no_grad():
+        if device is not None:
+            torch.cuda.current_stream(device).synchronize()
+        for key, live in lives.items():
+            if slab is not None:
+                off = offsets[key]
+                host = slab[off : off + int(live.nbytes)].view(live.dtype).view(live.shape)
+                host.copy_(live, non_blocking = True)
+            else:
+                host = live.detach().to("cpu", copy = True)
+            hosts[key] = host
+        if slab is not None:
+            torch.cuda.current_stream(device).synchronize()
+    for member in members:
+        cpu = member.cpu_param_dict
+        for t in getattr(member, _HOST_DROPPED_ATTR, None) or ():
+            cpu[t] = hosts[id(t)]
+        setattr(member, _HOST_DROPPED_ATTR, None)
+        setattr(member, _PINNED_COPY_ATTR, slab is not None)
+    return sum(int(live.nbytes) for live in lives.values())
+
+
+def _encoder_background_pin_wanted(pipe: Any, device: Any = None) -> bool:
+    # Needs the registered pin: per-tensor pin_memory() rounds to a power of two, past the weight-byte budget.
+    return (
+        bool(getattr(pipe, _ENCODER_PIN_REQUEST_ATTR, False))
+        and not _env_off(ENCODER_BACKGROUND_PIN_ENV)
+        and _background_pin_enabled(device)
+        and _fast_pin_supported(device)
+    )
+
+
+def note_cast_cache_writes(pipe: Any, writes: Any) -> None:
+    """Record the cast-cache writes a first load in a Studio home deferred; the pin plan reads them (``done()``)."""
+    try:
+        setattr(pipe, _CAST_WRITES_PENDING_ATTR, writes)
+    except Exception:  # noqa: BLE001 - a pipe refusing attributes keeps the exact plan
+        pass
+
+
+def _cast_cache_write_pending(pipe: Any) -> bool:
+    writes = getattr(pipe, _CAST_WRITES_PENDING_ATTR, None)
+    if writes is None:
+        return False
+    try:
+        return not writes.done()
+    except Exception:  # noqa: BLE001 - unreadable: treat as still writing
+        return True
+
+
+def _video_exact_pins(
+    pipe: Any,
+    device: Any = None,
+    logger: Any = None,
+) -> bool:
+    """Video load priced at page-rounded bytes; a first load still writing its cast cache keeps the default plan (extra pins cost it 3-11 s)."""
+    if not (
+        bool(getattr(pipe, _FAST_PIN_REQUEST_ATTR, False))
+        and not _env_off(VIDEO_EXACT_PIN_PLAN_ENV)
+        and _fast_pin_supported(device)
+    ):
+        return False
+    if _cast_cache_write_pending(pipe):
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: this load writes its cast cache (first load in this home): its pins keep the "
+                "default pricing"
+            )
+        return False
+    return True
+
+
+# "0": a first video load pins no late encoder prefix (Colab T4 Wan2.1 1.3B UMT5 then re-reads disk: 90-115 s per clip).
+VIDEO_FIRST_LOAD_PREFIX_ENV = "UNSLOTH_VIDEO_FIRST_LOAD_ENCODER_PREFIX"
+
+
+def _video_late_prefix(
+    pipe: Any,
+    device: Any = None,
+    exact: bool = False,
+) -> bool:
+    """Whether streamed encoders missing the plan-time pin pin a prefix after the load returns."""
+    if exact:
+        return True
+    return (
+        bool(getattr(pipe, _FAST_PIN_REQUEST_ATTR, False))
+        and not _env_off(VIDEO_EXACT_PIN_PLAN_ENV)
+        and not _env_off(VIDEO_FIRST_LOAD_PREFIX_ENV)
+        and _fast_pin_supported(device)
+    )
+
+
+def _late_encoder_pin_cap(
+    pipe: Any,
+    module: Any,
+    device: Any = None,
+) -> Callable[[], int]:
+    """Encoder pin cap read when the pinner starts, not at plan time (the load still holds source shards then), minus earlier pinners' unplaced bytes."""
+
+    def cap() -> int:
+        budget = _streamed_pin_leftover_mib(0, False, device)
+        owed = 0
+        later = False
+        for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
+            if pinner.module is module:
+                later = True
+                continue
+            # a later whole or fixed-cap pin was budgeted by the plan: its bytes are committed before this cap runs
+            committed = getattr(pinner, "byte_cap", callable)
+            if not later or committed is None or isinstance(committed, int):
+                owed += pinner.outstanding_bytes()
+        return max(0, (int(budget) << 20) - owed)
+
+    return cap
+
+
+# "0": pin only the plan-time encoder prefix (0 on a 12 GB host, since the denoiser host copy is still held).
+LATE_IMAGE_ENCODER_PIN_ENV = "UNSLOTH_DIFFUSION_LATE_IMAGE_ENCODER_PIN"
+
+
+def _late_image_encoder_pin_enabled(small_host: bool) -> bool:
+    # a forced GROUP_OFFLOAD_PIN keeps its plan: "0" queues no encoder pinner at all, as before
+    return (
+        not small_host
+        and not _env_off(LATE_IMAGE_ENCODER_PIN_ENV)
+        and not _env_off(PARTIAL_ENCODER_PIN_ENV)
+        and not _env_off(GROUP_OFFLOAD_PIN_ENV)
+    )
+
+
+def _late_image_encoder_pin_cap(
+    pipe: Any,
+    module: Any,
+    device: Any = None,
+) -> Callable[[], int]:
+    """``_late_encoder_pin_cap`` after trimming the heap, so the dropped denoiser host copy counts as free."""
+    late = _late_encoder_pin_cap(pipe, module, device)
+
+    def cap() -> int:
+        trim_host_heap_after_load(None)
+        return late()
+
+    return cap
+
+
+# "0": no late denoiser pin; on a 12 GB host every step re-reads streamed groups from disk (Qwen-Image int8 T4: 23 s/step).
+LATE_DENOISER_PIN_ENV = "UNSLOTH_DIFFUSION_LATE_DENOISER_PIN"
+
+
+def _late_denoiser_pin_enabled(
+    module: Any,
+    use_stream: bool,
+    device: Any = None,
+) -> bool:
+    # Needs the registered pin: the byte cap prices page-rounded bytes, per-tensor pin_memory() rounds to a power of two.
+    return (
+        bool(use_stream)
+        and not _env_off(LATE_DENOISER_PIN_ENV)
+        and not _env_off(PARTIAL_ENCODER_PIN_ENV)
+        and not _torchao_weight_classes(module)
+        and _fast_pin_supported(device)
+    )
+
+
+def _defer_late_denoiser_pin(pipe: Any, module: Any, device: Any, logger: Any) -> bool:
+    try:
+        return bool(
+            _defer_pinning(
+                pipe,
+                module,
+                device,
+                logger,
+                fast = True,
+                byte_cap = _late_image_encoder_pin_cap(pipe, module, device),
+                skip_resident = True,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the denoiser streams unpinned, as before
+        if logger is not None:
+            logger.warning("diffusion.memory: late denoiser pin unavailable (%s)", exc)
+        return False
+
+
+def _streamed_pin_leftover_mib(
+    transformer_mib: int,
+    pin_transformer: bool,
+    device: Any = None,
+) -> int:
+    """Pin budget MiB left after the transformer; 0 wherever ``_streamed_pin_plan`` would not pin by budget."""
+    if _env_off(PARTIAL_ENCODER_PIN_ENV) or not host_pinning_allowed(device):
+        return 0
+    forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
+    if forced in ("0", "off", "false", "no", "1", "on", "true", "yes") or _pinned_memory_capped():
+        return 0
+    budget = _pin_budget_mib()
+    if budget is None:
+        return 0
+    left = int(budget) - (int(transformer_mib) if pin_transformer else 0)
+    return left if left >= _PARTIAL_PIN_MIN_MIB else 0
 
 
 _DENOISER_NAMES = ("transformer", "transformer_2", "unconditional_transformer", "unet")
+
+DENOISER_RESIDENT = "resident"
+DENOISER_PARTIAL = "partial"
+DENOISER_STREAMED = "streamed"
+
+
+def denoiser_residency(pipe: Any) -> Optional[tuple[int, int]]:
+    """``(resident, total)`` offload groups across the denoisers, read off the live hooks: a denoiser another offload
+    hook moves counts as one streamed group, an unhooked one as one resident group, None when unreadable."""
+    resident = total = 0
+    try:
+        for name in _DENOISER_NAMES:
+            module = getattr(pipe, name, None)
+            if module is None:
+                continue
+            groups = _offload_groups(module)
+            if groups:
+                total += len(groups)
+                resident += sum(1 for g in groups if getattr(g, "_unsloth_resident", False))
+                continue
+            registry = getattr(module, "_diffusers_hook", None)
+            total += 1
+            if not (
+                any(getattr(sub, "_hf_hook", None) is not None for sub in module.modules())
+                or any("offload" in str(key) for key in (getattr(registry, "hooks", None) or {}))
+            ):
+                resident += 1
+    except Exception:  # noqa: BLE001 - a status read must never fail the load or the render
+        return None
+    return resident, total
+
+
+def denoiser_offload(pipe: Any, offload_policy: Any) -> Optional[str]:
+    """resident | partial | streamed for a group-offloaded pipeline; None for other policies or an unreadable one."""
+    if offload_policy != OFFLOAD_GROUP or pipe is None:
+        return None
+    counts = denoiser_residency(pipe)
+    if counts is None:
+        return None
+    resident, total = counts
+    if resident >= total:
+        return DENOISER_RESIDENT
+    return DENOISER_PARTIAL if resident else DENOISER_STREAMED
+
+
+def agreed_placement(placements: Iterable[Optional[str]]) -> Optional[str]:
+    """The placement every denoise of one image ran with; None when they differ."""
+    distinct = set(placements)
+    return distinct.pop() if len(distinct) == 1 else None
 
 
 def denoisers_pinned_resident(pipe: Any) -> bool:
@@ -6240,7 +9537,7 @@ def request_fast_pins(pipe: Any) -> None:
         pass
 
 
-def _fast_pin_supported() -> bool:
+def _fast_pin_supported(device: Any = None) -> bool:
     if (os.environ.get(FAST_PIN_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     # WDDM / WSL2 cap page-locked memory; ROCm's register path is unmeasured.
@@ -6249,7 +9546,11 @@ def _fast_pin_supported() -> bool:
     try:
         import torch
 
-        if is_rocm_torch(torch) or not torch.cuda.is_available() or not host_pinning_allowed():
+        if (
+            is_rocm_torch(torch)
+            or not torch.cuda.is_available()
+            or not host_pinning_allowed(device)
+        ):
             return False
         cudart = torch.cuda.cudart()
         return hasattr(cudart, "cudaHostRegister") and hasattr(cudart, "cudaHostUnregister")
@@ -6285,6 +9586,8 @@ class _RegisteredHostBuffer:
     def register(self) -> None:
         err = self._cudart.cudaHostRegister(self.ptr, self._size, 0)
         if int(err) != 0:
+            # The refusal stays this thread's pending CUDA error; left there, the next kernel launch raises it.
+            consume_cuda_error()
             raise RuntimeError(f"cudaHostRegister failed ({err})")
         import torch
 
@@ -6299,8 +9602,10 @@ class _RegisteredHostBuffer:
 
                 # An async upload may still read these pages; never unmap under it.
                 torch.cuda.synchronize(self._device)
-                self._cudart.cudaHostUnregister(self.ptr)
                 self._registered = False
+                if int(self._cudart.cudaHostUnregister(self.ptr)) != 0:
+                    # As a refused register: the failure stays pending on whichever thread dropped the last view.
+                    consume_cuda_error()
         except Exception:  # noqa: BLE001 - interpreter teardown
             pass
         try:
@@ -6308,6 +9613,38 @@ class _RegisteredHostBuffer:
             self._map.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+# "0" restores torch's pinned allocator for up-front pinned slabs.
+REGISTERED_SLAB_ENV = "UNSLOTH_DIFFUSION_REGISTERED_SLABS"
+
+
+def registered_pinned_empty(
+    nbytes: int, fill: Optional[Callable[[Any], None]] = None
+) -> Optional[Any]:
+    """Returns page-locked uint8 host tensor or None; fill(buf) replaces the zeroing that faults
+    pages in parallel (torch's pinned allocator faults on one thread); its errors propagate."""
+    if (os.environ.get(REGISTERED_SLAB_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    if int(nbytes) <= 0 or not _fast_pin_supported():
+        return None
+    import numpy as np
+    import torch
+
+    try:
+        holder = _RegisteredHostBuffer(int(nbytes))
+        buf = torch.from_numpy(np.asarray(holder))
+    except Exception:  # noqa: BLE001
+        return None
+    if fill is not None:
+        fill(buf)
+    try:
+        if fill is None:
+            buf.zero_()
+        holder.register()
+    except Exception:  # noqa: BLE001
+        return None
+    return buf
 
 
 def registered_host_copy(src: Any) -> Any:
@@ -6322,16 +9659,16 @@ def registered_host_copy(src: Any) -> Any:
     return out
 
 
-def _registered_pin(src: Any) -> Any:
+def _registered_pin(src: Any, device: Any = None) -> Any:
     """``src.pin_memory()`` in registered host memory where the type allows (GGUF re-wrapped, avoiding pow2 rounding)."""
     import torch
 
-    if not host_pinning_allowed():
+    if not host_pinning_allowed(device):
         return src  # integrated GPU: a pinned copy only takes RAM from the card
     if type(src) is torch.Tensor:
         return registered_host_copy(src)
     gguf = _gguf_parameter_class()
-    if gguf is not None and type(src) is gguf and _exact_pin_supported():
+    if gguf is not None and type(src) is gguf and _exact_pin_supported(device):
         pinned = registered_host_copy(src.as_tensor())
         return gguf(pinned, requires_grad = False, quant_type = src.quant_type)
     return src.pin_memory()
@@ -6352,21 +9689,34 @@ class _GroupPinner:
         device: Any,
         logger: Any = None,
         fast: bool = False,
+        byte_cap: Optional[int] = None,
     ):
         import threading
 
         self.fast = bool(fast)
+        # Pin whole groups in order while they fit; the rest stay pageable.
+        if byte_cap is None or callable(byte_cap):
+            self.byte_cap = byte_cap
+        else:
+            self.byte_cap = max(0, int(byte_cap))
         self.module = module
         self.label = type(module).__name__
         self.groups = groups
         self.device = device
         self.logger = logger
         self.pinned = 0
+        self.copied = 0
         self.waited_s = 0.0
         self._done = {id(g): threading.Event() for g in groups}
         self._stop = threading.Event()
         self._lock = threading.Lock()
-        self._thread = threading.Thread(target = self._run, name = "unsloth-offload-pin", daemon = True)
+        self.after: list = []
+        self.late = False
+        # image-load text encoders: groups resident when the pin starts drop their host copy instead of pinning it
+        self.lazy_resident = False
+        # groups resident when the pin starts keep their host copy unpinned and spend none of the cap
+        self.skip_resident = False
+        self._thread = threading.Thread(target = self._entry, name = "unsloth-offload-pin", daemon = True)
         self._started = False
         for group in groups:
             setattr(group, _BG_PIN_ATTR, self)
@@ -6376,6 +9726,34 @@ class _GroupPinner:
             if not self._started:
                 self._started = True
                 self._thread.start()
+
+    def _entry(self) -> None:
+        import time
+
+        began = time.perf_counter()
+        for dep in self.after:
+            dep.start()
+        while self.after and not self._stop.is_set():
+            if all(dep.join(0) for dep in self.after):
+                break
+            elapsed = time.perf_counter() - began
+            # Fast (not disk-bound) pins: pinning beside the others wins; overlapping the render only moves the cost.
+            rate = sum(max(dep.copied, dep.pinned) for dep in self.after) / max(elapsed, 1e-3)
+            if elapsed >= _LATE_PIN_PROBE_S and rate >= _LATE_PIN_PARALLEL_BPS:
+                self.late = False
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.memory: host weights pin at %.1f GiB/s; %s pins beside the others",
+                        rate / 2**30,
+                        self.label,
+                    )
+                break
+            time.sleep(0.1)
+        if self._stop.is_set():
+            for event in self._done.values():
+                event.set()
+            return
+        self._run()
 
     def wait(self, group: Any) -> None:
         import threading
@@ -6408,8 +9786,7 @@ class _GroupPinner:
     def _unpinned(self, group: Any) -> list:
         import torch
 
-        # GGUF host copies are GGUFParameter (packed bytes + quant type): pin_memory keeps the subclass, which the
-        # per-onload fallback already relies on. Leaving them unpinned kept every CUDA graph off the GGUF stream.
+        # pin_memory keeps the GGUFParameter subclass; unpinned, it kept CUDA graphs off GGUF.
         gguf = _gguf_parameter_class()
         return [
             (tensor, src)
@@ -6420,12 +9797,50 @@ class _GroupPinner:
             and not src.is_pinned()
         ]
 
+    def _submit(self, pool: Any, src: Any) -> Any:
+        future = pool.submit(_registered_pin, src, self.device)
+        future.add_done_callback(functools.partial(self._count_copy, int(src.nbytes)))
+        return future
+
+    def _count_copy(self, nbytes: int, future: Any) -> None:
+        if not future.cancelled():
+            self.copied += nbytes
+
     @staticmethod
     def _fast_result(future: Any, src: Any) -> Any:
         try:
             return future.result()
         except Exception:  # noqa: BLE001 - registration refused: the allocator's pin for this tensor
             return src.pin_memory()
+
+    def outstanding_bytes(self) -> int:
+        """Bytes this pinner may still place: unpinned groups, capped by what its byte cap has left."""
+        try:
+            need = sum(
+                _page_bytes(src.nbytes)
+                for group in self.groups
+                if not (self.skip_resident and getattr(group, "_unsloth_resident", False))
+                for _t, src in self._unpinned(group)
+            )
+        except Exception:  # noqa: BLE001 - unreadable: owes nothing
+            return 0
+        cap = self.byte_cap
+        if callable(cap) or cap is None:
+            return need
+        return min(need, max(0, int(cap) - int(self.pinned)))
+
+    def _capped_groups(self) -> list:
+        if self.byte_cap is None:
+            return list(self.groups)
+        left = self.byte_cap
+        out: list = []
+        for group in self.groups:
+            need = sum(_page_bytes(src.nbytes) for _t, src in self._unpinned(group))
+            if need > left:
+                break
+            left -= need
+            out.append(group)
+        return out
 
     def _run(self) -> None:
         import time
@@ -6436,6 +9851,41 @@ class _GroupPinner:
         failed = None
         pool = None
         try:
+            if (
+                self.lazy_resident
+                and _resident_host_drop_enabled()
+                and not te_yields_to_edit(self.module)
+            ):
+                # Resident groups are read from the card; pinning their host copy only cost RAM and load time.
+                kept, _freed = drop_resident_host_copies(self.groups, self.logger, self.label)
+                kept_ids = {id(g) for g in kept}
+                for group in self.groups:
+                    if id(group) not in kept_ids:
+                        self._done[id(group)].set()
+                self.groups = kept
+            if self.skip_resident:
+                kept = [g for g in self.groups if not getattr(g, "_unsloth_resident", False)]
+                kept_ids = {id(g) for g in kept}
+                for group in self.groups:
+                    if id(group) not in kept_ids:
+                        self._done[id(group)].set()
+                self.groups = kept
+            if callable(self.byte_cap):
+                self.byte_cap = max(0, int(self.byte_cap()))
+                if self.logger is not None:
+                    self.logger.info(
+                        "diffusion.memory: %s pins up to %.1f GiB of its offload groups (cap read at pin start)",
+                        self.label,
+                        self.byte_cap / 2**30,
+                    )
+            if self.byte_cap is not None:
+                kept = self._capped_groups()
+                kept_ids = {id(g) for g in kept}
+                # A group past the cap never pins here: its onload must not wait for the prefix.
+                for group in self.groups:
+                    if id(group) not in kept_ids:
+                        self._done[id(group)].set()
+                self.groups = kept
             if (
                 getattr(self.device, "type", None) == "cuda"
                 and getattr(self.device, "index", None) is not None
@@ -6457,7 +9907,7 @@ class _GroupPinner:
                         (
                             tensor,
                             src,
-                            pool.submit(_registered_pin, src),
+                            self._submit(pool, src),
                         )
                         for tensor, src in self._unpinned(group)
                     ]
@@ -6470,8 +9920,7 @@ class _GroupPinner:
                         for tensor, src, future in copies.pop(id(group))
                     ]
                 else:
-                    # One pin per tensor, exactly what the eager apply makes: chunk views streamed ~10% slower on
-                    # LTX-2.3.
+                    # One pin per tensor, as the eager apply does; chunk views are slower to stream on LTX-2.3.
                     placed = [
                         (tensor, src, src.pin_memory()) for tensor, src in self._unpinned(group)
                     ]
@@ -6549,17 +9998,22 @@ def start_background_pins(pipe: Any) -> int:
     return len(pinners)
 
 
-def finish_background_pins(pipe: Any, cancel: Any = None) -> float:
-    """Block until every deferred pinner on ``pipe`` is done; returns the seconds waited.
-
-    A render that overlaps the pinner ran its warm renders 2.5 to 3 s slower on an A100 (LTX-2.3, n=15 per arm);
-    letting the pinner finish first matched the eager pin. So the pin overlaps the idle time after the load, not
-    the first render."""
+def finish_background_pins(
+    pipe: Any,
+    cancel: Any = None,
+    include_late: bool = True,
+) -> float:
+    """Blocks until deferred pinners finish, since a render overlapping one runs measurably slower."""
     import time
 
     start = time.perf_counter()
-    for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
+    pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
+    for pinner in pinners:
         pinner.start()
+    # Late pinners last: one may still turn early until the pinners before it finish.
+    for pinner in sorted(pinners, key = lambda p: bool(getattr(p, "late", False))):
+        if not include_late and getattr(pinner, "late", False):
+            continue
         # Polled so a cancelled request leaves now; the pin itself keeps running for the next render.
         while not pinner.join(0.25):
             if cancel is not None and cancel.is_set():
@@ -6567,7 +10021,46 @@ def finish_background_pins(pipe: Any, cancel: Any = None) -> float:
     return time.perf_counter() - start
 
 
+# "0": a two-expert denoiser's second expert pins beside the other weights, before the first render.
+LATE_EXPERT_PIN_ENV = "UNSLOTH_VIDEO_LATE_EXPERT_PIN"
+_LATE_PIN_PROBE_S = 0.2
+_LATE_PIN_PARALLEL_BPS = 3 << 30
+
+
+def defer_late_expert_pins(
+    pipe: Any,
+    late_modules: Any,
+    logger: Any = None,
+) -> int:
+    """When disk-bound, pin late_modules after the other pinners so the render waits only for those;
+    a late group onload still waits for its own pin."""
+    if _env_off(LATE_EXPERT_PIN_ENV):
+        return 0
+    late_ids = {id(m) for m in late_modules or () if m is not None}
+    pending = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
+    late = [p for p in pending if id(p.module) in late_ids]
+    early = [p for p in pending if id(p.module) not in late_ids]
+    if not late or not early:
+        return 0
+    for pinner in late:
+        pinner.after = list(early)
+        pinner.late = True
+    if logger is not None:
+        logger.info(
+            "diffusion.memory: %d late expert(s) (%.1f GiB) pin after the other %d pinner(s) (%.1f GiB); "
+            "the first render waits for those only",
+            len(late),
+            sum(p.outstanding_bytes() for p in late) / 2**30,
+            len(early),
+            sum(p.outstanding_bytes() for p in early) / 2**30,
+        )
+    return len(late)
+
+
 def stop_background_pins(pipe: Any, timeout: Optional[float] = 30.0) -> None:
+    _drop_background_restore(pipe, timeout)
+    drop_host_copy_build(pipe, timeout)
+    _stop_idle_restore(pipe, timeout)
     for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
         try:
             pinner.stop(timeout)
@@ -6581,12 +10074,26 @@ def _drop_deferred_pinning(pipe: Any, module: Any) -> None:
         pending[:] = [pinner for pinner in pending if pinner.module is not module]
 
 
-def _defer_pinning(pipe: Any, module: Any, device: Any, logger: Any) -> bool:
+def _defer_pinning(
+    pipe: Any,
+    module: Any,
+    device: Any,
+    logger: Any,
+    *,
+    fast: Optional[bool] = None,
+    byte_cap: Optional[int] = None,
+    lazy_resident: bool = False,
+    skip_resident: bool = False,
+) -> bool:
     groups = _offload_groups(module)
     if not groups:
         return False
-    fast = bool(getattr(pipe, _FAST_PIN_REQUEST_ATTR, False)) and _fast_pin_supported()
-    pinner = _GroupPinner(module, groups, device, logger, fast = fast)
+    if fast is None:
+        fast = bool(getattr(pipe, _FAST_PIN_REQUEST_ATTR, False))
+    fast = bool(fast) and _fast_pin_supported(device)
+    pinner = _GroupPinner(module, groups, device, logger, fast = fast, byte_cap = byte_cap)
+    pinner.lazy_resident = bool(lazy_resident)
+    pinner.skip_resident = bool(skip_resident)
     pending = getattr(pipe, _PENDING_PINS_ATTR, None)
     if pending is None:
         pending = []
@@ -6638,6 +10145,7 @@ def _install_group_offload_torchao_host_copy(go: Any) -> bool:
     """Give aliased torchao host copies a separate wrapper so ``swap_tensors`` cannot move them to CUDA."""
     group_cls = getattr(go, "ModuleGroup", None)
     original = getattr(group_cls, "_to_cpu", None)
+    # only the torchao-era _to_cpu can hand back the weight itself; after #15383 it always rebuilds the wrapper
     is_torchao = getattr(go, "_is_torchao_tensor", None)
     if (
         original is None
@@ -6666,6 +10174,8 @@ def install_group_offload_buffer_restore() -> bool:
         from diffusers.hooks import group_offloading as go
     except Exception:  # noqa: BLE001 - no group offload in this diffusers
         return False
+    from . import diffusion_go_compat as go_compat
+
     _install_group_offload_torchao_host_copy(go)
     group_cls = getattr(go, "ModuleGroup", None)
     original = getattr(group_cls, "_offload_to_memory", None)
@@ -6678,8 +10188,8 @@ def install_group_offload_buffer_restore() -> bool:
         cpu_copies = getattr(self, "cpu_param_dict", None)
         if getattr(self, "stream", None) is None or not cpu_copies:
             return out
-        restore_torchao = getattr(go, "_restore_torchao_tensor", None)
-        is_torchao = getattr(go, "_is_torchao_tensor", None)
+        restore_torchao = go_compat.restore_fn(go)
+        is_torchao = go_compat.is_wrapper_fn(go)
         for group_module in getattr(self, "modules", None) or ():
             for buffer in group_module.buffers():
                 cpu = cpu_copies.get(buffer)
@@ -6697,22 +10207,34 @@ def install_group_offload_buffer_restore() -> bool:
 
 
 PIN_TOP_GROUP_ENV = "UNSLOTH_DIFFUSION_PIN_TOP_GROUP"
+# read-only: diffusers leaves the top-level group's cpu_param_dict empty
+TOP_GROUP_HOST_ATTR = "_unsloth_top_host"
+
+
+TOP_GROUP_GGUF_ENV = "UNSLOTH_DIFFUSION_TOP_GROUP_GGUF"
+
+
+def _top_group_tensor_ok(t: Any) -> bool:
+    """Plain tensors and GGUFParameter (a ``.data`` re-point keeps its quant type); other subclasses keep diffusers' path."""
+    import torch
+
+    if type(t) in (torch.Tensor, torch.nn.Parameter):
+        return True
+    gguf = _gguf_parameter_class()
+    return gguf is not None and type(t) is gguf and not _env_off(TOP_GROUP_GGUF_ENV)
 
 
 def _pin_top_level_group(
     module: Any,
     logger: Any = None,
     pinned_mib: Optional[list] = None,
+    device: Any = None,
 ) -> bool:
-    """Onload a block-streamed DiT's top-level group (embedders, norm_out, proj_out) from one pinned host copy.
-
-    diffusers gives that group no stream: every forward uploaded it from pageable memory and every offload copied it
-    back to a fresh host buffer, which inference never needs. Now the onload is an async H2D on the compute stream and
-    the offload only re-points the tensors; VRAM unchanged. Skipped for torchao weights (not re-pointable via
-    ``.data``) and when the copy does not fit the pinnable host RAM."""
+    """Onloads from one pinned host copy, async; skipped for torchao weights (not re-pointable) and when the copy does not fit pinnable host RAM.
+    ``device``: the group's onload target (None: the current device)."""
     if (os.environ.get(PIN_TOP_GROUP_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
-    if not host_pinning_allowed():
+    if not host_pinning_allowed(device):
         return False
     try:
         import torch
@@ -6746,10 +10268,12 @@ def _pin_top_level_group(
             if id(tensor) not in seen:
                 seen.add(id(tensor))
                 tensors.append(tensor)
-        is_torchao = getattr(go, "_is_torchao_tensor", None)
+        from . import diffusion_go_compat as go_compat
+
+        is_torchao = go_compat.is_wrapper_fn(go)
         if not tensors or (callable(is_torchao) and any(is_torchao(t) for t in tensors)):
             return False
-        if any(type(t) not in (torch.Tensor, torch.nn.Parameter) for t in tensors):
+        if any(not _top_group_tensor_ok(t) for t in tensors):
             return False
         # the user's "pin nothing" override wins, as on every other streamed path
         if str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower() in (
@@ -6796,6 +10320,10 @@ def _pin_top_level_group(
         group.onload_ = onload_
         group.offload_ = offload_
         group._unsloth_pinned_top = True
+        # capture_refusal keeps streamed CUDA graphs off for GGUF: their pool starved a 6 GiB T4 decode
+        gguf = _gguf_parameter_class()
+        group._unsloth_top_gguf = gguf is not None and any(type(t) is gguf for t in tensors)
+        setattr(group, TOP_GROUP_HOST_ATTR, host)
         if pinned_mib is not None:
             pinned_mib[0] = already + need_mib
         if logger is not None:
@@ -6848,10 +10376,12 @@ def _skip_top_level_copy_back(module: Any, logger: Any = None) -> bool:
             if id(tensor) not in seen:
                 seen.add(id(tensor))
                 tensors.append(tensor)
-        is_torchao = getattr(go, "_is_torchao_tensor", None)
+        from . import diffusion_go_compat as go_compat
+
+        is_torchao = go_compat.is_wrapper_fn(go)
         if not tensors or (callable(is_torchao) and any(is_torchao(t) for t in tensors)):
             return False
-        if any(type(t) not in (torch.Tensor, torch.nn.Parameter) for t in tensors):
+        if any(not _top_group_tensor_ok(t) for t in tensors):
             return False
         host = {t: (t.data if t.data.device.type == "cpu" else t.data.cpu()) for t in tensors}
         device = group.onload_device
@@ -6876,6 +10406,7 @@ def _skip_top_level_copy_back(module: Any, logger: Any = None) -> bool:
         group.onload_ = onload_
         group.offload_ = offload_
         group._unsloth_top_no_copy_back = True
+        setattr(group, TOP_GROUP_HOST_ATTR, host)
         if logger is not None:
             logger.info(
                 "diffusion.memory: %s top-level weights (%d MiB) not pinnable here; offload re-points to the host "
@@ -6902,16 +10433,13 @@ def _apply_group_offload(
     background_pin: Optional[bool] = None,
     resident_transformer_mib: Optional[int] = None,
     resident_text_encoder_mib: Optional[int] = None,
+    denoiser: str = "transformer",
+    parked: Optional[tuple[int, tuple[str, ...]]] = None,
 ) -> bool:
-    """Stream the transformer a few blocks at a time via diffusers group offloading, keeping the
-    smaller components resident. Returns False (caller falls back to whole-module) on any failure.
-
-    ``stream_text_encoders`` extends the streamed set to every ``text_encoder*`` module. Off by
-    default: keeping them resident is faster when there is room. The planner turns it on only
-    where it is the difference between group offload and whole-module offload.
-
-    ``stream_transformer=False`` (only with ``stream_text_encoders``) keeps every DiT resident."""
-    transformer = getattr(pipe, "transformer", None)
+    """Streams transformer blocks in groups; encoders stay resident unless stream_text_encoders is set; returns False on any failure, caller falls back.
+    ``denoiser="unet"`` streams leaf by leaf (UNet blocks are too coarse for groups). ``parked`` = (ordinal, names):
+    those components go resident on that card instead (diffusion_multigpu.park_beside_stream), never hooked here."""
+    transformer = getattr(pipe, denoiser, None)
     if transformer is None:
         return False
     if not stream_transformer and not stream_text_encoders:
@@ -6940,29 +10468,38 @@ def _apply_group_offload(
         ]
         grouped_before = {id(comp) for comp, _ in hook_snapshots if _has_offload_groups(comp)}
 
-        # A dual-DiT pipeline (Ideogram 4) carries a second denoiser as large as the first, so stream every DiT and keep
-        # only smaller companions resident.
+        # Dual-DiT pipelines (Ideogram 4): second DiT is as large as the first, so stream all DiTs.
         streamed: dict[str, Any] = {}
-        if stream_transformer:
+        if stream_transformer and denoiser != "transformer":
+            streamed[denoiser] = transformer
+        elif stream_transformer:
             streamed["transformer"] = transformer
             for extra in ("transformer_2", "unconditional_transformer"):
                 module = getattr(pipe, extra, None)
                 if isinstance(module, torch.nn.Module):
                     streamed[extra] = module
-        # The text encoders are streamed SEPARATELY from the DiTs, and tolerantly (see the apply loop below). Kept in
-        # their own dict so the resident placement loop still skips them.
+        onload = torch.device(device)
+        parked_names: tuple[str, ...] = ()
+        if parked is not None:
+            from .diffusion_multigpu import park_beside_stream
+            parked_names = park_beside_stream(
+                pipe,
+                primary = onload,
+                secondary_ordinal = int(parked[0]),
+                names = tuple(n for n in parked[1] if n not in streamed),
+                logger = logger,
+            )
+        # Encoders stream separately from DiTs, in their own dict so the resident placement loop skips them.
         streamed_encoders: dict[str, Any] = {}
         if stream_text_encoders:
-            # A text encoder runs ONCE, before step 0, so residency buys it nothing while it costs its bytes for every
-            # step of the denoise. Streaming it does two things: the resident loop below skips it (it is no longer
-            # placed with comp.to(onload)), and group hooks page it in for that single encode. Component names, not
-            # attributes, so a family with text_encoder / text_encoder_2 / text_encoder_3 is covered without a
-            # per-family list.
+            # Encoders run once before step 0, so stream them; match components by name prefix text_encoder.
             for name, comp in getattr(pipe, "components", {}).items():
-                if name.startswith("text_encoder") and isinstance(comp, torch.nn.Module):
+                if (
+                    name.startswith("text_encoder")
+                    and name not in parked_names
+                    and isinstance(comp, torch.nn.Module)
+                ):
                     streamed_encoders[name] = comp
-
-        onload = torch.device(device)
         # overlap H2D copies with compute; a stream makes diffusers pin, so not on an integrated GPU
         use_stream = onload.type == "cuda" and host_pinning_allowed(onload)
         gkwargs: dict[str, Any] = {
@@ -6972,8 +10509,10 @@ def _apply_group_offload(
             "num_blocks_per_group": DEFAULT_GROUP_BLOCKS,
             "use_stream": use_stream,
         }
-        # On the CUDA stream path, overlap each block's H2D copy with compute. Lossless, and gated on the signature so
-        # older diffusers still works.
+        if denoiser != "transformer":
+            gkwargs["offload_type"] = "leaf_level"
+            gkwargs.pop("num_blocks_per_group")
+        # Gated on the signature so older diffusers still works.
         _params = inspect.signature(apply_group_offloading).parameters
         if use_stream:
             if "non_blocking" in _params:
@@ -6987,41 +10526,128 @@ def _apply_group_offload(
             background_pin
             and use_stream
             and "low_cpu_mem_usage" in _params
-            and _background_pin_enabled()
+            and _background_pin_enabled(onload)
         )
         # an up-front pin packs into slabs (_apply_group_offloading_packed); a deferred one pins per tensor
         pin_mib = _module_host_mib if defer else _module_pin_mib
+        # Power-of-two pricing read Wan's 12.5 GiB UMT5 as 17 GiB, so it never pinned on 31-51 GiB hosts.
+        exact_defer = defer and _video_exact_pins(pipe, onload, logger)
+        if exact_defer:
+            _host_price = pin_mib
+
+            def pin_mib(module: Any) -> int:
+                if _torchao_weight_classes(module):
+                    return _host_price(module)
+                return _module_offload_registered_mib(module)
+
+        # Image loads: only the streamed encoders defer (registered pins, priced at weight bytes); torchao ones cannot.
+        encoders_defer = (
+            not defer
+            and stream_text_encoders
+            and use_stream
+            and "low_cpu_mem_usage" in _params
+            and _encoder_background_pin_wanted(pipe, onload)
+        )
+
+        def _encoder_defers(module: Any) -> bool:
+            return encoders_defer and not _torchao_weight_classes(module)
+
+        def enc_pin_mib(module: Any) -> int:
+            return _module_registered_mib(module) if _encoder_defers(module) else pin_mib(module)
+
         pin_streamed = (True, True)
+        dit_pin_mib = 0
         if stream_text_encoders and "low_cpu_mem_usage" in _params:
             # The streamed path PINS every offloaded parameter in host RAM when a copy stream is in use (diffusers
             # group_offloading `_init_cpu_param_dict`), which is a fine trade when group offload was already the plan.
             # Pin only what host RAM covers (unbounded pinning hurt #8188); unpinned re-pins on every onload.
+            dit_pin_mib = sum(pin_mib(m) for m in streamed.values())
             pin_streamed = _streamed_pin_plan(
-                sum(pin_mib(m) for m in streamed.values()),
-                sum(pin_mib(m) for m in streamed_encoders.values()),
+                dit_pin_mib,
+                sum(enc_pin_mib(m) for m in streamed_encoders.values()),
                 logger,
+                device = onload,
             )
             gkwargs["low_cpu_mem_usage"] = not pin_streamed[0]
-        if getattr(pipe, "_unsloth_small_host", None) and "low_cpu_mem_usage" in _params:
+        small_host = bool(getattr(pipe, "_unsloth_small_host", None))
+        if small_host and "low_cpu_mem_usage" in _params:
             # pinning would copy the small-host route's memory-mapped bytes back into host RAM
             pin_streamed = (False, False)
             gkwargs["low_cpu_mem_usage"] = True
-        if defer:
+        encoder_cap_mib = 0
+        late_prefix = (
+            defer
+            and _video_late_prefix(pipe, onload, exact_defer)
+            and stream_text_encoders
+            and not pin_streamed[1]
+            and not small_host
+            and not _env_off(PARTIAL_ENCODER_PIN_ENV)
+        )
+        if late_prefix and logger is not None:
+            logger.info(
+                "diffusion.memory: streamed encoders pin the prefix of their offload groups that fits the host RAM "
+                "free when the load returns"
+            )
+        late_image = False
+        if encoders_defer and stream_text_encoders and not pin_streamed[1] and not small_host:
+            encoder_cap_mib = _streamed_pin_leftover_mib(dit_pin_mib, pin_streamed[0], onload)
+            # only an encoder that can defer takes it (not torchao weights, not a pipe with none)
+            late_image = _late_image_encoder_pin_enabled(small_host) and any(
+                _encoder_defers(m) for m in streamed_encoders.values()
+            )
+            if late_image and logger is not None:
+                logger.info(
+                    "diffusion.memory: streamed encoders pin the prefix of their offload groups that fits the host RAM "
+                    "free once the load has placed the denoiser (%d MiB would fit now)",
+                    encoder_cap_mib,
+                )
+            elif encoder_cap_mib and logger is not None:
+                logger.info(
+                    "diffusion.memory: streamed encoders pin a %d MiB prefix of their offload groups in the background",
+                    encoder_cap_mib,
+                )
+        if defer or encoders_defer:
             install_group_pin_wait()
-        # Place the smaller components resident BEFORE attaching the transformer group-offload hooks: a companion .to()
-        # OOM then returns False with no hooks installed, and diffusers rejects enable_model_cpu_offload once group
-        # hooks exist.
+        # Run-once companions (LTX-2) stream leaf by leaf; on the card only while they run.
+        companions = group_run_once_companions(
+            pipe, stream_transformer = stream_transformer, use_stream = use_stream
+        )
+        companions = {
+            n: m
+            for n, m in companions.items()
+            if n not in streamed and n not in streamed_encoders and n not in parked_names
+        }
+        companions_pinned = False
+        if companions and "low_cpu_mem_usage" in _params:
+            companions_pinned = not small_host and _run_once_companions_pin(
+                sum(pin_mib(m) for m in streamed.values()),
+                (
+                    sum(enc_pin_mib(m) for m in streamed_encoders.values())
+                    if stream_text_encoders and pin_streamed[1]
+                    else 0
+                ),
+                sum(pin_mib(m) for m in companions.values()),
+                onload,
+            )
+        # Place companions BEFORE group hooks: a companion OOM then leaves no hooks, and
+        # diffusers rejects enable_model_cpu_offload once group hooks exist.
         for name, comp in getattr(pipe, "components", {}).items():
-            if name in streamed or name in streamed_encoders:
+            if (
+                name in streamed
+                or name in streamed_encoders
+                or name in companions
+                or name in parked_names
+            ):
                 continue
             if isinstance(comp, torch.nn.Module):
                 comp.to(onload)
         # Encoders the plan pins count against the same budget as any torchao denoiser pinned below.
         pinned_mib = [
-            sum(pin_mib(m) for m in streamed_encoders.values())
+            sum(enc_pin_mib(m) for m in streamed_encoders.values())
             if stream_text_encoders and pin_streamed[1]
-            else 0
+            else encoder_cap_mib
         ]
+        defer_dit_pin = False
         for module in streamed.values():
             # torchao weights need their up-front pin (lazy pinning refuses them), so they never defer.
             if (
@@ -7029,7 +10655,12 @@ def _apply_group_offload(
                 and not gkwargs.get("low_cpu_mem_usage", False)
                 and not _torchao_weight_classes(module)
             ):
-                apply_group_offloading(module, **{**gkwargs, "low_cpu_mem_usage": True})
+                apply_group_offloading(
+                    module,
+                    **_with_dict_block_modules(
+                        apply_group_offloading, module, {**gkwargs, "low_cpu_mem_usage": True}
+                    ),
+                )
                 _defer_pinning(pipe, module, onload, logger)
             else:
                 _apply_group_offloading_packed(
@@ -7038,8 +10669,15 @@ def _apply_group_offload(
                     _torchao_group_offload_kwargs(module, gkwargs, pinned_mib),
                     logger,
                 )
+                if (
+                    not defer
+                    and gkwargs.get("low_cpu_mem_usage", False)
+                    and _late_denoiser_pin_enabled(module, use_stream, onload)
+                    and _defer_late_denoiser_pin(pipe, module, onload, logger)
+                ):
+                    defer_dit_pin = True
             installed += 1
-            if use_stream and not _pin_top_level_group(module, logger, pinned_mib):
+            if use_stream and not _pin_top_level_group(module, logger, pinned_mib, device = onload):
                 _skip_top_level_copy_back(module, logger)
             if use_stream and gkwargs.get("record_stream"):
                 install_group_prefetch(module, onload, logger)
@@ -7047,28 +10685,56 @@ def _apply_group_offload(
             room = int(resident_transformer_mib)
             for module in streamed.values():
                 room -= _keep_groups_resident(module, room, onload, logger)
-        # The encoders come AFTER the DiTs and are applied one by one, each failure absorbed. A text encoder is a far
-        # less well-trodden target for block-level group offloading than a DiT (a family whose encoder exposes no
-        # recognisable block list can refuse), and this tier is a rescue: the alternative to streaming an encoder is
-        # keeping it resident, which is what happened before this tier existed. Letting one refusal join the all-or-
-        # nothing DiT loop would turn a slow-but-working load into a hard failure, because by then hooks are installed
-        # and whole-module offload can no longer be used as a fallback. So a refusal places that encoder resident
-        # instead: the plan's floor becomes optimistic by that encoder's bytes, and the load still runs. Leaf level, not
-        # the DiTs' block level: an encoder is not a stack of uniform blocks, so _streamable_components and
-        # _apply_streaming_offload already classify every text_encoder* that way. Reusing the transformer's kwargs here
-        # grouped the whole encoder as one unit, which is the residency the planner's floor was chosen to avoid -- the
-        # plan said leaf and the application said block. num_blocks_per_group goes with it: leaf level has no blocks.
+        if defer_dit_pin:
+            install_group_pin_wait()
+            if logger is not None:
+                logger.info(
+                    "diffusion.memory: streamed denoiser groups pin the prefix that fits the host RAM free once the "
+                    "load returns, before the encoders"
+                )
+        # Encoders after the DiTs, one by one, failures absorbed: a refusing encoder stays resident
+        # since hooks already exist. Leaf level: encoders are not uniform block stacks.
         ekwargs = {k: v for k, v in gkwargs.items() if k != "num_blocks_per_group"}
         ekwargs["offload_type"] = "leaf_level"
         if "low_cpu_mem_usage" in gkwargs:
             ekwargs["low_cpu_mem_usage"] = not pin_streamed[1]
         transformer_demoted = False
         te_room = int(resident_text_encoder_mib or 0)
+        encoder_left_mib = encoder_cap_mib
         for name, module in streamed_encoders.items():
             try:
-                if defer and not ekwargs.get("low_cpu_mem_usage", False):
+                whole = not ekwargs.get("low_cpu_mem_usage", False)
+                if defer and whole:
                     apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
                     _defer_pinning(pipe, module, onload, logger)
+                elif late_prefix and use_stream and not _torchao_weight_classes(module):
+                    apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
+                    _defer_pinning(
+                        pipe,
+                        module,
+                        onload,
+                        logger,
+                        fast = True,
+                        byte_cap = _late_image_encoder_pin_cap(pipe, module, onload),
+                    )
+                elif _encoder_defers(module) and (whole or late_image or encoder_left_mib > 0):
+                    apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
+                    if whole:
+                        cap = None
+                    elif late_image:
+                        cap = _late_image_encoder_pin_cap(pipe, module, onload)
+                    else:
+                        cap = int(encoder_left_mib) << 20
+                    _defer_pinning(
+                        pipe, module, onload, logger, fast = True, byte_cap = cap, lazy_resident = True
+                    )
+                    # the pin rule covers the whole encoder (what streaming it would pin): its resident groups get
+                    # a pinned host copy on idle time after the load (start_host_copy_build), never during it
+                    module._unsloth_idle_host_copy = bool(
+                        whole and keep_resident_encoder_pins_enabled()
+                    )
+                    if not whole:
+                        encoder_left_mib = max(0, encoder_left_mib - _module_registered_mib(module))
                 else:
                     _apply_group_offloading_packed(apply_group_offloading, module, ekwargs, logger)
                 installed += 1
@@ -7094,7 +10760,12 @@ def _apply_group_offload(
                             if "low_cpu_mem_usage" in _params and use_stream:
                                 dkwargs["low_cpu_mem_usage"] = True
                             apply_group_offloading(
-                                dit, **_torchao_group_offload_kwargs(dit, dkwargs, pinned_mib)
+                                dit,
+                                **_with_dict_block_modules(
+                                    apply_group_offloading,
+                                    dit,
+                                    _torchao_group_offload_kwargs(dit, dkwargs, pinned_mib),
+                                ),
                             )
                             installed += 1
                     transformer_demoted = True
@@ -7111,13 +10782,49 @@ def _apply_group_offload(
                         name,
                         exc,
                     )
-                # a leaf-level apply can raise after hooking part of the encoder; resident means no hooks at all, or
-                # the applied VRAM floor reads the whole encoder as streamed while its unhooked layers stay on the card
+                # A failed leaf apply may leave partial hooks; resident must mean no hooks.
+                _remove_group_offload_hooks(module)
+                _drop_deferred_pinning(pipe, module)
+                module.to(onload)
+        for name, module in companions.items():
+            if not companions_pinned:
+                # host RAM short: resident, as before (streaming them unpinned costs more than it frees here)
+                module.to(onload)
+                continue
+            ckwargs = {k: v for k, v in gkwargs.items() if k != "num_blocks_per_group"}
+            ckwargs["offload_type"] = "leaf_level"
+            try:
+                if "low_cpu_mem_usage" in _params:
+                    # a deferred pin applies unpinned, the background pinner pins it once the load commits
+                    ckwargs["low_cpu_mem_usage"] = defer
+                if defer:
+                    apply_group_offloading(module, **ckwargs)
+                    _defer_pinning(pipe, module, onload, logger)
+                else:
+                    _apply_group_offloading_packed(apply_group_offloading, module, ckwargs, logger)
+                installed += 1
+                if logger is not None:
+                    logger.info(
+                        "diffusion.memory: streaming %s (%d MiB, pinned) leaf by leaf under group offload: run once "
+                        "before step 0, off the card for the denoise and the decode",
+                        type(module).__name__,
+                        _module_host_mib_on_cpu(module),
+                    )
+            except Exception as exc:  # noqa: BLE001 -- resident as before, never fail the load
+                if logger is not None:
+                    logger.warning(
+                        "diffusion.memory: group offload unavailable for %s (%s); keeping it resident",
+                        name,
+                        exc,
+                    )
                 _remove_group_offload_hooks(module)
                 _drop_deferred_pinning(pipe, module)
                 module.to(onload)
         return True
     except Exception as exc:  # noqa: BLE001 - fall back to whole-module offload
+        if parked is not None:
+            from .diffusion_multigpu import unpark_components
+            unpark_components(pipe)  # every fallback below places the components on the primary
         # apply_group_offloading can raise after hooking part of a module, before ``installed`` counts it
         if not installed and any(
             id(comp) not in grouped_before and _has_offload_groups(comp)
@@ -7125,13 +10832,10 @@ def _apply_group_offload(
         ):
             installed = 1
         if installed and _is_oom(exc) and _unwind_group_offload(pipe, hook_snapshots, logger):
-            # An OOM after some hooks exist (a later DiT, an encoder moved resident): every hook is gone again, so
-            # the caller's one lower-residency retry can run instead of the load failing.
+            # An OOM after hooks exist unwinds them, so a lower-residency retry can run.
             installed = 0
         if installed:
-            # An earlier streamed module already has hooks but a later one failed: the pipe is in a PARTIAL
-            # group-offload state enable_model_cpu_offload rejects, so propagate the real failure instead of a
-            # misleading hook error.
+            # Partial group-offload hooks make enable_model_cpu_offload reject the pipe; raise the real failure.
             if logger is not None:
                 logger.warning(
                     "diffusion.memory: group offload failed after installing hooks on %d "
@@ -7186,7 +10890,9 @@ def stream_text_encoders_onto(
         if str(n).startswith("text_encoder") and isinstance(m, torch.nn.Module)
     }
     if "low_cpu_mem_usage" in params:
-        pin = _streamed_pin_plan(0, sum(_module_pin_mib(m) for m in encoders.values()), logger)
+        pin = _streamed_pin_plan(
+            0, sum(_module_pin_mib(m) for m in encoders.values()), logger, device = onload
+        )
         kwargs["low_cpu_mem_usage"] = not pin[1]
     done: list[str] = []
     try:
@@ -7355,6 +11061,20 @@ def _family_activation_multiplier(family: Optional[str]) -> float:
     return multiplier
 
 
+# Tile side each family's measured tiled decode used (``_MEASURED_IMAGE_ACTIVATION_MIB``); others tile at the default.
+_MEASURED_TILED_DECODE_SIDE: dict[str, int] = {"qwen-image-2.1": 512}
+
+
+def _measured_tiled_decode_side(family: Optional[str]) -> int:
+    # The generate guard passes the load's variant hint (family name, then file / repo / base, space-joined).
+    parts = str(family or "").lower().split()
+    fam = parts[0] if parts else ""
+    for name, side in _MEASURED_TILED_DECODE_SIDE.items():
+        if fam == name or fam.startswith(name + "-"):
+            return side
+    return DEFAULT_VAE_TILE_SIDE
+
+
 def estimate_tiled_image_runtime_mib(
     *,
     width: Optional[int],
@@ -7364,25 +11084,39 @@ def estimate_tiled_image_runtime_mib(
     condition_pixels: int = 0,
     tile_side: Optional[int] = None,
     vae_sliced: bool = False,
+    measured: Optional["CalibratedImageActivation"] = None,
+    denoise_mib: Optional[int] = None,
 ) -> int:
     """Per-call MiB with the VAE tiled: max(one-tile decode, denoiser); unsliced tiles carry the whole batch.
-    Invalid under the SDPA math fallback, whose score matrix grows with the square of the tokens."""
+    ``denoise_mib``: a token-priced denoise for this request (``flux3_conditioned_denoise_mib``), which may only lower
+    the flat denoise term, never raise it.
+    Invalid under the SDPA math fallback, whose score matrix grows with the square of the tokens. ``measured``: the
+    family's measured row the placement was sized from; its tiled decode (taken at 1024x1024 with the family's measured
+    tile side, scaled by tile area)
+    caps the flat one-tile figure, which prices a 1024 px DiT VAE tile like a U-Net's whole render."""
     w = max(64, int(width or DEFAULT_IMAGE_WIDTH))
     h = max(64, int(height or DEFAULT_IMAGE_HEIGHT))
     batch = max(1, int(batch_size or 1))
     cond = max(0, int(condition_pixels or 0))
     side = int(tile_side or DEFAULT_VAE_TILE_SIDE)
     megapixel = float(DEFAULT_IMAGE_WIDTH * DEFAULT_IMAGE_HEIGHT)
+    vae_batch = 1 if vae_sliced else batch
     vae = estimate_image_runtime_mib(
         width = min(w, side),
         height = min(h, side),
-        batch_size = 1 if vae_sliced else batch,
+        batch_size = vae_batch,
         family = family,
     )
+    if measured is not None:
+        cal_side = min(DEFAULT_IMAGE_WIDTH, _measured_tiled_decode_side(family))
+        tile_scale = max(0.25, min(w, side) * min(h, side) * vae_batch / float(cal_side * cal_side))
+        vae = min(vae, max(1024, int(measured.tiled_decode_mib * tile_scale)))
     denoise = batch * (
         DENOISE_MIB_PER_MEGAPIXEL * (w * h / megapixel) * _family_activation_multiplier(family)
         + 8192 * (cond / megapixel)
     )
+    if denoise_mib is not None and int(denoise_mib) > 0:
+        denoise = min(denoise, int(denoise_mib))
     return max(1024, vae, int(denoise))
 
 
@@ -7449,47 +11183,24 @@ def image_activation_verdict(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    measured_activation: Optional["CalibratedImageActivation"] = None,
+    persistent_mib: int = 0,
+    conditioned_denoise_mib: Optional[int] = None,
+    env_override: bool = True,
 ) -> ImageActivationVerdict:
-    """Decide whether this generation's ACTIVATIONS fit the free device budget: run it as loaded,
-    run it with the VAE tiled, or refuse.
-
-    ``source_driven`` says the refused size comes from an UPLOADED image rather than the Resolution
-    control (inpaint / extend / upscale / edit); telling those callers to generate at a smaller
-    resolution points them at a control that cannot change the number in the refusal. Same verdict
-    either way, only the remedy sentence differs.
-
-    Why tiling and not another offload tier: weights can be offloaded, activations cannot. Every
-    offload tier moves WEIGHTS between host and device, while the latents, attention buffers and VAE
-    intermediates a forward pass allocates have to be on the device while it runs. What CAN shrink
-    is the VAE decode, by tiling (as ComfyUI does); not under ``quadratic_attention``, where the
-    denoiser is what grows.
-
-    Refusing has to happen HERE rather than being left to torch. On Linux the overrun raises
-    ``torch.OutOfMemoryError`` and the job dies cleanly; on Windows WDDM (including ROCm) it does
-    not raise at all -- the driver satisfies the overflow from system RAM as "non-local" GPU memory,
-    so the process quietly grows past the card into tens of GB of host RAM and pagefile and the
-    desktop stops responding with no error anywhere.
-
-    It does NOT second-guess the load. The flat headroom this estimate is built on is a deliberately
-    generous PLANNING figure for picking a tier, and that tier already runs the 1024x1024 default on
-    cards whose whole budget is under 8 GB (measured: a 8 GB card's safe budget is 5898 MiB against
-    a 6963 MiB default-resolution estimate, and those generations complete). So a refusal needs
-    BOTH conditions -- over the free budget AND over what the load already budgeted -- which
-    confines it to the resolution-driven overrun it is for. The tiled look applies the same rule.
-
-    Fail-open on anything unknown (no free reading, no budget) and on any device class where the
-    estimate or the offload story means something different, so a broken probe can never block a
-    generation that would have worked.
-    """
-    override = bool(allow_oversized) or _oversized_generate_override()
+    """Activations cannot be offloaded, so tile the VAE decode or refuse; refuse here, not in torch, since Windows WDDM spills silently; fail open when unknown.
+    ``measured_activation``: the measured row a calibrated placement was sized from; it prices the tiled VAE decode.
+    ``persistent_mib``: memory the denoise holds on top of its activations for the whole loop, whatever the decode
+    does (``reference_kv_cache_mib``); added to the untiled and the tiled need alike, since tiling cannot shrink it.
+    ``conditioned_denoise_mib``: the token-priced denoise of a request with input images (``flux3_conditioned_denoise_mib``);
+    it caps the tiled estimate's flat denoise term and is ignored without input images, so text-to-image is unchanged.
+    ``env_override``: False ignores ``UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_GENERATE`` too (the un-overridden verdict)."""
+    override = bool(allow_oversized) or (env_override and _oversized_generate_override())
     try:
-        # Unified / system memory: offload moves bytes within one pool, "free" is a moving target shared with the OS,
-        # and the load-time unified refusal already owns that device class.
+        # Unified memory skips the check: 'free' moves with the OS, and load-time refusal already owns it.
         if getattr(device_memory, "is_unified", False):
             return ImageActivationVerdict(ACTIVATION_RUN)
-        # CUDA / ROCm only. ROCm's torch reports device "cuda", so this covers both. XPU / MPS / CPU keep today's
-        # behaviour exactly: their allocators and offload semantics differ and this estimate was measured against a
-        # discrete VRAM pool.
+        # CUDA / ROCm only (ROCm reports "cuda"); the estimate was measured on discrete VRAM.
         if getattr(device_memory, "device", None) != "cuda":
             return ImageActivationVerdict(ACTIVATION_RUN)
         free = getattr(device_memory, "free_mib", None)
@@ -7499,6 +11210,9 @@ def image_activation_verdict(
         if budget is None:
             return ImageActivationVerdict(ACTIVATION_RUN)
         # Calibrated tiers measured only the unconditioned denoise; a ControlNet counts as one output-sized image.
+        # Not on a U-Net: its ControlNet adds no tokens and stays under the measured decode peak.
+        if controlnet and _resident_only_hint(family):
+            controlnet = False
         input_pixels = max(0, int(condition_pixels or 0))
         conditioned = bool(calibrated_placement) and (input_pixels > 0 or bool(controlnet))
         if calibrated_placement and controlnet:
@@ -7512,9 +11226,7 @@ def image_activation_verdict(
             family = family,
             condition_pixels = condition_pixels,
         )
-        # What the LOAD budgeted: the same estimator at the default resolution, i.e. the exact call _plan_memory makes.
-        # Same function and same family hint, so the comparison is between two points on one curve rather than between
-        # two different guesses.
+        # Load budget: same estimator and family hint as _plan_memory, at default resolution.
         planned = estimate_image_runtime_mib(
             width = None,
             height = None,
@@ -7531,16 +11243,18 @@ def image_activation_verdict(
                 condition_pixels = condition_pixels,
                 tile_side = vae_tile_side,
                 vae_sliced = vae_sliced,
+                measured = measured_activation if calibrated_placement else None,
+                denoise_mib = conditioned_denoise_mib if input_pixels > 0 else None,
             )
+        held = max(0, int(persistent_mib or 0))
+        if held:
+            needed = int(needed) + held
+            if tiled is not None:
+                tiled = int(tiled) + held
     except Exception:  # noqa: BLE001 -- a broken probe must never block a generation
         return ImageActivationVerdict(ACTIVATION_RUN)
     overhead = max(0, int(base_overhead_mib))
-    # The flat base overhead rides along with the activations: the CUDA context, the scheduler state and the
-    # fragmentation allowance all have to coexist with this pass's tensors, and the load-time plan already sums them
-    # additively for exactly that reason. Leaving it out made the guard silent by a few hundred MiB on the very card
-    # #8188 was reported from (15.92 GiB: 13,872 MiB of activations against a 14,254 MiB budget). It cannot cause a
-    # false refusal at or below the default resolution, because the `needed <= planned` arm already exempts every
-    # request the load itself budgeted for.
+    # Base overhead counts here too: the load plan sums it with the activations.
     numbers = dict(needed_mib = int(needed), tiled_needed_mib = tiled, budget_mib = int(budget))
     if int(needed) + overhead <= int(budget):
         return ImageActivationVerdict(ACTIVATION_RUN, **numbers)
@@ -7585,6 +11299,12 @@ def image_activation_verdict(
         controlnet = bool(controlnet),
         calibrated = conditioned,
     )
+    held = max(0, int(persistent_mib or 0))
+    if held:
+        message = (
+            f"{message} That includes about {held} MiB for the reference images' cached keys and values, which "
+            "this model holds for the whole render: fewer or smaller reference images lower it."
+        )
     return ImageActivationVerdict(ACTIVATION_REFUSE, message = message, **numbers)
 
 
@@ -7604,6 +11324,9 @@ def image_activation_shortfall_message(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    measured_activation: Optional["CalibratedImageActivation"] = None,
+    persistent_mib: int = 0,
+    conditioned_denoise_mib: Optional[int] = None,
 ) -> Optional[str]:
     return image_activation_verdict(
         device_memory = device_memory,
@@ -7620,6 +11343,9 @@ def image_activation_shortfall_message(
         allow_oversized = allow_oversized,
         calibrated_placement = calibrated_placement,
         controlnet = controlnet,
+        measured_activation = measured_activation,
+        persistent_mib = persistent_mib,
+        conditioned_denoise_mib = conditioned_denoise_mib,
     ).message
 
 
@@ -7639,14 +11365,12 @@ def raise_on_image_activation_shortfall(
     allow_oversized: bool = False,
     calibrated_placement: bool = False,
     controlnet: bool = False,
+    measured_activation: Optional["CalibratedImageActivation"] = None,
+    persistent_mib: int = 0,
+    conditioned_denoise_mib: Optional[int] = None,
     logger: Any = None,
 ) -> ImageActivationVerdict:
-    """Refuse a generation whose activations cannot fit the free device budget; else return the verdict.
-
-    ``ValueError`` on purpose: ``/images/generate`` maps ValueError to HTTP 400 with the message
-    as the reason, so this surfaces as an actionable refusal in the UI. RuntimeError there is
-    reserved for the two client-state sentinels (not loaded / cancelled) and otherwise becomes an
-    opaque 500."""
+    """Raises ValueError so the route answers 400 with the reason; RuntimeError becomes an opaque 500."""
     verdict = image_activation_verdict(
         device_memory = device_memory,
         width = width,
@@ -7662,6 +11386,9 @@ def raise_on_image_activation_shortfall(
         allow_oversized = allow_oversized,
         calibrated_placement = calibrated_placement,
         controlnet = controlnet,
+        measured_activation = measured_activation,
+        persistent_mib = persistent_mib,
+        conditioned_denoise_mib = conditioned_denoise_mib,
     )
     if verdict.action == ACTIVATION_REFUSE:
         if logger is not None:
@@ -7713,13 +11440,13 @@ def _apply_streaming_offload(
     logger: Any,
     *,
     resident_transformer_mib: Optional[int] = None,
+    resident_text_encoder_mib: Optional[int] = None,
+    stream_companions_unpinned: bool = False,
 ) -> None:
-    """Stream transformer blocks and text-encoder leaves without whole-component onloads.
-
-    This is selected only after measuring a component larger than the safe device budget, so a
-    model-offload fallback would deterministically OOM. Any setup failure is therefore fatal and
-    reports the granular-offload failure directly.
-    """
+    """Streams blocks and encoder leaves; a whole-component onload would OOM, so setup failure is fatal.
+    ``resident_text_encoder_mib``: leaf groups of the text encoders kept on the card beside the whole transformer.
+    ``stream_companions_unpinned``: run-once companions the host cannot pin stream unpinned instead of staying
+    resident (the plan fits only with them off the card, ``streams_companions_unpinned``)."""
     installed = 0
     try:
         import inspect
@@ -7746,10 +11473,10 @@ def _apply_streaming_offload(
             onload.type == "cuda" and "low_cpu_mem_usage" in params and host_pinning_allowed(onload)
         )
 
-        # Keep small companions such as the tiled VAE resident. Every transformer and text encoder remains on CPU behind
-        # a granular hook.
+        companions = run_once_companions(pipe)
+        # Small companions (tiled VAE) stay resident; transformers and encoders stay on CPU behind hooks.
         for name, component in components.items():
-            if str(name) in streamed:
+            if str(name) in streamed or str(name) in companions:
                 continue
             if isinstance(component, torch.nn.Module):
                 component.to(onload)
@@ -7761,23 +11488,109 @@ def _apply_streaming_offload(
         defer = (
             prefetch
             and bool(getattr(pipe, _BACKGROUND_PIN_REQUEST_ATTR, False))
-            and _background_pin_enabled()
+            and _background_pin_enabled(onload)
         )
         # an up-front pin packs into slabs (_apply_group_offloading_packed); a deferred one pins per tensor
         pin_mib = _module_host_mib if defer else _module_pin_mib
+        exact_defer = defer and _video_exact_pins(pipe, onload, logger)
+        if exact_defer:
+            _host_price = pin_mib
+
+            def pin_mib(module: Any) -> int:
+                if _torchao_weight_classes(module):
+                    return _host_price(module)
+                return _module_offload_registered_mib(module)
+
+        encoders_defer = not defer and prefetch and _encoder_background_pin_wanted(pipe, onload)
+
+        def _encoder_defers(name: Any, module: Any, offload_type: str) -> bool:
+            return (
+                encoders_defer
+                and offload_type != "block_level"
+                and str(name).startswith("text_encoder")
+                and not _torchao_weight_classes(module)
+            )
+
+        def leaf_pin_mib(name: Any, module: Any, offload_type: str) -> int:
+            if _encoder_defers(name, module, offload_type):
+                return _module_registered_mib(module)
+            return pin_mib(module)
+
+        dit_pin_mib = sum(pin_mib(m) for m, t in streamed.values() if t == "block_level")
+        leaf_mib = 0
+        if prefetch:
+            leaf_mib = sum(
+                leaf_pin_mib(n, m, t) for n, (m, t) in streamed.items() if t != "block_level"
+            )
+            companion_mib = sum(pin_mib(m) for m in companions.values())
+            if companions and _run_once_companions_pin(
+                dit_pin_mib, leaf_mib, companion_mib, onload
+            ):
+                for comp_name, module in companions.items():
+                    streamed[comp_name] = (module, "leaf_level")
+                leaf_mib += companion_mib
+                if logger is not None:
+                    logger.info(
+                        "diffusion.memory: streaming %s (%d MiB) leaf by leaf: run once before step 0, off the "
+                        "card for the denoise",
+                        ", ".join(type(m).__name__ for m in companions.values()),
+                        companion_mib,
+                    )
+        for comp_name, module in companions.items():
+            # unpinned rather than resident only when the plan fits with them off the card alone
+            if comp_name not in streamed and not (
+                stream_companions_unpinned
+                and host_pinning_allowed(onload)
+                and _stream_companion_unpinned(module, onload, logger)
+            ):
+                module.to(onload)
         if prefetch:
             pin_dits, pin_encoders = _streamed_pin_plan(
-                sum(pin_mib(m) for m, t in streamed.values() if t == "block_level"),
-                sum(pin_mib(m) for m, t in streamed.values() if t != "block_level"),
-                logger,
+                dit_pin_mib, leaf_mib, logger, device = onload
             )
-        if defer:
+        late_prefix = (
+            defer
+            and _video_late_prefix(pipe, onload, exact_defer)
+            and prefetch
+            and not pin_encoders
+            and not getattr(pipe, "_unsloth_small_host", None)
+            and not _env_off(PARTIAL_ENCODER_PIN_ENV)
+            and host_pinning_allowed(onload)
+        )
+        if late_prefix and logger is not None:
+            logger.info(
+                "diffusion.memory: streamed encoders pin the prefix of their offload groups that fits the host RAM "
+                "free when the load returns"
+            )
+        encoder_left_mib = 0
+        small_host = bool(getattr(pipe, "_unsloth_small_host", None))
+        # image loads: a plan-time miss re-reads the budget at pin start; denoiser prefix first, then encoders
+        late_dits = prefetch and not defer and not pin_dits
+        late_image = False
+        if encoders_defer and not pin_encoders:
+            encoder_left_mib = _streamed_pin_leftover_mib(dit_pin_mib, pin_dits, onload)
+            late_image = _late_image_encoder_pin_enabled(small_host)
+            if late_image and logger is not None:
+                logger.info(
+                    "diffusion.memory: streamed encoders pin the prefix of their offload groups that fits the host RAM "
+                    "free once the load has placed the denoiser (%d MiB would fit now)",
+                    encoder_left_mib,
+                )
+            elif encoder_left_mib and logger is not None:
+                logger.info(
+                    "diffusion.memory: streamed encoders pin a %d MiB prefix of their offload groups in the background",
+                    encoder_left_mib,
+                )
+        deferred_dits = 0
+        if defer or encoders_defer:
             install_group_pin_wait()
         # pinned encoders count against the budget a torchao denoiser pins within, as on the group tier
         if pin_encoders:
-            pinned_mib[0] = sum(pin_mib(m) for m, t in streamed.values() if t != "block_level")
+            pinned_mib[0] = leaf_mib
+        else:
+            pinned_mib[0] = encoder_left_mib
 
-        for module, offload_type in streamed.values():
+        for comp_name, (module, offload_type) in streamed.items():
             kwargs: dict[str, Any] = {
                 "onload_device": onload,
                 "offload_device": offload,
@@ -7792,17 +11605,56 @@ def _apply_streaming_offload(
             if use_stream and "record_stream" in params:
                 kwargs["record_stream"] = prefetch
             pin = pin_dits if offload_type == "block_level" else pin_encoders
+            enc_defer = _encoder_defers(comp_name, module, offload_type) and (
+                pin or late_image or encoder_left_mib > 0
+            )
             if use_stream and "low_cpu_mem_usage" in params:
-                kwargs["low_cpu_mem_usage"] = not (pin and not defer)
+                kwargs["low_cpu_mem_usage"] = not (pin and not defer and not enc_defer)
             kwargs = _torchao_group_offload_kwargs(module, kwargs, pinned_mib)
             _apply_group_offloading_packed(apply_group_offloading, module, kwargs, logger)
             if pin and defer and kwargs.get("use_stream") and kwargs.get("low_cpu_mem_usage"):
                 _defer_pinning(pipe, module, onload, logger)
+            elif (
+                late_prefix
+                and not pin
+                and offload_type != "block_level"
+                and str(comp_name).startswith("text_encoder")
+                and not _torchao_weight_classes(module)
+                and kwargs.get("use_stream")
+                and kwargs.get("low_cpu_mem_usage")
+            ):
+                _defer_pinning(
+                    pipe,
+                    module,
+                    onload,
+                    logger,
+                    fast = True,
+                    byte_cap = _late_image_encoder_pin_cap(pipe, module, onload),
+                )
+            elif enc_defer and kwargs.get("use_stream") and kwargs.get("low_cpu_mem_usage"):
+                if pin:
+                    cap = None
+                elif late_image:
+                    cap = _late_image_encoder_pin_cap(pipe, module, onload)
+                else:
+                    cap = int(encoder_left_mib) << 20
+                _defer_pinning(pipe, module, onload, logger, fast = True, byte_cap = cap)
+                if not pin:
+                    encoder_left_mib = max(0, encoder_left_mib - _module_registered_mib(module))
+            elif (
+                late_dits
+                and offload_type == "block_level"
+                and kwargs.get("use_stream")
+                and kwargs.get("low_cpu_mem_usage")
+                and _late_denoiser_pin_enabled(module, True, onload)
+                and _defer_late_denoiser_pin(pipe, module, onload, logger)
+            ):
+                deferred_dits += 1
             installed += 1
             if (
                 use_stream
                 and offload_type == "block_level"
-                and not _pin_top_level_group(module, logger, pinned_mib)
+                and not _pin_top_level_group(module, logger, pinned_mib, device = onload)
             ):
                 _skip_top_level_copy_back(module, logger)
             if use_stream and prefetch and offload_type == "block_level":
@@ -7814,6 +11666,20 @@ def _apply_streaming_offload(
             for module, offload_type in streamed.values():
                 if offload_type == "block_level":
                     room -= _keep_groups_resident(module, room, onload, logger)
+        if resident_transformer_mib and resident_text_encoder_mib:
+            te_room = int(resident_text_encoder_mib)
+            for comp_name, (module, offload_type) in streamed.items():
+                if offload_type == "leaf_level" and str(comp_name).startswith("text_encoder"):
+                    te_room -= _keep_groups_resident(
+                        module, te_room, onload, logger, last = _vision_group_test(module)
+                    )
+        if deferred_dits:
+            install_group_pin_wait()
+            if logger is not None:
+                logger.info(
+                    "diffusion.memory: streamed denoiser groups pin the prefix that fits the host RAM free once the "
+                    "load returns"
+                )
     except Exception as exc:
         if logger is not None:
             logger.warning(

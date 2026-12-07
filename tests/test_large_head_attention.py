@@ -14,7 +14,8 @@ import os
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
+from torch_version_tag import drop_rocm_tag  # noqa: E402
 
 pytest.importorskip("triton")
 
@@ -31,7 +32,15 @@ def _load():
 
 
 LH = _load()
-_SM80 = has_real_cuda() and torch.cuda.get_device_capability()[0] >= 8
+_SM80 = has_real_cuda() and torch.version.hip is None and torch.cuda.get_device_capability()[0] >= 8
+_ROCM = has_real_cuda() and torch.version.hip is not None and LH._rocm_arch_allowed(0)
+_ENGAGES = _SM80 or _ROCM
+
+
+@pytest.fixture(autouse = True)
+def _rocm_opt_in(monkeypatch):
+    if _ROCM:
+        monkeypatch.setattr(LH, "_ROCM_OPT_IN", [True])
 
 
 def _causal(S):
@@ -132,7 +141,6 @@ def test_router_defers_everything_it_cannot_run():
     before = LH.LARGE_HEAD_ENGAGED["calls"]
     q = torch.zeros(1, 4, 8, 512)
     kv = torch.zeros(1, 2, 8, 512)
-    # CPU tensors, a 256 head, dropout and a softcap never reach the kernel.
     assert router(_Module(), q, kv, kv, None, scaling = 1.0)[0] == "original"
     small = torch.zeros(1, 4, 8, 256)
     assert router(_Module(), small, small[:, :2], small[:, :2], None)[0] == "original"
@@ -200,7 +208,7 @@ def test_kernel_matches_reference(S, heads, kind):
         assert err.mean() <= 0.01 * b.abs().mean() + 2e-3
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_engages_on_gemma4_global_call():
     calls, original = _sentinel()
     router = LH._make_router(original)
@@ -215,7 +223,7 @@ def test_router_engages_on_gemma4_global_call():
     assert router(_Module(), q, kv, kv, left_pad[None, None])[0] == "original"
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_defers_trainable_additive_mask():
     calls, original = _sentinel()
     router = LH._make_router(original)
@@ -235,7 +243,7 @@ def _cuda_dtype():
     return torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_self_check_leaves_global_rng_alone(monkeypatch):
     device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
     LH._SELF_CHECK.pop((str(device), dtype), None)
@@ -247,7 +255,7 @@ def test_self_check_leaves_global_rng_alone(monkeypatch):
     assert torch.equal(torch.cuda.get_rng_state(device), state)
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_self_check_under_inference_mode():
     device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
     LH._SELF_CHECK.pop((str(device), dtype), None)
@@ -292,13 +300,16 @@ def test_self_check_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
     assert _self_check_in_checkpoint(torch.device("cpu"), torch.float32) == (True, 2, True)
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_real_self_check_stays_out_of_a_non_reentrant_checkpoint():
     device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
     assert _self_check_in_checkpoint(device, dtype) == (True, 2, True)
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
+@pytest.mark.skipif(
+    torch._dynamo.config.disable, reason = "unsloth.device_type disables torch.compile on gfx906"
+)
 def test_patch_self_checks_so_compiled_graphs_use_the_kernel(monkeypatch):
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
@@ -330,7 +341,7 @@ def test_patch_self_checks_so_compiled_graphs_use_the_kernel(monkeypatch):
     assert LH._SELF_CHECK.get((str(device), dtype)) is True
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_defers_autocast_dtype_change():
     calls, original = _sentinel()
     router = LH._make_router(original)
@@ -345,7 +356,7 @@ def test_router_defers_autocast_dtype_change():
     assert LH.LARGE_HEAD_ENGAGED["calls"] == before + 1 and len(calls) == 1
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_honours_math_sdpa_selection():
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
@@ -387,7 +398,7 @@ def test_router_keeps_wrapped_router_sentinels():
     patch_sliding()
     router = LH._make_router(mapping["sdpa"])
     mapping["sdpa"] = router
-    patch_sliding()  # second model load
+    patch_sliding()
     assert (
         mapping["sdpa"] is router
         and router._unsloth_large_head
@@ -420,6 +431,7 @@ def test_install_sits_beneath_the_packed_router(monkeypatch):
     monkeypatch.setitem(sys.modules, "unsloth.utils.hf_packed_attention", packed)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(LH, "_PATCHED", [False])
     try:
         ALL_ATTENTION_FUNCTIONS["sdpa"] = packed_router
@@ -438,7 +450,11 @@ def test_autotune_skips_the_flush_buffer_benchmarker():
 
 
 def test_self_check_oom_falls_back_to_sdpa(monkeypatch):
+    # SDPA serves the call, but the OOM is transient: caching it kept SDPA for the whole run.
+    calls = []
+
     def oom(*args, **kwargs):
+        calls.append(1)
         raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
 
     monkeypatch.setattr(LH, "large_head_attention", oom)
@@ -446,6 +462,15 @@ def test_self_check_oom_falls_back_to_sdpa(monkeypatch):
     key = (str(torch.device("cpu")), torch.float32)
     monkeypatch.setitem(LH._SELF_CHECK, key, None)
     LH._SELF_CHECK.pop(key)
+    assert LH._self_check(torch.device("cpu"), torch.float32) is False
+    assert key not in LH._SELF_CHECK
+    assert LH._self_check(torch.device("cpu"), torch.float32) is False
+    assert len(calls) == 2 and key not in LH._SELF_CHECK
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("a real kernel failure")
+
+    monkeypatch.setattr(LH, "large_head_attention", broken)
     assert LH._self_check(torch.device("cpu"), torch.float32) is False
     assert LH._SELF_CHECK[key] is False
 
@@ -466,7 +491,7 @@ def test_autotune_of_a_new_shape_adds_no_flush_buffer():
     assert torch.cuda.max_memory_allocated() - base < 32 * 1024**2
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_falls_back_to_sdpa_on_kernel_oom(monkeypatch):
     calls, original = _sentinel()
     router = LH._make_router(original)
@@ -484,7 +509,7 @@ def test_router_falls_back_to_sdpa_on_kernel_oom(monkeypatch):
     assert LH.LARGE_HEAD_ENGAGED["fallback"] == before + 1 and len(calls) == 1
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_skips_the_mask_scan_when_it_cannot_use_the_result(monkeypatch):
     # The scan needs a host sync, and a failed self check makes the result unusable.
     def scan(*args, **kwargs):
@@ -500,6 +525,40 @@ def test_router_skips_the_mask_scan_when_it_cannot_use_the_result(monkeypatch):
     monkeypatch.setitem(LH._SELF_CHECK, (str(device), dtype), False)
     assert router(_Module(), q, kv, kv, _causal(24).cuda()[None, None])[0] == "original"
     assert len(calls) == 1
+
+
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
+def test_router_leaves_an_explicit_is_causal_beside_a_mask_to_sdpa():
+    calls, original = _sentinel()
+    router = LH._make_router(original)
+    dtype = _cuda_dtype()
+    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
+    allowed = torch.ones(1, 1, 24, 24, device = "cuda", dtype = torch.bool)
+    before = LH.LARGE_HEAD_ENGAGED["calls"]
+    assert router(_Module(), q, kv, kv, allowed, is_causal = True)[0] == "original"
+    assert calls[-1]["is_causal"] is True and LH.LARGE_HEAD_ENGAGED["calls"] == before
+    causal = _causal(24).cuda()[None, None]
+    assert router(_Module(), q, kv, kv, causal)[0] != "original"
+    assert router(_Module(), q, kv, kv, causal, is_causal = False)[0] != "original"
+    assert LH.LARGE_HEAD_ENGAGED["calls"] == before + 2 and len(calls) == 1
+
+
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
+def test_router_falls_back_to_sdpa_on_mask_scan_oom(monkeypatch):
+    def oom(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    calls, original = _sentinel()
+    router = LH._make_router(original)
+    device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
+    assert LH._self_check(device, dtype) is True
+    monkeypatch.setattr(LH, "intervals_from_mask", oom)
+    q = torch.randn(1, 4, 24, 512, device = "cuda", dtype = dtype)
+    kv = torch.randn(1, 2, 24, 512, device = "cuda", dtype = dtype)
+    before = LH.LARGE_HEAD_ENGAGED["fallback"]
+    assert router(_Module(), q, kv, kv, _causal(24).cuda()[None, None])[0] == "original"
+    assert LH.LARGE_HEAD_ENGAGED["fallback"] == before + 1 and len(calls) == 1
 
 
 def test_pre_ampere_keeps_sdpa_without_compiling(monkeypatch):
@@ -527,6 +586,7 @@ def test_install_skipped_when_every_self_check_fails(monkeypatch):
     monkeypatch.setattr(model, "parameters", lambda: iter([_Param()]))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(LH, "_PATCHED", [False])
     monkeypatch.setattr(LH, "_self_check", lambda device, dtype: False)
     saved = ALL_ATTENTION_FUNCTIONS["sdpa"]
@@ -574,6 +634,7 @@ def _install_with_params(monkeypatch, params, **attrs):
     monkeypatch.setattr(model, "parameters", lambda: iter(params))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(LH, "_PATCHED", [False])
     checked = []
     monkeypatch.setattr(
@@ -634,7 +695,7 @@ def test_patch_skips_the_fp16_self_check_under_forced_float32(monkeypatch):
     assert installed is True and checked == [(torch.device("cuda", 0), torch.float16)]
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_uses_the_kernel_for_masks_made_under_inference_mode():
     # generate() / eval build their masks under inference_mode. Sending those to SDPA repeated the
     # KV heads and kept the dense mask (OOM at 8192 tokens where the kernel fits); they are rescanned
@@ -707,7 +768,7 @@ def _wide_row_stride(shape, dtype, seed):
     return x
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_sends_a_wide_row_stride_query_to_sdpa():
     dtype = _cuda_dtype()
     S = 5
@@ -740,7 +801,7 @@ def test_backward_copies_a_wide_row_stride_grad():
     lo, hi = LH._dense_intervals(1, S, True, q.device)
     ours_in = [x.clone().requires_grad_() for x in (q, k, v)]
     out = LH.large_head_attention(*ours_in, lo, hi)
-    grad = _wide_row_stride((1, 1, S, 512), dtype, 2)  # [B, H, S, D], as the kernel reads dO
+    grad = _wide_row_stride((1, 1, S, 512), dtype, 2)
     out.backward(grad.transpose(1, 2))
     torch.cuda.synchronize()
     ref_in = [x.detach().float().requires_grad_() for x in (q, k, v)]
@@ -752,7 +813,7 @@ def test_backward_copies_a_wide_row_stride_grad():
     torch.cuda.empty_cache()
 
 
-@pytest.mark.skipif(not _SM80, reason = "the router engages on sm80+ only")
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_captures_into_a_cuda_graph_with_an_inference_mask():
     # The mask scan syncs the host ("operation not permitted when stream is capturing"), and a graph
     # would replay one scan's verdict for whatever the mask buffer holds later, so capture uses SDPA.
@@ -791,3 +852,515 @@ def test_router_captures_into_a_cuda_graph_with_an_inference_mask():
     assert LH._SELF_CHECK[(str(device), dtype)] is True
     torch.testing.assert_close(masked, eager_masked, atol = 2e-2, rtol = 2e-2)
     torch.testing.assert_close(dense, eager_dense)
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.parametrize("S", [70, 200])
+@pytest.mark.parametrize("heads", [(8, 4), (8, 8)])
+@pytest.mark.parametrize("window", [16, 64])
+def test_kernel_sliding_band_head_dim_256(S, heads, window):
+    # Gemma-4 sliding layers (head_dim 256) longer than the window: rows attend (i - w, i].
+    H, HKV = heads
+    dtype = _cuda_dtype()
+    torch.manual_seed(S + H + window)
+    B, D = 2, 256
+    i = torch.arange(S)
+    allowed = (
+        (_causal(S) & (i[None, :] > i[:, None] - window)).cuda()[None, None].expand(B, 1, S, S)
+    )
+    q = torch.randn(B, S, H, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    lo, hi = LH.intervals_from_mask(allowed, B, S)
+    assert int(lo[0, -1]) == S - window and int(hi[0, -1]) == S - 1
+    ours_in = [x.detach().clone().requires_grad_() for x in (q, k, v)]
+    out = LH.large_head_attention(*ours_in, lo, hi)
+    out.backward(grad)
+    ref_in = [x.detach().float().requires_grad_() for x in (q, k, v)]
+    ref = _reference(*ref_in, allowed)
+    ref.backward(grad.float())
+    for a, b in zip([out] + [x.grad for x in ours_in], [ref] + [x.grad for x in ref_in]):
+        assert torch.isfinite(a).all()
+        err = (a.float() - b).abs()
+        assert err.max() <= 0.03 * b.abs().max() + 0.02
+        assert err.mean() <= 0.01 * b.abs().mean() + 2e-3
+
+
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
+def test_self_check_per_head_dim():
+    dtype = _cuda_dtype()
+    device = torch.device("cuda", torch.cuda.current_device())
+    assert LH._self_check(device, dtype, 256) is True
+    assert (str(device), dtype, 256) in LH._SELF_CHECK
+    assert LH._self_check(device, dtype) is True and (str(device), dtype) in LH._SELF_CHECK
+
+
+@pytest.mark.skipif(
+    not _SM80 or torch.version.hip is not None, reason = "the router engages on CUDA sm80+ only"
+)
+def test_router_compiled_takes_a_block_verified_causal_mask(monkeypatch):
+    # Block compile scans the mask eagerly and marks it plain causal; the compiled graph then runs
+    # the kernel instead of masked SDPA (which repeats the single kv head 16 times at head_dim 512).
+    calls, original = _sentinel()
+    router = LH._make_router(original)
+    dtype = _cuda_dtype()
+    device = torch.device("cuda", torch.cuda.current_device())
+    assert LH._self_check(device, dtype) is True
+    q = torch.randn(1, 8, 40, 512, device = "cuda", dtype = dtype)
+    kv = torch.randn(1, 1, 40, 512, device = "cuda", dtype = dtype)
+    mask = _causal(40).cuda()[None, None]
+    want = LH.large_head_attention(q, kv, kv, *LH._dense_intervals(1, 40, True, q.device), 1.0)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    assert router(_Module(), q, kv, kv, mask, scaling = 1.0)[0] == "original"
+    setattr(mask, LH.PLAIN_CAUSAL_ATTR, False)
+    assert router(_Module(), q, kv, kv, mask, scaling = 1.0)[0] == "original"
+    setattr(mask, LH.PLAIN_CAUSAL_ATTR, True)
+    out, _ = router(_Module(), q, kv, kv, mask, scaling = 1.0)
+    torch.testing.assert_close(out, want, rtol = 0, atol = 0)
+    assert len(calls) == 2
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
+def test_dkdv_head_split_matches_unsplit(monkeypatch, heads):
+    # One kv head over a short sequence left most SMs idle in the dK / dV pass; the split sums
+    # per-group fp32 partials, so it matches the single pass to fp32 summation order.
+    H, HKV = heads
+    dtype = _cuda_dtype()
+    torch.manual_seed(H)
+    B, S, D = 1, 96, 512
+    device = torch.device("cuda", torch.cuda.current_device())
+    assert LH._dkdv_splits(device, B * HKV, S, H // HKV) > 1
+    q = torch.randn(B, S, H, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    lo, hi = LH._dense_intervals(B, S, True, q.device)
+    grads = []
+    for split in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_LH_DKDV_SPLIT", split)
+        ins = [x.detach().clone().requires_grad_() for x in (q, k, v)]
+        LH.large_head_attention(*ins, lo, hi).backward(grad)
+        grads.append([x.grad.float() for x in ins])
+    assert LH._dkdv_splits(device, B * HKV, S, H // HKV) == 1
+    for a, b in zip(*grads):
+        torch.testing.assert_close(a, b, rtol = 2e-2, atol = 2e-2 * b.abs().max().item())
+
+
+def _spy_launches(monkeypatch):
+    seen = []
+    real = LH._launch
+
+    def spy(kernel, grid, tile, *args, **kwargs):
+        seen.append((kernel.fn.__name__, tile, kwargs.get("DO_DK"), kwargs.get("DO_DV")))
+        return real(kernel, grid, tile, *args, **kwargs)
+
+    monkeypatch.setattr(LH, "_launch", spy)
+    return seen
+
+
+def _gqa_case(
+    S,
+    H,
+    HKV,
+    kind = "causal",
+):
+    dtype = _cuda_dtype()
+    torch.manual_seed(S + H)
+    B, D = 2, 512
+    allowed = (
+        (_causal(S) if kind == "causal" else _packed(S, [S // 3, S // 2]))
+        .cuda()[None, None]
+        .expand(B, 1, S, S)
+    )
+    q = torch.randn(B, S, H, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    return q, k, v, grad, allowed
+
+
+def _run(q, k, v, grad, allowed):
+    lo, hi = LH.intervals_from_mask(allowed, q.shape[0], q.shape[2])
+    ins = [x.detach().clone().requires_grad_() for x in (q, k, v)]
+    out = LH.large_head_attention(*ins, lo, hi)
+    out.backward(grad)
+    return [out.float()] + [x.grad.float() for x in ins]
+
+
+@pytest.mark.skipif(not _SM80, reason = "the kernel runs on sm80+ only")
+@pytest.mark.parametrize("tile_class", ["sm80", "sm8x_101k", "sm12x"])
+@pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
+@pytest.mark.parametrize("kind", ["causal", "packed"])
+def test_fixed_tiles_match_reference(monkeypatch, tile_class, heads, kind):
+    # Each per-GPU table (fixed tiles, dK and dV in separate passes) against fp32 math, on whatever GPU runs
+    # the test; the spy proves the fixed tiles and both dK / dV passes launched.
+    index = torch.cuda.current_device()
+    monkeypatch.setenv("UNSLOTH_LH_TMA", "0")
+    monkeypatch.setitem(LH._TILE_CLASS, index, tile_class)
+    seen = _spy_launches(monkeypatch)
+    q, k, v, grad, allowed = _gqa_case(131, *heads, kind)
+    got = _run(q, k, v, grad, allowed)
+    ref_in = [x.detach().float().requires_grad_() for x in (q, k, v)]
+    ref = _reference(*ref_in, allowed)
+    ref.backward(grad.float())
+    for a, b in zip(got, [ref] + [x.grad for x in ref_in]):
+        assert torch.isfinite(a).all()
+        err = (a - b).abs()
+        assert err.max() <= 0.03 * b.abs().max() + 0.02
+        assert err.mean() <= 0.01 * b.abs().mean() + 2e-3
+    if LH._TILE_CLASS[index] is None:
+        # This GPU cannot fit the table (A100 tiles on a 101 KB card): the numbers above came from the
+        # autotuned fallback, which must then serve every kernel.
+        assert ("_lh_bwd_dkdv", None, True, True) in seen
+        return
+    table = LH._TILES[512][tile_class]
+    assert ("_lh_fwd", table["fwd"], None, None) in seen and (
+        "_lh_bwd_dq",
+        table["dq"],
+        None,
+        None,
+    ) in seen
+    if "dkdv" in table:
+        assert ("_lh_bwd_dkdv", table["dkdv"], True, True) in seen
+    else:
+        assert ("_lh_bwd_dkdv", table["dk"], True, False) in seen
+        assert ("_lh_bwd_dkdv", table["dv"], False, True) in seen
+
+
+@pytest.mark.skipif(not _SM80, reason = "the kernel runs on sm80+ only")
+def test_kill_switches_restore_the_autotuned_fused_pass(monkeypatch):
+    index = torch.cuda.current_device()
+    monkeypatch.setenv("UNSLOTH_LH_TMA", "0")
+    monkeypatch.setitem(LH._TILE_CLASS, index, "sm12x")
+    case = _gqa_case(96, 16, 1)
+    seen = _spy_launches(monkeypatch)
+    split = _run(*case)
+    assert sum(name == "_lh_bwd_dkdv" for name, *_ in seen) == 2
+    for env in ("UNSLOTH_LH_SPLIT_DKDV", "UNSLOTH_LH_TILES"):
+        seen.clear()
+        monkeypatch.setenv(env, "0")
+        fused = _run(*case)
+        monkeypatch.delenv(env)
+        dkdv = [x for x in seen if x[0] == "_lh_bwd_dkdv"]
+        assert dkdv == [("_lh_bwd_dkdv", None, True, True)]
+        if env == "UNSLOTH_LH_TILES":
+            assert all(tile is None for _, tile, *_ in seen)
+        for a, b in zip(split, fused):
+            torch.testing.assert_close(a, b, rtol = 2e-2, atol = 2e-2 * b.abs().max().item())
+
+
+@pytest.mark.skipif(not _SM80, reason = "the kernel runs on sm80+ only")
+def test_tile_too_large_for_the_gpu_falls_back_to_autotune(monkeypatch):
+    # A 256 x 256 hd 512 tile needs over 256 KB of shared memory on every GPU: Triton raises OutOfResources
+    # at launch, the device drops its table and the call finishes on the autotuned configs.
+    index = torch.cuda.current_device()
+    monkeypatch.setitem(
+        LH._TILES[512], "too_big", {k: (256, 256, 4, 1) for k in ("fwd", "dq", "dk", "dv")}
+    )
+    monkeypatch.setitem(LH._TILE_CLASS, index, "too_big")
+    case = _gqa_case(64, 8, 2)
+    got = _run(*case)
+    assert LH._TILE_CLASS[index] is None
+    monkeypatch.setitem(LH._TILE_CLASS, index, None)
+    for a, b in zip(got, _run(*case)):
+        torch.testing.assert_close(a, b, rtol = 2e-2, atol = 2e-2 * b.abs().max().item())
+
+
+def test_tile_classes_by_capability_and_shared_memory(monkeypatch):
+    class Props:
+        def __init__(self, major, smem):
+            self.major, self.shared_memory_per_block_optin = major, smem
+
+    for (major, smem), want in {
+        (8, 166912): "sm80",
+        (8, 101376): "sm8x_101k",
+        (12, 101376): "sm12x",
+        (9, 232448): None,
+        (10, 232448): None,
+        (7, 65536): None,
+        (8, 65536): None,
+    }.items():
+        monkeypatch.setattr(
+            torch.cuda, "get_device_properties", lambda index, p = Props(major, smem): p
+        )
+        monkeypatch.setattr(LH, "_TILE_CLASS", {})
+        tiles = LH._tiles(torch.device("cuda", 0))
+        assert tiles == (LH._TILES[512][want] if want else None), (major, smem)
+    assert LH._tiles(torch.device("cuda", 0), 128) is None
+    monkeypatch.setenv("UNSLOTH_LH_TILES", "0")
+    monkeypatch.setattr(LH, "_TILE_CLASS", {})
+    assert LH._tiles(torch.device("cuda", 0)) is None
+
+
+_TMA = (
+    has_real_cuda()
+    and LH.TensorDescriptor is not None
+    and torch.cuda.get_device_capability()[0] >= 9
+)
+
+
+@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
+@pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
+@pytest.mark.parametrize("kind", ["causal", "packed"])
+@pytest.mark.parametrize("S", [131, 1100])
+def test_tma_path_matches_reference_and_the_pointer_kernels(monkeypatch, heads, kind, S):
+    # The sm12x table's TMA kernels (forced here on any sm90+ GPU) against fp32 math and against the pointer
+    # kernels; descriptors built = engagement (3 forward, 12 backward), 0 with UNSLOTH_LH_TMA=0.
+    index = torch.cuda.current_device()
+    monkeypatch.setitem(LH._TILE_CLASS, index, "sm12x")
+    LH._TMA_BROKEN.discard(index)
+    made = []
+    real = LH._desc
+    monkeypatch.setattr(LH, "_desc", lambda t, rows: made.append(rows) or real(t, rows))
+    case = _gqa_case(S, *heads, kind)
+    got = _run(*case)
+    assert len(made) == 15 and index not in LH._TMA_BROKEN
+    q, k, v, grad, allowed = case
+    ref_in = [x.detach().float().requires_grad_() for x in (q, k, v)]
+    ref = _reference(*ref_in, allowed)
+    ref.backward(grad.float())
+    for a, b in zip(got, [ref] + [x.grad for x in ref_in]):
+        err = (a - b).abs()
+        assert torch.isfinite(a).all()
+        assert err.max() <= 0.03 * b.abs().max() + 0.02
+        assert err.mean() <= 0.01 * b.abs().mean() + 2e-3
+    made.clear()
+    monkeypatch.setenv("UNSLOTH_LH_TMA", "0")
+    pointer = _run(*case)
+    assert made == []
+    for a, b in zip(got, pointer):
+        torch.testing.assert_close(a, b, rtol = 2e-2, atol = 2e-2 * b.abs().max().item())
+
+
+@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
+def test_tma_failure_falls_back_to_the_pointer_kernels(monkeypatch):
+    index = torch.cuda.current_device()
+    monkeypatch.setitem(LH._TILE_CLASS, index, "sm12x")
+    LH._TMA_BROKEN.discard(index)
+
+    def broken(t, rows):
+        raise RuntimeError("descriptor refused")
+
+    monkeypatch.setattr(LH, "_desc", broken)
+    case = _gqa_case(64, 8, 2)
+    got = _run(*case)
+    assert index in LH._TMA_BROKEN
+    LH._TMA_BROKEN.discard(index)
+    monkeypatch.setenv("UNSLOTH_LH_TMA", "0")
+    for a, b in zip(got, _run(*case)):
+        torch.testing.assert_close(a, b, rtol = 0, atol = 0)
+
+
+def test_tma_needs_aligned_descriptor_operands(monkeypatch):
+    tiles = LH._TILES[512]["sm12x"]
+    monkeypatch.setattr(LH, "TensorDescriptor", object)
+    x = torch.zeros(1, 2, 8, 512, dtype = torch.bfloat16)
+    assert LH._tma_tiles(tiles, torch.device("cuda", 0), x) is tiles["tma"]
+    assert LH._tma_tiles(LH._TILES[512]["sm80"], torch.device("cuda", 0), x) is None
+    assert (
+        LH._tma_tiles(tiles, torch.device("cuda", 0), x.view(-1)[1:4097].view(1, 1, 8, 512)) is None
+    )
+    monkeypatch.setenv("UNSLOTH_LH_TMA", "0")
+    assert LH._tma_tiles(tiles, torch.device("cuda", 0), x) is None
+
+
+@pytest.mark.skipif(not _SM80 or not LH._HAS_CUSTOM_OP, reason = "the kernel runs on sm80+ only")
+@pytest.mark.parametrize("tile_class", ["sm80", "sm12x", None])
+def test_fullgraph_compile_matches_eager(monkeypatch, tile_class):
+    # The opaque op keeps every table (and the sm12x TMA path) out of the graph: fullgraph, 0 breaks, bitwise.
+    import torch._dynamo
+
+    index = torch.cuda.current_device()
+    monkeypatch.setitem(LH._TILE_CLASS, index, tile_class)
+    LH._TMA_BROKEN.discard(index)
+    q, k, v, grad, allowed = _gqa_case(96, 16, 1)
+    lo, hi = LH.intervals_from_mask(allowed, 2, 96)
+
+    def step(q, k, v):
+        return LH.large_head_attention(q, k, v, lo, hi, 1.0)
+
+    outs = []
+    for fn in (step, torch.compile(step, fullgraph = True, dynamic = False)):
+        torch._dynamo.utils.counters.clear()
+        ins = [x.detach().clone().requires_grad_() for x in (q, k, v)]
+        out = fn(*ins)
+        out.backward(grad)
+        outs.append([out] + [x.grad for x in ins])
+        assert sum(torch._dynamo.utils.counters["graph_break"].values()) == 0
+    for a, b in zip(*outs):
+        assert torch.equal(a, b)
+    assert index not in LH._TMA_BROKEN
+
+
+@pytest.mark.skipif(not _SM80, reason = "the kernel runs on sm80+ only")
+@pytest.mark.parametrize("tile_class", ["sm12x", "sm80", "sm8x_101k"])
+def test_head_dim_256_band_uses_its_own_table_and_no_tma(monkeypatch, tile_class):
+    # zoo's Gemma-4 sliding band calls this kernel at head_dim 256: its own table (or autotune where none was
+    # timed), the fused dK / dV pass, never the head_dim 512 TMA kernels.
+    index = torch.cuda.current_device()
+    monkeypatch.setenv("UNSLOTH_LH_TMA", "1")
+    monkeypatch.setitem(LH._TILE_CLASS, index, tile_class)
+    seen = _spy_launches(monkeypatch)
+    made = []
+    monkeypatch.setattr(LH, "_desc", lambda t, rows: made.append(rows))
+    dtype = _cuda_dtype()
+    torch.manual_seed(0)
+    S, window = 300, 64
+    q = torch.randn(1, 300, 16, 256, device = "cuda", dtype = dtype).transpose(1, 2)
+    k = torch.randn(1, 300, 8, 256, device = "cuda", dtype = dtype).transpose(1, 2)
+    v = torch.randn(1, 300, 8, 256, device = "cuda", dtype = dtype).transpose(1, 2)
+    grad = torch.randn(1, S, 16, 256, device = "cuda", dtype = dtype)
+    i = torch.arange(S, device = "cuda", dtype = torch.int32)
+    lo, hi = (i - window + 1).clamp_min(0)[None].contiguous(), i[None].contiguous()
+    ins = [x.detach().clone().requires_grad_() for x in (q, k, v)]
+    out = LH.large_head_attention(*ins, lo, hi)
+    out.backward(grad)
+    table = LH._TILES[256].get(tile_class)
+    if table is None:
+        assert all(tile is None for _, tile, *_ in seen)
+    else:
+        assert ("_lh_fwd", table["fwd"], None, None) in seen
+        assert ("_lh_bwd_dq", table["dq"], None, None) in seen
+        assert ("_lh_bwd_dkdv", table["dkdv"], True, True) in seen
+    assert made == []
+    j = torch.arange(S, device = "cuda")
+    allowed = ((j[None, :] >= lo[0][:, None]) & (j[None, :] <= hi[0][:, None]))[None, None]
+    ref_in = [x.detach().float().requires_grad_() for x in (q, k, v)]
+    ref = _reference(*ref_in, allowed)
+    ref.backward(grad.float())
+    for a, b in zip([out] + [x.grad for x in ins], [ref] + [x.grad for x in ref_in]):
+        err = (a.float() - b).abs()
+        assert torch.isfinite(a).all()
+        assert err.max() <= 0.03 * b.abs().max() + 0.02
+        assert err.mean() <= 0.01 * b.abs().mean() + 2e-3
+
+
+def _sliding(S, window):
+    i = torch.arange(S)
+    return _causal(S) & (i[:, None] - i[None, :] < window)
+
+
+@pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("heads", [(32, 4), (16, 2), (8, 1), (8, 8)])
+@pytest.mark.parametrize("kind", ["causal", "sliding"])
+def test_kernel_matches_reference_in_both_half_dtypes(dtype, heads, kind):
+    # 131 rows end mid tile; q is read with a non unit last stride.
+    H, HKV = heads
+    torch.manual_seed(H * 7 + HKV)
+    B, S, D = 2, 131, 512
+    allowed = {"causal": _causal(S), "sliding": _sliding(S, 48)}[kind]
+    allowed = allowed.cuda()[None, None].expand(B, 1, S, S)
+    q = torch.randn(B, H, D, S, device = "cuda", dtype = dtype).transpose(-1, -2)
+    k = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    v = torch.randn(B, S, HKV, D, device = "cuda", dtype = dtype).transpose(1, 2)
+    grad = torch.randn(B, S, H, D, device = "cuda", dtype = dtype)
+    lo, hi = LH.intervals_from_mask(allowed, B, S)
+
+    ours_in = [x.detach().clone().requires_grad_() for x in (q, k, v)]
+    out = LH.large_head_attention(*ours_in, lo, hi)
+    out.backward(grad)
+    ref_in = [x.detach().float().requires_grad_() for x in (q, k, v)]
+    ref = _reference(*ref_in, allowed)
+    ref.backward(grad.float())
+
+    for a, b in zip([out] + [x.grad for x in ours_in], [ref] + [x.grad for x in ref_in]):
+        assert torch.isfinite(a).all()
+        err = (a.float() - b).abs()
+        assert err.max() <= 0.03 * b.abs().max() + 0.02
+        assert err.mean() <= 0.01 * b.abs().mean() + 2e-3
+
+
+def _fake_rocm(monkeypatch, arch, opted_in):
+    props = type("Props", (), {"gcnArchName": arch})()
+    monkeypatch.setattr(torch.version, "hip", "6.3.0")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (9, 0))
+    monkeypatch.setattr(LH, "_ROCM_OPT_IN", [opted_in])
+
+
+@pytest.mark.parametrize(
+    "arch, opted_in, installs",
+    [
+        ("gfx906:sramecc+:xnack-", True, True),
+        ("gfx906:sramecc+:xnack-", False, False),
+        ("gfx90a:sramecc+:xnack-", True, False),
+        ("gfx1100", True, False),
+    ],
+)
+def test_rocm_route_is_opt_in_and_allowlisted(monkeypatch, arch, opted_in, installs):
+    import sys
+
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    _fake_rocm(monkeypatch, arch, opted_in)
+    monkeypatch.delitem(sys.modules, "unsloth.utils.hf_packed_attention", raising = False)
+    monkeypatch.setattr(LH, "_PATCHED", [False])
+    checked = []
+    monkeypatch.setattr(LH, "_self_check", lambda device, dtype: checked.append(dtype) or True)
+    model = torch.nn.Linear(4, 4)
+    model.head_dim = 512
+    monkeypatch.setattr(model, "parameters", lambda: iter([_FakeParam(torch.float16)]))
+    saved = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    try:
+        assert LH.patch_large_head_attention(model) is installs
+        assert (ALL_ATTENTION_FUNCTIONS["sdpa"] is not saved) is installs
+        assert bool(checked) is installs
+    finally:
+        ALL_ATTENTION_FUNCTIONS["sdpa"] = saved
+    assert LH._measured_faster_on(0) is installs
+
+
+def test_rocm_opt_in_needs_an_explicit_one(monkeypatch):
+    for value, opted_in in ((None, False), ("1", True), ("0", False), ("true", False)):
+        if value is None:
+            monkeypatch.delenv("UNSLOTH_HD512_ATTENTION", raising = False)
+        else:
+            monkeypatch.setenv("UNSLOTH_HD512_ATTENTION", value)
+        LH._enabled.cache_clear()
+        assert LH._rocm_opted_in() is opted_in
+    monkeypatch.delenv("UNSLOTH_HD512_ATTENTION")
+    LH._enabled.cache_clear()
+
+
+def _config_shapes(configs):
+    return [(c.kwargs, c.num_warps, c.num_stages) for c in configs]
+
+
+def test_cuda_gate_and_tiles_ignore_the_rocm_path(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
+    monkeypatch.setattr(LH, "_ROCM_OPT_IN", [False])
+    assert _config_shapes(LH._fwd_configs()) == [
+        ({"BLOCK_M": 32, "BLOCK_N": 32}, 4, 1),
+        ({"BLOCK_M": 32, "BLOCK_N": 32}, 4, 2),
+        ({"BLOCK_M": 32, "BLOCK_N": 16}, 4, 1),
+        ({"BLOCK_M": 16, "BLOCK_N": 16}, 4, 1),
+    ]
+    assert _config_shapes(LH._bwd_configs()) == [
+        ({"BLOCK_M": 16, "BLOCK_N": 32}, 4, 1),
+        ({"BLOCK_M": 16, "BLOCK_N": 32}, 8, 1),
+        ({"BLOCK_M": 32, "BLOCK_N": 32}, 8, 1),
+        ({"BLOCK_M": 16, "BLOCK_N": 16}, 4, 1),
+    ]
+    for capability, faster in (((8, 0), True), ((9, 0), True), ((7, 5), False)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+        assert LH._measured_faster_on(0) is faster
+
+
+def test_rocm_tiles_extend_the_cuda_list_on_gfx906_only(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
+    fwd, bwd = _config_shapes(LH._fwd_configs()), _config_shapes(LH._bwd_configs())
+    _fake_rocm(monkeypatch, "gfx906:sramecc+:xnack-", False)
+    assert _config_shapes(LH._fwd_configs()) == fwd + [
+        ({"BLOCK_M": 64, "BLOCK_N": 16, "waves_per_eu": 1}, 4, 2)
+    ]
+    assert _config_shapes(LH._bwd_configs()) == bwd + [({"BLOCK_M": 64, "BLOCK_N": 32}, 4, 1)]
+    _fake_rocm(monkeypatch, "gfx90a:sramecc+:xnack-", False)
+    assert _config_shapes(LH._fwd_configs()) == fwd
+    assert _config_shapes(LH._bwd_configs()) == bwd

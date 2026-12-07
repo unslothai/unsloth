@@ -18,6 +18,12 @@ import {
   listGgufVariants,
   listLocalModels,
 } from "@/features/chat";
+import {
+  compactHaystackHasTerms,
+  compactSearchHaystack,
+  compactSearchTerms,
+  createHaystackCache,
+} from "@/lib/search-match";
 import { cn } from "@/lib/utils";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 import { Link } from "@tanstack/react-router";
@@ -44,9 +50,15 @@ type LocalRecipeModelSelectorProps = {
   className?: string;
 };
 
-function normalizeForSearch(value: string): string {
-  return value.toLowerCase().replace(/[\s_.-]/g, "");
-}
+const localModelHaystack = createHaystackCache(
+  (model: LocalModelInfo) => [
+    model.id,
+    model.display_name,
+    model.model_id,
+    model.path,
+  ],
+  compactSearchHaystack,
+);
 
 function hasGgufSuffix(value: string | null | undefined): boolean {
   return GGUF_SUFFIX_PATTERN.test(value ?? "");
@@ -216,9 +228,6 @@ function LocalGgufVariantList({
               )}
             >
               <span className="min-w-0 flex-1 truncate font-mono">
-                {/* The key is the selection identity and can be path-qualified
-                    ("distilled/ltx-2.3-22b-distilled-Q6_K"); the label is what it reads as.
-                    onSelect and the recommended check still key on variant.quant. */}
                 {ggufVariantDisplayLabel(variant)}
               </span>
               {variant.quant === defaultVariant ? (
@@ -515,7 +524,7 @@ export function LocalRecipeModelSelector({
         if (cancelled) {
           return;
         }
-        setModels(response.models);
+        setModels(response.models.filter((model) => !model.partial));
       })
       .catch((err) => {
         if (cancelled) {
@@ -541,16 +550,13 @@ export function LocalRecipeModelSelector({
   );
 
   const filteredModels = useMemo(() => {
-    const needle = normalizeForSearch(query.trim());
-    if (!needle) {
+    const terms = compactSearchTerms(query);
+    if (terms.length === 0) {
       return models;
     }
-    return models.filter((model) => {
-      const haystack = normalizeForSearch(
-        `${model.id} ${model.display_name} ${model.model_id ?? ""} ${model.path}`,
-      );
-      return haystack.includes(needle);
-    });
+    return models.filter((model) =>
+      compactHaystackHasTerms(localModelHaystack(model), terms),
+    );
   }, [models, query]);
 
   const selectModel = useCallback(
@@ -570,8 +576,7 @@ export function LocalRecipeModelSelector({
             return;
           }
         } catch {
-          // Non-GGUF local models commonly have no variant endpoint;
-          // fall through to regular selection so they stay choosable.
+          // Non-GGUF local models often have no variant endpoint; fall through so they stay choosable.
         } finally {
           setProbingVariantModelId(null);
         }
@@ -591,7 +596,7 @@ export function LocalRecipeModelSelector({
   );
 
   return (
-    // modal keeps the list wheel-scrollable inside dialog scroll locks
+    // modal keeps the list wheel-scrollable inside dialog scroll locks.
     <Popover open={open} onOpenChange={handleOpenChange} modal={true}>
       <PopoverTrigger asChild={true}>
         <SelectorTrigger

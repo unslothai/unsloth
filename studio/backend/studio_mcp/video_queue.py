@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Videos queued over MCP. Unsloth Studio makes one video at a time and refuses a second while one runs, so an agent submitting a shot list would have to retry each clip itself. generate_video instead queues a refused clip here, in order, and a background task per account submits each one once the video before it ends; get_job and cancel take the queue id.
-
-The queue lives only as long as the Unsloth Studio MCP server process: a restart drops every queued video that has not started. It is per account, shared by that account's keys, and an id from another account reads as unknown."""
+"""Queues videos Studio refused while busy, per account, in order; lost on MCP server restart."""
 
 from __future__ import annotations
 
@@ -20,7 +18,7 @@ import httpx
 from fastmcp.exceptions import ToolError
 
 from studio_mcp.caller import Caller
-from studio_mcp.errors import raise_for_route
+from studio_mcp.errors import raise_for_route, tool_error
 from studio_mcp.forward import forward, parse_json
 from studio_mcp.outputs import JobStatus, VideoJobRef
 from studio_mcp.tools import as_dict, number, opt_text, try_json
@@ -94,8 +92,7 @@ def _is_busy(response: httpx.Response) -> bool:
 
 
 def _ended(item: QueuedVideo) -> bool:
-    # A submitted video runs until the next one starts (one at a time), so only the one this
-    # account's queue still waits on may be running; its queue id must keep working until then.
+    # Videos run one at a time: a submitted one keeps its queue id valid until the next starts.
     if item.status == "queued" or item.posting:
         return False
     running = _running.get(item.account_id)
@@ -257,8 +254,7 @@ async def post_or_queue(
     hints: Optional[dict] = None,
 ) -> Union[dict, VideoJobRef]:
     """POST the video, or queue it when Unsloth Studio is busy with another video (or this account already has videos waiting, to keep their order). Returns the route's job, or the queued video's reference."""
-    # One admission at a time per account: a second call must not start while the first, refused as
-    # busy, is still on its way into the queue, or it would overtake it.
+    # One admission at a time per account; a second call cannot overtake a first still queued.
     async with _admission.setdefault(caller.account_id, asyncio.Lock()):
         return await _admit(caller, body, hints)
 
@@ -272,6 +268,12 @@ async def _admit(caller: Caller, body: dict, hints: Optional[dict]) -> Union[dic
             if video_id:
                 _running[caller.account_id] = (video_id, time.monotonic())
             return job
+    if caller.call_scoped:
+        # A queued clip is posted later with this caller's token, which is revoked when this call returns.
+        raise tool_error(
+            "Unsloth Studio is making another video, so this one was not started. Try again once it finishes.",
+            tag = "gpu_busy",
+        )
     item = _enqueue(caller, body, hints)
     _ensure_pump(caller.account_id)
     position, eta = await _position_eta(item)

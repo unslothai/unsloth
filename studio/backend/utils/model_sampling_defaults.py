@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-model sampling defaults a user saved; a request that leaves a field unset gets them before the
-model's recommendation. Not stored in the launch overrides: a row there counts as a load override
-and shadows a broader one."""
+"""Saved per-model sampling defaults fill unset request fields before the model's recommendation;
+kept out of launch overrides, where a row would count as a load override and shadow broader ones."""
 
 from __future__ import annotations
 
@@ -99,8 +98,7 @@ def _lookup(
 
 
 def sampling_defaults_key(model_id: str) -> str:
-    """The key one model's defaults are stored under: per model, not per quant, and a cached repo by
-    its repo id rather than a snapshot path that a new revision would orphan."""
+    """Per model, not per quant; cached repos key by repo id: revisions orphan snapshot paths."""
     from core.inference.model_ids import hf_cache_repo_id
 
     key = model_id.strip()
@@ -111,7 +109,6 @@ def sampling_defaults_key(model_id: str) -> str:
 
 
 def saved_sampling_defaults(model_id: Optional[str]) -> dict[str, Any]:
-    """The saved defaults for ``model_id``, or ``{}``."""
     if not model_id or not isinstance(model_id, str):
         return {}
     exact, folded = _index(current_account())

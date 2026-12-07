@@ -4,10 +4,13 @@
 
 import functools
 import os
+import weakref
 
 import torch
 import triton
 import triton.language as tl
+
+from ..rocm_build import is_rocm_torch as _is_rocm_torch
 
 from .fp8 import _fp8_triton_device_context, _is_transposed_view, _opaque_under_compile
 
@@ -42,11 +45,21 @@ class NVFP4QuantState:
 def _nvfp4_dequantize_torch(packed, scale, global_scale, dtype):
     # Same arithmetic as compressed_tensors NVFP4PackedCompressor.decompress: scale / global_scale in fp32, times E2M1.
     rows, half = packed.shape
-    lut = torch.tensor(_E2M1, dtype = torch.float32, device = packed.device)
-    codes = torch.stack((packed & 0x0F, packed >> 4), dim = -1).reshape(rows, half * 2)
-    values = lut[(codes & 0x07).long()] * torch.where((codes & 0x08).bool(), -1.0, 1.0)
-    group_scale = scale.to(torch.float32) / global_scale.to(torch.float32).reshape(-1)[:1]
-    group_scale = group_scale.repeat_interleave(NVFP4_GROUP_SIZE, dim = 1)[:, : half * 2]
+    codes = (
+        torch.stack((packed & 0x0F, packed >> 4), dim = -1).reshape(rows, half * 2).to(torch.int32)
+    )
+    # No t[...] / LUT gather: indexing sets a real device guard, so a fake cuda:7 failed on smaller hosts.
+    # E2M1: code 1 is 0.5, codes 2..7 are (2 + m) * 2^(e - 2), code 0 is 0; bit 3 is the sign.
+    mag = codes & 7
+    e, m = (mag >> 1).to(torch.float32), (mag & 1).to(torch.float32)
+    values = torch.where(mag >= 2, (m + 2.0) * torch.exp2(e - 2.0), m * 0.5)
+    values = values * (1.0 - 2.0 * ((codes >> 3) & 1).to(torch.float32))
+    group_scale = scale.to(torch.float32) / global_scale.to(torch.float32).reshape(-1).narrow(
+        0, 0, 1
+    )
+    groups = group_scale.shape[1]
+    group_scale = group_scale.unsqueeze(-1).expand(rows, groups, NVFP4_GROUP_SIZE).reshape(rows, -1)
+    group_scale = group_scale.narrow(1, 0, half * 2)
     return (values * group_scale).to(dtype)
 
 
@@ -81,10 +94,10 @@ def _nvfp4_dequant_kernel(
     rows,
     half_cols,
     scale_cols,
-    BLOCK_R: tl.constexpr,
-    BLOCK_C: tl.constexpr,
-    SCALE_E4M3_BYTES: tl.constexpr,
-    INT64_OFFSETS: tl.constexpr,
+    BLOCK_R: tl.constexpr,  # rows per program
+    BLOCK_C: tl.constexpr,  # cols per program
+    SCALE_E4M3_BYTES: tl.constexpr,  # scales stored as raw e4m3 bytes
+    INT64_OFFSETS: tl.constexpr,  # int64 offsets past 2**31
 ):
     r = tl.program_id(0) * BLOCK_R + tl.arange(0, BLOCK_R)
     if INT64_OFFSETS:
@@ -116,6 +129,29 @@ def _nvfp4_dequant_kernel(
     )
 
 
+def _old_triton_pre_sm80(t):
+    # Triton < 3.3 cannot assemble any bf16 conversion for sm75 (cvt.bf16.f32 / cvt.f32.bf16 need sm80).
+    # CUDA only: XPU (Triton 3.2 pin) has no CUDA capability to read.
+    return _GEMV_OLD_TRITON and t.is_cuda and _device_capability(t.get_device()) < (8, 0)
+
+
+def _bf16_dequant_via_fp32(packed, dtype):
+    # bf16 store on old Triton + sm75: decode to fp32, round in torch (round to nearest even either way).
+    return dtype == torch.bfloat16 and _old_triton_pre_sm80(packed)
+
+
+def _fp32_scales_for_old_triton(packed, scale, global_scale):
+    # bf16 block / global scales are read through a bf16 -> fp32 conversion: widen them on the host there.
+    if (
+        scale.dtype == torch.bfloat16 or global_scale.dtype == torch.bfloat16
+    ) and _old_triton_pre_sm80(packed):
+        if scale.dtype == torch.bfloat16:
+            scale = scale.float()
+        if global_scale.dtype == torch.bfloat16:
+            global_scale = global_scale.float()
+    return scale, global_scale
+
+
 @_opaque_under_compile(
     "nvfp4_dequantize_triton",
     lambda packed, scale, global_scale, dtype: packed.new_empty(
@@ -126,7 +162,11 @@ def _nvfp4_dequantize_triton(
     packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor, dtype: torch.dtype
 ) -> torch.Tensor:
     rows, half = packed.shape
-    out = torch.empty((rows, half * 2), dtype = dtype, device = packed.device)
+    via_fp32 = _bf16_dequant_via_fp32(packed, dtype)
+    scale, global_scale = _fp32_scales_for_old_triton(packed, scale, global_scale)
+    out = torch.empty(
+        (rows, half * 2), dtype = torch.float32 if via_fp32 else dtype, device = packed.device
+    )
     BLOCK_R, BLOCK_C = 8, 256
     e4m3 = scale.dtype == torch.float8_e4m3fn
     if e4m3:
@@ -148,7 +188,7 @@ def _nvfp4_dequantize_triton(
             num_warps = 4,
             enable_fp_fusion = True,
         )
-    return out
+    return out.to(dtype) if via_fp32 else out
 
 
 def nvfp4_dequantize(
@@ -158,14 +198,22 @@ def nvfp4_dequantize(
     dtype = torch.bfloat16,
 ):
     """Dense (out, in) weight of a packed (out, in / 2) NVFP4 tensor; a transposed view gives the transposed weight."""
+    return _nvfp4_dequantize(packed, scale, global_scale, dtype, raw = True)
+
+
+def _nvfp4_dequantize(packed, scale, global_scale, dtype, raw):
     if _is_transposed_view(packed):
-        return nvfp4_dequantize(packed.t(), scale, global_scale, dtype).t()
+        return _nvfp4_dequantize(packed.t(), scale, global_scale, dtype, raw).t()
     if packed.shape[1] * 2 > scale.shape[1] * NVFP4_GROUP_SIZE:
         raise ValueError(
             f"Unsloth: NVFP4 weight {tuple(packed.shape)} needs {packed.shape[1] * 2 // NVFP4_GROUP_SIZE} "
             f"group scales per row, got {tuple(scale.shape)}."
         )
-    if packed.device.type in ("cuda", "xpu"):
+    if (
+        raw
+        and packed.device.type in ("cuda", "xpu")
+        and (torch.compiler.is_compiling() or not _raw_launch_declined(packed, scale, global_scale))
+    ):
         return _nvfp4_dequantize_triton(
             packed.contiguous(), scale.contiguous(), global_scale.reshape(-1)[:1], dtype
         )
@@ -193,12 +241,12 @@ def _nvfp4_weight_tile(
     stride_pc,
     stride_sr,
     stride_sc,
-    BLOCK_R: tl.constexpr,
-    BLOCK_K: tl.constexpr,
-    SCALE_E4M3_BYTES: tl.constexpr,
-    OUT_DTYPE: tl.constexpr,
-    INT64_OFFSETS: tl.constexpr,
-    MASK_PAD: tl.constexpr,
+    BLOCK_R: tl.constexpr,  # rows per program
+    BLOCK_K: tl.constexpr,  # block size along K (in features)
+    SCALE_E4M3_BYTES: tl.constexpr,  # scales stored as raw e4m3 bytes
+    OUT_DTYPE: tl.constexpr,  # output dtype
+    INT64_OFFSETS: tl.constexpr,  # int64 offsets past 2**31
+    MASK_PAD: tl.constexpr,  # mask partial tiles (N or K ragged)
 ):
     # Rounded like dense: E2M1 * (block scale / global scale) in fp32, then one cast; out-of-range decodes to 0.
     c = k0 // 2 + tl.arange(0, BLOCK_K // 2)
@@ -229,7 +277,7 @@ def _nvfp4_weight_tile(
     return w.to(OUT_DTYPE)
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["M"])
 def _nvfp4_matmul_fwd_kernel(
     x_ptr,
     packed_ptr,
@@ -251,13 +299,13 @@ def _nvfp4_matmul_fwd_kernel(
     stride_yn,
     stride_ys,
     k_per_split,
-    BLOCK_M: tl.constexpr,
-    BLOCK_N: tl.constexpr,
-    BLOCK_K: tl.constexpr,
-    GROUP_M: tl.constexpr,
-    SCALE_E4M3_BYTES: tl.constexpr,
-    INT64_OFFSETS: tl.constexpr,
-    MASK_PAD: tl.constexpr,
+    BLOCK_M: tl.constexpr,  # block size along M (rows)
+    BLOCK_N: tl.constexpr,  # block size along N (out features)
+    BLOCK_K: tl.constexpr,  # block size along K (in features)
+    GROUP_M: tl.constexpr,  # M tiles per swizzle group
+    SCALE_E4M3_BYTES: tl.constexpr,  # scales stored as raw e4m3 bytes
+    INT64_OFFSETS: tl.constexpr,  # int64 offsets past 2**31
+    MASK_PAD: tl.constexpr,  # mask partial tiles (N or K ragged)
 ):
     # Split K writes fp32 partials [split, M, N], summed in a fixed order afterwards (deterministic).
     pid = tl.program_id(0)
@@ -317,7 +365,78 @@ def _nvfp4_matmul_fwd_kernel(
     )
 
 
-@triton.jit
+# M (rows of X) only bounds the row mask: kept runtime, so 1..ROWS rows share one compiled variant per ROWS.
+@triton.jit(do_not_specialize = ["M"])
+def _nvfp4_gemv_rows_kernel(
+    x_ptr,
+    packed_ptr,
+    scale_ptr,
+    global_scale_ptr,
+    y_ptr,
+    M,
+    N,
+    K,
+    half_cols,
+    scale_cols,
+    stride_xm,
+    stride_pr,
+    stride_pc,
+    stride_sr,
+    stride_sc,
+    stride_ym,
+    ROWS: tl.constexpr,  # rows of X per program (power of two), masked down to M
+    BLOCK_N: tl.constexpr,  # output features per program
+    BLOCK_K: tl.constexpr,  # in features per step
+    SCALE_E4M3_BYTES: tl.constexpr,  # scales stored as raw e4m3 bytes
+    INT64_OFFSETS: tl.constexpr,  # int64 offsets past 2**31
+    MASK_PAD: tl.constexpr,  # mask partial tiles (N or K ragged)
+):
+    # Y[m, n] = sum_k X[m, k] * W[n, k] for a few rows of X (decode): each weight tile is decoded once, rounded to the
+    # activation dtype like dense, and multiplied into every row in fp32; one reduction over K at the end.
+    rn = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
+    m = tl.program_id(1) * ROWS + tl.arange(0, ROWS)
+    if INT64_OFFSETS:
+        rn = rn.to(tl.int64)
+        m = m.to(tl.int64)
+    # Rows past M read row M - 1 (never stored), so the X loads only need the K mask.
+    x_rows = x_ptr + tl.minimum(m, M - 1)[:, None] * stride_xm
+    global_scale = tl.load(global_scale_ptr).to(tl.float32)
+    acc = tl.zeros((ROWS, BLOCK_N, BLOCK_K), dtype = tl.float32)
+    for k0 in range(0, K, BLOCK_K):
+        rk = k0 + tl.arange(0, BLOCK_K)
+        if INT64_OFFSETS:
+            rk = rk.to(tl.int64)
+        x = tl.load(x_rows + rk[None, :], mask = (rk < K)[None, :], other = 0.0)
+        w = _nvfp4_weight_tile(
+            packed_ptr,
+            scale_ptr,
+            global_scale,
+            rn,
+            k0,
+            N,
+            half_cols,
+            scale_cols,
+            stride_pr,
+            stride_pc,
+            stride_sr,
+            stride_sc,
+            BLOCK_N,
+            BLOCK_K,
+            SCALE_E4M3_BYTES,
+            x_ptr.dtype.element_ty,
+            INT64_OFFSETS,
+            MASK_PAD,
+        )
+        acc += w.to(tl.float32)[None, :, :] * x.to(tl.float32)[:, None, :]
+    out = tl.reshape(tl.sum(tl.reshape(acc, (ROWS * BLOCK_N, BLOCK_K)), axis = 1), (ROWS, BLOCK_N))
+    tl.store(
+        y_ptr + m[:, None] * stride_ym + rn[None, :],
+        out.to(y_ptr.dtype.element_ty),
+        mask = (m[:, None] < M) & (rn[None, :] < N),
+    )
+
+
+@triton.jit(do_not_specialize = ["M"])
 def _nvfp4_matmul_dx_kernel(
     g_ptr,
     packed_ptr,
@@ -339,13 +458,13 @@ def _nvfp4_matmul_dx_kernel(
     stride_dk,
     stride_ds,
     n_per_split,
-    BLOCK_M: tl.constexpr,
-    BLOCK_N: tl.constexpr,
-    BLOCK_K: tl.constexpr,
-    GROUP_M: tl.constexpr,
-    SCALE_E4M3_BYTES: tl.constexpr,
-    INT64_OFFSETS: tl.constexpr,
-    MASK_PAD: tl.constexpr,
+    BLOCK_M: tl.constexpr,  # block size along M (rows)
+    BLOCK_N: tl.constexpr,  # block size along N (out features)
+    BLOCK_K: tl.constexpr,  # block size along K (in features)
+    GROUP_M: tl.constexpr,  # M tiles per swizzle group
+    SCALE_E4M3_BYTES: tl.constexpr,  # scales stored as raw e4m3 bytes
+    INT64_OFFSETS: tl.constexpr,  # int64 offsets past 2**31
+    MASK_PAD: tl.constexpr,  # mask partial tiles (N or K ragged)
 ):
     pid = tl.program_id(0)
     split_id = tl.program_id(1)
@@ -433,7 +552,7 @@ def _device_capability(index):
 
 _FUSED_OFF = ("0", "false", "off", "no")
 _FUSED_FORCE = ("1", "true", "on", "yes", "force")
-_IS_HIP = torch.version.hip is not None
+_IS_HIP = _is_rocm_torch(torch)
 
 
 def _fused_max_rows(
@@ -479,6 +598,9 @@ def _fused_ok(
     if A.dtype not in (torch.float16, torch.bfloat16) or A.numel() == 0 or A.shape[-1] != inner:
         return False
     if A.dtype == torch.bfloat16 and _device_capability(index) < (8, 0):
+        return False
+    # Triton < 3.4 cannot assemble the fused kernels for sm75 (3.3: "Unsupported conversion from f16 to f16").
+    if _FUSED_OLD_TRITON and _device_capability(index) < (8, 0):
         return False
     return (
         packed.device == A.device
@@ -555,8 +677,15 @@ def _fused_config(
 
 
 @triton.jit
-def _split_sum_kernel(partial_ptr, out_ptr, numel, SPLIT: tl.constexpr, BLOCK: tl.constexpr):
-    # Fixed-order sum of the split partials (determinism), one cast.
+def _split_sum_kernel(
+    partial_ptr,
+    out_ptr,
+    numel,
+    SPLIT: tl.constexpr,  # split-K partials (2, 4, 8 or 16)
+    BLOCK: tl.constexpr,  # block size
+):
+    # Fixed-order sum of the split partials (determinism), one cast. SPLIT stays constexpr: the unrolled
+    # static_range is 13-34% faster than a runtime loop, and SPLIT is only ever 2, 4, 8 or 16.
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     mask = offs < numel
     acc = tl.load(partial_ptr + offs, mask = mask, other = 0.0)
@@ -629,6 +758,218 @@ def _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale):
     return Y.view(*X.shape[:-1], N)
 
 
+# Decode GEMV for 1 to 8 rows of X: reads the packed weight once, where dense materializes a 16-bit copy and the
+# fused tile kernel pads to 16 rows. UNSLOTH_NVFP4_GEMV: 0 off, <n> a row cap on any CUDA GPU, unset = per-GPU cap.
+# UNSLOTH_NVFP4_FUSED=0 / 1 and a set UNSLOTH_NVFP4_FUSED_MAX_ROWS keep the default off.
+_GEMV_CALLS = {"fwd": 0}
+_GEMV_MAX_ROWS = 8
+# Rows up to which the GEMV beat main's route on Qwen3-1.7B / 8B layer shapes; unlisted GPUs keep their route.
+_GEMV_ROW_CAP = {(7, 5): 8, (8, 0): 2, (8, 9): 2, (12, 0): 2, (12, 1): 8}
+_GEMV_ENV = None
+# (device, dtype, tile config) whose launch failed keeps main's route; the rest keep the GEMV.
+_GEMV_BROKEN = set()
+
+
+def _gemv_key(X, M, packed, scale, global_scale):
+    ROWS, BN, BK, warps = cfg = _gemv_config(M, X.device)
+    mask_pad = packed.shape[0] % BN != 0 or X.shape[-1] % BK != 0
+    return (X.get_device(), X.dtype, scale.dtype, global_scale.dtype, cfg, mask_pad)
+
+
+def _gemv_env():
+    global _GEMV_ENV
+    if _GEMV_ENV is None:
+        value = os.environ.get("UNSLOTH_NVFP4_GEMV", "").strip().lower()
+        if value in _FUSED_OFF:
+            _GEMV_ENV = 0
+        else:
+            try:
+                _GEMV_ENV = min(max(int(value), 0), _GEMV_MAX_ROWS)
+            except ValueError:
+                _GEMV_ENV = -1  # per-GPU cap
+    return _GEMV_ENV
+
+
+_DECLINED = None  # guards from .utils, which imports this module
+_PLAIN_TYPES = (torch.Tensor, torch.nn.Parameter)
+_is_tracing = getattr(torch._C, "_is_tracing", None) or torch.jit.is_tracing
+
+
+def _raw_launch_declined(*tensors):
+    """Declines raw Triton launches for calls with no real pointers: fake, traced, mode-dispatched or wrapped ones."""
+    global _DECLINED
+    if _DECLINED is None:
+        from .utils import (
+            _dispatch_stack,
+            _forward_ad_active,
+            _function_modes_active,
+            _functorch_active,
+            _shim_weight_declined,
+        )
+        _DECLINED = (
+            _dispatch_stack or (lambda: 0),
+            _forward_ad_active,
+            _function_modes_active,
+            _functorch_active,
+            _shim_weight_declined,
+        )
+    dispatch_stack, forward_ad, function_modes, functorch_active, weight_declined = _DECLINED
+    if dispatch_stack() or forward_ad() or function_modes() or _is_tracing():
+        return True
+    plain = True
+    for t in tensors:
+        if type(t) not in _PLAIN_TYPES:
+            plain = False
+            break
+    if plain and not functorch_active():
+        return False
+    return any(weight_declined(t) for t in tensors)
+
+
+def _fake_or_dispatched(*tensors):
+    """_raw_launch_declined minus functorch / forward AD, which already refuse the autograd.Function."""
+    global _DECLINED
+    if _DECLINED is None:
+        _raw_launch_declined()
+    if _DECLINED[0]() or _is_tracing():
+        return True
+    for t in tensors:
+        if type(t) not in _PLAIN_TYPES:
+            return True
+    return False
+
+
+def _gemv_ok(X, packed, scale, global_scale):
+    if _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
+        return False
+    # Triton < 3.3 cannot assemble the GEMV's bf16 conversions for sm75 (activations or scales); newer Triton can.
+    if torch.bfloat16 in (X.dtype, scale.dtype, global_scale.dtype) and _old_triton_pre_sm80(X):
+        return False
+    mode, fused_rows = _fused_env()
+    if mode in _FUSED_OFF or mode in _FUSED_FORCE:
+        return False
+    if packed.dim() != 2 or scale.dim() != 2 or X.shape[-1] != packed.shape[1] * 2:
+        return False
+    rows = X.numel() // X.shape[-1] if X.shape[-1] else 0
+    cap = _gemv_env()
+    if cap < 0:  # a pinned fused row limit keeps its routing
+        cap = (
+            0
+            if fused_rows is not None
+            else _GEMV_ROW_CAP.get(_device_capability(X.get_device()), 0)
+        )
+        if _GEMV_OLD_TRITON:
+            cap = min(cap, _GEMV_OLD_TRITON_MAX_ROWS)
+    if not (0 < rows <= cap):
+        return False
+    if _GEMV_BROKEN and _gemv_key(X, rows, packed, scale, global_scale) in _GEMV_BROKEN:
+        return False
+    return (
+        packed.device == X.device
+        and scale.device == X.device
+        and global_scale.device == X.device
+        and global_scale.numel() >= 1
+        and packed.dtype == torch.uint8
+        and packed.shape[0] > 0
+        and not _is_transposed_view(packed)
+        and scale.dtype in (torch.float8_e4m3fn, torch.float32, torch.float16, torch.bfloat16)
+        and scale.shape[0] == packed.shape[0]
+        and packed.shape[1] * 2 <= scale.shape[1] * NVFP4_GROUP_SIZE
+    )
+
+
+# Per GPU: two (max rows, (ROWS, BLOCK_N, BLOCK_K, num_warps)) buckets, the first that fits M wins.
+_GEMV_DEFAULT = ((2, (2, 4, 512, 2)), (8, (4, 4, 512, 2)))
+_GEMV_CFG = {
+    (7, 5): ((2, (2, 4, 512, 2)), (8, (4, 4, 512, 2))),
+    (8, 0): ((1, (1, 8, 512, 4)), (2, (2, 4, 512, 2))),
+    (8, 9): ((1, (1, 4, 512, 2)), (2, (2, 4, 512, 2))),
+    (12, 0): ((1, (1, 2, 512, 2)), (2, (2, 2, 512, 2))),
+    # RTX Spark: main's dense route ran 3.46 ms per Qwen3-8B layer at 1 row, this GEMV 0.71 ms; >= 1.9x to 8 rows.
+    (12, 1): ((1, (1, 1, 512, 2)), (8, (4, 4, 256, 2))),
+}
+
+
+# Triton < 3.3 spills registers on the 4x4x512 tile (BK halved), which loses to main's route past 4 rows on T4.
+_GEMV_OLD_TRITON = tuple(int(v) for v in triton.__version__.split(".")[:2] if v.isdigit()) < (3, 3)
+_FUSED_OLD_TRITON = tuple(int(v) for v in triton.__version__.split(".")[:2] if v.isdigit()) < (3, 4)
+_GEMV_OLD_TRITON_MAX_ROWS = 4
+
+
+def _gemv_config(M, device):
+    capability = _device_capability(device.index or 0) if device.type == "cuda" else None
+    buckets = _GEMV_CFG.get(capability, _GEMV_DEFAULT)
+    cfg = next((cfg for rows, cfg in buckets if M <= rows), buckets[-1][1])
+    ROWS, BN, BK, warps = cfg
+    if _GEMV_OLD_TRITON and ROWS * BN * BK > 4096:
+        BK //= 2
+    return ROWS, BN, BK, warps
+
+
+# CUDA 701, 209, 218, 222: refused before the kernel ran, context healthy, so fall back like a compile error.
+_GEMV_LAUNCH_REFUSED = (
+    "too many resources requested for launch",
+    "no kernel image is available",
+    "PTX JIT compilation failed",
+    "unsupported toolchain",
+)
+
+
+def _gemv_error_is_fatal(error):
+    message = str(error)
+    if "out of memory" in message.lower():
+        return True
+    if "Triton Error [CUDA]" in message or "CUDA error" in message:
+        return not any(refused in message for refused in _GEMV_LAUNCH_REFUSED)
+    return False
+
+
+def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
+    K = X.shape[-1]
+    N = packed.shape[0]
+    X2 = X.reshape(-1, K)
+    if X2.stride(-1) != 1:
+        X2 = X2.contiguous()
+    M = X2.shape[0]
+    key = (
+        M,
+        packed,
+        scale,
+        global_scale,
+    )  # before _scale_args views an e4m3 scale as bytes: _gemv_ok sees the e4m3 dtype
+    scale, e4m3 = _scale_args(scale)
+    ROWS, BN, BK, warps = _gemv_config(M, X.device)
+    Y = torch.empty((M, N), dtype = X.dtype, device = X.device)
+    int64 = _needs_int64(X2, Y, packed, scale)
+    grid = (triton.cdiv(N, BN), triton.cdiv(M, ROWS))
+    try:
+        with _fp8_triton_device_context(packed):
+            _nvfp4_gemv_rows_kernel[grid](
+                X2, packed, scale, global_scale, Y,
+                M, N, K, packed.shape[1], _scale_groups(packed, scale),
+                X2.stride(0), packed.stride(0), packed.stride(1), scale.stride(0), scale.stride(1), Y.stride(0),
+                ROWS = ROWS, BLOCK_N = BN, BLOCK_K = BK,
+                SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0,
+                num_warps = warps, enable_fp_fusion = True,
+            )  # fmt: skip
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception as error:
+        if type(error).__module__.startswith("torch._dynamo"):
+            raise
+        # A driver error (Triton's launcher raises "Triton Error [CUDA]: ...", out of memory or a sticky fault)
+        # is not a reason to materialize the dense weight: raise it, as a typed out-of-memory error is.
+        # A fake or traced operand is no fault of this tile: raise it, never mark the tile broken.
+        if _gemv_error_is_fatal(error) or _raw_launch_declined(X, packed, scale, global_scale):
+            raise
+        # Triton compile / resource errors raise before launch: keep main's route for this device, dtype and tile.
+        _GEMV_BROKEN.add(_gemv_key(X2, *key))
+        print(f"Unsloth: NVFP4 decode GEMV failed ({error!r}); using the previous route.")
+        return None
+    _GEMV_CALLS["fwd"] += 1
+    return Y.view(*X.shape[:-1], N)
+
+
 def _nvfp4_matmul_dx_fused(grad, packed, scale, global_scale):
     N = grad.shape[-1]
     K = packed.shape[1] * 2
@@ -658,6 +999,154 @@ def _nvfp4_matmul_dx_fused(grad, packed, scale, global_scale):
 _CONFIG_HOOK = _fused_config
 
 
+# Row cap: FlashInfer's W4A16 GEMM (sm_120/121) is slower than the Triton kernel at 32+ rows.
+_FLASHINFER_ENV = "UNSLOTH_NVFP4_FLASHINFER"
+_FLASHINFER_MAX_ROWS = 16
+_FLASHINFER_CAPS = ((12, 0), (12, 1))
+_FLASHINFER = None  # None = unchecked (not off); False = off or unavailable
+_FLASHINFER_CALLS = {"fwd": 0}
+_FLASHINFER_CACHE = {}
+
+
+def _flashinfer_mm():
+    global _FLASHINFER
+    if _FLASHINFER is None:
+        _FLASHINFER = False
+        if os.environ.get(_FLASHINFER_ENV, "0").strip().lower() in _FUSED_FORCE and not _IS_HIP:
+            try:
+                from flashinfer import mm_bf16_fp4
+
+                # Not every FlashInfer release has the cute-dsl-native backend; this import is the probe.
+                import flashinfer.gemm.kernels.native_bf16_fp4.runner  # noqa: F401
+                _FLASHINFER = mm_bf16_fp4
+            except Exception:
+                pass
+    return _FLASHINFER
+
+
+def _swizzle_128x4(scale, n, k_sf):
+    if n % 128 == 0 and k_sf % 4 == 0:
+        # A permuted copy: the index scatter below holds int64 offsets (~2 bytes per weight) on the first call.
+        tiles = scale.view(torch.uint8).reshape(n // 128, 4, 32, k_sf // 4, 4)
+        return tiles.permute(0, 3, 2, 1, 4).contiguous().view(-1)
+    pad = (k_sf + 3) // 4
+    out = torch.zeros(((n + 127) // 128) * pad * 512, dtype = torch.uint8, device = scale.device)
+    rows = torch.arange(n, device = scale.device)[:, None]
+    cols = torch.arange(k_sf, device = scale.device)[None, :]
+    offset = (
+        ((rows // 128) * pad + cols // 4) * 512
+        + (rows % 32) * 16
+        + ((rows % 128) // 32) * 4
+        + (cols % 4)
+    )
+    out[offset.reshape(-1)] = scale.view(torch.uint8).reshape(-1)
+    return out
+
+
+def _weight_capability(packed):
+    return _device_capability(packed.get_device()) if packed.is_cuda else None
+
+
+def _flashinfer_weight_ok(packed, scale, global_scale):
+    if packed.dim() != 2 or scale.dim() != 2:
+        return False
+    N, K = packed.shape[0], packed.shape[1] * 2
+    return (
+        _weight_capability(packed) in _FLASHINFER_CAPS
+        and packed.dtype == torch.uint8
+        and packed.is_contiguous()
+        and packed.data_ptr() % 4 == 0
+        and scale.dtype == torch.float8_e4m3fn
+        and scale.device == packed.device
+        and tuple(scale.shape) == (N, K // NVFP4_GROUP_SIZE)
+        and global_scale.device == packed.device
+        and global_scale.numel() >= 1
+        and K % 128 == 0
+        and N % 128 == 0
+        and N * K < 2**31
+    )
+
+
+def _flashinfer_operands(packed, scale, global_scale):
+    key = id(scale)
+    hit = _FLASHINFER_CACHE.get(key)
+    if (
+        hit is not None
+        and hit[0]() is scale
+        and hit[1] == scale._version
+        and hit[2]() is global_scale
+        and hit[3] == global_scale._version
+        and hit[4]() is packed
+    ):
+        return hit[5]
+    if scale.is_inference() or global_scale.is_inference():
+        return None  # inference tensors have no version counter to key the cache on
+    if scale.is_cuda and torch.cuda.is_current_stream_capturing():
+        return None  # the checks below sync, which graph capture forbids; the next eager call builds the entry
+    if scale.is_cuda:
+        from .dequant_cache import on_graph_tree_stream
+        if on_graph_tree_stream(scale.get_device()):
+            return (
+                None  # cudagraph tree warmup: an entry here would sit untracked in the tree's pool
+            )
+    operands = None
+    if _flashinfer_weight_ok(packed, scale, global_scale):
+        n, k_sf = scale.shape
+        gs = global_scale.reshape(-1)[:1].to(torch.float32)
+        # Dense propagates NaN scales and a zero or non-finite global scale; keep those on the dense path.
+        bad = (
+            ((scale.view(torch.uint8) & 0x7F) == 0x7F).any()  # E4M3FN NaN codes
+            | ~torch.isfinite(gs).all()
+            | (gs == 0).any()
+        )
+        if not bool(bad):
+            sf = _swizzle_128x4(scale, n, k_sf)
+            operands = (sf, (1.0 / gs).contiguous(), packed.shape[1] * 2, packed.get_device())
+    # Replaced operands live as long as the scales: a captured CUDA graph may still read them.
+    retired = () if hit is None or hit[0]() is not scale else hit[6] + (hit[5],)
+    _FLASHINFER_CACHE[key] = (
+        weakref.ref(scale, lambda _, key = key: _FLASHINFER_CACHE.pop(key, None)),
+        scale._version,
+        weakref.ref(global_scale),
+        global_scale._version,
+        weakref.ref(packed),
+        operands,
+        retired,
+    )
+    return operands
+
+
+def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
+    global _FLASHINFER
+    mm = _FLASHINFER if _FLASHINFER is not None else _flashinfer_mm()
+    if not mm or X.dtype != torch.bfloat16 or packed.dim() != 2:
+        return None
+    K = packed.shape[1] * 2
+    if X.shape[-1] != K or X.numel() > _FLASHINFER_MAX_ROWS * K or X.numel() == 0:
+        return None
+    if _fused_env()[0] in _FUSED_OFF:
+        return None
+    operands = _flashinfer_operands(packed, scale, global_scale)
+    if operands is None or X.get_device() != operands[3]:
+        return None
+    sf, alpha = operands[0], operands[1]
+    try:
+        with _fp8_triton_device_context(packed, static_device_count = True):
+            Y = mm(X.reshape(-1, K).contiguous(), packed, sf, alpha, backend = "cute-dsl-native")
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception as error:
+        # A fake or traced operand is not a route fault: raise, do not disable the route.
+        if _raw_launch_declined(X, packed, sf, alpha):
+            raise
+        # Refusals raise before any launch, so falling back is safe; any other error disables the route.
+        _FLASHINFER = False
+        print(f"Unsloth: FlashInfer NVFP4 forward failed ({error!r}); using the Triton kernel.")
+        return None
+    _FLASHINFER_CALLS["fwd"] += 1
+    return Y.view(*X.shape[:-1], packed.shape[0])
+
+
 # Opaque to torch.compile, else AOTAutograd saves every layer's dequantized weight for backward.
 @_opaque_under_compile(
     "nvfp4_matmul_fwd",
@@ -666,6 +1155,19 @@ _CONFIG_HOOK = _fused_config
 def _nvfp4_matmul_fwd(
     X: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
+    # Direct NVFP4Linear_matmul callers skip nvfp4_linear's decision; Dynamo swaps this body for the registered op.
+    if _fake_or_dispatched(X, packed, scale, global_scale):
+        return torch.matmul(
+            X, _nvfp4_dequantize(packed, scale, global_scale, X.dtype, raw = False).t()
+        )
+    if _FLASHINFER is not False:
+        Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
+        if Y is not None:
+            return Y
+    if _gemv_ok(X, packed, scale, global_scale):
+        Y = _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale.reshape(-1)[:1])
+        if Y is not None:
+            return Y
     if _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
         return _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale.reshape(-1)[:1])
     return torch.matmul(X, nvfp4_dequantize(packed, scale, global_scale, X.dtype).t())
@@ -680,6 +1182,11 @@ def _nvfp4_matmul_fwd(
 def _nvfp4_matmul_bwd(
     grad: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
+    # A backward run under FakeTensorMode, make_fx or another mode after an eager forward: torch ops, no launch.
+    if _raw_launch_declined(grad, packed, scale, global_scale):
+        return torch.matmul(
+            grad, _nvfp4_dequantize(packed, scale, global_scale, grad.dtype, raw = False)
+        )
     # create_graph: the raw launch has no autograd history, so differentiate through the dense matmul.
     if not (grad.requires_grad and torch.is_grad_enabled()) and _fused_ok(
         grad, packed, scale, global_scale, packed.shape[0], dx = True
@@ -725,6 +1232,8 @@ class NVFP4Linear_matmul(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         packed, scale, global_scale = ctx.saved_tensors
+        if not torch.compiler.is_compiling() and grad_output.is_neg():
+            grad_output = grad_output.resolve_neg()
         grad_X = None
         if ctx.needs_input_grad[0]:
             grad_X = _nvfp4_matmul_bwd(grad_output, packed, scale, global_scale)
@@ -743,4 +1252,26 @@ def nvfp4_linear(
     global_scale,
     bias = None,
 ):
+    if not torch.compiler.is_compiling():
+        if (
+            _raw_launch_declined(X, packed, scale, global_scale)
+            if bias is None
+            else _raw_launch_declined(X, packed, scale, global_scale, bias)
+        ):
+            return _nvfp4_linear_dispatched(X, packed, scale, global_scale, bias)
+        # Kernels read storage, so resolve negative views; is_neg() first, as resolve_neg() costs ~0.4 us per call.
+        if X.is_neg():
+            X = X.resolve_neg()
     return NVFP4Linear_matmul.apply(X, packed, scale, global_scale, bias)
+
+
+def _nvfp4_linear_dispatched(X, packed, scale, global_scale, bias):
+    X_mm = _autocast_operand(X)
+    packed, scale, global_scale = packed.detach(), scale.detach(), global_scale.detach()
+    W = _nvfp4_dequantize(packed, scale, global_scale, X_mm.dtype, raw = False)
+    output = torch.matmul(X_mm, W.t())
+    if bias is not None:
+        output = output + bias
+        if output.dtype != X_mm.dtype:
+            output = output.to(X_mm.dtype)
+    return output

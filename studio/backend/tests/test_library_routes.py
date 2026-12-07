@@ -533,12 +533,12 @@ def test_a_path_made_again_right_after_an_edit_starts_fresh(client, signed_in, m
     os.link(path, os.path.join(directory, ".held"))
     replace = os.replace
 
-    def replace_then_recreate(src, dst):
-        replace(src, dst)
+    def replace_then_recreate(src, dst, **dir_fds):
+        replace(src, dst, **dir_fds)
         if os.path.basename(dst) == "report.txt":
-            other = dst + ".other"
+            other = path + ".other"
             Path(other).write_bytes(b"someone else\n")
-            replace(other, dst)
+            replace(other, path)
 
     monkeypatch.setattr(os, "replace", replace_then_recreate)
     execute_tool(
@@ -935,8 +935,7 @@ def test_fine_tuned_models_are_listed_but_not_deleted_here(client, monkeypatch):
 
 
 def test_training_runs_map_only_folders_directly_under_outputs(monkeypatch):
-    """A newer run in an external folder of the same name, or a newer failed one in the same
-    folder, must not claim the managed model."""
+    """Only folders directly under outputs map to runs; a newer external or failed run cannot claim it."""
     import sqlite3
 
     from storage import studio_db
@@ -1498,6 +1497,25 @@ def test_a_sandbox_file_is_reachable_by_id_only_as_the_listing_walks_it(
     assert not os.path.exists(os.path.join(directory, "a.txt"))
 
 
+def test_tool_caches_in_a_sandbox_stay_out_of_the_library(client, signed_in, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    for name in (
+        "flappy_bird.html",
+        "out/report.md",
+        "unsloth-tmp/node-compile-cache/v24.14.0-arm64-cf738c9d-501/0575f7d0",
+        "Library/Caches/com.apple.python/x/y.cpython-312.pyc",
+        "Library/Caches/pip/http-v2/a/b",
+        "transcript-t-lib.md",
+        "transcript-meeting.md",
+    ):
+        _sandbox_chat(name, b"x")
+    assert set(_items(client)[0]) == {
+        "sandbox:t-lib:flappy_bird.html",
+        "sandbox:t-lib:out/report.md",
+        "sandbox:t-lib:transcript-meeting.md",
+    }
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "no FIFOs on this OS")
 def test_a_file_swapped_for_a_fifo_is_refused_without_waiting_for_a_writer(tmp_path):
     import threading
@@ -1573,18 +1591,125 @@ def test_a_projects_own_files_are_listed(client, monkeypatch, tmp_path):
     assert "sandbox:project-p-lib:files/notes.txt" not in _items(client)[0]
 
 
+def test_a_project_in_a_previous_home_stays_listed_and_downloadable(
+    client, signed_in, monkeypatch, tmp_path
+):
+    from core.inference.tools import resolve_sandbox_workdir
+    from storage import studio_db
+    from utils.paths import storage_roots
+
+    previous = tmp_path / "Previous projects"
+    current = tmp_path / "Current projects"
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(previous))
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    project = studio_db.upsert_chat_project(
+        {"id": "p-retained", "name": "Earlier project", "createdAt": 1, "updatedAt": 1}
+    )
+    directory = Path(resolve_sandbox_workdir("project-p-retained"))
+    (directory / "notes.txt").write_text("kept in the original folder")
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(current))
+    monkeypatch.setattr(storage_roots, "project_workspaces_roots", lambda: (current, previous))
+    item_id = "sandbox:project-p-retained:notes.txt"
+    assert _items(client)[0][item_id]["threadTitle"] == "Earlier project"
+    assert _download(client, item_id).content == b"kept in the original folder"
+    assert studio_db.get_chat_project("p-retained")["rootPath"] == project["rootPath"]
+
+
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+def test_offline_project_items_are_unavailable_until_storage_returns(
+    client, signed_in, monkeypatch, tmp_path, missing
+):
+    from core.inference import tools
+    from storage import studio_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    project = studio_db.upsert_chat_project(
+        {"id": "offline-library", "name": "Files", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    (root / "sandbox" / "notes.txt").write_text("original content")
+    session_id = "project-offline-library"
+    item_id = f"sandbox:{session_id}:notes.txt"
+    assert _download(client, item_id).content == b"original content"
+
+    # An old fallback with this session id must never answer for the offline project.
+    fallback = Path(tools.sandbox_root()) / session_id
+    fallback.mkdir(parents = True)
+    (fallback / tools._SANDBOX_MARKER).write_text(session_id)
+    (fallback / "notes.txt").write_text("unrelated fallback content")
+    absent = root if missing == "workspace" else root / "sandbox"
+    offline = tmp_path / "disconnected"
+    absent.rename(offline)
+
+    assert _download(client, item_id).status_code == 404
+    assert _post(client, "items/reveal", id = item_id).status_code == 404
+    assert not absent.exists()
+    assert (fallback / "notes.txt").read_text() == "unrelated fallback content"
+
+    offline.rename(absent)
+    assert _download(client, item_id).content == b"original content"
+
+
+def test_listing_many_projects_reads_the_saved_locations_once(client, monkeypatch, tmp_path):
+    from storage import studio_db
+    from utils import project_workspace_settings as settings
+
+    monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME", raising = False)
+    previous = tmp_path / "previous-projects"
+    current = tmp_path / "current-projects"
+    previous.mkdir()
+    current.mkdir()
+    studio_db.upsert_app_settings({settings.PROJECTS_HOME_SETTING_KEY: str(previous)})
+    for number in range(100):
+        project = studio_db.upsert_chat_project(
+            {"id": f"p-{number}", "name": f"Project {number}", "createdAt": 1, "updatedAt": 1}
+        )
+        (Path(project["rootPath"]) / "sandbox" / "output.txt").write_text(str(number))
+    studio_db.upsert_app_settings(
+        {
+            settings.PROJECTS_HOME_SETTING_KEY: str(current),
+            settings.PROJECTS_HOME_HISTORY_SETTING_KEY: [str(previous)],
+        }
+    )
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    get_settings = studio_db.get_app_settings
+    reads = []
+
+    def counted_settings(keys):
+        if settings.PROJECTS_HOME_SETTING_KEY in keys:
+            reads.append(tuple(keys))
+        return get_settings(keys)
+
+    monkeypatch.setattr(studio_db, "get_app_settings", counted_settings)
+    assert len(_items(client)[0]) == 100
+    assert len(reads) == 1
+    # A new listing must read a new snapshot, rather than keeping the previous roots forever.
+    studio_db.upsert_app_settings({settings.PROJECTS_HOME_HISTORY_SETTING_KEY: []})
+    library.invalidate_listing()
+    assert _items(client)[0] == {}
+    assert len(reads) == 2
+
+
 @pytest.fixture(autouse = True)
-def _temp_folders_are_ordinary(monkeypatch):
-    # macOS tmp lives under /private/var, which the real path checks refuse
+def _temp_folders_are_ordinary(monkeypatch, tmp_path_factory):
+    # Only pytest's own temp folders are exempt (macOS keeps them under /private/var, every OS under
+    # its temp folder); every other path keeps the real verdict on every OS, C:\Windows included.
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
     monkeypatch.setattr(
         _scan_folders,
         "is_denied_system_path",
-        lambda path: path.startswith(("/etc", "/private/etc", "/usr")),
+        lambda path: False if _scan_folders.is_within_any(path, [base]) else _REAL_DENIED(path),
     )
     monkeypatch.setattr(
         library,
         "_scratch_and_system_folders",
-        lambda: [f for f in _REAL_SCRATCH() if f.startswith(("/usr", "/opt", "/Applications"))],
+        lambda: [
+            f
+            for f in _REAL_SCRATCH()
+            if not _scan_folders.is_within_any(base, [os.path.realpath(f)])
+        ],
     )
 
 
@@ -1989,8 +2114,7 @@ def test_an_upload_finishing_during_a_move_lands_in_the_new_folder(client, tmp_p
 
 
 def _move_after_lookup(monkeypatch, new):
-    """The first lookup of an upload's file starts a move of the uploads folder, and gives it a
-    moment to finish, before answering with where the file was."""
+    """The first upload lookup starts moving the uploads folder, then waits briefly before answering."""
     import threading
 
     real = library.upload_path
@@ -2495,6 +2619,110 @@ def test_explorer_gets_the_documented_select_command(tmp_path, monkeypatch):
     )
     assert path_utils._wsl_reveal_in_explorer(target, is_file = True)
     assert calls == [["explorer.exe", "/select,", windows_path]]
+
+
+class _Launcher:
+    def __init__(self, status):
+        self.status = status
+
+    def wait(self, timeout = None):
+        if self.status is None:
+            import subprocess
+            raise subprocess.TimeoutExpired("xdg-open", timeout)
+        return self.status
+
+
+def _linux_desktop(
+    monkeypatch,
+    tmp_path,
+    answers,
+    xdg_status = 0,
+):
+    """D-Bus clients exit with their code in *answers* (absent: not installed), xdg-open with *xdg_status* (None: still running)."""
+    import subprocess
+    from types import SimpleNamespace
+
+    import utils.paths.path_utils as path_utils
+
+    target = tmp_path / "it's, here" / "cat.png"
+    target.parent.mkdir(parents = True)
+    target.write_bytes(b"png")
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        code = answers.get(command[0])
+        if code is None:
+            raise FileNotFoundError(2, "No such file or directory", command[0])
+        return SimpleNamespace(returncode = code)
+
+    def popen(command, **_kwargs):
+        commands.append(command)
+        return _Launcher(xdg_status)
+
+    monkeypatch.setattr(path_utils.sys, "platform", "linux")
+    monkeypatch.setattr(path_utils, "os", _os_named("posix"))
+    monkeypatch.setattr(path_utils, "_IS_WSL", False)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return target, commands
+
+
+def test_linux_reveal_asks_the_file_manager_to_select_the_file(tmp_path, monkeypatch):
+    import utils.paths.path_utils as path_utils
+
+    target, commands = _linux_desktop(monkeypatch, tmp_path, {"gdbus": 0})
+    path_utils.reveal_in_file_manager(target)
+    [command] = commands
+    assert command[:2] == ["gdbus", "call"]
+    assert "org.freedesktop.FileManager1.ShowItems" in command
+    # The quote and comma in the folder name are percent-encoded, so the array literal holds.
+    assert f"['{target.as_uri()}']" in command
+    assert "'" not in target.as_uri() and "," not in target.as_uri()
+
+    commands.clear()
+    path_utils.reveal_in_file_manager(target.parent)
+    assert "org.freedesktop.FileManager1.ShowFolders" in commands[0]
+    assert f"['{target.parent.as_uri()}']" in commands[0]
+
+
+def test_linux_reveal_tries_dbus_send_then_xdg_open_on_the_folder(tmp_path, monkeypatch):
+    import utils.paths.path_utils as path_utils
+
+    target, commands = _linux_desktop(monkeypatch, tmp_path, {"dbus-send": 0})
+    path_utils.reveal_in_file_manager(target)
+    assert [command[0] for command in commands] == ["gdbus", "dbus-send"]
+    assert f"array:string:{target.as_uri()}" in commands[1]
+
+    target, commands = _linux_desktop(monkeypatch, tmp_path / "b", {"gdbus": 1, "dbus-send": 1})
+    path_utils.reveal_in_file_manager(target)
+    assert commands[-1] == ["xdg-open", str(target.parent)]
+
+
+def test_linux_reveal_reports_an_xdg_open_that_fails(tmp_path, monkeypatch):
+    """No FileManager1 and no handler for folders used to answer 200 with nothing on screen."""
+    import utils.paths.path_utils as path_utils
+
+    target, commands = _linux_desktop(monkeypatch, tmp_path, {}, xdg_status = 3)
+    with pytest.raises(RuntimeError, match = "status 3"):
+        path_utils.reveal_in_file_manager(target)
+
+    # Still running after the wait: a fallback that holds the window open, not a failure.
+    target, commands = _linux_desktop(monkeypatch, tmp_path / "b", {}, xdg_status = None)
+    path_utils.reveal_in_file_manager(target)
+    assert commands[-1] == ["xdg-open", str(target.parent)]
+
+
+def test_a_failed_linux_reveal_answers_with_an_error(client, monkeypatch, tmp_path):
+    import utils.paths.file_manager as file_manager
+    import utils.paths.path_utils as path_utils
+
+    [note] = _upload(client, ("plan.md", b"# plan", "text/markdown"))
+    monkeypatch.setattr(file_manager, "file_manager_kind", lambda: "files")
+    _linux_desktop(monkeypatch, tmp_path, {}, xdg_status = 4)
+    response = _post(client, "items/reveal", id = note)
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Failed to open file manager"
 
 
 @pytest.mark.parametrize(

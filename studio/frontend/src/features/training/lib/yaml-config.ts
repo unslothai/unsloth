@@ -8,10 +8,6 @@ import { drafterRequestFrom } from "./drafter-config";
 
 const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
 
-/**
- * Parse a YAML string into a BackendModelConfig suitable for
- * `mapBackendModelConfigToTrainingPatch`. Throws on invalid input.
- */
 export function parseYamlConfig(text: string): BackendModelConfig {
   const parsed = yaml.load(text);
   if (parsed == null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -28,9 +24,7 @@ export function parseYamlConfig(text: string): BackendModelConfig {
     console.warn("Ignored unknown YAML keys:", unknownKeys.join(", "));
   }
 
-  // File import is authoritative: force vision_image_size = null when the training section is
-  // missing/malformed/lacks the key, so a stale store value can't survive an import. (Same-model
-  // defaults reloads preserve user choice via Object.hasOwn in model-defaults.ts.)
+  // Import is authoritative: a missing key forces vision_image_size = null.
   const rawTraining = raw.training;
   const isPlainTrainingObject =
     rawTraining != null &&
@@ -53,10 +47,6 @@ export function parseYamlConfig(text: string): BackendModelConfig {
   };
 }
 
-/**
- * Serialize the current training config state to a YAML string matching the
- * backend model-defaults schema.
- */
 export function serializeConfigToYaml(
   state: TrainingConfigState,
   includeVisionFields: boolean,
@@ -89,6 +79,7 @@ export function serializeConfigToYaml(
     warmup_steps: state.warmupSteps,
     max_steps: state.maxSteps,
     save_steps: state.saveSteps,
+    save_total_limit: state.saveTotalLimit,
     eval_steps: state.evalSteps,
     early_stopping_patience: state.earlyStoppingPatience,
     weight_decay: state.weightDecay,
@@ -100,6 +91,12 @@ export function serializeConfigToYaml(
     offload_vram_gb: state.offloadVramGb,
     offload_vram_gb_per_device: state.offloadVramGbPerDevice,
     prefetch_depth: state.prefetchDepth,
+    gguf_int8_base: state.ggufInt8Base,
+    lora_base_precision: state.loraBasePrecision,
+    qat_scheme: state.qatScheme === "none" ? null : state.qatScheme,
+    full_finetuning_precision: state.fullFinetuningPrecision,
+    offload_optimizer_state: state.offloadOptimizerState,
+    async_checkpoint: state.asyncCheckpoint,
     optim: state.optimizerType,
     lr_scheduler_type: state.lrSchedulerType,
   };

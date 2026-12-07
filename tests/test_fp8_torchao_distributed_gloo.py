@@ -60,6 +60,8 @@ def _ddp_helpers():
             {
                 "_ROTARY_INV_FREQ_BUFFER_NAMES",
                 "_is_tensor_subclass_weight",
+                "_holds_float8",
+                "_ddp_can_flatten",
                 "_frozen_tensor_subclass_names_for_ddp",
                 "_exclude_rope_inv_freq_from_ddp",
             },
@@ -147,6 +149,167 @@ def _fsdp_case(native, rank, shard_frozen):
     return res
 
 
+def _shard1_on_float8(p):
+    from torch.distributed.tensor import Shard
+    return Shard(1) if "Float8Tensor" in type(p).__name__ else None
+
+
+def _fsdp_sharded_case(
+    native,
+    rank,
+    variant = None,
+):
+    from torch.distributed.tensor import DTensor
+    import importlib
+
+    model = _fp8_llama()
+    want = _reference_grads(model)
+    names = {id(p): n for n, p in model.named_parameters()}
+    before = {
+        names[id(p)]: (p.qdata.view(torch.uint8).clone(), p.scale.clone(), p.qdata.numel())
+        for p in _fp8_weights(model)
+    }
+    ignore_one = variant == "ignore_one"
+    kept = _fp8_weights(model)[0] if ignore_one else None
+    if variant == "capacity":
+        native.gguf_shard_packed_decision = lambda *a, **k: True
+    import gc
+    import weakref
+
+    old = [weakref.ref(p) for p in _fp8_weights(model)]
+    alive_at_wrap = []
+    inner = native._fully_shard
+
+    def counting(fully_shard, module, **kwargs):
+        gc.collect()
+        alive_at_wrap.append(sum(r() is not None for r in old))
+        return inner(fully_shard, module, **kwargs)
+
+    native._fully_shard = counting
+    cfg = native.FSDP2Config(
+        param_dtype = torch.float32,
+        shard_frozen = True,
+        ignored_params = {kept} if ignore_one else None,
+        shard_placement_fn = _shard1_on_float8 if variant == "shard1" else None,
+    )
+    model = native.shard_model(model, cfg)
+    native._fully_shard = inner
+    gc.collect()
+    old_alive = sum(r() is not None for r in old)
+    kept_name = names[id(kept)] if ignore_one else None
+    weights = {
+        n: p
+        for n, p in model.named_parameters()
+        if isinstance(p, DTensor) and type(p.to_local()).__name__ == "ShardableFloat8Tensor"
+    }
+    local_codes = sum(p.to_local().qdata.numel() for p in weights.values())
+    ids = _rows(rank)
+    loss = model(input_ids = ids, labels = ids).loss
+    loss.backward()
+    save = importlib.import_module("unsloth.models.fsdp2_save")
+    bitwise = 0
+    for n, p in weights.items():
+        full = save._gather_full(p, DTensor)
+        codes, scale, _ = before[n]
+        bitwise += int(
+            type(full).__name__ == "Float8Tensor"
+            and torch.equal(full.qdata.view(torch.uint8), codes)
+            and torch.equal(full.scale, scale)
+        )
+    state = native.native_full_state_dict(model)
+    state_bitwise = 0
+    if rank == 0:
+        for n in weights:
+            v = state[n]
+            codes, scale, _ = before[n]
+            state_bitwise += int(
+                type(v).__name__ == "Float8Tensor"
+                and torch.equal(v.qdata.view(torch.uint8), codes)
+                and torch.equal(v.scale, scale)
+            )
+    return {
+        "old_alive": old_alive,
+        "old_alive_at_last_wrap": alive_at_wrap[-1] if alive_at_wrap else -1,
+        "state_bitwise": state_bitwise,
+        "wrap": "ok",
+        "fp8_total": len(before),
+        "fp8_sharded": len(weights),
+        "codes_total": sum(v[2] for v in before.values()),
+        "codes_local": local_codes,
+        "bitwise": bitwise,
+        "loss": loss.item(),
+        "grad_diff": _grad_diff(model, want),
+        "kept_replicated": kept_name is not None
+        and kept_name not in weights
+        and not isinstance(dict(model.named_parameters())[kept_name], DTensor),
+    }
+
+
+def _other_torchao_llama(kind):
+    """Llama; MLP weights are torchao subclasses with no float8: frozen NF4 or trainable int8."""
+    import transformers
+
+    torch.manual_seed(0)
+    config = transformers.LlamaConfig(
+        hidden_size = 256,
+        intermediate_size = 256,
+        num_hidden_layers = 1,
+        num_attention_heads = 4,
+        num_key_value_heads = 4,
+        vocab_size = 128,
+    )
+    model = transformers.LlamaForCausalLM(config)
+    for name, p in model.named_parameters():
+        p.requires_grad_("norm" in name)
+    mlp = model.model.layers[0].mlp
+    for mod in (mlp.up_proj, mlp.down_proj):
+        w = mod.weight.detach().clone()
+        if kind == "nf4":
+            from torchao.quantization.quantize_.workflows.nf4.nf4_tensor import to_nf4
+            mod.weight = torch.nn.Parameter(to_nf4(w), requires_grad = False)
+        else:
+            from torchao.prototype.quantized_training.int8_mixed_precision import (
+                Int8MixedPrecisionTrainingConfig,
+                Int8MixedPrecisionTrainingLinearWeight,
+            )
+            mod.weight = torch.nn.Parameter(
+                Int8MixedPrecisionTrainingLinearWeight(w, Int8MixedPrecisionTrainingConfig()),
+                requires_grad = True,
+            )
+    return model
+
+
+def _fsdp_other_case(native, rank, kind):
+    from torch.distributed.tensor import DTensor
+
+    model = _other_torchao_llama(kind)
+    cfg = native.FSDP2Config(param_dtype = torch.float32, shard_frozen = True)
+    try:
+        model = native.shard_model(model, cfg)
+    except Exception as exc:
+        return {"wrap": f"{type(exc).__name__}: {str(exc)[:300]}"}
+    mlp = model.model.layers[0].mlp
+    weights = [mlp.up_proj.weight, mlp.down_proj.weight]
+    local = [w.to_local() if isinstance(w, DTensor) else w for w in weights]
+    if kind == "nf4":
+        nbytes = sum(t.quantized_data.numel() * t.quantized_data.element_size() for t in local)
+    else:
+        nbytes = sum(t._data.numel() * t._data.element_size() for t in local)
+    ids = _rows(rank)
+    model(input_ids = ids, labels = ids).loss.backward()
+    grads = [w.grad for w in weights if w.requires_grad]
+    return {
+        "wrap": "ok",
+        "dtensor": sum(isinstance(w, DTensor) for w in weights),
+        "local_bytes": nbytes,
+        "grads": len(grads),
+        "finite": all(
+            torch.isfinite(g.full_tensor() if isinstance(g, DTensor) else g).all().item()
+            for g in grads
+        ),
+    }
+
+
 def _ddp_case(lu, ut, rank, via):
     from torch.nn.parallel import DistributedDataParallel as DDP
 
@@ -181,8 +344,12 @@ def _worker(rank, world, port, out, kind, arg):
         LOCAL_RANK = str(rank),
         LOCAL_WORLD_SIZE = str(world),
     )
-    if kind == "fsdp":
+    if kind.startswith("fsdp"):
         os.environ["UNSLOTH_FSDP2"] = "1"
+    if kind == "fsdp_sharded" and arg != "capacity":
+        os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "1"
+    elif kind == "fsdp_sharded":
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
     import torch.distributed as dist
 
     dist.init_process_group(
@@ -191,6 +358,10 @@ def _worker(rank, world, port, out, kind, arg):
     try:
         if kind == "fsdp":
             res = _fsdp_case(_load_native(), rank, arg)
+        elif kind == "fsdp_sharded":
+            res = _fsdp_sharded_case(_load_native(), rank, arg)
+        elif kind == "fsdp_other":
+            res = _fsdp_other_case(_load_native(), rank, arg)
         else:
             res = _ddp_case(*_ddp_helpers(), rank, arg)
         out.put((rank, res))
@@ -255,6 +426,28 @@ def test_fsdp2_keeps_float8tensor_replicated_and_matches_one_process(shard_froze
         assert r["grad_diff"] < 1e-5, (rank, r)
 
 
+@pytest.mark.parametrize("variant", [None, "ignore_one", "shard1", "capacity"])
+def test_fsdp2_shards_float8tensor_when_asked_and_matches_one_process(variant):
+    results = _run("fsdp_sharded", variant)
+    for rank, r in results.items():
+        assert r["wrap"] == "ok", (rank, r)
+        if variant == "shard1":
+            assert r["fp8_sharded"] == 0, (rank, r)
+            assert r["grad_diff"] < 1e-5, (rank, r)
+            continue
+        if variant == "ignore_one":
+            assert r["kept_replicated"], (rank, r)
+            assert r["fp8_sharded"] == r["fp8_total"] - 1 > 0, (rank, r)
+            assert r["grad_diff"] < 1e-5, (rank, r)
+            continue
+        assert r["fp8_sharded"] == r["fp8_total"] > 0, (rank, r)
+        assert 2 * r["codes_local"] == r["codes_total"], (rank, r)
+        assert r["bitwise"] == r["fp8_total"], (rank, r)
+        assert r["state_bitwise"] == (r["fp8_total"] if rank == 0 else 0), (rank, r)
+        assert r["old_alive"] == 0 and r["old_alive_at_last_wrap"] == 0, (rank, r)
+        assert r["grad_diff"] < 1e-5, (rank, r)
+
+
 @pytest.mark.parametrize("via", ["load", "trainer", "model_init"])
 def test_ddp_skips_float8tensor_broadcast_and_matches_one_process(via):
     for rank, r in _run("ddp", via).items():
@@ -295,3 +488,63 @@ def test_float8_training_weights_stay_with_ddp():
         Float8Tensor.from_hp(torch.randn(8, 8), granularity = PerRow()), requires_grad = False
     )
     assert lu._is_tensor_subclass_weight(frozen) is True
+
+
+def test_fsdp2_still_shards_frozen_nf4_weights():
+    # NF4Tensor is uint8/int8, not float8; shard_frozen gives each rank half the packed bytes.
+    pytest.importorskip("torchao.quantization.quantize_.workflows.nf4.nf4_tensor")
+    for rank, r in _run("fsdp_other", "nf4").items():
+        assert r["wrap"] == "ok", (rank, r)
+        assert r["dtensor"] == 2, (rank, r)
+        assert r["local_bytes"] == 2 * 32768 // 2, (rank, r)
+
+
+def test_fsdp2_shards_trainable_int8_mixed_precision_weights():
+    pytest.importorskip("torchao.prototype.quantized_training.int8_mixed_precision")
+    for rank, r in _run("fsdp_other", "int8").items():
+        assert r["wrap"] == "ok", (rank, r)
+        assert r["dtensor"] == 2 and r["grads"] == 2 and r["finite"], (rank, r)
+
+
+def test_ddp_keeps_trainable_non_float8_torchao_weights():
+    # DDP refuses only float8: trainable int8 is flattenable; frozen NF4 skips the broadcast.
+    nf4 = pytest.importorskip("torchao.quantization.quantize_.workflows.nf4.nf4_tensor")
+    int8 = pytest.importorskip("torchao.prototype.quantized_training.int8_mixed_precision")
+    lu, _ = _ddp_helpers()
+    model = torch.nn.Sequential(
+        torch.nn.Linear(256, 256, bias = False), torch.nn.Linear(256, 256, bias = False)
+    )
+    model[0].weight = torch.nn.Parameter(
+        int8.Int8MixedPrecisionTrainingLinearWeight(
+            model[0].weight.detach().clone(), int8.Int8MixedPrecisionTrainingConfig()
+        ),
+        requires_grad = True,
+    )
+    model[1].weight = torch.nn.Parameter(
+        nf4.to_nf4(model[1].weight.detach().clone()), requires_grad = False
+    )
+    assert lu._frozen_tensor_subclass_names_for_ddp(model, refuse_trainable = True) == ["1.weight"]
+    native = _load_native()
+    assert native._float8_params(model) == set()
+
+
+def test_frozen_int8_inference_weights_stay_replicated_and_trainable_ones_refused():
+    # torchao's Int8Tensor (Int8WeightOnlyConfig, the portable INT8 export) stores int8, not float8, but
+    # implements no FSDP2 all-gather extension: fully_shard fails on it, so frozen ones stay replicated as
+    # under #15001, and DDP's broadcast cannot flatten it, so a trainable one is refused up front.
+    Q = pytest.importorskip("torchao.quantization")
+    if not hasattr(Q, "Int8Tensor"):
+        pytest.skip("torchao without Int8Tensor")
+    lin = torch.nn.Linear(64, 64, bias = False)
+    Q.quantize_(lin, Q.Int8WeightOnlyConfig(version = 2))
+    assert type(lin.weight).__name__ == "Int8Tensor"
+    lin.weight.requires_grad_(False)
+    native = _load_native()
+    assert native._float8_params(lin) == {lin.weight}
+    lu, _ = _ddp_helpers()
+    assert lu._frozen_tensor_subclass_names_for_ddp(lin, refuse_trainable = True) == ["weight"]
+    lin.weight.requires_grad_(True)
+    with pytest.raises(NotImplementedError, match = "native FSDP2 cannot shard"):
+        native._float8_params(lin)
+    with pytest.raises(NotImplementedError, match = "DDP cannot train"):
+        lu._frozen_tensor_subclass_names_for_ddp(lin, refuse_trainable = True)

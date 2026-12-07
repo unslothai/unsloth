@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The leading boundary skips family-version digits ("Qwen3-") and MoE active-param
-// notation ("A3B"), so "Qwen3-30B-A3B" reads as 30B total, not 3B active.
+// Leading boundary skips version digits and MoE active params, so "Qwen3-30B-A3B" reads as 30B.
 const PARAM_COUNT_RE = /(?:^|[-_])(\d+(?:\.\d+)?)[Bb](?:[-_]|$)/;
 
 function matchParamCount(id: string): RegExpMatchArray | null {
@@ -22,8 +21,7 @@ export function parseParamCountB(id: string): number | null {
   return Number.isFinite(v) ? v : null;
 }
 
-/** A GGUF repo's parameter count. The Hub reads `gguf.total` from one file of its choosing, which
- *  can be a drafter or vision projector (1.6B on a 120B repo), so a larger name token wins. */
+/** gguf.total may be a drafter or projector (1.6B on a 120B repo); a larger name token wins. */
 export function ggufRepoParams(
   id: string,
   ggufTotal: number | undefined,

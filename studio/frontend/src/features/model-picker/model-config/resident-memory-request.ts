@@ -21,13 +21,13 @@ type ResidentState = Pick<
   | "loadedGpuLayers"
   | "loadedNCpuMoe"
   | "loadedGpuIds"
+  | "loadedSplitRatio"
   | "loadedLlamaExtraArgs"
   | "loadedCpuFallback"
   | "specFallbackReason"
   | "mmprojFallbackReason"
 >;
 
-/** Editable controls can already describe the next load. */
 export function selectResidentEstimateSettings(state: ResidentState) {
   if (
     state.modelLoading ||
@@ -61,6 +61,7 @@ export function selectResidentEstimateSettings(state: ResidentState) {
         : null,
     nCpuMoe: state.loadedNCpuMoe,
     selectedGpuIds: state.loadedGpuIds,
+    tensorSplit: state.loadedSplitRatio,
     llamaExtraArgs: state.loadedLlamaExtraArgs,
   };
 }
@@ -73,6 +74,7 @@ export function resolveResidentEstimateRequest(
   settings: ReturnType<typeof selectResidentEstimateSettings>,
   context: number | null,
   mlx?: {
+    loadIn4bit?: boolean;
     kvQuant: string | null;
     pleOffload?: number | null;
     expertOffload?: number | null;
@@ -91,12 +93,12 @@ export function resolveResidentEstimateRequest(
     ggufVariant: source.ggufVariant,
     hfToken: source.hfToken,
     nativePathToken: source.nativePathToken,
-    // An MLX load records none of the llama.cpp settings the selector requires.
     ...(settings ?? {}),
     nCtx: Math.floor(context),
     ...(mlx
       ? {
           maxSeqLength: Math.floor(context),
+          ...(mlx.loadIn4bit === undefined ? {} : { loadIn4bit: mlx.loadIn4bit }),
           mlxKvQuant: mlx.kvQuant,
           mlxPleOffload: mlx.pleOffload ?? "off",
           mlxExpertOffload: mlx.expertOffload ?? "off",

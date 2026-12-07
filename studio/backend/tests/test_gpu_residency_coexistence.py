@@ -3,6 +3,7 @@
 
 """Tests for core/inference/gpu_residency.py: pricing image and video loads that stay on a GPU beside chat."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -266,7 +267,7 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
             gr.can_load_alongside(arb.VIDEO, None), (False, {"reason": "estimate_unavailable"})
         )
         self.assertEqual(gr.can_load_alongside(arb.VIDEO, {})[1]["reason"], "estimate_unavailable")
-        for device in (DeviceType.MLX, DeviceType.CPU, DeviceType.XPU):
+        for device in (DeviceType.CPU, DeviceType.XPU):
             self.assertEqual(
                 self._check(need, device = device), (False, {"reason": "non_accelerator"})
             )
@@ -364,6 +365,331 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
         ):
             self.assertTrue(self._check(_need({0: 1000}, kind = "video"))[0])
 
+    def _metal(self, need, wired, available, *chat_growth):
+        with (
+            _cuda(DeviceType.MLX),
+            patch.object(gr, "_mlx_chat_unallocated_mib", return_value = sum(chat_growth)),
+            patch(
+                "core.inference.llama_cpp._apple_wired_headroom_bytes",
+                return_value = wired and wired * MIB,
+            ),
+            patch("psutil.virtual_memory", return_value = SimpleNamespace(available = available * MIB)),
+        ):
+            return gr.can_load_alongside(arb.VIDEO, need)
+
+    def test_metal_is_one_pool_at_the_smaller_reading_less_idle_headroom(self):
+        self._resident(arb.DIFFUSION, {0}, _need({0: 9000}, weights = 6000, headroom = 3000))
+        free = 12288 - 3000
+        for w, a in ((20480, 12288), (12288, 20480)):
+            self.assertEqual(self._metal(_need({0: 1}, kind = "image"), w, a)[1]["free_mib"][0], free)
+        self.assertTrue(self._metal(_need({0: free - gr.FIT_MARGIN_MIB}), 20480, 12288)[0])
+        self.assertFalse(self._metal(_need({0: free - gr.FIT_MARGIN_MIB + 1}), 20480, 12288)[0])
+        self.assertEqual(self._metal(_need({0: 1}), None, 12288)[1], {"reason": "probe_error"})
+        self.assertEqual(self._metal(_need({0: 1}), w, a, 2500)[1]["free_mib"], {0: free - 2500})
+        credited = gr.ChatNeed({0: 8192}, credit_mib = 12288)
+        self.assertTrue(self._metal(credited, 6144, 6144, 4096)[0])
+        self.assertFalse(self._metal(gr.ChatNeed({0: 8192}), 6144, 6144, 4096)[0])
+
+    def test_mlx_chat_growth_adds_a_kv_cache_per_row_less_what_each_worker_grew(self):
+        from core.inference import llama_cpp, model_slots, orchestrator
+
+        def orch(growth, rows, pid):
+            entry = {"is_mlx": True, "mlx_growth": growth} if growth else {"is_mlx": growth is None}
+            proc = SimpleNamespace(pid = pid)
+            return SimpleNamespace(models = {"m": entry}, effective_parallel_slots = rows, _proc = proc)
+
+        def total(grown, primary, *kept):
+            slots = [SimpleNamespace(orchestrator = o) for o in kept]
+            with (
+                patch.object(orchestrator, "_inference_backend", primary),
+                patch.object(model_slots, "resident", lambda: slots),
+                patch.object(gr, "mlx_worker_footprint_mib", lambda o: grown.get(o._proc.pid)),
+            ):
+                return gr._mlx_chat_unallocated_mib()
+
+        g = {"mib": 512, "row_mib": 100, "footprint_mib": 2000}
+        self.assertEqual(total({}, orch(g, 4, 7), orch({**g, "mib": 256}, 1, 8)), 1068)
+        self.assertEqual(total({7: 2300}, orch(g, 4, 7), orch(False, 1, 9)), 512)
+        self.assertEqual(total({7: 1900}, orch(g, 4, 7)), 812)
+        self.assertEqual(total({7: 9000}, orch(g, 4, 7)), 0)
+        self.assertEqual(total({}, orch({**g, "slots": 4}, 1, 7)), 812)
+        with patch.object(llama_cpp.LlamaCppBackend, "_darwin_rusage", return_value = (1, 3 * MIB)):
+            self.assertEqual(gr.mlx_worker_footprint_mib(orch(g, 1, 7)), 3)
+        with patch.object(model_slots, "resident", side_effect = RuntimeError):
+            self.assertIsNone(gr._mlx_chat_unallocated_mib())
+        self.assertIsNone(total({}, orch(g, 1, 7), orch(None, 1, 8)))
+
+    def test_a_replaced_mlx_model_credits_its_worker_and_reserved_growth(self):
+        g = {"mib": 512, "row_mib": 100, "footprint_mib": 2000}
+
+        def orch(entry, rows = 2):
+            return SimpleNamespace(
+                models = {"m": entry}, effective_parallel_slots = rows, _proc = SimpleNamespace(pid = 7)
+            )
+
+        with patch.object(gr, "mlx_worker_footprint_mib", lambda o: 2100):
+            self.assertEqual(
+                gr.mlx_replaced_credit_mib(orch({"is_mlx": True, "mlx_growth": g})), 2100 + 512
+            )
+            self.assertEqual(gr.mlx_replaced_credit_mib(orch({"is_mlx": True})), 2100)
+            self.assertEqual(gr.mlx_replaced_credit_mib(orch({"is_mlx": False})), 0)
+
+    def test_more_parallel_rows_beside_media_outgrow_the_admitted_price(self):
+        o = SimpleNamespace(
+            models = {"m": {"is_mlx": True}}, active_model_name = "m", effective_parallel_slots = 2
+        )
+        with (
+            patch.object(gr, "_on_metal", return_value = True),
+            patch.object(gr, "media_held_mib", return_value = {0: 9000}),
+        ):
+            self.assertTrue(gr.mlx_slots_outgrow_price(o, 4))
+            self.assertFalse(gr.mlx_slots_outgrow_price(o, 2))
+            with patch.object(gr, "media_held_mib", return_value = {}):
+                self.assertFalse(gr.mlx_slots_outgrow_price(o, 4))
+        with patch.object(gr, "_on_metal", return_value = False):
+            self.assertFalse(gr.mlx_slots_outgrow_price(o, 4))
+
+
+GIB = 1024 * MIB
+
+
+def _amdgpu_card(root: Path, card: int, slot: str, vram, gtt):
+    device = root / "class" / "drm" / f"card{card}" / "device"
+    device.mkdir(parents = True)
+    (device / "vendor").write_text("0x1002\n")
+    (device / "uevent").write_text(f"DRIVER=amdgpu\nPCI_SLOT_NAME={slot}\n")
+    for pool, (total, used) in (("vram", vram), ("gtt", gtt)):
+        (device / f"mem_info_{pool}_total").write_text(f"{total}\n")
+        (device / f"mem_info_{pool}_used").write_text(f"{used}\n")
+
+
+class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
+    SLOT = "0000:c5:00.0"
+
+    def setUp(self):
+        super().setUp()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.available_mib = 100 * 1024
+
+    def _card(
+        self,
+        vram = (1 * GIB, 0),
+        gtt = (112 * GIB, 0),
+    ):
+        _amdgpu_card(self.root, 1, self.SLOT, vram, gtt)
+        self.hip_memory = (gtt[0] - gtt[1], gtt[0])
+
+    def _check(
+        self,
+        need,
+        owner = arb.DIFFUSION,
+        *,
+        apus = (0,),
+        row = None,
+        pci = None,
+        integrated = True,
+    ):
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        row = row or {"index": 0, "vram_total_gb": 1.0, "vram_used_gb": 0.5, "unified_memory": True}
+        util = {"backend": "rocm", "index_kind": "physical", "devices": [row]}
+        with (
+            _cuda(),
+            patch("utils.hardware.get_visible_gpu_utilization", return_value = util),
+            patch(
+                "torch.cuda.get_device_properties",
+                return_value = SimpleNamespace(is_integrated = integrated),
+            ),
+            patch("core.inference.diffusion_memory._torch_is_rocm", return_value = True),
+            patch(
+                "utils.hardware.trusted_mem_get_info",
+                return_value = getattr(self, "hip_memory", None),
+            ),
+            patch.object(gr, "_SYSFS_ROOT", str(self.root), create = True),
+            patch.object(gr, "_linux_rocm_apu_ids", return_value = set(apus), create = True),
+            patch(
+                "utils.hardware.hardware._rocm_kfd_gpu_pci_ids",
+                return_value = [self.SLOT] if pci is None else pci,
+            ),
+            patch.object(
+                LlamaCppBackend,
+                "_available_system_memory_mib",
+                staticmethod(lambda: self.available_mib),
+            ),
+        ):
+            return gr.can_load_alongside(owner, need)
+
+    def test_an_apu_beside_a_resident_chat_model_is_priced_as_one_pool(self):
+        self._card(vram = (1 * GIB, 512 * MIB), gtt = (112 * GIB, 18 * GIB))
+        fits, info = self._check(_need({0: 20 * 1024}, 18 * 1024, 2 * 1024, kind = "image"))
+        self.assertTrue(fits)
+        self.assertEqual(info["free_mib"], {0: 512 + 94 * 1024})
+
+    def test_gtt_is_capped_at_available_ram_and_the_carve_out_is_not(self):
+        self._card(vram = (1 * GIB, 0), gtt = (112 * GIB, 0))
+        self.available_mib = 10 * 1024
+        _, info = self._check(_need({0: 1}))
+        self.assertEqual(info["free_mib"], {0: 1024 + 10 * 1024})
+        fits, info = self._check(_need({0: 11 * 1024 - gr.FIT_MARGIN_MIB + 1}, kind = "other"))
+        self.assertFalse(fits)
+        self.assertEqual((info["reason"], info["short_mib"]), ("short", {0: 1}))
+
+    def test_a_full_pool_is_short_with_numbers(self):
+        self._card(gtt = (112 * GIB, 110 * GIB))
+        fits, info = self._check(_need({0: 4096}, kind = "other"))
+        self.assertFalse(fits)
+        self.assertEqual(info["reason"], "short")
+        self.assertEqual(info["free_mib"], {0: 1024 + 2 * 1024})
+
+    def test_idle_headroom_of_other_residents_is_still_subtracted(self):
+        self._card()
+        self._resident(arb.VIDEO, {0}, _need({0: 5000}, weights = 3000, headroom = 2000))
+        _, info = self._check(_need({0: 1}, kind = "other"))
+        self.assertEqual(info["free_mib"], {0: 1024 + 100 * 1024 - 2000})
+
+    def test_the_apu_reading_wins_over_whatever_the_telemetry_row_says(self):
+        self._card()
+        row = {"index": 0, "vram_total_gb": 113.0, "vram_used_gb": 112.0}
+        _, info = self._check(_need({0: 1}), row = row)
+        self.assertEqual(info["free_mib"], {0: 1024 + 100 * 1024})
+
+    def test_media_admission_leaves_the_unified_planner_reserve(self):
+        from core.inference import diffusion_memory
+
+        self._card(gtt = (112 * GIB, 64 * GIB))
+        self.available_mib = 48 * 1024
+        weights, headroom = 45 * 1024, 2 * 1024
+        for kind, owner in (("image", arb.DIFFUSION), ("video", arb.VIDEO)):
+            need = _need({0: weights + headroom}, weights, headroom, kind = kind)
+            with (
+                self.subTest(kind = kind),
+                _parent_ids((0,)),
+                patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+            ):
+                fits, info = self._check(need, owner)
+                self.assertFalse(fits, info)
+                self.assertEqual(info["reason"], "short")
+                self.assertEqual(
+                    info["short_mib"][0], int(112 * 1024 * 0.20) + weights + 2048 - 48 * 1024
+                )
+
+    def test_hip_budget_uses_its_own_scope(self):
+        from core.inference import diffusion_memory
+
+        self._card(vram = (GIB, GIB // 2), gtt = (64 * GIB, 29 * GIB))
+        self.available_mib = 48 * 1024
+        with (
+            patch.object(diffusion_memory.sys, "platform", "linux"),
+            patch.object(diffusion_memory, "_torch_is_rocm", return_value = True),
+            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+        ):
+            fits, info = self._check(_need({0: 29 * 1024}, 25 * 1024, 4 * 1024, kind = "image"))
+        self.assertTrue(fits, info)
+
+    def test_unreadable_readings_keep_the_default_deny(self):
+        denied = (False, {"reason": "unified_memory", "gpu": 0})
+        self.assertEqual(self._check(_need({0: 1})), denied)
+        self._card()
+        self.assertEqual(self._check(_need({0: 1}), pci = []), denied)
+        self.available_mib = None
+        self.assertEqual(self._check(_need({0: 1})), denied)
+        self.available_mib = 100 * 1024
+        (self.root / "class/drm/card1/device/mem_info_gtt_used").unlink()
+        self.assertEqual(self._check(_need({0: 1})), denied)
+
+    def test_a_discrete_amd_card_keeps_its_vram_row(self):
+        self._card()
+        row = {"index": 0, "vram_total_gb": 24.0, "vram_used_gb": 4.0}
+        _, info = self._check(_need({0: 1}), apus = (), row = row)
+        self.assertEqual(info["free_mib"], {0: 20 * 1024})
+
+    def test_unavailable_apu_sysfs_keeps_usable_driver_telemetry(self):
+        row = {"index": 0, "vram_total_gb": 100.0, "vram_used_gb": 17.0}
+        fits, info = self._check(_need({0: 5 * 1024}), row = row)
+        self.assertTrue(fits, info)
+        self.assertEqual(info["free_mib"], {0: 83 * 1024})
+
+    def test_image_uses_the_runtime_placement_when_hip_reports_discrete(self):
+        self._card(gtt = (64 * GIB, 16 * GIB))
+        fits, info = self._check(
+            _need({0: 39 * 1024}, 31 * 1024, 8 * 1024, kind = "image"), integrated = False
+        )
+        self.assertFalse(fits, info)
+        self.assertEqual(info["reason"], "would_stream")
+
+    def test_shared_headroom_does_not_shrink_the_hip_reserve(self):
+        from core.inference import diffusion_memory
+
+        self._card(gtt = (64 * GIB, 16 * GIB))
+        self.available_mib = 60 * 1024
+        self._resident(arb.VIDEO, {0}, _need({0: 8192}, 4096, 4096))
+        with (
+            patch.object(diffusion_memory.sys, "platform", "linux"),
+            patch.object(gr, "idle_cache_credit_mib", return_value = 0),
+            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+        ):
+            fits, info = self._check(_need({0: 37 * 1024}, 35 * 1024, 2 * 1024, kind = "image"))
+        self.assertFalse(fits, info)
+        self.assertEqual(info["free_mib"], {0: 44 * 1024 - int(64 * 1024 * 0.20)})
+
+    def test_shortfall_for_eviction_includes_the_hip_reserve(self):
+        from core.inference import diffusion_memory
+
+        self._card(gtt = (112 * GIB, 66 * GIB))
+        self.available_mib = 50 * 1024
+        self._resident(arb.VIDEO, {0}, _need({0: 20 * 1024}, 16 * 1024, 4 * 1024))
+        with (
+            patch.object(gr, "idle_cache_credit_mib", return_value = 0),
+            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+        ):
+            fits, info = self._check(_need({0: 43 * 1024}, 39 * 1024, 4 * 1024, kind = "image"))
+        self.assertFalse(fits, info)
+        self.assertGreater(info["short_mib"][0], 20 * 1024)
+
+    def test_replacing_a_resident_does_not_inflate_the_hip_reserve(self):
+        from core.inference import diffusion_memory
+
+        self._card(gtt = (64 * GIB, 34 * GIB))
+        self.available_mib = 50 * 1024
+        self._resident(arb.DIFFUSION, {0}, _need({0: 22 * 1024}, 20 * 1024, 2 * 1024, kind = "image"))
+        with (
+            patch.object(diffusion_memory.sys, "platform", "linux"),
+            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+        ):
+            fits, info = self._check(_need({0: 42 * 1024}, 40 * 1024, 2 * 1024, kind = "image"))
+        self.assertTrue(fits, info)
+
+    def test_off_linux_no_device_is_an_apu_here(self):
+        with patch.object(gr.sys, "platform", "win32"):
+            self.assertEqual(gr._linux_rocm_apu_ids(), set())
+
+    def test_stacked_rocm_masks_do_not_guess_a_physical_apu(self):
+        from core.inference.llama_cpp import LlamaCppBackend
+        with (
+            patch.object(gr.sys, "platform", "linux"),
+            patch.dict(os.environ, {"ROCR_VISIBLE_DEVICES": "1", "HIP_VISIBLE_DEVICES": "0"}),
+            patch.object(
+                LlamaCppBackend, "_rocm_unified_memory_gpu_ids", return_value = {0}
+            ) as classify,
+        ):
+            self.assertEqual(gr._linux_rocm_apu_ids(), set())
+        classify.assert_not_called()
+
+    def test_repeated_rocm_mask_ids_do_not_select_an_apu_row(self):
+        from core.inference.llama_cpp import LlamaCppBackend
+        with (
+            patch.object(gr.sys, "platform", "linux"),
+            patch.dict(os.environ, {"HIP_VISIBLE_DEVICES": "1,1,0"}, clear = True),
+            patch.object(LlamaCppBackend, "_active_gpu_visibility_mask", return_value = "1,1,0"),
+            patch.object(
+                LlamaCppBackend, "_rocm_unified_memory_gpu_ids", return_value = {1}
+            ) as classify,
+        ):
+            self.assertEqual(gr._linux_rocm_apu_ids(), set())
+        classify.assert_not_called()
+
 
 class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
     def setUp(self):
@@ -429,6 +755,68 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         need = self._need()
         self.assertIsNotNone(need)
         self.assertGreaterEqual(need.weights_mib, 20000)
+
+    def test_a_base_without_its_transformer_adds_the_cached_prequant_file_at_its_own_size(self):
+        (self.root / "scheduler").mkdir()
+        (self.root / "scheduler" / "scheduler_config.json").write_text("{}")
+        (self.root / "tokenizer").mkdir()
+        (self.root / "tokenizer" / "tokenizer_config.json").write_text("{}")
+        (self.root / "tokenizer" / "tokenizer.json").write_text("{}")
+        (self.root / "text_encoder").mkdir()
+        (self.root / "text_encoder" / "config.json").write_text("{}")
+        _sparse(self.root / "text_encoder" / "model.safetensors", 8000)
+        self.assertIsNone(self._need())
+        quant = Path(self._tmp.name) / "z-int8"
+        _sparse(quant / "transformer_int8.pt", 6000)
+        # An older checkpoint beside its successor: the loader reads one.
+        _sparse(quant / "transformer_int8.safetensors", 5000)
+        source = SimpleNamespace(
+            kind = "repo",
+            location = str(quant),
+            candidate_filenames = ("transformer_int8.safetensors", "transformer_int8.pt"),
+        )
+        fam = SimpleNamespace(name = "z-image", prequant_repos = (("int8", str(quant)),))
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_prequant.resolve_prequant_source",
+                return_value = source,
+            ),
+            patch(
+                "core.inference.diffusion_auto_policy._base_key",
+                return_value = "tongyi-mai/z-image-turbo",
+            ),
+        ):
+            need = self._need()
+        self.assertIsNotNone(need)
+        # The fp32 base's halving applies to base files only, never to the int8 checkpoint.
+        self.assertGreaterEqual(need.weights_mib, 6000 + 8000)
+        self.assertLess(need.weights_mib, 6000 + 5000 + 8000)
+
+    def test_a_flux3_pipeline_is_checked_against_its_modular_manifest(self):
+        from core.inference.diffusion_flux3 import (
+            FLUX3_COMPONENT_FOLDERS,
+            FLUX3_FAMILY_NAMES,
+            FLUX3_INDEX,
+        )
+
+        seen = []
+
+        def complete(root, name, **kw):
+            seen.append((name, kw.get("fixed_component_folders")))
+            return False
+
+        fam = SimpleNamespace(name = next(iter(FLUX3_FAMILY_NAMES)), prequant_repos = ())
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_families.local_pipeline_components_are_complete",
+                side_effect = complete,
+            ),
+        ):
+            self._need()
+        self.assertTrue(seen)
+        self.assertTrue(all(entry == (FLUX3_INDEX, FLUX3_COMPONENT_FOLDERS) for entry in seen))
 
 
 class TestFailedLoadPrice(_ArbiterResetMixin, unittest.TestCase):
@@ -689,8 +1077,7 @@ if __name__ == "__main__":
 
 
 def test_single_file_image_need_reads_fp8_from_the_header(tmp_path, monkeypatch):
-    """The residency estimate prices a single file like the load planner: a plain fp8 file named without 'fp8'
-    widens ~2x, a bf16 file named 'fp8' does not."""
+    """Residency reads fp8 from the header, not the name: bf16 named 'fp8' does not widen."""
     import types
 
     import torch
@@ -731,3 +1118,54 @@ def test_single_file_image_need_reads_fp8_from_the_header(tmp_path, monkeypatch)
     save_file({"blocks.0.weight": torch.zeros(1024, 2048, dtype = torch.bfloat16)}, str(dense))
     # Both files are 4 MiB on disk: only the one that stores fp8 widens on load.
     assert need(plain) > need(dense)
+
+
+def test_an_mlx_routed_image_load_is_priced_from_its_quantization_plan(monkeypatch):
+    import types
+
+    import core.inference.diffusion_engine_router as router
+    import core.inference.diffusion_families as dfam
+    import core.inference.gpu_residency as gr
+    import core.inference.mlx_diffusion_backend as mdb
+    from core.inference.sd_cpp_engine import ENGINE_MLX
+
+    picks = []
+    monkeypatch.setattr(
+        dfam, "detect_family_for_pick", lambda *a, **k: types.SimpleNamespace(name = "z")
+    )
+    monkeypatch.setattr(dfam, "resolve_base_repo", lambda f, b: b)
+    monkeypatch.setattr(
+        router, "predict_engine", lambda *a, **k: picks.append(k["engine"]) or ENGINE_MLX
+    )
+    monkeypatch.setattr(gr, "_cached_pick", lambda repo, name: "/m.gguf")
+    fetched = []
+    monkeypatch.setattr(
+        mdb, "fetch_base_snapshot", lambda base, *a, **k: fetched.append(base) or "/base"
+    )
+    monkeypatch.setattr(
+        mdb,
+        "resolve_variant_base",
+        lambda repo, f, tok, name, *, fallback, local_files_only: "org/variant",
+    )
+    monkeypatch.setattr(
+        mdb, "get_mlx_diffusion_backend", lambda: types.SimpleNamespace(_rt = lambda: None)
+    )
+    monkeypatch.setattr(mdb, "decode_headroom_bytes", lambda rt: 3 * MIB + 1)
+    plan = types.SimpleNamespace(source = "plan", planned_bytes = 4099 * MIB + 1)
+    monkeypatch.setattr(mdb, "plan_for_load", lambda *a, **k: plan)
+    request = types.SimpleNamespace(
+        model_path = "org/z",
+        gguf_filename = "z.gguf",
+        text_encoder_file = None,
+        vae_file = None,
+        model_kind = "gguf",
+        family_override = None,
+        base_repo = "org/base",
+        engine = "auto",
+    )
+    assert gr._image_need(request, 0) == (4096, 4)
+    assert picks == ["auto"] and fetched == ["org/base"]
+    request.base_repo = None
+    assert gr._image_need(request, 0) == (4096, 4) and fetched[-1] == "org/variant"
+    plan.source = "ram_rule"
+    assert gr._image_need(request, 0) is None

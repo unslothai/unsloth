@@ -14,7 +14,6 @@ type TaskbarProgress = {
   progress?: number;
 };
 
-/** What the taskbar (Windows) or dock (macOS) icon shows for a training state. */
 export function taskbarProgressFor(
   state: Pick<
     TrainingRuntimeState,
@@ -22,13 +21,12 @@ export function taskbarProgressFor(
   >,
 ): TaskbarProgress {
   if (state.phase === "error") {
-    // Full, so the red bar still shows when a run fails before its first step.
+    // Full so the red bar shows even when a run fails before its first step.
     return { status: "Error", progress: 100 };
   }
   if (state.phase === "training" && state.progressPercent > 0) {
     return { status: "Normal", progress: Math.round(state.progressPercent) };
   }
-  // Downloading, loading, and finalizing after the last step have no percent to show.
   if (isTrainingRunActive(state)) {
     return { status: "Indeterminate" };
   }
@@ -46,14 +44,13 @@ function setTaskbarProgress({ status, progress }: TaskbarProgress): void {
     .catch(() => {});
 }
 
-/** Mirrors training progress onto the app icon. Desktop only; call once at the app root. */
 export function useTrainingTaskbarProgress() {
   useEffect(() => {
     if (!isTauri) return;
     let shown = "";
     const publish = (state: TrainingRuntimeState) => {
       const next = taskbarProgressFor(state);
-      // Progress events arrive many times a second; only cross IPC when the icon changes.
+      // Progress events arrive many times a second: skip IPC when unchanged.
       const key = `${next.status}:${next.progress ?? ""}`;
       if (key === shown) return;
       shown = key;

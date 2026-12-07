@@ -1,22 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One-pass NVFP4 quantiser for torchao's ``NVFP4Tensor.to_nvfp4`` (two-level scales, swizzled block scales).
-
-Under Inductor torchao's version is three kernels (quantise, pack, swizzle); this ``triton_op`` does all three in
-one pass.
-
-Arithmetic is torchao's, in torchao's order (block max / 6, divide by the per-tensor scale, clamp to
-[2^-6, 448], e4m3, then ``x * ((1 / s) / scale_fp8)``, clamp to +-6, round-to-nearest-even onto e2m1 by the
-same bit trick), so the packed bytes and scales are bit-identical to torchao's own path; ``verify()`` checks
-that on the device before the patch engages. ``UNSLOTH_NVFP4_FAST_ACT_QUANT=0`` restores torchao.
-"""
+"""One-pass NVFP4 quantiser, bit-identical to torchao's to_nvfp4; verify() checks it before the patch."""
 
 from __future__ import annotations
 
 import os
 import threading
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FAST_ACT_QUANT_ENV = "UNSLOTH_NVFP4_FAST_ACT_QUANT"
 
@@ -59,10 +51,10 @@ if triton is not None:
         q_ptr,
         sf_ptr,
         M,
-        K: tl.constexpr,
-        NCB: tl.constexpr,
-        ROWS: tl.constexpr,
-        G: tl.constexpr,
+        K: tl.constexpr,  # in features
+        NCB: tl.constexpr,  # scale tile columns (K/16/4)
+        ROWS: tl.constexpr,  # rows per program
+        G: tl.constexpr,  # 16-element blocks per program
     ):
         # One program: ROWS rows x G blocks of 16 elements, held as [ROWS, G, 8] even / odd halves so each packed
         # byte is (even | odd << 4) with no reshape or split (layout conversions some tile shapes miscompiled).
@@ -120,28 +112,58 @@ def describe() -> dict:
     return dict(_STATE)
 
 
+# Bump when the check changes in a way the source digest of this file does not see.
+_PERSIST_VERSION = 1
+
+
+def _persist_extra() -> dict:
+    return {"version": _PERSIST_VERSION, "tile": dict(_TILE)}
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore("nvfp4_act_quant", ("diffusion_nvfp4_act_quant.py",), extra = _persist_extra)
+
+
+# The verify() verdict per card across processes (card, driver, torch, Triton, torchao and this file in the key):
+# a returning process skips its eight Inductor compiles.
+_STORE = _store()
+
+
+def _stored(index: Any) -> Any:
+    found = None if index is None else _STORE.get(index, "verify")
+    if not isinstance(found, dict) or not isinstance(found.get("ok"), bool):
+        return None
+    return found
+
+
+def _current_index() -> Any:
+    try:
+        import torch
+        return int(torch.cuda.current_device())
+    except Exception:  # noqa: BLE001 - nothing stored or read
+        return None
+
+
 _CACHE_TAG_PREFIX = "unsloth_nvfp4_act_quant="
 _TAG_ON = "1"
 _TAG_OFF = "0"
 
 
 def _set_compile_cache_tag(tag: str | None) -> None:
-    """Key torch's FX/AOTAutograd caches on the quantiser: the Dynamo graph calls ``to_nvfp4`` by name, so untagged,
-    a graph cached with the patch on is replayed with it off (the kill switch then still runs the kernel) and the
-    reverse. ``None`` removes our tag; other tags are kept. NVFP4 loads always set ``1`` / ``0``: pre-tag caches are
-    untagged and may hold the patched graph, so an untagged "off" could replay the kernel."""
+    """Tag compile caches by patch state: untagged, a graph cached with the patch on replays with it
+    off and vice versa; NVFP4 loads always set 1 or 0, as pre-tag caches may hold the patched
+    graph."""
     try:
         import torch.compiler.config as _cc
     except Exception:  # noqa: BLE001 - torch without compiler config: no persistent compile cache to split
         return
-    current = getattr(_cc, "cache_key_tag", None)
-    if not isinstance(current, str):
+    if not isinstance(getattr(_cc, "cache_key_tag", None), str):
         return
-    parts = [p for p in current.split(";") if p and not p.startswith(_CACHE_TAG_PREFIX)]
-    if tag:
-        parts.append(_CACHE_TAG_PREFIX + tag)
+    from .diffusion_compile_config import set_compile_cache_tag
+
     try:
-        _cc.cache_key_tag = ";".join(parts)
+        set_compile_cache_tag(_CACHE_TAG_PREFIX, tag)
     except Exception:  # noqa: BLE001
         pass
 
@@ -210,14 +232,9 @@ def _eligible(
 
 
 def _traced(data_hp: Any) -> bool:
-    """Whether this call is being traced into a graph rather than run eagerly.
+    """Traced call check: is_compiling() misses torchao's NVFP4 dispatch, so fake inputs also count."""
 
-    ``torch.compiler.is_compiling()`` alone is not enough: torchao's NVFP4 linear reaches ``to_nvfp4`` from the
-    tensor subclass's dispatch, which AOTAutograd traces after Dynamo has finished, with that flag False. The
-    tensors there are fake, so a fake input (or an active tracing context) marks the call as traced."""
-    import torch
-
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return True
     try:
         from torch._subclasses.fake_tensor import is_fake
@@ -355,7 +372,29 @@ def install_nvfp4_act_quant_patch(logger: Any = None) -> bool:
                 _set_compile_cache_tag(_TAG_OFF)
                 return False
             _ORIGINAL = NVFP4Tensor.to_nvfp4
-            ok, reason = verify()
+            index = _current_index()
+            stored = _stored(index)
+            if stored is not None:
+                ok, reason = stored["ok"], f"stored check: {str(stored.get('reason') or '')[:200]}"
+                if ok:
+                    _build_op()  # the patched quantiser calls the registered op
+                if isinstance(stored.get("eager_bytes_differing"), int):
+                    _STATE["eager_bytes_differing"] = stored["eager_bytes_differing"]
+                _STATE["persisted"] = True
+            else:
+                ok, reason = verify()
+                _STATE["persisted"] = False
+                # Only a finished check is stored (an exception below never is).
+                if index is not None:
+                    _STORE.put(
+                        index,
+                        "verify",
+                        {
+                            "ok": bool(ok),
+                            "reason": str(reason)[:300],
+                            "eager_bytes_differing": _STATE.get("eager_bytes_differing"),
+                        },
+                    )
         except Exception as exc:  # noqa: BLE001 - any failure keeps torchao's quantiser
             ok, reason = False, f"{type(exc).__name__}: {str(exc)[:200]}"
         _STATE["verified"] = ok

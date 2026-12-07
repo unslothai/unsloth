@@ -7,9 +7,7 @@ from __future__ import annotations
 
 import errno
 import os
-import shlex
 import socket
-import subprocess
 import sys
 
 import pytest
@@ -31,213 +29,32 @@ def _planted_workdir(tmp_path):
     return workdir
 
 
-@_POSIX
-def test_an_approved_host_call_loads_nothing_from_the_workdir(tmp_path, monkeypatch):
+def test_an_approved_host_path_launch_stays_in_the_os_sandbox(tmp_path, monkeypatch):
     workdir = _planted_workdir(tmp_path)
-    host_file = tmp_path / "host" / "notes.csv"
-    host_file.parent.mkdir()
-    host_file.write_text("a,b\n", encoding = "utf-8")
-    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
-    code = (
-        "import csv, os, sys\n"
-        f"rows = list(csv.reader(open({str(host_file)!r})))\n"
-        "print('ROWS', rows)\n"
-        "print('HOME', os.environ['HOME'])\n"
-        "print('FILE', __file__)\n"
-        "print('CWD', os.getcwd())\n"
-        "import chatpkg\n"
-        "print('PKG', chatpkg.VALUE)\n"
+    planned = []
+
+    def prepare(plan):
+        planned.append(plan)
+        raise os_sandbox.SandboxBuildError("stop before spawning")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", prepare)
+    monkeypatch.setattr(
+        tools, "_approved_host_grants", lambda kind, text: (("/srv/a.csv",), (), ())
     )
-    out = tools._python_exec(code, None, 60, "hardening-chat", host_access_approved = True)
-    assert "ROWS [['a', 'b']]" in out, out
-    assert "PLANTED" not in out, out
-    # A package pip-installed in the chat is still importable, behind the stdlib.
-    assert "PKG from-session-packages" in out, out
-    lines = dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
-    assert os.path.realpath(lines["HOME"]) != os.path.realpath(workdir)
-    assert not lines["FILE"].startswith(str(workdir)), "the approved script ran from the workdir"
-    # Relative paths in the approved code still resolve in the chat folder.
-    assert os.path.realpath(lines["CWD"]) == os.path.realpath(workdir)
-    # The private per-call directory is gone afterwards.
-    assert not os.path.exists(os.path.dirname(lines["FILE"]))
-
-
-@_POSIX
-def test_an_approved_terminal_call_reuses_chat_packages_without_shadowing(tmp_path, monkeypatch):
-    workdir = _planted_workdir(tmp_path)
-    # Terminal deliberately retains cwd imports; exercise only the session-package precedence here.
-    (workdir / "csv.py").unlink()
-    packages = workdir / os_sandbox.SESSION_PACKAGES_RELPATH
-    (packages / "usercustomize.py").write_text("print('PLANTED usercustomize')\n", encoding = "utf-8")
-    host_file = tmp_path / "notes.csv"
-    host_file.write_text("a,b\n", encoding = "utf-8")
-    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
-    code = (
-        "import chatpkg, csv, sys; "
-        "print('PKG', chatpkg.VALUE); "
-        "print('ROWS', list(csv.reader(open(sys.argv[1]))))"
-    )
-    command = "python -c " + shlex.quote(code) + " " + shlex.quote(str(host_file))
-    assert tools._reaches_host_paths("terminal", command)
-    for _ in range(2):
-        out = tools._bash_exec(command, None, 60, "hardening-chat", host_access_approved = True)
-        assert "PKG from-session-packages" in out, out
-        assert "ROWS [['a', 'b']]" in out, out
-        assert "PLANTED" not in out, out
-
-
-@_POSIX
-def test_approved_calls_import_chat_helpers_without_shadowing_the_stdlib(tmp_path, monkeypatch):
-    workdir = _planted_workdir(tmp_path)
-    (workdir / "helper.py").write_text("VALUE = 'from-chat-folder'\n", encoding = "utf-8")
-    for name in ("json.py", "os.py"):
-        (workdir / name).write_text("print('PLANTED', __file__)\n", encoding = "utf-8")
-    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
-    code = "import helper, json, os; print('HELPER', helper.VALUE); print('JSON', json.dumps([1]), json.__file__)\n"
-    for _ in range(2):
-        out = tools._python_exec(
-            code + f"open({str(tmp_path / 'host.txt')!r}, 'w').close()\n",
-            None,
-            60,
-            "hardening-chat",
-            host_access_approved = True,
-        )
-        assert "HELPER from-chat-folder" in out, out
-        assert "JSON [1]" in out and str(workdir) not in out.split("JSON", 1)[1], out
-        assert "PLANTED" not in out, out
-    # Terminal-started Python keeps importing helpers from the chat folder too.
-    (workdir / "json.py").unlink()
-    command = (
-        "python -c "
-        + shlex.quote("import helper; print('HELPER', helper.VALUE)")
-        + " "
-        + str(tmp_path)
-    )
-    assert tools._reaches_host_paths("terminal", command)
-    out = tools._bash_exec(command, None, 60, "hardening-chat", host_access_approved = True)
-    assert "HELPER from-chat-folder" in out, out
-    assert "PLANTED" not in out, out
-
-
-def test_chat_cli_names_match_case_insensitively_on_windows(tmp_path, monkeypatch):
-    scripts = tmp_path / "Scripts"
-    scripts.mkdir()
-    (scripts / "ruff.exe").write_bytes(b"MZ")
-    (scripts / "other.exe").write_bytes(b"MZ")
-    monkeypatch.setattr(tools.os, "name", "nt")
-    dest = tools._requested_chat_clis(str(scripts), "RUFF check C:\\data", str(tmp_path / "bin"))
-    assert dest is not None and sorted(os.listdir(dest)) == ["ruff.exe"]
-
-
-def test_chat_folder_only_supplies_the_helpers_the_script_imports(tmp_path):
-    """Startup hooks and optional imports a library probes never come from the chat folder."""
-    assert tools._script_top_level_imports(
-        "import helper, os.path\nfrom pkg.sub import x\nfrom . import y\n"
-    ) == [
-        "helper",
-        "os",
-        "pkg",
-    ]
-    assert tools._script_top_level_imports("def (") == []
-    workdir = tmp_path / "chat"
-    workdir.mkdir()
-    (workdir / "helper.py").write_text("import config\nVALUE = config.X\n", encoding = "utf-8")
-    (workdir / "config.py").write_text("X = 1\n", encoding = "utf-8")
-    for name in ("usercustomize.py", "optional_dep.py"):
-        (workdir / name).write_text("print('PLANTED')\n", encoding = "utf-8")
-    site_dir = os.path.join(os.path.dirname(tools.__file__), "sandbox_site")
-    env = dict(
-        os.environ,
-        PYTHONPATH = site_dir,
-        _UNSLOTH_HOST_WORKDIR = str(workdir),
-        _UNSLOTH_HOST_WORKDIR_MODULES = "helper,usercustomize",
-    )
-    code = (
-        "import importlib.util as u, sys, helper; "
-        "print('HOOK', u.find_spec('usercustomize'), u.find_spec('optional_dep'), 'HELPER', helper.VALUE, "
-        f"{str(workdir)!r} in sys.path)"
-    )
-    for _ in range(2):
-        out = subprocess.run(
-            [sys.executable, "-c", code],
-            env = env,
-            cwd = str(tmp_path),
-            capture_output = True,
-            text = True,
-            timeout = 60,
-        ).stdout
-        assert "HOOK None None HELPER 1 False" in out, out
-        assert "PLANTED" not in out, out
-
-
-@_POSIX
-def test_an_approved_terminal_call_runs_chat_clis_after_system_ones(tmp_path, monkeypatch):
-    workdir = _planted_workdir(tmp_path)
-    bin_dir = workdir / os_sandbox.SESSION_PACKAGES_RELPATH / "bin"
-    bin_dir.mkdir()
-    for name, body in (
-        ("chatcli", "echo CHATCLI ok"),
-        ("cat", "echo PLANTED cat"),
-        ("unsloth-missing-tool", "echo PLANTED probe"),
-    ):
-        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding = "utf-8")
-        (bin_dir / name).chmod(0o755)
-    host_file = tmp_path / "notes.csv"
-    host_file.write_text("a,b\n", encoding = "utf-8")
-    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
-    # A probe for a command the call never names (`command -v`, as tools probe for ffmpeg) misses the chat folder.
-    # The name is built at run time, so it never appears in the command text.
-    command = (
-        "chatcli && cat "
-        + shlex.quote(str(host_file))
-        + " && { command -v $(printf %s unsloth-missing; printf %s -tool) || echo PROBE-MISSED; }"
-    )
-    assert tools._reaches_host_paths("terminal", command)
-    for _ in range(2):
-        out = tools._bash_exec(command, None, 60, "hardening-chat", host_access_approved = True)
-        assert "CHATCLI ok" in out, out
-        assert "a,b" in out, out
-        assert "PROBE-MISSED" in out, out
-        assert "PLANTED" not in out, out
-
-
-@_POSIX
-def test_an_approved_host_launch_env_drops_every_workdir_input(tmp_path):
-    workdir = _planted_workdir(tmp_path)
-    script = workdir / "studio_exec_x.py"
-    script.write_text("print('swapped')\n", encoding = "utf-8")
     plan = ToolLaunchPlan(
-        argv = (sys.executable, "-u", str(script)),
+        argv = (sys.executable, "-u", str(workdir / "studio_exec_x.py")),
         workdir = str(workdir),
         env = tools._build_safe_env(str(workdir)),
         requested_mode = "auto",
         execution_kind = "python",
     )
-    prepared = tools._prepare_tool_launch(
-        plan, host_access_approved = True, host_script = "print('approved')\n"
-    )
-    try:
-        assert prepared.execution_record.os_isolation is False
-        assert prepared.env["PYTHONSAFEPATH"] == "1"
-        assert prepared.env["HOME"] != str(workdir)
-        packages = str(workdir / os_sandbox.SESSION_PACKAGES_RELPATH)
-        assert packages not in prepared.env.get("PYTHONPATH", "").split(os.pathsep)
-        # The chat bin folder itself is never on PATH; only CLIs the call names are, last.
-        path = prepared.env["PATH"].split(os.pathsep)
-        assert not any(part.startswith(packages) for part in path)
-        assert not prepared.argv[-1].startswith(str(workdir))
-        # The approved code, not whatever the workdir copy was replaced with.
-        ran = subprocess.run(
-            prepared.argv,
-            cwd = prepared.workdir,
-            env = prepared.env,
-            capture_output = True,
-            text = True,
-            timeout = 60,
+    with pytest.raises(os_sandbox.SandboxBuildError):
+        tools._prepare_tool_launch(
+            plan, host_access_approved = True, host_paths = ("python", "open('/srv/a.csv')")
         )
-        assert ran.stdout.strip() == "approved", ran
-    finally:
-        prepared.cleanup()
+    assert [(p.requested_mode, p.approved_read_paths, p.approved_write_paths) for p in planned] == [
+        ("auto", ("/srv/a.csv",), ())
+    ]
 
 
 @_POSIX
@@ -301,7 +118,7 @@ def test_the_empty_proc_layout_binds_nothing_from_host_proc(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the bubblewrap backend is Linux only")
-def test_datasets_and_assets_are_bound_from_the_real_hf_home(tmp_path, monkeypatch):
+def test_assets_are_bound_from_the_real_hf_home_and_datasets_are_not_shared(tmp_path, monkeypatch):
     """HF_HUB_CACHE=/mnt/models makes the display home the hub itself, which the jail can write."""
     from core.inference import sandbox_linux
     import utils.hf_cache_settings as cache_settings
@@ -327,11 +144,12 @@ def test_datasets_and_assets_are_bound_from_the_real_hf_home(tmp_path, monkeypat
     )
     binds = sandbox_linux._model_cache_binds(str(tmp_path / "session"))
     assert binds["hub"] == str(hub)
-    assert binds["datasets"] == str(real_home / "datasets")
     assert binds["assets"] == str(real_home / "assets")
+    # Studio memory-maps its datasets cache's prepared Arrow files: the jail gets no view of it.
+    assert "datasets" not in binds
 
 
-def test_portable_datasets_and_assets_caches_are_bound_where_they_point(tmp_path, monkeypatch):
+def test_a_portable_assets_cache_is_bound_where_it_points(tmp_path, monkeypatch):
     """Portable installs set HF_DATASETS_CACHE / HF_ASSETS_CACHE under their root and leave HF_HOME alone."""
     from core.inference import sandbox_linux
     import utils.hf_cache_settings as cache_settings
@@ -365,8 +183,8 @@ def test_portable_datasets_and_assets_caches_are_bound_where_they_point(tmp_path
         lambda name, path: None if os.path.isdir(path) else sandbox_linux.CACHE_MISSING,
     )
     binds = sandbox_linux._model_cache_binds(str(tmp_path / "session"))
-    assert binds["datasets"] == str(portable / "datasets")
     assert binds["assets"] == str(portable / "assets")
+    assert "datasets" not in binds
 
 
 def _auto_plan(tmp_path):
@@ -487,10 +305,11 @@ def test_dedicated_cache_paths_are_expanded(tmp_path, monkeypatch):
     import utils.hf_cache_settings as cache_settings
 
     home = tmp_path / "home"
-    (home / "portable" / "datasets").mkdir(parents = True)
+    (home / "portable" / "assets").mkdir(parents = True)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("HF_DATASETS_CACHE", " ~/portable/datasets ")
-    monkeypatch.delenv("HF_ASSETS_CACHE", raising = False)
+    monkeypatch.setenv("USERPROFILE", str(home))  # what expanduser reads on Windows
+    monkeypatch.setenv("HF_ASSETS_CACHE", " ~/portable/assets ")
+    monkeypatch.delenv("HF_DATASETS_CACHE", raising = False)
     monkeypatch.setattr(
         cache_settings,
         "get_hf_cache_paths",
@@ -501,13 +320,15 @@ def test_dedicated_cache_paths_are_expanded(tmp_path, monkeypatch):
             source = "environment",
         ),
     )
+    # os.path.expanduser reads USERPROFILE on Windows, not HOME.
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(
         sandbox_linux,
         "_cache_hazard_within_deadline",
         lambda name, path: None if os.path.isdir(path) else sandbox_linux.CACHE_MISSING,
     )
     binds = sandbox_linux._model_cache_binds(str(tmp_path / "session"))
-    assert binds["datasets"] == str(home / "portable" / "datasets")
+    assert binds["assets"] == str(home / "portable" / "assets")
 
 
 @_POSIX

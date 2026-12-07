@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Weighted cross entropy for the diffusion objectives without [N, V] fp32 logits.
-
-Rows are processed in fixed-size chunks (the last one padded with ignored rows), so the compiled chunk kernels
-see one shape per vocabulary / chunk size and never recompile as the masked fraction or sequence length moves.
-Backward recomputes each chunk's logits instead of keeping them.
-"""
+"""Diffusion weighted CE in fixed-size chunks, no [N, V] fp32 logits; fixed shapes avoid recompiles."""
 
 import os
 
@@ -29,8 +24,7 @@ _MIN_ROWS = 16
 
 
 def diffusion_compile_mode(args):
-    """None (eager), "auto" (compiled CE chunks on CUDA), "loss" (compiled CE chunks anywhere) or "full"
-    (compiled CE chunks + per-layer backbone compile)."""
+    """None eager; auto = compiled CE on CUDA; loss = anywhere; full adds backbone compile."""
     if os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower() in ("1", "true", "yes"):
         return None
     value = getattr(args, "diffusion_compile", "auto") if args is not None else "auto"
@@ -231,12 +225,8 @@ def chunked_cross_entropy(
     softcap = None,
     compiled = False,
 ):
-    """sum(w * CE) and the unweighted CE sum over positions with target != -100.
-
-    ``hidden`` is [..., H] projected by ``weight`` [V, H] (+ ``bias``), or already logits [..., V] when
-    ``weight`` is None. Logits are computed in the input dtype and upcast like ``head(h).float()``. The second
-    output carries no gradient (metrics). Returns (weighted_sum, ce_sum, count) as 0-dim tensors.
-    """
+    """Returns (weighted sum, CE sum, count) over targets not equal to -100; logits computed in
+    input dtype and upcast like head(h).float(); the CE sum has no gradient (metrics only)"""
     width = hidden.shape[-1]
     hidden = hidden.reshape(-1, width)
     targets = targets.reshape(-1)
@@ -277,18 +267,21 @@ def is_plain_linear(module):
     )
 
 
-def fusable_head(model, base):
-    """The plain nn.Linear output head whose input can be taken instead of logits, or None (dense logits).
+def _frozen_under_ddp(model, head):
+    """DDP keeps a full replica and syncs only trainable params, so a frozen head may run outside its forward."""
+    return (
+        type(model).__name__ == "DistributedDataParallel"
+        and isinstance(head, torch.nn.Module)
+        and not any(p.requires_grad for p in head.parameters())
+    )
 
-    Decided once per head module (a head wrapped later, e.g. by PEFT, is re-checked): a LoRA / quantized /
-    offloaded / tied or post-scaled head, or a distributed wrapper (FSDP shards the weight outside its
-    forward), keeps the dense path."""
-    if is_distributed_wrapper(model):
-        return None
+
+def fusable_head(model, base):
+    """Plain nn.Linear head whose input can replace logits, else None; LoRA, quantized, offloaded,
+    tied, post-scaled, FSDP / DeepSpeed-wrapped or trainable DDP-wrapped heads stay dense"""
     head = base.get_output_embeddings() if hasattr(base, "get_output_embeddings") else None
-    cached = base.__dict__.get("_unsloth_diffusion_fused_head")
-    if cached is not None and cached[0] is head:
-        return cached[1]
+    if is_distributed_wrapper(model) and not _frozen_under_ddp(model, head):
+        return None
     config = getattr(base, "config", None)
     ok = (
         is_plain_linear(head)
@@ -298,7 +291,6 @@ def fusable_head(model, base):
         and not getattr(config, "scale_logits", False)
         and head.weight.device.type != "meta"
     )
-    base.__dict__["_unsloth_diffusion_fused_head"] = (head, head if ok else None)
     return head if ok else None
 
 
@@ -340,9 +332,7 @@ def _decoder_layer_lists(model):
 
 
 def _warm_rotary_caches(model):
-    """LLaDA fills its RoPE cache lazily and moves it to the parameters' device on first use. Inside a compiled,
-    checkpointed layer that move happens in the forward but not in the recompute, so the two save different
-    tensors (CheckpointError). Fill it on the right device before compiling."""
+    """Fill LLaDA's RoPE cache on the right device before compiling; else checkpoint recompute fails."""
     try:
         device = next(model.parameters()).device
     except StopIteration:

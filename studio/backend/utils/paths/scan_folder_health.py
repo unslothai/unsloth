@@ -99,8 +99,7 @@ _WINDOWS_MISSING = frozenset((2, 3, 15, 20, 21, 53, 55, 67, 161, 206, 267))
 
 
 def classify_scan_error(error: OSError) -> str:
-    """Map an error the scan already raised onto a status the UI can render."""
-    # Absent on POSIX, and None unless CPython set it, so this never shadows errno.
+    """winerror is absent on POSIX and None unless CPython set it, so this never shadows errno."""
     winerror = getattr(error, "winerror", None)
     if winerror is not None:
         if winerror in _WINDOWS_PERMISSION:
@@ -125,12 +124,10 @@ def _record(path: str, status: str, cause: str) -> None:
 
 
 def record_scan_failure(path: str, error: OSError) -> None:
-    """Remember why a scan skipped ``path``."""
     _record(path, classify_scan_error(error), path)
 
 
 def record_scan_slow(path: str) -> None:
-    """Remember that a scan of ``path`` was abandoned for taking too long."""
     _record(path, STATUS_SLOW, path)
 
 
@@ -142,7 +139,6 @@ def clear_scan_slow(path: str) -> None:
 
 
 def clear_scan_failure(path: str) -> None:
-    """Forget a past failure once the folder reads again."""
     if _failed:
         _failed.pop(path, None)
 
@@ -173,7 +169,6 @@ def _recheck_cause(path: str) -> None:
 
 
 def scan_folder_status(path: str) -> str:
-    """Last known status for ``path``. A dict lookup, never touches the disk."""
     if not _failed:
         return STATUS_OK
     entry = _failed.get(path)
@@ -210,7 +205,6 @@ def refresh_failed_scan_folders(folders: list[dict]) -> None:
 
 
 def annotate_scan_folders(folders: list[dict]) -> list[dict]:
-    """Copy each folder row with its status attached."""
     if not _failed:
         return [{**folder, "status": STATUS_OK} for folder in folders]
     return [

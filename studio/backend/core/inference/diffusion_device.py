@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Device + dtype policy for the local diffusion backend.
-
-torch imported lazily so this stays importable in a no-torch runtime. Unsloth's hardware layer
-reports product backends (CUDA, XPU, MLX, CPU); diffusers runs on PyTorch devices, so Apple
-Silicon maps to MPS and ROCm to ``cuda``. Centralises that mapping plus the per-backend dtype and
-the capability flags optimisation paths key off.
-"""
+"""Device/dtype policy: Apple Silicon maps to MPS and ROCm to cuda; torch imported lazily."""
 
 from __future__ import annotations
 
@@ -31,8 +25,7 @@ class DiffusionDeviceTarget:
     supports_default_torch_compile: bool
     supports_pinned_transfer: bool
     supports_float64: bool = True
-    # Selected CUDA/ROCm physical index, kept OUT of ``device``: the memory, speed and attention policies compare that
-    # string against "cuda", so a "cuda:1" there disables them silently.
+    # Kept out of device: policies compare device to "cuda", so "cuda:1" would disable them.
     ordinal: Optional[int] = None
 
     @property
@@ -64,16 +57,7 @@ def force_float32_rope(
     *,
     logger: Any = None,
 ) -> int:
-    """Drop the float64 intermediate in RoPE frequency tables on a device without float64.
-
-    LTX-2 builds ``theta ** linspace(0, 1, n)`` in float64 and casts straight back to float32;
-    Metal has no float64, so torch raises before the first step. The modules gate that
-    intermediate on a ``double_precision`` attribute, and clearing it costs at most 6 float32 ULP
-    against a value the next line truncates anyway.
-
-    Returns the number of modules changed; a no-op wherever float64 works, so CUDA/XPU/CPU stay
-    bit-for-bit.
-    """
+    """Metal has no float64, so RoPE tables drop their float64 intermediate; a no-op where float64 works."""
     if target.supports_float64:
         return 0
     changed = 0
@@ -105,19 +89,107 @@ def _prepend_zero_frames(module: Any, args: tuple) -> Optional[tuple]:
     return (torch.cat([zeros, x], dim = 2), *args[1:])
 
 
+# Same causal ``_padding`` + F.pad forward: Wan 2.x and the Qwen-Image VAE.
+_CAUSAL_PAD_CLASSES = frozenset({"WanCausalConv3d", "QwenImageCausalConv3d"})
+
+
+def _zero_buffer_causal_conv(
+    module: Any,
+    x: Any,
+    cache_x: Any = None,
+) -> Any:
+    """Pads into zero buffer: MPS F.pad leaks driver memory before torch 2.15 (pytorch#195368)."""
+    import torch
+
+    padding = list(module._padding)
+    lead = None
+    if cache_x is not None and padding[4] > 0:
+        lead = cache_x.to(x.device)
+        padding[4] -= lead.shape[2]
+    if (
+        x.dim() != 5
+        or min(padding) < 0
+        or padding[5]
+        or (lead is not None and (lead.dim() != 5 or lead.dtype != x.dtype))
+    ):
+        return type(module).forward(module, x, cache_x)
+    left, right, top, bottom, front, _back = padding
+    lead_t = 0 if lead is None else lead.shape[2]
+    batch, channels, frames, height, width = x.shape
+    buffer = x.new_zeros(
+        (batch, channels, front + lead_t + frames, top + height + bottom, left + width + right)
+    )
+    rows, cols = slice(top, top + height), slice(left, left + width)
+    if lead is not None:
+        buffer[:, :, front : front + lead_t, rows, cols] = lead
+    buffer[:, :, front + lead_t :, rows, cols] = x
+    return torch.nn.Conv3d.forward(module, buffer)
+
+
+def _zero_buffer_qwen_conv(
+    module: Any,
+    x: Any,
+    cache_x: Any = None,
+) -> Any:
+    """Qwen-Image VAE: the zero buffer only on one-frame, no-cache calls (the measured image path); multi-frame
+    and cached calls keep the stock forward, whose MPS numerics against the zero buffer are unmeasured."""
+    if cache_x is not None or x.dim() != 5 or x.shape[2] != 1:
+        return type(module).forward(module, x, cache_x)
+    return _zero_buffer_causal_conv(module, x, cache_x)
+
+
+_CAUSAL_PAD_FORWARDS = {"QwenImageCausalConv3d": _zero_buffer_qwen_conv}
+
+# MiniMax-H3's VAE conv (and the image VAE's copy of it): spatial F.pad, then the causal frames as a second F.pad.
+_H3_CAUSAL_CLASSES = frozenset({"MiniMaxH3VideoCausalConv3d", "MiniMaxH3ImageCausalConv3d"})
+
+
+def h3_causal_pad(x: Any, spatial: int, mode: str, front: int) -> Any:
+    """The H3 conv input: ``spatial`` pixels each side in ``mode``, then ``front`` zero frames concatenated ahead.
+    The same values as the stock frame-axis F.pad, which on MPS (torch 2.13) returns wrong data for a 5-D tensor:
+    max |diff| 3.1 against CPU on a [1, 64, 5, 256, 544] decoder activation, 99.8% of elements off."""
+    import torch
+    import torch.nn.functional as F
+
+    if spatial > 0:
+        x = F.pad(x, (spatial, spatial, spatial, spatial, 0, 0), mode = mode)
+    if front > 0:
+        x = torch.cat([x.new_zeros((*x.shape[:2], front, *x.shape[3:])), x], dim = 2)
+    return x
+
+
+def _cat_front_h3_conv(module: Any, hidden_states: Any) -> Any:
+    """``MiniMaxH3VideoCausalConv3d.forward`` with the causal zero frames concatenated instead of F.pad-ed."""
+    front = int(getattr(module, "temporal_padding", 0) or 0)
+    if front <= 0 or hidden_states.dim() != 5:
+        return type(module).forward(module, hidden_states)
+    import torch.nn.functional as F
+
+    padded = h3_causal_pad(
+        hidden_states, int(module.spatial_padding or 0), module.spatial_padding_mode, front
+    )
+    if getattr(module.__dict__.get("_conv_forward"), "_unsloth_mps_pertap", False) and tuple(
+        module.padding
+    ) == (0, 0, 0):
+        # video_vae_mps_pertap's wrap: the same F.conv3d (padding 0, zeros mode) or its per-tap form
+        return module._conv_forward(padded, module.weight, module.bias)
+    return F.conv3d(
+        padded,
+        module.weight,
+        module.bias,
+        stride = module.stride,
+        padding = 0,
+        dilation = module.dilation,
+    )
+
+
 def install_frame_pad_fix(
     pipe: Any,
     target: DiffusionDeviceTarget,
     *,
     logger: Any = None,
 ) -> int:
-    """Pad the VAE downsample shortcuts' frame axis by concatenation on Metal; returns the modules patched.
-
-    ``F.pad`` on MPS silently returns wrong data (all zeros for a front pad) for a 5-D tensor padded
-    on the frame axis alone once a frame holds 65536 values, i.e. from a 256x256 feature map up
-    (torch 2.10 through 2.14). The shortcuts pad a single frame exactly that way; prepending the zero
-    frames leaves their own pad empty.
-    """
+    """MPS F.pad returns wrong data for large 5-D frame-axis pads, so shortcuts concatenate zero frames."""
     if target.device != "mps":
         return 0
     patched = 0
@@ -126,18 +198,41 @@ def install_frame_pad_fix(
         if not callable(modules):
             continue
         for module in modules():
-            if type(module).__name__ not in _FRAME_PAD_CLASSES:
-                continue
             if getattr(module, "_unsloth_frame_pad_fix", False):
                 continue
-            module.register_forward_pre_hook(_prepend_zero_frames)
+            name = type(module).__name__
+            if name in _FRAME_PAD_CLASSES:
+                module.register_forward_pre_hook(_prepend_zero_frames)
+            elif (
+                name in _CAUSAL_PAD_CLASSES
+                and len(getattr(module, "_padding", ())) == 6
+                and "forward" not in module.__dict__
+            ):
+                forward = _CAUSAL_PAD_FORWARDS.get(name, _zero_buffer_causal_conv)
+                module.forward = types.MethodType(forward, module)
+            elif (
+                name in _H3_CAUSAL_CLASSES
+                and hasattr(module, "temporal_padding")
+                and hasattr(module, "spatial_padding_mode")
+                and "forward" not in module.__dict__
+            ):
+                module.forward = types.MethodType(_cat_front_h3_conv, module)
+            else:
+                continue
             module._unsloth_frame_pad_fix = True
             patched += 1
     if patched and logger is not None:
         logger.info(
-            "diffusion.vae_frame_pad: %d module(s) pad by concatenation (MPS pad defect)", patched
+            "diffusion.vae_frame_pad: %d module(s) pad by concatenation or into a zero buffer (MPS pad defects)",
+            patched,
         )
     return patched
+
+
+def mps_synchronize() -> None:
+    """torch.mps.synchronize() (torch <= 2.13) aborts with a concurrent copy (pytorch#197836)."""
+    import torch
+    torch.zeros(1, device = "mps").cpu()
 
 
 def install_vae_sync(
@@ -146,11 +241,7 @@ def install_vae_sync(
     *,
     logger: Any = None,
 ) -> bool:
-    """Synchronise Metal after every VAE decoder / encoder call (one per tile or latent frame).
-
-    Metal cannot reuse a buffer until the queued work holding it completes, so an unsynchronised
-    tile loop accumulates every call's intermediates; ``empty_cache`` cannot return them.
-    """
+    """Sync per VAE call: queued work pins Metal buffers, and empty_cache can't free them."""
     if target.device != "mps":
         return False
     vae = getattr(pipe, "vae", None)
@@ -161,11 +252,10 @@ def install_vae_sync(
     ]
     if not modules:
         return False
-    import torch
 
     def _sync(_module, _args, _output) -> None:
         try:
-            torch.mps.synchronize()
+            mps_synchronize()
         except Exception:  # noqa: BLE001 -- a decode is worth more than the bound
             pass
 
@@ -233,12 +323,7 @@ def install_rocm_vae_bf16_decode(
     *,
     logger: Any = None,
 ) -> Optional[str]:
-    """Decode an fp32-pinned video VAE (Wan) in bf16 on ROCm gfx11 / gfx12; returns the mode engaged, else None.
-
-    fp32 runs Wan's 3D convs as im2col plus a small-tile fp32 GEMM without matrix cores (~385 s of a 1280x704x21 clip on
-    gfx1151); ComfyUI decodes this VAE in bf16 on these cards. "weights" (default) casts only ``post_quant_conv`` +
-    ``decoder``, so ``vae.dtype`` and image-to-video encodes stay fp32; "autocast" keeps fp32 weights. Both return fp32.
-    UNSLOTH_VIDEO_VAE_BF16_DECODE: 0 off, auto / weights / autocast pick the mode, 1 also allows any bf16 CUDA device."""
+    """fp32 Wan VAE decode is very slow on ROCm gfx11/12; UNSLOTH_VIDEO_VAE_BF16_DECODE selects bf16."""
     gate = os.environ.get(VAE_BF16_DECODE_ENV, "auto").strip().lower()
     if gate in _VAE_BF16_OFF or target.device != "cuda":
         return None
@@ -273,8 +358,7 @@ def install_rocm_vae_bf16_decode(
     if mode == "weights" and not parts:
         mode = "autocast"  # no separable decode half: cast nothing
 
-    # The wrapped decode lives in a mutable slot (as the fp16 decode's does): a layer that must sit under this cast (a
-    # compiled decode guard under the OOM scope) can be found and rewrapped in place.
+    # Decode sits in a mutable slot so a compiled guard under this cast can be rewrapped.
     slot = types.SimpleNamespace(decode = decode)
     if mode == "weights":
         for part in parts:
@@ -346,7 +430,6 @@ def resolve_selected_cuda_ordinal(
 
 
 def _ranking_room_mib(free_mib: int, total_mib: Optional[int]) -> int:
-    """What a card offers a primary pick."""
     from .diffusion_memory import DeviceMemory, _safe_device_budget_mib, _user_budget_reserve_mib
 
     if _user_budget_reserve_mib(1 << 20) <= 0:
@@ -390,8 +473,7 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
         raise ValueError(f"GPU selection is unavailable on this host: {exc}") from exc
     allowed = resolve_requested_gpu_ids(wanted)
     visible = get_parent_visible_gpu_ids()
-    # Torch enumerates the parent-visible list in order, so its ordinal for a physical id is that id's position in the
-    # mask. Unmasked, the layer reports range(physical count) and this is the identity mapping.
+    # Patched forwards mirroring diffusers semantics with a fused fast path, e.g. addcmul(input, t1, t2) == input + t1 * t2
     ordinals = [visible.index(gpu_id) for gpu_id in allowed if gpu_id in visible]
     if not ordinals:
         raise ValueError(
@@ -399,6 +481,22 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
             f"(visible: {visible}). Clear the GPU selection to use the default device."
         )
     return sorted(dict.fromkeys(ordinals))
+
+
+def physical_gpu_id_for_ordinal(ordinal: Optional[int]) -> Optional[int]:
+    """The PHYSICAL GPU id (the UI's and ``gpu_ids``' index space) of torch ``ordinal``, the inverse of
+    :func:`resolve_selected_cuda_ordinals`: under ``CUDA_VISIBLE_DEVICES=1,0`` ordinal 0 is physical 1. None when the
+    ordinal is unknown or the mask cannot be read as numeric ids; never raises (status reads it)."""
+    if ordinal is None:
+        return None
+    try:
+        from utils.hardware.hardware import get_parent_visible_gpu_ids
+
+        visible = get_parent_visible_gpu_ids()
+        index = int(ordinal)
+        return int(visible[index]) if 0 <= index < len(visible) else None
+    except Exception:  # noqa: BLE001 -- an unreadable mask names no card
+        return None
 
 
 _UNPLANNED = object()
@@ -441,9 +539,11 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         visible = hw.get_parent_visible_gpu_ids()
         if len(visible) < 2:
             return None
+        if hw._cuda_instance_ids_active():
+            # MIG instance ordinals are not nvidia-smi rows; keep card 0 explicit.
+            return 0
         if not hw._cuda_order_matches_smi():
-            # No ranking (rows are not ordinals), but on cards that are not provably identical keep the
-            # current card explicit, so a pooled thread left on another card cannot preflight against it.
+            # Rows are not ordinals: keep card 0 unless cards are provably identical.
             return None if hw._cuda_cards_identical() is True else 0
         if hw._integrated_cuda_rows(visible)[0]:
             return None
@@ -457,8 +557,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
     # CUDA stops a mask at an entry naming no card ("0,99,1" is just 0), so later ids are not ordinals.
     if not {d.get("index") for d in devices} >= set(visible):
         return None
-    # Only cards at least as capable as the current one (ordinal 0): a freer older card can lack the
-    # installed torch's kernels or a precision the request needs, where the current card works today.
+    # Only cards at least as capable as ordinal 0; older ones may lack torch kernels/precision.
     floor = caps.get(visible[0])
     if floor is None:
         return None
@@ -492,16 +591,14 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
     best = max(free_by_ordinal.values())
     winner = min(o for o, free in free_by_ordinal.items() if best - free <= _AUTO_FREE_TIE_BYTES)
     if winner:
-        # Physical rows hide MIG slices: a MIG card's row is the whole card, and its CUDA
-        # ordinals are slices (or absent before R570), so a row-ranked winner is not a card
-        # CUDA hands out. Unknown MIG status or a MIG card in the set keeps card 0 explicit.
+        # Physical rows hide MIG slices (CUDA ordinals are slices or absent before R570), so a
+        # row-ranked winner is not a CUDA card; unknown MIG status or MIG in the set keeps card 0.
         mig = hw._nvidia_mig_gpu_indices_or_none()
         if mig is None or set(visible) & mig:
             return 0
         return winner
-    # Card 0 won. Identical cards (same capability and size) keep None, the unpinned path they always had,
-    # while no thread was ever pinned elsewhere. Mixed cards, or a process where a pooled thread may sit on
-    # another card, keep 0 explicit so preflight and load read the ranked card.
+    # Card 0 won: identical cards (same capability and size) return None, while mixed cards or a
+    # pooled thread elsewhere keep 0 explicit so preflight and load read the ranked card.
     if _PINNED_AWAY_FROM_ZERO:
         return 0
     totals = {d.get("vram_total_gb") for d in devices if d.get("index") in visible}
@@ -513,14 +610,46 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
     return 0
 
 
+_SMI_ROWS: ContextVar[Optional[dict]] = ContextVar("unsloth_diffusion_smi_rows", default = None)
+
+
+@contextmanager
+def smi_rows_snapshot():
+    """smi_free_total_mib and smi_util_pct share one nvidia-smi reading inside this block; failures are not cached."""
+    token = _SMI_ROWS.set({})
+    try:
+        yield
+    finally:
+        _SMI_ROWS.reset(token)
+
+
+def _smi_rows(hw: Any) -> Optional[dict]:
+    spec = hw._get_parent_visible_gpu_spec()
+    memo = _SMI_ROWS.get()
+    if memo is None:
+        return hw._smi_visible_utilization(spec)
+    key = repr(spec)
+    if key not in memo:
+        result = hw._smi_visible_utilization(spec)
+        if result is None:
+            return None
+        memo[key] = result
+    return memo[key]
+
+
 def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
     """(free, total) MiB of torch ordinal ``ordinal`` from nvidia-smi, so a card can be sized without a CUDA context
     on it. (None, None) wherever ``resolve_auto_cuda_ordinal`` would not trust the rows (ROCm, a CUDA order other
-    than nvidia-smi's, a mask naming no card, an integrated or MIG card, missing telemetry). Never raises."""
+    than nvidia-smi's, a mask naming no card, an integrated or MIG card, missing telemetry). An R570+ MIG instance
+    ordinal is sized from that instance's own slice row, or (None, None) when it was not read. Never raises."""
     try:
         from utils.hardware import hardware as hw
 
-        if hw.IS_ROCM or not hw._cuda_order_matches_smi():
+        if hw.IS_ROCM:
+            return None, None
+        if hw._cuda_instance_ids_active():
+            return hw._cuda_instance_free_total_mib(int(ordinal))
+        if not hw._cuda_order_matches_smi():
             return None, None
         visible = hw.get_parent_visible_gpu_ids()
         if not 0 <= int(ordinal) < len(visible):
@@ -531,7 +660,7 @@ def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
         mig = hw._nvidia_mig_gpu_indices_or_none()
         if mig is None or index in mig:
             return None, None
-        result = hw._smi_visible_utilization(hw._get_parent_visible_gpu_spec())
+        result = _smi_rows(hw)
         for device in (result or {}).get("devices", []):
             if device.get("index") != index:
                 continue
@@ -542,6 +671,28 @@ def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
     except Exception:  # noqa: BLE001 -- an unreadable card is simply not used
         pass
     return None, None
+
+
+def smi_util_pct(ordinal: int) -> Optional[float]:
+    """nvidia-smi utilization.gpu (percent) of torch ordinal ``ordinal``, without a CUDA context; None wherever
+    :func:`smi_free_total_mib` would not trust the rows. Never raises."""
+    try:
+        from utils.hardware import hardware as hw
+
+        if hw.IS_ROCM or hw._cuda_instance_ids_active() or not hw._cuda_order_matches_smi():
+            return None
+        visible = hw.get_parent_visible_gpu_ids()
+        if not 0 <= int(ordinal) < len(visible):
+            return None
+        index = visible[int(ordinal)]
+        result = _smi_rows(hw)
+        for device in (result or {}).get("devices", []):
+            if device.get("index") == index:
+                util = device.get("gpu_utilization_pct")
+                return None if util is None else float(util)
+    except Exception:  # noqa: BLE001 -- unknown utilisation: the memory test alone decides
+        pass
+    return None
 
 
 def auto_cuda_ranking_possible_cached() -> Optional[bool]:
@@ -555,8 +706,7 @@ def auto_cuda_ranking_possible_cached() -> Optional[bool]:
 
         if hw.DEVICE is None:
             return None
-        # From memory only: get_device() waits on _DETECT_LOCK, which a detection pass in flight
-        # holds, and this runs on the event loop.
+        # Memory only: get_device() waits on _DETECT_LOCK in detection; runs on the event loop.
         if hw.IS_ROCM or hw.DEVICE != hw.DeviceType.CUDA:
             return False
         if not hw.DETECTION_COMPLETE.is_set():
@@ -619,18 +769,11 @@ def auto_cuda_ordinal_for_load() -> Optional[int]:
 
 @contextmanager
 def diffusion_device_scope(ordinal: Optional[int]):
-    """Make ``ordinal`` the current CUDA device for the block, then restore the previous one.
-
-    For probes on a POOLED thread. ``torch.cuda.set_device`` is thread-local but not scoped, so a
-    permanent pin on an asyncio.to_thread executor thread outlives the request and leaves the next
-    one -- perhaps an automatic load -- resolving bare "cuda" against the previous request's card.
-    Worker threads are dedicated and keep the permanent pin.
-    """
+    """Restores the prior CUDA device so a pooled worker's pin does not leak into the next request."""
     if ordinal is None:
         yield
         return
-    # Entering the context is what may fail on an unusable index; the BODY's exceptions have to travel untouched, or a
-    # yield-after-throw replaces the caller's real refusal with "generator didn't stop after throw()".
+    # Only entering may fail; body exceptions must propagate untouched (yield-after-throw).
     try:
         import torch
         scope = torch.cuda.device(ordinal)
@@ -648,14 +791,7 @@ def diffusion_device_scope(ordinal: Optional[int]):
 
 
 def apply_diffusion_device_ordinal(target: DiffusionDeviceTarget) -> None:
-    """Point this thread's CUDA context at ``target.ordinal``.
-
-    Thread-local, so every worker that loads or runs a pipeline has to call it; the load thread
-    setting it does nothing for the generate thread. The right lever rather than an indexed device
-    string because the offload policy reads ``torch.cuda.mem_get_info()`` with no argument, i.e.
-    the CURRENT device, so this steers the weights and their budget to the same card. A no-op for
-    an automatic pick.
-    """
+    """Thread-local, so each loading or running thread must call it; offload reads the current device."""
     if not target.is_cuda_torch_device:
         return
     pin_cuda_ordinal(target.ordinal)
@@ -676,15 +812,7 @@ def pin_cuda_ordinal(ordinal: Optional[int]) -> None:
 
 
 def placed_cuda_ordinal(target: DiffusionDeviceTarget) -> Optional[int]:
-    """The card the weights are actually on: the selection when there was one, else the card the
-    loading thread was pointing at.
-
-    Recorded WITH the pipeline because ``/images/generate`` runs on a pooled ``asyncio.to_thread``
-    worker: a pinned load leaves that worker on its card permanently, and a later automatic load
-    has no ordinal to re-pin with, so its bare "cuda" Generators and allocations would land on the
-    previous model's GPU while the weights sat on the default one. Kept apart from ``ordinal`` so
-    the automatic path still reports a bare device and an un-indexed target, as it always did.
-    """
+    """Returns the card weights actually sit on; a pooled worker's pin would go stale."""
     if not target.is_cuda_torch_device:
         return None
     if target.ordinal is not None:
@@ -697,17 +825,7 @@ def placed_cuda_ordinal(target: DiffusionDeviceTarget) -> Optional[int]:
 
 
 def resolve_diffusion_device_target(*, ordinal: Optional[int] = None) -> DiffusionDeviceTarget:
-    """Resolve the torch device + dtype + capability flags for diffusion.
-
-    Prefers Unsloth's hardware layer, else probes torch (CUDA -> XPU -> MPS -> CPU). On Apple
-    Silicon Unsloth may report MLX/CPU, but diffusers uses MPS, so those fall through to the MPS
-    probe. Torch is optional: without it the native sd.cpp engine still runs, so a missing torch
-    reports a torch-free CPU target instead of crashing ``/images/load`` before engine selection.
-
-    ``ordinal`` is an ALREADY-RESOLVED torch index from ``resolve_selected_cuda_ordinal``, carried
-    for one load rather than re-derived. Honoured only on CUDA / ROCm, where an index is what the
-    runners speak; XPU has no applicator and MPS / CPU nothing to choose between.
-    """
+    """Honours ordinal only on CUDA/ROCm; a missing torch yields a torch-free CPU target, not a crash."""
     try:
         import torch
     except Exception:
@@ -757,6 +875,47 @@ def resolve_diffusion_device_target(*, ordinal: Optional[int] = None) -> Diffusi
     return _mps_or_cpu_target(torch)
 
 
+def diffusion_target_is_cpu() -> bool:
+    """``resolve_diffusion_device_target().backend == "cpu"`` without its dtype probes, which initialise CUDA / MPS in
+    the server: a status poll asks this. Never raises; an unreadable probe reads as not cpu."""
+    try:
+        import torch
+    except Exception:
+        return True
+    try:
+        try:
+            from utils.hardware import DeviceType, get_device
+            studio_device = get_device()
+        except Exception:
+            DeviceType = studio_device = None
+        if DeviceType is not None and studio_device is not None:
+            if _studio_device_is(studio_device, DeviceType, "CUDA"):
+                return not torch.cuda.is_available()
+            if _studio_device_is(studio_device, DeviceType, "XPU"):
+                return False
+        if torch.cuda.is_available():
+            return False
+        xpu = getattr(torch, "xpu", None)
+        if xpu is not None and callable(getattr(xpu, "is_available", None)):
+            try:
+                if xpu.is_available():
+                    return False
+            except Exception:
+                pass
+        mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+        try:
+            mps_available = bool(
+                mps_backend is not None
+                and callable(getattr(mps_backend, "is_available", None))
+                and mps_backend.is_available()
+            )
+        except Exception:
+            mps_available = False
+        return not mps_available
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def diffusion_device_target_from_torch_device(
     torch_device: str, dtype: Any
 ) -> DiffusionDeviceTarget:
@@ -785,6 +944,11 @@ def diffusion_device_target_from_torch_device(
             ordinal = int(index) if index.isdigit() else None,
         )
     if device == "xpu":
+        try:
+            import torch
+            xpu = getattr(torch, "xpu", None)
+        except Exception:
+            xpu = None
         return DiffusionDeviceTarget(
             device = "xpu",
             dtype = dtype,
@@ -793,6 +957,10 @@ def diffusion_device_target_from_torch_device(
             supports_model_cpu_offload = True,
             supports_default_torch_compile = False,
             supports_pinned_transfer = False,
+            # float64_device() (VAE tiling blend weights) comes through here, not _xpu_target.
+            supports_float64 = _xpu_has_fp64(xpu, int(index) if index.isdigit() else None)
+            if xpu is not None
+            else True,
         )
     if device == "mps":
         return DiffusionDeviceTarget(
@@ -839,9 +1007,7 @@ def _cuda_or_rocm_target(
             bf16_ok = False
         dtype = torch.bfloat16 if bf16_ok else torch.float16
     else:
-        # NVIDIA: bf16 needs Ampere+ (major >= 8), by capability NOT is_bf16_supported() (pre-Ampere cards emulate bf16
-        # slowly but report it supported). Asked of the SELECTED card, since the argument-less form reports the current
-        # device, a different generation on a mixed box; still argument-less without a selection.
+        # bf16 needs Ampere+ by capability: pre-Ampere reports supported but emulates slowly.
         try:
             major = (
                 torch.cuda.get_device_capability()
@@ -863,6 +1029,21 @@ def _cuda_or_rocm_target(
     )
 
 
+# Arc A-series has no fp64 ("Required aspect fp64"); 0 skips the probe.
+XPU_FP64_PROBE_ENV = "UNSLOTH_DIFFUSION_XPU_FP64_PROBE"
+
+
+def _xpu_has_fp64(xpu: Any, index: Optional[int] = None) -> bool:
+    """True when the probe is off or unanswerable."""
+    if (os.environ.get(XPU_FP64_PROBE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return True
+    try:
+        idx = xpu.current_device() if index is None else index
+        return bool(getattr(xpu.get_device_properties(idx), "has_fp64", True))
+    except Exception:
+        return True
+
+
 def _xpu_target(torch: Any) -> DiffusionDeviceTarget:
     bf16_ok = False
     xpu = getattr(torch, "xpu", None)
@@ -878,12 +1059,12 @@ def _xpu_target(torch: Any) -> DiffusionDeviceTarget:
         supports_model_cpu_offload = True,
         supports_default_torch_compile = False,
         supports_pinned_transfer = False,
+        supports_float64 = _xpu_has_fp64(xpu) if xpu is not None else True,
     )
 
 
 def _mps_supports_bfloat16(torch: Any) -> bool:
-    """Runtime probe for usable MPS bfloat16 (only on macOS 14+; older macOS raises). Probes with
-    a tiny forced compute rather than guessing from the macOS / chip version."""
+    """bfloat16 probe (macOS 14+; older raises): tiny forced compute, not a macOS / chip guess."""
     try:
         x = torch.ones(2, dtype = torch.bfloat16, device = "mps")
         return bool(torch.isfinite((x + x).float()).all().item())
@@ -902,13 +1083,8 @@ _MPS_CAP_OS_RESERVE_FRAC = 0.10
 def mps_high_watermark_ratio(
     recommended_bytes: Optional[int], total_ram_bytes: Optional[int]
 ) -> Optional[float]:
-    """The MPS high watermark ratio (a multiple of the recommended working set) that caps Metal allocations at
-    physical RAM minus an OS reserve, never below the working set Apple recommends. None when either reading is
-    missing (no cap: the caller keeps the unbounded allocator).
-
-    torch's own default is 1.7x the working set, which is above physical RAM on every Apple Silicon Mac (the working
-    set is ~2/3 to 3/4 of RAM), so past RAM it swaps instead of raising; 0.0 removes the limit entirely. A finite cap
-    turns that into an "MPS backend out of memory" RuntimeError that the batch backoff and VAE tile retry handle."""
+    """Caps Metal at RAM minus OS reserve, not below the working set (None if unread); 0.0 lifts it
+    (torch's 1.7x default swaps); finite caps raise OOM that backoff and tile retry handle."""
     try:
         recommended = int(recommended_bytes or 0)
         total = int(total_ram_bytes or 0)
@@ -985,9 +1161,8 @@ def _mps_or_cpu_target(torch: Any) -> DiffusionDeviceTarget:
         # recommended_max_memory() reading). 0.0 here only lifts torch's 1.7x-of-working-set default, which sits above
         # physical RAM; apply_mps_memory_cap() then sets the finite cap. setdefault respects an override.
         os.environ.setdefault(MPS_HIGH_WATERMARK_ENV, "0.0")
-        # Prefer bfloat16, else float32, NEVER silent float16: modern DiTs produce activations far outside fp16's
-        # range (Z-Image MLP peaks near 9e5 -> inf -> NaN -> black image). bf16 (macOS 14+) shares fp32's exponent
-        # range; older macOS uses fp32.
+        # Prefer bfloat16 (macOS 14+, fp32's exponent range), else float32; never silent float16,
+        # DiT activations overflow it (Z-Image MLP peaks near 9e5 -> inf -> NaN).
         dtype = torch.bfloat16 if _mps_supports_bfloat16(torch) else torch.float32
         if not user_ratio:
             apply_mps_memory_cap(torch)
@@ -1002,6 +1177,27 @@ def _mps_or_cpu_target(torch: Any) -> DiffusionDeviceTarget:
             supports_float64 = False,
         )
     return _cpu_target(torch)
+
+
+def apply_cpu_render_threads(device: Any) -> Optional[int]:
+    """Match torch CPU threads to sd.cpp's ``_default_threads``; per thread, so call from the render thread. An explicit
+    OMP_NUM_THREADS / MKL_NUM_THREADS (torch sizes its intra-op pool from them) is kept, as configure_cpu_threads does."""
+    if str(device).split(":")[0] != "cpu":
+        return None
+    if any(os.environ.get(name, "").strip() for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS")):
+        return None
+    try:
+        import torch
+
+        from .sd_cpp_backend import _default_threads
+
+        threads = int(_default_threads())
+        if threads > 0 and torch.get_num_threads() != threads:
+            torch.set_num_threads(threads)
+            return threads
+    except Exception:  # noqa: BLE001 -- a thread count is an optimisation only
+        return None
+    return None
 
 
 def _cpu_target(torch: Any, dtype: Any = None) -> DiffusionDeviceTarget:

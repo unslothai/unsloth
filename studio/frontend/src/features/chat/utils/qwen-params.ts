@@ -1,23 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
-// The table itself lives in qwen-sampling-table.ts, free of store imports, so
-// the defaults migration can read it without a resolver -> store -> migration
-// cycle. Import it from there directly rather than through this module.
+import { recommendedValuesForPick } from "../presets/preset-policy";
+import {
+  chatSamplingKeys,
+  deferWhileThreadSettingsLoad,
+  useChatRuntimeStore,
+} from "../stores/chat-runtime-store";
+// The table lives in qwen-sampling-table.ts to avoid a resolver -> store -> migration cycle.
 import { resolveQwenThinkingParams } from "./qwen-sampling-table";
 
-/** Apply Qwen3-family recommended sampling parameters when the Think toggle changes. Qwen3.5,
- *  Qwen3.6 and Qwen3.8 also need a presence_penalty bump on top of the Qwen3 defaults. Used by
- *  both the thread assistant UI and the shared chat composer. */
-export function applyQwenThinkingParams(thinkingOn: boolean): void {
-  const store = useChatRuntimeStore.getState();
-  const checkpoint = store.params.checkpoint?.toLowerCase() ?? "";
-  const params = resolveQwenThinkingParams(checkpoint, thinkingOn);
-  if (params === null || store.activePresetSource !== "builtin-default") {
+let latestRequest = 0;
+
+export function applyQwenThinkingParams(thinkingOn: boolean, applyMode?: () => void): void {
+  const request = ++latestRequest;
+  const { checkpoint } = useChatRuntimeStore.getState().params;
+  const model = checkpoint?.toLowerCase() ?? "";
+  const recommendation = resolveQwenThinkingParams(model, thinkingOn);
+  if (recommendation === null) {
+    applyMode?.();
     return;
   }
-  // Deliberately unmarked, unlike the post-load path applying the same table: the user asked for
-  // this mode here, so it must land even on a chat pinning sampling.
-  store.setParams({ ...store.params, ...params });
+  const apply = () => {
+    if (request !== latestRequest || useChatRuntimeStore.getState().params.checkpoint !== checkpoint) return;
+    applyMode?.();
+    const store = useChatRuntimeStore.getState();
+    const params = recommendedValuesForPick(recommendation, store.activePresetSource, [
+      ...store.presetEditedKeys,
+      ...chatSamplingKeys(resolveQwenThinkingParams(model, !thinkingOn) ?? {}),
+    ]);
+    if (params === null) return;
+    store.setParams({ ...store.params, ...params });
+  };
+  if (!deferWhileThreadSettingsLoad(apply)) apply();
 }

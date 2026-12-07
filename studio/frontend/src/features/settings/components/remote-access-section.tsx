@@ -30,12 +30,14 @@ import {
 } from "@/features/settings/api/remote-access-state";
 import { isTauri } from "@/lib/api-base";
 import { cn } from "@/lib/utils";
-import { HomeWifiIcon, QrCode01Icon } from "@hugeicons/core-free-icons";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "react-qr-code";
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { SettingsRow } from "./settings-row";
+import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
 type RemoteAccessOperation = "start" | "stop" | "auto";
@@ -71,7 +73,7 @@ function AccessStatus({ status }: { status: RemoteAccessStatus | null }) {
   const owner = status?.managedBy ? OWNER_LABEL[status.managedBy] : null;
   return (
     <output
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground"
       aria-live="polite"
     >
       <span
@@ -123,7 +125,7 @@ function StatusMessage({
   return (
     <p
       className={cn(
-        "border-t border-border/60 px-4 py-2.5 text-xs leading-snug",
+        "py-1.5 text-xs leading-snug",
         destructive ? "text-destructive" : "text-muted-foreground",
       )}
     >
@@ -138,7 +140,7 @@ function RemoteUrlPanel({ url }: { url: string | null }) {
     return null;
   }
   return (
-    <div className="flex flex-col gap-1.5 border-t border-border/60 p-4">
+    <div className="flex flex-col gap-1.5 py-3">
       <div className="flex items-center justify-between gap-3">
         <span className="text-sm font-medium text-foreground">Remote URL</span>
         <RemoteUrlQrButton url={url} />
@@ -157,7 +159,7 @@ function RemoteUrlPanel({ url }: { url: string | null }) {
   );
 }
 
-// The desktop owner signs in with a local secret, so this password is for remote browsers only.
+// The desktop owner uses a local secret, so this password is for remote browsers only.
 function RemotePasswordRow({
   status,
   onDone,
@@ -197,8 +199,7 @@ export function RemoteAccessSection() {
     usePlatformStore.setState({ cloudflareUrl: next.url });
   }, []);
 
-  // A password change rotates credentials outside this section's requests;
-  // discard any in-flight poll and re-read so the block resolves at once.
+  // A password change rotates credentials, so drop in-flight polls and re-read.
   const refreshStatus = useCallback(() => {
     mutationEpoch.current += 1;
     setPollEnabled(true);
@@ -282,8 +283,7 @@ export function RemoteAccessSection() {
     } finally {
       setBusy(null);
       pollSuppressed.current = false;
-      // A stop through the tunnel latches polling off when its own origin dies.
-      // Any later action means the user is on a reachable origin, so resume.
+      // A tunnel stop latches polling off; any later action means the origin is reachable.
       setPollEnabled(true);
       setPollRevision((revision) => revision + 1);
     }
@@ -323,42 +323,36 @@ export function RemoteAccessSection() {
           : "Start";
 
   return (
-    <section
-      data-settings-label="Remote access"
-      className="overflow-hidden rounded-xl border border-border/70"
+    <SettingsSection
+      title="Remote access"
+      badge={<AccessStatus status={status} />}
     >
-      <div className="flex items-center justify-between gap-4 bg-muted/30 p-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border/70 bg-muted/40">
-            <HugeiconsIcon
-              icon={HomeWifiIcon}
-              className="size-4 text-foreground"
-            />
-          </div>
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="settings-heading text-base font-semibold font-heading">
-                Remote access
-              </h2>
-              <AccessStatus status={status} />
-            </div>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Use Unsloth and its APIs from other devices over a secure,
-              temporary Cloudflare URL.
-            </p>
-          </div>
-        </div>
+      <SettingsRow
+        label="Cloudflare URL"
+        description="Use Unsloth and its APIs from other devices over a secure, temporary Cloudflare URL."
+      >
         <Button
           type="button"
           size="sm"
           variant={stopAction ? "outline" : "dark"}
-          className="shrink-0"
+          className="gap-1.5"
           onClick={stopAction ? stop : start}
           disabled={actionDisabled}
         >
+          {stopAction ? (
+            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+          ) : null}
           {actionLabel}
+          {stopAction ? null : (
+            <HugeiconsIcon
+              icon={ChevronRightStandardIcon}
+              strokeWidth={2}
+              // Trims the glyph's ~5px side bearing.
+              className="-mx-1 size-3.5"
+            />
+          )}
         </Button>
-      </div>
+      </SettingsRow>
 
       <StatusMessage
         message={remoteAccessErrorMessage(status?.error)}
@@ -367,21 +361,19 @@ export function RemoteAccessSection() {
       <StatusMessage message={blockMessage} />
       <RemoteUrlPanel url={status?.url ?? null} />
 
-      <div className="border-t border-border/60 px-4 py-1">
-        <RemotePasswordRow status={status} onDone={refreshStatus} />
+      <RemotePasswordRow status={status} onDone={refreshStatus} />
 
-        <SettingsRow
-          label="Start automatically"
-          description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
-        >
-          <Switch
-            checked={status?.autoStart ?? false}
-            disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
-            onCheckedChange={setAutoStart}
-            aria-label="Start automatically"
-          />
-        </SettingsRow>
-      </div>
-    </section>
+      <SettingsRow
+        label="Start automatically"
+        description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
+      >
+        <Switch
+          checked={status?.autoStart ?? false}
+          disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
+          onCheckedChange={setAutoStart}
+          aria-label="Start automatically"
+        />
+      </SettingsRow>
+    </SettingsSection>
   );
 }

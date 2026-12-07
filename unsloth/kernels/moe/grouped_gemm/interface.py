@@ -18,6 +18,24 @@ import torch
 import triton
 
 try:
+    from ....rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(
+            os.path.dirname(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            ),
+            "rocm_build.py",
+        ),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+try:
     from triton.runtime.errors import OutOfResources
 except ImportError:  # older Triton
     from triton.runtime import OutOfResources
@@ -172,10 +190,9 @@ def _fit_tiles_to_operand_device(
 
 
 def _autotuner_for(kernel, device):
-    """Triton's autotune key omits the device, so on several GPUs each card runs its own copy. Copies on
-    the same GPU model share one results cache, so identical cards reuse each other's tuning; a run's
-    scratch state (nargs) stays per card, since backward runs one autograd thread per device. No lock:
-    a cached launch never waits on another card's tuning."""
+    """Triton's autotune key omits the device, so each card gets a copy; same-model copies share one
+    results cache; nargs stays per card (one autograd thread per device); no lock, since a cached
+    launch never waits on another card's tuning."""
     if torch.cuda.device_count() <= 1 or not hasattr(kernel, "cache"):
         return kernel
     key = (id(kernel), _device_index(device))
@@ -580,7 +597,7 @@ _DW_CARD_FITS = {}
 
 def _card_smem(index):
     """(shared_memory_per_block_optin, (major, minor)) of cuda:index, else None (ROCm, no CUDA)."""
-    if getattr(torch.version, "hip", None):
+    if is_rocm_torch(torch):
         return None
     props = torch.cuda.get_device_properties(index)
     return int(props.shared_memory_per_block_optin), (props.major, props.minor)
@@ -775,6 +792,7 @@ def _launch_grouped_gemm_dW(
         BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages = _fit_tiles_to_operand_device(
             "dW", X, X.dtype, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages
         )
+        legacy_stages = num_stages
         per_expert_stages = (
             _per_expert_dW_stages(
                 X.device,
@@ -858,6 +876,8 @@ def _launch_grouped_gemm_dW(
         kernel_args["ACCUMULATE"] = True
     if per_expert:
         kernel_args["EXPERTS_POW2"] = triton.next_power_of_2(num_experts)
+        if is_rocm_torch(torch):
+            kernel_args["SCALAR_ROW_RANGE"] = True
         if X.element_size() >= 4:
             # fp32 operands (fp32 RMSNorm outputs in a bf16 full finetune): the tf32 dot reads both tiles
             # M-major, and a multi-stage pipeline doubles shared memory and halves occupancy; one stage is
@@ -912,12 +932,32 @@ def _launch_grouped_gemm_dW(
                 tiles = fit_args[3:]
                 fitted = _fit_dW_tiles_to_card(*fit_args)
                 if fitted == tiles:
-                    raise
-                logger.info(
-                    f"Unsloth: MoE dW tile (M, N, K, stages) {tiles} is over the shared memory of "
-                    f"cuda:{_device_index(X.device)}; using {fitted}."
-                )
-                _set_dW_tiles(kernel_args, fitted)
+                    if not per_expert:
+                        raise
+                    # No smaller tile known for this card (ROCm has no shared memory model here: the
+                    # heuristic 64x64x256 4-stage tile needs ~80 KiB of LDS on gfx1151's 64 KiB): run the
+                    # legacy kernel, which launched this tile before the per-expert kernel, and remember.
+                    logger.info(
+                        f"Unsloth: MoE per-expert dW tile (M, N, K, stages) {tiles} is over the shared "
+                        f"memory of {X.device}; using the legacy dW kernel."
+                    )
+                    _PER_EXPERT_DW_FITS[
+                        (_device_index(X.device), X.element_size(), *tiles[:3], legacy_stages,
+                         not (permute_x or permute_y))
+                    ] = None  # fmt: skip
+                    per_expert = False  # read by grid()
+                    kernel = _grouped_gemm_dW_kernel
+                    kernel_args.pop("EXPERTS_POW2", None)
+                    kernel_args.pop("SCALAR_ROW_RANGE", None)
+                    kernel_args["num_stages"] = legacy_stages
+                    if not accumulate:
+                        dW.zero_()  # the legacy kernel skips empty experts
+                else:
+                    logger.info(
+                        f"Unsloth: MoE dW tile (M, N, K, stages) {tiles} is over the shared memory of "
+                        f"cuda:{_device_index(X.device)}; using {fitted}."
+                    )
+                    _set_dW_tiles(kernel_args, fitted)
                 compiled_kernel = kernel[grid](**kernel_args, enable_fp_fusion = True)
 
         if autotune:
@@ -1124,11 +1164,10 @@ def _dW_accumulate_enabled():
 
 
 def _dW_accumulate_target(ctx, X, autotune):
-    """The leaf parameter whose existing .grad the dW kernel may add into, else None.
-
-    Any case where AccumulateGrad would do more than `param.grad += dW` falls back to returning dW,
-    including Node hooks that can rewrite dW: prehooks on W's AccumulateGrad and post hooks on this
-    GroupedGemmBackward. Post hooks on AccumulateGrad only observe (they see None for this dW)."""
+    """Leaf param whose .grad the dW kernel may add into, else None; any case where AccumulateGrad
+    would do more than param.grad += dW (e.g. prehooks on W's AccumulateGrad or post hooks on
+    this GroupedGemmBackward) falls back to returning dW; AccumulateGrad post hooks only observe,
+    seeing None."""
     if torch.compiler.is_compiling() or _is_tracing(X) or torch.is_grad_enabled():
         return None
     # Anomaly mode checks the returned gradients for NaN; an in-place add returns None for W.
@@ -1180,10 +1219,9 @@ def _node_hook_probe(*args):
 
 
 def _node_has_python_hooks(register):
-    """True if the Node behind `register` (register_hook / register_prehook) already holds a Python hook.
-
-    Nodes cannot list their hooks, but every Python hook of one kind shares a single dict, and the
-    handle of a new registration points at it: register a no-op, count, remove it again."""
+    """True if the Node behind register (register_hook or register_prehook) already holds a Python
+    hook; Nodes cannot list hooks, so a no-op is registered and its handle's shared dict counted,
+    then removed."""
     try:
         handle = register(_node_hook_probe)
     except Exception:

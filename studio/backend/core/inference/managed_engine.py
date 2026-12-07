@@ -22,6 +22,7 @@ from pathlib import Path
 
 import httpx
 
+from utils.debug_log_sources import MANAGED_ENGINE_LOG_FAMILIES
 from utils.hardware.hardware import resolve_requested_gpu_ids
 
 from .engine_install import (
@@ -36,8 +37,9 @@ from .engine_install import (
     stale,
     support_reason,
 )
-
-
+from .engine_specs import SERVER_ENGINES, Launch, model_format
+from .chat_template_helpers import INLINE_THOUGHT_PAIRS, compile_runtime_chat_template
+from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
     gpu_memory_fraction,
@@ -54,6 +56,61 @@ def _offline(env) -> bool:
         str(env.get(key, "")).strip().lower() in {"1", "true", "yes", "on"}
         for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
     )
+
+
+def _mig_rows(gpu_ids: list[int]):
+    """R570+ MIG rows for these ids, or None (untranslatable: keep the physical-id behaviour)."""
+    try:
+        from utils.hardware import mig
+
+        from .engine_install import gpu_platform
+
+        if gpu_platform() == "rocm":
+            return None
+        rows = mig.rows_for(gpu_ids)
+        if rows is None or mig.mask_for(gpu_ids) is None:
+            return None
+        return rows
+    except Exception:
+        return None
+
+
+_CA_BUNDLE_VARIABLES = ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+
+
+def _point_tls_at_studio_ca_bundle(child_env: dict[str, str]) -> None:
+    """Engines verify TLS with Studio's current certifi unless the user chose a bundle: their
+    hash-pinned venvs keep an old certifi (2026.7.22 still trusts the revoked emSign roots)."""
+    if any(child_env.get(name) for name in _CA_BUNDLE_VARIABLES):
+        return
+    try:
+        import certifi
+        bundle = certifi.where()
+    except Exception:
+        return
+    if os.path.isfile(bundle):
+        child_env["SSL_CERT_FILE"] = bundle
+        child_env["REQUESTS_CA_BUNDLE"] = bundle
+
+
+def _apply_cuda_environment(env: dict[str, str], info: dict, separator: str) -> None:
+    """vLLM 0.30 without flashinfer-cubin needs nvcc on PATH for FlashInfer."""
+    from .engine_install import cuda_environment
+
+    cuda = cuda_environment(info)
+    env.update(cuda)
+    if cuda.get("CUDA_HOME"):
+        env["PATH"] = cuda["CUDA_HOME"] + "/bin" + separator + env["PATH"]
+
+
+def _child_cuda_mask(gpu_ids: list[int]) -> str:
+    """Instance UUIDs on an R570+ MIG host (numeric ids would name the whole host), else the numeric mask."""
+    try:
+        from utils.hardware import mig
+        pinned = mig.mask_for(gpu_ids)
+    except Exception:
+        pinned = None
+    return pinned or ",".join(str(i) for i in gpu_ids)
 
 
 def validate_load(engine: str, request) -> list[int]:
@@ -88,8 +145,10 @@ def validate_load(engine: str, request) -> list[int]:
                 f"{ENGINE_NAMES[engine]} cannot select AMD GPUs while Unsloth runs with {mask}. "
                 "Use only HIP_VISIBLE_DEVICES or only ROCR_VISIBLE_DEVICES instead."
             )
-    for gpu_id in gpu_ids:
-        reason = support_reason(engine, gpu_id)
+    mig_rows = _mig_rows(gpu_ids)
+    for position, gpu_id in enumerate(gpu_ids):
+        checked = int(mig_rows[position]["physical_index"]) if mig_rows else gpu_id
+        reason = support_reason(engine, checked)
         if reason:
             raise ValueError(f"GPU {gpu_id}: {reason}")
     info = installed(engine)
@@ -107,16 +166,22 @@ def validate_load(engine: str, request) -> list[int]:
         raise ValueError(
             f"Update {ENGINE_NAMES[engine]} in Settings > System > Inference engines first."
         )
-    if (
-        request.gguf_variant
-        or request.model_path.lower().endswith(".gguf")
-        or getattr(request, "is_lora", False)
+    server = SERVER_ENGINES.get(engine)
+    is_gguf = bool(request.gguf_variant or request.model_path.lower().endswith(".gguf"))
+    if getattr(request, "is_lora", False) or (
+        is_gguf and (server is None or "gguf" not in server.formats)
     ):
         raise ValueError(
             "Optional engines require a full model checkpoint. GGUF files and LoRA adapters use Default."
+            if server is None
+            else f"{server.name} cannot load this kind of model. Choose Default for it."
         )
     if getattr(request, "chat_template_override", None):
         raise ValueError("Optional engines do not yet support template overrides.")
+    if server is not None:
+        if getattr(request, "engine_precision", "auto") != "auto":
+            raise ValueError(f"{server.name} loads a model at its stored precision.")
+        return gpu_ids
     from .engine_adapters import _release_at_least
 
     # Refused here, before the resident model is unloaded, not when the engine command is built.
@@ -170,6 +235,101 @@ def _model_chat_template(config, hf_token = None):
     return template
 
 
+def served_template_options(options, template, identifier) -> dict:
+    options = dict(options or {})
+    if not template:
+        return options
+    parser = tool_parser_for_template(template, "vllm")
+    if parser or "tools" not in template:
+        options["tool_parser"] = parser
+    if options.get("reasoning_flags") is None and (
+        "<think>" in template or "enable_thinking" in template or "reasoning" in template
+    ):
+        from .llama_cpp import detect_reasoning_flags
+        options["reasoning_flags"] = detect_reasoning_flags(
+            template, identifier, log_source = "managed engine"
+        )
+    return options
+
+
+def _hub_gguf_filename(config, hf_token) -> str:
+    from utils.models.model_config import list_gguf_variants
+    from .llama_cpp import _gguf_files_for_variant
+
+    repo = getattr(config, "gguf_hf_repo", None) or config.identifier
+    wanted = (getattr(config, "gguf_variant", None) or "").strip().lower()
+    variants, _ = list_gguf_variants(repo, hf_token)
+    for variant in variants:
+        if not wanted or variant.quant.lower() == wanted:
+            return variant.filename
+    matches = _gguf_files_for_variant((variant.filename for variant in variants), wanted)
+    if len(matches) == 1:
+        return matches[0]
+    raise ValueError("That quantization is not in this GGUF repository.")
+
+
+def _validate_server_model(server, config, hf_token) -> dict:
+    local = Path(config.path) if getattr(config, "is_local", False) else None
+    found = model_format(local, str(getattr(config, "path", None) or config.identifier))
+    metadata = {}
+    if found != "gguf":
+        try:
+            if local is not None:
+                source = local / "config.json"
+            else:
+                from huggingface_hub import hf_hub_download
+                source = Path(hf_hub_download(config.identifier, "config.json", token = hf_token))
+            metadata = json.loads(source.read_text(encoding = "utf-8"))
+        except Exception:
+            metadata = {}
+        if isinstance(metadata, dict) and metadata:
+            text_config = metadata.get("text_config")
+            quant = metadata.get("quantization_config") or (
+                text_config.get("quantization_config") if isinstance(text_config, dict) else None
+            )
+            method = quant.get("quant_method") if isinstance(quant, dict) else None
+            found = method if method in ("exl3", "gptq", "awq") else "safetensors"
+    if getattr(config, "is_gguf", False):
+        found = "gguf"
+    if found not in server.formats:
+        wanted = " or ".join(
+            name.upper() if name != "safetensors" else name for name in server.formats
+        )
+        raise ValueError(
+            f"{server.name} loads {wanted} models, and this one is "
+            f"{(found or 'another format').upper() if found != 'safetensors' else found}. "
+            "Choose a compatible engine for this model."
+        )
+    server.check_model(local, config)
+    gguf_file = None
+    if getattr(config, "is_gguf", False) and not getattr(config, "gguf_file", None):
+        gguf_file = _hub_gguf_filename(config, hf_token)
+    try:
+        template = None if found == "gguf" else _model_chat_template(config, hf_token)
+    except Exception:
+        template = None
+    options = {
+        "tool_parser": tool_parser_for_template(template, "vllm")
+        or ("native" if template is None or "tools" in template else None),
+        "precision": "auto",
+        "parallelism": "tensor",
+        "is_vision": bool(metadata.get("vision_config") or getattr(config, "is_vision", False)),
+        "model_format": found,
+    }
+    if gguf_file:
+        options["gguf_file"] = gguf_file
+    if template and any(tag in template for tag, _ in INLINE_THOUGHT_PAIRS):
+        options["thought_template"] = template
+    if template is None or "<think>" in template or "enable_thinking" in template:
+        from .llama_cpp import detect_reasoning_flags
+        options["reasoning_parser"] = "native"
+        if template is not None:
+            options["reasoning_flags"] = detect_reasoning_flags(
+                template, config.identifier, log_source = "managed engine"
+            )
+    return options
+
+
 def validate_model(
     config,
     hf_token = None,
@@ -182,6 +342,8 @@ def validate_model(
     gpu_memory_utilization = None,
 ) -> dict:
     """Check plain metadata before releasing the previous resident model."""
+    if engine in SERVER_ENGINES:
+        return _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
     if config.is_local:
         path = Path(config.path) / "config.json"
     else:
@@ -249,6 +411,12 @@ def validate_model(
         options["seed"] = seed
     if gpu_memory_utilization is not None:
         options["gpu_memory_utilization"] = gpu_memory_utilization
+    if template and any(tag in template for tag, _ in INLINE_THOUGHT_PAIRS):
+        options["thought_template"] = template
+    if engine == "sglang" and "</think>" in generation_prompt_thought_closers(
+        template, on_error = False
+    ):
+        options["opens_thought"] = True
     if reasoning_parser:
         from .llama_cpp import detect_reasoning_flags
         options["reasoning_parser"] = reasoning_parser
@@ -256,7 +424,7 @@ def validate_model(
             template,
             # The detector reads DeepSeek's `thinking` toggle off the id; a renamed local directory loses it.
             f"deepseek {config.identifier}"
-            if reasoning_parser == "deepseek_v3"
+            if reasoning_parser in ("deepseek_v3", "deepseek-v3")
             else config.identifier,
             log_source = "managed engine",
         )
@@ -348,12 +516,9 @@ def _memory_line(output: str) -> list:
 
 
 def _wsl_amd_usable_mib(gpu_ids) -> list[tuple[float, bool]] | None:
-    """(MiB, is an APU) for what each selected AMD GPU can allocate through WSL, or None when
-    Windows cannot say.
-
-    Through DXG the pool HIP reports is the dedicated memory plus a share of the host's RAM, and an
-    allocation past what the host can back hangs instead of failing. So a discrete card keeps its
-    dedicated memory, and an APU adds 80% of the host RAM Windows reports available now."""
+    """Returns (MiB, is an APU) per selected AMD GPU for what it can allocate through WSL, or None
+    when Windows cannot say; a discrete card keeps its dedicated memory, but an APU adds 80% of
+    host RAM available now, since DXG allocations past host capacity hang rather than fail."""
     try:
         import psutil
         import torch
@@ -447,7 +612,9 @@ def _rocm_visibility(env: dict, gpu_ids) -> dict:
 # SGLang raises when its derived gRPC port (HTTP + 10000) exceeds 65535.
 _PORT_LIMIT = 55535
 # Launch options that change no compiled artifact, so they share the compile cache.
-_UNCACHED_OPTIONS = frozenset(("seed", "gpu_memory_utilization"))
+_UNCACHED_OPTIONS = frozenset(
+    ("seed", "gpu_memory_utilization", "opens_thought", "thought_template")
+)
 
 
 def _free_port(limit: int | None = _PORT_LIMIT) -> int:
@@ -468,9 +635,19 @@ def _free_port(limit: int | None = _PORT_LIMIT) -> int:
     raise RuntimeError("Could not allocate an inference server port.")
 
 
-# Engine silence, not total startup time: an uncached Hub model downloads inside the engine, and
-# a first load can compile (torch.compile, Triton kernels) for tens of minutes without a line,
-# as a block-FP8 27B did on gfx1151 for over 17 minutes.
+def _port_accepts(base_url: str, timeout: float = 2) -> bool:
+    """True if ``base_url``'s port accepts a TCP connect. Sends nothing, so a squatter learns no key."""
+    from urllib.parse import urlsplit
+
+    target = urlsplit(base_url)
+    try:
+        with socket.create_connection((target.hostname, target.port), timeout = timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+# Measures engine silence, not total startup: a first load can compile unlogged for tens of minutes.
 STARTUP_STALL_S = 3600
 STARTUP_LIMIT_S = 4 * 3600
 
@@ -494,7 +671,7 @@ class _EngineExited(RuntimeError):
     """The engine process exited during startup (not a stop, cancel or timeout)."""
 
 
-def _token_file_token(env) -> str | None:
+def _token_file_token(env, *, for_log = False) -> str | None:
     """The `hf auth login` token a local engine would read from its inherited HF_HOME; the WSL
     guest gets its own HF_HOME, so the token has to cross over. Anonymous loads keep none."""
     if (env.get("HF_HUB_DISABLE_IMPLICIT_TOKEN") or "").upper() in ("1", "ON", "YES", "TRUE"):
@@ -506,18 +683,111 @@ def _token_file_token(env) -> str | None:
         os.path.expandvars(os.path.expanduser(home)), "token"
     )
     try:
-        token = (
-            Path(os.path.expandvars(os.path.expanduser(path))).read_text(encoding = "utf-8").strip()
-        )
+        token_path = Path(os.path.expandvars(os.path.expanduser(path)))
+        if for_log:
+            # A credential helper's FIFO belongs to the real consumer; bound reads of plain files.
+            if not token_path.is_file():
+                return None
+            with token_path.open("rb") as stream:
+                raw = stream.read(4097)
+            if len(raw) > 4096:
+                return None
+            return raw.decode("utf-8").strip() or None
+        token = token_path.read_text(encoding = "utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return None
     return token or None
 
 
+CONTINUATION_FIELDS = {"continue_final_message": True, "add_generation_prompt": False}
+
+
+def generation_prompt_thought_closers(
+    template,
+    *,
+    messages = None,
+    tools = None,
+    template_kwargs = None,
+    on_error = True,
+) -> tuple[str, ...]:
+    if not isinstance(template, str):
+        return ()
+    possible = tuple(
+        dict.fromkeys(close for open_tag, close in INLINE_THOUGHT_PAIRS if open_tag in template)
+    )
+    if not possible:
+        return ()
+    rendered = _rendered_thought_closers(template, messages, tools, template_kwargs)
+    return possible if rendered is None and on_error else rendered or ()
+
+
+def _rendered_thought_closers(
+    template: str,
+    messages: list[dict] | None,
+    tools: list[dict] | None,
+    template_kwargs: dict | None,
+) -> tuple[str, ...] | None:
+    try:
+        prompt = (
+            compile_runtime_chat_template(template)
+            .render(
+                messages = [{"role": "user", "content": "Hi"}] if messages is None else messages,
+                tools = tools,
+                documents = None,
+                add_generation_prompt = True,
+                bos_token = "",
+                eos_token = "",
+                **(template_kwargs or {}),
+            )
+            .rstrip()
+        )
+    except Exception:
+        return None
+    return tuple(
+        dict.fromkeys(
+            close for open_tag, close in INLINE_THOUGHT_PAIRS if prompt.endswith(open_tag)
+        )
+    )
+
+
+def chat_template_kwargs_for_probe(body: dict) -> dict:
+    kwargs = dict(body.get("chat_template_kwargs") or {})
+    if body.get("reasoning_effort") is not None:
+        kwargs["reasoning_effort"] = body["reasoning_effort"]
+    return kwargs
+
+
+def sglang_prefill(message: dict, opens_thought: bool) -> dict:
+    """SGLang drops the trailing assistant turn, renders a fresh generation prompt and appends only
+    its string content, so a separately sent thought must travel in that content. Without one the
+    content goes as is: where the prompt opens <think>, SGLang's raw text already holds any close."""
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(part.get("text") or "" for part in content if isinstance(part, dict))
+    thought = (message.get("reasoning_content") or message.get("reasoning") or "").strip()
+    if thought:
+        opener = "" if opens_thought else "<think>\n"
+        content = f"{opener}{thought}\n</think>\n\n{content or ''}"
+    rest = {k: v for k, v in message.items() if k not in ("reasoning", "reasoning_content")}
+    return {**rest, "content": content}
+
+
+# The prompt closed the thought, but a forcing parser (deepseek_r1) files the rest as one.
+def fold_reasoning_into_answer(part: dict) -> None:
+    reasoning = part.pop("reasoning", None)
+    reasoning = part.pop("reasoning_content", None) or reasoning
+    if reasoning:
+        part["content"] = reasoning + (part.get("content") or "")
+
+
 class ManagedEngine:
     def __init__(self, engine: str):
         self.engine = engine
-        self.adapter = ADAPTERS[engine]
+        self.adapter = ADAPTERS.get(engine)
+        self.server = SERVER_ENGINES.get(engine)
+        self.served_template = None
+        self.thought_template = None
+        self._workdir = None
         self.process = None
         self.model = None
         self.context = 0
@@ -526,14 +796,28 @@ class ManagedEngine:
         self._lock = threading.RLock()
         self._lease = None
         self._reader = None
+        self._attempt_log = None
         self._tail = deque(maxlen = 200)
         self._mamba_blocks = None
         self._last_output = time.monotonic()
         self.base_url = ""
         self.reasoning_parser = None
+        self.opens_thought = False
         self._guest_environment = None
         # A URL-safe token can start with '-', which CLI parsers read as an option.
         self.key = "studio-" + secrets.token_urlsafe(32)
+
+    def _native_runtime_env(self, info, gpu_count):
+        from utils.paths.path_utils import _is_wsl
+
+        env = self.adapter.environment(gpu_count)
+        if self.engine == "vllm":
+            # 0.26 has no non-UVA buffer fallback, and vLLM disables pinned memory on WSL2.
+            if info.get("platform") == "cuda" and info.get("version") == "0.26.0" and _is_wsl():
+                env["VLLM_WSL2_ENABLE_PIN_MEMORY"] = "1"
+            if _deep_gemm_unloadable(info["path"]):
+                env["VLLM_USE_DEEP_GEMM"] = "0"
+        return env
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
@@ -643,21 +927,46 @@ class ManagedEngine:
                 or (cancel_event is not None and cancel_event.is_set())
             ):
                 raise RuntimeError("Model load cancelled")
-            self._lease = engine_lease(self.engine)
-            self._lease.__enter__()
+            capture_logs = self.engine in MANAGED_ENGINE_LOG_FAMILIES
+            attempt_log = ManagedEngineLog.open(self.engine) if capture_logs else None
+            self._attempt_log = attempt_log
+            secrets_to_redact = (self.key,)
             try:
+                if capture_logs:
+                    secrets_to_redact = self._log_secrets(env)
+                lease = engine_lease(self.engine)
+                lease.__enter__()
+                self._lease = lease
                 info = installed(self.engine)
                 if info is None:
                     raise RuntimeError("The selected engine is no longer installed.")
                 port = _free_port(_PORT_LIMIT if self.engine == "sglang" else None)
                 self.base_url = f"http://127.0.0.1:{port}"
+                if self.engine == "sglang" and model_path and ":" in model:
+                    # SGLang reserves colons for LoRA aliases. Keep the real path separate.
+                    model = "unsloth-local-" + hashlib.sha256(model.encode()).hexdigest()[:16]
                 self.model, self.context = model, context or 4096
                 self.reasoning_parser = (options or {}).get("reasoning_parser")
+                self.opens_thought = bool((options or {}).get("opens_thought"))
+                self.thought_template = (options or {}).get("thought_template")
                 stdin = None
-                if info.get("host") == "wsl":
+                cwd = None
+                if self.server is not None:
+                    command, child_env, cwd = self._server_command(
+                        info, env, gpu_ids, options, model, model_path, port, cancel_event
+                    )
+                    if self.engine == "strata" and sys.platform == "win32":
+                        stdin = subprocess.PIPE
+                elif info.get("host") == "wsl":
                     command, child_env = self._wsl_command(
                         info, env, gpu_ids, options, trust_remote_code, model, model_path, port
                     )
+                    if capture_logs:
+                        # Keep launcher diagnostics in the same encoding as guest stdout.
+                        child_env["WSL_UTF8"] = "1"
+                        # The guest may have received an implicit token from a credential helper.
+                        if child_env.get("HF_TOKEN"):
+                            secrets_to_redact += (child_env["HF_TOKEN"],)
                     # The guest runner ends the engine when this pipe closes (stop, or Studio dying).
                     stdin = subprocess.PIPE
                     self._guest_environment = info["path"]
@@ -682,11 +991,12 @@ class ManagedEngine:
                             child_env.get("PATH", os.defpath),
                         ]
                     )
-                    child_env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in (gpu_ids or [0]))
+                    child_env["CUDA_VISIBLE_DEVICES"] = _child_cuda_mask(gpu_ids or [0])
                     rocm = info.get("platform") == "rocm"
                     if rocm:
                         child_env.update(_rocm_visibility(child_env, gpu_ids or [0]))
                     child_env["PYTHONNOUSERSITE"] = "1"
+                    _point_tls_at_studio_ca_bundle(child_env)
                     from .engine_install import engine_root
 
                     cache = (
@@ -700,10 +1010,8 @@ class ManagedEngine:
                     child_env["TRITON_CACHE_DIR"] = str(cache / "triton")
                     # FlashInfer's JIT build files name this env's sources; a shared ~/.cache outlives a replaced env.
                     child_env["FLASHINFER_WORKSPACE_BASE"] = info["path"]
-                    from .engine_install import cuda_environment
-
                     child_env.pop("CUDA_PATH", None)
-                    child_env.update(cuda_environment(info))
+                    _apply_cuda_environment(child_env, info, os.pathsep)
                     measure = (
                         (lambda ids: _engine_memory_rows(info, child_env, ids)) if rocm else None
                     )
@@ -713,10 +1021,8 @@ class ManagedEngine:
                         RESERVE_SHARE,
                         measure,
                     )
-                    child_env.update(self.adapter.environment(len(gpu_ids or [0])))
+                    child_env.update(self._native_runtime_env(info, len(gpu_ids or [0])))
                     child_env.update(self.adapter.key_environment(self.key))
-                    if self.engine == "vllm" and _deep_gemm_unloadable(info["path"]):
-                        child_env["VLLM_USE_DEEP_GEMM"] = "0"
                     command = self.adapter.command(
                         info["path"] + "/bin/python",
                         model_path or model,
@@ -743,6 +1049,7 @@ class ManagedEngine:
                     lambda: subprocess.Popen(
                         command,
                         env = child_env,
+                        cwd = cwd,
                         stdin = stdin,
                         stdout = subprocess.PIPE,
                         stderr = subprocess.STDOUT,
@@ -758,13 +1065,18 @@ class ManagedEngine:
                 if is_process_shutting_down():
                     raise RuntimeError("Unsloth is shutting down")
                 self._reader = threading.Thread(
-                    target = self._drain, args = (self.process,), daemon = True
+                    target = self._drain,
+                    args = (self.process, attempt_log, secrets_to_redact),
+                    daemon = True,
                 )
                 self._reader.start()
-            except Exception:
+            except Exception as exc:
+                self._record_start_failure(attempt_log, exc, secrets_to_redact)
                 self.stop()
                 raise
         started = self._last_output = time.monotonic()
+        from core.inference.llama_cpp import LlamaCppBackend
+
         try:
             with httpx.Client(trust_env = False, timeout = 2) as client:
                 while (
@@ -782,10 +1094,29 @@ class ManagedEngine:
                         if self._mamba_blocks:
                             raise _MambaSeqLimit(message, self._mamba_blocks)
                         raise _EngineExited(message)
+                    # Skip the costly ownership scan (and its false "not listening" error) until the engine listens.
+                    if not _port_accepts(self.base_url):
+                        self._cancel.wait(0.25)
+                        continue
+                    # The port was released before the engine binds it: probe (with the key) only our own listener.
+                    port_number = int(self.base_url.rsplit(":", 1)[1])
+                    if not (
+                        self.server is not None
+                        and self._workdir is not None
+                        and self.server.owns_listener(self._workdir, port_number)
+                    ) and not LlamaCppBackend._health_listener_is_ours(self.process, port_number):
+                        self._cancel.wait(0.25)
+                        continue
                     try:
-                        response = client.get(self.base_url + "/health", headers = self.headers)
-                        if response.status_code == 200:
+                        response = client.get(
+                            self.base_url
+                            + (self.server.health_path if self.server is not None else "/health"),
+                            headers = self.headers,
+                        )
+                        if response.status_code == 200 and self._reports_ready(response):
                             self.phase = "ready"
+                            if attempt_log is not None:
+                                attempt_log.write_redacted("Managed engine is ready.")
                             return
                     except httpx.HTTPError:
                         pass
@@ -794,19 +1125,117 @@ class ManagedEngine:
                     "Engine startup timed out. Try a smaller model or context length.\n"
                     + "\n".join(list(self._tail)[-20:])
                 )
-        except _MambaSeqLimit:
-            # Not a stop request: an external stop() meanwhile must still cancel the relaunch.
-            self._teardown()
-            raise
-        except _EngineExited:
-            if self._drafter_retry(model, model_path, options):
+        except Exception as exc:
+            self._record_start_failure(attempt_log, exc, secrets_to_redact)
+            if isinstance(exc, _MambaSeqLimit) or (
+                isinstance(exc, _EngineExited) and self._drafter_retry(model, model_path, options)
+            ):
+                # An external stop() must still be able to cancel the relaunch.
                 self._teardown()
             else:
                 self.stop()
             raise
-        except Exception:
-            self.stop()
-            raise
+
+    def _reports_ready(self, response) -> bool:
+        if self.server is None:
+            return True
+
+        def get(path):
+            try:
+                with httpx.Client(trust_env = False, timeout = 2) as client:
+                    reply = client.get(self.base_url + path, headers = self.headers)
+                return reply.json() if reply.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):
+                return None
+
+        try:
+            health = response.json()
+        except ValueError:
+            health = None
+        if not self.server.ready(health, get):
+            return False
+        props = get("/props")
+        template = props.get("chat_template") if isinstance(props, dict) else None
+        self.served_template = template if isinstance(template, str) and template.strip() else None
+        return True
+
+    def _server_command(self, info, env, gpu_ids, options, model, model_path, port, cancel_event):
+        import tempfile
+
+        from .engine_install import engine_root
+        from utils.native_path_leases import child_env_without_native_path_secret
+
+        child_env = {k: v for k, v in env.items() if not k.startswith(("PYTHON", "UV_", "PIP_"))}
+        child_env = child_env_without_native_path_secret(child_env)
+        for name in ("VIRTUAL_ENV", "LD_PRELOAD", "LD_LIBRARY_PATH"):
+            child_env.pop(name, None)
+        if driver := driver_library_path(env):
+            child_env["LD_LIBRARY_PATH"] = driver
+        child_env["PATH"] = os.pathsep.join(
+            [info["path"] + "/bin", child_env.get("PATH", os.defpath)]
+        )
+        child_env["CUDA_VISIBLE_DEVICES"] = _child_cuda_mask(gpu_ids or [0])
+        if info.get("platform") == "rocm":
+            child_env.update(_rocm_visibility(child_env, gpu_ids or [0]))
+        child_env["PYTHONNOUSERSITE"] = "1"
+        _point_tls_at_studio_ca_bundle(child_env)
+        local = model_path
+        if not local:
+            from .engine_strata import qwen4_catalog_build
+
+            # Strata setup prepares its GGUF trunk and PLE table and verifies the signed
+            # catalog weights. Fetching a second HF snapshot here wastes tens of GB.
+            if self.engine != "strata" or not qwen4_catalog_build(
+                model, (options or {}).get("gguf_file")
+            ):
+                local = self._local_snapshot(model, env, options)
+        if self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
+            raise RuntimeError("Model load cancelled")
+        runs = engine_root() / self.engine / "run"
+        runs.mkdir(mode = 0o700, parents = True, exist_ok = True)
+        self._workdir = Path(tempfile.mkdtemp(prefix = "start-", dir = runs))
+        command = self.server.command(
+            Launch(
+                env_path = Path(info["path"]),
+                model_path = str(local or ""),
+                served_name = model,
+                port = port,
+                key = self.key,
+                context = self.context,
+                # CUDA_VISIBLE_DEVICES renumbers the selection from zero.
+                gpu_ids = list(range(len(gpu_ids or [0]))),
+                workdir = self._workdir,
+                options = dict(options or {}),
+            )
+        )
+        child_env.update(command.env)
+        return [str(part) for part in command.argv], child_env, command.cwd
+
+    def _local_snapshot(self, model, env, options) -> str:
+        import glob
+
+        from huggingface_hub import hf_hub_download, snapshot_download
+
+        self.phase = "downloading"
+        implicit_off = (env.get("HF_HUB_DISABLE_IMPLICIT_TOKEN") or "").upper() in (
+            "1",
+            "ON",
+            "YES",
+            "TRUE",
+        )
+        token = env.get("HF_TOKEN") or (False if implicit_off else None)
+        cache = env.get("HF_HUB_CACHE") or None
+        gguf_file = (options or {}).get("gguf_file")
+        if gguf_file:
+            split = re.match(r"^(.*)-\d{5}-of-(\d{5})\.gguf$", gguf_file, re.IGNORECASE)
+            if split:
+                pattern = f"{glob.escape(split.group(1))}-?????-of-{split.group(2)}.gguf"
+                root = snapshot_download(
+                    model, allow_patterns = [pattern], token = token, cache_dir = cache
+                )
+                return str(Path(root) / gguf_file)
+            return hf_hub_download(model, gguf_file, token = token, cache_dir = cache)
+        return snapshot_download(model, token = token, cache_dir = cache)
 
     def _cache_key(self, info, model, gpu_ids, options) -> str:
         # Compiler caches are keyed per launch config: reuse across dtype/GPU changes breaks.
@@ -867,9 +1296,7 @@ class ManagedEngine:
             # Cache-only mode must hold in the guest too.
             **({"HF_HUB_OFFLINE": "1"} if _offline(env) else {}),
         }
-        from .engine_install import cuda_environment
-
-        guest_env.update(cuda_environment(info))
+        _apply_cuda_environment(guest_env, info, ":")
         guest_env.update(self.adapter.environment(len(gpu_ids or [0])))
         if self.engine == "vllm" and info.get("deep_gemm_unloadable"):
             guest_env["VLLM_USE_DEEP_GEMM"] = "0"
@@ -924,22 +1351,55 @@ class ManagedEngine:
     def headers(self):
         return {"Authorization": "Bearer " + self.key}
 
-    def _drain(self, proc):
+    def _log_secrets(self, env) -> tuple[str, ...]:
+        from hub.utils.hf_tokens import _HF_TOKEN_ENV_KEYS
+
+        exact = {self.key, _token_file_token(env, for_log = True)}
+        exact.update(env.get(key) for key in _HF_TOKEN_ENV_KEYS)
+        return tuple(sorted(filter(None, exact), key = len, reverse = True))
+
+    @staticmethod
+    def _redact_output(line: str, exact_secrets: tuple[str, ...]) -> str:
         from utils.log_redaction import redact_log_text
-        from utils.native_path_leases import redact_native_paths
+
+        for secret in exact_secrets:
+            line = line.replace(secret, "[redacted]")
+        line = redact_log_text(line)
+        # An ANSI escape inside an exact secret may only become visible after the scrub above.
+        for secret in exact_secrets:
+            line = line.replace(secret, "[redacted]")
+        return line
+
+    def _record_start_failure(self, attempt_log, exc, exact_secrets) -> None:
+        if attempt_log is None:
+            return
+        exc.managed_engine_log_path = attempt_log.path
+        if isinstance(exc, (_MambaSeqLimit, _EngineExited)):
+            message = "Engine exited during startup."
+        else:
+            try:
+                message = self._redact_output(f"Engine startup failed: {exc}", exact_secrets)
+            except Exception:
+                message = "Engine startup failed."
+        attempt_log.write_redacted(message)
+
+    def _drain(self, proc, attempt_log, exact_secrets):
         for line in proc.stdout:
             self._last_output = time.monotonic()
             if self.engine == "vllm" and (limit := _MAMBA_SEQ_LIMIT.search(line)):
                 # Data-parallel ranks each report their own count; the tightest binds all.
                 self._mamba_blocks = min(int(limit.group(2)), self._mamba_blocks or 1 << 30)
-            stage = self.adapter.progress(line)
+            stage = (self.server or self.adapter).progress(line)
             if stage and self.phase != "ready":
                 self.phase = stage
-            self._tail.append(
-                redact_native_paths(redact_log_text(line.replace(self.key, "[redacted]"))).strip()[
-                    -1000:
-                ]
-            )
+            try:
+                clean = self._redact_output(line, exact_secrets)
+            except Exception:
+                # A failed scrub must never publish the raw line or stop draining the child.
+                continue
+            self._tail.append(clean.strip()[-1000:])
+            if attempt_log is not None:
+                attempt_log.write_redacted(clean)
 
     def stop(self) -> bool:
         self._cancel.set()
@@ -949,17 +1409,26 @@ class ManagedEngine:
         from utils.process_lifetime import terminate_pid, forget_pid
         with self._lock:
             if self.process is not None:
+                exited = self.process.poll()
+                if exited is not None and self._attempt_log is not None:
+                    self._attempt_log.write_redacted(
+                        f"Managed engine exited on its own (code {exited})."
+                    )
                 graceful = False
                 if self.process.stdin is not None:
-                    # WSL: closing the pipe makes the guest runner stop the engine's process group.
+                    # Closing the pipe asks the launcher to stop its managed server.
                     try:
                         self.process.stdin.close()
-                        self.process.wait(timeout = 15)
+                        self.process.wait(timeout = self.server.stop_timeout if self.server else 15)
                         graceful = True
                     except (OSError, subprocess.TimeoutExpired):
                         pass
                 if not graceful:
-                    terminate_pid(self.process.pid, timeout = 5, owner_verified = True)
+                    terminate_pid(
+                        self.process.pid,
+                        timeout = self.server.stop_timeout if self.server else 5,
+                        owner_verified = True,
+                    )
                 try:
                     self.process.wait(timeout = 5)
                 except subprocess.TimeoutExpired:
@@ -971,11 +1440,20 @@ class ManagedEngine:
                 forget_pid(self.process.pid)
                 if self._reader:
                     self._reader.join(timeout = 2)
+                    self._reader = None
                 self.process.stdout.close()
                 self.process = None
+            if self._attempt_log is not None:
+                self._attempt_log.write_redacted("Managed engine stopped.")
+                self._attempt_log.close()
+                self._attempt_log = None
             if self._lease is not None:
                 self._lease.__exit__(None, None, None)
                 self._lease = None
+            if self._workdir is not None:
+                import shutil
+                shutil.rmtree(self._workdir, ignore_errors = True)
+                self._workdir = None
         return True
 
     def reasoning_fields(
@@ -1003,13 +1481,20 @@ class ManagedEngine:
             fields["reasoning_effort"] = reasoning_effort
         return fields
 
+    def continue_final_message(self, body: dict) -> None:
+        """Resume the trailing assistant turn of ``body["messages"]`` in place."""
+        body.update(CONTINUATION_FIELDS)
+        if self.engine == "sglang" and body.get("messages"):
+            *head, last = body["messages"]
+            body["messages"] = [*head, sglang_prefill(last, self.opens_thought)]
+
     def replay_reasoning(
         self,
         messages,
         preserve_thinking = None,
     ):
-        """vLLM reads a past turn's thinking from ``reasoning``, Studio keeps it as ``reasoning_content``."""
-        if not (self.reasoning_parser and preserve_thinking):
+        """vLLM reads a past turn's thinking from ``reasoning``; SGLang and Studio keep ``reasoning_content``."""
+        if self.engine != "vllm" or not (self.reasoning_parser and preserve_thinking):
             return messages
         # Moved, not copied: the context fit prices the whole message, so a copy charges the thought twice.
         return [
@@ -1023,15 +1508,60 @@ class ManagedEngine:
             for message in messages
         ]
 
+    def _reply_cap_in_window(
+        self,
+        messages,
+        system_prompt,
+        limit,
+        params,
+        tools = None,
+    ):
+        """vLLM and SGLang refuse prompt + max_tokens past the window, where llama-server stops at it."""
+        try:
+            prompt = self.count_tokens(
+                messages,
+                system_prompt,
+                tools = tools,
+                enable_thinking = params.get("enable_thinking"),
+                reasoning_effort = params.get("reasoning_effort"),
+                preserve_thinking = params.get("preserve_thinking"),
+            )[0]
+        except Exception:
+            # An estimate would cut a fitting reply short; the engine judges the cap itself.
+            return limit
+        return max(1, min(limit, self.context - prompt))
+
+    def _completion_cap_in_window(self, prompt, limit):
+        try:
+            return max(1, min(limit, self.context - self._tokenize({"prompt": prompt})))
+        except Exception:
+            return limit
+
+    def _tokenize(self, body):
+        with httpx.Client(trust_env = False, timeout = 30) as client:
+            if self.server is not None:
+
+                def post(path, payload):
+                    response = client.post(self.base_url + path, headers = self.headers, json = payload)
+                    response.raise_for_status()
+                    return response.json()
+
+                return int(self.server.count_tokens(post, self.model, body))
+            response = client.post(
+                self.base_url + "/tokenize",
+                headers = self.headers,
+                json = {"model": self.model, **body},
+            )
+            response.raise_for_status()
+            return int(response.json()["count"])
+
     def count_tokens(
         self,
         messages,
         system_prompt = "",
         **kwargs,
     ):
-        if kwargs.get("tools"):
-            raise ValueError("Tools are unavailable for this optional engine profile.")
-        if not self.adapter.exact_token_count:
+        if not (self.server or self.adapter).exact_token_count:
             raise RuntimeError("Exact prompt token counting is unavailable for this engine.")
         if system_prompt:
             messages = [{"role": "system", "content": system_prompt}, *messages]
@@ -1047,19 +1577,21 @@ class ManagedEngine:
             template_kwargs = fields["chat_template_kwargs"]
             template_kwargs["reasoning_effort"] = effort
             template_kwargs.setdefault("enable_thinking", effort != "none")
-        with httpx.Client(trust_env = False, timeout = 30) as client:
-            response = client.post(
-                self.base_url + "/tokenize",
-                headers = self.headers,
-                json = {
-                    "model": self.model,
-                    "messages": self.replay_reasoning(messages, kwargs.get("preserve_thinking")),
-                    "add_generation_prompt": True,
-                    **fields,
-                },
-            )
-            response.raise_for_status()
-            return int(response.json()["count"]), self.model
+        body = {
+            "messages": self.replay_reasoning(messages, kwargs.get("preserve_thinking")),
+            "add_generation_prompt": True,
+            **fields,
+        }
+        if kwargs.get("tools"):
+            body["tools"] = kwargs["tools"]
+        if (
+            kwargs.get("continue_final_message")
+            and messages
+            and messages[-1].get("role") == "assistant"
+        ):
+            # Price what the request sends: SGLang folds the partial's thought into its content.
+            self.continue_final_message(body)
+        return self._tokenize(body), self.model
 
     def generate(
         self,
@@ -1074,7 +1606,7 @@ class ManagedEngine:
             raise ValueError(
                 "Tools and adapter comparisons are not supported by this optional engine profile."
             )
-        if params.get("video"):
+        if params.get("videos"):
             raise ValueError(
                 "Video input is not yet supported by the Unsloth managed engine transport."
             )
@@ -1124,13 +1656,10 @@ class ManagedEngine:
                         )
                         message["content"] = parts
                         break
-        if params.get("continue_final_message") or (
-            not self.reasoning_parser
-            and (params.get("enable_thinking") or params.get("preserve_thinking"))
+        if not self.reasoning_parser and (
+            params.get("enable_thinking") or params.get("preserve_thinking")
         ):
-            raise ValueError(
-                "Continuation and reasoning controls are unavailable for this engine profile."
-            )
+            raise ValueError("Reasoning controls are unavailable for this engine profile.")
         from .engine_transport import engine_messages
 
         messages = self.replay_reasoning(engine_messages(messages), params.get("preserve_thinking"))
@@ -1153,13 +1682,18 @@ class ManagedEngine:
             "seed",
             "stop",
             "logit_bias",
+            "response_format",
         ):
             if params.get(key) is not None:
                 payload[key] = params[key]
         # -1 or full context leaves no room for the prompt; let the engine budget it.
         limit = params.get("max_new_tokens") or 0
         if limit > 0 and (not self.context or limit < self.context):
-            payload["max_tokens"] = limit
+            payload["max_tokens"] = (
+                self._reply_cap_in_window(messages, system_prompt, limit, params)
+                if self.context and not request_images
+                else limit
+            )
         payload.update(
             self.reasoning_fields(
                 params.get("enable_thinking"),
@@ -1167,6 +1701,9 @@ class ManagedEngine:
                 params.get("preserve_thinking"),
             )
         )
+        continuing = bool(params.get("continue_final_message"))
+        if continuing:
+            self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
 
         def cancelled():
@@ -1177,11 +1714,20 @@ class ManagedEngine:
             if event.get("usage") and stats_holder is not None:
                 stats_holder.setdefault("stats", {})["usage"] = event["usage"]
             if event.get("error"):
+                error = event["error"] if isinstance(event["error"], dict) else {}
+                constrained = payload.get("response_format", {"type": "text"}) != {"type": "text"}
+                # vLLM: "Grammar error: ...", SGLang: "Failed to compile json grammar: ...".
+                rejected = re.search(r"grammar|schema", str(error.get("message")), re.IGNORECASE)
+                if constrained and rejected and str(error.get("code")).startswith("4"):
+                    from .grammar_constraint import ResponseFormatError
+                    raise ResponseFormatError(error.get("message") or "Invalid response_format.")
                 raise RuntimeError("Engine generation failed.")
             for choice in event.get("choices", []):
                 if choice.get("finish_reason") and stats_holder is not None:
                     stats_holder.setdefault("stats", {})["finish_reason"] = choice["finish_reason"]
                 delta = choice.get("delta", {})
+                if continuing:
+                    fold_reasoning_into_answer(delta)
                 # The parser splits thinking out; <think> markup is what the route's extractor reads.
                 reasoning = delta.get("reasoning") or delta.get("reasoning_content")
                 if reasoning:

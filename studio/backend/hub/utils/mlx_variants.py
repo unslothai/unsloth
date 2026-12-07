@@ -1,42 +1,75 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Precision folders of one Hub repo (``2-bit/``, ``6-bit/``, ``8bit/``), each a whole MLX
-checkpoint, offered and loaded as variants of that repo the way GGUF quants are."""
+"""MLX precision folders (2-bit/, 6-bit/, 8bit/) of one repo, offered as variants like GGUF quants."""
 
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Optional
 
 from hub.utils.snapshot_filters import PRECISION_FOLDER_RE
 
 
+def looks_like_mlx_repo(model_id: str) -> bool:
+    """``mlx-community/`` or a whole ``MLX`` name segment; mirrored by the frontend's isMlxId."""
+    if model_id.lower().startswith("mlx-community/"):
+        return True
+    tail = model_id.split("/")[-1]
+    return "MLX" in re.split(r"[-_.]", tail.upper())
+
+
 def is_precision_folder(variant: Optional[str]) -> bool:
     return bool(variant) and PRECISION_FOLDER_RE.fullmatch(str(variant).strip()) is not None
+
+
+def cached_precision_snapshots(repo_id: str) -> Iterator[Path]:
+    """The main snapshot in each known Hub cache, with the active cache first."""
+    from hub.utils.hf_cache_state import iter_repo_cache_dirs, ref_snapshot_dir
+    from utils.utils import hf_cache_snapshot_dir_for_repo
+
+    primary = hf_cache_snapshot_dir_for_repo(repo_id)
+    if primary is not None:
+        yield primary
+    for repo_dir in iter_repo_cache_dirs("model", repo_id):
+        snapshot = ref_snapshot_dir(repo_dir)
+        if snapshot is not None and snapshot != primary:
+            yield snapshot
 
 
 def cached_precision_folder(repo_id: str, folder: str) -> Optional[Path]:
     """The cached ``<snapshot>/<folder>`` when it holds a complete checkpoint, else None. No network."""
     if not is_precision_folder(folder):
         return None
-    from utils.utils import checkpoint_directory_is_complete, hf_cache_snapshot_dir_for_repo
-
-    snapshot = hf_cache_snapshot_dir_for_repo(repo_id)
-    if snapshot is None:
-        return None
-    path = snapshot / folder
-    if (path / "config.json").is_file() and checkpoint_directory_is_complete(path):
-        return path
+    for snapshot in cached_precision_snapshots(repo_id):
+        path = snapshot / folder.strip()
+        if is_complete_precision_checkpoint(path):
+            return path
     return None
+
+
+def _has_config_and_weights(path: Path) -> bool:
+    from utils.paths.path_utils import is_appledouble_metadata
+    return (path / "config.json").is_file() and any(
+        weight.is_file() and not is_appledouble_metadata(weight)
+        for weight in path.glob("*.safetensors")
+    )
+
+
+def is_complete_precision_checkpoint(path: Path) -> bool:
+    from utils.utils import checkpoint_directory_is_complete
+
+    # The completeness scan finds nothing torn in a folder with no weights at all.
+    return _has_config_and_weights(path) and checkpoint_directory_is_complete(path)
 
 
 def precision_folder_config_dir(
     repo_id: str, folder: str, hf_token: Optional[str]
 ) -> Optional[Path]:
-    """The local directory holding ``<folder>/config.json`` (fetching only that file), or None
-    when the repo has no such folder, so a GGUF quant name never takes this path."""
+    """Local dir of ``<folder>/config.json`` (fetched alone); None if absent or a GGUF name."""
     if not is_precision_folder(folder):
         return None
     cached = cached_precision_folder(repo_id, folder)
@@ -68,7 +101,6 @@ def precision_folder_config_dir(
 
 
 def download_precision_folder(repo_id: str, folder: str, hf_token: Optional[str]) -> str:
-    """Fetch only ``<folder>/*`` and return its local directory; files already cached are reused."""
     cached = cached_precision_folder(repo_id, folder)
     if cached is not None:
         return str(cached)
@@ -87,6 +119,7 @@ def download_precision_folder(repo_id: str, folder: str, hf_token: Optional[str]
         hf_token,
     )
     path = os.path.join(snapshot, folder)
-    if not os.path.isfile(os.path.join(path, "config.json")):
+    # Offline, snapshot_download hands back whatever the cache holds, even a config.json alone.
+    if not _has_config_and_weights(Path(path)):
         raise FileNotFoundError(f"{repo_id} has no checkpoint in its '{folder}' folder.")
     return path

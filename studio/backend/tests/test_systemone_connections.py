@@ -502,6 +502,120 @@ def test_a_system_one_model_list_explains_what_went_wrong(upstream, reply, detai
         assert detail in listed["detail"]
 
 
+LIQUID_MODELS = {
+    "models": [
+        {
+            "name": "d1",
+            "description": "",
+            "release_date": "2026-09-29",
+            "input_modalities": ["text", "image"],
+        },
+        {
+            "name": "d1.1",
+            "description": "",
+            "release_date": "2026-10-19",
+            "input_modalities": ["text", "image"],
+        },
+        {
+            "name": "d1-ultra",
+            "description": "",
+            "release_date": "2026-10-14",
+            "input_modalities": ["text", "image"],
+        },
+    ]
+}
+# The ModelMetadataList of TypeSafe's published openapi.json, with made-up names.
+TYPESAFE_MODELS = {
+    "models": [
+        {"name": "made-up-alias", "description": "An alias.", "release_date": "2026-01-02"},
+        {"name": "made-up-7.3", "description": "A model.", "release_date": "2026-01-01"},
+    ]
+}
+DECISION_PROVIDERS = [
+    (
+        "typesafe",
+        "https://api.typesafe.ai/v1/models",
+        TYPESAFE_MODELS,
+        ["made-up-alias", "made-up-7.3"],
+    ),
+    (
+        "liquid",
+        "https://api.liquid.ai/decisions/v1/models",
+        LIQUID_MODELS,
+        ["d1", "d1.1", "d1-ultra"],
+    ),
+]
+
+
+@pytest.mark.parametrize("provider_type,models_url,reply,expected", DECISION_PROVIDERS)
+def test_a_decision_provider_lists_the_models_its_own_endpoint_returns(
+    upstream, provider_type, models_url, reply, expected
+):
+    from core.inference.providers import list_available_providers
+
+    row = next(r for r in list_available_providers() if r["provider_type"] == provider_type)
+    assert row["default_models"] == []
+    assert row["model_list_mode"] == "remote"
+
+    upstream.replies[0] = httpx.Response(200, json = reply)
+    listed = _providers_post("/providers/models", {"provider_type": provider_type})
+    assert [model["id"] for model in listed] == expected
+    assert str(upstream.calls[0].url) == models_url
+
+
+@pytest.mark.parametrize("provider_type", ["typesafe", "liquid"])
+def test_a_decision_provider_skips_entries_without_a_usable_name(upstream, provider_type):
+    upstream.replies[0] = httpx.Response(
+        200,
+        json = {
+            "models": [
+                {"description": "No name.", "release_date": "2026-01-01"},
+                {"name": 7, "description": "", "release_date": "2026-01-01"},
+                "made-up-bare-string",
+                {"name": "made-up-kept"},
+            ]
+        },
+    )
+    listed = _providers_post("/providers/models", {"provider_type": provider_type})
+    assert [model["id"] for model in listed] == ["made-up-kept"]
+
+
+def test_a_custom_system_one_server_is_not_read_in_the_native_format(upstream):
+    upstream.replies[0] = httpx.Response(200, json = TYPESAFE_MODELS)
+    listed = _providers_post(
+        "/providers/models",
+        {
+            "provider_type": "custom",
+            "api_type": "systemone",
+            "base_url": "http://localhost:8888/v1",
+        },
+    )
+    assert listed == []
+    assert upstream.calls[0].url.params["output_modalities"] == "decisions"
+
+
+@pytest.mark.parametrize("provider_type", ["typesafe", "liquid"])
+@pytest.mark.parametrize(
+    "reply,detail",
+    [
+        (httpx.Response(403, json = {"detail": "forbidden"}), "refused the API key (HTTP 403)"),
+        (httpx.Response(404, text = "not found"), None),
+        (httpx.Response(200, text = "<html>welcome</html>"), None),
+        (httpx.Response(200, json = {"data": [{"id": "jev-latest"}]}), None),
+        (httpx.Response(200, json = {"models": {"name": "made-up"}}), None),
+    ],
+)
+def test_a_decision_provider_with_no_usable_model_list_names_no_model(
+    upstream, provider_type, reply, detail
+):
+    upstream.replies[0] = reply
+    listed = _providers_post("/providers/models", {"provider_type": provider_type})
+    if detail is None:
+        assert listed == []
+    else:
+        assert detail in listed["detail"]
+
+
 def test_studio_lists_its_decision_models_only_when_asked(monkeypatch, studio):
     from routes import inference
 
@@ -584,4 +698,236 @@ def test_chat_refuses_a_decision_connection(upstream, provider_type, api_type):
         asyncio.run(inference._proxy_to_external_provider(payload, request))
     assert refused.value.status_code == 400
     assert "Decision API" in refused.value.detail
+    assert upstream.calls == []
+
+
+def _data_url(kind = "PNG", size = (2, 2)):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", size, (200, 30, 30)).save(buffer, kind)
+    mime = "image/png" if kind == "PNG" else "image/jpeg"
+    return f"data:{mime};base64,{b64encode(buffer.getvalue()).decode()}"
+
+
+IMAGE = _data_url()
+
+
+def _declare(client, name, modalities):
+    saved = client.put(
+        "/api/settings/systemone", json = {"model": name, "input_modalities": modalities}
+    )
+    assert saved.status_code == 200, saved.text
+    return saved
+
+
+def _post_images(
+    client,
+    images,
+    model = "jev-latest",
+):
+    return client.post(
+        "/v1/systemone",
+        json = {
+            "model": model,
+            "state": "The screenshot shows a 500.",
+            "questions": QUESTIONS,
+            "images": images,
+        },
+    )
+
+
+def test_a_text_only_connection_is_sent_only_model_state_and_questions(upstream):
+    client = _client()
+    client.put("/api/settings/systemone", json = {"model": _connection()})
+    assert _post(client).status_code == 200
+    body = json.loads(upstream.calls[-1].content)
+    assert set(body) == {"model", "state", "questions"}
+
+
+def test_a_connection_declared_to_read_images_is_sent_them(upstream):
+    client = _client()
+    name = _connection()
+    _declare(client, name, ["text", "image"])
+    assert client.get("/api/settings/systemone").json()["input_modalities"] == ["text", "image"]
+
+    response = _post_images(client, [IMAGE])
+    assert response.status_code == 200, response.text
+    assert response.json() == UPSTREAM
+    body = json.loads(upstream.calls[-1].content)
+    assert set(body) == {"model", "state", "questions", "images"}
+    assert body["images"] == [IMAGE]
+    assert body["model"] == "jev-latest"
+    assert body["questions"]["urgent"]["type"] == "noul"
+
+
+def test_a_connection_without_the_image_capability_refuses_images(upstream):
+    client = _client()
+    client.put("/api/settings/systemone", json = {"model": _connection()})
+    assert client.get("/api/settings/systemone").json()["input_modalities"] == ["text"]
+
+    response = _post_images(client, [IMAGE])
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail["error_type"] == "api_usage_error"
+    assert "not declared to read images" in detail["message"]
+    assert "Send images" in detail["message"]
+    assert upstream.calls == []
+
+
+def test_switching_the_connection_drops_a_declaration_made_for_another_model(upstream):
+    client = _client()
+    _declare(client, _connection(), ["text", "image"])
+    providers_db.update_provider("deciders", models = ["jev-latest", "jev-1.13"])
+    other = client.put("/api/settings/systemone", json = {"model": "connection:deciders:jev-1.13"})
+    assert other.status_code == 200, other.text
+    assert client.get("/api/settings/systemone").json()["input_modalities"] == ["text"]
+    assert _post_images(client, [IMAGE], "jev-1.13").status_code == 400
+    assert upstream.calls == []
+
+
+def test_a_declaration_for_a_connection_no_longer_configured_is_refused(upstream):
+    client = _client()
+    name = _connection()
+    client.put("/api/settings/systemone", json = {"model": name})
+    providers_db.update_provider("deciders", models = ["jev-latest", "jev-1.13"])
+    client.put("/api/settings/systemone", json = {"model": "connection:deciders:jev-1.13"})
+    stale = client.put(
+        "/api/settings/systemone",
+        json = {"input_modalities": ["text", "image"], "expected_model": name},
+    )
+    assert stale.status_code == 409
+    assert client.get("/api/settings/systemone").json()["input_modalities"] == ["text"]
+
+
+def test_an_environment_selected_connection_can_still_be_declared(upstream, monkeypatch):
+    client = _client()
+    name = _connection()
+    monkeypatch.setenv("UNSLOTH_SYSTEMONE_MODEL", name)
+    saved = client.put(
+        "/api/settings/systemone",
+        json = {"input_modalities": ["text", "image"], "expected_model": name},
+    )
+    assert saved.status_code == 200, saved.text
+    assert _post_images(client, [IMAGE]).status_code == 200
+    assert json.loads(upstream.calls[-1].content)["images"] == [IMAGE]
+
+
+@pytest.mark.parametrize(
+    "images,fragment",
+    [
+        ([IMAGE.replace("image/png", "image/webp")], "PNG or JPEG base64 data URL"),
+        (["https://example.com/cat.png"], "remote URLs are not fetched"),
+        (["data:image/png;base64,not base64!!"], "not valid base64"),
+        (["data:image/png;base64,bm90IGFuIGltYWdl"], "not a readable PNG or JPEG"),
+        ([IMAGE] * (systemone.MAX_IMAGES + 1), "At most 4 images"),
+        (
+            ["data:image/png;base64," + "A" * (4 * ((4 * 1024 * 1024 + 2) // 3) + 4)],
+            "larger than 4 MiB",
+        ),
+    ],
+)
+def test_a_bad_image_is_refused_before_the_provider_is_called(upstream, images, fragment):
+    client = _client()
+    _declare(client, _connection(), ["text", "image"])
+    response = _post_images(client, images)
+    assert response.status_code == 422, response.text
+    assert fragment in response.json()["detail"]["message"]
+    assert upstream.calls == []
+
+
+def test_an_oversized_image_set_is_refused_before_the_provider_is_called(upstream):
+    client = _client()
+    _declare(client, _connection(), ["text", "image"])
+    import os as _os
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.frombytes("RGB", (1000, 1000), _os.urandom(1000 * 1000 * 3)).save(buffer, "PNG")
+    assert 1024**2 < buffer.tell() < systemone.MAX_IMAGE_BYTES
+    big = f"data:image/png;base64,{b64encode(buffer.getvalue()).decode()}"
+    response = _post_images(client, [big] * 3)
+    assert response.status_code == 422, response.text
+    assert "8 MiB" in response.json()["detail"]["message"]
+    assert upstream.calls == []
+
+
+def test_an_image_that_decodes_too_large_is_refused(upstream):
+    client = _client()
+    _declare(client, _connection(), ["text", "image"])
+    response = _post_images(client, [_data_url(size = (5000, 5000))])
+    assert response.status_code == 422, response.text
+    assert "4096 x 4096" in response.json()["detail"]["message"]
+    assert upstream.calls == []
+
+
+def test_images_never_reach_the_logs(upstream, caplog):
+    import logging
+
+    client = _client()
+    _declare(client, _connection(), ["text", "image"])
+    payload = IMAGE.partition(",")[2]
+    with caplog.at_level(logging.DEBUG):
+        assert _post_images(client, [IMAGE]).status_code == 200
+        upstream.replies[0] = httpx.Response(400, json = {"detail": "no vision tower"})
+        assert _post_images(client, [IMAGE]).status_code == 502
+    assert payload not in caplog.text
+    assert "data:image/png;base64" not in caplog.text
+    assert "ts-key" not in caplog.text
+
+
+def test_a_provider_that_cannot_read_images_fails_loudly(upstream):
+    client = _client()
+    _declare(client, _connection(), ["text", "image"])
+    upstream.replies[0] = httpx.Response(
+        400, json = {"detail": {"error_type": "api_usage_error", "message": "images unsupported"}}
+    )
+    response = _post_images(client, [IMAGE])
+    assert response.status_code == 502
+    assert response.json()["detail"]["message"] == "images unsupported"
+    assert len(upstream.calls) == 1
+    assert "images" in json.loads(upstream.calls[0].content)
+
+
+def test_image_modalities_are_declared_only_for_a_connection(upstream):
+    client = _client()
+    _connection()
+    native = client.put(
+        "/api/settings/systemone",
+        json = {"model": "laya-english", "input_modalities": ["text", "image"]},
+    )
+    assert native.status_code == 400
+    unknown = client.put(
+        "/api/settings/systemone",
+        json = {"model": "connection:deciders:jev-latest", "input_modalities": ["text", "video"]},
+    )
+    assert unknown.status_code == 400
+    assert "video" in unknown.json()["detail"]
+    textless = client.put(
+        "/api/settings/systemone",
+        json = {"model": "connection:deciders:jev-latest", "input_modalities": ["image"]},
+    )
+    assert textless.status_code == 400
+
+
+def test_audio_is_still_not_forwarded_to_a_connection(upstream):
+    client = _client()
+    _declare(client, _connection(), ["text", "image"])
+    response = client.post(
+        "/v1/systemone",
+        json = {
+            "model": "jev-latest",
+            "state": "x",
+            "questions": QUESTIONS,
+            "audio": ["data:audio/wav;base64,UklGRg=="],
+        },
+    )
+    assert response.status_code == 400
+    assert "Audio is not forwarded" in response.json()["detail"]["message"]
     assert upstream.calls == []
