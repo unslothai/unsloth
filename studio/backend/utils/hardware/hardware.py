@@ -7847,7 +7847,7 @@ def _installed_llama_backend() -> Optional[str]:
     backend = marker_backend(read_install_marker(binary))
     if backend or not binary or get_device() != DeviceType.CPU:
         return backend
-    # Custom builds have no installer marker. Ask the same binary the GGUF loader uses.
+    # Custom builds have no installer marker.
     devices = LlamaCppBackend._enumerated_gpu_devices(binary) or []
     return "cuda" if any(LlamaCppBackend._device_backend(d) == "cuda" for d in devices) else None
 

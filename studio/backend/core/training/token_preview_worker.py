@@ -37,8 +37,7 @@ def _load_tokenizer(config: dict):
     try:
         return AutoTokenizer.from_pretrained(source, token = token, trust_remote_code = False)
     except Exception as root_error:
-        # Qwen publishes a stock tokenizer under tokenizer-compat/ and Spark-TTS uses LLM/.
-        # Both subfolders belong to the same source the route authorized.
+        # Spark-TTS (LLM/) and Qwen (tokenizer-compat/) subfolders of the authorized source only.
         for subfolder in ("LLM", "tokenizer-compat"):
             try:
                 return AutoTokenizer.from_pretrained(
