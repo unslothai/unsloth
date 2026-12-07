@@ -7758,32 +7758,62 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
         if used_mib is not None and total_mib > 0
         else None,
         "shared_memory": shared_memory,
+        # Read by mark_displayed_vulkan_devices; absent from an older probe.
+        **({"pci_id": row["pci_id"]} if row.get("pci_id") else {}),
+        **({} if row.get("type_known", True) else {"type_known": False}),
     }
 
 
 def mark_displayed_vulkan_devices(
     gpu_info: Dict[str, Any], inference_info: Dict[str, Any]
 ) -> None:
-    """Sets ``is_displayed_gpu`` on each Vulkan device of a separate inference inventory: True when it
-    is proven to be one of ``gpu_info``'s cards reached through another API (CUDA or ROCm torch
-    beside a Vulkan llama.cpp), False when proven not to be, None otherwise. The proof is the card
-    name with the driver tag dropped, and only when every card on both sides has a real name (the
-    probe's ``Vulkan<i>`` fallback is a label). A name matches when it names no more Vulkan cards
-    than displayed ones and GGML_VK_VISIBLE_DEVICES does not mask the Vulkan list, which could hold
-    another physical card of that model. An iGPU's shared memory is never a displayed card."""
-    displayed = [_real_card_name(d) for d in gpu_info.get("devices") or [] if not d.get("shared_memory")]
-    candidates = [d for d in inference_info.get("devices") or [] if not d.get("shared_memory")]
+    """Sets ``is_displayed_gpu`` on each device of llama.cpp's Vulkan inventory: True when it is
+    proven to be a card the Live monitor's VRAM bar shows, False when proven not to be, None
+    otherwise. Without a torch GPU the bar shows this inventory itself, so each discrete card is
+    its own. Beside CUDA or ROCm torch, the proof is the PCI bus id when every displayed NVIDIA card
+    has one; else a card name (driver tag dropped) matches only when every card on both sides is
+    named, it names no more Vulkan cards than displayed ones, and GGML_VK_VISIBLE_DEVICES does not
+    mask the Vulkan list. A name mismatch proves nothing: two APIs may format one card's name
+    differently. An iGPU is never a displayed card, and a device of unread type is unknown."""
+    displayed = [
+        d
+        for d in gpu_info.get("devices") or []
+        if gpu_info.get("available") and not d.get("shared_memory") and not d.get("unified_memory")
+    ]
+    candidates = []
     for dev in inference_info.get("devices") or []:
-        dev["is_displayed_gpu"] = False if dev.get("shared_memory") or not displayed else None
-    names = [_real_card_name(d) for d in candidates]
-    if not displayed or not all(displayed) or not all(names):
-        return
-    masked = bool(str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip())
-    for dev, name in zip(candidates, names):
-        count = displayed.count(name)
-        if count == 0:
+        if dev.get("shared_memory"):
             dev["is_displayed_gpu"] = False
-        elif names.count(name) <= count and not masked:
+        elif dev.get("type_known") is False:
+            dev["is_displayed_gpu"] = None
+        else:
+            dev["is_displayed_gpu"] = True if not displayed else None
+            candidates.append(dev)
+    if not displayed or not candidates:
+        return
+
+    from . import nvidia
+
+    if (
+        gpu_info.get("backend") == "cuda"
+        and all(dev.get("pci_id") for dev in candidates)
+        # Bus ids are keyed by nvidia-smi row, which only a physical index names.
+        and all(d.get("index_kind", "physical") == "physical" for d in displayed)
+    ):
+        bus_ids = nvidia.get_pci_bus_ids()
+        displayed_bus = {bus_ids.get(d.get("index")) for d in displayed}
+        if None not in displayed_bus:
+            for dev in candidates:
+                dev["is_displayed_gpu"] = nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
+            return
+    names = [_real_card_name(d) for d in displayed]
+    vulkan_names = [_real_card_name(dev) for dev in candidates]
+    if not all(names) or not all(vulkan_names):
+        return
+    if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return
+    for dev, name in zip(candidates, vulkan_names):
+        if 0 < vulkan_names.count(name) <= names.count(name):
             dev["is_displayed_gpu"] = True
 
 

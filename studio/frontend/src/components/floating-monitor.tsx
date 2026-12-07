@@ -512,7 +512,7 @@ function FloatingMonitorPanel({
     showShare,
     showBreakdown,
     modelsInVram,
-    inferenceCards: displayedInferenceCards(systemInfo.gpu, separateInferenceGpu),
+    inferenceCards: displayedInferenceCards(systemInfo.inference_gpu),
     processGb: ramKnown && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: ramUsed,
     ramTotalGb: ramTotal,

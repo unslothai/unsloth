@@ -119,7 +119,7 @@ test("the VRAM split counts only models known to sit on the reported GPUs", () =
   assert.deepEqual(modelShares(entries).map((model) => model.id), ["gpu", "other"]);
   for (const file of ["components/floating-monitor.tsx", "features/settings/tabs/resources-tab.tsx"]) {
     const src = readSrc(file);
-    assert.match(src, /displayedInferenceCards\(\s*systemInfo\.gpu,\s*separateInferenceGpu,?\s*\)/);
+    assert.match(src, /displayedInferenceCards\(\s*systemInfo\.inference_gpu,?\s*\)/);
   }
   // "No model loaded" only when nothing is loaded, not when a model sits outside this pool.
   assert.match(readSrc("components/monitor-share.ts"), /noModels: showBreakdown && input\.entries\.length === 0/);
@@ -137,9 +137,9 @@ test("a model size ahead of the memory sample is scaled into the measured share"
   assert.deepEqual(steady.map((segment) => [segment.kind, segment.gb]), [["model", 8], ["app", 4], ["other", 8], ["free", 12]]);
 });
 
-// llama.cpp's separate inventory (a Vulkan build beside CUDA or ROCm torch, NVIDIA cards beside
-// ROCm torch): a chat model is billed per card the backend proved displayed, counts 0 on cards
-// proven elsewhere, and anything unproven leaves the VRAM bar unsplit rather than read 0 GiB.
+// llama.cpp's inventory, placed by the backend (is_displayed_gpu): a chat model is billed per
+// card proven displayed, counts 0 on cards proven elsewhere, and anything unproven leaves the
+// VRAM bar unsplit rather than read 0 GiB.
 const chat = (sizes?: Record<string, number>, residentMib?: number) => ({
   id: "chat:gguf", name: "a/Chat-GGUF", source: "chat",
   residentMib: residentMib ?? Object.values(sizes ?? {}).reduce((a, b) => a + b, 0),
@@ -150,37 +150,31 @@ const vramSplit = (entries: Parameters<typeof poolSplit>[0]["entries"], cards: R
     entries, showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
     processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb, vramTotalGb: 24,
   }).vram?.map((segment) => [segment.kind, Number(segment.gb.toFixed(2))]) ?? null;
-const cuda = { backend: "cuda", devices: [{ index: 0 }] };
-const vulkan = (...marks: (boolean | null | undefined)[]) => ({
-  backend: "vulkan",
-  devices: marks.map((is_displayed_gpu, index) => ({ index, is_displayed_gpu })),
-});
+const placed = (...marks: (boolean | null | undefined)[]) =>
+  displayedInferenceCards({ devices: marks.map((is_displayed_gpu, index) => ({ index, is_displayed_gpu })) });
 
-test("a combined inference inventory that includes the displayed backend is not separate", () => {
-  // get_mixed_vulkan_inference_gpu_info: llama.cpp built with CUDA and Vulkan reports the CUDA cards too.
-  assert.equal(displayedInferenceCards(cuda, { backend: "cuda+vulkan" }), null);
-  assert.equal(displayedInferenceCards(cuda, { backend: null }), null);
-  assert.equal(displayedInferenceCards({ backend: undefined }, vulkan(true)), null);
-  assert.equal(displayedInferenceCards(null, null), null);
-  assert.deepEqual(displayedInferenceCards(cuda, vulkan(true, false, null, undefined)), {
+test("an inventory without placement marks leaves models to residentOnGpu", () => {
+  // llama.cpp on the CUDA or ROCm cards torch reports, or a combined CUDA + Vulkan build.
+  assert.equal(displayedInferenceCards({ devices: [{ index: 0 }] }), null);
+  assert.equal(displayedInferenceCards(null), null);
+  assert.deepEqual(placed(true, false, null, undefined), {
     displayed: new Set([0]), elsewhere: new Set([1]), allElsewhere: false,
   });
 });
 
 test("a Vulkan model is billed to the displayed card its buffers sit on", () => {
   // Reported on Windows: ROCm torch and a Vulkan llama.cpp on one RX 7900 XTX read "Unsloth 0.00 GiB".
-  const rocm = { backend: "rocm", devices: [{ index: 0 }] };
-  assert.deepEqual(vramSplit([chat({ "0": 22 * 1024 })], displayedInferenceCards(rocm, vulkan(true)), 22.4), [
+  // The same holds when the Vulkan inventory is itself what the bar shows (no torch GPU).
+  assert.deepEqual(vramSplit([chat({ "0": 22 * 1024 })], placed(true), 22.4), [
     ["unsloth", 22], ["unattributed", 0.4], ["free", 1.6],
   ]);
 });
 
 test("cards proven elsewhere add nothing, and the split still draws", () => {
   // Pinned to a card that is not displayed (an AMD card beside CUDA-displayed NVIDIA ones).
-  const cards = displayedInferenceCards(cuda, vulkan(true, false));
-  assert.deepEqual(vramSplit([chat({ "1": 8 * 1024 })], cards, 3), [["unsloth", 0], ["unattributed", 3], ["free", 21]]);
+  assert.deepEqual(vramSplit([chat({ "1": 8 * 1024 })], placed(true, false), 3), [["unsloth", 0], ["unattributed", 3], ["free", 21]]);
   // The cross-vendor inventory: NVIDIA cards beside ROCm torch, all marked elsewhere, sizes from CUDA buffers.
-  const otherVendor = displayedInferenceCards({ backend: "rocm" }, { backend: "cuda", devices: [{ index: 0, is_displayed_gpu: false }] });
+  const otherVendor = placed(false);
   const entries = [
     { id: "gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 4096, residentOnGpu: true },
     { id: "img", name: "a/Image", source: "image", residentMib: 2048, residentOnGpu: true },
@@ -192,19 +186,15 @@ test("cards proven elsewhere add nothing, and the split still draws", () => {
 });
 
 test("an unproven placement leaves the VRAM bar unsplit instead of reading 0 GiB", () => {
-  const cards = displayedInferenceCards(cuda, vulkan(true, null, undefined));
-  // Sizes on a card the backend could not prove either way (null), or did not mark, or does not list.
+  const cards = placed(true, null);
+  // Sizes on a card the backend could not prove either way, or that the inventory does not list.
   assert.equal(vramSplit([chat({ "1": 8 * 1024 })], cards, 9), null);
-  assert.equal(vramSplit([chat({ "2": 8 * 1024 })], cards, 9), null);
   assert.equal(vramSplit([chat({ "0": 6 * 1024, "5": 2 * 1024 })], cards, 9), null);
-  // No per-card sizes (the backend found the measurement partial, or a size from RSS).
+  // No per-card sizes (a size from RSS).
   assert.equal(vramSplit([chat(undefined, 2441)], cards, 9), null);
-  // An inventory that listed nothing, or that the probe could not read, proves nothing.
-  for (const inventory of [{ backend: "vulkan", devices: [] }, { backend: "vulkan", available: false, devices: [{ index: 0, is_displayed_gpu: false }] }]) {
-    const none = displayedInferenceCards(cuda, inventory);
-    assert.equal(vramSplit([chat(undefined, 2441)], none, 9), null);
-    assert.equal(vramSplit([chat({ "0": 1832 })], none, 9), null);
-  }
+  // An inventory the probe could not read proves nothing.
+  const unread = displayedInferenceCards({ available: false, devices: [{ index: 0, is_displayed_gpu: true }] });
+  assert.equal(vramSplit([chat({ "0": 1832 })], unread, 9), null);
 });
 
 test("a model known to be in RAM adds no VRAM and does not hide the VRAM split", () => {
@@ -214,7 +204,7 @@ test("a model known to be in RAM adds no VRAM and does not hide the VRAM split",
       { id: "npu", name: "a/Npu-Chat", source: "chat", residentMib: 3072, residentOnGpu: false },
       { id: "img", name: "a/Image", source: "image", residentMib: 4096, residentOnGpu: true },
     ],
-    showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: displayedInferenceCards(cuda, vulkan(true)),
+    showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: placed(true),
     processGb: 6, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 5, vramTotalGb: 24,
   });
   assert.deepEqual(split.vram?.map((segment) => [segment.kind, segment.gb]), [["model", 4], ["unattributed", 1], ["free", 19]]);

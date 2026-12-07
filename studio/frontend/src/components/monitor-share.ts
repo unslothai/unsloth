@@ -36,32 +36,26 @@ export function memoryShare(
 }
 
 interface GpuInventory {
-  backend?: string | null;
   available?: boolean;
   devices?: readonly { index?: number; is_displayed_gpu?: boolean | null }[];
 }
 
-/** llama.cpp's separate inventory against the displayed cards, by its ordinals, as the backend
- * proved it (is_displayed_gpu). An ordinal in neither set, unmarked or null, is unknown. */
+/** llama.cpp's inventory against the cards the VRAM bar shows, by its ordinals, as the backend
+ * proved it (is_displayed_gpu). An ordinal in neither set (null, unlisted) is unknown. */
 export interface InferenceCards {
-  /** Proven to be a displayed card (a Vulkan build beside CUDA or ROCm torch on that card). */
+  /** Proven to be a card the bar shows. */
   displayed: ReadonlySet<number>;
   /** Proven not to be one (another vendor, another card, an iGPU). */
   elsewhere: ReadonlySet<number>;
-  /** The inventory listed cards and every one is proven elsewhere. */
+  /** Every listed card is proven elsewhere. */
   allElsewhere: boolean;
 }
 
-/** Null when llama.cpp's GPUs are the displayed inventory ("cuda+vulkan" includes "cuda"). */
-export function displayedInferenceCards(
-  systemGpu: GpuInventory | null | undefined,
-  inferenceGpu: GpuInventory | null | undefined,
-): InferenceCards | null {
-  const systemBackend = systemGpu?.backend;
-  const inferenceBackend = inferenceGpu?.backend;
-  if (!systemBackend || !inferenceBackend) return null;
-  if (inferenceBackend.split("+").includes(systemBackend)) return null;
+/** Null when the inventory carries no placement (llama.cpp on the CUDA or ROCm cards torch
+ * reports, or no readable inventory): models are then placed by residentOnGpu alone. */
+export function displayedInferenceCards(inferenceGpu: GpuInventory | null | undefined): InferenceCards | null {
   const devices = inferenceGpu?.available === false ? [] : (inferenceGpu?.devices ?? []);
+  if (!devices.some((device) => device.is_displayed_gpu !== undefined)) return null;
   const displayed = new Set<number>();
   const elsewhere = new Set<number>();
   for (const device of devices) {
@@ -69,7 +63,7 @@ export function displayedInferenceCards(
     if (device.is_displayed_gpu === true) displayed.add(device.index);
     else if (device.is_displayed_gpu === false) elsewhere.add(device.index);
   }
-  return { displayed, elsewhere, allElsewhere: devices.length > 0 && elsewhere.size === devices.length };
+  return { displayed, elsewhere, allElsewhere: elsewhere.size === devices.length };
 }
 
 type ShareEntry = {
@@ -83,7 +77,7 @@ type ShareEntry = {
   residentVulkanMib?: Readonly<Record<string, number>>;
 };
 
-/** MiB of a chat model on llama.cpp's separate inventory that sits on displayed cards, or null
+/** MiB of a chat model on llama.cpp's inventory that sits on cards the bar shows, or null
  * when that is not proven: each sized card must be proven displayed (billed) or elsewhere (0), and
  * a model without sizes (a size from RSS) is elsewhere only when every listed card is. */
 function displayedVulkanMib(entry: ShareEntry, cards: InferenceCards): number | null {
@@ -99,8 +93,7 @@ function displayedVulkanMib(entry: ShareEntry, cards: InferenceCards): number | 
 }
 
 /** `gpuOnly`: only models known to sit on the displayed GPUs. `inferenceCards`
- * (displayedInferenceCards): a chat model on llama.cpp's separate inventory counts only its
- * buffers on those cards. */
+ * (displayedInferenceCards): a chat model counts only its buffers on proven-displayed cards. */
 export function modelShares(
   entries: readonly ShareEntry[],
   gpuOnly = false,
@@ -200,7 +193,7 @@ export interface PoolSplitInput {
   showShare: boolean;
   showBreakdown: boolean;
   modelsInVram: boolean;
-  /** displayedInferenceCards: null when llama.cpp runs on the displayed inventory. */
+  /** displayedInferenceCards: null when llama.cpp's inventory carries no placement. */
   inferenceCards: InferenceCards | null;
   processGb: number | null;
   ramUsedGb: number;
