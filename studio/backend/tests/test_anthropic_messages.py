@@ -193,6 +193,19 @@ def test_anthropic_emitter_reasoning_only_becomes_thinking_block():
     assert '"signature": ""' in thinking_start
 
 
+def test_anthropic_emitter_new_pass_status_reopens_thinking():
+    # The final-answer retry (#18802) starts a fresh pass without a tool_end.
+    emitter = AnthropicStreamEmitter()
+    events = emitter.start("msg_1", "m")
+    events += emitter.feed({"type": "content", "text": "<think>First.</think>"})
+    events += emitter.feed({"type": "status", "text": "", "new_pass": True})
+    events += emitter.feed({"type": "content", "text": "<think>Second.</think>Answer."})
+    events += emitter.finish()
+
+    assert _emitter_client_thinking(events) == "First.Second."
+    assert _emitter_client_text(events) == "Answer."
+
+
 def test_anthropic_emitter_splits_think_from_answer():
     emitter = AnthropicStreamEmitter()
     events = emitter.start("msg_1", "m")
@@ -249,6 +262,17 @@ def test_think_parsing_expected_gates_on_capability_and_request():
     assert (
         _think_parsing_expected(_EffortBackend(), _basic_payload(reasoning_effort = "none")) is False
     )
+
+    # Inkling's thought still arrives at effort none.
+    from routes.inference import _responses_should_parse_think_markers
+
+    inkling = _EffortBackend()
+    inkling.is_loaded = True
+    inkling._chat_template = "<|message_model|><|content_thinking|>{{ r }}<|end_message|>"
+    off = _basic_payload(reasoning_effort = "none")
+    assert _think_parsing_expected(inkling, off) is True
+    # Responses re-reads text the chat route already split, so it keeps the effort rule.
+    assert _responses_should_parse_think_markers(off, inkling) is False
 
     # _coerce_reasoning_effort rewrites 'none' to 0, so 0 reads as off.
     class _NumericEffortBackend(_Backend):
@@ -1298,6 +1322,51 @@ class TestAnthropicMessagesToOpenAI:
         result = anthropic_messages_to_openai(msgs)
         assert result[0]["content"] == "Line 1\nLine 2"
 
+    def test_claude_tool_search_result_exposes_the_registered_client_tool(self):
+        tool_name = "mcp__scratch__lookup_mineral_code"
+        schema = {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        }
+        payload = AnthropicMessagesRequest(
+            model = "local",
+            tools = [
+                {"name": "ToolSearch", "input_schema": {"type": "object"}},
+                {"name": tool_name, "input_schema": schema, "defer_loading": True},
+            ],
+            messages = [
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_search",
+                            "name": "ToolSearch",
+                            "input": {},
+                        },
+                    ],
+                },
+                _tool_result_turn(
+                    tool_use_id = "toolu_search",
+                    content = [
+                        {"type": "tool_reference", "tool_name": tool_name},
+                        {"type": "tool_reference", "tool_name": "unknown"},
+                        {"type": "text", "text": "Ready."},
+                    ],
+                ),
+            ],
+        )
+        from routes.inference import _anthropic_chat_fields
+
+        fields = _anthropic_chat_fields(payload, reads_images = False)
+        result = fields["messages"][-1]
+        assert result["tool_call_id"] == "toolu_search"
+        assert result["content"] == (
+            f"Tool loaded: {tool_name}. Its schema is available in the tools list.\nReady."
+        )
+        assert fields["tools"][-1]["function"]["parameters"] == schema
+
     @pytest.mark.parametrize(
         "content, expected",
         [
@@ -1445,6 +1514,148 @@ class TestAnthropicMessagesToOpenAI:
         ]
         result = anthropic_messages_to_openai(msgs)
         assert result[0]["content"] == f"Title: Handbook\nContext: Internal\n{body}"
+
+    @pytest.mark.parametrize("tool_result_images", [True, False])
+    def test_tool_result_pdf_document_reaches_the_model_as_text(self, tool_result_images):
+        import pymupdf
+
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((72, 100), "Invoice total 4242 EUR")
+            pdf = _b64.b64encode(doc.tobytes()).decode()
+        request = AnthropicMessagesRequest(
+            messages = [
+                {"role": "user", "content": "What is the invoice total in inv.pdf?"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "tu_1",
+                            "name": "Read",
+                            "input": {"file_path": "/work/inv.pdf"},
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "tu_1",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "PDF file read: /work/inv.pdf (597 bytes)",
+                                },
+                                {
+                                    "type": "document",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": "application/pdf",
+                                        "data": pdf,
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                },
+            ],
+        )
+        result = anthropic_messages_to_openai(
+            [m.model_dump() for m in request.messages],
+            tool_result_images = tool_result_images,
+        )
+        tool_message = next(m for m in result if m["role"] == "tool")
+        assert "Invoice total 4242 EUR" in tool_message["content"]
+        assert DOCUMENT_OMITTED not in tool_message["content"]
+
+    def test_warmed_pdf_document_converts_while_indexing_holds_the_mupdf_lock(self):
+        import pymupdf
+        from core.inference import anthropic_compat
+        from core.inference.anthropic_compat import warm_anthropic_pdf_documents
+        from core.rag.parsers import MUPDF_LOCK
+
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((72, 100), "Quarterly revenue 42 million")
+            pdf = _b64.b64encode(doc.tobytes()).decode()
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tu_1",
+                        "content": [
+                            {
+                                "type": "document",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "application/pdf",
+                                    "data": pdf,
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+        anthropic_compat._PDF_TEXTS.clear()
+        warm_anthropic_pdf_documents(AnthropicMessagesRequest(messages = msgs).messages)
+        held, release, result = threading.Event(), threading.Event(), []
+
+        def indexer():
+            with MUPDF_LOCK:
+                held.set()
+                release.wait(10)
+
+        holder = threading.Thread(target = indexer, daemon = True)
+        holder.start()
+        held.wait(5)
+        try:
+            converter = threading.Thread(
+                target = lambda: result.append(anthropic_messages_to_openai(msgs)),
+                daemon = True,
+            )
+            converter.start()
+            converter.join(5)
+            assert result, "conversion waited on MUPDF_LOCK"
+        finally:
+            release.set()
+            holder.join(5)
+        assert "Quarterly revenue 42 million" in str(result[0])
+
+    def test_warmed_pdf_text_survives_cache_eviction(self, monkeypatch):
+        import pymupdf
+        from core.inference import anthropic_compat, tools
+        from core.inference.anthropic_compat import warm_anthropic_pdf_documents
+
+        def pdf(i):
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((72, 100), f"Report {i}")
+                return _b64.b64encode(doc.tobytes()).decode()
+
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "document",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "application/pdf",
+                            "data": pdf(i),
+                        },
+                    }
+                ],
+            }
+            for i in range(12)
+        ]
+        request = AnthropicMessagesRequest(messages = msgs)
+        warm_anthropic_pdf_documents(request.messages)
+        anthropic_compat._PDF_TEXTS.clear()
+        monkeypatch.setattr(tools, "_extract_pdf_text", lambda data: pytest.fail("reparsed"))
+        result = str(anthropic_messages_to_openai([m.model_dump() for m in request.messages]))
+        assert all(f"Report {i}" in result for i in range(12))
 
     def test_top_level_search_result_and_document_reach_the_user_turn(self):
         request = AnthropicMessagesRequest(
@@ -2377,6 +2588,51 @@ class TestAnthropicPassthroughEmitter:
         delta_event = [ev for ev in events if "message_delta" in ev][0]
         parsed = self._parse(delta_event)
         assert parsed["delta"]["stop_reason"] == "end_turn"
+
+    @pytest.mark.parametrize(
+        "argument_tail, expected",
+        [('"query":"hello"}', "tool_use"), (None, "end_turn")],
+        ids = ["complete", "cut_by_stop_sequence"],
+    )
+    def test_tool_call_finished_with_stop(self, argument_tail, expected):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        call = {"index": 0, "id": "c1", "type": "function"}
+        e.feed_chunk(
+            _chunk(tool_calls = [{**call, "function": {"name": "lookup", "arguments": "{"}}])
+        )
+        if argument_tail is not None:
+            e.feed_chunk(
+                _chunk(tool_calls = [{"index": 0, "function": {"arguments": argument_tail}}])
+            )
+        e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == expected
+
+    def test_tool_call_cut_by_length_keeps_max_tokens(self):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        e.feed_chunk(
+            _chunk(
+                tool_calls = [
+                    {"index": 0, "id": "c1", "function": {"name": "Bash", "arguments": "{"}}
+                ]
+            )
+        )
+        e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "length"}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "max_tokens"
+
+    @pytest.mark.parametrize("finish_reason", [None, "content_filter"])
+    def test_tool_call_not_finished_with_stop_is_not_tool_use(self, finish_reason):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        call = {"index": 0, "id": "c1", "function": {"name": "Bash", "arguments": "{"}}
+        e.feed_chunk(_chunk(tool_calls = [call]))
+        if finish_reason:
+            e.feed_chunk({"choices": [{"delta": {}, "finish_reason": finish_reason}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "end_turn"
 
     def test_finish_reason_length_sets_max_tokens(self):
         e = AnthropicPassthroughEmitter()
@@ -4946,7 +5202,7 @@ def test_user_unknown_block_rejected_not_silently_dropped():
 @pytest.mark.parametrize(
     "source",
     [
-        {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="},
+        {"type": "base64", "media_type": "text/plain", "data": "aGk="},
         {"type": "url", "url": "https://example.com/a.pdf"},
         {"type": "file", "file_id": "file_1"},
     ],
@@ -6021,6 +6277,44 @@ class TestReasoningProvenanceIsBoundToItsSynthesisTurn:
         assert self._reduced(monkeypatch, streams) == expected
         assert self._norm(self._streamed(monkeypatch, streams)) == self._norm(expected)
 
+    def test_call_only_final_answer_retry_keeps_both_traces(self, monkeypatch):
+        """#18802: the final pass answers with only a call, so it is re-asked without tools; that
+        retry is its own turn and its trace must not land in the answer text."""
+        call = "<|tool_call_start|>[get_weather(city='LA')]<|tool_call_end|>"
+        streams = [
+            [self._tool_call_sse("call_1", "SF"), "data: [DONE]\n"],
+            [
+                self._sse({"reasoning_content": "check LA too"}),
+                self._sse({"content": call}),
+                "data: [DONE]\n",
+            ],
+            [
+                self._sse({"reasoning_content": "answer now"}),
+                self._sse({"content": "Sunny."}),
+                "data: [DONE]\n",
+            ],
+        ]
+        monkeypatch.setattr(
+            self,
+            "_generator",
+            lambda mp, st, prov: self._backend(mp, st).generate_chat_completion_with_tools(
+                messages = [{"role": "user", "content": "weather?"}],
+                tools = self.TOOLS,
+                max_tool_iterations = 1,
+                reasoning_provenance = prov,
+            ),
+        )
+        expected = [
+            ("tool_use", "get_weather"),
+            ("thinking", "check LA too"),
+            ("thinking", "answer now"),
+            ("text", "Sunny."),
+        ]
+        assert self._reduced(monkeypatch, [list(x) for x in streams]) == expected
+        assert self._norm(self._streamed(monkeypatch, [list(x) for x in streams])) == self._norm(
+            expected
+        )
+
 
 class TestALiteralTagAfterBlankSpaceIsNotDuplicated:
     """A blank lead before a literal think tag is emitted once, not again by the literal-text fallback."""
@@ -6279,6 +6573,100 @@ def test_x_unsloth_effort_still_outranks_thinking_when_sent_explicitly():
     )
     assert args["enable_thinking"] is True
     assert args["reasoning_effort"] == "high"
+
+
+_CLAUDE_CODE_UA = {"user-agent": "claude-cli/2.1.322 (external, sdk-cli)"}
+_CLAUDE_CODE_BETA = {"anthropic-beta": "interleaved-thinking-2025-05-14, claude-code-20250219"}
+
+
+class _HeaderRequest:
+    state = SimpleNamespace()
+    url = SimpleNamespace(path = "/v1/messages")
+    method = "POST"
+
+    def __init__(self, headers):
+        self.headers = headers
+
+    async def is_disconnected(self):
+        return False
+
+
+@pytest.mark.parametrize(
+    "headers, expected",
+    [
+        (_CLAUDE_CODE_UA, True),
+        (_CLAUDE_CODE_BETA, True),
+        ({"user-agent": "Anthropic/Python 0.70.0"}, False),
+        ({"anthropic-beta": "interleaved-thinking-2025-05-14"}, False),
+        ({}, False),
+    ],
+)
+def test_only_claude_code_marks_an_omitted_thinking_as_off(headers, expected):
+    from routes.inference import _mark_claude_code_thinking
+
+    payload = _basic_payload(output_config = {"effort": "high"})
+    _mark_claude_code_thinking(payload, _HeaderRequest(headers))
+    assert payload.resolved_enable_thinking() is (False if expected else None)
+
+
+@pytest.mark.parametrize(
+    "fields, expected_enable, expected_effort",
+    [
+        ({}, False, None),
+        ({"thinking": None}, False, None),
+        ({"thinking": {"type": "adaptive", "display": "omitted"}}, True, None),
+        ({"thinking": {"type": "disabled"}}, False, None),
+        ({"enable_thinking": True}, True, None),
+        ({"reasoning_effort": "high"}, True, "high"),
+    ],
+)
+def test_claude_code_omitted_thinking_is_off_below_explicit_controls(
+    fields, expected_enable, expected_effort
+):
+    from routes.inference import _anthropic_reasoning_args, _mark_claude_code_thinking
+
+    payload = _basic_payload(**fields)
+    _mark_claude_code_thinking(payload, _HeaderRequest(_CLAUDE_CODE_UA))
+    args = _anthropic_reasoning_args(payload)
+    assert args["enable_thinking"] is expected_enable
+    assert args["reasoning_effort"] == expected_effort
+
+
+@pytest.mark.parametrize("headers, expected", [(_CLAUDE_CODE_UA, False), ({}, None)])
+def test_claude_code_thinking_off_reaches_generation_and_counting(monkeypatch, headers, expected):
+    from routes.inference import anthropic_count_tokens, anthropic_messages
+
+    counted: list = []
+    backend = _mock_backend(
+        monkeypatch,
+        _request_reasoning_kwargs = lambda enable, effort, preserve: (
+            None if enable is None else {"enable_thinking": enable}
+        ),
+    )
+    backend.count_chat_tokens = lambda *args, chat_template_kwargs = None, **kwargs: (
+        counted.append(chat_template_kwargs) or 2
+    )
+
+    _drive(
+        anthropic_messages(
+            _basic_payload(output_config = {"effort": "high"}),
+            request = _HeaderRequest(headers),
+            current_subject = "t",
+        )
+    )
+    _drive(
+        anthropic_count_tokens(
+            _basic_payload(output_config = {"effort": "high"}),
+            request = _HeaderRequest(headers),
+            current_subject = "t",
+        )
+    )
+
+    [(_path, kwargs)] = backend.calls
+    assert kwargs["enable_thinking"] is expected
+    assert kwargs["reasoning_effort"] is None
+    template_kwargs = None if expected is None else {"enable_thinking": False}
+    assert counted and all(kwargs == template_kwargs for kwargs in counted)
 
 
 def test_the_anthropic_paths_promote_a_replayed_mcp_envelope():
@@ -6743,9 +7131,14 @@ class TestInProcessCountTokens:
     @pytest.mark.parametrize(
         "fields, is_mlx, status, detail",
         [
-            ({"enable_tools": True}, False, 503, "No GGUF model loaded"),
+            (
+                {"enable_tools": True},
+                False,
+                503,
+                "Token counting is not available on the transformers backend.",
+            ),
         ],
-        ids = ["not_mlx"],
+        ids = ["transformers_resident"],
     )
     def test_what_it_cannot_price_is_refused(self, monkeypatch, fields, is_mlx, status, detail):
         import routes.inference as inf
@@ -6754,7 +7147,8 @@ class TestInProcessCountTokens:
         with pytest.raises(HTTPException) as exc:
             self._count(monkeypatch, inf.anthropic_count_tokens, payload, is_mlx = is_mlx)
         assert exc.value.status_code == status
-        assert detail in json.dumps(exc.value.detail)
+        assert exc.value.detail == detail
+        assert not exc.value.headers, "no not_loaded problem code for a loaded model"
 
 
 _IP_CHUNKS = [{"delta": {"content": "hi"}}, {"delta": {}, "finish_reason": "stop"}]
@@ -6994,3 +7388,20 @@ class TestInProcessMessages:
             assert body["usage"]["input_tokens"] == 9 and body["stop_reason"] == "end_turn"
         tool_blocks = ["server_tool_use", "web_search_tool_result"]
         assert kinds == ["thinking", "text", *tool_blocks, "thinking", "text"]
+
+
+def test_server_tool_end_then_blank_status_still_ends_the_turn():
+    from routes.inference import _AnthropicToolEventRules
+
+    emitter = AnthropicStreamEmitter()
+    lines = list(emitter.start("msg_1", "m"))
+    rules = _AnthropicToolEventRules(emitter, None, False, None)
+    for event in (
+        {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "c1", "arguments": {}},
+        {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "c1", "result": "r"},
+        {"type": "status", "text": ""},
+        {"type": "metadata", "usage": {}, "finish_reason": "stop"},
+    ):
+        lines.extend(rules.feed(event))
+    lines.extend(rules.finish())
+    assert '"stop_reason": "end_turn"' in "".join(lines)

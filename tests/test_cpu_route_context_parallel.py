@@ -225,3 +225,49 @@ def test_cpu_route_two_rank_cp_engages(mode, tmp_path):
     assert results[0]["losses"] and results[0]["losses"] == pytest.approx(
         results[1]["losses"], rel = 1e-5
     )
+
+
+def test_cpu_route_two_rank_cp_trains_a_layerdrop_model(tmp_path):
+    pytest.importorskip("trl")
+    port = _free_port()
+    worker = _WORKER.replace(", ddp_find_unused_parameters = False,", ",").replace(
+        "if tok.pad_token is None:",
+        "model.config.layerdrop = 0.5\n"
+        "for m in model.modules():\n"
+        "    if hasattr(m, 'layerdrop'):\n"
+        "        m.layerdrop = 0.5\n"
+        "model = FastLanguageModel.get_peft_model(model, r = 4, lora_alpha = 8, target_modules = ['q_proj', 'v_proj', 'fc1', 'fc2'])\n"
+        "if tok.pad_token is None:",
+    )
+    assert "layerdrop" in worker and "ddp_find_unused_parameters" not in worker
+    code = (
+        f"REPO = 'trl-internal-testing/tiny-OPTForCausalLM'\nOUT = {str(tmp_path / 'out')!r}\n"
+        "MODE = 'config'\n" + worker
+    )
+    extra = {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(port), "WORLD_SIZE": "2"}
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", code],
+            stdout = subprocess.PIPE,
+            stderr = subprocess.PIPE,
+            text = True,
+            env = _env({**extra, "RANK": str(r), "LOCAL_RANK": str(r)}),
+            cwd = str(tmp_path),
+        )
+        for r in range(2)
+    ]
+    outs = []
+    for p in procs:
+        try:
+            stdout, stderr = p.communicate(timeout = 900)
+        except subprocess.TimeoutExpired:
+            for q in procs:
+                q.kill()
+            raise
+        outs.append(subprocess.CompletedProcess(p.args, p.returncode, stdout, stderr))
+    for out in outs:
+        assert out.returncode == 0, out.stderr[-6000:]
+    results = [_result(out) for out in outs]
+    for res in results:
+        assert res["manager"] is not None and res["manager"]["size"] == 2, res
+        assert len(res["losses"]) == 2, res
