@@ -1998,7 +1998,7 @@ def _snapshot_buffers(model):
                 budget -= nbytes
             cache = {}
             if name == "inv_freq" or name.endswith("_inv_freq"):
-                # RoPE growth/reset changes both inv_freq and the attributes that decide whether to rebuild it.
+                # RoPE growth/reset changes inv_freq and the attrs that gate its rebuild.
                 prefix = name[: -len("inv_freq")]
                 for attr in {
                     "max_seq_len_cached",
