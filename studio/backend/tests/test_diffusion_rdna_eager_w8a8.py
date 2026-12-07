@@ -288,3 +288,39 @@ def test_route_never_probes_the_eager_kernels_for_other_requests(no_compiled_tie
         is None
     )
     assert no_compiled_tier["prepare"] == []
+
+
+KLEIN_BASE = ("black-forest-labs/flux-3-image-klein-base", "flux.3-klein-base")
+QWEN = ("Qwen/Qwen-Image", "qwen-image")
+
+
+@pytest.mark.parametrize("pair", [KLEIN_BASE, QWEN])
+@pytest.mark.parametrize("speed_mode", [None, "eager", "default"])
+def test_route_never_probes_the_eager_kernels_without_a_hosted_file(
+    no_compiled_tier, pair, speed_mode
+):
+    # Measured W8A8 families with no hosted int8 ConvRot file: the eager tier needs that file, so the load keeps its
+    # weight-only build whatever the kernel probe says; the probe must not run.
+    assert RH._hosted_convrot_file(_fam(*pair)) is None
+    assert tq.rdna_eager_w8a8_reason(_target(), pair[1]) == tq.RDNA_EAGER_W8A8_REASON
+    no_compiled_tier["prepare"].clear()
+    assert _route(pair, speed_mode = speed_mode) is None
+    assert RH.rocm_image_hosted_int8_reason(_fam(*pair), "int8", _target()) is None
+    assert no_compiled_tier["prepare"] == []
+
+
+@pytest.mark.parametrize(
+    "env", [("UNSLOTH_DIFFUSION_INT8_CONVROT", "0"), ("UNSLOTH_NATIVE_INT8_ROT", "0")]
+)
+def test_route_never_probes_the_eager_kernels_with_the_hosted_file_switched_off(
+    no_compiled_tier, monkeypatch, env
+):
+    monkeypatch.setenv(*env)
+    assert _route() is None
+    assert RH.rocm_image_hosted_int8_reason(_fam(*KLEIN), "int8", _target()) is None
+    assert no_compiled_tier["prepare"] == []
+
+
+def test_route_with_a_hosted_file_still_probes_the_eager_kernels(no_compiled_tier):
+    assert _route() == tq.RDNA_EAGER_W8A8_REASON
+    assert no_compiled_tier["prepare"] != []

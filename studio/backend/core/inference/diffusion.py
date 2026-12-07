@@ -4797,13 +4797,17 @@ def _rocm_hosted_int8_route_reason(
     try:
         from .diffusion_rocm_hosted_int8 import (
             rocm_image_hosted_int8_enabled,
+            rocm_image_hosted_int8_family_ok,
             rocm_image_hosted_int8_reason,
         )
 
         if not rocm_image_hosted_int8_enabled() or kind != "pipeline" or fam is None:
             return None
-        # Before the eager readiness: its kernel probe must not run for AUTO / fp8 planning.
+        # Before the eager readiness: its kernel probe must not run for AUTO / fp8 planning, nor for a family with
+        # no hosted file (Klein Base, Qwen-Image), which keeps the weight-only build whatever the probe says.
         if normalize_transformer_quant(transformer_quant) != TQ_INT8:
+            return None
+        if not rocm_image_hosted_int8_family_ok(fam):
             return None
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
