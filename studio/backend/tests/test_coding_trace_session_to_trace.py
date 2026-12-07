@@ -596,7 +596,11 @@ def test_user_turns_with_no_typed_text():
     "content, attachments, codes",
     [
         ([{"type": "image", "image": "x"}], [], ["unsupported_part"]),
-        (_text(""), [{"type": "file", "content": [{"type": "audio", "audio": "x"}]}], []),
+        (
+            _text(""),
+            [{"type": "file", "content": [{"type": "audio", "audio": "x"}]}],
+            ["audio_not_replayed"],
+        ),
     ],
     ids = ["image", "audio"],
 )
@@ -811,3 +815,51 @@ def test_load_session_trace_reads_the_global_system_prompt(monkeypatch):
     trace = load_session_trace("g1")
     assert trace.messages[0].text == "{{$date}} rules\n\nBe brief."
     assert "system_prompt_variables" in _codes(trace)
+
+
+_PNG = {"data": "iVBORw0KGgo=", "mimeType": "image/png"}
+
+
+@pytest.mark.parametrize(
+    "name, result, sent",
+    [
+        # serializeToolResultPart: JSON.stringify number spelling and integer-key order.
+        (
+            "lookup",
+            {"b": 2, "1": "one", "tiny": 1e-7, "whole": 3.0},
+            '{"1":"one","b":2,"tiny":1e-7,"whole":3}',
+        ),
+        ("lister", [1, 2.5, {"z": 0, "10": None}], '[1,2.5,{"10":null,"z":0}]'),
+        # A non-image tool's image result keeps its other fields; a bare wrapper or image tool unwraps.
+        (
+            "lookup",
+            {"text": "found", "images": [_PNG], "total": 12},
+            '{"text":"found","images":[{"data":"iVBORw0KGgo=","mimeType":"image/png"}],"total":12}',
+        ),
+        ("lookup", {"text": "bare", "images": [_PNG]}, "bare"),
+        ("mcp__s__shot", {"text": "shot", "images": [_PNG], "total": 1}, "shot"),
+        ("blank", "", '{"result":""}'),
+    ],
+)
+def test_tool_results_match_the_ui_serializer(name, result, sent):
+    trace = _assistant([_call("k", name, result)])
+    assert trace.messages[2].text == sent
+
+
+def test_claude_read_unwraps_only_when_imported_from_claude():
+    result = {"text": "file", "images": [_PNG], "extra": 1}
+    rows = lambda meta: [
+        _row("u", "user", _text("go"), None, 1),
+        _row("a", "assistant", [_call("k", "Read", result)], "u", 2, metadata = meta),
+    ]
+    assert (
+        session_to_trace({"id": "t"}, rows({"importedFrom": "claude"})).messages[2].text == "file"
+    )
+    assert session_to_trace({"id": "t"}, rows({})).messages[2].text.startswith('{"text":"file"')
+
+
+def test_audio_attachment_is_flagged():
+    audio = {"content": [{"type": "audio", "audio": "UklGRg=="}]}
+    rows = [_row("u", "user", _text("listen"), None, 1, attachments = [audio])]
+    trace = session_to_trace({"id": "t"}, rows)
+    assert "audio_not_replayed" in _codes(trace)

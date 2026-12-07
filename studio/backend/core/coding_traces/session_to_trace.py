@@ -37,7 +37,10 @@ from core.rag.conversation_archive import (
     _sandbox_wrapper,
     _sanitised_assistant_text,
     _server_builtin,
-    _tool_result_content,
+    _EMPTY_TOOL_RESULT,
+    _mcp_image_result,
+    _search_images_result,
+    _strip_search_image_tokens,
 )
 from storage import studio_db
 from utils.device_sync_settings import get_client_preferences
@@ -216,6 +219,9 @@ def _convert_row(
     if role == "user":
         current = TraceMessage(id = message_id, role = role, created_at = message.get("createdAt"))
         out.append(current)
+        if _audio_attached(message):  # previousAudioTurn replays it to an audio GGUF
+            note = "Dropped an audio attachment an audio-capable model may be sent"
+            warnings.append(TraceWarning("audio_not_replayed", note, message_id))
     # Tool messages wait for their call group to close (serializeAssistantReplayMessages).
     pending: list[TraceMessage] = []
     pending_round = reasoned = imaged = None
@@ -333,7 +339,9 @@ def _tool_message(part: dict, name: str, call_id: str, message: dict) -> TraceMe
     ui = _as_dict(result.get("ui")) if isinstance(result, dict) else {}
     if name.startswith("mcp__") and isinstance(ui.get("resourceUri"), str):
         result = result["text"] if isinstance(result.get("text"), str) else result
-    wire["content"] = _tool_result_content(result, name)
+    wire["content"] = _tool_text(
+        result, name, _as_dict(message.get("metadata")).get("importedFrom")
+    )
     suffix = _as_dict(part.get("provenance")).get("model_suffix")
     if isinstance(suffix, str) and suffix:
         wire["extra_content"] = {TOOL_MODEL_SUFFIX_KEY: suffix}
@@ -343,6 +351,40 @@ def _tool_message(part: dict, name: str, call_id: str, message: dict) -> TraceMe
         text = restore_replayed_tool_results([wire])[0]["content"],
         tool_call_id = call_id,
         created_at = message.get("createdAt"),
+    )
+
+
+def _tool_text(result: object, name: str, imported_from: object) -> str:
+    """serializeToolResultPart (chat-adapter.ts) minus the image envelope the trace leaves out."""
+    if isinstance(result, str):
+        return result or _EMPTY_TOOL_RESULT
+    image = _mcp_image_result(result) and "ui" not in result
+    image_tool = name in ("view_image", "computer", "browser_screenshot") or name.startswith(
+        "mcp__"
+    )
+    image_tool = image_tool or (name == "Read" and imported_from == "claude")  # isImageToolName
+    searched = _search_images_result(result)
+    if (
+        (image and (image_tool or set(result) <= {"text", "images"}))
+        or searched
+        or (_sandbox_wrapper(result, name))
+    ):
+        text = _strip_search_image_tokens(result["text"]) if searched else result["text"]
+        return text or _EMPTY_TOOL_RESULT
+    try:
+        return _js_json(result)
+    except RecursionError:
+        return json.dumps(result, ensure_ascii = False, separators = (",", ":"))
+
+
+def _audio_attached(message: dict) -> bool:
+    attachments = message.get("attachments")
+    return isinstance(attachments, list) and any(
+        isinstance(a, dict)
+        and a.get("mcpToolOnly") is not True
+        and isinstance(a.get("content"), list)
+        and any(isinstance(p, dict) and p.get("type") == "audio" for p in a["content"])
+        for a in attachments
     )
 
 
