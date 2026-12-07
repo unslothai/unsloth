@@ -40,6 +40,8 @@ def _refusal(path: Path):
     [
         ("dflash", True),
         ("eagle3", True),
+        ("gemma4-assistant", True),
+        ("gemma4", False),
         (" DFlash ", True),
         ("llama", False),
         ("inkling2", False),
@@ -90,9 +92,21 @@ def test_eagle3_drafter_without_a_base_model_still_refused(tmp_path):
     assert "--spec-type draft-eagle3 --model-draft" in message
 
 
+def test_gemma4_assistant_points_at_draft_mtp(tmp_path):
+    path = _write_gguf(
+        tmp_path / "gemma-4-assistant.gguf",
+        {"general.architecture": "gemma4-assistant", "general.base_model.0.name": "Gemma 4 E4B It"},
+    )
+    message = _refusal(path)
+    assert message is not None
+    assert "Gemma 4 assistant speculative-decoding drafter" in message
+    assert "(Gemma 4 E4B It)" in message
+    assert "--spec-type draft-mtp --model-draft" in message
+
+
 def test_the_suggested_custom_args_pass_validation():
-    for arch in ("dflash", "eagle3"):
-        args = ["--spec-type", f"draft-{arch}", "--model-draft", "/models/draft.gguf"]
+    for spec_type in ("draft-dflash", "draft-eagle3", "draft-mtp"):
+        args = ["--spec-type", spec_type, "--model-draft", "/models/draft.gguf"]
         assert validate_extra_args(args) == args
         assert owner_only_path_args(args) == [("--model-draft", "/models/draft.gguf")]
 

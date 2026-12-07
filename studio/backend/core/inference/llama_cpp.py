@@ -23524,14 +23524,18 @@ class LlamaCppBackend:
             logger.debug("Family probe failed for ambiguous image arch: %s", e)
             return True
 
+    _DRAFTER_ONLY_SPEC_TYPES = {"gemma4-assistant": ("Gemma 4 assistant", "draft-mtp")}
+
     def _drafter_only_gguf_refusal(self, arch: str) -> str:
-        label = _DRAFTER_DISPLAY_LABELS.get(arch, arch)
+        label, spec_type = self._DRAFTER_ONLY_SPEC_TYPES.get(
+            arch, (_DRAFTER_DISPLAY_LABELS.get(arch, arch), f"draft-{arch}")
+        )
         target = getattr(self, "_base_model_name", None)
         target_text = f"the model it drafts for ({target})" if target else "the model it drafts for"
         return (
             f"This file is a {label} speculative-decoding drafter. For chat, load {target_text}. "
             f"The Studio owner can attach the drafter to that model with "
-            f'`--spec-type draft-{arch} --model-draft "<path to this file>"` in the custom '
+            f'`--spec-type {spec_type} --model-draft "<path to this file>"` in the custom '
             "llama.cpp arguments."
         )
 

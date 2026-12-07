@@ -58,8 +58,8 @@ AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"lumina2"})
 PLACEHOLDER_DIFFUSION_GGUF_ARCHS = frozenset({"pig", "cow"})
 VIDEO_GGUF_ARCHS = frozenset({"ltxv", "wan"})
 
-# Draft heads llama.cpp only builds beside their target model, so they never load alone (#20647).
-DRAFTER_ONLY_GGUF_ARCHS = frozenset({"dflash", "eagle3"})
+# Draft heads llama.cpp only builds beside their target model (llama-context.cpp ctx_other), so they never load alone (#20647).
+DRAFTER_ONLY_GGUF_ARCHS = frozenset({"dflash", "eagle3", "gemma4-assistant"})
 
 
 def is_drafter_only_gguf_architecture(architecture: Optional[str]) -> bool:
