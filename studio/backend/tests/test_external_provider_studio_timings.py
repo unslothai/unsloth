@@ -160,16 +160,69 @@ def test_multi_token_chunks_rate_only_tokens_inside_the_window(clock):
     assert t["predicted_per_second"] == pytest.approx(100.0)
 
 
-def test_streamed_reasoning_counts_as_generated(clock):
+def _answer_only_rate(clock, reasoning_deltas: list[str]) -> dict:
+    # Reasoning at 1 s, then answer chunks at 2 s and 3 s; usage reports 13 of 28 tokens as reasoning.
+    clock.extend([0.0] + [1.0] * len(reasoning_deltas) + [2.0, 3.0])
+    chunks = _run(
+        reasoning_deltas
+        + [
+            _delta(content = "ab"),
+            _delta(content = "cd"),
+            _usage(
+                prompt_tokens = 40,
+                completion_tokens = 28,
+                completion_tokens_details = {"reasoning_tokens": 13},
+            ),
+        ]
+    )
+    return chunks[-1]["timings"]
+
+
+def test_reported_reasoning_is_rated_over_the_answer_alone(clock):
+    t = _answer_only_rate(clock, [_delta(reasoning_content = "think")])
+    assert t["predicted_n"] == 15
+    assert t["predicted_ms"] == pytest.approx(1000.0)
+    # Half the answer text arrived after the first answer chunk: 7.5 tokens over 1 s.
+    assert t["predicted_per_second"] == pytest.approx(7.5)
+    assert t["prompt_n"] == 40 and "prompt_ms" not in t
+
+
+def test_reasoning_summary_split_across_think_content_is_not_answer(clock):
+    # The Responses path streams its reasoning summary as <think> content over several deltas.
+    t = _answer_only_rate(clock, [_delta(content = "<think>sum"), _delta(content = "mary</think>")])
+    assert t["predicted_n"] == 15
+    assert t["predicted_per_second"] == pytest.approx(7.5)
+
+
+def test_unreported_streamed_reasoning_counts_as_generated(clock):
     clock.extend([0.0, 1.0, 3.0])
     chunks = _run(
         [
-            _delta(reasoning_content = "think"),
-            _delta(content = "answer"),
-            _usage(completion_tokens = 28, completion_tokens_details = {"reasoning_tokens": 13}),
+            _delta(reasoning_content = "ab"),
+            _delta(content = "cd"),
+            _usage(prompt_tokens = 40, completion_tokens = 28),
         ]
     )
-    assert chunks[-1]["timings"]["predicted_n"] == 28
+    t = chunks[-1]["timings"]
+    assert t["predicted_n"] == 28
+    assert t["predicted_per_second"] == pytest.approx(7.0)
+    assert t["prompt_ms"] == pytest.approx(1000.0)
+
+
+def test_signature_metadata_is_not_generated_text(clock):
+    # Gemini 3 sends the answer in one chunk, then a signature-only delta.
+    clock.extend([0.0, 1.0, 1.1])
+    google = {"thought_signature": "s" * 500, "answer_part": {"text": "x" * 100}}
+    chunks = _run(
+        [
+            _delta(content = "x" * 100, extra_content = {"google": google}),
+            _delta(content = "", extra_content = {"google": {"thought_signature": "s" * 500}}),
+            _usage(prompt_tokens = 40, completion_tokens = 25),
+        ]
+    )
+    t = chunks[-1]["timings"]
+    assert t["predicted_ms"] == 0.0
+    assert "predicted_per_second" not in t
 
 
 _PROVIDER_SSE = (
@@ -279,21 +332,15 @@ def test_tool_transport_stream_carries_studio_timings(monkeypatch):
 @pytest.mark.parametrize(
     "reasoning_delta",
     [
-        {"content": "<think>plan"},
+        {"content": "<think>plan</think>"},
         {"reasoning_details": [{"type": "reasoning.text", "text": "plan"}]},
         {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "plan"}]}]},
     ],
 )
-def test_reasoning_streamed_in_other_shapes_counts_as_generated(clock, reasoning_delta):
-    clock.extend([0.0, 1.0, 3.0])
-    chunks = _run(
-        [
-            _delta(**reasoning_delta),
-            _delta(content = "answer"),
-            _usage(completion_tokens = 28, completion_tokens_details = {"reasoning_tokens": 13}),
-        ]
-    )
-    assert chunks[-1]["timings"]["predicted_n"] == 28
+def test_reasoning_streamed_in_other_shapes_is_not_answer(clock, reasoning_delta):
+    t = _answer_only_rate(clock, [_delta(**reasoning_delta)])
+    assert t["predicted_n"] == 15
+    assert t["predicted_per_second"] == pytest.approx(7.5)
 
 
 def test_monitor_skips_studio_decode_span(monkeypatch):
