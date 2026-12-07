@@ -682,7 +682,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceCards: displayedInferenceCards(systemInfo.inference_gpu),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,

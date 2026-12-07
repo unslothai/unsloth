@@ -7772,8 +7772,8 @@ def mark_displayed_vulkan_devices(
     otherwise. Without a torch GPU the bar shows this inventory itself, so each discrete card is
     its own. Beside CUDA torch, a device's PCI bus id decides it when every displayed card has
     one. Else a card name (driver tag dropped) proves a match when every card on both sides is
-    named, it names no more Vulkan cards than displayed ones, and GGML_VK_VISIBLE_DEVICES does
-    not mask the Vulkan list; a mismatch proves nothing, as two APIs may name one card differently.
+    named, it names no more Vulkan cards than displayed ones, and nothing filters the Vulkan list
+    (_vulkan_list_filtered); a mismatch proves nothing, as two APIs may name one card differently.
     An iGPU is never a displayed card; a device of unread type is never proven one by name, but
     still counts as a possible match for the others."""
     devices = inference_info.get("devices") or []
@@ -7810,11 +7810,20 @@ def mark_displayed_vulkan_devices(
     vulkan_names = [_real_card_name(dev) for dev in candidates]
     if not all(names) or not all(vulkan_names):
         return
-    if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+    if _vulkan_list_filtered():
         return
     for dev, name in zip(candidates, vulkan_names):
         if dev.get("type_known") is not False and vulkan_names.count(name) <= names.count(name):
             dev["is_displayed_gpu"] = True
+
+
+def _vulkan_list_filtered() -> bool:
+    """Whether the Vulkan list may leave out cards, so a filtered list can hold another physical card
+    of a displayed card's model: GGML_VK_VISIBLE_DEVICES, or a Mesa selector ending in "!" (DRI_PRIME,
+    MESA_VK_DEVICE_SELECT), which keeps only the device it names. Without "!" Mesa only reorders."""
+    if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return True
+    return any("!" in str(os.environ.get(name) or "") for name in ("DRI_PRIME", "MESA_VK_DEVICE_SELECT"))
 
 
 def _real_card_name(device: Dict[str, Any]) -> str:

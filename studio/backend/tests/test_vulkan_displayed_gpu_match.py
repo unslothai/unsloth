@@ -42,6 +42,12 @@ def test_a_name_that_cannot_single_out_one_card_proves_nothing(monkeypatch):
     assert _marks([{"name": ""}], [XTX]) == [None]
     monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "1")
     assert _marks([XTX], [XTX]) == [None]
+    monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES")
+    # Mesa keeps only the selected device when the selector ends in "!"; without it, it only reorders.
+    monkeypatch.setenv("DRI_PRIME", "pci-0000_06_00_0!")
+    assert _marks([XTX], [XTX]) == [None]
+    monkeypatch.setenv("DRI_PRIME", "1")
+    assert _marks([XTX], [XTX]) == [True]
 
 
 def test_nvidia_bus_ids_decide_whatever_the_names(monkeypatch):

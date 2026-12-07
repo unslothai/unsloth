@@ -36,34 +36,48 @@ export function memoryShare(
 }
 
 interface GpuInventory {
+  backend?: string | null;
   available?: boolean;
   devices?: readonly { index?: number; is_displayed_gpu?: boolean | null }[];
 }
 
-/** llama.cpp's inventory against the cards the VRAM bar shows, by its ordinals, as the backend
- * proved it (is_displayed_gpu). An ordinal in neither set (null, unlisted) is unknown. */
+/** llama.cpp's cards against the cards the VRAM bar shows, by Vulkan ordinal (is_displayed_gpu).
+ * An ordinal in neither set (null, unlisted) is unknown. */
 export interface InferenceCards {
   /** Proven to be a card the bar shows. */
   displayed: ReadonlySet<number>;
-  /** Proven not to be one (another vendor, another card, an iGPU). */
+  /** Proven not to be one (another card, an iGPU). */
   elsewhere: ReadonlySet<number>;
-  /** Every listed card is proven elsewhere. */
+  /** Every card llama.cpp uses is elsewhere: a separate inventory on another backend. */
   allElsewhere: boolean;
 }
 
-/** Null when the inventory carries no placement (llama.cpp on the CUDA or ROCm cards torch
- * reports, or no readable inventory): models are then placed by residentOnGpu alone. */
-export function displayedInferenceCards(inferenceGpu: GpuInventory | null | undefined): InferenceCards | null {
-  const devices = inferenceGpu?.available === false ? [] : (inferenceGpu?.devices ?? []);
-  if (!devices.some((device) => device.is_displayed_gpu !== undefined)) return null;
-  const displayed = new Set<number>();
-  const elsewhere = new Set<number>();
-  for (const device of devices) {
-    if (typeof device.index !== "number") continue;
-    if (device.is_displayed_gpu === true) displayed.add(device.index);
-    else if (device.is_displayed_gpu === false) elsewhere.add(device.index);
+/** Null when llama.cpp's cards are the ones the bar shows: models are then placed by
+ * residentOnGpu alone. A Vulkan build is placed per card by the backend's marks. Any other
+ * inventory on a backend torch does not report ("cuda+vulkan" includes "cuda") is another card,
+ * as a combined build's two ordinal spaces cannot be told apart by ordinal. */
+export function displayedInferenceCards(
+  systemGpu: GpuInventory | null | undefined,
+  inferenceGpu: GpuInventory | null | undefined,
+): InferenceCards | null {
+  const inferenceBackend = inferenceGpu?.backend;
+  if (inferenceBackend === "vulkan") {
+    const devices = inferenceGpu?.available === false ? [] : (inferenceGpu?.devices ?? []);
+    if (!devices.some((device) => device.is_displayed_gpu !== undefined)) return null;
+    const displayed = new Set<number>();
+    const elsewhere = new Set<number>();
+    for (const device of devices) {
+      if (typeof device.index !== "number") continue;
+      if (device.is_displayed_gpu === true) displayed.add(device.index);
+      else if (device.is_displayed_gpu === false) elsewhere.add(device.index);
+    }
+    return { displayed, elsewhere, allElsewhere: elsewhere.size === devices.length };
   }
-  return { displayed, elsewhere, allElsewhere: elsewhere.size === devices.length };
+  const systemBackend = systemGpu?.available ? systemGpu.backend : undefined;
+  if (!systemBackend || !inferenceBackend || inferenceBackend.split("+").includes(systemBackend)) {
+    return null;
+  }
+  return { displayed: new Set(), elsewhere: new Set(), allElsewhere: true };
 }
 
 type ShareEntry = {
@@ -77,12 +91,12 @@ type ShareEntry = {
   residentVulkanMib?: Readonly<Record<string, number>>;
 };
 
-/** MiB of a chat model on llama.cpp's inventory that sits on cards the bar shows, or null
- * when that is not proven: each sized card must be proven displayed (billed) or elsewhere (0), and
- * a model without sizes (a size from RSS) is elsewhere only when every listed card is. */
+/** MiB of a chat model on llama.cpp's cards that sits on cards the bar shows, or null when that
+ * is not proven: each sized card must be proven displayed (billed) or elsewhere (0). */
 function displayedVulkanMib(entry: ShareEntry, cards: InferenceCards): number | null {
+  if (cards.allElsewhere) return 0;
   const sizes = entry.residentVulkanMib;
-  if (!sizes) return cards.allElsewhere ? 0 : null;
+  if (!sizes) return null;
   let sum = 0;
   for (const [ordinal, mib] of Object.entries(sizes)) {
     const index = Number(ordinal);
@@ -193,7 +207,7 @@ export interface PoolSplitInput {
   showShare: boolean;
   showBreakdown: boolean;
   modelsInVram: boolean;
-  /** displayedInferenceCards: null when llama.cpp's inventory carries no placement. */
+  /** displayedInferenceCards: null when llama.cpp's cards are the ones the bar shows. */
   inferenceCards: InferenceCards | null;
   processGb: number | null;
   ramUsedGb: number;

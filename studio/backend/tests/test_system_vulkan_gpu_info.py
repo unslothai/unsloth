@@ -526,12 +526,10 @@ def test_rocm_torch_with_a_cuda_llama_cpp_reports_the_nvidia_card(monkeypatch):
     assert card["vram_used_gb"] == 7.88
     assert card["vram_free_gb"] == 2.12
     assert card["vram_utilization_pct"] == 78.8
-    # Another vendor's card: the Live monitor never bills it to the displayed AMD pool.
-    assert card["is_displayed_gpu"] is False
 
 
 def test_cpu_torch_with_a_cuda_llama_cpp_leaves_the_displayed_nvidia_card_unmarked(monkeypatch):
-    """No torch GPU: the monitor shows the NVIDIA card itself and places the model by resident_on_gpu."""
+    """No torch GPU: the monitor shows the NVIDIA card itself, placed by resident_on_gpu, not marked."""
     import utils.hardware as hardware
     import utils.hardware.amd as amd
     import utils.hardware.hardware as hw
