@@ -341,7 +341,7 @@ export function ProgressSection({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`rounded-full px-2.5 py-1 text-ui-10 font-semibold ${phaseColors[data.phase]}`}
+              className={`rounded-full border border-transparent px-2.5 py-1 text-ui-10 font-semibold ${phaseColors[data.phase]}`}
             >
               {t(phaseLabelKeys[data.phase])}
             </span>
@@ -365,29 +365,33 @@ export function ProgressSection({
             )}
           </div>
 
-          <div className={cn("flex gap-2", isDrafter ? "items-center" : "flex-col")}>
-            {!isDrafter && (
-              <div className="flex justify-between text-xs text-muted-foreground">
-                <span>
-                  {t("studio.progress.stepProgress", {
-                    current: data.currentStep,
-                    total: data.totalSteps || "--",
-                  })}
-                </span>
-                <span>{pct}%</span>
-              </div>
-            )}
+          <div className="flex flex-col gap-2">
+            <div className="flex justify-between text-xs text-muted-foreground">
+              {isDrafter ? (
+                <>
+                  <span />
+                  <span aria-hidden="true" className="font-medium tabular-nums text-foreground">
+                    {drafterPercent !== null ? `${drafterPercent}%` : "\u00a0"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {t("studio.progress.stepProgress", {
+                      current: data.currentStep,
+                      total: data.totalSteps || "--",
+                    })}
+                  </span>
+                  <span>{pct}%</span>
+                </>
+              )}
+            </div>
             <Progress
               aria-label={isDrafter ? data.message : t("studio.progress.title")}
               value={isDrafter ? drafterPercent : pct}
               indeterminate={isDrafter && drafterPercent === null}
               className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
             />
-            {isDrafter && drafterPercent !== null && (
-              <span aria-hidden="true" className="min-w-[4ch] text-right text-xs font-medium tabular-nums">
-                {drafterPercent}%
-              </span>
-            )}
           </div>
 
           {(!isHistorical || hasFinishedOutput) && (
@@ -424,14 +428,14 @@ export function ProgressSection({
             </div>
           )}
 
-          {!isDrafter && (
-            <>
-              <div
-                className={cn(
-                  "grid gap-x-4 gap-y-3 pt-1 sm:grid-cols-2",
-                  data.projectName ? "xl:grid-cols-6" : "xl:grid-cols-5",
-                )}
-              >
+          <div
+            className={cn(
+              "grid gap-x-4 gap-y-3 pt-1 sm:grid-cols-2",
+              !isDrafter && (data.projectName ? "xl:grid-cols-6" : "xl:grid-cols-5"),
+            )}
+          >
+            {!isDrafter && (
+              <>
                 <MetricStat
                   label={t("studio.progress.loss")}
                   valueClassName="text-2xl font-bold tracking-tight"
@@ -447,16 +451,20 @@ export function ProgressSection({
                     {data.projectName}
                   </MetricStat>
                 )}
-                <MetricStat label={t("studio.progress.model")} valueClassName="truncate">
-                  {data.modelName || "--"}
-                </MetricStat>
-                <MetricStat label={t("studio.progress.method")}>
-                  {trainingMethodLabel}
-                </MetricStat>
-              </div>
+              </>
+            )}
+            <MetricStat label={t("studio.progress.model")} valueClassName="truncate">
+              {data.modelName || "--"}
+            </MetricStat>
+            <MetricStat label={t("studio.progress.method")}>
+              {trainingMethodLabel}
+            </MetricStat>
+          </div>
 
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span>{t("studio.progress.elapsed", { value: formatDuration(elapsed) })}</span>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <span>{t("studio.progress.elapsed", { value: formatDuration(elapsed) })}</span>
+            {!isDrafter && (
+              <>
                 {!isHistorical && (
                   <span>{t("studio.progress.eta", { value: formatDuration(eta) })}</span>
                 )}
@@ -470,9 +478,9 @@ export function ProgressSection({
                 {data.currentNumTokens != null && (
                   <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
                 )}
-              </div>
-            </>
-          )}
+              </>
+            )}
+          </div>
         </div>
 
         {!isHistorical && (
