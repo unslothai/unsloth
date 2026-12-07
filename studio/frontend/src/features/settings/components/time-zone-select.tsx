@@ -45,7 +45,7 @@ export function TimeZoneSelect() {
   const close = (next: boolean) => {
     setOpen(next);
     if (next) {
-      // Built on open: offsets are today's, and the list is ~400 formatters.
+      // Built on open, not per render: ~400 formatters.
       setZones(timeZoneChoices([browserZone, zone]));
       setHighlighted(checked);
     } else {

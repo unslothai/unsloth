@@ -131,7 +131,6 @@ test("a chosen zone is shown instead of the one the browser reports", () => {
 test("today and yesterday are the chosen zone's calendar days", () => {
   setTimeFormat("24h");
   setTimeZone("Asia/Kuala_Lumpur");
-  // 15:00 UTC is 23:00 in Kuala Lumpur; two hours later it is already the next day there.
   const sent = Date.UTC(2026, 10, 30, 15, 0);
   const now = Date.UTC(2026, 10, 30, 17, 0);
   browserIn("UTC", () => {
@@ -144,7 +143,7 @@ test("today and yesterday are the chosen zone's calendar days", () => {
       "Today, 23:00",
     );
   });
-  // 16:30 UTC on Dec 31 is already Jan 1 there, so it is not last year's message.
+  // Dec 31 16:30 UTC is already Jan 1 in the chosen zone.
   const newYear = Date.UTC(2026, 11, 31, 16, 30);
   const later = Date.UTC(2027, 0, 5, 12, 0);
   browserIn("UTC", () => {

@@ -48,7 +48,6 @@ export function isTimeZone(value: unknown): value is string {
   }
 }
 
-// Checked once per stored value: every formatted time reads the zone.
 let checkedZone:
   | { stored: string | null; zone: string | undefined }
   | undefined;
