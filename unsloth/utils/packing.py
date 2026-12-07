@@ -22,7 +22,7 @@ import os
 import sys
 from collections import OrderedDict
 from collections.abc import Mapping
-from functools import wraps
+from functools import lru_cache, wraps
 from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
@@ -1917,6 +1917,7 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     return True
 
 
+@lru_cache(maxsize = None)
 def _builds_compression_mask(cls) -> bool:
     try:
         source = inspect.getsource(cls.forward)
