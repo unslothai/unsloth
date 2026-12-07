@@ -882,7 +882,7 @@ def _store_state(
     seed,
     originals = None,
 ):
-    # Update the original moments in place: a make_fx graph holds them as constants, so new tensors go stale
+    # Update moments in place: a make_fx graph holds them as constants, so new tensors go stale
     originals = originals or {}
     for key in _moments(state, p, torch.float32):
         value = state[key]
