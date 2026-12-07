@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from auth.authentication import get_current_subject
-from storage import subagents_db as db
+from storage import studio_db, subagents_db as db
 
 router = APIRouter()
 
@@ -37,6 +37,9 @@ def _settle_stale(stored: dict) -> dict:
     full["status"] = "failed"
     full["error"] = _STOPPED
     full["pendingApproval"] = None
+    # The chat is saved only when a run finishes, so a run cut short has none to open.
+    if full.get("childThreadId") and studio_db.get_chat_thread(full["childThreadId"]) is None:
+        full["childThreadId"] = ""
     full["finishedAt"] = full.get("finishedAt") or int(time.time() * 1000)
     full["transcript"] = [
         {**item, "status": "done", "result": item.get("result") or "Not finished."}

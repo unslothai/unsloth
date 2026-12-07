@@ -837,3 +837,31 @@ def test_transcript_writer_surfaces_a_skill_load_approval():
     }
     writer.feed(_event(type = "skill_load", load_id = "skill-load-1", name = "pdf", status = "loaded"))
     assert record["pendingApproval"] is None
+
+
+def test_malformed_spawn_arguments_reach_the_normal_error_path(executed):
+    parent = ScriptedTransport(
+        [
+            [
+                _sse(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "p1",
+                                "function": {
+                                    "name": "spawn_subagent",
+                                    "arguments": '{"description": "cut',
+                                },
+                            }
+                        ]
+                    }
+                ),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            _answer_turn("ok"),
+        ]
+    )
+    _drive(parent, _spawner(lambda model: AnsweringTransport()))
+    assert sa._runs == {}

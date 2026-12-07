@@ -2248,7 +2248,12 @@ async def _stream_with_studio_tools(
                 await _settle_started_stream(tool_stream, cancel_event)
                 tool_stream = None
             spawner = policy.subagent_spawner
-            if tool_stream is None and spawner is not None and name == SUBAGENT_TOOL_NAME:
+            if (
+                tool_stream is None
+                and spawner is not None
+                and name == SUBAGENT_TOOL_NAME
+                and UNPARSED_ARGUMENTS_KEY not in arguments
+            ):
                 handle = started_subagents.pop(call_index, None)
                 if handle is not None and not handle.serves(arguments):
                     handle.cancel()
@@ -2284,6 +2289,7 @@ async def _stream_with_studio_tools(
                         not spec.should_execute
                         or spec.tool_name != SUBAGENT_TOOL_NAME
                         or spec.key in in_flight_keys
+                        or UNPARSED_ARGUMENTS_KEY in spec.arguments
                     ):
                         continue
                     follower_mode, follower_bypass = live_permissions.apply(

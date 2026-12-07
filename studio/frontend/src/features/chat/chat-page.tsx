@@ -5472,8 +5472,12 @@ export function ChatPage({
                 layoutControls={hasConversationLayout}
               />
             ) : null}
-            {view.mode === "single" ? (
-              <SubagentsHeaderControls threadId={activeThreadId} active={active} />
+            {view.mode === "single" ||
+            (view.mode === "project" && projectChatShownId != null) ? (
+              <SubagentsHeaderControls
+                threadId={view.mode === "project" ? projectChatShownId : activeThreadId}
+                active={active}
+              />
             ) : null}
             {view.mode === "single" &&
             latestResearchRunId &&

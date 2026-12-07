@@ -33757,6 +33757,7 @@ async def _proxy_to_external_provider(
                     parent_model = model,
                     parent_thread_id = payload.thread_id,
                     session_id = payload.session_id,
+                    provider = saved_provider_snapshot,
                 )
             gen = stream_with_studio_tools(
                 OAICompatTransport(

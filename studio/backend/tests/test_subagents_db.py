@@ -273,3 +273,19 @@ def test_stale_row_next_to_other_live_runs_is_still_failed(client, fake_live):
         ("sa_old", "failed"),
         ("sa_new", "running"),
     ]
+
+
+def test_stale_row_drops_a_child_chat_that_was_never_saved(client, no_live):
+    db.upsert_subagent(_running_with_tool())
+    detail = client.get("/api/subagents/sa_1").json()
+    assert detail["childThreadId"] == ""
+
+
+def test_deleting_a_chat_deletes_its_subagent_rows():
+    db.upsert_subagent(record("sa_1"))
+    db.upsert_subagent(record("sa_2", parentThreadId = "parent-2", childThreadId = "child-2"))
+    studio_db.delete_chat_threads(["parent-1"])
+    assert db.get_subagent("sa_1") is None
+    assert db.get_subagent("sa_2") is not None
+    studio_db.clear_chat_history()
+    assert db.get_subagent("sa_2") is None
