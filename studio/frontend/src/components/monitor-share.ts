@@ -48,8 +48,8 @@ export interface InferenceCards {
   displayed: ReadonlySet<number>;
   /** Proven not to be one (another card, an iGPU). */
   elsewhere: ReadonlySet<number>;
-  /** Every card llama.cpp uses is elsewhere: a separate inventory on another backend. */
-  allElsewhere: boolean;
+  /** llama.cpp runs on a backend torch does not report: none of its buffers is on the bar's cards. */
+  otherBackend: boolean;
 }
 
 /** Null when llama.cpp's cards are the ones the bar shows: models are then placed by
@@ -71,13 +71,13 @@ export function displayedInferenceCards(
       if (device.is_displayed_gpu === true) displayed.add(device.index);
       else if (device.is_displayed_gpu === false) elsewhere.add(device.index);
     }
-    return { displayed, elsewhere, allElsewhere: elsewhere.size === devices.length };
+    return { displayed, elsewhere, otherBackend: false };
   }
   const systemBackend = systemGpu?.available ? systemGpu.backend : undefined;
   if (!systemBackend || !inferenceBackend || inferenceBackend.split("+").includes(systemBackend)) {
     return null;
   }
-  return { displayed: new Set(), elsewhere: new Set(), allElsewhere: true };
+  return { displayed: new Set(), elsewhere: new Set(), otherBackend: true };
 }
 
 type ShareEntry = {
@@ -92,9 +92,10 @@ type ShareEntry = {
 };
 
 /** MiB of a chat model on llama.cpp's cards that sits on cards the bar shows, or null when that
- * is not proven: each sized card must be proven displayed (billed) or elsewhere (0). */
+ * is not proven: each sized card must be proven displayed (billed) or elsewhere (0), and a card
+ * the inventory does not list, or a model without per-card sizes, is unknown. */
 function displayedVulkanMib(entry: ShareEntry, cards: InferenceCards): number | null {
-  if (cards.allElsewhere) return 0;
+  if (cards.otherBackend) return 0;
   const sizes = entry.residentVulkanMib;
   if (!sizes) return null;
   let sum = 0;

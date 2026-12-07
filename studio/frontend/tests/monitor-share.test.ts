@@ -159,7 +159,7 @@ const placed = (...marks: (boolean | null | undefined)[]) =>
 
 test("only a Vulkan inventory is placed per card; others keep the backend rule", () => {
   assert.deepEqual(placed(true, false, null, undefined), {
-    displayed: new Set([0]), elsewhere: new Set([1]), allElsewhere: false,
+    displayed: new Set([0]), elsewhere: new Set([1]), otherBackend: false,
   });
   // An unmarked Vulkan inventory (unreadable, or an older backend) leaves models to residentOnGpu.
   assert.equal(displayedInferenceCards(torch("rocm"), { backend: "vulkan", devices: [{ index: 0 }] }), null);
@@ -167,7 +167,7 @@ test("only a Vulkan inventory is placed per card; others keep the backend rule",
   assert.equal(displayedInferenceCards(torch("cuda"), { backend: "cuda" }), null);
   assert.equal(displayedInferenceCards(torch("cuda"), { backend: "cuda+vulkan" }), null);
   // Another backend, combined builds included (CUDA0 and Vulkan0 share ordinal 0): another card.
-  const elsewhere = { displayed: new Set(), elsewhere: new Set(), allElsewhere: true };
+  const elsewhere = { displayed: new Set(), elsewhere: new Set(), otherBackend: true };
   assert.deepEqual(displayedInferenceCards(torch("rocm"), { backend: "cuda" }), elsewhere);
   assert.deepEqual(displayedInferenceCards(torch("rocm"), { backend: "cuda+vulkan" }), elsewhere);
   // No torch GPU: the bar shows llama.cpp's cards themselves.
@@ -205,6 +205,8 @@ test("an unproven placement leaves the VRAM bar unsplit instead of reading 0 GiB
   assert.equal(vramSplit([chat({ "0": 6 * 1024, "5": 2 * 1024 })], cards, 9), null);
   // No per-card sizes (a size from RSS).
   assert.equal(vramSplit([chat(undefined, 2441)], cards, 9), null);
+  // Every listed card proven elsewhere says nothing about an unlisted one holding the buffers.
+  assert.equal(vramSplit([chat({ "1": 8 * 1024 })], placed(false), 9), null);
   // An inventory the probe could not read proves nothing.
   const unread = displayedInferenceCards(torch("rocm"), {
     backend: "vulkan", available: false, devices: [{ index: 0, is_displayed_gpu: true }],
