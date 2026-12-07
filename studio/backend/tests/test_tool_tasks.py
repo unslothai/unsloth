@@ -769,10 +769,14 @@ def test_a_detached_helper_holding_stdout_does_not_hold_the_reply(thread_id, mon
 
     monkeypatch.setattr(tools, "_model_text_fits", slow_measure)
     pidfile = tmp_path / "helper.pid"
-    command = (
-        f"sleep 1.2; setsid sh -c 'echo $$ > {pidfile}; exec sleep 40' & "
-        "sleep 0.2; echo finished; exit 7"
+    # Python's start_new_session, not the setsid utility, which macOS does not ship.
+    launcher = tmp_path / "helper.py"
+    launcher.write_text(
+        "import subprocess, sys\n"
+        "helper = subprocess.Popen(['sleep', '40'], start_new_session=True)\n"
+        "open(sys.argv[1], 'w').write(str(helper.pid))\n"
     )
+    command = f"sleep 1.2; '{sys.executable}' '{launcher}' '{pidfile}'; echo finished; exit 7"
     try:
         result, elapsed = _run("terminal", {"command": command}, thread_id, timeout = 1)
         assert result.strip() == "Exit code 7:\nfinished", result
