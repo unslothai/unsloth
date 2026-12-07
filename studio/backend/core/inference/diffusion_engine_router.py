@@ -445,9 +445,7 @@ def image_build_accelerator(
     card: Optional[str] = None,
     fam: Optional[DiffusionFamily] = None,
 ) -> str:
-    """The sd.cpp build an image load of ``fam`` installs and accepts: ``image_install_accelerator`` past every rung
-    shown unrunnable, then the family's mirror-build preference. The one answer for every image resolution site
-    (selection, prediction, the install probes, the backend), so none reinstalls another's build."""
+    """The sd.cpp build an image load of ``fam`` installs, shared by every image site so none reinstalls another's."""
     return image_family_install_accelerator(
         preferred_accelerator(image_install_accelerator(backend), card), fam, card
     )
@@ -1275,8 +1273,7 @@ def native_binary_installed(
     fam: Optional[DiffusionFamily] = None,
     build_for: Optional[DiffusionFamily] = None,
 ) -> bool:
-    """Whether a runnable sd.cpp binary is on disk; never installs one, unlike the prediction. ``fam`` also requires
-    the binary to run that family; ``build_for`` (default ``fam``) only picks the build a load of it would use."""
+    """Whether a runnable sd.cpp binary exists; never installs one. ``build_for`` (default ``fam``) picks the build."""
     backend = resolve_diffusion_device_target().backend
     off_torch = off_torch_sd_cpp_device(backend)
     if off_torch is not None:

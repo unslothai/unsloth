@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image GGUF loads on an AMD ROCm host (Linux, or Windows with the HIP SDK).
-
-The pinned mirror release ships no ROCm bundle, so a ROCm request installs the upstream ROCm build of the release the
-mirror tag descends from (master-982), which predates MiniMax-H3-Image (upstream master-1088). Every H3-Image GGUF
-load was then refused with "the installed sd.cpp build predates 'minimax-h3-image' support". Image loads of a family
-only the mirror carries now ask for the mirror's Vulkan build at every image resolution site, so none of them
-reinstalls the others' build; families the upstream ROCm build runs keep ROCm."""
+"""MiniMax-H3-Image GGUF loads on AMD ROCm take the mirror's Vulkan build: upstream master-982 predates the family."""
 
 from __future__ import annotations
 
@@ -60,8 +54,7 @@ def fake_settings(monkeypatch):
 
 
 class _Tree:
-    """The managed sd.cpp tree: one build at a time. The mirror's Vulkan build carries the H3-Image marker; the
-    upstream ROCm build (the fallback for the pinned tag) does not."""
+    """Fake managed sd.cpp tree, one build at a time; only non-ROCm builds carry the H3-Image marker."""
 
     def __init__(
         self,
@@ -98,7 +91,6 @@ class _Tree:
 
 @pytest.fixture
 def amd_host(monkeypatch, tmp_path, fake_settings):
-    """An AMD host with a ROCm torch. ``host(system)`` picks Linux or Windows (HIP SDK present)."""
     for env in _ENVS:
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(sd_backend, "_image_mirror_vulkan_logged", set(), raising = False)
@@ -145,9 +137,6 @@ def amd_host(monkeypatch, tmp_path, fake_settings):
     return _make
 
 
-# ── The premise, re-checked whenever DEFAULT_TAG moves ──
-
-
 def test_the_pinned_mirror_release_ships_vulkan_but_no_rocm_on_linux_and_windows():
     inst = sd_backend._installer_module()
     names = list(inst.PINNED_RELEASE_ASSETS[inst.DEFAULT_TAG])
@@ -166,7 +155,6 @@ def test_the_upstream_base_of_the_pin_predates_h3_image_only():
     assert inst.upstream_tag_for(inst.DEFAULT_TAG) == "master-982-0518b34"
     assert inst.upstream_fallback_lacks_marker("MiniMax-H3-Image")
     assert sd_backend.family_needs_mirror_build(_h3i())
-    # A base at or after upstream master-1088 carries it; unknown markers never change a route.
     assert not inst.upstream_fallback_lacks_marker(
         "MiniMax-H3-Image", "master-1088-32d516c-uabcdef0"
     )
@@ -175,9 +163,6 @@ def test_the_upstream_base_of_the_pin_predates_h3_image_only():
     for name in ("z-image", "moss-image"):
         fam = detect_family(name)
         assert fam is not None and not sd_backend.family_needs_mirror_build(fam), name
-
-
-# ── The load: the router, the prediction, the probes and the backend agree on the mirror's Vulkan build ──
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
@@ -196,7 +181,6 @@ def test_an_h3_image_gguf_on_rocm_installs_the_mirror_vulkan_build_and_loads_nat
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
 def test_a_resident_upstream_rocm_build_is_replaced_not_refused(amd_host, system):
-    """A ROCm host that already ran another family has the upstream ROCm build resident."""
     tree = amd_host(system, resident = "rocm")
     fam = _h3i()
     assert not r.native_binary_installed(fam = fam)
@@ -215,7 +199,6 @@ def test_every_image_resolution_site_answers_the_same_build(amd_host, system):
     backend = sd_backend.SdCppDiffusionBackend()
     backend._loading_family = fam
     assert backend._load_accelerator() == "vulkan"
-    # Without the family (and for every other family) the request stays ROCm.
     assert r.image_build_accelerator("rocm", None, None) == "rocm"
     backend._loading_family = detect_family("z-image")
     assert backend._load_accelerator() == "rocm"
@@ -230,9 +213,6 @@ def test_the_backend_resolves_and_accepts_the_mirror_vulkan_build(amd_host, syst
     assert mode == "oneshot" and server is None
     assert tree.accel_of(engine.binary) == "vulkan"
     assert tree.ensured == ["vulkan"], tree.ensured
-
-
-# ── Unchanged routes ──
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
@@ -297,7 +277,6 @@ def test_only_a_rocm_request_is_redirected(amd_host, accelerator):
 
 
 def test_h3_video_on_linux_rocm_is_unchanged(amd_host):
-    """The upstream ROCm build carries the H3 video model, so only Windows video takes the mirror Vulkan build."""
     amd_host("Linux")
     assert sd_backend.h3_install_accelerator("rocm") == "rocm"
 

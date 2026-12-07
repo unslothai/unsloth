@@ -2382,7 +2382,6 @@ _image_mirror_vulkan_logged: set[str] = set()
 
 
 def h3_mirror_vulkan_enabled() -> bool:
-    """``UNSLOTH_SD_CPP_H3_MIRROR_VULKAN=0`` keeps the ROCm request for MiniMax-H3 video and image loads."""
     raw = (os.environ.get("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "auto") or "").strip().lower()
     return raw not in ("0", "off", "false", "no", "never")
 
@@ -2399,12 +2398,7 @@ def mirror_vulkan_preferred(
     *,
     systems: tuple[str, ...] = ("Windows",),
 ) -> bool:
-    """Whether a ROCm request on one of ``systems`` should install the pinned mirror's Vulkan build instead.
-
-    The pinned mirror release ships no ROCm bundle, so ROCm falls back to the upstream build, which lacks the
-    mirror's patches. Holds only when the pinned asset list ships Vulkan but not ROCm for this host. Off when the
-    user pins a repo or tag, forces Windows ROCm (``UNSLOTH_SD_CPP_WINDOWS_ROCM=1``), disables the Vulkan fallback,
-    sets ``UNSLOTH_SD_CPP_H3_MIRROR_VULKAN=0``, or Vulkan already failed here."""
+    """Whether a ROCm request on ``systems`` takes the pinned mirror's Vulkan build (it ships no ROCm bundle)."""
     system = _sd_cpp_host_system()
     if system not in systems or _accelerator_class_of(accelerator) != "rocm":
         return False
@@ -2437,10 +2431,8 @@ def mirror_vulkan_preferred(
 
 
 def h3_mirror_vulkan_preferred(accelerator: Optional[str], card: Optional[str] = None) -> bool:
-    """Whether a Windows ROCm request for MiniMax-H3 video should install the mirror's Vulkan build instead.
-
-    The upstream build lacks the H3 patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Linux keeps ROCm:
-    the upstream build there still runs H3 video, which Studio drives without the flags those patches fix."""
+    """Whether a Windows ROCm request for MiniMax-H3 video takes the mirror's Vulkan build: upstream lacks the H3
+    patches (leejet/stable-diffusion.cpp#1861, #1862, #1863). Linux keeps ROCm: upstream still runs H3 video there."""
     return mirror_vulkan_preferred(accelerator, card, systems = ("Windows",))
 
 
@@ -2460,14 +2452,13 @@ def h3_install_accelerator(accelerator: str, card: Optional[str] = None) -> str:
 
 
 def family_needs_mirror_build(fam: Any) -> bool:
-    """Whether the upstream release the pinned mirror tag descends from cannot load ``fam`` (its arch marker landed
-    upstream later), so only the mirror's own builds run it."""
+    """Whether the pinned tag's upstream base predates ``fam``'s arch marker, so only the mirror builds run it."""
     marker = getattr(fam, "sd_cpp_arch_marker", None) if fam is not None else None
     if not marker:
         return False
     try:
         return bool(_installer_module().upstream_fallback_lacks_marker(marker))
-    except Exception as exc:  # noqa: BLE001 -- cannot tell -> keep the request
+    except Exception as exc:  # noqa: BLE001
         logger.debug("upstream marker check failed: %s", exc)
         return False
 
@@ -2477,11 +2468,6 @@ def image_family_install_accelerator(
     fam: Any,
     card: Optional[str] = None,
 ) -> str:
-    """The sd.cpp build an IMAGE load of ``fam`` asks for: ``vulkan`` in place of a ROCm request when the family
-    needs the mirror build (``family_needs_mirror_build``) and the pinned mirror ships Vulkan but not ROCm for this
-    host (``mirror_vulkan_preferred``, Windows and Linux), else ``accelerator``. Every image resolution site applies
-    it after ``preferred_accelerator``, so the router, the install probes and the backend never reinstall each other.
-    Families the upstream ROCm build already runs keep ROCm."""
     if not family_needs_mirror_build(fam):
         return accelerator
     if not mirror_vulkan_preferred(accelerator, card, systems = ("Windows", "Linux")):
@@ -3962,7 +3948,6 @@ class SdCppDiffusionBackend:
         )
 
     def _load_accelerator(self) -> str:
-        """``_resolved_accelerator`` for the loading card, with the loading family's mirror-build preference."""
         card = self._loading_card
         return image_family_install_accelerator(
             self._resolved_accelerator(card), self._loading_family, card
