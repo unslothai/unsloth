@@ -335,7 +335,10 @@ def fake_open(path, *args, **kwargs):
         return real_open(os.environ["FAKE_BUILD"], *args, **kwargs)
     return real_open(path, *args, **kwargs)
 builtins.open = fake_open
-print("OUT " + json.dumps(shim._driver_identity(True)))
+identity = shim._driver_identity(True)
+with real_open("/proc/self/maps") as maps:
+    second = os.environ["FAKE_SYSTEM_HIP"] in maps.read()
+print("OUT " + json.dumps({"identity": identity, "second": second}))
 """
 
 
@@ -366,7 +369,12 @@ def test_rocm_identity_reads_the_mapped_hip_runtime(tmp_path):
         HIP_IDENTITY,
         UNSLOTH_TEST_DRIVER = "real",
         FAKE_WHEEL_HIP = str(libs["wheel"]),
+        FAKE_SYSTEM_HIP = str(libs["system"]),
         FAKE_BUILD = str(build),
         LD_LIBRARY_PATH = str(tmp_path / "system"),
     )
-    assert identity == "api71826464|6.16.13"
+    # A ROCm torch maps its own runtime too; either mapped copy is right, the search-path one never is.
+    assert identity["second"] is False
+    assert (
+        identity["identity"].endswith("|6.16.13") and identity["identity"] != "api70253211|6.16.13"
+    )
