@@ -1514,10 +1514,9 @@ def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_
             existing = find_chat_project_by_working_folder(working_folder[0])
             if existing is not None:
                 path, identity = working_folder
-                apfs_identity = project_working_folder_stable_identity(path, identity)
-                saved_apfs_identity = existing.get("workingFolderApfsIdentity")
-                if apfs_identity != saved_apfs_identity or (
-                    apfs_identity is None
+                stable_identity = project_working_folder_stable_identity(path, identity)
+                if stable_identity != existing.get("workingFolderStableIdentity") or (
+                    stable_identity is None
                     and existing.get("workingFolderIdentity") != f"{identity[0]}:{identity[1]}"
                 ):
                     existing = (

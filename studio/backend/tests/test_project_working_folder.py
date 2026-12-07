@@ -17,6 +17,7 @@ import platform
 import shutil
 import sqlite3
 import stat
+import sys
 import uuid
 import time
 from pathlib import Path
@@ -129,7 +130,7 @@ def test_apfs_working_folder_survives_remount_and_rejects_another_volume(env, mo
     current_device += 1
     reloaded = studio_db.get_chat_project(env.project["id"])
     assert studio_db.available_project_working_folder(reloaded) == path
-    assert reloaded["workingFolderApfsIdentity"] == f"apfs:first-volume:{inode}:creation-time"
+    assert reloaded["workingFolderStableIdentity"] == f"apfs:first-volume:{inode}:creation-time"
 
     volume_uuid = "second-volume"
     assert studio_db.project_working_folder_status(reloaded) == "replaced"
@@ -145,7 +146,7 @@ def test_apfs_working_folder_survives_remount_and_rejects_another_volume(env, mo
     finally:
         conn.close()
     reselected_on_older_build = studio_db.get_chat_project(env.project["id"])
-    assert reselected_on_older_build["workingFolderApfsIdentity"] is None
+    assert reselected_on_older_build["workingFolderStableIdentity"] is None
     assert studio_db.available_project_working_folder(reselected_on_older_build) == path
 
 
@@ -183,8 +184,69 @@ def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
     studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
     shift = 1
     without_fsid = studio_db.get_chat_project(env.project["id"])
-    assert without_fsid["workingFolderApfsIdentity"] is None
+    assert without_fsid["workingFolderStableIdentity"] is None
     assert studio_db.project_working_folder_status(without_fsid) == "replaced"
+
+
+def test_stable_identity_reads_the_real_filesystem(tmp_path):
+    from utils.paths.project_folder_identity import project_working_folder_stable_identity
+
+    st = os.stat(tmp_path)
+    got = project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino))
+    if sys.platform == "darwin":
+        assert got is not None and got.startswith("apfs:") and f":{st.st_ino}:" in got
+    elif sys.platform.startswith("linux") and os.statvfs(tmp_path).f_fsid:
+        assert got == f"fsid:{os.statvfs(tmp_path).f_fsid:x}:{st.st_ino}"
+    else:
+        assert got is None
+    assert project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino + 1)) is None
+
+
+def _save_legacy_folder(project_id, path, identity):
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
+            "working_folder_stable_identity = NULL WHERE id = ?",
+            (path, identity, project_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_folder_picked_by_an_older_build_gains_the_stable_identity(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    monkeypatch.setattr(
+        studio_db,
+        "project_working_folder_stable_identity",
+        lambda folder, device_inode: f"stable:{device_inode[1]}",
+    )
+
+    _save_legacy_folder(env.project["id"], path, f"{device}:{inode + 1}")
+    mismatched = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.project_working_folder_status(mismatched) == "replaced"
+    assert studio_db.get_chat_project(env.project["id"])["workingFolderStableIdentity"] is None
+
+    _save_legacy_folder(env.project["id"], path, f"{device}:{inode}")
+    legacy = studio_db.get_chat_project(env.project["id"])
+    assert legacy["workingFolderStableIdentity"] is None
+    assert studio_db.project_working_folder_status(legacy) == "ok"
+    upgraded = studio_db.get_chat_project(env.project["id"])
+    assert upgraded["workingFolderStableIdentity"] == f"stable:{inode}"
+
+    lstat = os.lstat
+
+    def rebooted_lstat(folder, *args, **kwargs):
+        info = lstat(folder, *args, **kwargs)
+        if os.fspath(folder) != path:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = device + 1, st_ino = info.st_ino)
+
+    monkeypatch.setattr(os, "lstat", rebooted_lstat)
+    assert studio_db.project_working_folder_status(legacy) == "replaced"
+    assert studio_db.available_project_working_folder(upgraded) == path
 
 
 def test_create_cannot_change_an_existing_projects_folder(env):

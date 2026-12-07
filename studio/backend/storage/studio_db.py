@@ -529,8 +529,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder TEXT")
     if "working_folder_identity" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder_identity TEXT")
-    if "working_folder_apfs_identity" not in chat_project_cols:
-        conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder_apfs_identity TEXT")
+    if "working_folder_stable_identity" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder_stable_identity TEXT")
     # Off by default: a chosen folder runs its tools on the host unless the owner opts back into the OS sandbox.
     if "sandbox_working_folder" not in chat_project_cols:
         conn.execute(
@@ -2352,7 +2352,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
     data = dict(row)
     root_path = data.get("root_path")
     identity = data.get("working_folder_identity")
-    anchor, _, apfs_identity = (data.get("working_folder_apfs_identity") or "").partition("|")
+    anchor, _, stable_identity = (data.get("working_folder_stable_identity") or "").partition("|")
     return {
         "id": data["id"],
         "name": data["name"],
@@ -2362,7 +2362,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "sandboxPath": os.path.join(root_path, "sandbox") if root_path else None,
         "workingFolder": data.get("working_folder") or None,
         "workingFolderIdentity": identity or None,
-        "workingFolderApfsIdentity": apfs_identity if anchor == identity else None,
+        "workingFolderStableIdentity": stable_identity if anchor == identity else None,
         "sandboxWorkingFolder": bool(data.get("sandbox_working_folder")),
         "archived": bool(data["archived"]),
         "createdAt": data["created_at"],
@@ -3561,9 +3561,9 @@ class ProjectWorkingFolderConflictError(ValueError):
 
 def _working_folder_identities(path: str, device_inode: tuple[int, int]) -> tuple[str, str | None]:
     identity = f"{device_inode[0]}:{device_inode[1]}"
-    apfs_identity = project_working_folder_stable_identity(path, device_inode)
-    # A selection saved by an older build changes the anchor and retires the APFS identity.
-    return identity, f"{identity}|{apfs_identity}" if apfs_identity else None
+    stable_identity = project_working_folder_stable_identity(path, device_inode)
+    # A selection saved by an older build changes the anchor and retires the stable identity.
+    return identity, f"{identity}|{stable_identity}" if stable_identity else None
 
 
 def upsert_chat_project(
@@ -3576,7 +3576,7 @@ def upsert_chat_project(
     root_path = root_path or _create_default_project_workspace(project)
     if working_folder is not None:
         path, identity = working_folder
-        folder_identity, apfs_identity = _working_folder_identities(path, identity)
+        folder_identity, stable_identity = _working_folder_identities(path, identity)
     conn = get_connection()
     try:
         if working_folder is not None:
@@ -3615,8 +3615,8 @@ def upsert_chat_project(
         if working_folder is not None:
             conn.execute(
                 "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
-                "working_folder_apfs_identity = ? WHERE id = ?",
-                (path, folder_identity, apfs_identity, project["id"]),
+                "working_folder_stable_identity = ? WHERE id = ?",
+                (path, folder_identity, stable_identity, project["id"]),
             )
         conn.commit()
         saved = get_chat_project(project["id"]) or project
@@ -3667,18 +3667,18 @@ def set_chat_project_working_folder(
     identity: Optional[tuple[int, int]] = None,
 ) -> Optional[dict]:
     """The managed workspace is kept, so switching back finds its files."""
-    folder_identity, apfs_identity = (
+    folder_identity, stable_identity = (
         _working_folder_identities(path, identity) if path and identity else (None, None)
     )
     conn = get_connection()
     try:
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
-            "working_folder_apfs_identity = ?, updated_at = ? WHERE id = ?",
+            "working_folder_stable_identity = ?, updated_at = ? WHERE id = ?",
             (
                 path or None,
                 folder_identity,
-                apfs_identity,
+                stable_identity,
                 int(time.time() * 1000),
                 id,
             ),
@@ -3721,13 +3721,36 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
     if os.path.normcase(real) != os.path.normcase(path):
         return "replaced", None
     identity = (project or {}).get("workingFolderIdentity")
-    apfs_identity = (project or {}).get("workingFolderApfsIdentity")
-    if apfs_identity:
-        if apfs_identity != project_working_folder_stable_identity(path, (st.st_dev, st.st_ino)):
+    stable_identity = (project or {}).get("workingFolderStableIdentity")
+    if stable_identity:
+        if stable_identity != project_working_folder_stable_identity(path, (st.st_dev, st.st_ino)):
             return "replaced", None
     elif identity and identity != f"{st.st_dev}:{st.st_ino}":
         return "replaced", None
+    elif identity:
+        _backfill_stable_identity(project, path, (st.st_dev, st.st_ino))
     return "ok", real
+
+
+def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
+    """Folders picked before the stable identity existed gain it while device:inode still matches."""
+    identity, stable_identity = _working_folder_identities(path, device_inode)
+    if not stable_identity or not project.get("id"):
+        return
+    try:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "UPDATE chat_projects SET working_folder_stable_identity = ? "
+                "WHERE id = ? AND working_folder = ? AND working_folder_identity = ?",
+                (stable_identity, project["id"], path, identity),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        # Best effort: the next check retries, and the legacy identity still guards the folder.
+        pass
 
 
 def available_project_working_folder(project: Optional[dict]) -> Optional[str]:
