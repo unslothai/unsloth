@@ -57,6 +57,19 @@ def explicit_lane_tree(version: Optional[str] = None) -> bool:
     return bool(match) and (int(match.group(1)), int(match.group(2))) < (3, 7)
 
 
+@lru_cache(maxsize = None)
+def lane_tree() -> bool:
+    """The kernel's TREE choice: Triton < 3.7, and ROCm on any Triton (gfx1151: tl.sum on Triton 3.8 missed torch's
+    order, the explicit pairing matched it bitwise on Triton 3.6)."""
+    if explicit_lane_tree():
+        return True
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return is_rocm_torch(torch)
+
+
 def reference_rope(x: Any, cos: Any, sin: Any) -> Any:
     import torch
 
@@ -86,8 +99,17 @@ def _kernel() -> Any:
 
     # torch's row kernel: ::rsqrtf, an IEEE division by N, an fp32 add of eps
     _rsqrt = libdevice.rsqrt
-    _div = libdevice.div_rn
-    _add = libdevice.add_rn
+    if exact_rounding_ptx():
+        _div = libdevice.div_rn
+        _add = libdevice.add_rn
+    else:
+        # ROCm's libdevice has neither div_rn nor add_rn (the generic stub resolves at JIT time and fails there):
+        # Triton's own IEEE division, and one fp32 add, which with no product to contract into rounds to nearest
+        _div = tl.math.div_rn
+
+        @triton.jit
+        def _add(a, b):
+            return a + b
 
     # enable_fp_fusion=False is not enough: Triton 3.6's ptxas contracts the RoPE into FFMA on sm_120.
     @triton.jit
@@ -222,7 +244,7 @@ def launch(
             D = D,
             ROWS = _ROWS,
             G = max(1, D // 128),
-            TREE = explicit_lane_tree(),
+            TREE = lane_tree(),
             RN = exact_rounding_ptx(),
             num_warps = _WARPS,
             enable_fp_fusion = False,
@@ -601,7 +623,8 @@ def wanted(device: Any = "cuda") -> bool:
         import triton  # noqa: F401
     except Exception:  # noqa: BLE001
         return False
-    return str(device).startswith("cuda") and torch.cuda.is_available() and not is_rocm_torch(torch)
+    # ROCm too: verdict() engages the kernel per key only after a bitwise probe match and a timed win on the card
+    return str(device).startswith("cuda") and torch.cuda.is_available()
 
 
 def reset() -> None:

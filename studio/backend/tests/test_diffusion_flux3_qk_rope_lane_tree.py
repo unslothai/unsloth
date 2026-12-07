@@ -34,8 +34,31 @@ def test_lane_tree_only_before_triton_3_7(version, tree):
 
 def test_launch_passes_the_once_per_process_choice():
     src = inspect.getsource(qr.launch)
-    assert "TREE = explicit_lane_tree()," in src
-    assert hasattr(qr.explicit_lane_tree, "cache_info")
+    assert "TREE = lane_tree()," in src
+    assert hasattr(qr.explicit_lane_tree, "cache_info") and hasattr(qr.lane_tree, "cache_info")
+
+
+@pytest.mark.parametrize("old_triton", [True, False])
+@pytest.mark.parametrize("hip", [None, "7.1"])
+def test_rocm_takes_the_explicit_tree_on_any_triton(monkeypatch, old_triton, hip):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(qr, "explicit_lane_tree", lambda version = None: old_triton)
+    from torch.torch_version import TorchVersion
+
+    # Studio also reads ROCm from the "+rocm" tag: set both, so a ROCm host can fake a CUDA build and back
+    tag = "+cu130" if hip is None else "+rocm7.1"
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    monkeypatch.setattr(
+        torch,
+        "__version__",
+        TorchVersion(str(torch.__version__).split("+")[0] + tag),
+        raising = False,
+    )
+    qr.lane_tree.cache_clear()
+    try:
+        assert qr.lane_tree() is (old_triton or hip is not None)
+    finally:
+        qr.lane_tree.cache_clear()
 
 
 def test_tree_branch_is_torch_pairing_and_plain_branch_is_tl_sum():
