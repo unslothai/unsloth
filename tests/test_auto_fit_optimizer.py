@@ -1714,6 +1714,77 @@ def test_planned_state_bytes_match_the_real_optimizer(af, optim):
     assert real < two_moments
 
 
+@pytest.mark.parametrize("name", ["AdamW8bit", "Adam8bit", "AdamW4bit", "AdamWFp8", "AdamFp8"])
+def test_planned_state_bytes_match_a_custom_torchao_class(af, name):
+    """A torchao low-bit class passed as optimizer_cls_and_kwargs used to be priced by its name: AdamW8bit as
+    bitsandbytes (embeddings at float32, 8 B per element; torchao quantizes them too) and AdamWFp8 as two moments
+    in the weight's dtype plus a foreach temporary."""
+    torchao_optim = pytest.importorskip("torchao.optim")
+    cls = getattr(torchao_optim, name)
+    model = _PricedModel()
+    try:
+        real = _real_state_bytes(lambda m: cls(m.parameters(), lr = 1e-3), model)
+    except (RuntimeError, NotImplementedError) as error:
+        pytest.skip(f"{name} cannot step on CPU here ({error})")
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (cls, {"lr": 1e-3})
+    plan = af.plan_auto_fit(trainer, model, usable_bytes = 0)
+    assert plan["states"] == real, (name, plan["states"], real)
+
+
+def _qwen3_4b_meta():
+    transformers = pytest.importorskip("transformers")
+    config = transformers.Qwen3Config(
+        vocab_size = 151936,
+        hidden_size = 2560,
+        intermediate_size = 9728,
+        num_hidden_layers = 36,
+        num_attention_heads = 32,
+        num_key_value_heads = 8,
+        head_dim = 128,
+        tie_word_embeddings = True,
+        torch_dtype = torch.bfloat16,
+    )
+    with torch.device("meta"):
+        model = transformers.Qwen3ForCausalLM(config).to(torch.bfloat16)
+    model._unsloth_full_finetuning = True
+    return model
+
+
+def _torchao_formula(params, block, code_bytes, qmap):
+    # torchao.optim.adam._AdamBase._new_buffer: whole-block weights of 4096+ elements get codes + a float32 scale
+    # per block + the float32 code map, per moment; the rest keep zeros_like(weight).
+    total = 0
+    for p in params:
+        n = p.numel()
+        if n >= 4096 and n % block == 0:
+            total += 2 * (int(n * code_bytes) + (n // block) * 4 + qmap * 4)
+        else:
+            total += 2 * n * p.element_size()
+    return total
+
+
+@pytest.mark.parametrize(
+    "name, layout",
+    [("AdamW8bit", (256, 1, 256)), ("AdamW4bit", (128, 0.5, 16)), ("AdamWFp8", (256, 1, 0))],
+)
+def test_qwen3_4b_custom_torchao_state_matches_its_layout(af, name, layout):
+    """Qwen3-4B full finetune (meta, no weights): the planned state is torchao's own layout. Before, AdamWFp8 was
+    priced at 4 B per element (2x) plus a moment-sized step temporary, and AdamW8bit charged the 389M-element
+    embedding 8 B per element (+2.2 GiB)."""
+    torchao_optim = pytest.importorskip("torchao.optim")
+    model = _qwen3_4b_meta()
+    params = [p for p in model.parameters() if p.requires_grad]
+    trainer = _Trainer(optim = "adamw_torch")
+    trainer.optimizer_cls_and_kwargs = (getattr(torchao_optim, name), {"lr": 1e-3})
+    expected = _torchao_formula(params, *layout)
+    states = af._state_bytes("", getattr(torchao_optim, name), params, model)
+    assert states == expected, (name, states / GB, expected / GB)
+    assert af._optimizer_label("adamw_torch", getattr(torchao_optim, name)).startswith(
+        "adamw_torch_"
+    )
+
+
 @pytest.mark.parametrize("min_4bit_numel", [4096, 65537])
 def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel):
     """embedding_32bit / min_4bit_numel keep those weights' moments in float32; the plan must charge them so."""

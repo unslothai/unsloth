@@ -14,6 +14,7 @@ import torch
 __all__ = [
     "resolve_optim_name",
     "bnb_layout",
+    "torchao_layout_name",
     "state_bytes_fn",
     "total_state_bytes",
     "muon_workspace_bytes",
@@ -36,11 +37,35 @@ def _sibling(name):
     return module
 
 
-# torchao low-bit AdamW (optim = "adamw_torch_8bit" / "adamw_torch_4bit"): blocks of 256 / 128 elements, int8 or
-# packed 4-bit codes plus one float32 scale per block and a float32 code map (256 / 16 entries), for each of the two
-# moments. Weights under 4096 elements or not a whole number of blocks keep zeros_like(weight) moments
+# torchao low-bit AdamW (optim = "adamw_torch_8bit" / "adamw_torch_4bit", or torchao's Adam(W)Fp8 class, priced
+# as "adamw_torch_fp8"): blocks of 256 / 128 / 256 elements, int8, packed 4-bit or float8 codes plus one float32
+# scale per block and a float32 code map (256 / 16 / none), for each of the two moments. Weights under 4096
+# elements or not a whole number of blocks keep zeros_like(weight) moments
 # (torchao.optim.adam._AdamBase._new_buffer).
-_TORCHAO = {"adamw_torch_8bit": (256, 1.0, 256), "adamw_torch_4bit": (128, 0.5, 16)}
+_TORCHAO = {
+    "adamw_torch_8bit": (256, 1.0, 256),
+    "adamw_torch_4bit": (128, 0.5, 16),
+    "adamw_torch_fp8": (256, 1.0, 0),
+}
+# torchao.optim classes passed as a custom optimizer class, by their state layout. torchao quantizes embeddings
+# like any other weight (no 32-bit embedding override, unlike bitsandbytes under the Trainer).
+_TORCHAO_CLASSES = {
+    "Adam8bit": "adamw_torch_8bit",
+    "AdamW8bit": "adamw_torch_8bit",
+    "Adam4bit": "adamw_torch_4bit",
+    "AdamW4bit": "adamw_torch_4bit",
+    "AdamFp8": "adamw_torch_fp8",
+    "AdamWFp8": "adamw_torch_fp8",
+}
+
+
+def torchao_layout_name(optimizer_cls):
+    """The _TORCHAO layout of a torchao.optim low-bit Adam / AdamW class, else None."""
+    if not str(getattr(optimizer_cls, "__module__", "") or "").startswith("torchao.optim"):
+        return None
+    return _TORCHAO_CLASSES.get(getattr(optimizer_cls, "__name__", ""))
+
+
 _TORCHAO_MIN = 4096
 # optim = "adamw_4bit_unsloth" (optimizers/adamw_4bit.py): packed 4-bit m and v codes plus a float32 scale per 128
 # elements each, and v's float32 column scale; others keep float32 moments.
