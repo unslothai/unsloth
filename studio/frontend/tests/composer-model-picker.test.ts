@@ -2010,6 +2010,5 @@ test("hovering the Effort slider shows the chip's Select effort hint", () => {
   const slider = readSrc(
     "components/assistant-ui/composer-model-picker/effort-slider.tsx",
   );
-  // The accessory (Fast mode) keeps its own hint: entering it closes this one.
   assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
 });
