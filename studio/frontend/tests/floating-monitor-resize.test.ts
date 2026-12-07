@@ -91,7 +91,7 @@ test("every edge makes the card bigger or smaller: nothing stretches it", () => 
   assert.match(begin, /edges\.x !== 0\) \{/);
   assert.doesNotMatch(begin, /edges\.y/);
   assert.doesNotMatch(monitor, /edge: "n"|edge: "s"|minHeight: contentMinHeight/);
-  assert.match(monitor, /const scale = clampMonitorScale\(width \/ MONITOR_RESIZE\.defaultWidth\(\)\);/);
+  assert.match(monitor, /clampMonitorScale\(width \/ \(MONITOR_RESIZE\.defaultWidth\(\) \* uiSpaceScale\)\);/);
   assert.match(monitor, /storeNumber\(FLOATING_PANEL_POSITION_KEYS\.liveMonitorWidth, null\);/);
   // Only the scale is stored: a pixel width restored under fixed limits would part from it.
   const end = monitor.slice(monitor.indexOf("function endResize("), monitor.indexOf("function resetSize("));
@@ -121,7 +121,7 @@ test("the scale reaches every size in the card through the app's own scale varia
   // --spacing is resolved on :root, so the card has to restate it against its own scale.
   assert.match(monitor, /"--spacing": "calc\(0\.25rem \* var\(--ui-space-scale, 1\)\)"/);
   assert.match(monitor, /const scaleStyle = scale === 1 \? undefined : monitorScaleStyle\(scale\);/);
-  assert.match(monitor, /defaultWidth: \(\) => MONITOR_RESIZE\.defaultWidth\(\) \* scaleRef\.current/);
+  assert.match(monitor, /MONITOR_RESIZE\.defaultWidth\(\) \* uiSpaceScaleRef\.current \* scaleRef\.current/);
 });
 
 test("drag, nudge and resize never run at once, and a squeezed monitor grows back to its default width", () => {

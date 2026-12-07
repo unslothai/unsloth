@@ -252,7 +252,7 @@ interface ResizeGesture {
   max: number;
 }
 
-function initialScale(): number {
+function initialScale(uiSpaceScale: number): number {
   const stored = readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale);
   if (stored !== null) {
     return clampMonitorScale(stored);
@@ -262,7 +262,7 @@ function initialScale(): number {
     return 1;
   }
   // Only the scale is kept from here on: the width follows it through CSS.
-  const scale = clampMonitorScale(width / MONITOR_RESIZE.defaultWidth());
+  const scale = clampMonitorScale(width / (MONITOR_RESIZE.defaultWidth() * uiSpaceScale));
   storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scale);
   storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth, null);
   return scale;
@@ -290,13 +290,17 @@ function FloatingMonitorPanel({
   const [constraintsElement, setConstraintsElement] =
     useState<HTMLDivElement | null>(null);
   const cornerCard = useCornerCardFrameStore((state) => state.frame);
-  const [scale, setScale] = useState(initialScale);
+  const [scale, setScale] = useState(() => initialScale(uiSpaceScale));
   const scaleRef = useRef(scale);
+  const uiSpaceScaleRef = useRef(uiSpaceScale);
+  uiSpaceScaleRef.current = uiSpaceScale;
   const gestureRef = useRef<ResizeGesture | null>(null);
   // The hook keeps this reference, so limits are updated in place.
   const [resizeOptions] = useState<PanelResizeOptions>(() => ({
     ...MONITOR_RESIZE,
-    defaultWidth: () => MONITOR_RESIZE.defaultWidth() * scaleRef.current,
+    // w-64 is spacing, which the browser's Interface scale multiplies while the root font stays put.
+    defaultWidth: () =>
+      MONITOR_RESIZE.defaultWidth() * uiSpaceScaleRef.current * scaleRef.current,
   }));
   const {
     monitorRef,
