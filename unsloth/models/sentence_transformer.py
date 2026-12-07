@@ -295,28 +295,6 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
     return getattr(type(text_tokenizer), "padding_side", None)
 
 
-def _stamp_saved_padding_side(save_directory, tokenizer):
-    # The merged writer saves tokenizers left padded for generation; an encoder must reload on the side it ran with.
-    # Every FSDP2 rank runs this while rank 0 may still be writing: tolerate a partial read, replace atomically.
-    side = getattr(getattr(tokenizer, "tokenizer", tokenizer), "padding_side", None)
-    path = os.path.join(save_directory, "tokenizer_config.json")
-    if side not in ("left", "right"):
-        return
-    try:
-        with open(path, encoding = "utf-8") as file:
-            config = json.load(file)
-    except (OSError, ValueError):
-        return
-    if not isinstance(config, dict) or config.get("padding_side") == side:
-        return
-    config["padding_side"] = side
-    temporary = f"{path}.{os.getpid()}.tmp"
-    with open(temporary, "w", encoding = "utf-8") as file:
-        json.dump(config, file, indent = 2, ensure_ascii = False)
-        file.write("\n")
-    os.replace(temporary, path)
-
-
 def _ensure_sentence_attention_masks(model):
     """Match Gemma3's advertised backend to its patched SDPA implementation."""
     config = getattr(model, "config", None)
@@ -1547,6 +1525,7 @@ class FastSentenceTransformer(FastModel):
         )
         if padding_side in ("left", "right"):
             text_tokenizer.padding_side = padding_side
+            text_tokenizer._unsloth_keep_padding_side = True
 
         # sentence-transformers only passes along known keys to model.forward.
         preinit_model_forward_params = getattr(transformer_module, "model_forward_params", set())
@@ -3251,8 +3230,6 @@ class FastSentenceTransformer(FastModel):
                 self[0].auto_model.save_pretrained_merged(
                     save_directory, tokenizer = tokenizer, **kwargs
                 )
-            if tokenizer is not None:
-                _stamp_saved_padding_side(save_directory, tokenizer)
 
             try:
                 FastSentenceTransformer._add_unsloth_branding(save_directory)

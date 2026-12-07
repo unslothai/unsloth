@@ -117,7 +117,6 @@ def test_the_tokenizer_source_wins_over_the_weights_folder(tmp_path):
 @pytest.mark.parametrize("merged_writer", [False, True])
 def test_saving_keeps_the_restored_padding_side(tmp_path, merged_writer):
     from transformers import AutoTokenizer
-    from unsloth.models.sentence_transformer import _stamp_saved_padding_side
     from unsloth.save import _left_padding_side
 
     folder = _bert_folder(tmp_path)
@@ -125,11 +124,10 @@ def test_saving_keeps_the_restored_padding_side(tmp_path, merged_writer):
     tokenizer = _fast(folder).tokenizer
     export = tmp_path / "export"
     if merged_writer:
-        # What the FastModel route's save_pretrained_merged does: the shared merged writer, then the stamp.
+        # Every merged / Hub / adapter writer in save.py saves the tokenizer inside this.
         with _left_padding_side(tokenizer):
+            assert tokenizer.padding_side == "right"
             tokenizer.save_pretrained(export)
-        assert AutoTokenizer.from_pretrained(export).padding_side == "left"
-        _stamp_saved_padding_side(str(export), tokenizer)
     else:
         tokenizer.save_pretrained(export)
     assert AutoTokenizer.from_pretrained(export).padding_side == "right"
@@ -155,16 +153,3 @@ def test_a_cache_only_tokenizer_reads_its_padding_side_offline(monkeypatch):
 
     assert _checkpoint_padding_side(Tokenizer(), "/local/weights", "") == "left"
     assert seen == [True]
-
-
-def test_the_stamp_skips_a_tokenizer_config_still_being_written(tmp_path):
-    from unsloth.models.sentence_transformer import _stamp_saved_padding_side
-
-    class Tokenizer:
-        padding_side = "right"
-
-    partial = '{"padding_side": "le'
-    (tmp_path / "tokenizer_config.json").write_text(partial, encoding = "utf-8")
-    _stamp_saved_padding_side(str(tmp_path), Tokenizer())
-    assert (tmp_path / "tokenizer_config.json").read_text(encoding = "utf-8") == partial
-    assert [p.name for p in tmp_path.iterdir()] == ["tokenizer_config.json"]

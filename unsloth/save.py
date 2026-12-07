@@ -1137,6 +1137,10 @@ def _without_runtime_truncation(
 def _left_padding_side(tokenizer):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    # A sentence encoder (FastSentenceTransformer) must reload on the side it was trained with.
+    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False):
+        yield
+        return
     old_padding_side = source_tokenizer.padding_side
     source_tokenizer.padding_side = "left"
     try:
