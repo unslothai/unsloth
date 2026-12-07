@@ -233,24 +233,54 @@ def muon_workspace_bytes(
     model = None,
     args = None,
     options = None,
+    world = 1,
 ):
     """Peak UnslothMuon step workspace: the larger of the AdamW group's foreach temporary and one Newton-Schulz
     stack (matrices of one shape, at most _MAX_STACK_BYTES of stack dtype: the stack, normalized and next
-    iterates and two Gram matrices per matrix in the NS dtype)."""
+    iterates and two Gram matrices per matrix in the NS dtype). world > 1 (FSDP2 row shards): per rank, and the
+    2-D weights are priced by the owner-gather rounds (gathered rows, the next round in flight, Newton-Schulz on
+    the owner and the reply buffers) instead; expert stacks step on each rank's own experts."""
     M = _sibling("muon")
     settings = {**_parsed_optim_args(M, args), **(options or {})}
     adamw_ids = _muon_adamw_ids(model, options)
+    world = max(1, int(world))
     counts = {}
     # The AdamW-routed weights step through torch's foreach AdamW (CUDA): one moment-sized temporary over them.
-    adamw_temp = sum(
-        p.numel() * p.element_size() for p in params if p.ndim not in (2, 3) or id(p) in adamw_ids
+    adamw_temp = (
+        sum(
+            p.numel() * p.element_size()
+            for p in params
+            if p.ndim not in (2, 3) or id(p) in adamw_ids
+        )
+        // world
     )
+    owned = []
+    owner_gather = world > 1 and M._owner_gather_on()
     for p in params:
         if p.ndim in (2, 3) and id(p) not in adamw_ids:
-            dtype = M._ns_dtype(p.device, settings.get("ns_dtype"))
+            if owner_gather and p.ndim == 2:
+                owned.append(p)
+                continue
+            device = _step_device(p) if world > 1 else p.device
+            dtype = M._ns_dtype(device, settings.get("ns_dtype"))
             key = (tuple(p.shape[-2:]), dtype)
-            counts[key] = counts.get(key, 0) + (1 if p.ndim == 2 else p.shape[0])
+            experts = 1 if p.ndim == 2 else -(-p.shape[0] // world)
+            counts[key] = counts.get(key, 0) + experts
     peak = adamw_temp
+    if owned:
+        grad_dtypes = {p.dtype for p in owned}
+        peak = max(
+            peak,
+            M.owner_gather_peak_bytes(
+                [tuple(p.shape) for p in owned],
+                world,
+                _step_device(owned[0]),
+                ns_dtype = settings.get("ns_dtype"),
+                grad_dtype = max(grad_dtypes, key = lambda d: torch.empty((), dtype = d).element_size()),
+                nesterov = settings.get("nesterov", True),
+                batched = settings.get("batched", True),
+            ),
+        )
     for ((m, n), dtype), count in counts.items():
         ns = torch.empty((), dtype = dtype).element_size()
         stack = 4 if dtype == torch.float16 else ns  # fp16 NS keeps an fp32 stack
@@ -258,3 +288,11 @@ def muon_workspace_bytes(
         s = min(m, n)
         peak = max(peak, k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns))
     return peak
+
+
+def _step_device(p):
+    """The device the step runs on: a meta / host-offloaded weight steps on the current accelerator when there is one."""
+    device = p.device
+    if device.type in ("meta", "cpu") and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    return device
