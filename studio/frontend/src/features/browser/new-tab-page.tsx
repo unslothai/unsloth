@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
+import { displayDay, useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
 import { ChevronDownStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -308,11 +308,11 @@ export function NewTabPage({ tabId }: { tabId: string }) {
     () => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }),
     [locale],
   );
-  const today = new Date().toDateString();
+  const today = displayDay(new Date().getTime()).toDateString();
   const when = (time: number) =>
-    new Date(time).toDateString() === today
+    displayDay(time).toDateString() === today
       ? timeFormat.format(time)
-      : dateFormat.format(time);
+      : dateFormat.format(displayDay(time));
 
   const suggestedSection =
     showSuggested && sites.length > 0 ? (

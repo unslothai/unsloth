@@ -55,7 +55,7 @@ export function formatActivityTime(ts: number, locale: Locale, t: Translate): st
   if (minutes < 60) return formatRelativeTime(locale, -minutes, "minute");
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return formatRelativeTime(locale, -hours, "hour");
-  const days = Math.round((startOfDay(new Date()) - startOfDay(new Date(ts))) / DAY_MS);
+  const days = Math.round((startOfDay(displayDay(Date.now())) - startOfDay(displayDay(ts))) / DAY_MS);
   if (days <= 1) return yesterday(locale);
   if (days < 7) return formatRelativeTime(locale, -days, "day");
   return formatCardTime(ts, locale);

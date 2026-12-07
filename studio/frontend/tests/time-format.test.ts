@@ -18,7 +18,7 @@ import {
   formatFullMessageDate,
   formatMessageDate,
 } from "../src/lib/format-message-date.ts";
-import { formatCardTime } from "../src/features/library/format.ts";
+import { formatActivityTime, formatCardTime } from "../src/features/library/format.ts";
 import { dateBucket } from "../src/features/library/chats/model.ts";
 
 const store = new Map<string, string>();
@@ -222,6 +222,16 @@ test("library cards and day buckets use the chosen zone's calendar", () => {
     assert.equal(dateBucket(sent, now).kind, "yesterday");
     assert.equal(formatCardTime(newYear, "en", Date.UTC(2027, 1, 20)), "Jan 1");
   });
+  const realNow = Date.now;
+  Date.now = () => Date.UTC(2026, 11, 8, 15, 0);
+  try {
+    browserIn("UTC", () => {
+      const t = (key: string) => key;
+      assert.equal(formatActivityTime(Date.UTC(2026, 11, 6, 20, 0), "en", t), "yesterday");
+    });
+  } finally {
+    Date.now = realNow;
+  }
   setTimeZone(undefined);
   browserIn("UTC", () => {
     assert.equal(formatCardTime(sent, "en", now), "00:30");
