@@ -278,14 +278,15 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
 
     # FastModel's offline window has closed; a cache-only load must not reach the Hub.
     hub_kwargs["local_files_only"] = _tokenizer_wants_local_only(text_tokenizer)
+    # The ref FastModel loaded this tokenizer at (unstamped = default branch), not the weights' revision.
+    loaded = {**hub_kwargs, "revision": _tokenizer_revision(text_tokenizer)}
     sources = []
     source = getattr(text_tokenizer, "name_or_path", None)
     if isinstance(source, (str, os.PathLike)) and str(source) and str(source) != str(model_name):
-        # The ref FastModel loaded this tokenizer at, not the weights' revision.
-        sources.append(
-            (str(source), "", {**hub_kwargs, "revision": _tokenizer_revision(text_tokenizer)})
-        )
-    sources.append((model_name, subfolder, hub_kwargs))
+        sources.append((str(source), "", loaded))
+        sources.append((model_name, subfolder, hub_kwargs))
+    else:
+        sources.append((model_name, subfolder, loaded))
     default = getattr(type(text_tokenizer), "padding_side", None)
     for name, folder, kwargs in sources:
         try:

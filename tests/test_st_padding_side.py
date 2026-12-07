@@ -241,3 +241,34 @@ def test_a_tokenizer_json_without_padding_keeps_the_tokenizer_default(monkeypatc
         init_kwargs = {}
 
     assert sentence_transformer._checkpoint_padding_side(Tokenizer(), "org/weights", "") == "right"
+
+
+def test_the_loaded_tokenizer_ref_wins_when_the_source_is_the_weights_repo(monkeypatch):
+    from transformers.models.auto import tokenization_auto
+    from unsloth.models.loader_utils import _LOADED_REVISION_ATTR
+    from unsloth.models.sentence_transformer import _checkpoint_padding_side
+
+    seen = []
+
+    def get_tokenizer_config(name, **kwargs):
+        seen.append((name, kwargs.get("revision")))
+        return {"padding_side": "left"}
+
+    monkeypatch.setattr(tokenization_auto, "get_tokenizer_config", get_tokenizer_config)
+
+    class Tokenizer:
+        name_or_path = "org/weights"
+        padding_side = "right"
+        init_kwargs = {}
+
+    tokenizer = Tokenizer()
+    setattr(tokenizer, _LOADED_REVISION_ATTR, "tokenizer-ref")
+    assert _checkpoint_padding_side(tokenizer, "org/weights", "", revision = "weights-ref") == "left"
+    assert seen == [("org/weights", "tokenizer-ref")]
+
+    # Unstamped = loaded from the default branch, even when the weights were pinned.
+    seen.clear()
+    assert (
+        _checkpoint_padding_side(Tokenizer(), "org/weights", "", revision = "weights-ref") == "left"
+    )
+    assert seen == [("org/weights", None)]
