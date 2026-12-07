@@ -83,7 +83,6 @@ def test_served_by_default_and_opt_out_restores_mlx_vlm(monkeypatch):
     assert importlib.import_module(_PACKAGE + ".config").__file__.startswith(
         str(Path(stock.__file__).parent)
     )
-    # mlx-vlm >= 0.8.3 serves qwen4_moe natively once the fused runtime is off.
     native = sys.modules.get("mlx_vlm.models.qwen4_moe") if Q._has_native_qwen4_moe() else None
     assert V.get_model_and_args({"model_type": "qwen4_moe"})[0] is (native or stock)
     # Switching back reuses the loaded vendored package; repeated patching is idempotent.
@@ -102,7 +101,6 @@ def test_native_families_stay_on_mlx_vlm_qwen4_exp_while_fused_is_served(monkeyp
         assert importlib.import_module(name).Model.sanitize.__wrapped__ is (
             stock[_PACKAGE + ".qwen4_exp"].Model.sanitize.__wrapped__
         )
-    # Native qwen4_moe_text's sanitize imports it lazily; the vendored package has none.
     assert importlib.import_module(_PACKAGE + ".ple_storage") is stock[_PACKAGE + ".ple_storage"]
     assert V.get_model_and_args({"model_type": "qwen4_moe"})[0] is sys.modules[_PACKAGE]
 

@@ -80,7 +80,6 @@ def _text_config(**over):
         ple_layer_ids = [2],
         tie_word_embeddings = False,
         layer_types = ["linear_attention"] * 3 + ["indexed_attention"],
-        # Explicit: mlx-vlm >= 0.8.3's native qwen4_moe defaults these differently from qwen4_exp.
         output_gate_type = "silu",
         split_ngram_parts = 128,
     )
@@ -688,7 +687,6 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     assert np.isfinite(ref).all()
     converted = load_model(tmp_path / "lm")
     np.testing.assert_array_equal(logits(converted), ref)
-    # Unquantized n-gram tables (read back from disk by mlx-vlm >= 0.8.3) and a mixed-case model_type.
     for name, src in (("bf16", "vlm"), ("bf16", "lm"), ("mixed_case", "lm")):
         shutil.copytree(tmp_path / src, tmp_path / f"{src}_{name}")
         weights = mx.load(str(tmp_path / f"{src}_{name}" / "model.safetensors"))
@@ -723,7 +721,6 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     # Replaying sanitize on the loaded model (as unsloth-zoo's exports do) leaves it intact.
     converted.sanitize(dict(tree_flatten(converted.parameters())))
     np.testing.assert_array_equal(logits(converted), ref)
-    # unsloth-zoo's GGUF export measures norm offsets by replaying sanitize: unfolding there shifts every norm by one.
     zoo_utils = (
         importlib.import_module("unsloth_zoo.mlx.utils") if _has("unsloth_zoo.mlx.utils") else None
     )

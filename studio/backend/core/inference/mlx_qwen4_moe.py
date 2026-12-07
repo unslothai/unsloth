@@ -786,7 +786,6 @@ def _has_native_qwen4_moe() -> bool:
 
 
 def _import_native_on_stock() -> list:
-    """Imports the native families on mlx-vlm's own qwen4_exp, so they keep working while the vendored one is served."""
     names = _NATIVE_MODULES + _STOCK_LAZY_MODULES
     fused = _is_fused(sys.modules.get(_VLM_PACKAGE))
     if all(n in sys.modules for n in names) or (fused and not _select_vlm_qwen4_exp(False)):
@@ -818,7 +817,6 @@ def _patch_mlx_vlm() -> bool:
         return False
     has_native = _has_native_qwen4_moe()
     if fused_qwen4_enabled():
-        # Before the vendored package is served, so a first patch need not switch back to mlx-vlm's for these.
         try:
             _patch_vlm_mtp()
         except Exception as exc:  # noqa: BLE001
@@ -843,7 +841,6 @@ def _patch_mlx_vlm() -> bool:
         pass
     remap = getattr(vlm_utils, "MODEL_REMAPPING", None)
     if has_native:
-        # Native qwen4_moe reads only its own layout; qwen4_moe_text copies sanitize at import, so wrap both.
         for module in _import_native_on_stock():
             if (model_cls := getattr(module, "Model", None)) is not None:
                 _patch_vlm_sanitize(model_cls)
@@ -853,7 +850,6 @@ def _patch_mlx_vlm() -> bool:
             return True
     if not isinstance(remap, dict):
         return False
-    # With a native qwen4_moe too: the fused runtime serves those packs.
     remap.setdefault("qwen4_moe", "qwen4_exp")
     _patch_vlm_text_config(cfg_mod)
     if not fused:
