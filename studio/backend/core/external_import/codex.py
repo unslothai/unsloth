@@ -13,6 +13,7 @@ from itertools import islice
 from pathlib import Path
 
 from core.external_import import (
+    NO_FOLDER,
     Source,
     SourceProject,
     Transcript,
@@ -20,7 +21,9 @@ from core.external_import import (
     display_name,
     file_times_ms,
     first_user_text,
+    folder_name,
     iso_ms,
+    project_root,
     read_jsonl,
     session_id_of,
     stable_id,
@@ -36,6 +39,8 @@ _UNKNOWN_FOLDER = "unknown-folder"
 _META: dict[Path, dict] = {}
 # {home: {rollout id: path}} for fork bases, built once per list_projects run.
 _BY_ROLLOUT_ID: dict[Path, dict[str, Path]] = {}
+_NAMES: dict[Path, dict[str, list[str]]] = {}
+_NAMES_TAIL_BYTES = 8 << 20
 
 
 def _meta(path: Path) -> dict:
@@ -97,10 +102,43 @@ def _by_thread(home: Path) -> dict[str, list[Path]]:
     return threads
 
 
+def _home_of(path: Path) -> Path | None:
+    return next(
+        (p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), None
+    )
+
+
+def _thread_names(home: Path | None) -> dict[str, list[str]]:
+    """{thread id: names oldest first} from Codex's append-only title index; the newest is current."""
+    if home is None:
+        return {}
+    if home not in _NAMES:
+        names: dict[str, list[str]] = {}
+        try:
+            with (home / "session_index.jsonl").open("rb") as handle:
+                size = handle.seek(0, 2)
+                handle.seek(max(0, size - _NAMES_TAIL_BYTES))
+                lines = handle.read().splitlines()
+            for line in lines[1:] if size > _NAMES_TAIL_BYTES else lines:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and str(entry.get("thread_name") or "").strip():
+                    names.setdefault(str(entry.get("id")), []).append(
+                        str(entry["thread_name"]).strip()
+                    )
+        except OSError:
+            pass
+        _NAMES[home] = names
+    return _NAMES[home]
+
+
 def list_projects(home: Path) -> list[SourceProject]:
     _META.clear()
     _BY_ROLLOUT_ID.clear()
-    by_cwd: dict[str, list[Path]] = {}
+    _NAMES.clear()
+    projects: dict[str, SourceProject] = {}
     for paths in _by_thread(home).values():
         path = paths[-1]  # the thread's current state
         meta = _meta(path)
@@ -108,12 +146,22 @@ def list_projects(home: Path) -> list[SourceProject]:
         source = meta.get("source")
         if isinstance(source, dict) and "subagent" in source:
             continue
-        # The raw cwd is the identity (hashed into the project id); "a-b" and "a/b" stay apart.
-        by_cwd.setdefault(str(meta.get("cwd") or _UNKNOWN_FOLDER), []).append(path)
-    return [
-        SourceProject(cwd, display_name(re.sub(r"[^A-Za-z0-9]+", "-", cwd)), paths)
-        for cwd, paths in by_cwd.items()
-    ]
+        # The raw folder is the identity (hashed into the project id); "a-b" and "a/b" stay apart.
+        cwd = str(meta.get("cwd") or "")
+        folder = project_root(cwd)
+        slug = folder or _UNKNOWN_FOLDER
+        project = projects.get(slug)
+        if project is None:
+            project = projects[slug] = SourceProject(
+                slug,
+                folder_name(folder) if folder else NO_FOLDER,
+                [],
+                legacy_name = display_name(re.sub(r"[^A-Za-z0-9]+", "-", slug)),
+            )
+        project.sessions.append(path)
+        if (cwd or _UNKNOWN_FOLDER) != slug:
+            project.moved_from[path] = cwd or _UNKNOWN_FOLDER
+    return list(projects.values())
 
 
 def _records(path: Path) -> list[tuple[str, int, dict]]:
@@ -124,9 +172,7 @@ def _records(path: Path) -> list[tuple[str, int, dict]]:
     base = _meta(path).get("history_base")
     if not isinstance(base, dict):
         return tagged
-    home = next(
-        (p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), None
-    )
+    home = _home_of(path)
     rollout = str(base.get("thread_id"))
     base_path = _rollout_path(home, rollout) if home else None
     if base_path is None or base_path == path:
@@ -290,10 +336,13 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     base = revision.partition(":")[0]
     # An ":images" mark predates generated images.
     earlier = {revision: ends, f"{base}:images": drawn} if made else {revision: ends}
+    fallback = title_from(first_user_text(messages), "Codex session")
+    names = [title_from(name, "") for name in _thread_names(_home_of(path)).get(session_id, [])]
     return Transcript(
         session_id = session_id,
         thread_id = thread_id,
-        title = title_from(first_user_text(messages), "Codex session"),
+        title = names[-1] if names else fallback,
+        auto_titles = frozenset({fallback, *names}),
         created_at_ms = messages[0]["createdAt"] if messages else file_created,
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
@@ -307,7 +356,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
 SOURCE = Source(
     key = "codex",
     label = "Codex",
-    home_env = "CODEX_HOME",
+    home_env = ("CODEX_HOME",),
     default_home = ".codex",
     list_projects = list_projects,
     read_transcript = read_transcript,
