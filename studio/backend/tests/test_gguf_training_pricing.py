@@ -70,7 +70,6 @@ def sized_gguf(monkeypatch, zoo_reserve):
     _gguf(monkeypatch, sizes, hidden = 2048, heads = 32, head_dim = 128)
 
 
-# Qwen3-1.7B: hidden 2048, 16 heads x 128, intermediate 6144, 28 layers; Q4_K_M holds 1.43 GiB on the GPU.
 _QWEN3_1_7B = {
     "held_bytes": int(1.43 * GIB),
     "elements": 2_031_739_904,
@@ -81,8 +80,6 @@ _QWEN3_1_7B = {
 
 
 def test_gguf_price_is_the_auto_planner_reserve(monkeypatch, zoo_reserve):
-    """One formula: the price is the packed weights, CUDA overhead and unsloth_zoo's training reserve, exactly
-    what offload_layers = "auto" keeps free (on sm80+, which the price assumes before a GPU is picked)."""
     from types import SimpleNamespace
 
     from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
@@ -244,8 +241,7 @@ _QWEN3_8B = {
 
 
 def test_gguf_reserve_covers_a_measured_fitting_l4_step(monkeypatch, zoo_reserve):
-    """Qwen3-8B 4-bit LoRA r16, batch 24 x 2048 on an L4: the step took 12.77 GiB above the loaded model (offload
-    off fits at 90% of the 22.03 GiB card). The price keeps that, and still fits the card."""
+    """Measured: Qwen3-8B 4-bit LoRA r16, batch 24 x 2048, offload off on a 22.03 GiB L4; step above load 12.77 GiB."""
     from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
 
     _gguf(monkeypatch, _QWEN3_8B, hidden = 4096, heads = 32, head_dim = 128)
@@ -262,9 +258,7 @@ def test_gguf_reserve_covers_a_measured_fitting_l4_step(monkeypatch, zoo_reserve
 def test_gguf_price_covers_the_measured_t4_run(
     monkeypatch, zoo_reserve, batch, measured_step_gib, measured_peak_gib
 ):
-    """Qwen3-1.7B Q4_K_M LoRA r16 under SFTTrainer on a T4, UNSLOTH_GC_KEEP_LAYERS=0 (no checkpoint skips: those
-    only fill memory the card has spare, 7.07 GiB at batch 4 against 6.72 GiB at batch 8). The step above the
-    1.47 GiB load, and the whole peak, stay inside the price."""
+    """Measured on a T4 with UNSLOTH_GC_KEEP_LAYERS=0 (no checkpoint skips: they only fill spare memory)."""
     from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
 
     _gguf(monkeypatch, _QWEN3_1_7B, hidden = 2048, heads = 16, head_dim = 128)
@@ -275,7 +269,6 @@ def test_gguf_price_covers_the_measured_t4_run(
 
 
 def test_gguf_price_without_a_usable_zoo_keeps_the_config_less_rule(monkeypatch):
-    """A torch-less server cannot import the zoo: the run is still priced, as before the zoo reserve."""
     from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
 
     _gguf(monkeypatch, _QWEN3_1_7B, hidden = 2048, heads = 16, head_dim = 128)
@@ -305,7 +298,6 @@ def test_gguf_price_counts_hyper_connection_streams(monkeypatch, zoo_reserve):
 
 
 def test_gguf_lora_count_fuses_expert_gate_and_up(tmp_path):
-    """The loader concatenates ffn_gate_exps and ffn_up_exps into gate_up_proj: one adapter input per expert."""
     gguf = pytest.importorskip("gguf")
     import numpy as np
 
@@ -329,7 +321,6 @@ def test_gguf_lora_count_fuses_expert_gate_and_up(tmp_path):
     writer.close()
     sizes = pp.gguf_packed_sizes(str(path))
     assert sizes["vocab"] == 100
-    # Shared expert gate / up / down stay separate projections the default LoRA targets wrap.
     assert sizes["lora_in_out"] == experts * ((hidden + 2 * inter) + (inter + hidden)) + 3 * (
         hidden + inter
     )

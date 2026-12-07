@@ -472,7 +472,6 @@ def _routed_expert_gb(config, four_bit: bool) -> Optional[float]:
 _GGUF_UNPACKED_TYPES = frozenset({0, 1, 30})
 _GGUF_BLOCK = re.compile(r"blk\.\d+\.")
 _GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
-# The block linears Studio's default LoRA targets (q / k / v / o, gate / up / down), dense or expert stacks.
 _GGUF_LORA_LINEAR = re.compile(
     r"blk\.\d+\.(?:attn_(?:q|k|v|output)|ffn_(?:gate|up|down|gate_up)(?:_exps|_shexp)?)\.weight$"
 )
@@ -576,7 +575,7 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         "elements": 0,
         "is_moe": False,
         "vocab": 0,
-        "lora_in_out": 0,  # sum of in + out over the block linears LoRA wraps (per expert on stacks)
+        "lora_in_out": 0,
     }
     try:
         from gguf.constants import GGML_QUANT_SIZES
@@ -652,14 +651,13 @@ def gguf_required_gb(
 
 @functools.lru_cache(maxsize = 1)
 def _zoo_training_reserve():
-    """(unsloth_zoo's estimate_training_reserve_bytes, its LoRA bytes per param rule), or None on a zoo without them.
-    The same estimate offload_layers = "auto" plans with, so a GGUF price and the planner agree."""
+    """unsloth_zoo's reserve estimate, as offload_layers = "auto" plans with, so the GGUF price matches the planner."""
     previous = os.environ.get("UNSLOTH_IS_PRESENT")
     os.environ["UNSLOTH_IS_PRESENT"] = "1"
     try:
         from unsloth_zoo.block_swap import estimate_training_reserve_bytes
         from unsloth_zoo.device_map_planner import _lora_training_bytes
-    except Exception:  # noqa: BLE001 -- no zoo, a torch-less server, or a zoo that predates them
+    except Exception:  # noqa: BLE001
         return None
     finally:
         if previous is None:
@@ -676,7 +674,6 @@ def _gguf_reserve_bytes(
     max_seq_length: int,
     lora_rank: int = 16,
 ):
-    """A LoRA step's reserve for this GGUF (activations, logits, adapter + adamw_8bit state), or None."""
     zoo = _zoo_training_reserve()
     if zoo is None:
         return None
@@ -707,7 +704,7 @@ def _gguf_reserve_bytes(
         vocab_size = sizes.get("vocab") or 0,
         num_attention_heads = dims.get("attention.head_count") or 0,
         head_dim = dims.get("attention.key_length"),
-        # As the packed loader builds them, so the zoo's residual_streams sees the hyper-connection streams.
+        # As the packed loader sets them, so the zoo's residual_streams sees the hyper-connection streams.
         hc_count = dims.get("hyper_connection.count"),
         hc_mult = dims.get("hyper_connection.count"),
         hc_sinkhorn_iters = dims.get("hyper_connection.sinkhorn_iterations"),
@@ -715,9 +712,9 @@ def _gguf_reserve_bytes(
     )
     extra = lora_bytes(lora_rank * sizes.get("lora_in_out", 0))
     try:
-        # The GPU is not picked yet: price for sm80+ attention, the larger of the two.
+        # No GPU picked yet: price sm80+ attention; a zoo predating that term raises TypeError, caught below.
         return estimate(config, max_seq_length, batch_size, extra_bytes = extra, flash_attention = True)
-    except TypeError:  # a zoo before the sm80+ attention term
+    except TypeError:
         return estimate(config, max_seq_length, batch_size, extra_bytes = extra)
 
 
@@ -727,8 +724,6 @@ def _gguf_facts(
     max_seq_length: int,
     lora_rank: int = 16,
 ) -> dict:
-    """Packed weights plus a LoRA step's reserve (unsloth_zoo's estimate_training_reserve_bytes, as
-    offload_layers = "auto" plans) and CUDA overhead; required_gb None when the header cannot be read."""
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},  # FSDP2 keeps packed blocks replicated, so no sharded figure
@@ -753,7 +748,6 @@ def _gguf_facts(
         gguf_file, sizes, batch_size, max_seq_length, int(lora_rank or 16)
     )
     if reserve is None:
-        # No usable zoo here (a torch-less server): the config-less LoRA rule, 4% LoRA + 15% activations per 4 x 2048.
         dense = sizes["elements"] * 2
         reserve = dense * 0.04 + dense * 0.15 * (batch_size / 4) * (max_seq_length / 2048)
     from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
