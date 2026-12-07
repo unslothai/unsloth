@@ -274,6 +274,7 @@ function hookHarness(
   }>(new URL("../src/hooks/use-tauri-update.ts", import.meta.url), {
     react: host.react,
     "@/lib/api-base": { isTauri: tauri },
+    "@/lib/desktop-update-activity": { engineUpdateInFlight: () => false },
     "@/lib/tauri-diagnostics": {
       copySupportDiagnostics: async () => ({ copied: true }),
     },

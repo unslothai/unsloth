@@ -46,6 +46,6 @@ test("the app update reads the engine flag once at its first attempt, not on ret
   const hook = readSrc("hooks/use-tauri-update.ts");
   assert.match(hook, /if \(!retryingRef\.current\) setWithEngines\(engineUpdateInFlight\(\)\)/);
   assert.match(hook, /retryingRef\.current = true;\s*await installUpdate\(\)/);
-  const llama = readSrc("hooks/use-llama-update-check.ts");
-  assert.match(llama, /trackEngineUpdate\(trackerId, enabled && applying\)/);
+  const banner = readSrc("components/llama-update-banner.tsx");
+  assert.match(banner, /trackEngineUpdate\(trackerId, applying\)/);
 });
