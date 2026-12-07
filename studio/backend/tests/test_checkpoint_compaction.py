@@ -686,12 +686,14 @@ def test_an_epoch_begun_without_x_beside_a_pinned_turn_keeps_replaying():
     assert report["fits"] and not report["checkpoint_started"] and branch[-1] in replayed
 
 
-@pytest.mark.parametrize("case", ["repeated", "picture_only", "notice", "nudged", "picture_nudged"])
+@pytest.mark.parametrize(
+    "case", ["repeated", "picture_only", "notice", "nudged", "picture_nudged", "picture_both"]
+)
 def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
     from core.inference import llama_cpp
 
     followup = {"role": "user", "content": "continue"}
-    if case in ("picture_only", "picture_nudged"):
+    if case.startswith("picture"):
         followup["content"] = [
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
         ]
@@ -711,11 +713,10 @@ def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
     if case == "nudged":
         # The external loop merges its nudge into a trailing user turn.
         recalled = {**followup, "content": "continue\n\nFinish with a final answer."}
-    if case == "picture_nudged":
-        recalled = {
-            **followup,
-            "content": [*followup["content"], {"type": "text", "text": "\n\nFinish now."}],
-        }
+    if case in ("picture_nudged", "picture_both"):
+        base = recalled if case == "picture_both" else followup
+        nudge = {"type": "text", "text": "\n\nFinish now."}
+        recalled = {**followup, "content": [*base["content"], nudge, nudge]}
     conversation = [*branch[:-1], recalled]
     if case == "notice":
         conversation += [

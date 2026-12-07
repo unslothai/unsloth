@@ -390,12 +390,15 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
         if (
             message == target
             or (text.strip() and f"\n{text}\n" in f"\n{_text_of(message)}\n")
-            # A picture-only message gets recalled text or a nudge as a part of its own.
+            # A picture-only message gets recalled text and each nudge as parts of their own.
             or (
                 isinstance(parts, list)
                 and parts
                 and isinstance(content, list)
-                and parts in (content[1:], content[:-1], content[1:-1])
+                and any(
+                    content[start : start + len(parts)] == parts
+                    for start in range(len(content) - len(parts) + 1)
+                )
             )
         ):
             return index
