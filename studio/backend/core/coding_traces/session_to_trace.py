@@ -26,6 +26,7 @@ from core.coding_traces.schema import (
     TraceWarning,
 )
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
+from core.inference.message_content import with_attachments
 from core.inference.tool_loop_controller import (
     TOOL_MODEL_SUFFIX_KEY,
     restore_replayed_tool_results,
@@ -37,7 +38,6 @@ from core.rag.conversation_archive import (
     _sanitised_assistant_text,
     _server_builtin,
     _tool_result_content,
-    _with_attachments,
 )
 from storage import studio_db
 
@@ -127,7 +127,7 @@ def _model_parts(message: dict) -> list:
         # instead (toThreadMessage loads "" and chat-adapter.ts joins with "\n"). Content that is
         # not a list never comes from a send, so it keeps that replay form.
         loaded = parts if isinstance(parts, list) else [{"type": "text", "text": ""}]
-        parts = _with_attachments({**message, "content": loaded})
+        parts = with_attachments({**message, "content": loaded})
     if not isinstance(parts, list):
         return []  # an assistant's lone empty text part sends nothing
     return [p for p in parts if not (isinstance(p, dict) and p.get("mcpToolOnly") is True)]

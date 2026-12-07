@@ -45,7 +45,7 @@ def _claude(
 @pytest.fixture
 def claude_home(tmp_path, monkeypatch):
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     return home
 
 
