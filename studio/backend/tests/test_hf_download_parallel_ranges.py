@@ -248,9 +248,74 @@ def test_opt_out_and_speed_limit_keep_the_stock_writer(monkeypatch):
     assert file_download.http_get is stock
 
 
-def test_old_hub_keeps_the_stock_writer(monkeypatch):
-    monkeypatch.setattr(huggingface_hub, "__version__", "0.36.2")
+@pytest.mark.parametrize("version", ["0.36.2", "2.0.0"])
+def test_other_hub_majors_keep_the_stock_writer(monkeypatch, version):
+    monkeypatch.setattr(huggingface_hub, "__version__", version)
     assert parallel_http._hub_supported(file_download) is False
+
+
+class _FakePsutil:
+    def __init__(self, available, cpu):
+        self.available, self.cpu = available, cpu
+
+    def virtual_memory(self):
+        return type("vm", (), {"available": self.available})()
+
+    def cpu_percent(self, interval = None):
+        return self.cpu
+
+
+def _fake_psutil(monkeypatch, available, cpu):
+    fake = _FakePsutil(available, cpu)
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+    monkeypatch.setattr(parallel_http, "PRESSURE_EVERY", 0.0)
+    monkeypatch.setattr(parallel_http, "CPU_BUSY_SAMPLES", 1)
+    return fake
+
+
+def test_low_ram_downloads_over_one_stream(patched, monkeypatch):
+    _fake_psutil(monkeypatch, available = 512 << 20, cpu = 0.0)
+    server = _Server()
+    try:
+        data = _download(patched, server.url)
+    finally:
+        server.close()
+    assert data == _PAYLOAD
+    assert not server.ranges()
+
+
+@pytest.mark.parametrize("cpu", [99.0, 0.0])
+def test_pressure_mid_download_drops_to_one_stream(patched, monkeypatch, cpu):
+    fake = _fake_psutil(monkeypatch, available = 64 << 30, cpu = 0.0)
+    if not cpu:
+        monkeypatch.setattr(parallel_http, "RAM_FLOOR", 0)
+    server = _Server(slow_chunk_start = 0)
+    timer = threading.Timer(
+        0.5, lambda: setattr(fake, "cpu", cpu) if cpu else setattr(fake, "available", 0)
+    )
+    timer.start()
+    try:
+        data = _download(patched, server.url)
+    finally:
+        timer.cancel()
+        server.close()
+    assert data == _PAYLOAD
+    gets = [h for m, _, h, _ in server.requests if m == "GET"]
+    assert any(h and h.endswith(f"-{256 * 1024 - 1}") for h in gets)
+    assert any(h is None or h.endswith("-") for h in gets)
+
+
+def test_slow_link_drops_to_one_stream(patched, monkeypatch):
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_WINDOW", 0.5)
+    monkeypatch.setattr(parallel_http, "SLOW_LINK_BPS", 1 << 40)
+    server = _Server(slow_chunk_start = 0)
+    try:
+        data = _download(patched, server.url)
+    finally:
+        server.close()
+    assert data == _PAYLOAD
+    gets = [h for m, _, h, _ in server.requests if m == "GET"]
+    assert any(h is None or h.endswith("-") for h in gets)
 
 
 def test_install_is_idempotent(patched):

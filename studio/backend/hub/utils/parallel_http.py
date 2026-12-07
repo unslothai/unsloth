@@ -6,8 +6,9 @@
 ``install()`` replaces ``huggingface_hub.file_download.http_get`` with a version that fetches fixed-size
 chunks in parallel but appends them to the caller's handle strictly in order, so the ``.incomplete``
 partial is always a contiguous prefix and resumes after a SIGKILL exactly as with the stock writer.
-Anything unexpected (Range ignored, 404, auth failure, no progress for ``NO_PROGRESS_LIMIT``) hands the
-rest of the file to the stock ``http_get`` at the right ``resume_size``. Off under a download speed
+Anything unexpected (Range ignored, 404, auth failure, no progress for ``NO_PROGRESS_LIMIT``) or RAM / CPU
+pressure (see ``_Pressure``) hands the rest of the file to the stock single-stream ``http_get`` at the right
+``resume_size``. Off under a download speed
 limit (that path paces one stream), on huggingface_hub < 1.0, or with ``UNSLOTH_HTTP_RANGES=0``.
 """
 
@@ -25,8 +26,10 @@ logger = logging.getLogger(__name__)
 CHUNK = 16 << 20
 WINDOW = 12  # chunks buffered ahead of the write head: bounds RAM at WINDOW * CHUNK per file
 MIN_FILE = 64 << 20
-SLOW_BPS = 256 << 10
-SLOW_WINDOW = 5.0
+SLOW_LINK_BPS = (
+    1 << 20
+)  # all connections together below this over SLOW_LINK_WINDOW: one stream is as good
+SLOW_LINK_WINDOW = 10.0
 READ_TIMEOUT = 15.0
 HEDGE_SCAN = 3
 HEDGE_AFTER = 5.0  # a chunk near the write head this old and slower than HEDGE_BPS is raced on another connection
@@ -35,6 +38,12 @@ MAX_HEAD_FETCHERS = 3
 NO_PROGRESS_LIMIT = 180.0
 CDN_URL_TTL = 1800.0
 DEFAULT_CONNECTIONS = 8
+RAM_FLOOR = (
+    1 << 30
+)  # available RAM, on top of this download's own window, below which one stream is used
+CPU_BUSY_PERCENT = 95.0
+CPU_BUSY_SAMPLES = 3
+PRESSURE_EVERY = 2.0
 
 _installed = False
 _file_slots = threading.BoundedSemaphore(2)
@@ -68,12 +77,12 @@ def _connections() -> int:
 
 
 def _hub_supported(file_download) -> bool:
-    # 0.x streams through requests and takes ``proxies``; the chunk fetcher needs the 1.x httpx session.
+    # 0.x streams through requests, 2.x through httpx2; the chunk fetcher is written against the 1.x httpx session.
     try:
         import httpx  # noqa: F401
         from huggingface_hub import __version__
 
-        if int(__version__.split(".")[0]) < 1:
+        if int(__version__.split(".")[0]) != 1:
             return False
         params = inspect.signature(file_download.http_get).parameters
         bar = inspect.signature(file_download._get_progress_bar_context).parameters
@@ -82,6 +91,48 @@ def _hub_supported(file_download) -> bool:
     return {"resume_size", "headers", "expected_size", "tqdm_class"} <= set(
         params
     ) and "tqdm_class" in bar
+
+
+class _Pressure:
+    """Whether RAM or CPU is too tight for parallel buffers; psutil missing means no verdict."""
+
+    def __init__(self):
+        try:
+            import psutil
+            self._psutil = psutil
+            psutil.cpu_percent(interval = None)
+        except Exception:  # noqa: BLE001
+            self._psutil = None
+        self._busy = 0
+        self._checked = 0.0
+
+    def ram_reason(self):
+        if self._psutil is None:
+            return None
+        try:
+            available = self._psutil.virtual_memory().available
+        except Exception:  # noqa: BLE001
+            return None
+        if available < RAM_FLOOR + WINDOW * CHUNK:
+            return f"low RAM ({available >> 20} MiB available)"
+        return None
+
+    def check(self, now = None):
+        now = time.monotonic() if now is None else now
+        if now - self._checked < PRESSURE_EVERY:
+            return None
+        self._checked = now
+        reason = self.ram_reason()
+        if reason or self._psutil is None:
+            return reason
+        try:
+            busy = self._psutil.cpu_percent(interval = None) >= CPU_BUSY_PERCENT
+        except Exception:  # noqa: BLE001
+            return None
+        self._busy = self._busy + 1 if busy else 0
+        if self._busy >= CPU_BUSY_SAMPLES:
+            return "CPU busy"
+        return None
 
 
 def install() -> bool:
@@ -131,6 +182,15 @@ def install() -> bool:
             or (resume_size == 0 and expected_size > constants.MAX_HTTP_DOWNLOAD_SIZE)
         ):
             return fallback(resume_size)
+        pressure = _Pressure()
+        reason = pressure.ram_reason()
+        if reason:
+            logger.info(
+                "parallel_http: %s, downloading %s over one stream",
+                reason,
+                displayed_filename or url,
+            )
+            return fallback(resume_size)
         with _file_slots:
             written = _parallel(
                 url,
@@ -142,6 +202,7 @@ def install() -> bool:
                 tqdm_class,
                 workers,
                 file_download,
+                pressure,
             )
         if written < expected_size:
             logger.warning(
@@ -160,7 +221,16 @@ def install() -> bool:
 
 
 def _parallel(
-    url, temp_file, resume_size, headers, expected_size, displayed_filename, tqdm_class, workers, fd
+    url,
+    temp_file,
+    resume_size,
+    headers,
+    expected_size,
+    displayed_filename,
+    tqdm_class,
+    workers,
+    fd,
+    pressure = None,
 ) -> int:
     """Return the absolute size written (``resume_size`` plus appended bytes)."""
     import httpx
@@ -209,7 +279,18 @@ def _parallel(
     attempt_at: dict[int, float] = {}
     received: dict[int, int] = {}
     cond = threading.Condition()
-    state = {"next": 0, "head": 0, "abort": None, "retry": set()}
+    state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0}
+    link = {"at": time.monotonic(), "bytes": 0}
+
+    def health(now):
+        # Slow everywhere means the line, not one CDN edge, is the limit: drop to one stream rather than churn.
+        if now - link["at"] >= SLOW_LINK_WINDOW:
+            rate = (state["bytes"] - link["bytes"]) / (now - link["at"])
+            link.update(at = now, bytes = state["bytes"])
+            if rate < SLOW_LINK_BPS:
+                return f"slow link ({rate / 1024:.0f} KiB/s over all connections)"
+        return pressure.check(now) if pressure is not None else None
+
     beat = {"fn": None}
 
     def fetch(i):
@@ -231,20 +312,14 @@ def _parallel(
                 time.sleep(5)
                 raise IOError("HTTP 429")
             r.raise_for_status()
-            t_last, win = time.monotonic(), 0
             for b in r.iter_bytes(256 << 10):
                 buf += b
-                win += len(b)
                 if len(buf) > received.get(i, 0):
                     received[i] = len(buf)
                 if beat["fn"] is not None:
                     beat["fn"](len(b))
-                now = time.monotonic()
-                if now - t_last >= SLOW_WINDOW:
-                    if win / (now - t_last) < SLOW_BPS:
-                        raise TimeoutError("slow connection")
-                    t_last, win = now, 0
                 with cond:
+                    state["bytes"] += len(b)
                     if i < state["head"] or i in done or state["abort"]:
                         return b""
         if len(buf) != end - start + 1:
@@ -347,11 +422,18 @@ def _parallel(
             while True:
                 stalled = time.monotonic()
                 with cond:
+                    reason = health(stalled)
+                    if reason:
+                        state["abort"] = reason
                     while state["head"] < n and state["head"] not in done and not state["abort"]:
                         cond.wait(0.25)
                         now = time.monotonic()
                         if now - stalled > NO_PROGRESS_LIMIT:
                             state["abort"] = "no progress"
+                            break
+                        reason = health(now)
+                        if reason:
+                            state["abort"] = reason
                             break
                         h = state["head"]
                         if lagging(h, now):
