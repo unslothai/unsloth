@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import json
 import math
+import ntpath
 import os
 import re
 import shlex
@@ -3899,12 +3900,119 @@ def _with_user_codex_mcp_servers(text: str, home: Path, source: Path) -> str:
     return out
 
 
+def _forwarded_codex_profile(args: list) -> tuple:
+    separator = args.index("--") if "--" in args else len(args)
+    name, remaining, index = None, [], 0
+    while index < separator:
+        arg = args[index]
+        if arg in ("--profile", "-p") and index + 1 < separator:
+            name, index = args[index + 1], index + 2
+        elif arg.startswith("--profile="):
+            name, index = arg.split("=", 1)[1], index + 1
+        elif arg.startswith("-p") and len(arg) > 2:
+            name, index = arg[3:] if arg[2] == "=" else arg[2:], index + 1
+        else:
+            remaining.append(arg)
+            index += 1
+    return name, remaining + args[separator:]
+
+
+def _codex_user_profile(source: Path, name: str) -> dict:
+    path = source / f"{name}.config.toml"
+    _, origin, _ = _codex_mcp_manifest(source)
+    if not path.exists() and origin and (Path(origin) / path.name).exists():
+        source, path = Path(origin), Path(origin) / path.name
+    try:
+        text = path.read_text(encoding = "utf-8-sig")
+    except FileNotFoundError:
+        return {}  # Codex ignores a profile with no file too.
+    except OSError as exc:
+        _fail(f"Could not read the Codex profile {path}: {exc}")
+    loads = _toml_loads()
+    if loads is None:
+        _fail(f"Reading the Codex profile {path} needs Python 3.11 or newer.")
+    try:
+        settings = loads(text)
+    except ValueError as exc:
+        _fail(f"Could not parse the Codex profile {path}: {exc}")
+    if _wsl_windows_executable(["codex"]):
+        return _codex_profile_paths(
+            settings, _wsl_windows_path(Path(os.path.abspath(source))), ntpath
+        )
+    return _codex_profile_paths(settings, os.path.abspath(source), os.path)
+
+
+_CODEX_PATH_SETTINGS = [
+    tuple(path.split("."))
+    for path in (
+        "model_instructions_file",
+        "experimental_compact_prompt_file",
+        "model_catalog_json",
+        "js_repl_node_path",
+        "js_repl_node_module_dirs.*",
+        "log_dir",
+        "sqlite_home",
+        "profiles.*.model_instructions_file",
+        "profiles.*.experimental_compact_prompt_file",
+        "profiles.*.model_catalog_json",
+        "profiles.*.js_repl_node_path",
+        "profiles.*.js_repl_node_module_dirs.*",
+        "agents.*.config_file",
+        "model_providers.*.auth.cwd",
+        "sandbox_workspace_write.writable_roots.*",
+        "skills.config.*.path",
+        "otel.*.*.tls.*",
+    )
+]
+
+
+def _codex_profile_paths(
+    value,
+    source: str,
+    paths,
+    key: tuple = (),
+):
+    # Codex resolves these against the profile's own directory, which is no longer the private home's.
+    if isinstance(value, dict):
+        return {k: _codex_profile_paths(v, source, paths, key + (k,)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_codex_profile_paths(v, source, paths, key + ("*",)) for v in value]
+    if (
+        isinstance(value, str)
+        and any(
+            len(path) == len(key) and all(p in ("*", k) for p, k in zip(path, key))
+            for path in _CODEX_PATH_SETTINGS
+        )
+        and value != "~"
+        and not value.startswith(("~/", "~" + paths.sep))
+        and not _looks_like_path(value)
+    ):
+        return paths.normpath(paths.join(source, value))
+    return value
+
+
+def _codex_profile_settings(
+    settings: dict,
+    taken: dict,
+    prefix: str = "",
+) -> str:
+    text = ""
+    for key, value in settings.items():
+        name = prefix + _toml_key(key)
+        if isinstance(value, dict) and isinstance(taken.get(key), dict):
+            text += _codex_profile_settings(value, taken[key], name + ".")
+        elif key not in taken:
+            text += f"{name} = {_toml_value(value)}\n"
+    return text
+
+
 def write_codex_config(
     base: str,
     model: dict,
     home: Path,
     reasoning_effort: Optional[str] = None,
     keep_mcp_servers: bool = False,
+    user_profile: Optional[str] = None,
     *,
     lean: bool = False,
     recipe: bool = False,
@@ -3958,6 +4066,12 @@ def write_codex_config(
             profile_text += "features.multi_agent = false\n"
     if reasoning_effort:
         profile_text += f"model_reasoning_effort = {json.dumps(reasoning_effort)}\n"
+    if user_profile:
+        settings = _codex_user_profile(_codex_user_home(home), user_profile)
+        if isinstance(settings.get("model_providers"), dict):
+            settings["model_providers"].pop(_CODEX_PROFILE, None)
+        if settings:
+            profile_text += _codex_profile_settings(settings, _toml_loads()(profile_text))
     profile = home / f"{profile_name}.config.toml"
     if not profile.exists() or profile.read_text(encoding = "utf-8") != profile_text:
         profile.write_text(profile_text, encoding = "utf-8")
@@ -5750,10 +5864,23 @@ def _connect(
             (entry or {}).get("id"), status, is_loopback_url(base)
         ):
             typer.echo(f"Warning: {status['memory_warning']}", err = True)
+        if not model:
+            _require_resumed_resident(base, entry)
     except BaseException:
         _shutdown_auto_served()
         raise
     return base, key, entry
+
+
+def _require_resumed_resident(base: str, entry: dict) -> None:
+    resumed = _agent_ctx.meta.get("unsloth_resume_resident") if _agent_ctx else None
+    if resumed and not _model_id_matches(
+        entry["id"], resumed, allow_casefold = is_loopback_url(base)
+    ):
+        _fail(
+            f"The last session used {resumed}, but Unsloth is now serving {entry['id']}. "
+            f"Load {resumed} in Unsloth again, then rerun `unsloth start --continue`."
+        )
 
 
 def _run(
@@ -5870,6 +5997,11 @@ def _remember_start(base: str, entry: dict) -> None:
     )
     subagent = ctx.params.get("as_subagent") or ctx.params.get("auto_route")
     args = _typed_options(ctx)
+    if agent == "codex":
+        # The user's profile is merged into ours on every launch, so --continue must pass it again.
+        profile, _ = _forwarded_codex_profile(getattr(ctx, "args", []))
+        if profile:
+            args += ["--profile", profile]
     # A path-loaded resident's public id is a bare name that would resolve to unsloth/<name>.
     model = positional or (entry["id"] if _looks_like_model(entry["id"]) else None)
     # Pin the resident's quant: subagent entries carry it in the id, primary ones as "quant".
@@ -5890,6 +6022,7 @@ def _remember_start(base: str, entry: dict) -> None:
         ),
         "server": base,
         "cwd": os.getcwd(),
+        "resident": None if model else entry["id"],
     }
     try:
         _write_private_json(_last_start_path(), last)
@@ -5930,6 +6063,8 @@ def _start_group(
         os.environ.setdefault("UNSLOTH_STUDIO_URL", last["server"])
     command = ctx.command.get_command(ctx, agent)
     model = ["--model", last["model"]] if last.get("model") else []
+    if not model and isinstance(last.get("resident"), str):
+        ctx.meta["unsloth_resume_resident"] = last["resident"]
     argv = [*model, *args, *_CONTINUE_ARGS[agent]]
     workspace = last.get("cwd")
     caller = None
@@ -8781,9 +8916,17 @@ def codex(
                 install_hint = install_hint,
             )
         return
+    user_profile, args = _forwarded_codex_profile(ctx.args)
     with _session_config("codex", launch, persist = persist) as home:
         profile = write_codex_config(
-            base, entry, home, codex_effort, keep_mcp_servers = True, lean = lean, recipe = not launch
+            base,
+            entry,
+            home,
+            codex_effort,
+            keep_mcp_servers = True,
+            user_profile = user_profile,
+            lean = lean,
+            recipe = not launch,
         )
         if lean and not launch:
             minimum = ".".join(map(str, _CODEX_LEAN_MIN_VERSION))
@@ -8797,7 +8940,7 @@ def codex(
             "--profile",
             profile,
             *_yolo_command_flags("codex", yolo),
-            *ctx.args,
+            *args,
         ]
         env = {_CODEX_ENV_KEY: key, "CODEX_HOME": str(home)}
         _run(

@@ -198,21 +198,21 @@ def isolated_project_workspaces(tmp_path, monkeypatch):
 @pytest.fixture
 def codex_home(tmp_path, monkeypatch):
     home = tmp_path / "codex"
-    monkeypatch.setenv(codex.SOURCE.home_env, str(home))
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def claude_home(tmp_path, monkeypatch):
     home = tmp_path / "claude"
-    monkeypatch.setenv(claude.SOURCE.home_env, str(home))
+    monkeypatch.setenv(claude.SOURCE.home_env[0], str(home))
     return home
 
 
 @pytest.fixture
 def cursor_home(tmp_path, monkeypatch):
     home = tmp_path / "cursor"
-    monkeypatch.setenv(cursor.SOURCE.home_env, str(home))
+    monkeypatch.setenv(cursor.SOURCE.home_env[0], str(home))
     return home
 
 
@@ -880,7 +880,7 @@ def test_codex_groups_by_cwd_and_skips_subagents(codex_home, monkeypatch):
     projects = {p.name: sorted(s.name for s in p.sessions) for p in codex.list_projects(codex_home)}
     assert projects == {
         "app": ["rollout-2026-09-22T12-00-00-a.jsonl", "rollout-2026-09-22T12-00-00-b.jsonl"],
-        "srv-api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
+        "/srv/api": ["rollout-2026-09-22T12-00-00-c.jsonl"],
     }
 
 
@@ -1401,7 +1401,7 @@ def test_codex_home_pointing_at_the_managed_home_counts_once(client, monkeypatch
     from utils.paths import auth_root
 
     managed = auth_root() / "agents" / "codex"
-    monkeypatch.setenv(codex.SOURCE.home_env, str(managed))
+    monkeypatch.setenv(codex.SOURCE.home_env[0], str(managed))
     _rollout(managed, sid = "launched")
 
     assert client.get("/api/import/codex/status").json() == {"available": True, "chats": 1}
@@ -2032,3 +2032,39 @@ def test_a_cyclic_parent_chain_reimports_instead_of_looping(claude_home):
     assert summary.messages == 2
     assert {"cycle-x", "cycle-y"} <= set(rows)
     assert all(m["parentId"] is None or m["parentId"] in rows for m in rows.values())
+
+
+def test_merging_homes_keeps_project_migration_details(tmp_path):
+    from core.external_import import SourceProject
+
+    mine, managed = tmp_path / "mine", tmp_path / "managed"
+    for home in (mine, managed):
+        (home / "a.jsonl").parent.mkdir(parents = True)
+        (home / "a.jsonl").write_text("{}")
+    listings = {
+        mine: [
+            SourceProject(
+                "app",
+                "Codex · app",
+                [mine / "a.jsonl"],
+                moved_from = {mine / "a.jsonl": "old-slug"},
+                legacy_name = "Codex · -Users-me-app",
+            )
+        ],
+        managed: [SourceProject("other", "Codex · other", [managed / "b.jsonl"])],
+    }
+    (managed / "b.jsonl").write_text("{}")
+    source = dataclasses.replace(
+        codex.SOURCE,
+        list_projects = lambda home: listings[home],
+        session_key = lambda path: path.name,
+        managed_homes = lambda: [managed],
+    )
+    projects = {p.slug: p for p in source.projects(mine)}  # override: one home
+    assert projects["app"].moved_from == {mine / "a.jsonl": "old-slug"}
+    merged = {
+        p.slug: p for p in dataclasses.replace(source, locate = lambda: mine, home_env = ()).projects()
+    }
+    assert merged["app"].moved_from == {mine / "a.jsonl": "old-slug"}
+    assert merged["app"].legacy_name == "Codex · -Users-me-app"
+    assert merged["other"].sessions == [managed / "b.jsonl"]

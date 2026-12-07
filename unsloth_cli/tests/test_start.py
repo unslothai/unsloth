@@ -2855,6 +2855,145 @@ def test_connect_codex_no_launch(fake_studio, tmp_path):
     assert (home / "unsloth_api.config.toml").exists()
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--profile", "work"],
+        ["--profile=work"],
+        ["-p", "work"],
+        ["-pwork"],
+        ["exec", "-p", "work", "Say hello."],
+    ],
+)
+def test_codex_layers_the_users_profile_into_its_own(fake_studio, tmp_path, monkeypatch, flags):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        'model_verbosity = "low"\nmodel_provider = "openai"\nmodel = "gpt-5"\n\n'
+        "[features]\napply_patch_preserve_line_endings = false\nweb_search = true\n"
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    home = tmp_path / "agents" / "codex"
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", *flags])
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    profiles = [a for a in command if a.startswith(("--profile", "-p"))]
+    assert profiles == ["--profile"]
+    assert command[command.index("--profile") + 1] == "unsloth_api"
+    assert "work" not in command
+    profile = _parse_toml((home / "unsloth_api.config.toml").read_text())
+    assert profile["model_verbosity"] == "low"
+    assert profile["model_provider"] == "unsloth_api"
+    assert profile["model"] == MODEL["id"]
+    assert profile["features"] == {"apply_patch_preserve_line_endings": True, "web_search": True}
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "model_verbosity" not in (home / "unsloth_api.config.toml").read_text()
+
+
+def test_codex_profile_without_a_file_is_dropped(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "user-codex"))
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "--profile", "work"])
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    assert command.count("--profile") == 1
+    assert "work" not in command
+
+
+def test_codex_profile_paths_stay_relative_to_the_users_home(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        'model_instructions_file = "instructions.md"\nlog_dir = "~/logs"\n'
+        'file_opener = "instructions.md"\njs_repl_node_path = "bin/node"\n'
+        'js_repl_node_module_dirs = ["node_modules"]\n\n'
+        f'[sandbox_workspace_write]\nwritable_roots = ["../shared", {json.dumps(str(tmp_path))}]\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    home = tmp_path / "agents" / "codex"
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "-p", "work"])
+    assert result.exit_code == 0, result.output
+    profile = _parse_toml((home / "unsloth_api.config.toml").read_text())
+    assert profile["model_instructions_file"] == str(source_home / "instructions.md")
+    assert profile["log_dir"] == "~/logs"
+    assert profile["file_opener"] == "instructions.md"
+    assert profile["js_repl_node_path"] == str(source_home / "bin" / "node")
+    assert profile["js_repl_node_module_dirs"] == [str(source_home / "node_modules")]
+    assert profile["sandbox_workspace_write"]["writable_roots"] == [
+        str(tmp_path / "shared"),
+        str(tmp_path),
+    ]
+
+
+def test_codex_profile_paths_use_the_windows_dialect_under_wsl(tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    (tmp_path / "work.config.toml").write_text(
+        'model_instructions_file = "prompts/instructions.md"\n'
+        'experimental_compact_prompt_file = "C:/Users/me/compact.md"\n'
+    )
+    monkeypatch.setattr(start, "_wsl_windows_executable", lambda _: "/mnt/c/npm/codex")
+    monkeypatch.setattr(start, "_wsl_windows_path", lambda _: "C:\\Users\\me\\.codex")
+
+    settings = start._codex_user_profile(tmp_path, "work")
+    assert settings["model_instructions_file"] == "C:\\Users\\me\\.codex\\prompts\\instructions.md"
+    assert settings["experimental_compact_prompt_file"] == "C:/Users/me/compact.md"
+
+
+def test_codex_profile_cannot_replace_the_unsloth_provider(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        '[model_providers.unsloth_api]\nbase_url = "http://127.0.0.1:9/v1"\n\n'
+        '[model_providers.other]\nbase_url = "http://127.0.0.1:8/v1"\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    home = tmp_path / "agents" / "codex"
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "-p", "work"])
+    assert result.exit_code == 0, result.output
+    profile = _parse_toml((home / "unsloth_api.config.toml").read_text())
+    assert profile["model_providers"] == {"other": {"base_url": "http://127.0.0.1:8/v1"}}
+
+
+def test_codex_profile_follows_a_managed_homes_origin(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text('sandbox_mode = "read-only"\n')
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "unsloth_mcp_servers.json").write_text(
+        json.dumps({"source": str(source_home), "origin": str(source_home), "tables": []})
+    )
+    monkeypatch.setenv("CODEX_HOME", str(managed))
+    home = tmp_path / "agents" / "codex"
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "-p", "work"])
+    assert result.exit_code == 0, result.output
+    profile = _parse_toml((home / "unsloth_api.config.toml").read_text())
+    assert profile["sandbox_mode"] == "read-only"
+
+
+def test_codex_profile_it_cannot_read_stops_with_its_path(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        'shell_environment_policy = {\n  inherit = "core",\n}\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "--profile", "work"])
+    assert result.exit_code != 0
+    assert "work.config.toml" in result.output
+
+
 def test_codex_no_launch_recipes_keep_their_mode(fake_studio, tmp_path):
     runner = CliRunner()
     stock = runner.invoke(start.start_app, ["codex", "--no-launch"])
@@ -2872,6 +3011,28 @@ def test_codex_no_launch_recipes_keep_their_mode(fake_studio, tmp_path):
     stock_again = runner.invoke(start.start_app, ["codex", "--no-launch"])
     assert stock_again.exit_code == 0, stock_again.output
     assert _parse_toml(lean_profile.read_text()) == lean_settings
+
+
+def test_codex_lean_layers_the_users_profile(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text(
+        'sandbox_mode = "workspace-write"\nweb_search = "live"\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    result = CliRunner().invoke(
+        start.start_app, ["codex", "--lean", "--no-launch", "--profile", "work"]
+    )
+    assert result.exit_code == 0, result.output
+    command = _launch_command(result.output)
+    assert command[command.index("--profile") + 1] == "unsloth_api_lean"
+    assert "work" not in command
+    profile = _parse_toml(
+        (tmp_path / "agents" / "codex" / "unsloth_api_lean.config.toml").read_text()
+    )
+    assert profile["sandbox_mode"] == "workspace-write"
+    assert profile["web_search"] == "disabled"
 
 
 def test_codex_keeps_the_users_mcp_servers(fake_studio, tmp_path, monkeypatch):
@@ -11025,6 +11186,22 @@ def test_continue_replays_typed_options_but_not_yolo(fake_studio, tmp_path, monk
     assert replayed[0]["yolo"] is False
 
 
+def test_continue_replays_the_codex_profile(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("tomllib")
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
+    source_home = tmp_path / "user-codex"
+    source_home.mkdir()
+    (source_home / "work.config.toml").write_text('sandbox_mode = "workspace-write"\n')
+    monkeypatch.setenv("CODEX_HOME", str(source_home))
+    _capture_launch(monkeypatch, ["codex", "--persist", "-p", "work"])
+    profile = tmp_path / "agents" / "codex" / "unsloth_api.config.toml"
+    profile.unlink()
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert resumed["command"][-2:] == ["resume", "--last"]
+    assert resumed["command"].count("--profile") == 1
+    assert _parse_toml(profile.read_text())["sandbox_mode"] == "workspace-write"
+
+
 def test_continue_keeps_positional_variant_and_server(fake_studio, tmp_path, monkeypatch):
     monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
     _capture_launch(monkeypatch, ["claude", f"{MODEL['id']}:Q8_0", "--print", "hi"])
@@ -11051,6 +11228,21 @@ def test_continue_does_not_pin_a_path_loaded_residents_bare_name(
     assert json.loads((tmp_path / "last_start.json").read_text())["model"] is None
     resumed = _capture_launch(monkeypatch, ["--continue"])
     assert resumed["command"][1:] == ["--model", "foo", "--continue"]
+
+
+def test_continue_refuses_a_path_loaded_resident_that_was_replaced(fake_studio, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/claude")
+    monkeypatch.setattr(start, "_claude_flags", lambda *a, **k: [])
+    fake_studio.state["models"] = [{**MODEL, "id": "Qwen3-8B-Q4_K_M"}]
+    _capture_launch(monkeypatch, ["claude"])
+    fake_studio.state["models"] = [{**MODEL, "id": "Qwen3-4B-Q4_K_M"}]
+    launched = []
+    monkeypatch.setattr(start.subprocess, "run", lambda *a, **k: launched.append(a))
+    result = CliRunner().invoke(start.start_app, ["--continue"])
+
+    assert result.exit_code == 1
+    assert launched == []
+    assert "Load Qwen3-8B-Q4_K_M in Unsloth again" in result.output
 
 
 def test_continue_keeps_the_quant_a_subagent_resolved(fake_studio, tmp_path, monkeypatch):
