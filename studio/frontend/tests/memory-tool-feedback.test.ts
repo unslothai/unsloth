@@ -30,10 +30,22 @@ test("memory feedback describes the outcome without exposing storage keys", () =
       "Memory unchanged: personal.note_7afc. Requested state already holds; answer the user without repeating this call.",
   };
   assert.equal(memoryToolFeedback(unchanged).label, "Already remembered");
-  assert.equal(
-    memoryToolFeedback({ ...unchanged, forgetting: true }).label,
-    "Already forgotten",
-  );
+});
+
+test("forgetting a memory that is not saved does not claim it was forgotten", () => {
+  for (const resultText of [
+    "Memory unchanged: personal.dietary_preference. Requested state already holds; answer the user without repeating this call.",
+    'Error: No personal memory has the key dietary_preference, so nothing was forgotten. To forget one of these saved personal memories, call update_memory again with its exact key and value null:\npersonal.note_7afc: "I am vegetarian."',
+  ]) {
+    const feedback = memoryToolFeedback({
+      ...saved,
+      forgetting: true,
+      resultText,
+    });
+    assert.equal(feedback.label, "Couldn't forget this memory");
+    assert.equal(feedback.detail, "No saved memory matched.");
+    assert.doesNotMatch(JSON.stringify(feedback), /vegetarian|note_/);
+  }
 });
 
 test("pending and cancelled updates do not claim success", () => {

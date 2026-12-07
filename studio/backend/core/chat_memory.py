@@ -226,15 +226,36 @@ def execute(arguments, thread_id):
         return "Error: Choose personal or the current project memory."
     if "value" not in arguments:
         return "Error: Supply value, or null to forget a fact."
+    project = snapshot[1] if scope == "project" else None
+    value = arguments["value"]
+    if isinstance(value, str) and value.strip() in ("None", "null"):
+        value = None
     try:
         revision = update(
-            snapshot[1] if scope == "project" else None,
+            project,
             arguments.get("key"),
-            arguments["value"],
+            value,
             snapshot[2][scope],
             thread_id,
         )
         if revision == snapshot[2][scope]:
+            if value is None:
+                saved = "".join(
+                    f"\n{key}: {json.dumps(entry['value'], ensure_ascii = False)}"
+                    for key, entry in read(project)["entries"].items()
+                )
+                missing = (
+                    f"Error: No {scope} memory has the key {arguments['key']}, "
+                    "so nothing was forgotten. "
+                )
+                if not saved:
+                    return missing + f"No {scope} memories are saved."
+                return (
+                    missing
+                    + f"Saved {scope} memory keys and facts:{saved}\n"
+                    + "If one of these is the fact to forget, call update_memory again with "
+                    + "that exact key and value null; otherwise tell the user it is not saved."
+                )
             return (
                 "Memory unchanged: "
                 + scope

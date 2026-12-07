@@ -81,6 +81,18 @@ def test_tool_writes_follow_the_snapshot_it_was_offered(db):
     assert memory.read()["entries"] == {}
 
 
+def test_forgetting_a_key_that_is_not_saved_lists_the_saved_memories(db):
+    memory.update(None, "note_0f1e2d3c4b5a6978", "I am vegetarian.", 0)
+    memory.offer("chat")
+    result = _write("dietary_preference", None)
+    assert result.startswith("Error:")
+    assert 'note_0f1e2d3c4b5a6978: "I am vegetarian."' in result
+    assert _write("dietary_preference", "None").startswith("Error:")
+    assert _write("note_0f1e2d3c4b5a6978", "None").startswith("Memory updated")
+    assert memory.read()["entries"] == {}
+    assert _write("note_0f1e2d3c4b5a6978", None).startswith("Error:")
+
+
 def test_opted_out_chats_get_no_memory(db):
     memory.update(None, "language", "Python", 0)
     assert memory.context("incognito")["status"] == "missing_thread"
