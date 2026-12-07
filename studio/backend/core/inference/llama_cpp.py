@@ -8654,8 +8654,17 @@ _MOE_CACHE_WITH_DRAFTER = True
 _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
-# "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
+# "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load); "on" also
+# adds it on Windows, which _mapped_moe_cache_reads_on_device leaves out.
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
+
+
+def _mapped_moe_cache_reads_on_device() -> bool:
+    """Whether Auto may add the expert cache to a memory-mapped load. Measured on Linux only. On
+    Windows a 16 GB spill of mapped Qwen4 experts could not be registered with CUDA nor copied,
+    so llama-server fell back to host lookups ("cannot map the host experts") and b13042 decoded
+    '///' (#22062)."""
+    return sys.platform != "win32"
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
@@ -35523,6 +35532,10 @@ class LlamaCppBackend:
                             _cache_mmap_left
                             and _pin_refused
                             and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                            and (
+                                _moe_switch(_MOE_CACHE_MMAP_ENV) == "on"
+                                or _mapped_moe_cache_reads_on_device()
+                            )
                             and _moe_pin_for_cache
                             and _moe_prompt_cache_bytes is not None
                             and self._fit_derived_load_mode(
@@ -35544,6 +35557,19 @@ class LlamaCppBackend:
                                 "MoE cache: pinning is refused, but system RAM holds the "
                                 "memory-mapped load; adding the expert cache with a smaller "
                                 "prompt cache."
+                            )
+                        elif (
+                            _cache_mmap_left
+                            and _pin_refused
+                            and _moe_pin_for_cache
+                            and _moe_switch(_MOE_CACHE_MMAP_ENV) == "auto"
+                            and not _mapped_moe_cache_reads_on_device()
+                        ):
+                            _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                            logger.info(
+                                "MoE cache: pinning is refused, and on Windows the cache is not "
+                                "added to a memory-mapped load (llama-server may fall back to "
+                                "host lookups); launching without --moe-cache-mib."
                             )
                         elif not _moe_cache_ram_ok:
                             logger.info(
