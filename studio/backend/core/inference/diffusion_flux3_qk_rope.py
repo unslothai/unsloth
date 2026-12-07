@@ -59,8 +59,7 @@ def explicit_lane_tree(version: Optional[str] = None) -> bool:
 
 @lru_cache(maxsize = None)
 def lane_tree() -> bool:
-    """The kernel's TREE choice: Triton < 3.7, and ROCm on any Triton (gfx1151: tl.sum on Triton 3.8 missed torch's
-    order, the explicit pairing matched it bitwise on Triton 3.6)."""
+    """Explicit lane tree on Triton < 3.7 and on ROCm: tl.sum on Triton 3.8 misses torch's order on gfx1151."""
     if explicit_lane_tree():
         return True
     try:
@@ -103,8 +102,7 @@ def _kernel() -> Any:
         _div = libdevice.div_rn
         _add = libdevice.add_rn
     else:
-        # ROCm's libdevice has neither div_rn nor add_rn (the generic stub resolves at JIT time and fails there):
-        # Triton's own IEEE division, and one fp32 add, which with no product to contract into rounds to nearest
+        # ROCm's libdevice lacks div_rn / add_rn; a plain fp32 add rounds to nearest with no product to contract into
         _div = tl.math.div_rn
 
         @triton.jit
@@ -623,7 +621,6 @@ def wanted(device: Any = "cuda") -> bool:
         import triton  # noqa: F401
     except Exception:  # noqa: BLE001
         return False
-    # ROCm too: verdict() engages the kernel per key only after a bitwise probe match and a timed win on the card
     return str(device).startswith("cuda") and torch.cuda.is_available()
 
 

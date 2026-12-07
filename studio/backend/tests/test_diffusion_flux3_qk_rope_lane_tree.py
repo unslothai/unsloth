@@ -45,7 +45,6 @@ def test_rocm_takes_the_explicit_tree_on_any_triton(monkeypatch, old_triton, hip
     monkeypatch.setattr(qr, "explicit_lane_tree", lambda version = None: old_triton)
     from torch.torch_version import TorchVersion
 
-    # Studio also reads ROCm from the "+rocm" tag: set both, so a ROCm host can fake a CUDA build and back
     tag = "+cu130" if hip is None else "+rocm7.1"
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
     monkeypatch.setattr(

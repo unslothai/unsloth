@@ -175,7 +175,6 @@ def test_wanted_on_cuda_and_rocm_cards(monkeypatch, hip):
     pytest.importorskip("triton")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
-    # the card's own probe (verdict) decides engagement on ROCm as on CUDA
     assert qr.wanted("cuda")
     assert not qr.wanted("cpu")
 
@@ -372,13 +371,11 @@ def test_registered_in_the_fused_dit_group():
 
 @pytest.mark.parametrize("ptx", [True, False])
 def test_eps_add_uses_add_rn_only_where_libdevice_has_it(monkeypatch, ptx):
-    """ROCm's hip libdevice has rsqrt / div_rn but no add_rn: the generic stub only fails at JIT time, so the factory
-    picks the add from the backend up front."""
     pytest.importorskip("triton")
     from triton.language.extra import libdevice
 
     monkeypatch.setattr(qr, "exact_rounding_ptx", lambda: ptx)
-    # the factory publishes its closure names into the module: put them back for the real build
+    # the factory publishes closure names into the module; restore it so the real build is unaffected
     before = dict(vars(qr))
     try:
         kernel = qr._kernel.__wrapped__()
@@ -395,8 +392,6 @@ def test_eps_add_uses_add_rn_only_where_libdevice_has_it(monkeypatch, ptx):
 
 
 def test_kernel_compiles_for_rdna_without_fma(monkeypatch):
-    """Cross-compiled for gfx1151 (no GPU needed): HIP's libdevice has rsqrt but no div_rn / add_rn, which only shows
-    at JIT time; and the float math must not contract into an FMA."""
     triton = pytest.importorskip("triton")
     try:
         from triton.backends.compiler import GPUTarget
