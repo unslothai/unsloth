@@ -48,23 +48,27 @@ def _project_folders(home: Path) -> dict[str, str]:
     return folders
 
 
-def _replay(path: Path) -> tuple[dict, list[dict]]:
+def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
+    """(meta, messages, rewrites, ids kept by the last rewrite): a rewrite replaces the tail."""
     if path.suffix == ".json":
         data = json.loads(path.read_text(encoding = "utf-8"))
         data = data if isinstance(data, dict) else {}
-        return data, [m for m in data.get("messages") or [] if isinstance(m, dict)]
+        return data, [m for m in data.get("messages") or [] if isinstance(m, dict)], 0, set()
     meta: dict = {}
     messages: dict[str, dict] = {}
+    rewrites, kept = 0, set()
     for record in read_jsonl(path):
         if "$rewindTo" in record:
             ids = list(messages)
             target = record["$rewindTo"]
             for stale in ids[ids.index(target) :] if target in messages else ids:
                 messages.pop(stale)
+            rewrites, kept = rewrites + 1, set(messages)
         elif isinstance(record.get("$set"), dict):
             update = record["$set"]
             if isinstance(update.get("messages"), list):
                 messages = {str(m.get("id")): m for m in update["messages"] if isinstance(m, dict)}
+                rewrites, kept = rewrites + 1, set()
             meta.update({k: v for k, v in update.items() if k != "messages"})
         elif isinstance(record.get("$patch"), dict):
             patch = record["$patch"]
@@ -86,7 +90,7 @@ def _replay(path: Path) -> tuple[dict, list[dict]]:
             meta.update(record)
         elif record.get("id") is not None:
             messages[str(record["id"])] = record
-    return meta, list(messages.values())
+    return meta, list(messages.values()), rewrites, kept
 
 
 def _sessions(home: Path) -> list[tuple[Path, str]]:
@@ -146,7 +150,7 @@ def _result(result) -> str:
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     created, updated = file_times_ms(path)
-    meta, messages = _replay(path)
+    meta, messages, rewrites, kept = _replay(path)
     turns = []
     for message in messages:
         kind = message.get("type")
@@ -172,7 +176,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                 iso_ms(message.get("timestamp")),
             )
         )
-    return linear_transcript(
+    transcript = linear_transcript(
         "gemini",
         session_id,
         thread_id,
@@ -182,6 +186,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = iso_ms(meta.get("startTime")) or created,
         updated_ms = max(iso_ms(meta.get("lastUpdated")) or 0, updated),
     )
+    if rewrites:
+        # A rewind replaces turns, so the ledger re-bases on what it kept instead of slicing by count.
+        transcript.revision = f"rewind{rewrites}"
+        transcript.inherited = sum(1 for turn in turns if turn[0] in kept and turn[2])
+    return transcript
 
 
 SOURCE = Source(

@@ -388,6 +388,31 @@ def test_pi_reimport_follows_a_tree_branch_switch(monkeypatch, tmp_path):
     )
 
 
+def test_gemini_reimport_picks_up_a_rewound_answer(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
+    path = home / "tmp" / "app" / "chats" / "session-2026-08-01T10-00-abcd1234.jsonl"
+    path.parent.mkdir(parents = True)
+
+    def turn(mid, kind, text):
+        return {"id": mid, "timestamp": "2026-08-01T10:00:01Z", "type": kind, "content": text}
+
+    records = [
+        {"sessionId": "abcd1234", "startTime": "2026-08-01T10:00:00Z", "kind": "main"},
+        turn("u1", "user", "Hi"),
+        turn("g1", "gemini", "Old answer"),
+    ]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    records += [{"$rewindTo": "g1"}, turn("g2", "gemini", "New answer")]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    assert "New answer" in _texts(_chat(gemini.SOURCE, "session-2026-08-01T10-00-abcd1234")[1])
+    records += [turn("u2", "user", "More"), turn("g3", "gemini", "Done")]
+    _write(path, records)
+    run_import(gemini.SOURCE)
+    assert {"New answer", "More", "Done"} <= set(_texts(_chat(gemini.SOURCE, "session-2026-08-01T10-00-abcd1234")[1]))
+
+
 def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
     (home / "tmp" / "app").mkdir(parents = True)
