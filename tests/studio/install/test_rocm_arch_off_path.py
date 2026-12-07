@@ -38,6 +38,8 @@ GPU: 1
         TARGET_GRAPHICS_VERSION: gfx1036
 """
 
+AMD_SMI_STATIC_ONE = "GPU: 0\n    ASIC:\n        TARGET_GRAPHICS_VERSION: gfx1201\n"
+
 ROCMINFO_OUT = """
 Agent 2
   Name:                    gfx1201
@@ -131,4 +133,36 @@ def test_amd_smi_without_arch_keeps_presence_only():
 def test_no_amd_tooling_reports_no_rocm():
     host = _detect()
     assert host.has_rocm is False
+    assert host.rocm_gfx_target is None
+
+
+def test_a_masked_out_rocminfo_is_not_overridden_by_amd_smi():
+    host = _detect(
+        which = {"rocminfo": "/usr/bin/rocminfo", "amd-smi": "/usr/bin/amd-smi"},
+        routes = {
+            "rocminfo": ROCMINFO_OUT,
+            "amd-smi list": AMD_SMI_LIST,
+            "amd-smi static --asic": AMD_SMI_STATIC_ONE,
+        },
+        env = {"ROCR_VISIBLE_DEVICES": "0", "CUDA_VISIBLE_DEVICES": "-1"},
+    )
+    assert host.has_rocm is True
+    assert host.rocm_gfx_target is None
+    assert host.rocm_gfx_targets == ["gfx1201"]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"ROCR_VISIBLE_DEVICES": "-1", "HIP_VISIBLE_DEVICES": "0"},
+        {"ROCR_VISIBLE_DEVICES": "0", "CUDA_VISIBLE_DEVICES": ""},
+    ],
+)
+def test_an_all_hiding_mask_keeps_amd_smi_from_naming_an_arch(env):
+    host = _detect(
+        which = {"amd-smi": "/usr/bin/amd-smi"},
+        routes = {"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": AMD_SMI_STATIC_ONE},
+        env = env,
+    )
+    assert host.has_rocm is True
     assert host.rocm_gfx_target is None

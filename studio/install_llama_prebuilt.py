@@ -3101,29 +3101,27 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
                 continue
             if not _check(_result.stdout):
                 continue
-            _targets = _list_rocm_gfx_targets(_result.stdout)
-            if not _rocm_seen:
-                rocm_gfx_targets = _targets
             _rocm_seen = True
+            _targets = _list_rocm_gfx_targets(_result.stdout)
+            if not _targets:
+                continue
             _target = _pick_rocm_gfx_target(_result.stdout, rocr_filtered = _cmd[0] == "rocminfo")
-            # amd-smi order is not HIP order: under a mask, unlike adapters make any index a guess.
+            # amd-smi ignores ROCr/HIP masks and enumerates in its own order: under an all-hiding
+            # mask or with unlike adapters behind any mask, leave the arch unset.
+            _masks = [
+                os.environ.get(_v)
+                for _v in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
+            ]
+            _masks = [_m.strip() for _m in _masks if _m is not None]
             if (
                 _cmd[0] == "amd-smi"
-                and len(set(_targets)) > 1
-                and any(
-                    os.environ.get(_v) is not None
-                    for _v in (
-                        "HIP_VISIBLE_DEVICES",
-                        "ROCR_VISIBLE_DEVICES",
-                        "CUDA_VISIBLE_DEVICES",
-                    )
-                )
+                and _masks
+                and (len(set(_targets)) > 1 or any(_m in ("", "-1") for _m in _masks))
             ):
                 _target = None
-            if _target:
-                rocm_gfx_targets = _targets
-                rocm_gfx_target = _target
-                break
+            rocm_gfx_targets = _targets
+            rocm_gfx_target = _target
+            break
         # Present without an arch stays ROCm (source build), as before.
         has_rocm = _rocm_seen
     elif is_windows and (probe_rocm_with_nvidia or not has_usable_nvidia):
