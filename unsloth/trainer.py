@@ -414,8 +414,8 @@ def _default_packing_batch_fixed(config):
     if reason is None:
         return False
     print(
-        f"Unsloth: Default packing skipped: {reason}, where Unsloth does not change the batch size or "
-        f"gradient accumulation, and packing at them would cut optimizer steps per epoch. Training unpacked; "
+        f"Unsloth: Default packing skipped: {reason}, where Unsloth cannot shrink the batch size and "
+        f"gradient accumulation to match, so packing would cut optimizer steps per epoch. Training unpacked; "
         f"set packing = True in SFTConfig to pack anyway."
     )
     return True
