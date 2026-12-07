@@ -172,7 +172,7 @@ function Breakdown({
             />
             {compactAt != null && compactAt > 0 && (
               <div
-                className="absolute -inset-y-0.5 w-px bg-foreground/60"
+                className="absolute -inset-y-0.5 w-px bg-muted-foreground"
                 style={{ insetInlineStart: `${Math.min(100, (100 * compactAt) / capacity)}%` }}
               />
             )}
