@@ -45,6 +45,19 @@ export interface SidebarItem {
   /** Made by a scheduled task's run. */
   isScheduled?: boolean;
   projectId?: string | null;
+  /** Asleep until this time (epoch ms), or until `sleepEvent` happens. */
+  sleepUntil?: number | null;
+  sleepEvent?: string | null;
+  /** Awake again since this time, and not yet shown as woken. */
+  wokeAt?: number | null;
+}
+
+/** A pair sleeps as one row: the latest time and any event among its panes. */
+function sleepOf(thread: ThreadRecord): Pick<SidebarItem, "sleepUntil" | "sleepEvent"> {
+  return {
+    ...(thread.sleepUntil ? { sleepUntil: thread.sleepUntil } : {}),
+    ...(thread.sleepEvent ? { sleepEvent: thread.sleepEvent } : {}),
+  };
 }
 
 function lastActivityAt(thread: ThreadRecord): number {
@@ -73,6 +86,8 @@ export function groupThreads(
           existing.modelIds = [...(existing.modelIds ?? []), t.modelId];
         }
         existing.threadIds?.push(t.id);
+        if (t.sleepUntil) existing.sleepUntil = Math.max(existing.sleepUntil ?? 0, t.sleepUntil);
+        if (t.sleepEvent) existing.sleepEvent = t.sleepEvent;
         continue;
       }
       const item: SidebarItem = {
@@ -85,6 +100,7 @@ export function groupThreads(
         ...(t.modifiedAt ? { modifiedAt: t.modifiedAt } : {}),
         ...(t.modelId ? { modelIds: [t.modelId] } : {}),
         projectId: t.projectId ?? null,
+        ...sleepOf(t),
       };
       pairItems.set(t.pairId, item);
       items.push(item);
@@ -101,6 +117,7 @@ export function groupThreads(
         isFork: Boolean(t.forkedFromThreadId),
         ...(t.scheduledTaskId ? { isScheduled: true } : {}),
         projectId: t.projectId ?? null,
+        ...sleepOf(t),
       });
     }
   }
@@ -297,6 +314,48 @@ export async function archiveAllChatItems(
 
   notifyChatHistoryUpdated();
   return groupThreads(toArchive).length;
+}
+
+export type ChatSleepTarget = { until: number } | { event: "run" };
+
+/** Hides the chats until the time or event. A run keeps going: sleeping is not stopping. */
+export async function sleepChatItems(
+  items: SidebarItem[],
+  target: ChatSleepTarget,
+  activeId: string | undefined,
+  onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
+): Promise<void> {
+  const threadIds = await collectItemThreadIds(items, { includeArchived: false });
+  const patch =
+    "until" in target
+      ? { sleepUntil: target.until, sleepEvent: null }
+      : { sleepUntil: null, sleepEvent: target.event };
+  await Promise.all(
+    threadIds.map((id) => updateStoredChatThread(id, patch, { notify: false })),
+  );
+  if (activeId !== undefined && items.some((item) => item.id === activeId)) {
+    useChatRuntimeStore.getState().setActiveThreadId(null);
+    onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
+  }
+  notifyChatHistoryUpdated();
+}
+
+/** Brings the chats back. `arrivedAt` also moves each to the top of a list sorted by activity,
+ *  where a chat that just woke belongs. */
+export async function wakeChatItems(
+  items: SidebarItem[],
+  args: { arrivedAt?: number } = {},
+): Promise<void> {
+  const threadIds = await collectItemThreadIds(items, { includeArchived: false });
+  const patch = {
+    sleepUntil: null,
+    sleepEvent: null,
+    ...(args.arrivedAt !== undefined ? { updatedAt: args.arrivedAt } : {}),
+  };
+  await Promise.all(
+    threadIds.map((id) => updateStoredChatThread(id, patch, { notify: false })),
+  );
+  notifyChatHistoryUpdated();
 }
 
 export async function unarchiveChatItem(item: SidebarItem): Promise<void> {

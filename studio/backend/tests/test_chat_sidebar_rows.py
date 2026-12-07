@@ -457,3 +457,79 @@ def test_include_ids_pane_follows_the_archive_filter(client):
     assert ids(True, ["live"]) == []
     assert ids(False, ["live"]) == ["mixed"]
     assert ids(True, ["gone"]) == ["mixed"]
+
+
+def _sleep_rows(client, **body):
+    response = client.post("/api/chat/sidebar/rows", json = {"limit": 20, **body})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _patch(client, thread_id, **patch):
+    response = client.patch(f"/api/chat/threads/{thread_id}", json = patch)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_sleeping_chat_leaves_the_list_until_its_time(client, monkeypatch):
+    _insert_threads(_singles(3))
+    monkeypatch.setattr(studio_db.time, "time", lambda: 100.0)
+    assert _patch(client, "t0001", sleepUntil = 200_000)["sleepUntil"] == 200_000
+
+    awake = _sleep_rows(client)
+    assert awake["sleep"] is True
+    assert [row["id"] for row in awake["rows"]] == ["t0002", "t0000"]
+    assert awake["total"] == 2
+    asleep = _sleep_rows(client, sleeping = True)["rows"]
+    assert [(row["id"], row["sleepUntil"]) for row in asleep] == [("t0001", 200_000)]
+
+    # Nothing ran in between: the clock alone brings it back, flagged until a client clears it.
+    monkeypatch.setattr(studio_db.time, "time", lambda: 200.0)
+    woken = {row["id"]: row for row in _sleep_rows(client)["rows"]}
+    assert woken["t0001"]["wokeAt"] == 200_000
+    assert "sleepUntil" not in woken["t0001"] and "wokeAt" not in woken["t0000"]
+    assert _sleep_rows(client, sleeping = True)["rows"] == []
+
+    _patch(client, "t0001", sleepUntil = None)
+    assert all("wokeAt" not in row for row in _sleep_rows(client)["rows"])
+
+
+def test_event_sleep_holds_until_cleared(client):
+    _insert_threads(_singles(2))
+    assert _patch(client, "t0000", sleepEvent = "run")["sleepEvent"] == "run"
+    assert [row["id"] for row in _sleep_rows(client)["rows"]] == ["t0001"]
+    (row,) = _sleep_rows(client, sleeping = True)["rows"]
+    assert row["sleepEvent"] == "run" and "sleepUntil" not in row
+    _patch(client, "t0000", sleepEvent = None)
+    assert len(_sleep_rows(client)["rows"]) == 2
+    assert client.patch("/api/chat/threads/t0000", json = {"sleepEvent": "nope"}).status_code == 422
+
+
+def test_sleep_hides_included_rows_and_whole_pairs(client, monkeypatch):
+    monkeypatch.setattr(studio_db.time, "time", lambda: 100.0)
+    _insert_threads(
+        [
+            {"id": "a", "pair_id": "pair", "created_at": 1, "updated_at": 2},
+            {"id": "b", "pair_id": "pair", "created_at": 1, "updated_at": 3},
+            {"id": "solo", "created_at": 1, "updated_at": 1},
+        ]
+    )
+    _patch(client, "a", sleepUntil = 900_000)
+    # One sleeping pane is enough, and a pinned (included) row sleeps like any other.
+    assert [row["id"] for row in _sleep_rows(client)["rows"]] == ["solo"]
+    assert _sleep_rows(client, includeIds = ["pair", "b"])["rows"] == []
+    assert [row["id"] for row in _sleep_rows(client, sleeping = True)["rows"]] == ["pair"]
+
+
+def test_archiving_wakes_and_archived_lists_ignore_sleep(client, monkeypatch):
+    monkeypatch.setattr(studio_db.time, "time", lambda: 100.0)
+    _insert_threads(_singles(1))
+    _patch(client, "t0000", sleepUntil = 900_000, sleepEvent = "run")
+    assert _patch(client, "t0000", archived = True)["sleepUntil"] is None
+    assert [row["id"] for row in _sleep_rows(client, archived = True)["rows"]] == ["t0000"]
+    assert [row["id"] for row in _sleep_rows(client, archived = True, sleeping = True)["rows"]] == [
+        "t0000"
+    ]
+    thread = _patch(client, "t0000", archived = False)
+    assert thread["sleepUntil"] is None and thread["sleepEvent"] is None
+    assert [row["id"] for row in _sleep_rows(client)["rows"]] == ["t0000"]

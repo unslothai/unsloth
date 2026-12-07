@@ -219,6 +219,9 @@ class ChatThread(BaseModel):
     scheduledTaskId: Optional[str] = None
     # Server-set on rename, move or (un)archive.
     modifiedAt: Optional[int] = None
+    # Set by PATCH only. Asleep while sleepUntil (epoch ms) is ahead or sleepEvent is set.
+    sleepUntil: Optional[SqliteInt] = None
+    sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
 
     @field_serializer("settings")
@@ -314,6 +317,9 @@ class ChatThreadPatch(BaseModel):
     updatedAt: Optional[SqliteInt] = None
     openaiCodeExecContainerId: Optional[str] = None
     anthropicCodeExecContainerId: Optional[str] = None
+    # Null wakes the chat.
+    sleepUntil: Optional[SqliteInt] = None
+    sleepEvent: Optional[Literal["run"]] = None
     # Replaces the whole snapshot, except for anything the client could not read.
     settings: Optional[ChatThreadSettings] = None
     # Apply explicit edits, with fallback values for fields this chat has never saved.
@@ -463,6 +469,8 @@ class ChatSidebarRowsRequest(BaseModel):
     manualOrder: Optional[list[str]] = None
     limit: int = Field(default = 20, ge = 1, le = SIDEBAR_ROWS_MAX_LIMIT)
     cursor: Optional[str] = Field(default = None, max_length = 4096)
+    # Unarchived lists only: the sleeping chats instead of the awake ones.
+    sleeping: bool = False
 
 
 class ChatSidebarRow(BaseModel):
@@ -480,6 +488,11 @@ class ChatSidebarRow(BaseModel):
     isScheduled: Optional[bool] = None
     threadTitles: Optional[list[str]] = None
     projectId: Optional[str] = None
+    # A sleeping row has one of these two.
+    sleepUntil: Optional[int] = None
+    sleepEvent: Optional[str] = None
+    # An awake row whose sleep ended and no client has cleared yet.
+    wokeAt: Optional[int] = None
 
 
 class ChatSidebarRowsResponse(BaseModel):
@@ -488,6 +501,8 @@ class ChatSidebarRowsResponse(BaseModel):
     hasMore: bool
     total: int
     threadPatchGuards: bool = False
+    # Advertised so a client hides Sleep on a server without it.
+    sleep: bool = False
 
 
 class ChatSidebarThreadRowsResponse(BaseModel):
@@ -896,10 +911,11 @@ def list_sidebar_rows(
             manual_order = payload.manualOrder,
             limit = payload.limit,
             cursor = payload.cursor,
+            sleeping = payload.sleeping,
         )
     except SidebarCursorError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
-    return ChatSidebarRowsResponse(**page, threadPatchGuards = THREAD_PATCH_GUARDS)
+    return ChatSidebarRowsResponse(**page, threadPatchGuards = THREAD_PATCH_GUARDS, sleep = True)
 
 
 _SIDEBAR_THREAD_ROWS_MAX = 500

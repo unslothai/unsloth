@@ -57,6 +57,10 @@ export interface ThreadRecord {
   modifiedAt?: number | null;
   /** The scheduled task whose run made this chat (server-set). */
   scheduledTaskId?: string | null;
+  /** Asleep (hidden from the sidebar) until this time, epoch ms. Written by PATCH only. */
+  sleepUntil?: number | null;
+  /** Asleep until this happens: `run` is the chat's own generation finishing. */
+  sleepEvent?: "run" | null;
   /** this chat's own settings, applied when it is opened; absent means the global ones. */
   settings?:
     | import("./utils/thread-scoped-settings").ThreadScopedSettings

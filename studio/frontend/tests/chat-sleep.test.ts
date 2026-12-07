@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  isAsleep,
+  nextWakeAt,
+  sleepPresets,
+  sleepSlotTime,
+  sleepTimeSlots,
+} from "../src/features/chat/utils/chat-sleep.ts";
+import {
+  applySidebarRowQuery,
+  sidebarRowQuery,
+} from "../src/features/chat/utils/sidebar-row-query.ts";
+
+const local = (y: number, m: number, d: number, h = 0, min = 0) =>
+  new Date(y, m - 1, d, h, min);
+
+const shown = (now: Date) =>
+  sleepPresets(now).map((preset) => [preset.id, new Date(preset.at).toString()]);
+
+test("a morning offers every moment, soonest first", () => {
+  // Wednesday 2 Dec 2026, 10:20
+  assert.deepEqual(shown(local(2026, 12, 2, 10, 20)), [
+    ["inHour", local(2026, 12, 2, 11, 20).toString()],
+    ["inThreeHours", local(2026, 12, 2, 13, 20).toString()],
+    ["thisEvening", local(2026, 12, 2, 18).toString()],
+    ["tomorrow", local(2026, 12, 3, 9).toString()],
+    ["nextWeek", local(2026, 12, 7, 9).toString()],
+  ]);
+});
+
+test("this evening goes once three hours ahead reaches it", () => {
+  const ids = (now: Date) => sleepPresets(now).map((preset) => preset.id);
+  assert.ok(ids(local(2026, 12, 2, 14, 59)).includes("thisEvening"));
+  assert.ok(!ids(local(2026, 12, 2, 15, 0)).includes("thisEvening"));
+  // late enough to cross midnight: still ahead of now
+  assert.equal(shown(local(2026, 12, 2, 23, 50))[1][1], local(2026, 12, 3, 2, 50).toString());
+});
+
+test("next week is the coming Monday, and is dropped when that is tomorrow", () => {
+  // a Monday looks a full week ahead
+  assert.equal(shown(local(2026, 12, 7, 8)).at(-1)![1], local(2026, 12, 14, 9).toString());
+  // a Sunday: tomorrow morning already is Monday 9:00
+  assert.equal(sleepPresets(local(2026, 12, 6, 8)).at(-1)!.id, "tomorrow");
+});
+
+test("tomorrow lands on 9:00 across a month and year end", () => {
+  const tomorrow = sleepPresets(local(2026, 12, 31, 20)).find((preset) => preset.id === "tomorrow")!;
+  assert.equal(new Date(tomorrow.at).toString(), local(2027, 1, 1, 9).toString());
+});
+
+test("the custom picker offers half hours, and today only those still ahead", () => {
+  const now = local(2026, 12, 2, 22, 40);
+  assert.deepEqual(sleepTimeSlots(local(2026, 12, 2), now), [23 * 60, 23 * 60 + 30]);
+  assert.equal(sleepTimeSlots(local(2026, 12, 3), now).length, 48);
+  assert.deepEqual(sleepTimeSlots(local(2026, 12, 2), local(2026, 12, 2, 23, 45)), []);
+  assert.equal(sleepSlotTime(local(2026, 12, 3), 9 * 60), local(2026, 12, 3, 9).getTime());
+});
+
+test("asleep is a future time or any event", () => {
+  assert.equal(isAsleep({}, 100), false);
+  assert.equal(isAsleep({ sleepUntil: 100 }, 100), false);
+  assert.equal(isAsleep({ sleepUntil: 101 }, 100), true);
+  assert.equal(isAsleep({ sleepEvent: "run" }, 100), true);
+  assert.equal(nextWakeAt([{ sleepUntil: 50 }, { sleepUntil: 300 }, { sleepUntil: 200 }, { sleepEvent: "run" }], 100), 200);
+  assert.equal(nextWakeAt([{ sleepEvent: "run" }], 100), null);
+});
+
+test("the client-side list filters sleeping rows as the server does", () => {
+  const future = Date.now() + 60_000;
+  const rows = [
+    { id: "awake" },
+    { id: "timed", sleepUntil: future },
+    { id: "woken", sleepUntil: Date.now() - 1 },
+    { id: "event", sleepEvent: "run" },
+  ];
+  const ids = (query: Parameters<typeof sidebarRowQuery>[0]) =>
+    applySidebarRowQuery(rows, sidebarRowQuery(query)).map((row) => row.id);
+  assert.deepEqual(ids({}), ["awake", "woken"]);
+  assert.deepEqual(ids({ sleeping: true }), ["timed", "event"]);
+  assert.deepEqual(ids({ includeIds: ["timed", "awake"] }), ["awake"]);
+  assert.deepEqual(ids({ archived: true }), ["awake", "timed", "woken", "event"]);
+});

@@ -169,10 +169,19 @@ import {
 } from "@tanstack/react-router";
 import {
   archiveChatItem,
+  type ChatSleepTarget,
   deleteChatItem,
   renameChatItem,
   type SidebarItem,
+  sleepChatItems,
+  wakeChatItems,
 } from "@/features/chat/hooks/use-chat-sidebar-items";
+import { SleepUntilDialog } from "@/features/chat/components/sleep-until-dialog";
+import {
+  formatWakeTime,
+  nextWakeAt,
+  sleepPresets,
+} from "@/features/chat/utils/chat-sleep";
 import { ChatSearchDialog } from "@/features/chat/components/chat-search-dialog";
 import {
   canForkChatRow,
@@ -194,7 +203,9 @@ import {
 import {
   notifyChatHistoryUpdated,
   CHAT_HISTORY_UPDATED_EVENT,
+  chatSleepSupported,
   fetchSidebarThreadRows,
+  subscribeChatSleepSupport,
 } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
@@ -331,6 +342,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ComponentType,
   type ReactElement,
@@ -357,7 +369,7 @@ import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
-import { translate, useT, type TranslationKey } from "@/i18n";
+import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 
 const RECENT_SLOT_NUMBERS = [1, 2, 3, 4, 5, 6] as const;
@@ -581,6 +593,10 @@ const CONTEXT_ROW_MENU: RowMenuParts = {
 // style after the :has(), which WebKit re-checks across the whole document on every keystroke.
 const REVEAL_WITH_OPEN_MENU_PROJECT_CHAT =
   "[&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
+const NO_SLEEPING_CHATS: SidebarItem[] = [];
+/** How long after launch a chat sleeping "until it finishes" may be taken for finished without
+ *  having been seen running: the run state of a chat still generating arrives within it. */
+const SLEEP_RUN_GRACE_MS = 20_000;
 const REVEAL_WITH_OPEN_MENU_RECENT =
   "[&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
 
@@ -1538,6 +1554,10 @@ export function AppSidebar() {
   const setSidebarOpen = useSidebarCollapseStore((state) => state.setOpen);
   const chatOpen = !collapsedKeys.includes("recents");
   const setChatOpen = (open: boolean) => setSidebarOpen("recents", open);
+  const [sleepingOpen, setSleepingOpen] = useState(false);
+  const [sleepDialogItems, setSleepDialogItems] = useState<SidebarItem[] | null>(null);
+  const sleepSupported = useSyncExternalStore(subscribeChatSleepSupport, chatSleepSupported);
+  const locale = useLocale();
 
   const [morePinnedOpen, setMorePinnedOpen] = useState(false);
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -1815,6 +1835,14 @@ export function AppSidebar() {
             lookupOnly: true,
           }
         : null,
+      // Drawn by its own group, so never part of a list's rows.
+      sleeping: sleepSupported
+        ? {
+            query: sidebarRowQuery({ sleeping: true }),
+            initialLimit: Number.MAX_SAFE_INTEGER,
+            lookupOnly: true,
+          }
+        : null,
     };
     for (const section of customSections) {
       const members = sectionFiledChatIds.filter((id) => sectionByChatId[id] === section.id);
@@ -1869,6 +1897,7 @@ export function AppSidebar() {
     slotActiveId,
     openedChatIds,
     runningThreadKey,
+    sleepSupported,
   ]);
   const {
     lists: chatRowLists,
@@ -3349,6 +3378,82 @@ export function AppSidebar() {
     rowIdByThreadId,
   ]);
 
+  const sleepingRows = chatRowLists.sleeping?.rows ?? NO_SLEEPING_CHATS;
+  // The server lists a chat as awake once its time has passed; this redraws the lists at that
+  // moment. Also on focus: a suspended computer fires no timers.
+  useEffect(() => {
+    const next = nextWakeAt(sleepingRows, Date.now());
+    if (next === null) return;
+    const check = () => {
+      if (Date.now() >= next) notifyChatHistoryUpdated();
+    };
+    const timer = setTimeout(check, Math.min(next - Date.now() + 250, 2 ** 31 - 1));
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
+  }, [sleepingRows]);
+
+  const wakingRowIdsRef = useRef(new Set<string>());
+  const seenRunningRef = useRef(new Set<string>());
+  const [sleepRunGraceOver, setSleepRunGraceOver] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSleepRunGraceOver(true), SLEEP_RUN_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  // Chats whose sleep is over: shown as news (unread, top of the list) and their sleep cleared.
+  useEffect(() => {
+    for (const [id, running] of Object.entries(runningByThreadId)) {
+      if (running) seenRunningRef.current.add(id);
+    }
+    const arrived: SidebarItem[] = [];
+    const resumed: SidebarItem[] = [];
+    for (const item of allChatItems) {
+      if (wakingRowIdsRef.current.has(item.id)) continue;
+      const ids = getSidebarItemThreadIds(item);
+      const running = ids.some((id) => runningByThreadId[id]);
+      if (item.wokeAt) {
+        arrived.push(item);
+      } else if (item.sleepEvent === "run") {
+        // Not running is only "finished" for a chat seen running, or once a run would have shown.
+        if (!running && (sleepRunGraceOver || ids.some((id) => seenRunningRef.current.has(id)))) {
+          arrived.push(item);
+        }
+      } else if (item.sleepUntil && running && item.id === activeThreadId) {
+        // Sent a message in a sleeping chat: it is in use again.
+        resumed.push(item);
+      }
+    }
+    const waking = [...arrived, ...resumed];
+    if (waking.length === 0) return;
+    for (const item of waking) wakingRowIdsRef.current.add(item.id);
+    const rows: Record<string, string> = {};
+    const unread: string[] = [];
+    for (const item of arrived) {
+      if (item.id === activeThreadId) continue;
+      for (const id of getSidebarItemThreadIds(item)) {
+        rows[id] = item.id;
+        unread.push(id);
+      }
+    }
+    markThreadsUnread(unread, rows);
+    const settle = () => {
+      // Held past the refresh that follows, so the rows still on screen are not woken twice.
+      setTimeout(() => {
+        for (const item of waking) wakingRowIdsRef.current.delete(item.id);
+      }, 5_000);
+    };
+    void Promise.all([
+      arrived.length ? wakeChatItems(arrived, { arrivedAt: Date.now() }) : null,
+      resumed.length ? wakeChatItems(resumed) : null,
+    ])
+      .catch(() => undefined)
+      .finally(settle);
+  }, [allChatItems, runningByThreadId, sleepRunGraceOver, activeThreadId, markThreadsUnread]);
+
   const activeJobId = useTrainingRuntimeStore((s) => s.jobId);
   const currentRunViewActive = useTrainingRuntimeStore((s) => s.currentRunViewActive);
   const selectedHistoryRunId = useTrainingRuntimeStore((s) => s.selectedHistoryRunId);
@@ -3754,6 +3859,97 @@ export function AppSidebar() {
         description: err instanceof Error ? err.message : undefined,
       });
     }
+  }
+
+  async function wakeChats(items: SidebarItem[]) {
+    try {
+      await wakeChatItems(items);
+    } catch (err) {
+      toast.error(translate("shell.sleep.failedToWake"), {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+  }
+
+  async function sleepChats(items: SidebarItem[], target: ChatSleepTarget) {
+    const active = items.find((item) => item.id === activeThreadId);
+    try {
+      await sleepChatItems(items, target, activeThreadId, (view) => {
+        navigate({
+          to: "/chat",
+          search: active?.projectId
+            ? { project: active.projectId }
+            : { new: view.newThreadNonce },
+        });
+      });
+      clearSelection();
+      toast(
+        "until" in target
+          ? translate("shell.sleep.toastUntil", {
+              time: formatWakeTime(target.until, Date.now(), locale),
+            })
+          : translate("shell.sleep.toastUntilFinished"),
+        {
+          action: {
+            label: translate("shell.sleep.undo"),
+            onClick: () => void wakeChats(items),
+          },
+        },
+      );
+    } catch (err) {
+      toast.error(translate("shell.sleep.failedToSleep"), {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+  }
+
+  /** Sleep and its moments, for one row or the selection. Named moments, with the time each
+   *  resolves to beside it. */
+  function renderSleepSubmenu(P: RowMenuParts, items: SidebarItem[]) {
+    if (!sleepSupported || items.length === 0) return null;
+    const now = Date.now();
+    const generating =
+      items.length === 1 &&
+      getSidebarItemThreadIds(items[0]).some((id) => Boolean(runningByThreadId[id]));
+    return (
+      <P.Sub>
+        <P.SubTrigger>
+          <HugeiconsIcon icon={Moon02Icon} strokeWidth={1.75} className="size-icon" />
+          <span>{t("shell.sleep.sleep")}</span>
+        </P.SubTrigger>
+        <P.SubContent
+          {...sidebarSubmenuOffsets}
+          className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-64"
+        >
+          {sleepPresets(new Date(now)).map((preset) => (
+            <P.Item
+              key={preset.id}
+              onSelect={() => void sleepChats(items, { until: preset.at })}
+            >
+              <span className="truncate tabular-nums">
+                {t(`shell.sleep.${preset.id}` as TranslationKey)}
+                <span className="text-muted-foreground">
+                  {" · "}
+                  {formatWakeTime(preset.at, now, locale)}
+                </span>
+              </span>
+            </P.Item>
+          ))}
+          {generating && (
+            <>
+              <P.Separator />
+              <P.Item onSelect={() => void sleepChats(items, { event: "run" })}>
+                <span>{t("shell.sleep.whenFinished")}</span>
+              </P.Item>
+            </>
+          )}
+          <P.Separator />
+          <P.Item onSelect={() => setSleepDialogItems(items)}>
+            <span>{t("shell.sleep.custom")}</span>
+          </P.Item>
+        </P.SubContent>
+      </P.Sub>
+    );
   }
 
   async function forkChatFromRow(item: SidebarItem) {
@@ -5292,6 +5488,7 @@ export function AppSidebar() {
           "chat",
           selectedChatItems.map((selected) => selected.id),
         )}
+        {renderSleepSubmenu(CONTEXT_ROW_MENU, selectedChatItems)}
         <ContextMenuItem onSelect={() => void archiveSelected()}>
           <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-icon" />
           <span>{t("shell.selection.archiveChats")}</span>
@@ -5431,6 +5628,7 @@ export function AppSidebar() {
                 })}
               </P.SubContent>
             </P.Sub>
+            {renderSleepSubmenu(P, [item])}
             <P.Separator />
             <P.Item onSelect={() => void handleArchiveThread(item)}>
               <HugeiconsIcon icon={ArchiveIcon} strokeWidth={1.75} className="size-icon" />
@@ -6646,6 +6844,77 @@ export function AppSidebar() {
             </SidebarGroup>
           </Collapsible>
         )}
+
+        {/* Sleeping chats stay one click away, under the lists they left. Closed by default:
+            the point of sleeping a chat is not to see it. */}
+        {!isStudioRoute && !showTrainingRecents && sleepingRows.length > 0 && (
+          <Collapsible open={sleepingOpen} onOpenChange={setSleepingOpen} asChild>
+            <SidebarGroup className="group/sb-section group-data-[collapsible=icon]:hidden px-0 py-0">
+              <SidebarGroupLabel className={cn("sidebar-sticky-label sidebar-sticky-label-following", headerInset, scrolled && "is-scrolled")} asChild>
+                <CollapsibleTrigger
+                  data-testid="sleeping-chats-toggle"
+                  aria-label={t("shell.sleep.sleepingCount", { count: sleepingRows.length })}
+                  className="cursor-pointer flex w-full items-center gap-1 group/sb-collap"
+                >
+                  {t("shell.sleep.sleeping")}
+                  <span aria-hidden className="tabular-nums opacity-70">
+                    {sleepingRows.length}
+                  </span>
+                  <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5 opacity-0 transition-[transform,opacity] duration-200 group-hover/sb-section:opacity-100 group-hover/sb-collap:opacity-100 group-focus-visible/sb-collap:opacity-100 data-[state=open]:rotate-0 [[data-state=closed]_&]:rotate-[-90deg] [[data-state=closed]_&]:opacity-100" />
+                </CollapsibleTrigger>
+              </SidebarGroupLabel>
+              <CollapsibleContent>
+                <SidebarGroupContent className={unrailedRowPadding}>
+                  <SidebarMenu>
+                    {sleepingRows.map((item) => (
+                      <SidebarMenuItem key={item.id} className="group/recent-item relative">
+                        <SidebarMenuButton
+                          data-testid="sleeping-thread"
+                          data-thread-id={item.id}
+                          isActive={activeThreadId === item.id}
+                          // pr-9 holds the Wake button's room, hovered or not, so the time never sits under it.
+                          className="sidebar-nav-btn h-[calc(30px*var(--ui-space-scale,1))] cursor-pointer rounded-full py-0 pl-3 pr-9 text-ui-14p5 leading-ui-19 tracking-nav font-medium"
+                          onClick={() => openChatItem(item)}
+                        >
+                          <span className="truncate">{item.title}</span>
+                          <span className="ms-auto shrink-0 ps-2 text-xs font-normal tabular-nums text-muted-foreground">
+                            {item.sleepUntil
+                              ? formatWakeTime(item.sleepUntil, Date.now(), locale)
+                              : t("shell.sleep.untilFinished")}
+                          </span>
+                        </SidebarMenuButton>
+                        <button
+                          type="button"
+                          data-testid="wake-thread"
+                          title={t("shell.sleep.wake")}
+                          aria-label={t("shell.sleep.wakeChat", { title: item.title })}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void wakeChats([item]);
+                          }}
+                          className="sidebar-row-action sidebar-touch-reveal group-hover/recent-item:opacity-100 group-hover/recent-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
+                        >
+                          <span className="sidebar-row-action-glyph">
+                            <HugeiconsIcon icon={Sun03Icon} strokeWidth={1.75} className="size-icon" />
+                          </span>
+                        </button>
+                      </SidebarMenuItem>
+                    ))}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </CollapsibleContent>
+            </SidebarGroup>
+          </Collapsible>
+        )}
+        <SleepUntilDialog
+          open={sleepDialogItems !== null}
+          onOpenChange={(open) => {
+            if (!open) setSleepDialogItems(null);
+          }}
+          onConfirm={(until) => {
+            if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
+          }}
+        />
 
         {showTrainingRecents && (
           <Collapsible open={runsOpen} onOpenChange={setRunsOpen} asChild>
