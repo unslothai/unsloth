@@ -3420,9 +3420,11 @@ export function ChatPage({
   // Opening a chat that adopts its connected model keeps its restored pills, not fresh-pick defaults.
   const adoptedExternalCheckpointRef = useRef<string | null>(null);
   // Only a fresh pick takes model defaults; reloads and provider refreshes keep the chat's own values.
-  const pickedExternalCheckpointRef = useRef<{ checkpoint: string; threadId: string | null } | null>(
-    null,
-  );
+  const pickedExternalCheckpointRef = useRef<{
+    checkpoint: string;
+    threadId: string | null;
+    applied: boolean;
+  } | null>(null);
   useEffect(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     // Consumed only by its own checkpoint: an adoption can land before this effect runs for the previous one.
@@ -3435,6 +3437,9 @@ export function ChatPage({
       pick.checkpoint === inferenceCheckpoint &&
       pick.threadId === useChatRuntimeStore.getState().activeThreadId;
     if (pick !== null && !picked) pickedExternalCheckpointRef.current = null;
+    // After the pick's own run, a later rerun keeps what the user set since (Preserve thinking).
+    const pickRerun = picked && pick.applied;
+    if (picked) pick.applied = true;
     const keepsChatValues = adopted || !picked;
     if (!selection) return;
     const provider = externalProvidersForChat.find(
@@ -3554,7 +3559,9 @@ export function ChatPage({
       : false;
     const adoptedPreserveThinking = keepsChatValues
       ? threadScopedOverride("preserveThinking")
-      : undefined;
+      : pickRerun
+        ? state.preserveThinking
+        : undefined;
     useChatRuntimeStore.setState({
       supportsReasoning: reasoningCaps.supportsReasoning,
       reasoningAlwaysOn: reasoningCaps.reasoningAlwaysOn,
@@ -4435,7 +4442,7 @@ export function ChatPage({
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
         pickedExternalCheckpointRef.current =
           !meta?.adoptOnly && store.params.checkpoint !== value
-            ? { checkpoint: value, threadId: store.activeThreadId }
+            ? { checkpoint: value, threadId: store.activeThreadId, applied: false }
             : null;
         const adoptedThinking = meta?.adoptOnly
           ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)

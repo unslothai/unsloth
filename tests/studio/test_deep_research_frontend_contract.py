@@ -284,7 +284,8 @@ def test_research_presentation_is_integrated() -> None:
         "setDeepResearchEnabled: (deepResearchEnabled, options) =>", 1
     )[1].split("setResearchWebsitePolicy:", 1)[0]
     assert re.search(
-        r"const\s+permissionMode\s*=\s*threadScopedOverride\(\s*[\"']permissionMode[\"']\s*\)"
+        r"const\s+permissionMode\s*=\s*(?:state\.chatFullAccessPreviousMode\s*\?\?\s*)?"
+        r"threadScopedOverride\(\s*[\"']permissionMode[\"']\s*\)"
         r"\s*\?\?\s*loadPermissionMode\(\)",
         deep_research_update,
     ), (

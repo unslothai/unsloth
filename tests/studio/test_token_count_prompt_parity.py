@@ -67,6 +67,11 @@ def _extras_builder() -> str:
         ),
         slice_between(
             read(ADAPTER),
+            "function perChatSkillsRequestFields(",
+            "\nfunction messageText(",
+        ),
+        slice_between(
+            read(ADAPTER),
             "function resolveAutoInject(",
             "\ninterface ServerUsage {",
         ),

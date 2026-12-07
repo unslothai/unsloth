@@ -427,3 +427,22 @@ test("a skills edit held for a chat whose pairing is abandoned does not reach Ne
   assert.equal(app.state().skillsOn, app.sw.useSkillsSwitchStore.getState().globalOn);
   assert.deepEqual(app.state().skillOverrides, {});
 });
+
+test("reopening a chat waits for its held skill toggle to land before reading the row", async () => {
+  storageData.clear();
+  storageData.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  threadRows.reset();
+  skillsServer.reset(BASE_DISK_SKILLS);
+  threadRows.rows.set("pairing-reopen", { skillsOn: true, skillOverrides: { beta: false } });
+
+  const app = await boot("pairing-reopen");
+  app.state().setActiveThreadId("pairing-reopen");
+  app.state().applyThreadScopedSettings(null, null);
+  app.runtime.beginThreadScopedPairing("pairing-reopen");
+  await app.skillsApi.setSkillEnabled("alpha", false);
+
+  app.state().setActiveThreadId("other-chat");
+  void app.runtime.commitHeldThreadScopedEditsToTheirThread();
+  await app.runtime.awaitThreadScopedSettingsWrite("pairing-reopen");
+  assert.deepEqual(threadRows.rows.get("pairing-reopen")?.skillOverrides, { beta: false, alpha: false });
+});

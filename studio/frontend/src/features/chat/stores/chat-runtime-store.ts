@@ -2361,27 +2361,15 @@ export function commitHeldThreadScopedEditsToTheirThread(
     sendThreadScopedSettingsBeacon(threadId, changes, true);
     return Promise.resolve();
   }
-  if (!mergeSkillEntries) {
-    // Returned, not fire-and-forget: forking copies settings_json server side.
-    return mergeThreadScopedSettingsIntoRow(threadId, changes);
-  }
-  return (async () => {
-    const { getStoredChatThread } = await import("../utils/chat-history-storage");
-    let stored: { skillOverrides?: unknown } | undefined;
-    try {
-      stored = (await getStoredChatThread(threadId))?.settings as typeof stored;
-    } catch {
-      // Unreadable row: dropping the toggle beats overwriting the map with it.
-      const { skillOverrides: _unmerged, ...rest } = changes;
-      await mergeThreadScopedSettingsIntoRow(threadId, rest);
-      return;
-    }
-    const base = sanitizeThreadScopedSettings({ skillOverrides: stored?.skillOverrides }).skillOverrides;
-    await mergeThreadScopedSettingsIntoRow(threadId, {
-      ...changes,
-      skillOverrides: { ...base, ...skillOp.entries },
-    });
-  })();
+  // Returned, not fire-and-forget: forking copies settings_json server side.
+  // Never superseded with entries: a later write would send them unmerged, as the whole map.
+  return mergeThreadScopedSettingsIntoRow(
+    threadId,
+    changes,
+    !mergeSkillEntries,
+    undefined,
+    mergeSkillEntries ? skillOp.entries : undefined,
+  );
 }
 
 /** Restore installation values over a left chat's edits, or the next chat inherits them. */
@@ -2472,6 +2460,7 @@ async function mergeThreadScopedSettingsIntoRow(
   changes: ThreadScopedSettings,
   supersede = true,
   defaults?: ThreadScopedSettings,
+  skillEntries?: Record<string, boolean>,
 ): Promise<void> {
   const fields = stageThreadFields(threadId, changes);
   const settingsSeq = nextThreadSettingsSeq();
@@ -2485,12 +2474,26 @@ async function mergeThreadScopedSettingsIntoRow(
       if (ticket !== null && (threadSettingsWriteTickets.get(threadId) ?? ticket) !== ticket) {
         return;
       }
+      const storage = await import("../utils/chat-history-storage");
+      // Single-skill toggles are entries: merged onto the row read inside this chain, after earlier writes.
+      const skillEntry = skillEntries ? fields.get("skillOverrides") : undefined;
+      if (skillEntry) {
+        try {
+          const stored = (await storage.getStoredChatThread(threadId))?.settings as
+            | { skillOverrides?: unknown }
+            | undefined;
+          const base = sanitizeThreadScopedSettings({ skillOverrides: stored?.skillOverrides })
+            .skillOverrides;
+          skillEntry.value = { ...base, ...skillEntries };
+        } catch {
+          // Unreadable row: dropping the toggle beats overwriting the map with it.
+          fields.delete("skillOverrides");
+        }
+      }
       const sending = unsettledThreadFields(fields);
       if (!sending.size) return;
       try {
-        const { updateStoredChatThread } = await import(
-          "../utils/chat-history-storage"
-        );
+        const { updateStoredChatThread } = storage;
         await updateStoredChatThread(threadId, {
           settingsPatch: threadFieldsPayload(sending),
           ...(defaults ? { settingsDefaults: defaults } : {}),
