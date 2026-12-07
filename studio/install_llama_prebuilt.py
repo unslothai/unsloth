@@ -3106,25 +3106,26 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             if not _targets:
                 continue
             _target = _pick_rocm_gfx_target(_result.stdout, rocr_filtered = _cmd[0] == "rocminfo")
-            # amd-smi ignores ROCr/HIP masks and has its own order: under an all-hiding mask, or
-            # unlike adapters behind any mask, leave the arch unset. HIP reads CUDA_VISIBLE_DEVICES
-            # only when HIP_VISIBLE_DEVICES is unset.
-            _hip_var = (
-                "HIP_VISIBLE_DEVICES"
-                if "HIP_VISIBLE_DEVICES" in os.environ
-                else "CUDA_VISIBLE_DEVICES"
-            )
-            _masks = [
-                os.environ[_v].strip()
-                for _v in ("ROCR_VISIBLE_DEVICES", _hip_var)
-                if _v in os.environ
-            ]
-            if (
-                _cmd[0] == "amd-smi"
-                and _masks
-                and (len(set(_targets)) > 1 or any(_m in ("", "-1") for _m in _masks))
-            ):
-                _target = None
+            # amd-smi ignores ROCr/HIP masks and has its own order: keep its arch only when the
+            # pick cannot depend on that order and no mask hides every GPU. HIP reads
+            # CUDA_VISIBLE_DEVICES only when HIP_VISIBLE_DEVICES is unset.
+            if _cmd[0] == "amd-smi":
+                _hip_var = (
+                    "HIP_VISIBLE_DEVICES"
+                    if "HIP_VISIBLE_DEVICES" in os.environ
+                    else "CUDA_VISIBLE_DEVICES"
+                )
+                _masks = [
+                    os.environ[_v].strip()
+                    for _v in ("ROCR_VISIBLE_DEVICES", _hip_var)
+                    if _v in os.environ
+                ]
+                _discrete = {
+                    _t for _t in _targets if _t not in SHADOWING_INTEGRATED_GFX and _t != "gfx906"
+                }
+                _order_free = len(set(_targets)) == 1 or (not _masks and len(_discrete) == 1)
+                if not _order_free or any(_m in ("", "-1") for _m in _masks):
+                    _target = None
             rocm_gfx_targets = _targets
             rocm_gfx_target = _target
             break

@@ -179,3 +179,14 @@ def test_a_hip_mask_shadows_an_all_hiding_cuda_mask():
         env = {"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "0"},
     )
     assert host.rocm_gfx_target == "gfx1201"
+
+
+def test_unlike_discrete_amd_smi_adapters_leave_the_arch_unset():
+    two_dgpus = AMD_SMI_STATIC_ASIC.replace("gfx1036", "gfx1100")
+    host = _detect(
+        which = {"amd-smi": "/usr/bin/amd-smi"},
+        routes = {"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": two_dgpus},
+    )
+    assert host.has_rocm is True
+    assert host.rocm_gfx_target is None
+    assert host.rocm_gfx_targets == ["gfx1201", "gfx1100"]
