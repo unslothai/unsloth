@@ -15181,7 +15181,7 @@ def _estimate_gguf_required_gb(
         _forced_dflash = bool(
             (
                 _extra_args_requests_dflash(llama_extra_args, env = {})
-                or (_spec_mode == "dflash" and not _extra_args_own_spec)
+                or (_spec_mode in ("dflash", "dflash2") and not _extra_args_own_spec)
             )
             and not _extras_own_drafter
             and not _draft_pinned_to_cpu
@@ -15226,8 +15226,14 @@ def _estimate_gguf_required_gb(
         _dflash_capable = True
         if _forced_dflash or _auto_dflash:
             try:
+                # A forced dflash2 needs --spec-type draft-dflash2; extras and Auto use draft-dflash.
+                _dflash_cap_key = (
+                    "supports_dflash2"
+                    if _spec_mode == "dflash2" and not _extra_args_own_spec
+                    else "supports_dflash"
+                )
                 _dflash_capable = bool(
-                    LlamaCppBackend.probe_server_capabilities().get("supports_dflash")
+                    LlamaCppBackend.probe_server_capabilities().get(_dflash_cap_key)
                 )
             except Exception:
                 pass

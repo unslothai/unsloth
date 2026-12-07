@@ -3731,7 +3731,7 @@ async def get_kv_cache_estimate(
 
             # DSpark/DFlash drafters aren't priced here (~11 GB possible); flag as unpriced instead.
             _spec_mode = (speculative_type or "").lower()
-            spec_unpriced = _spec_mode in ("dspark", "dflash")
+            spec_unpriced = _spec_mode in ("dspark", "dflash", "dflash2")
             # Auto promotes to DSpark/DFlash when shipped and supported, so flag it too.
             if not spec_unpriced and _spec_mode == "auto":
                 try:

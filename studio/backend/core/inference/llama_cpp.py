@@ -933,9 +933,24 @@ _UNRECOVERABLE_LOCAL_ERRNOS = frozenset(
 _SPEC_KIND_CAPABILITY: dict[str, str] = {
     "dspark": "supports_dspark",
     "dflash": "supports_dflash",
+    "dflash2": "supports_dflash2",
     "eagle3": "supports_eagle3",
     "mtp": "supports_mtp",
 }
+
+# DFlash2 reuses the DFlash sidecar (a root dflash-*.gguf); only the llama.cpp spec type differs.
+_DFLASH_SPEC_MODES = ("dflash", "dflash2")
+_DFLASH_SPEC_TYPES = frozenset({"draft-dflash", "draft-dflash2"})
+
+
+def _dflash_spec_type(mode: Optional[str]) -> str:
+    """llama.cpp --spec-type for a DFlash-family mode."""
+    return "draft-dflash2" if mode == "dflash2" else "draft-dflash"
+
+
+def _dflash_capability(mode: Optional[str]) -> str:
+    """Probe key gating a DFlash-family mode."""
+    return _SPEC_KIND_CAPABILITY["dflash2" if mode == "dflash2" else "dflash"]
 
 
 # llama.h: #define LLAMA_DEFAULT_SEED 0xFFFFFFFF
@@ -3514,7 +3529,12 @@ _DRAFTER_KINDS = _gguf_names.DRAFTER_KINDS
 _DRAFTER_DIR_KINDS = _gguf_names.DRAFTER_DIR_KINDS
 
 # Human label per resolved spec mode, for launch logging and the UI notice.
-_DRAFTER_DISPLAY_LABELS = {"dspark": "DSpark", "dflash": "DFlash", "eagle3": "EAGLE-3"}
+_DRAFTER_DISPLAY_LABELS = {
+    "dspark": "DSpark",
+    "dflash": "DFlash",
+    "dflash2": "DFlash2",
+    "eagle3": "EAGLE-3",
+}
 
 
 def _drafter_path_kind(path: str) -> Optional[str]:
@@ -6473,7 +6493,7 @@ def _child_spec_env(
 
 # Spec types giving the target context recurrent-state rollback snapshots; both MTP spellings are listed since builds advertise either name.
 _TARGET_ROLLBACK_SPEC_TYPES = frozenset(
-    {"mtp", "draft-mtp", "draft-eagle3", "draft-dflash", "draft-dspark"}
+    {"mtp", "draft-mtp", "draft-eagle3", "draft-dspark"} | _DFLASH_SPEC_TYPES
 )
 
 
@@ -6629,8 +6649,8 @@ def _dflash_drafter_breaks_on_images(
 def _extra_args_requests_dflash(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """True if DFlash lands in llama.cpp's accumulated spec-type vector."""
-    return "draft-dflash" in _accumulated_spec_types(extra_args, env)
+    """True if DFlash or DFlash2 lands in llama.cpp's accumulated spec-type vector."""
+    return bool(_accumulated_spec_types(extra_args, env) & _DFLASH_SPEC_TYPES)
 
 
 def _paravirtual_metal_allowed() -> bool:
@@ -7229,7 +7249,7 @@ def _extra_args_requests_separate_draft(
     """Non-MTP draft modes load a separate model; accumulated, as an inherited one cannot be cleared."""
     return bool(
         _accumulated_spec_types(extra_args, env)
-        & {"draft-simple", "draft-eagle3", "draft-dspark", "draft-dflash"}
+        & ({"draft-simple", "draft-eagle3", "draft-dspark"} | _DFLASH_SPEC_TYPES)
     )
 
 
@@ -9181,6 +9201,7 @@ _CANONICAL_SPEC_MODES = {
     "dspark",
     "eagle3",
     "dflash",
+    "dflash2",
     "ngram",
     "mtp+ngram",
     "off",
@@ -9191,6 +9212,7 @@ _LEGACY_SPEC_MODE_MAP = {
     "draft-mtp": "mtp",
     "draft-dspark": "dspark",
     "draft-dflash": "dflash",
+    "draft-dflash2": "dflash2",
     "draft-eagle3": "eagle3",
     "ngram-mod": "ngram",
     "none": "off",
@@ -11739,21 +11761,22 @@ class LlamaCppBackend:
             and self._spec_fallback_reason == "drafter_not_found"
             # The fetch did find it and the load dropped it; refetching finds it again.
             and self._mtp_draft_suppressed_path is None
-            and speculative_type in ("auto", "mtp", "mtp+ngram", "dspark", "dflash")
+            and speculative_type in ("auto", "mtp", "mtp+ngram", "dspark", *_DFLASH_SPEC_MODES)
             and not (self._spec_drafter_kind == "dspark" and self._dspark_sidecar_absent)
             # DFlash uses _dflash_retry_needed; this arm would relaunch forever on permanent errors.
-            and self._spec_drafter_kind != "dflash"
+            and self._spec_drafter_kind not in _DFLASH_SPEC_MODES
             and not spec_owned_by_extra_args
         ):
             return False
         # Stand-down asks the user to update llama.cpp; the identical request must reload once repaired.
         if (
-            speculative_type in ("auto", "mtp", "mtp+ngram", "dspark", "dflash", "ngram")
+            speculative_type
+            in ("auto", "mtp", "mtp+ngram", "dspark", *_DFLASH_SPEC_MODES, "ngram")
             and self.spec_binary_fallback_can_retry()
         ):
             return False
         # Under Auto a failed fetch records no fallback reason, so the branch above cannot see it.
-        if self._dflash_retry_needed and speculative_type in ("auto", "dflash"):
+        if self._dflash_retry_needed and speculative_type in ("auto", *_DFLASH_SPEC_MODES):
             return False
         # Reload once after a degraded probe starts answering, else Apply dedupes forever.
         if (
@@ -11768,7 +11791,7 @@ class LlamaCppBackend:
             # MTP-free recovery keeps the user's prior value in intent; only a changed value should retry MTP.
             compared_draft_n_max = self._last_load_intent.spec_draft_n_max
         draft_depth_matters = (
-            self._speculative_type in ("draft-mtp", "draft-dspark", "draft-dflash")
+            self._speculative_type in ("draft-mtp", "draft-dspark", *_DFLASH_SPEC_TYPES)
             # Auto's Hybrid Mamba partial-offload stand-down engaged nothing, so the types above
             # miss it; the depth priced the rollback copies, so changing it can re-enable MTP.
             or self._spec_fallback_reason in ("runtime_error", "mtp_partial_offload")
@@ -11789,7 +11812,7 @@ class LlamaCppBackend:
             "mtp",
             "mtp+ngram",
             "dspark",
-            "dflash",
+            *_DFLASH_SPEC_MODES,
         ):
             try:
                 # Auto dspark or dflash counts as such; key off _spec_drafter_kind (survives fallback), not _speculative_type, or every Apply reloads a healthy server.
@@ -11800,7 +11823,7 @@ class LlamaCppBackend:
                         or self._spec_drafter_kind == "dspark"
                     )
                 )
-                _compare_dflash = speculative_type == "dflash" or (
+                _compare_dflash = speculative_type in _DFLASH_SPEC_MODES or (
                     speculative_type == "auto"
                     and (
                         self._speculative_type == "draft-dflash"
@@ -12206,7 +12229,7 @@ class LlamaCppBackend:
 
     @property
     def spec_drafter_kind(self) -> Optional[str]:
-        """Resolved drafter kind (mtp, dspark, dflash), even when Auto chose it; unlike requested_spec_mode (stays auto) or speculative_type (default after fallback)."""
+        """Resolved drafter kind (mtp, dspark, dflash, dflash2), even when Auto chose it; unlike requested_spec_mode (stays auto) or speculative_type (default after fallback)."""
         return self._spec_drafter_kind
 
     @property
@@ -12554,6 +12577,7 @@ class LlamaCppBackend:
                 "supports_mtp": False,
                 "supports_dspark": False,
                 "supports_dflash": False,
+                "supports_dflash2": False,
                 "supports_eagle3": False,
                 "mtp_probe_inconclusive": True,
                 "ngram_mod_flavor": None,
@@ -12635,6 +12659,7 @@ class LlamaCppBackend:
         mtp_token: Optional[str] = None
         supports_dspark = False
         supports_dflash = False
+        supports_dflash2 = False
         supports_eagle3 = False
         ngram_mod_flavor: Optional[str] = None
         spec_draft_n_max_flag: Optional[str] = None
@@ -12798,6 +12823,13 @@ class LlamaCppBackend:
             supports_dflash = bool(
                 re.search(
                     r"(?<![a-z0-9_-])draft-dflash(?![a-z0-9_-])",
+                    spec_help.lower(),
+                )
+            )
+            # Its own token, not a draft-dflash suffix: the boundary above already rejects draft-dflash2.
+            supports_dflash2 = bool(
+                re.search(
+                    r"(?<![a-z0-9_-])draft-dflash2(?![a-z0-9_-])",
                     spec_help.lower(),
                 )
             )
@@ -12986,6 +13018,7 @@ class LlamaCppBackend:
             "supports_mtp": supports_mtp,
             "supports_dspark": bool(supports_dspark and saw_spec_type and probe_ok),
             "supports_dflash": bool(supports_dflash and saw_spec_type and probe_ok),
+            "supports_dflash2": bool(supports_dflash2 and saw_spec_type and probe_ok),
             "supports_eagle3": bool(supports_eagle3 and saw_spec_type and probe_ok),
             "mtp_probe_inconclusive": mtp_probe_inconclusive,
             "ngram_mod_flavor": ngram_mod_flavor,
@@ -29022,10 +29055,10 @@ class LlamaCppBackend:
                                 caps_probe = _launch_caps,
                             )
                         # Auto fetch stands down once DSpark resolves (it wins the promotion), using the same
-                        # capability-aware 'resolved'. An explicit 'dflash' still fetches.
+                        # capability-aware 'resolved'. An explicit 'dflash' or 'dflash2' still fetches.
                         if (
                             not dflash_draft_path
-                            and _spec_canon in ("auto", "dflash")
+                            and _spec_canon in ("auto", *_DFLASH_SPEC_MODES)
                             and not _auto_dflash_blocked_by_tensor()
                             and not self._dspark_wins_auto(
                                 binary = binary,
@@ -29172,7 +29205,7 @@ class LlamaCppBackend:
                 except Exception as exc:
                     logger.debug("DFlash capability probe failed during Auto: %s", exc)
             elif (
-                _spec_canon == "dflash"
+                _spec_canon in _DFLASH_SPEC_MODES
                 and not _extra_args_set_spec_type(extra_args)
                 and _dflash_breaks_on_images()
             ):
@@ -29186,7 +29219,7 @@ class LlamaCppBackend:
             # From here mtp_draft_path is whichever drafter launches; _spec_canon says which.
             if _spec_canon == "dspark":
                 mtp_draft_path = dspark_draft_path
-            elif _spec_canon == "dflash":
+            elif _spec_canon in _DFLASH_SPEC_MODES:
                 mtp_draft_path = dflash_draft_path
 
             # Read GGUF metadata (context_length, chat_template); header-only.
@@ -29195,7 +29228,7 @@ class LlamaCppBackend:
             if (
                 self._nextn_predict_layers
                 and mtp_draft_path
-                and _spec_canon not in ("dspark", "dflash")
+                and _spec_canon not in ("dspark", *_DFLASH_SPEC_MODES)
             ):
                 # A root mtp-*.gguf may mirror the embedded head; -md would replace it.
                 logger.info("Main GGUF contains an embedded MTP head; ignoring separate drafter.")
@@ -29204,7 +29237,7 @@ class LlamaCppBackend:
             # Drop before the fit prices it, but not when extras name their own drafter (last-wins).
             if (
                 mtp_draft_path
-                and _spec_canon not in ("dspark", "dflash")
+                and _spec_canon not in ("dspark", *_DFLASH_SPEC_MODES)
                 and not _extra_args_mtp_draft_path(extra_args, env = _child_spec_env(extra_args))
                 and not _mtp_drafter_loads_standalone(mtp_draft_path)
             ):
@@ -29877,7 +29910,7 @@ class LlamaCppBackend:
                             or (self._binary_key(binary), model_identifier)
                             in LlamaCppBackend._auto_tensor_split_failed
                             # DFlash2 aborts under tensor (ggml-org/llama.cpp#27819); keep its drafter.
-                            or _spec_canon == "dflash"
+                            or _spec_canon in _DFLASH_SPEC_MODES
                             or bool(dflash_draft_path and _extra_args_set_spec_type(extra_args))
                         ),
                         smi_rows = nvidia_smi_rows,
@@ -30289,6 +30322,7 @@ class LlamaCppBackend:
                             _sidecar_cap = {
                                 "dspark": "supports_dspark",
                                 "dflash": "supports_dflash",
+                                "dflash2": "supports_dflash2",
                             }.get(_mtp_effective)
                             _mtp_binary_ok = bool(
                                 _fit_caps.get(_sidecar_cap)
@@ -30302,7 +30336,7 @@ class LlamaCppBackend:
                         not _extra_args_set_spec_type(extra_args)
                         and _mtp_model_for_fit
                         and (
-                            _mtp_effective in ("mtp", "mtp+ngram", "dspark", "dflash")
+                            _mtp_effective in ("mtp", "mtp+ngram", "dspark", *_DFLASH_SPEC_MODES)
                             or (_mtp_effective == "auto" and not _mtp_sub_3b_for_fit)
                         )
                         and (
@@ -30318,7 +30352,10 @@ class LlamaCppBackend:
                     # The duplicated target-KV copy is MTP-only; separate drafters keep no such copy.
                     _engaged_is_mtp = bool(
                         _user_mtp_via_extras
-                        or (_auto_studio_mtp and _mtp_effective not in ("dspark", "dflash"))
+                        or (
+                            _auto_studio_mtp
+                            and _mtp_effective not in ("dspark", *_DFLASH_SPEC_MODES)
+                        )
                     )
                     # No draft-mtp: the embedded head never loads, so its blocks leave the fit.
                     if not _engaged_is_mtp and not _draft_file_may_infer_mtp(extra_args):
@@ -34412,15 +34449,18 @@ class LlamaCppBackend:
                     # cannot measure the draft
                     # (common/fit.cpp "fitting without it"); carry the planner's reserve in the
                     # child's --fit-target.
+                    # DFlash2 runs the same sidecar, so it is reserved as dflash.
                     _sidecar_kind_for_fit = (
-                        _mtp_effective if _mtp_effective in ("dspark", "dflash") else None
+                        "dflash"
+                        if _mtp_effective in _DFLASH_SPEC_MODES
+                        else (_mtp_effective if _mtp_effective == "dspark" else None)
                     )
                     if _extra_args_set_spec_type(extra_args):
                         _child_spec_types = _accumulated_spec_types(extra_args, env = _spec_env)
                         _sidecar_kind_for_fit = (
                             "dspark"
                             if "draft-dspark" in _child_spec_types
-                            else ("dflash" if "draft-dflash" in _child_spec_types else None)
+                            else ("dflash" if _child_spec_types & _DFLASH_SPEC_TYPES else None)
                         )
                     _fit_device_count = _sidecar_planned_device_count()
                     _draft_on_target_device = _draft_on_target_device_now()
@@ -36535,11 +36575,15 @@ class LlamaCppBackend:
                     gpus = bool(_detected_gpus),
                     binary = binary,
                     mtp_draft_path = (
-                        None if _spec_canon in ("dspark", "dflash") else launch_mtp_draft_path
+                        None
+                        if _spec_canon in ("dspark", *_DFLASH_SPEC_MODES)
+                        else launch_mtp_draft_path
                     ),
                     dspark_draft_path = (launch_mtp_draft_path if _spec_canon == "dspark" else None),
                     dspark_fit_sized = _sidecar_fit_sized,
-                    dflash_draft_path = (launch_mtp_draft_path if _spec_canon == "dflash" else None),
+                    dflash_draft_path = (
+                        launch_mtp_draft_path if _spec_canon in _DFLASH_SPEC_MODES else None
+                    ),
                     dflash_fit_sized = _sidecar_fit_sized,
                     # Fallback says unopenable, not missing; DSpark/DFlash skip the drop.
                     mtp_drafter_unloadable = bool(_unloadable_mtp_draft_path),
@@ -41116,6 +41160,8 @@ class LlamaCppBackend:
             _auto_mode and dspark_draft_path and caps.get("supports_dspark")
         ):
             self._spec_drafter_kind = "dspark"
+        elif canonical_mode == "dflash2":
+            self._spec_drafter_kind = "dflash2"
         elif canonical_mode == "dflash" or (
             _auto_mode and dflash_draft_path and caps.get("supports_dflash")
         ):
@@ -41204,8 +41250,8 @@ class LlamaCppBackend:
             _emit_dspark()
             return flags
 
-        def _emit_dflash() -> None:
-            """Appends --model-draft <sidecar> for draft-dflash; Auto picks it when bundled."""
+        def _emit_dflash(spec_type: str = "draft-dflash") -> None:
+            """Appends --model-draft <sidecar> for draft-dflash (or draft-dflash2); Auto picks draft-dflash when bundled."""
             if not dflash_fit_sized:
                 # Like DSpark: the sidecar ships no token_embd/output and borrows the target's, so
                 # llama.cpp cannot size it (llama-context.cpp:153-160) and skips the reserve
@@ -41224,7 +41270,7 @@ class LlamaCppBackend:
                     "--model-draft",
                     dflash_draft_path,
                     "--spec-type",
-                    "draft-dflash",
+                    spec_type,
                     str(n_max_flag),
                     str(draft_n_max),
                 ]
@@ -41232,15 +41278,19 @@ class LlamaCppBackend:
             if draft_device:
                 # Check capability first, as DSpark does: a missing sidecar is usually the binary's fault.
                 flags.extend(["--spec-draft-device", draft_device])
-            self._speculative_type = "draft-dflash"
-            logger.info("Spec decoding: draft-dflash using %s", dflash_draft_path)
+            self._speculative_type = spec_type
+            logger.info("Spec decoding: %s using %s", spec_type, dflash_draft_path)
 
-        if effective_mode == "dflash":
+        if effective_mode in _DFLASH_SPEC_MODES:
             # Separate-file drafter (Gemma) gets --model-draft path; baked-in heads (Qwen) pass none.
-            if not caps.get("supports_dflash"):
+            _dflash_type = _dflash_spec_type(effective_mode)
+            _dflash_label = _DRAFTER_DISPLAY_LABELS[effective_mode]
+            if not caps.get(_dflash_capability(effective_mode)):
                 logger.warning(
-                    "DFlash requested but llama-server lacks --spec-type "
-                    "draft-dflash; loading without speculative decoding."
+                    "%s requested but llama-server lacks --spec-type "
+                    "%s; loading without speculative decoding.",
+                    _dflash_label,
+                    _dflash_type,
                 )
                 flags.append("--spec-default")
                 self._speculative_type = "default"
@@ -41248,14 +41298,15 @@ class LlamaCppBackend:
                 return flags
             if not dflash_draft_path:
                 logger.warning(
-                    "DFlash requested but no matching dflash-*.gguf sidecar was found; "
-                    "loading without speculative decoding."
+                    "%s requested but no matching dflash-*.gguf sidecar was found; "
+                    "loading without speculative decoding.",
+                    _dflash_label,
                 )
                 flags.append("--spec-default")
                 self._speculative_type = "default"
                 self._spec_fallback_reason = "drafter_not_found"
                 return flags
-            _emit_dflash()
+            _emit_dflash(_dflash_type)
             return flags
 
         def _emit_mtp(*, chain_ngram: bool) -> bool:
@@ -45225,7 +45276,7 @@ class LlamaCppBackend:
             recovery_extras = list(getattr(intent, "extra_args", None) or ())
             # A bare --model-draft in the extras survives an Off reload (has_dft()).
             auto_sidecar = (
-                self._speculative_type in ("draft-dspark", "draft-dflash")
+                self._speculative_type in ("draft-dspark", *_DFLASH_SPEC_TYPES)
                 and _canonicalize_spec_mode(requested_mode) in (None, "auto")
                 and not _extra_args_set_spec_type(recovery_extras)
                 and not _extra_args_mtp_draft_path(
