@@ -248,9 +248,7 @@ def test_unit_scale_switches_key_the_compile_cache(monkeypatch):
 
 
 def test_comfy_quant_loads_install_the_dispatch_only_for_fp8_on_torchao():
-    # ComfyUI-format loads (single-file and hosted) build their Float8Tensor weights in load_comfy_quant_transformer,
-    # bypassing _make_quant_config and _load_prequant_checkpoint: the loader installs the dispatch, only when fp8
-    # layers run on torchao, and the hosted branch no longer installs it for every file (an int8 one included).
+    # The loader installs the dispatch only for fp8 on torchao; the hosted branch no longer installs it for int8 files.
     import ast
     import inspect
 
