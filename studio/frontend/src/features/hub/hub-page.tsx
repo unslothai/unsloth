@@ -23,6 +23,7 @@ import {
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,
   hfModelFitsDevice,
+  isServedByMlx,
   loadScopedGpu,
   requestModelConfigHandoff,
 } from "@/features/model-picker";
@@ -198,12 +199,13 @@ function matchesDiscoverFormat(
   browsing: boolean,
   diffusion: boolean,
   quantFormats: readonly string[],
+  runsMlx: boolean,
 ): boolean {
   if (format !== "recommended") {
     return matchesFormat(detectResultFormat(result), format);
   }
   if (diffusion) return matchesRecommendedDiffusion(result, quantFormats);
-  return matchesRecommendedBrowse(result, quantFormats, browsing);
+  return matchesRecommendedBrowse(result, quantFormats, browsing, runsMlx);
 }
 
 function withoutGgufTag(
@@ -444,6 +446,9 @@ export function ModelsPage() {
   // Browser reachability, not listing success, or the Downloaded tab stays stuck at "probing".
   const online = useOnlineStatus();
   const deviceType = usePlatformStore((s) => s.deviceType);
+  const servesMlx = usePlatformStore((s) =>
+    isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+  );
   const hubSearch = useSearch({ from: "/hub" });
   const urlModel = hubSearch.model ?? null;
   const preferredGgufFile = hubSearch.file ?? null;
@@ -1065,7 +1070,7 @@ export function ModelsPage() {
   // A GGUF-tagged channel query would never fetch the FP8 / NVFP4 rows Recommended admits here.
   const widenRecommendedChannel =
     effectiveDiscoverFormat === "recommended" &&
-    checkpointQuantFormats.length > 0;
+    (checkpointQuantFormats.length > 0 || servesMlx);
   const listChannel = useMemo<HfModelSearchChannel | null>(() => {
     if (!liveListChannel) return null;
     return {
@@ -1091,8 +1096,9 @@ export function ModelsPage() {
         searchBrowsing,
         isDiffusionResult(result),
         quantFormats,
+        servesMlx,
       );
-  }, [effectiveDiscoverFormat, searchBrowsing, quantFormatsKey]);
+  }, [effectiveDiscoverFormat, searchBrowsing, quantFormatsKey, servesMlx]);
 
   const {
     results,
@@ -1258,6 +1264,7 @@ export function ModelsPage() {
           !hasQuery,
           isDiffusionRow(row),
           isDiffusionRow(row) ? diffusionQuantFormats : checkpointQuantFormats,
+          servesMlx,
         ) &&
         (deferredCapabilityFilters.length === 0 ||
           deferredCapabilityFilters.some(

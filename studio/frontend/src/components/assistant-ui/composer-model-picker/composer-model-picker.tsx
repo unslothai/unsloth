@@ -2030,7 +2030,7 @@ export function ComposerModelPicker({
                 r.isGguf,
               ) &&
               supported({ ...r, quantMethod: undefined }))) &&
-          (matchesRecommendedBrowse(r, quantFormats, !hubQuery) ||
+          (matchesRecommendedBrowse(r, quantFormats, !hubQuery, servesMlx) ||
             // The browse gates still apply.
             (discoverListsCheckpoints(
               isMac,

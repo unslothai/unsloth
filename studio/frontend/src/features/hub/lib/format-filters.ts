@@ -175,6 +175,24 @@ export function matchesRecommended(
   return format !== null && checkpointQuantFormats.includes(format);
 }
 
+/** A format this host runs: GGUF, an FP8 / NVFP4 checkpoint its GPUs run natively, or MLX where it serves
+ *  MLX. An MLX upload named for its quant (UD-MLX-NVFP4) is still MLX weights, so only an MLX host runs it. */
+export function runsRecommendedFormat(
+  result: {
+    id: string;
+    isGguf: boolean;
+    quantMethod?: string;
+    tags?: readonly string[];
+    libraryName?: string | null;
+  },
+  checkpointQuantFormats: readonly string[],
+  runsMlx: boolean,
+): boolean {
+  return !result.isGguf && isMlxId(result.id, hasMlxCardTag(result))
+    ? runsMlx
+    : matchesRecommended(result, checkpointQuantFormats);
+}
+
 /** Recommended for an image / video model: also full-precision checkpoints, since diffusers repos are the main way to run them. */
 export function matchesRecommendedDiffusion(
   result: { id: string; isGguf: boolean; quantMethod?: string },

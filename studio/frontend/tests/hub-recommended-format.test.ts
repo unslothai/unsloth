@@ -10,6 +10,7 @@ import {
   matchesFormat,
   matchesRecommended,
   matchesRecommendedDiffusion,
+  runsRecommendedFormat,
 } from "../src/features/hub/lib/format-filters.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
 
@@ -91,7 +92,7 @@ test("Recommended browsing lists checkpoints only past 30 likes", async () => {
   const rule = await readSrcAsync("features/hub/lib/recommended-browse.ts");
   assert.match(
     rule,
-    /\(!browsing \|\|[\s\S]{0,240}hasRecommendedCheckpointLikes\(result\)\)\) &&\s*matchesRecommended\(result, quantFormats\)/,
+    /\(!browsing \|\|[\s\S]{0,240}\(\(runnable && ownerOf\(result\.id\)\.toLowerCase\(\) === "unsloth"\) \|\|\s*hasRecommendedCheckpointLikes\(result\)\)\)\) &&\s*runnable/,
   );
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   assert.match(
@@ -137,7 +138,7 @@ test("the likes threshold only curates Recommended, and Recommended is the defau
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   assert.match(
     page,
-    /if \(format !== "recommended"\) \{\s*return matchesFormat\(detectResultFormat\(result\), format\);\s*\}\s*if \(diffusion\) return matchesRecommendedDiffusion\(result, quantFormats\);\s*return matchesRecommendedBrowse\(result, quantFormats, browsing\);/,
+    /if \(format !== "recommended"\) \{\s*return matchesFormat\(detectResultFormat\(result\), format\);\s*\}\s*if \(diffusion\) return matchesRecommendedDiffusion\(result, quantFormats\);\s*return matchesRecommendedBrowse\(result, quantFormats, browsing, runsMlx\);/,
   );
   assert.match(
     await readSrcAsync("features/hub/lib/recommended-browse.ts"),
@@ -146,7 +147,7 @@ test("the likes threshold only curates Recommended, and Recommended is the defau
   // The search's skip test follows the formats' contents: a system poll's new array must not restart it.
   assert.match(
     page,
-    /const quantFormatsKey = checkpointQuantFormats\.join\(","\);[\s\S]{0,600}\[effectiveDiscoverFormat, searchBrowsing, quantFormatsKey\]/,
+    /const quantFormatsKey = checkpointQuantFormats\.join\(","\);[\s\S]{0,600}\[effectiveDiscoverFormat, searchBrowsing, quantFormatsKey, servesMlx\]/,
   );
   assert.match(
     page,
@@ -215,7 +216,7 @@ test("a capable Recommended channel query drops the GGUF-only tag", async () => 
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   assert.match(
     page,
-    /effectiveDiscoverFormat === "recommended" &&\s*checkpointQuantFormats\.length > 0/,
+    /effectiveDiscoverFormat === "recommended" &&\s*\(checkpointQuantFormats\.length > 0 \|\| servesMlx\)/,
   );
   assert.match(
     page,
@@ -266,4 +267,49 @@ test("an EXL3 checkpoint is recommended only where the host reports an engine fo
   assert.equal(matchesRecommended(named, ["exl3"]), true);
   assert.equal(matchesRecommended(named, ["fp8"]), false);
   assert.equal(matchesRecommended(named, []), false);
+});
+
+test("Recommended keeps a format only where the host runs it, MLX included", () => {
+  const mlx = { id: "unsloth/Qwen3.6-27B-UD-MLX-4bit", isGguf: false };
+  const cardTaggedMlx = {
+    id: "unsloth/gemma-4-E4B-it-8bit",
+    isGguf: false,
+    libraryName: "mlx",
+  };
+  assert.equal(runsRecommendedFormat(mlx, [], true), true);
+  assert.equal(runsRecommendedFormat(cardTaggedMlx, [], true), true);
+  assert.equal(runsRecommendedFormat(mlx, ["fp8", "nvfp4"], false), false);
+  // MLX weights named for their quant never pass as an NVFP4 checkpoint on a Blackwell PC.
+  const mlxNvfp4 = { id: "unsloth/Qwen3.6-27B-UD-MLX-NVFP4", isGguf: false };
+  assert.equal(runsRecommendedFormat(mlxNvfp4, ["nvfp4"], false), false);
+  assert.equal(runsRecommendedFormat(mlxNvfp4, [], true), true);
+  // A GGUF carrying an mlx card tag stays a GGUF everywhere.
+  assert.equal(
+    runsRecommendedFormat({ ...gguf, tags: ["gguf", "mlx"] }, [], false),
+    true,
+  );
+  assert.equal(runsRecommendedFormat(fp8, ["fp8"], false), true);
+  assert.equal(runsRecommendedFormat(fp8, [], true), false);
+  const nvfp4 = { id: "unsloth/Qwen3.6-27B-NVFP4", isGguf: false };
+  assert.equal(runsRecommendedFormat(nvfp4, ["fp8"], false), false);
+  assert.equal(runsRecommendedFormat(nvfp4, ["fp8", "nvfp4"], false), true);
+});
+
+test("the Hub widens Recommended on an MLX host and passes it to the rule", async () => {
+  const page = await readSrcAsync("features/hub/hub-page.tsx");
+  assert.match(
+    page,
+    /const servesMlx = usePlatformStore\(\(s\) =>\s*isServedByMlx\(false, s\.deviceType, s\.chatOnlyReason, s\.mlxInference\),?\s*\);/,
+  );
+  assert.match(
+    page,
+    /isDiffusionRow\(row\) \? diffusionQuantFormats : checkpointQuantFormats,\s*servesMlx,/,
+  );
+  const picker = await readSrcAsync(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /matchesRecommendedBrowse\(r, quantFormats, !hubQuery, servesMlx\)/,
+  );
 });
