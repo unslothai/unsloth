@@ -96,15 +96,50 @@ class Source:
     locate: Optional[Callable[[], Path]] = None
     # "<label> · <folder>" tells imported tool projects apart; another Unsloth's projects keep their names.
     prefix_projects: bool = True
+    managed_homes: Optional[Callable[[], list[Path]]] = None
 
     def session_id(self, path: Path) -> str:
         return self.session_key(path) if self.session_key else session_id_of(path)
 
     def session_count(self) -> int:
-        home = self.home()
         if self.count_sessions is not None:
-            return self.count_sessions(home)
-        return sum(len(project.sessions) for project in self.list_projects(home))
+            return sum(self.count_sessions(home) for home in self.homes())
+        return sum(len(project.sessions) for project in self.projects())
+
+    def homes(self, override: Optional[Path] = None) -> list[Path]:
+        if override is not None:
+            return [self.home(override)]
+        found: dict[Path, Path] = {}
+        managed = [
+            home for home in (self.managed_homes() if self.managed_homes else ()) if home.is_dir()
+        ]
+        for home in (self.home(), *managed):
+            found.setdefault(home.resolve(), home)
+        return list(found.values())
+
+    def projects(self, override: Optional[Path] = None) -> list[SourceProject]:
+        listed = [self.list_projects(home) for home in self.homes(override)]
+        if len(listed) == 1:
+            return listed[0]
+        # A thread in several homes is read from the home holding its most recently written copy.
+        newest: dict[str, tuple[int, int]] = {}
+        for index, projects in enumerate(listed):
+            for path in (path for project in projects for path in project.sessions):
+                try:
+                    mtime = path.stat().st_mtime_ns
+                except OSError:
+                    mtime = -1  # gone mid-scan or a dangling link: the import warns for it
+                key, stamp = self.session_id(path), (mtime, -index)
+                newest[key] = max(newest.get(key, stamp), stamp)
+        merged: dict[str, SourceProject] = {}
+        for index, projects in enumerate(listed):
+            for project in projects:
+                sessions = [p for p in project.sessions if newest[self.session_id(p)][1] == -index]
+                if sessions:
+                    merged.setdefault(
+                        project.slug, SourceProject(project.slug, project.name, [])
+                    ).sessions.extend(sessions)
+        return list(merged.values())
 
     def home(self, override: Optional[Path] = None) -> Path:
         if override is not None:
@@ -548,7 +583,7 @@ def _drop_emptied_projects(project_ids: set[str]) -> None:
 def run_import(source: Source, *, home: Optional[Path] = None) -> ImportSummary:
     summary = ImportSummary()
     now_ms = int(time.time() * 1000)
-    projects = source.list_projects(source.home(home))
+    projects = source.projects(home)
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.
     if not studio_db.list_chat_threads():
         studio_db.lift_chat_thread_tombstones(

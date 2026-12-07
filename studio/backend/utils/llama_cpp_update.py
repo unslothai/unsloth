@@ -1035,6 +1035,7 @@ def _run_llama_phase(
                     # A new build in the same dir gets HIP graphs again; a kept or failed one stays off.
                     if runtime_replaced:
                         llama._hip_graphs_off_dirs.clear()
+                        llama._ctx_checkpoints_off_keys.clear()
                 except Exception:  # pragma: no cover - defensive
                     pass
 
