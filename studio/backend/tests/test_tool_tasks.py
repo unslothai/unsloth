@@ -626,3 +626,70 @@ def test_a_result_with_a_completion_note_still_fits(thread_id):
         )
         if "[Background task" in out:
             assert _fits(out, budget), (budget, out)
+
+
+@posix_only
+def test_a_stop_during_the_handoff_decision_wins(thread_id, monkeypatch):
+    from core.inference import tools
+
+    cancel = threading.Event()
+    measure = tools._model_text_fits
+
+    def slow_measure(text):
+        cancel.set()  # the user presses Stop while the notice is being measured
+        return measure(text)
+
+    monkeypatch.setattr(tools, "_model_text_fits", slow_measure)
+    result, _ = _run(
+        "terminal", {"command": "echo racing; sleep 20"}, thread_id, timeout = 1, cancel_event = cancel
+    )
+    assert "background" not in result
+    assert tool_tasks.thread_tasks(thread_id) == []
+
+
+@posix_only
+def test_early_refusals_fit_the_result_budget(thread_id, monkeypatch):
+    code = "print('job', flush=True)\nimport time\ntime.sleep(20)\n"
+    first, _ = _run("python", {"code": code}, thread_id, timeout = 1)
+    _label(first)
+    duplicate, _ = _run("python", {"code": code}, thread_id, timeout = 1, result_budget_tokens = 32)
+    assert _fits(duplicate, 32), duplicate
+    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
+    full, _ = _run(
+        "terminal",
+        {"command": "echo other; sleep 20", "background": True},
+        thread_id,
+        timeout = 600,
+        result_budget_tokens = 100,
+    )
+    assert full.startswith("Not started"), full
+    assert _fits(full, 100), full
+
+
+@posix_only
+def test_a_call_refused_at_the_handoff_matches_an_ordinary_timeout(thread_id, monkeypatch):
+    command = "echo FIRST-LINE; yes 'filler line for the log' | head -c 400000; sleep 20"
+    ordinary, _ = _run(
+        "terminal",
+        {"command": command},
+        thread_id,
+        timeout = 1,
+        background = False,
+        session_id = thread_id,
+    )
+    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
+    monkeypatch.setattr(tool_tasks, "has_room", lambda _thread: True)  # decided at the handoff
+    holder, _ = _run(
+        "terminal", {"command": "echo hold; sleep 30"}, thread_id, timeout = 1, session_id = thread_id
+    )
+    _label(holder)
+    refused, _ = _run(
+        "terminal", {"command": command + " # 2"}, thread_id, timeout = 1, session_id = thread_id
+    )
+    assert "Not moved to the background" in refused
+    for marker in ("FIRST-LINE", "Execution timed out after 1 seconds.", "saved to"):
+        assert (marker in ordinary) and (marker in refused), (
+            marker,
+            ordinary[-300:],
+            refused[-400:],
+        )

@@ -15506,14 +15506,17 @@ def _run_code_tool_backgroundable(
             stack.enter_context(using_python_call_analyses(python_analyses))
         return stack
 
-    if isinstance(source, str) and source.strip() and not tool_tasks.background_disabled():
+    usable = (
+        isinstance(source, str) and bool(source.strip()) and not tool_tasks.background_disabled()
+    )
+    if usable:
         # Before the window is chosen: under Max a retry would otherwise run a second copy.
         duplicate = tool_tasks.running_duplicate(thread_id, name, source)
         if duplicate is not None:
-            return (
+            return _truncate(
                 f"Not started: the same {name} call is already running as background task "
-                f"{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} "
-                f'{{"task_id": "{duplicate.label}"}}, or stop it first to run it again.'
+                f'{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} {{"task_id": '
+                f'"{duplicate.label}"}}, or stop it first to run it again.'
             )
     explicit = arguments.get("background") is True
     if effective_timeout is None:
@@ -15522,47 +15525,37 @@ def _run_code_tool_backgroundable(
         window = (
             min(tool_tasks.EXPLICIT_GRACE_S, effective_timeout) if explicit else effective_timeout
         )
-    eligible = (
-        window is not None
-        and isinstance(source, str)
-        and bool(source.strip())
-        and not tool_tasks.background_disabled()
-        and not tool_tasks.sleep_only(name, source)
-    )
-    full = eligible and not tool_tasks.has_room(thread_id)
-    if full and explicit:
-        # Asked to run in the background: holding the reply for the whole limit would be worse.
-        return (
-            "Not started: this chat already has the most background tasks running at once.\n"
-            + tool_tasks.list_text(thread_id)
-            + f"\nStop one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
-        )
-    if not eligible or full:
+    if not usable or window is None or tool_tasks.sleep_only(name, source):
         with _enter():
             result = _call(None, effective_timeout, cancel_event, output_callback)
-        timed_out = "\nExecution timed out after " in "\n" + result
-        if full and timed_out:
-            result = _append_if_fits(result, tool_tasks._CAP_NOTE)[0]
-        elif timed_out and any(t.running() for t in tool_tasks.thread_tasks(thread_id)):
+        if "\nExecution timed out after " in "\n" + result and any(
+            t.running() for t in tool_tasks.thread_tasks(thread_id)
+        ):
             result = _append_if_fits(
                 result,
                 f"[To wait for a background task, use {tool_tasks.BACKGROUND_TASK_TOOL_NAME} "
                 'with "action": "wait" instead of sleep.]',
             )[0]
-    else:
-        ceiling = tool_tasks.task_ceiling_s()
-        result = tool_tasks.run_backgroundable(
-            name,
-            source,
-            lambda task: _call(task, ceiling, task.proc_cancel, task.tee),
-            thread_id = thread_id,
-            session_id = session_id,
-            window_s = window,
-            explicit = explicit,
-            turn_cancel = cancel_event,
-            card_callback = output_callback,
-            enter = _enter,
+        return _with_completion_notes(result, thread_id)
+    if explicit and not tool_tasks.has_room(thread_id):
+        # Asked for the background with no slot free: holding the reply for the grace is pointless.
+        return _truncate(
+            "Not started: this chat already has the most background tasks running at once. Stop "
+            f"one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
         )
+    # The window is the executor's own timeout: its drain asks the task at that moment.
+    result = tool_tasks.run_backgroundable(
+        name,
+        source,
+        lambda task: _call(task, window, task.proc_cancel, task.tee),
+        thread_id = thread_id,
+        session_id = session_id,
+        window_s = window,
+        explicit = explicit,
+        turn_cancel = cancel_event,
+        card_callback = output_callback,
+        enter = _enter,
+    )
     return _with_completion_notes(result, thread_id)
 
 
@@ -24572,8 +24565,12 @@ def _drain_process_output(
     cancel_event = None,
     *,
     pgid = None,
+    handoff = None,
 ) -> "tuple[str, bool, tuple[int, int]]":
-    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head."""
+    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head.
+
+    `handoff` (a background task) is asked at the timeout; when it accepts, waiting goes on to its
+    ceiling instead of stopping the call."""
     chunks: list[str] = []
     tail: "deque[str]" = deque()
     kept = joined = tail_chars = omitted_chars = omitted_lines = 0
@@ -24621,6 +24618,17 @@ def _drain_process_output(
         _wait_process(proc, timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
+        if handoff is not None and handoff.try_handoff():
+            timeout = handoff.ceiling_s
+            try:
+                _wait_process(
+                    proc,
+                    None if timeout is None else max(0.0, started_at + timeout - time.monotonic()),
+                )
+                timed_out = False
+            except subprocess.TimeoutExpired:
+                pass
+    if timed_out:
         _kill_process_tree(proc)
         # Also kill the pre-captured group in case the leader was reaped first.
         _killpg_captured(pgid)
@@ -25252,7 +25260,8 @@ def _python_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "python",
                     cancel_event = cancel_event,
                     private_temp_dir = private_temp_dir,
@@ -25277,8 +25286,6 @@ def _python_exec(
         pgid = _capture_process_group(proc)
         _cap_tool_memory(proc, pgid, not disable_sandbox)
         _adopt_tool_pid(proc.pid)
-        if task is not None:
-            task.spawned.set()
 
         if cancel_event is not None:
             watcher = threading.Thread(
@@ -25290,11 +25297,10 @@ def _python_exec(
 
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
         if task is not None:
             task.exit_code = proc.returncode
-            task.exited.set()
             if timed_out and task.stopped_by is None:
                 task.stopped_by = "ceiling"
         if prepared is not None:
@@ -25563,7 +25569,8 @@ def _bash_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
                     egress_proxy = bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
@@ -25605,8 +25612,6 @@ def _bash_exec(
         pgid = _capture_process_group(proc)
         _cap_tool_memory(proc, pgid, not disable_sandbox)
         _adopt_tool_pid(proc.pid)
-        if task is not None:
-            task.spawned.set()
 
         if cancel_event is not None:
             watcher = threading.Thread(
@@ -25618,11 +25623,10 @@ def _bash_exec(
 
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
         if task is not None:
             task.exit_code = proc.returncode
-            task.exited.set()
             if timed_out and task.stopped_by is None:
                 task.stopped_by = "ceiling"
         if prepared is not None:

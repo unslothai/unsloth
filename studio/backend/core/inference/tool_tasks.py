@@ -5,8 +5,10 @@
 
 The call runs on an owner thread for its whole life, so the parent-death signal (PDEATHSIG and bwrap
 --die-with-parent follow the forking thread) and the executor's own cleanup stay bound to a living
-thread. The caller waits for the window; past it, the call is handed off and the caller returns at
-once. Nothing is relaunched, so the sandbox, rlimits and approval of the launch carry over unchanged.
+thread. The executor's drain decides at its own timeout (`ToolTask.try_handoff`): accepted, it keeps
+waiting and the caller returns the task id at once; declined, the executor goes on exactly as it
+always did on a timeout, so every other outcome is the executor's own result. Nothing is relaunched,
+so the sandbox, rlimits and approval of the launch carry over unchanged.
 """
 
 from __future__ import annotations
@@ -115,10 +117,14 @@ class ToolTask:
     result: Optional[str] = None
     proc_cancel: threading.Event = field(default_factory = threading.Event)
     done: threading.Event = field(default_factory = threading.Event)
-    # Set once the process exists: the window counts from here, like the old timeout did.
-    spawned: threading.Event = field(default_factory = threading.Event)
-    # Set once the process has ended: its result is moments away, so it is not moved any more.
-    exited: threading.Event = field(default_factory = threading.Event)
+    # Set when the drain moved the call to the background; the caller then returns the task id.
+    handed_off: threading.Event = field(default_factory = threading.Event)
+    # The turn's Stop; checked under the lock at the handoff, so a Stop just before it always wins.
+    turn_cancel: Optional[threading.Event] = None
+    # How long the process may run in all once moved; None for no limit.
+    ceiling_s: Optional[float] = None
+    # Why the drain kept the call in the foreground ("cancelled", "room" or "cap"), if it did.
+    declined: Optional[str] = None
     lock: threading.Lock = field(default_factory = threading.Lock)
     ring: deque = field(default_factory = deque)
     ring_chars: int = 0
@@ -220,6 +226,35 @@ class ToolTask:
             if self.stopped_by is None:
                 self.stopped_by = by
         self.proc_cancel.set()
+        return True
+
+    def try_handoff(self) -> bool:
+        """Called by the executor's drain when its timeout passes. True: keep waiting, the call is now
+        a background task. False: the drain stops the call as it always did. Stop, the notice's room
+        and the caps are all decided here, under the lock the caller's Stop also takes."""
+        from .tools import _model_text_fits
+
+        with self.lock:
+            label = _new_label()
+            # The smallest notice with this very id: no room for it means a task the model cannot reach.
+            if not _model_text_fits(_handoff_statuses(self, label)[-1]):
+                self.declined = "room"
+                return False
+            with _registry_lock:
+                if not _room_locked(self.account_id, self.thread_id):
+                    self.declined = "cap"
+                    return False
+                # Last, right before the commit: a Stop that came in meanwhile keeps the call here.
+                if self.proc_cancel.is_set() or (
+                    self.turn_cancel is not None and self.turn_cancel.is_set()
+                ):
+                    self.declined = "cancelled"
+                    return False
+                self.state = "running"
+            self.label = label
+            self.backgrounded_at = time.time()
+            self.forward = None
+        self.handed_off.set()
         return True
 
     def public(self, lines: int = _DEFAULT_LINES) -> dict:
@@ -431,10 +466,11 @@ def run_backgroundable(
     card_callback: Optional[Callable[[str], None]],
     enter: Callable[[], Any],
 ) -> str:
-    """Run `run(task)` on an owner thread; return its result, or the background note past the window.
+    """Run `run(task)` on an owner thread; return its result, or the task id once the drain hands off.
 
-    `enter` returns a context manager entered on the owner thread around the call (the session's
-    in-flight hold), so it lasts as long as the process does.
+    `run` calls the executor with the window as its timeout and the task, so the drain decides at the
+    window. `enter` returns a context manager entered on the owner thread around the call (the
+    session's in-flight hold), so it lasts as long as the process does.
     """
     account_id = _account_id()
     task = ToolTask(
@@ -448,6 +484,8 @@ def run_backgroundable(
         explicit = explicit,
         window_s = window_s,
         source_digest = _digest(command),
+        turn_cancel = turn_cancel,
+        ceiling_s = task_ceiling_s(),
     )
     task.forward = card_callback
     with _registry_lock:
@@ -484,43 +522,21 @@ def run_backgroundable(
     )
     owner.start()
 
-    deadline = None
-    while True:
-        if task.done.wait(_POLL_S):
-            return task.result or ""
+    while not task.done.wait(_POLL_S):
+        if task.handed_off.is_set():
+            return handoff_text(task)
         if turn_cancel is not None and turn_cancel.is_set():
-            # Stop during the foreground window: cancelled exactly as before.
-            task.proc_cancel.set()
-            task.done.wait(30)
-            return task.result if task.result is not None else "Execution cancelled."
-        if deadline is None:
-            if task.spawned.is_set():
-                deadline = time.monotonic() + max(0.0, window_s)
-            continue
-        if time.monotonic() >= deadline and not task.exited.is_set():
-            break
-
-    if task.done.is_set():
-        return task.result or ""
-    if not handoff_notice_fits(task):
-        return _refused_at_handoff(task, cap = False)
-    with task.lock:
-        if task.done.is_set():
-            return task.result or ""
-        # Admission and the state change under one registry lock, so calls reaching the limit
-        # together cannot all take the last slot.
-        with _registry_lock:
-            admitted = _room_locked(account_id, thread_id)
-            if admitted:
-                task.state = "running"
-        if admitted:
-            # Under the lock the owner also takes to record the end, so the task is never lost.
-            task.label = _new_label()
-            task.backgrounded_at = time.time()
-            task.forward = None
-    if not admitted:
-        return _refused_at_handoff(task, cap = True)
-    return handoff_text(task)
+            with task.lock:
+                if task.state == "foreground":
+                    task.proc_cancel.set()
+    if task.handed_off.is_set():
+        # Ended in the moment after the handoff: it is a task now, and its status tells the end.
+        return handoff_text(task)
+    result = task.result or ""
+    if task.declined == "cap":
+        from .tools import _append_if_fits
+        result = _append_if_fits(result, _CAP_NOTE)[0]
+    return result
 
 
 # -- model-facing text --------------------------------------------------------------
@@ -563,27 +579,6 @@ _CAP_NOTE = (
 )
 
 
-def _refused_at_handoff(task: ToolTask, *, cap: bool) -> str:
-    """Stopped at the window as before this feature, with the same result the executor would give.
-
-    The timed-out result is built and fitted by the executor's own helper; the file envelope the
-    executor returned is carried over outside the fitted text; the cap note is added only if it fits.
-    """
-    from .tools import _append_if_fits, _split_ui_envelope, _timed_out_result
-
-    if task.done.is_set() and task.stopped_by is None:
-        return task.result or ""
-    task.proc_cancel.set()
-    task.done.wait(30)
-    with task.lock:
-        output = "".join(task.ring)
-    result = _timed_out_result(output, int(task.window_s), None, None)
-    result += _split_ui_envelope(task.result or "")[1]
-    if cap:
-        result, _ = _append_if_fits(result, _CAP_NOTE)
-    return result
-
-
 def _handoff_statuses(task: ToolTask, label: str) -> list[str]:
     """Largest first. The card recognizes each by its opening and the progress line."""
     if task.explicit:
@@ -603,13 +598,6 @@ def _handoff_statuses(task: ToolTask, label: str) -> list[str]:
         f"[{opening} Do not start it again.\n{progress}]",
         f"[In the background as task {label}. Do not start it again.\n{progress}]",
     ]
-
-
-def handoff_notice_fits(task: ToolTask) -> bool:
-    """Whether the smallest notice fits the request's room. If not, the call is not moved: a task the
-    model cannot be told about would only be orphaned."""
-    from .tools import _model_text_fits
-    return _model_text_fits(_handoff_statuses(task, "bg-xxxx")[-1])
 
 
 def handoff_text(task: ToolTask) -> str:
