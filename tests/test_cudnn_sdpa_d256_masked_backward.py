@@ -155,15 +155,30 @@ def test_opt_out_env_leaves_torch_dispatch_alone():
 
 
 @pytest.mark.parametrize(
-    "major, guarded", [(7, False), (8, False), (9, True), (10, True), (12, False)]
+    "major, cudnn, guarded",
+    [
+        (7, 92600, False),
+        (8, 92400, False),
+        # SM90: cuDNN 9.24 / 9.26 masked head_dim-256 backward matches fp32 on H100.
+        (9, 92400, False),
+        (9, 92600, False),
+        (9, 92300, True),
+        (9, None, True),
+        (10, 92400, True),
+        (10, 92600, True),
+        (12, 92600, False),
+    ],
 )
-def test_guarded_devices_include_hopper_and_blackwell_datacenter(monkeypatch, major, guarded):
+def test_guarded_devices_are_blackwell_datacenter_and_old_cudnn_hopper(
+    monkeypatch, major, cudnn, guarded
+):
     from unsloth import import_fixes
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = 0: (major, 0))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.backends.cudnn, "version", lambda: cudnn)
     assert import_fixes._sdpa_cudnn_d256_sm100_devices() == (
         frozenset({0}) if guarded else frozenset()
     )
