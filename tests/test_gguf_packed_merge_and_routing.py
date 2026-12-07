@@ -196,6 +196,36 @@ def test_the_planner_measures_what_a_kept_packed_layer_holds(dtype, reuse):
     assert _measure_in_recompute(layer, hidden, reuse) == kept_bytes
 
 
+@pytest.mark.parametrize("cached", (False, True))
+def test_the_fused_lora_replay_counts_the_weight_it_keeps(cached, monkeypatch):
+    # The fused LoRA kernels' replay keeps its decoded weight on the quant state until dX; the planner must see it.
+    # A dequant-cache entry was allocated before the measurement, so nothing is counted while the cache holds any.
+    if not torch.cuda.is_available() or not has_real_cuda():
+        pytest.skip("counts CUDA allocations")
+    from unsloth.kernels.utils import matmul_lora
+    from unsloth.kernels import dequant_cache
+
+    monkeypatch.setattr(dequant_cache, "cached_count", lambda: int(cached))
+    module = _packed_linear(256, 512, 0, dtype = torch.bfloat16).cuda()
+    state = module.mxfp4_quant_state()
+    x = torch.randn(64, 512, device = "cuda", dtype = torch.bfloat16)
+    gp._make_kept_byte_counter()
+    before = gp.recompute_kept_bytes(x.device)
+    gp._IN_CHECKPOINT_RECOMPUTE[0] = True
+    try:
+        matmul_lora(x, module.weight_packed, state, None, None, None)
+    finally:
+        gp._IN_CHECKPOINT_RECOMPUTE[0] = False
+    kept = state.__dict__.pop("_unsloth_recompute_weight")
+    counted = gp.recompute_kept_bytes(x.device) - before
+    assert counted == (0 if cached else kept.numel() * kept.element_size())
+    matmul_lora(
+        x, module.weight_packed, state, None, None, None
+    )  # outside a recompute: nothing kept or counted
+    assert "_unsloth_recompute_weight" not in state.__dict__
+    assert gp.recompute_kept_bytes(x.device) - before == counted
+
+
 def _use_kernels(kernels, monkeypatch):
     if kernels == "reference":
         monkeypatch.setenv("UNSLOTH_GGUF_KERNELS", "reference")
@@ -424,3 +454,30 @@ def test_float32_merged_export_decodes_the_blocks_in_float32(tmp_path, monkeypat
             attn.k_proj.weight_packed, attn.k_proj.ggml_type, (64, 64), torch.float32
         ),
     )
+
+
+def test_an_mtp_block_in_a_moe_gguf_is_left_out_of_the_packed_plan():
+    # The MTP block's expert stacks sit in a module the model lacks: the load failed with "has no attribute `mtp`".
+    if gp.gguf_expert_param_class() is None:
+        pytest.skip("this unsloth_zoo cannot keep packed expert stacks")
+    model = nn.Module()
+    model.layers = nn.ModuleList([nn.Module()])
+    model.layers[0].mlp = nn.Module()
+    model.layers[0].mlp.experts = nn.Module()
+    experts = model.layers[0].mlp.experts
+    experts.down_proj = nn.Parameter(torch.zeros(2, 32, 64), requires_grad = False)
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    plan = {"layers.0.mlp.experts.down_proj": t, "mtp.layers.0.mlp.experts.down_proj": t}
+    seen = {}
+
+    class _Kernel:
+        def supports(self, ggml_type):
+            return True
+
+    def original(model, rest, kernel, dtype):
+        seen.update(rest)
+        return {}
+
+    replaced = gp._replace_with_packed_modules_factory(original)(model, plan, _Kernel())
+    assert list(replaced) == ["layers.0.mlp.experts.down_proj"] and not seen
+    assert experts.down_proj.dtype == torch.uint8

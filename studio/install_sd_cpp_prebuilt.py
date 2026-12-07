@@ -47,35 +47,36 @@ UPSTREAM_FALLBACK_REPO = "leejet/stable-diffusion.cpp"
 # ignores the MOSS-Image moss_uncond_skip* sample args; master-968 predates MOSS-Image (master-975, split-QKV GGUF loading in the same
 # release); master-951 before it predated FLUX.3 Image Klein (master-968), and master-813 Qwen-Image-2.1 (master-883)
 # and its reference-alpha fix (master-896). CUDA bundles carry no CUDA runtime.
-DEFAULT_TAG = "master-982-0518b34-u626b0cc"
+DEFAULT_TAG = "master-982-0518b34-ucfeb012"
 
 # Pins each DEFAULT_TAG asset on DEFAULT_REPO with its sha256, so installs survive when the releases
 # API refuses anonymous lookups (60/h per IP) or is unreachable; fixed URLs are still verified
 # against these digests; refresh with DEFAULT_TAG (test_sd_cpp_install_ratelimit checks it).
 PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
     DEFAULT_TAG: {
-        "sd-master-982-0518b34-u626b0cc-bin-Darwin-macOS-arm64.zip": "90124d4df2c73a6a9f246abe610ed986ee3406ff4cfc0fcc23e5a15367ee4a1e",
-        "sd-master-982-0518b34-u626b0cc-bin-Darwin-macOS-x86_64.zip": "72ac08152d73a4f539e83fc5b5072738258de32f4cef9998361e4c12f9d2edd7",
-        "sd-master-982-0518b34-u626b0cc-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "6e2815d3ba846fd95312915f2960a47ce34cae2b1345a911b4d11bcbcfc1ff49",
-        "sd-master-982-0518b34-u626b0cc-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "9d4967b165dc817d6918e5281170fc3e8699b2d26b719021becfb74aed6ece12",
-        "sd-master-982-0518b34-u626b0cc-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "550bd97c12804c7ae7135c73b4a589c3d482da9497187a48e2382b3e5b3ac1e9",
-        "sd-master-982-0518b34-u626b0cc-bin-Linux-Ubuntu-22.04-x86_64.zip": "7391249c807f1d3242f00dcc68a58ee4279b216d3ea07fe43f5ea7b353c3899c",
-        "sd-master-982-0518b34-u626b0cc-bin-Linux-Ubuntu-24.04-aarch64.zip": "fd6e13776f4ccaf3951b56a2f24aff2f524706f24eddfc25919810c4b98e0db2",
-        "sd-master-982-0518b34-u626b0cc-bin-win-cpu-arm64.zip": "dd77f26f24de80d0054f9a74e4ba787dd66aa8a47da766691fc25672f1fd1d64",
-        "sd-master-982-0518b34-u626b0cc-bin-win-cpu-x64.zip": "40d5b5533f1b1a0c565575f3826ca28abce41c2a1c6fd5476991b3320aa1f0a2",
-        "sd-master-982-0518b34-u626b0cc-bin-win-cuda12-x64.zip": "d9e1900db8ffff687bc698090b562c435f3ac5cfab9b6c8dd70f8832218bb311",
-        "sd-master-982-0518b34-u626b0cc-bin-win-cuda13-x64.zip": "58f5a68ea4a1c4227e4b9269f36b05749ccce657454d814f6ecef86a089173f3",
-        "sd-master-982-0518b34-u626b0cc-bin-win-vulkan-x64.zip": "31b3094a98172a249edfc6405709a9206867c9bc1d80f680e90b206eaeadc72c",
-        "sd-master-982-0518b34-u626b0cc-linux-x64-cuda12-newer.tar.gz": "a4edd46f31040ba014827c502efede2db4920bfd7c82d2aa286d2660ba9ec942",
-        "sd-master-982-0518b34-u626b0cc-linux-x64-cuda12-older.tar.gz": "0420e3d199aa7c7053a513535ee188243e7ddc8738e8e62108ec5ccde64fab64",
-        "sd-master-982-0518b34-u626b0cc-linux-x64-cuda13-newer.tar.gz": "b3e1ccd4307c262c1de4621d7738c1a5f5fd3dac394fab1758167202f40a5a5a",
-        "sd-master-982-0518b34-u626b0cc-linux-x64-cuda13-older.tar.gz": "16c8b94749a9537950f82d8967c317d3b16a455956db7386a933bfada4f6ec04",
-        "sd-master-982-0518b34-u626b0cc-windows-x64-cuda12-newer.zip": "e4268814c92e851eb584d67b91a5739cf83ffa25a5f8fed72bf5f0a025b41aba",
-        "sd-master-982-0518b34-u626b0cc-windows-x64-cuda12-older.zip": "7bdb9faa02810c9e7168db59477466b2bcdd4e0cf13fd1d81d4e91a46ffcd3c6",
-        "sd-master-982-0518b34-u626b0cc-windows-x64-cuda13-newer.zip": "6ef43ebc4a185418c45808053ea9947335e83272845e77f5a1d55ffa20aed47a",
-        "sd-master-982-0518b34-u626b0cc-windows-x64-cuda13-older.zip": "cad691dd8cae2577d1cac764e3c829b5fbcd8869ad3b91286cbcd60df4bc3658",
-        "sd-prebuilt-manifest.json": "1fea90a9cc7998e828a1eae0ab2b77e78cc97b4b718460c9ccf99fe36049a118",
-        "sd-prebuilt-sha256.json": "d3bbe177486507555d9aae05791a95242f8bc92ec050bc6615f2b2eec1772600",
+        "sd-master-982-0518b34-ucfeb012-bin-Darwin-macOS-arm64.zip": "1c0e7c7ed1d288d3b7e58ad0a1e298f288b50f86a4cf801d35421f7abb38e849",
+        "sd-master-982-0518b34-ucfeb012-bin-Darwin-macOS-x86_64.zip": "fe7903e0bb319c14bfbd2c9645f916d59262c2932deb00b30fb363855a2699f9",
+        "sd-master-982-0518b34-ucfeb012-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "8d9b0fe9a55a299257de60362c61611bc85686e9f29528a1b5ef60a43d5d530a",
+        "sd-master-982-0518b34-ucfeb012-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "b31c483d3484179c025fa522a3032b905243ee81b30e651640d56d56add7a68a",
+        "sd-master-982-0518b34-ucfeb012-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "51d7c110fffc1347e95c37f2cd76991ec7897b58a296aa01239b38aac17009ff",
+        "sd-master-982-0518b34-ucfeb012-bin-Linux-Ubuntu-22.04-x86_64.zip": "4d1bbea190598b36880ebc90870e08740c01ba826e29eb7ff511aa4ba7e49e33",
+        "sd-master-982-0518b34-ucfeb012-bin-Linux-Ubuntu-24.04-aarch64.zip": "c8caf0c911956890696f7e898256f8e2fada91304f70fcfde71c599355883a90",
+        "sd-master-982-0518b34-ucfeb012-bin-win-cpu-arm64.zip": "a1299662a127c43c8382e90d9d17ab234ed928afa2a7143e430ae9f0f77d06ae",
+        "sd-master-982-0518b34-ucfeb012-bin-win-cpu-x64.zip": "298f2fc4986e4c74afadf973872e6d1427c9d0eeab6aebe59d5d7ae01a90ce4a",
+        "sd-master-982-0518b34-ucfeb012-bin-win-cuda12-x64.zip": "c50ad8e76b5c04050be72b91070fab0017310773c409d0d9485a829bf6084c0e",
+        "sd-master-982-0518b34-ucfeb012-bin-win-cuda13-x64.zip": "3a02283d3210a51e3a1dcf2a1c781d3687e2659a218c524902c780e5f13d3e69",
+        "sd-master-982-0518b34-ucfeb012-bin-win-vulkan-arm64.zip": "afbe6d38c5b34b6c4b706534cb373cb295728ad3250ab57a702282c6fd3a3100",
+        "sd-master-982-0518b34-ucfeb012-bin-win-vulkan-x64.zip": "eeee4b045c3d3088d0dea314795819b8102b332809e949ab3f44f228e592b2ae",
+        "sd-master-982-0518b34-ucfeb012-linux-x64-cuda12-newer.tar.gz": "84b06705eb81e485bc6a80e64a6472a3a0fb9c2e06ea258486cc3df57ae5b350",
+        "sd-master-982-0518b34-ucfeb012-linux-x64-cuda12-older.tar.gz": "067a6335d88bb1938225cf6035f1d9ea306b67b4c94fa19b3c68cf282a4f03ee",
+        "sd-master-982-0518b34-ucfeb012-linux-x64-cuda13-newer.tar.gz": "3a15d0e0d718945c54a12650565624dbbabb89da0b43cae7208854c80f3d0ad9",
+        "sd-master-982-0518b34-ucfeb012-linux-x64-cuda13-older.tar.gz": "96a042c78e9ae172196c4dde82e63ad31ff2dcf519b46e1ebc42d02b2a4ebef7",
+        "sd-master-982-0518b34-ucfeb012-windows-x64-cuda12-newer.zip": "6897082627c9b9373bc35cad25be246f520b220b985f5cacd1d459caec9bb815",
+        "sd-master-982-0518b34-ucfeb012-windows-x64-cuda12-older.zip": "d47aea0c5306327bec265862c93b80d9e7b4a43db64cf6f4d86753448fc79c91",
+        "sd-master-982-0518b34-ucfeb012-windows-x64-cuda13-newer.zip": "708ee8ec654d7c562b769f05345ef1dc1d7525c12f73c9e499c1b68c90128bc0",
+        "sd-master-982-0518b34-ucfeb012-windows-x64-cuda13-older.zip": "5edc28e4fae5f35ba97e9212b1f35d1381ed7d6b6920d5a9cce9245d96798568",
+        "sd-prebuilt-manifest.json": "b0ae595036f122a84c4fe7172caf3b485c684b869d4c5cd54202dbee39804d2c",
+        "sd-prebuilt-sha256.json": "ad136c3a2d41137a3c88775e32f3c4d5fff8e40cd9682511755ec8d70560aee2",
     },
 }
 
@@ -344,6 +345,31 @@ def resolve_release_asset(
     else:
         sel = [a for a in pool if not any(m in a.lower() for m in _ACCEL_MARKERS)]
     return sel[0] if sel else None
+
+
+# MiniMax-H3-Image: leejet/stable-diffusion.cpp#2324, first released in master-1088.
+UPSTREAM_MARKER_FIRST_BUILD: dict[str, int] = {"MiniMax-H3-Image": 1088}
+
+_UPSTREAM_BUILD_RE = re.compile(r"^master-(\d+)-")
+
+
+def upstream_fallback_lacks_marker(marker: Optional[str], tag: Optional[str] = None) -> bool:
+    """Whether ``tag``'s upstream base predates ``marker``; unknown markers or tags answer False."""
+    first = UPSTREAM_MARKER_FIRST_BUILD.get(marker or "")
+    if first is None:
+        return False
+    match = _UPSTREAM_BUILD_RE.match(upstream_tag_for(tag or DEFAULT_TAG) or "")
+    return bool(match) and int(match.group(1)) < first
+
+
+def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
+    """Whether the pinned release ships this host's bundle (offline); None (unknown) if repo or tag is overridden."""
+    tag = _pinned_tag()
+    if _repo() != DEFAULT_REPO or not tag or tag not in PINNED_RELEASE_ASSETS:
+        return None
+    names = list(PINNED_RELEASE_ASSETS[tag])
+    chosen = resolve_release_asset(names, system = system, machine = machine, accelerator = accelerator)
+    return chosen is not None
 
 
 # ── Per-GPU-family CUDA bundles ──
@@ -1239,6 +1265,46 @@ def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]
     return loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
 
 
+# GGML_BACKEND_DL: sd-cli starts without its Vulkan module and silently runs on CPU, so probe the module itself.
+# Vulkan build only: a CPU / ROCm bundle shipping the module must not be refused.
+_VULKAN_MODULES = ("libggml-vulkan.so", "ggml-vulkan.dll")
+
+
+def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
+    import subprocess
+
+    kwargs: dict = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # Windows: winmode 8 searches PATH like ggml's LoadLibraryW; ctypes' default does not and refuses working modules.
+    code = (
+        "import ctypes, sys\n"
+        "try:\n"
+        "    ctypes.CDLL(sys.argv[1], **({'winmode': 8} if sys.platform == 'win32' else {}))\n"
+        "except OSError as e:\n"
+        "    print(e); sys.exit(3)\n"
+    )
+    try:
+        with _windows_error_mode_suppressed():
+            proc = subprocess.run(
+                [sys.executable, "-I", "-c", code, os.path.abspath(module)],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = timeout,
+                env = _probe_env(module),
+                stdin = subprocess.DEVNULL,
+                **kwargs,
+            )
+    except Exception:  # noqa: BLE001
+        return None
+    if proc.returncode != 3:
+        return None
+    line = ((proc.stdout or "").strip().splitlines() or ["refused"])[-1]
+    return f"the dynamic loader refused it: {line}"[:400]
+
+
 def _should_verify(chosen: str) -> bool:
     """Skip CUDA: its runtime is added at spawn, so a bare probe would refuse a working build."""
     return verify_install_enabled() and "cuda" not in chosen.lower()
@@ -1277,6 +1343,12 @@ def _verify_bundle_starts(
                     break
             if refusal:
                 break
+        if refusal is None and accelerator_class(accelerator) == "vulkan":
+            for found in sorted(p for p in scratch.rglob("*") if p.name in _VULKAN_MODULES):
+                why = probe_module_loads(found) if found.is_file() else None
+                if why:
+                    refusal = (found.name, why)
+                    break
     finally:
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors = True)

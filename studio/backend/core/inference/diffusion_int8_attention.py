@@ -43,6 +43,7 @@ import weakref
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_ATTENTION_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL"
 IMPL_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_IMPL"
@@ -1867,7 +1868,7 @@ def int8_attention_call(
         type(q) is torch.Tensor
         and type(k) is torch.Tensor
         and type(v) is torch.Tensor
-        and not torch.compiler.is_compiling()
+        and not _thread_compiling()
         and not _tracing()
     ):
         return int8_attention_impl(q, k, v, mode) if mode else int8_attention_impl(q, k, v)

@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import multiprocessing
 import os
+import queue as queue_module
 import random
 import statistics
 import sys
@@ -205,7 +206,9 @@ def _ddp_worker(rank, init_file, lockstep, queue):
 
 
 def _ddp_run(lockstep):
-    ctx = multiprocessing.get_context("fork")
+    # spawn, not fork: the xdist worker has already run torch, and a rank forked from a process with live
+    # OpenMP / intra-op thread pools can deadlock on its first parallel op after joining gloo.
+    ctx = multiprocessing.get_context("spawn")
     queue = ctx.Queue()
     with tempfile.TemporaryDirectory() as tmp:
         init_file = os.path.join(tmp, "pg")
@@ -215,15 +218,27 @@ def _ddp_run(lockstep):
         ]
         for proc in procs:
             proc.start()
-        results = dict(queue.get(timeout = 120) for _ in procs)
-        for proc in procs:
-            proc.join(timeout = 60)
+        results = {}
+        try:
+            for _ in procs:
+                rank, result = queue.get(timeout = 180)
+                results[rank] = result
+        except queue_module.Empty:
+            missing = sorted(set(range(_WS)) - set(results))
+            codes = {r: proc.exitcode for r, proc in enumerate(procs)}
+            pytest.fail(f"gloo DDP ranks {missing} never reported (exit codes {codes})")
+        finally:
+            for proc in procs:
+                proc.join(timeout = 60)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join()
     for rank, result in results.items():
         assert isinstance(result, dict), f"rank {rank} failed: {result}"
     return results
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason = "fork + gloo")
+@pytest.mark.skipif(sys.platform != "linux", reason = "gloo file rendezvous")
 def test_gloo_ddp_losses_and_weights_match_across_layouts():
     dist = pytest.importorskip("torch.distributed")
     if not dist.is_available() or not dist.is_gloo_available():

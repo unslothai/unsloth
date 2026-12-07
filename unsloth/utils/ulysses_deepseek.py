@@ -437,8 +437,47 @@ class _ChunkedSparseMLA(torch.autograd.Function):
         return gq, gk, gv, None, None, None
 
 
+_ZOO_SPARSE_GQA = None
+
+
+def _zoo_sparse_gqa():
+    global _ZOO_SPARSE_GQA
+    if os.environ.get("UNSLOTH_CP_SPARSE_MLA_KERNEL", "1") == "0":
+        return None
+    if _ZOO_SPARSE_GQA is None:
+        try:
+            from unsloth_zoo.sparse_attention import sparse_gqa_attn, sparse_gqa_fast_path
+            _ZOO_SPARSE_GQA = (sparse_gqa_attn, sparse_gqa_fast_path)
+        except Exception:
+            _ZOO_SPARSE_GQA = False
+    return _ZOO_SPARSE_GQA or None
+
+
+def _kernel_device_ok(q):
+    return q.is_cuda and q.dtype in (torch.float16, torch.bfloat16)
+
+
+def _sparse_mla_kernel(q, k, v, topk, scaling):
+    """Zoo sparse-kernel attention, or None when it does not apply (CPU, sm75: no faster than chunked)."""
+    zoo = _zoo_sparse_gqa()
+    if zoo is None or not _kernel_device_ok(q):
+        return None
+    if k.dtype != q.dtype or v.dtype != q.dtype:
+        return None
+    sparse_gqa_attn, sparse_gqa_fast_path = zoo
+    if not sparse_gqa_fast_path(q, k, v):
+        return None
+    # Future fill-in keys become -1 (skipped); each row keeps a visible key, so no softmax row is empty.
+    q_pos = torch.arange(q.shape[2], device = topk.device).view(1, -1, 1)
+    idx = torch.where(topk.long() <= q_pos, topk, torch.full_like(topk, -1))
+    return sparse_gqa_attn(q, k, v, idx, scaling).contiguous()
+
+
 def _sparse_mla_attention(q, k, v, topk, scaling, dropout_p, training):
     _refuse_dropout(dropout_p, training)
+    out = _sparse_mla_kernel(q, k, v, topk, scaling)
+    if out is not None:
+        return out
     full_seq = q.shape[2]
     chunk = _attn_chunk()
     if torch.is_grad_enabled() and full_seq > chunk:

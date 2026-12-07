@@ -190,6 +190,32 @@ def patch_loop_class(loop_cls):
     return True
 
 
+def skip_consumed_loop(loop_cls, skip, **kwargs):
+    """Build ``loop_cls`` with a resumed AsyncGRPO run's already-trained prompts (absolute indices) rejected in
+    ``filter_prompt``, so TRL drops them before generating. Lives here so the pickled partial never imports Unsloth."""
+
+    class SkipConsumedLoop(loop_cls):
+        def filter_prompt(self, row_index, row, epoch):
+            if epoch * len(self.dataset) + row_index in self._unsloth_resume_skip:
+                return False
+            return super().filter_prompt(row_index, row, epoch)
+
+    SkipConsumedLoop.__name__ = SkipConsumedLoop.__qualname__ = loop_cls.__name__
+    loop = SkipConsumedLoop(**kwargs)
+    n = len(loop.dataset)
+    skip = set(skip)
+    # TRL raises when filter_prompt rejects a whole epoch: generate one prompt of such an epoch (the trainer's
+    # queue still drops it) rather than abort the worker.
+    per_epoch = {}
+    for index in skip:
+        per_epoch.setdefault(index // n, []).append(index)
+    for indices in per_epoch.values():
+        if len(indices) >= n:
+            skip.discard(max(indices))
+    loop._unsloth_resume_skip = frozenset(skip)
+    return loop
+
+
 def child_entry(module_name, target, *args):
     """The rollout process's entry point: patch TRL's loop there, then run TRL's own entry point."""
     if enabled():

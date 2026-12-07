@@ -530,6 +530,52 @@ def test_xlsx_reads_shared_inline_dates_and_gaps(tmp_path):
     )
 
 
+def _xlsx_sheet(
+    path,
+    row_xml,
+    styles_xml = None,
+):
+    members = {
+        "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Cells" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1">{row_xml}</row></sheetData></worksheet>',
+    }
+    if styles_xml is not None:
+        members["xl/styles.xml"] = styles_xml
+    return _zip(path, members)
+
+
+def test_xlsx_places_out_of_order_cells_by_column_reference(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "unordered.xlsx",
+        '<c r="B1" t="inlineStr"><is><t>second</t></is></c>'
+        '<c r="A1" t="inlineStr"><is><t>first</t></is></c>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\nfirst | second", None)]
+
+
+def test_xlsx_reads_strict_boolean_values(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "bools.xlsx",
+        '<c r="A1" t="b"><v>1</v></c>'
+        '<c r="B1" t="b"><v>true</v></c>'
+        '<c r="C1" t="b"><v>0</v></c>'
+        '<c r="D1" t="b"><v>false</v></c>'
+        '<c r="E1" t="b"/>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\nTRUE | TRUE | FALSE | FALSE", None)]
+
+
+def test_xlsx_invalid_style_indexes_do_not_select_the_last_format(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "styles.xlsx",
+        '<c r="A1" s="-1"><v>42</v></c><c r="B1" s="bad"><v>42</v></c>',
+        f'<styleSheet {S}><numFmts><numFmt numFmtId="164" formatCode="0.00"/></numFmts>'
+        '<cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\n42 | 42", None)]
+
+
 def _xlsx_strings(path, runs, cached):
     return _zip(
         path,
@@ -1053,6 +1099,37 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     text = _text(build_epub(tmp_path / "book.epub"))
     assert "navmarker" not in text
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
+
+
+def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):
+    with zipfile.ZipFile(build_epub(tmp_path / "plain.epub")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    opf = members["OEBPS/content.opf"]
+    chapter = b'<itemref idref="c1"/>'
+    # The chapter twice under two ids, so the reference shares no fallback resolution.
+    reference = opf.replace(chapter, chapter + b'<itemref idref="c1b"/>').replace(
+        b"</manifest>",
+        b'<item id="c1b" href="text/Chapter%201.xhtml" media-type="application/xhtml+xml"/></manifest>',
+    )
+    # scan and diagram (already resolved through scan) both reach c1; loop never does.
+    fallback = opf.replace(
+        b"</manifest>",
+        b'<item id="scan" href="scan.gif" media-type="image/gif" fallback="diagram"/>'
+        b'<item id="diagram" href="diagram.svg" media-type="image/svg+xml" fallback="c1"/>'
+        b'<item id="loop" href="loop.gif" media-type="image/gif" fallback="loop"/>'
+        b"</manifest>",
+    ).replace(chapter, b'<itemref idref="loop"/><itemref idref="scan"/><itemref idref="diagram"/>')
+    members["OEBPS/scan.gif"] = bytes.fromhex(
+        "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b"
+    )
+    members["OEBPS/diagram.svg"] = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>'
+    )
+    book = _zip(tmp_path / "fallback.epub", {**members, "OEBPS/content.opf": fallback})
+
+    assert _text(book) == _text(
+        _zip(tmp_path / "reference.epub", {**members, "OEBPS/content.opf": reference})
+    )
 
 
 def test_epub_package_path_is_a_url(tmp_path):

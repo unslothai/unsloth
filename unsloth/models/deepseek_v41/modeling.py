@@ -14,6 +14,7 @@
 """DeepSeek-V4.1 text model for training, ported from deepseek-ai's reference (inference/model.py, engram.py);
 citations are model.py:<line> / engram.py:<line>."""
 
+import contextlib
 import json
 import math
 import os
@@ -91,7 +92,10 @@ DSV41_STATS = {
     "o_a_ungrouped": 0,
     "sparse_attn_window": 0,
     "experts_mxfp4_packed": 0,
+    "experts_packed_grouped": 0,
     "fast_lora": 0,
+    "expert_lora_grouped": 0,
+    "expert_lora_loop": 0,
 }
 
 
@@ -235,13 +239,51 @@ _AUTOCAST_DEVICES = frozenset(
 )
 
 
-def fp32_linear(x, weight):
-    """F.linear in fp32 also inside an autocast region (which would run it in fp16 / bf16): the reference's fp32
-    router logits and mHC projection (model.py:819, 955); the unnormalised mHC projection overflows fp16."""
+def _fp32_linear_forward(x, weight):
     if x.device.type not in _AUTOCAST_DEVICES:
         return F.linear(x.float(), weight.float())
     with torch.autocast(device_type = x.device.type, enabled = False):
         return F.linear(x.float(), weight.float())
+
+
+class _FP32Linear(torch.autograd.Function):
+    """Saves the caller's x (only for dW) and weight (only for dX), not autograd's fp32 copies; backward uses
+    aten's mm backward calls, so bitwise equal."""
+
+    @staticmethod
+    def forward(ctx, x, weight):
+        ctx.x_shape, ctx.x_dtype, ctx.weight_dtype = x.shape, x.dtype, weight.dtype
+        ctx.device_type = x.device.type
+        ctx.save_for_backward(
+            x if ctx.needs_input_grad[1] else None,
+            weight if ctx.needs_input_grad[0] else None,
+        )
+        return _fp32_linear_forward(x, weight)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, weight = ctx.saved_tensors
+        grad_x = grad_weight = None
+        if ctx.device_type in _AUTOCAST_DEVICES:
+            autocast = torch.autocast(device_type = ctx.device_type, enabled = False)
+        else:
+            autocast = contextlib.nullcontext()
+        with autocast:
+            grad_2d = grad.reshape(-1, grad.shape[-1])
+            if ctx.needs_input_grad[0]:
+                grad_x = grad_2d.mm(weight.float()).view(ctx.x_shape).to(ctx.x_dtype)
+            if ctx.needs_input_grad[1]:
+                x_2d = x.reshape(-1, x.shape[-1]).float()
+                grad_weight = grad_2d.t().mm(x_2d).to(ctx.weight_dtype)
+        return grad_x, grad_weight
+
+
+def fp32_linear(x, weight):
+    """F.linear in fp32 also inside an autocast region (which would run it in fp16 / bf16): the reference's fp32
+    router logits and mHC projection (model.py:819, 955); the unnormalised mHC projection overflows fp16."""
+    if torch.is_grad_enabled() and (x.requires_grad or weight.requires_grad):
+        return _FP32Linear.apply(x, weight)
+    return _fp32_linear_forward(x, weight)
 
 
 class DeepseekV41RMSNorm(nn.Module):
@@ -529,38 +571,61 @@ class DeepseekV41Compressor(nn.Module):
 # Elements of one indexer score chunk [b, rows, heads, t] (fp32): 1 << 26 = 256 MiB, at most 3 live copies.
 _INDEXER_SCORE_BUDGET = 1 << 26
 
+# CUDA: indexer_score.py's Triton kernel (UNSLOTH_DSV41_INDEXER_FUSED=0 restores the einsum score).
+try:
+    from .indexer_score import fused_indexer_enabled as _fused_indexer_enabled
+    _FUSED_INDEXER = _fused_indexer_enabled()
+except Exception:  # pragma: no cover
+    _FUSED_INDEXER = False
+# Kept in indexer_score.py: the compiler swaps this module's helpers for compiled copies, and the loop must stay eager.
+from .indexer_score import indexer_row_ranges as _indexer_row_ranges
+from .indexer_score import indexer_select as _indexer_select
+from .indexer_score import select_candidate_blocks
+
 
 def _indexer_q_ranges(q_len, per_row):
     """Query-row chunks for the indexer score; one chunk under torch.compile (a loop would specialise per length)."""
     if q_len <= 0 or torch.compiler.is_compiling():
         return [(0, q_len)]
-    chunk = 0
-    env = os.environ.get("UNSLOTH_DSV41_INDEXER_Q_CHUNK")
-    if env:
-        try:
-            chunk = max(1, int(env))
-        except ValueError:
-            chunk = 0
-    if chunk <= 0:
-        chunk = max(1, _INDEXER_SCORE_BUDGET // max(1, per_row))
-    return [(start, min(start + chunk, q_len)) for start in range(0, q_len, chunk)]
+    return _indexer_row_ranges(q_len, per_row, _INDEXER_SCORE_BUDGET)
 
 
-def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
-    """model.py:584-611 verbatim: keep the ``topk_blocks`` best blocks per query (bool mask shaped like logits)."""
-    width = logits.size(-1)
-    scores = F.pad(logits, (0, -width % block_size), value = float("-inf"))
-    scores = scores.unflatten(-1, (-1, block_size)).amax(dim = -1)
-    num_blocks = scores.size(-1)
-    last = (compress_lens - 1) // block_size
-    scores = scores.masked_fill(
-        torch.arange(num_blocks, device = logits.device) == last, float("inf")
-    )
-    top = scores.topk(min(topk_blocks, num_blocks), dim = -1)
-    keep = torch.zeros_like(scores, dtype = torch.bool).scatter_(
-        -1, top.indices, top.values > float("-inf")
-    )
-    return keep.repeat_interleave(block_size, dim = -1)[..., :width]
+def _register_sorted_topk():
+    """Opaque sorted top-k under torch.compile: Inductor's fused Triton sort takes ptxas 15+ min on sm80."""
+    name = "unsloth::dsv41_sorted_topk"
+    try:
+        existing = getattr(torch.ops.unsloth, "dsv41_sorted_topk", None)
+    except Exception:
+        existing = None
+    if existing is not None:
+        return existing
+    custom_op = getattr(getattr(torch, "library", None), "custom_op", None)
+    if custom_op is None:
+        return None
+    try:
+        op = custom_op(name, mutates_args = ())(_sorted_topk_op)
+        op.register_fake(_sorted_topk_fake)
+        return op
+    except Exception:
+        return None
+
+
+# Inlined, not a helper: Unsloth's compiler swaps module helpers for compiled copies (the Triton sort returns).
+def _sorted_topk_op(score: torch.Tensor, k: int) -> torch.Tensor:
+    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+
+
+def _sorted_topk_fake(score, k):
+    return score.new_empty((*score.shape[:-1], k), dtype = torch.int64)
+
+
+_SORTED_TOPK = _register_sorted_topk()
+
+
+def sorted_topk_indices(score, k):
+    if _SORTED_TOPK is not None and torch.compiler.is_compiling():
+        return _SORTED_TOPK(score, k)
+    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
 
 
 class DeepseekV41Indexer(nn.Module):
@@ -604,33 +669,35 @@ class DeepseekV41Indexer(nn.Module):
         q = self.q_b_proj(qr).unflatten(-1, (self.n_heads, self.head_dim))
         q = apply_rotary(q, cos, sin)
         weights = self.weights_proj(x).float() * (self.softmax_scale * self.n_heads**-0.5)
-        index_k = index_k.float()
-        # compressed group j is visible once query i has passed its last token: j < (i + 1) // ratio
-        compress_lens = (torch.arange(1, seqlen + 1, device = x.device) // ratio).unsqueeze(-1)
-        visible = torch.arange(n_comp, device = x.device)
+        if not (_FUSED_INDEXER and q.is_cuda):
+            index_k = index_k.float()
         candidates = shared.get("candidates") if self.uses_candidates else None
         topk = min(self.index_topk, n_comp)
-        # Rows are independent: chunk queries so the [b, s, heads, t] fp32 score never materialises whole.
-        out, picked = [], []
-        for start, end in _indexer_q_ranges(seqlen, bsz * self.n_heads * max(1, n_comp)):
-            score = torch.einsum("bshd,btd->bsht", q[:, start:end].float(), index_k)
-            score = (score.relu() * weights[:, start:end].unsqueeze(-1)).sum(dim = 2)  # [b, c, t]
-            lens = compress_lens[start:end]
-            score = score.masked_fill(visible >= lens, float("-inf"))
-            if self.is_candidate_source:
-                picked.append(
-                    select_candidate_blocks(
-                        score, lens, self.candidate_topk_blocks, self.candidate_block_size
-                    )
-                )
-            elif candidates is not None:
-                score = score.masked_fill(~candidates[:, start:end].to(x.device), float("-inf"))
-            idxs = score.topk(topk, dim = -1, sorted = False).indices.sort(dim = -1).values
-            del score
-            out.append(torch.where(idxs < lens, idxs + offset, -1).to(torch.int32))
+        # Compiled past one chunk's budget: ranges None, so an opaque op runs the chunked loop eagerly.
+        fused = _FUSED_INDEXER and q.is_cuda
+        per_row = bsz * max(1, n_comp) * (1 if fused else self.n_heads)
+        ranges = _indexer_q_ranges(seqlen, per_row)
+        if torch.compiler.is_compiling() and seqlen * per_row > _INDEXER_SCORE_BUDGET:
+            ranges = None
+        idxs, picked = _indexer_select(
+            q,
+            index_k,
+            weights,
+            ratio,
+            topk,
+            offset,
+            candidates,
+            self.is_candidate_source,
+            self.candidate_topk_blocks,
+            self.candidate_block_size,
+            fused,
+            ranges,
+            _INDEXER_SCORE_BUDGET,
+            topk_fn = sorted_topk_indices,
+        )
         if self.is_candidate_source:
-            shared["candidates"] = picked[0] if len(picked) == 1 else torch.cat(picked, dim = 1)
-        return out[0] if len(out) == 1 else torch.cat(out, dim = 1)
+            shared["candidates"] = picked
+        return idxs
 
 
 class DeepseekV41Attention(nn.Module):
@@ -768,19 +835,81 @@ class DeepseekV41TopKRouter(nn.Module):
         )
 
     def forward(self, x):
-        scores = fp32_linear(x, self.weight) / self.gate_temp
+        # (logits, weights, indices) like transformers' TopKRouter: routing replay recomputes weights from the logits.
+        logits = fp32_linear(x, self.weight) / self.gate_temp
         if self.score_func == "softmax":
-            scores = scores.softmax(dim = -1)
+            scores = logits.softmax(dim = -1)
         elif self.score_func == "sigmoid":
-            scores = scores.sigmoid()
+            scores = logits.sigmoid()
         else:
             # model.py:819. softplus underflows to 0 below ~-104, making sqrt's backward NaN; clamp to smallest normal.
-            scores = F.softplus(scores).clamp_min(torch.finfo(torch.float32).tiny).sqrt()
+            scores = F.softplus(logits).clamp_min(torch.finfo(torch.float32).tiny).sqrt()
         indices = (scores + self.e_score_correction_bias.float()).topk(self.top_k, dim = -1)[1]
         weights = scores.gather(1, indices)
         if self.norm_topk_prob and self.top_k > 1:
             weights = weights / (weights.sum(dim = -1, keepdim = True) + 1e-20)
-        return weights * self.route_scale, indices
+        return logits, weights * self.route_scale, indices
+
+
+def _packed_grouped_linear(*params):
+    if not all(getattr(p, "packed_format", None) == "gguf" for p in params):
+        return None
+    try:
+        from unsloth_zoo.packed_experts import (
+            PACKED_EXPERT_OWN_GROUPED_LINEAR,
+            packed_expert_grouped_linear,
+        )
+    except Exception:
+        return None
+    return packed_expert_grouped_linear if PACKED_EXPERT_OWN_GROUPED_LINEAR else None
+
+
+def _take_expert_lora(module, name):
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import take_moe_lora_stash
+    except Exception:
+        return None
+    lora = take_moe_lora_stash(module, name)
+    return None if lora is None else lora[:3]
+
+
+def _lora_grouped_mm():
+    # None on torch < 2.8 or an unsloth_zoo without the helper: callers keep the per-expert loop.
+    if not hasattr(torch, "_grouped_mm"):
+        return None
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import _apply_lora_grouped_mm
+    except Exception:
+        return None
+    return _apply_lora_grouped_mm
+
+
+def _add_expert_lora(
+    out,
+    x,
+    lora,
+    counts,
+    sizes = None,
+):
+    if lora is None:
+        return out
+    first, second, scaling = lora
+    grouped = _lora_grouped_mm()
+    if grouped is not None:
+        _count("expert_lora_grouped")
+        offsets = torch.cumsum(counts, 0, dtype = torch.int32)
+        delta = grouped(x, first.to(x.dtype), second.to(x.dtype), offsets, 1.0)
+        return out + delta.float() * scaling
+    _count("expert_lora_loop")
+    if sizes is None:
+        sizes = counts.tolist()
+    deltas = []
+    for expert_idx, rows in enumerate(torch.split(x, sizes)):
+        if rows.shape[0]:
+            deltas.append((rows @ first[expert_idx].to(x.dtype)) @ second[expert_idx].to(x.dtype))
+    if not deltas:
+        return out
+    return out + torch.cat(deltas).float() * scaling
 
 
 class _DeepseekV41Experts(nn.Module):
@@ -827,15 +956,16 @@ class _DeepseekV41Experts(nn.Module):
         for name in ("gate_up", "down"):
             blocks = self._parameters.pop(f"{name}_blocks")
             scales = self._parameters.pop(f"{name}_scales")
-            self.register_parameter(
-                f"{name}_proj",
-                Mxfp4ExpertParam(
-                    blocks.data,
-                    mxfp4_scales = scales.data,
-                    mxfp4_transposed = False,
-                    mxfp4_dtype = torch.bfloat16,
-                ),
+            param = Mxfp4ExpertParam(
+                blocks.data,
+                mxfp4_scales = scales.data,
+                mxfp4_transposed = False,
+                mxfp4_dtype = torch.bfloat16,
             )
+            # built mid-load by the EP cut: transformers must not re-initialize it
+            if hasattr(blocks, "_is_hf_initialized"):
+                param._is_hf_initialized = blocks._is_hf_initialized
+            self.register_parameter(f"{name}_proj", param)
         _count("experts_mxfp4_packed")
         device = self.gate_up_proj.device
         if device.type == "cuda":
@@ -848,6 +978,10 @@ class _DeepseekV41Experts(nn.Module):
         return self
 
     def _expert_weight(self, param, idx, dtype):
+        if callable(getattr(param, "dequantize_experts", None)) and getattr(
+            param, "packed_format", None
+        ):
+            return param.dequantize_experts(idx, idx + 1, dtype = dtype)[0]
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_dequant import mxfp4_dequantize
             return mxfp4_dequantize(
@@ -880,6 +1014,27 @@ class _DeepseekV41Experts(nn.Module):
         counts = torch.zeros(self.num_experts, dtype = torch.int64, device = flat.device)
         counts.scatter_add_(0, flat, torch.ones_like(flat))
         x = hidden_states[token_idx]
+        grouped = _packed_grouped_linear(self.gate_up_proj, self.down_proj)
+        if grouped is not None:
+            _count("experts_packed_grouped")
+            # PEFT can't fold expert LoRA into packed blocks; apply the stashed LoRA here.
+            gate_up_lora = _take_expert_lora(self, "gate_up_proj")
+            down_lora = _take_expert_lora(self, "down_proj")
+            sizes = None
+            if (gate_up_lora is not None or down_lora is not None) and _lora_grouped_mm() is None:
+                sizes = counts.tolist()
+            gate_up = _add_expert_lora(
+                grouped(x, self.gate_up_proj, counts, True).float(), x, gate_up_lora, counts, sizes
+            )
+            act = self._apply_gate(gate_up).to(x.dtype)
+            out = _add_expert_lora(
+                grouped(act, self.down_proj, counts, True).float(), act, down_lora, counts, sizes
+            )
+            final = torch.zeros(
+                n_tok, hidden_states.shape[-1], dtype = torch.float32, device = hidden_states.device
+            )
+            final.index_add_(0, token_idx, out * weights)
+            return final.to(hidden_states.dtype)
         outs = []
         for expert_idx, chunk in enumerate(torch.split(x, counts.tolist())):
             gate_up = F.linear(
@@ -945,7 +1100,7 @@ class DeepseekV41SparseMoeBlock(nn.Module):
     def forward(self, x):
         shape = x.shape
         flat = x.reshape(-1, shape[-1])
-        weights, indices = self.gate(flat)
+        weights, indices = self.gate(flat)[1:]
         routed = self.experts(flat, indices, weights)
         y = routed.float() + self.shared_experts(flat).float()
         return y.to(x.dtype).view(shape)

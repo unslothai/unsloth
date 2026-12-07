@@ -111,6 +111,34 @@ def _refuse_network_share_adapter_base(model: str, base: Optional[str]) -> None:
         )
 
 
+def _guard_peft_bin_on_old_torch() -> None:
+    """The hf backend never imports unsloth, so its PEFT guard is absent: PEFT reads adapter_model.bin
+    with torch.load(weights_only=True), which runs code on torch < 2.6 (CVE-2025-32434). Idempotent."""
+    try:
+        import torch
+        from packaging.version import Version
+
+        if Version(torch.__version__.split("+")[0]) >= Version("2.6"):
+            return
+        import peft.utils.save_and_load as peft_save_and_load
+    except Exception:
+        return
+    torch_load = getattr(peft_save_and_load, "torch_load", None)
+    if torch_load is None or getattr(torch_load, "_unsloth_old_torch_guard", False):
+        return
+    version = torch.__version__
+
+    def _guarded(f, *args, **kwargs):
+        raise RuntimeError(
+            f"Refusing to load `{os.path.basename(str(f))}` with torch {version}: torch < 2.6 can run "
+            "code hidden in .bin files even with weights_only=True (CVE-2025-32434). Upgrade to "
+            "torch >= 2.6, or use an adapter saved as adapter_model.safetensors."
+        )
+
+    _guarded._unsloth_old_torch_guard = True
+    peft_save_and_load.torch_load = _guarded
+
+
 def _is_studio_output(path: Path) -> bool:
     # same scope as Studio Chat: downloads and merged exports keep the 4-bit default
     try:
@@ -406,6 +434,9 @@ def _doc_column(key: str) -> str:
 
 def _gold_options(value, top = True):
     # None alternates drop, an option-less list matches its literal text; rstrip: responses are stripped
+    if value is None:
+        # an absent answer, not the word "None"
+        return []
     if isinstance(value, list):
         options = [o for item in value if item is not None for o in _gold_options(item, False)]
         return options or ([str(value)] if top else [])
@@ -423,7 +454,7 @@ def doc_to_target(row):
 
 def process_results(doc, results):
     # few-shot examples still show gold as written
-    golds = _gold_options(doc_to_target(doc))
+    golds = _gold_options(doc[TARGET_KEY])
     response = results[0]
     # a single-line option ends at the first newline, where a single-line dataset's stop ends it
     first_line = response.split("\\n")[0]
@@ -442,10 +473,13 @@ def _csv_text(value):
     return pa.scalar(value or None, type = pa.string())
 
 
-def _stop_sequence(data_file: Path, target_key: str) -> str:
-    # a newline run longer than any answer holds, so multi-line answers are generated whole
+def _dataset_builder(data_file: Path) -> str:
+    return "json" if data_file.suffix.lower() in {".json", ".jsonl"} else "csv"
+
+
+def _dataset_rows(data_file: Path, builder: Optional[str] = None) -> list:
     text = data_file.read_text(encoding = "utf-8-sig")
-    if data_file.suffix.lower() == ".csv":
+    if (builder or _dataset_builder(data_file)) == "csv":
         import csv
         import io
 
@@ -467,20 +501,98 @@ def _stop_sequence(data_file: Path, target_key: str) -> str:
                         f"Dataset file '{data_file}' line {number} is not valid JSON: {e.msg}"
                     ) from None
     rows = rows if isinstance(rows, list) else [rows]
-    values = [row.get(target_key) for row in rows if isinstance(row, dict)]
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _stop_sequence(
+    data_file: Path,
+    target_key: str,
+    builder: Optional[str] = None,
+) -> str:
+    # a newline run longer than any answer holds, so multi-line answers are generated whole
+    values = [row.get(target_key) for row in _dataset_rows(data_file, builder)]
     targets = [option for value in values for option in _gold_options(value)]
     longest = max((len(run) for t in targets for run in re.findall(r"\n+", t)), default = 0)
     return "\n" * (longest + 1)
 
 
+def _completion_budget(
+    data_file: Path,
+    input_key: str,
+    target_key: str,
+    tokenizer,
+    max_length: int,
+    limit: Optional[float] = None,
+    chat_kwargs: Optional[dict] = None,
+    seq2seq: bool = False,
+    builder: Optional[str] = None,
+) -> int:
+    # sized from zero-shot prompts: lm-eval trims few-shot context from the left, oldest shot first
+    def count(text, special = False):
+        return len(tokenizer.encode(text, add_special_tokens = special))
+
+    def prompt_size(question):
+        if chat_kwargs is None:
+            return count(question, True)
+        rendered = tokenizer.apply_chat_template(
+            [{"role": "user", "content": question}],
+            tokenize = False,
+            add_generation_prompt = True,
+            **chat_kwargs,
+        )
+        return count(rendered)
+
+    rows = _dataset_rows(data_file, builder)
+    if limit is not None:
+        rows = rows[: math.ceil(len(rows) * limit) if limit < 1 else int(limit)]
+    # headroom for an answer tokenizing differently after the prompt
+    sizes = [
+        (
+            prompt_size("" if row.get(input_key) is None else str(row.get(input_key))),
+            # a row with no answer reserves nothing
+            sorted(count(o) + 16 for o in _gold_options(row.get(target_key))) or [0],
+        )
+        for row in rows
+    ]
+    longest_answer = max((answers[-1] for _, answers in sizes), default = 0)
+    if seq2seq:
+        return max(256, longest_answer)
+    longest_prompt = shortest_need = 0
+    for number, (prompt, answers) in enumerate(sizes, 1):
+        # a row is scoreable while its shortest gold fits
+        if prompt + answers[0] >= max_length:
+            raise ValueError(
+                f"Example {number} of '{data_file.name}' needs about {prompt + answers[0]} tokens "
+                f"for its prompt and answer, more than --max-seq-length {max_length}. "
+                "Raise --max-seq-length so the full answer can be generated."
+            )
+        longest_prompt = max(longest_prompt, prompt)
+        shortest_need = max(shortest_need, answers[0])
+    # lm-eval reserves one budget for every example and left-truncates prompts that do not fit
+    if longest_prompt + shortest_need >= max_length:
+        raise ValueError(
+            f"'{data_file.name}' needs about {longest_prompt + shortest_need} tokens for its "
+            f"longest prompt plus the longest answer it must fit, more than --max-seq-length {max_length}. "
+            "Raise --max-seq-length so no prompt is cut to make room for the answers."
+        )
+    # lm-eval requires a non-empty context window
+    return min(max(256, longest_answer), max_length - max(longest_prompt, 1))
+
+
 def make_dataset_task(
-    data_file: Path, input_key: str, target_key: str, out_dir: Path, name: str
+    data_file: Path,
+    input_key: str,
+    target_key: str,
+    out_dir: Path,
+    name: str,
+    max_gen_toks: Optional[int] = None,
+    builder: Optional[str] = None,
 ) -> None:
     """Write an exact-match generate_until task over a .jsonl/.json/.csv file."""
     import inspect
 
-    builder = "json" if data_file.suffix.lower() in {".json", ".jsonl"} else "csv"
-    stop = _stop_sequence(data_file, target_key)
+    builder = builder or _dataset_builder(data_file)
+    stop = _stop_sequence(data_file, target_key, builder)
     spec = {
         "task": name,
         "dataset_path": builder,
@@ -495,6 +607,8 @@ def make_dataset_task(
         "filter_list": [{"name": "strip", "filter": [{"function": "take_first"}]}],
         "metric_list": [{"metric": "exact_match", "aggregation": "mean", "higher_is_better": True}],
     }
+    if max_gen_toks:
+        spec["generation_kwargs"]["max_gen_toks"] = max_gen_toks
     import yaml
 
     out_dir.mkdir(parents = True, exist_ok = True)
@@ -710,6 +824,27 @@ def _backend_tokenizer(eval_kwargs: dict):
     args = eval_kwargs["model_args"]
     with _silence():
         return load(args.get("tokenizer") or args["pretrained"])
+
+
+def _is_seq2seq(eval_kwargs: dict) -> bool:
+    model = eval_kwargs["model"]
+    if model == "vllm":
+        return False
+    if isinstance(model, str):
+        from transformers import AutoConfig
+        with _silence():
+            config = AutoConfig.from_pretrained(
+                eval_kwargs["model_args"]["pretrained"], trust_remote_code = False
+            )
+    else:
+        # lm-eval 0.4.4's HFLM has no .backend
+        config = getattr(model, "config", None)
+    model_type = getattr(config, "model_type", None)
+    if model_type is None:
+        return False
+    from transformers.models.auto.modeling_auto import MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
+
+    return model_type in MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
 
 
 def _thinking_off(model_cls) -> dict:
@@ -935,6 +1070,7 @@ def evaluate(
             model_args = {"pretrained": model}
             if effective_base:
                 model_args = {"pretrained": effective_base, "peft": model}
+                _guard_peft_bin_on_old_torch()
                 if _has_tokenizer_files(model):
                     model_args["tokenizer"] = model
                 typer.echo(f"Evaluating adapter '{model}' on base '{effective_base}'.")
@@ -1055,12 +1191,13 @@ def evaluate(
                     **thinking_off,
                 )
 
+        tokenizer = _backend_tokenizer(eval_kwargs) if any(is_dataset) or chat_template else None
         if chat_template is None:
             # lm-eval < 0.4.10 has no enable_thinking and doubles the BOS of templates that render one
             chat_template = (
                 all(is_dataset)
                 and bool(thinking_off)
-                and bool(getattr(_backend_tokenizer(eval_kwargs), "chat_template", None))
+                and bool(getattr(tokenizer, "chat_template", None))
             )
             if all(is_dataset) and not thinking_off:
                 typer.echo(
@@ -1077,7 +1214,6 @@ def evaluate(
                     "Run them on their own to use the model's chat template, if it has one."
                 )
         elif chat_template:
-            tokenizer = _backend_tokenizer(eval_kwargs)
             # vLLM renders any HF tokenizer through its own fallback templates; its Mistral tokenizer has none
             if backend == "vllm":
                 usable = hasattr(tokenizer, "chat_template")
@@ -1088,6 +1224,37 @@ def evaluate(
                     f"--chat-template: the tokenizer --backend {backend} loads has no chat template."
                 )
         eval_kwargs["apply_chat_template"] = chat_template
+        import yaml
+
+        spec_files = sorted((tmp_dir / "generated").glob("*.yaml"))
+        seq2seq = bool(spec_files) and _is_seq2seq(eval_kwargs)
+        for spec_file in spec_files:
+            spec = yaml.load(spec_file.read_text(encoding = "utf-8"), Loader = _task_yaml_loader())
+            # the resolved path may have lost the suffix the builder was chosen from (HF cache blobs)
+            data_file, builder = Path(spec["dataset_kwargs"]["data_files"]), spec["dataset_path"]
+            try:
+                budget = _completion_budget(
+                    data_file,
+                    input_key,
+                    target_key,
+                    tokenizer,
+                    max_seq_length,
+                    limit,
+                    thinking_off
+                    if chat_template and getattr(tokenizer, "chat_template", None)
+                    else None,
+                    seq2seq,
+                    builder,
+                )
+            except ValueError as e:
+                _fail(str(e))
+            if budget > 256:
+                typer.echo(
+                    f"Note: generating up to {budget} tokens per answer for '{spec['task']}'."
+                )
+            make_dataset_task(
+                data_file, input_key, target_key, spec_file.parent, spec["task"], budget, builder
+            )
 
         engine_log = tmp_dir / "vllm.log" if backend == "vllm" else None
         try:

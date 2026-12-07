@@ -132,6 +132,10 @@ export const he = {
     removeFromMessage: "הסר מההודעה",
   },
   browser: {
+    lanGrant: {
+      title: "לאפשר את האתר הזה ברשת הפרטית?",
+      description: "שימוש בדפדפן יכול לקרוא את {origin} ולפעול בו בכרטיסייה הזו. הגישה מסתיימת כשיוצאים מהאתר או סוגרים את הכרטיסייה.",
+    },
     drafts: {
       title: "לפרוק דף עם טקסט שהוזן?",
       description: "כדי לשמור על תגובתיות הצ׳אט, רק שלושה דפים מוסתרים עם טקסט שהוזן ממשיכים לפעול. המשך יפרוק את {pages}, וטקסט שלא נשמר עלול ללכת לאיבוד. ביטול מחזיר לכרטיסייה הקודמת.",
@@ -786,8 +790,6 @@ export const he = {
     copiedRunIt:
       "הפקודה הועתקה. הרץ אותה בטרמינל במחשב שמריץ את Unsloth, ואז עבור לרמה גבוהה.",
     ownerOnly: "רק הבעלים יכול להתקין אותו, מהמחשב שבו פועל Unsloth.",
-    windowsNote:
-      "נדרש שלב מנהל מערכת לאחר כל הפעלה מחדש. MXC הוא תצוגה מקדימה ואינו גבול אבטחה.",
     running: "מגדיר. אשר את בקשת הסיסמה או המנהל במחשב שבו פועל Unsloth…",
     succeeded: "ארגז החול של מערכת ההפעלה מוכן. רמת ארגז החול הגבוהה מופעלת.",
     stillUnavailable:
@@ -1461,7 +1463,7 @@ export const he = {
       personalization: "התאמה אישית",
       voice: "קול",
       connections: "חיבורים",
-      data: "נתונים",
+      data: "נתונים וארכיון",
       knowledge: "ידע",
       apiKeys: "API",
       remoteLan: "שליטה מרחוק ורשת מקומית",
@@ -2898,6 +2900,14 @@ export const he = {
         autoOpenDescription: "פותח חלונית קטנה בעת הגעת תעבורת API.",
         cpu: "מעבד (CPU)",
         ram: "זיכרון (RAM)",
+        swap: "Swap",
+        cpuHint: "עומס המעבד בכל הליבות.",
+        ramHint: "זיכרון המערכת שבשימוש, מתוך הסך הכול.",
+        swapHint: "זיכרון שהועבר לדיסק כי ה-RAM לא הספיק. שימוש כבד מאט את המודלים.",
+        vramHint: "זיכרון ה-GPU שבשימוש, מתוך הסך הכול.",
+        gpuLoadHint: "עד כמה ה-GPU עסוק.",
+        temperatureHint: "טמפרטורת ה-GPU. כרטיס חם מדי מאט.",
+        powerHint: "ההספק שה-GPU צורך, ביחס למגבלה שלו.",
         disk: "דיסק",
         modelsDisk: "דיסק המודלים",
         vram: "זיכרון וידאו (VRAM)",
@@ -3100,6 +3110,16 @@ export const he = {
           "המיקום שבו מאוחסנים מודלים שהורדו. שנה אותו כדי לא לתפוס מקום בכונן המערכת. חל על הורדות חדשות בלבד. מודלים שכבר קיימים יישארו במיקומם הנוכחי.",
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face תיקייה מודלים הורדות אחסון דיסק",
+        projectsFolder: {
+          label: "מיקום ברירת המחדל לפרויקטים חדשים",
+          description: "המיקום שבו נוצרות סביבות העבודה של פרויקטים חדשים. פרויקטים קיימים נשארים במקומם.",
+          chooseTitle: "בחירת תיקיית פרויקטים",
+          chooseAction: "שימוש עבור פרויקטים חדשים",
+          saved: "תיקיית הפרויקטים עודכנה",
+          loadError: "לא ניתן לטעון את תיקיית הפרויקטים",
+          saveError: "לא ניתן לעדכן את תיקיית הפרויקטים",
+          keywords: "תיקיית פרויקטים projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "הורדות חדשות בלבד",
         environmentManaged: "מנוהל על ידי משתנה הסביבה {variable}.",
         locationFree: "{free} פנוי",
@@ -3590,6 +3610,16 @@ export const he = {
       sourceUpdated: "נוספו {count} הודעות חדשות מ-{source}.",
       sourceUpToDate: "השיחות מ-{source} כבר מעודכנות.",
       importedSourcePartial: "לא ניתן היה לייבא חלק מהשיחות מ-{source}.",
+      importFromUnsloth: "ייבוא מהתקנת Unsloth אחרת",
+      importFromUnslothDescription:
+        "מיזוג צ'אטים ופרויקטים מהתקנת Unsloth אחרת, למשל התקנה ישנה יותר או עותק ממחשב אחר.",
+      importFromUnslothDialogDescription:
+        "הצ'אטים והפרויקטים מועתקים לצד אלה שלך. ייבוא חוזר של אותה תיקייה מוסיף רק את מה שחדש.",
+      importFromUnslothFolder: "תיקיית Unsloth",
+      importFromUnslothFolderHint:
+        "התיקייה שמכילה את studio.db, בדרך כלל .unsloth/studio בתיקיית הבית של ההתקנה האחרת.",
+      importFromUnslothFound: "נמצא במחשב זה",
+      importFromUnslothChatCount: "{count} צ'אטים",
       clearHistory: "ניקוי היסטוריית צ'אט",
       clearHistoryDescription: "מחק את היסטוריית הצ'אט ממכשיר זה.",
       clearAction: "נקה",
@@ -3704,7 +3734,7 @@ export const he = {
           "{count} צ'אטים בארכיון וההודעות שלהם יימחקו לצמיתות. לא ניתן לבטל פעולה זו.",
         deleting: "מוחק...",
       },
-      title: "נתונים",
+      title: "נתונים וארכיון",
       backToData: "חזרה לנתונים",
       exportFailed: "לא ניתן לייצא צ'אטים",
       description: "נהל היסטוריית צ'אט וקבצים שהועלו המאוחסנים במכשיר זה.",
@@ -4328,6 +4358,7 @@ export const he = {
       advancedSettings: "הגדרות מתקדמות",
       defaultAdvancedSettings: "ברירות מחדל",
       nonDefaultAdvancedSettings: "{count} שאינם ברירת מחדל",
+      ggufQuant: "קוונטיזציה של GGUF",
     },
     datasetPicker: {
       noun: "מערכי נתונים",
@@ -4377,7 +4408,9 @@ export const he = {
       cantUseModel: "לא ניתן להשתמש במודל לאימון",
       reasonTypeMismatch: "מודל זה אינו תואם לסוג האימון שנבחר בשלב הקודם.",
       reasonEmptyId: "הזן מזהה מודל או נתיב מודל מקומי.",
-      reasonGguf: "לא ניתן להשתמש במודלי GGUF לצורך אימון.",
+      reasonGguf: "ניתן לאמן רק GGUF שכבר הורד למכשיר הזה. הורד אותו קודם בצ'אט.",
+      reasonGgufNeedsLora:
+        "אימון על GGUF מאמן LoRA על המשקלים של ה-GGUF עצמו. בחר LoRA כשיטת האימון.",
       reasonAdapter:
         "לא ניתן להשתמש בתוצרי מתאמים (Adapters) כמודלי בסיס לאימון.",
       reasonNotTrainable: "מודל מקומי זה אינו ניתן לאימון.",
@@ -4651,6 +4684,8 @@ export const he = {
       drafterDraftSteps: "טוקני טיוטה",
       maxSteps: "מקסימום צעדים (Max Steps)",
       epochs: "תקופות (Epochs)",
+      modelDefaultsReplacedEdits:
+        "ההגדרות המומלצות עבור {model} הוחלו. הוחלפו: {fields}.",
       useMaxSteps: "השתמש ב-Max Steps",
       useEpochs: "השתמש ב-Epochs",
       stepGuidancePass: "כ-{steps} צעדים הם מעבר אחד על {rows} השורות שלך באצווה אפקטיבית של {batch}.",
@@ -4696,7 +4731,7 @@ export const he = {
       memory: "זיכרון",
       optimizer: "אופטימייזר (Optimizer)",
       optimizerTooltip:
-        "אלגוריתם אופטימיזציה. גרסאות 8-bit חוסכות שימוש בזיכרון. Fused מומלץ למודלי ראייה.",
+        "אלגוריתם אופטימיזציה. גרסאות 8-bit חוסכות שימוש בזיכרון. Fused מומלץ למודלי ראייה. Lion ו-AdEMAMix דורשים בדרך כלל קצב למידה נמוך יותר מ-AdamW.",
       optimizerTooltipMlx:
         "אלגוריתם אופטימיזציה. AdamW הוא ברירת המחדל. Lion משתמש בפחות זיכרון אך לרוב דורש קצב למידה נמוך יותר.",
       lrScheduler: "מתזמן קצב למידה (LR Scheduler)",
@@ -4705,10 +4740,18 @@ export const he = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "לינארי (Linear)",
@@ -4744,6 +4787,20 @@ export const he = {
       offloadLayersTooltip: "שמירת שכבות המפענח בזיכרון המערכת והזרמת כל אחת ל-GPU רגע לפני שהיא רצה, כך שמודל גדול מה-VRAM שלך מתאמן עם LoRA. אוטומטי מעביר כמה שפחות שכבות שנדרש; מספר מעביר בדיוק כמה שצוין. דורש gradient checkpointing.",
       offloadOff: "כבוי",
       offloadAuto: "אוטומטי",
+      ggufInt8Base: "בסיס GGUF ב-int8",
+      ggufInt8BaseTooltip: "LoRA על קובץ GGUF: משקלי הבסיס הקפואים רצים ב-int8 לאימון מהיר יותר. על GPU אחד משקלי ה-GGUF עוברים ל-RAM של המערכת בזמן האימון, כך שה-GPU מחזיק במקומם בערך בייט אחד לכל משקל; עם כמה GPU, או כשאין מספיק RAM פנוי, צורך בערך בייט VRAM נוסף אחד לכל משקל. מצב אוטומטי מפעיל זאת היכן שנמדד שיפור מהירות והעותק נכנס ב-VRAM הפנוי.",
+      ggufInt8On: "פועל",
+      loraBasePrecision: "דיוק בסיס LoRA",
+      loraBasePrecisionTooltip: "מכמת את משקלי הבסיס המוקפאים בזמן טעינת מודל 16 ביט, במקום QLoRA של 4 ביט. FP8 LoRA שומר בסיס של 16 ביט ומריץ את הכפלות המטריצות ב-FP8 (NVIDIA L4 / RTX 40 ומעלה). FP8 ו-FP8 block שומרים את המשקלים ב-FP8 (H100 ומעלה). NVFP4 ו-MXFP4 שומרים אותם ב-4 ביט. ל-LoRA בלבד; מכבה את QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "אימון מודע כימות: מדמה את פורמט הכימות הזה בזמן האימון כדי שהמודל יישאר מדויק לאחר ייצוא בו. מתאמן על בסיס של 16 ביט, ולכן צורך יותר VRAM מ-QLoRA.",
+      fullFinetuningPrecision: "דיוק כוונון מלא",
+      fullFinetuningPrecisionTooltip: "לכוונון מלא בלבד. INT8 מריץ את רוב הכפלות המטריצות של השכבות הלינאריות ב-INT8 במקום 16 ביט; המשקלים, האופטימייזר והמודל השמור נשארים ב-16 ביט ושימוש הזיכרון לא משתנה. נמדד מהיר בכ-1.3x לכל צעד ב-RTX 3090 וב-RTX 5090, עם הפסד הערכה בטווח של כ-0.2%; כרטיסי GPU אחרים עדיין לא נמדדו. שימושי במיוחד בכרטיסים ללא FP8, כמו RTX 30. NVIDIA בלבד; מכבה את QAT.",
+      precisionDefault: "ברירת מחדל",
+      offloadOptimizerState: "העברת מצב האופטימייזר לזיכרון",
+      offloadOptimizerStateTooltip: "שומר את מצב האופטימייזר בזיכרון המערכת ומעביר אותו ל-GPU בכל צעד. משחרר את רוב ה-VRAM של האופטימייזר, מה שעוזר בעיקר בכוונון מלא. משתמש ביותר זיכרון מערכת ומאט מעט כל צעד.",
+      asyncCheckpoint: "שמירת נקודות ביקורת ברקע",
+      asyncCheckpointTooltip: "כותב נקודות ביקורת ברקע בזמן שהאימון ממשיך, כך שכל שמירה עוצרת את האימון לזמן קצר בלבד. משתמש בזיכרון מערכת נוסף עבור העותק. ריצות FSDP2, tensor, pipeline ו-expert parallel שומרות כרגיל ודוחות הגדרה זו.",
       offloadCount: "מספר",
       offloadVramBudget: "תקציב VRAM ‏(GiB)",
       offloadVramBudgetTooltip: "כמות ה-VRAM המרבית שהריצה הזו רשאית להשתמש בה. אוטומטי מעביר מספיק שכבות כדי להיכנס מתחתיה, ושתי ריצות יכולות לחלוק כרטיס אחד כשכל אחת לוקחת חלק ממנו. שדה ריק משתמש בכרטיס כולו.",
@@ -4794,6 +4851,8 @@ export const he = {
         learningRatePositive: "הזן קצב למידה הגדול מאפס.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        cptLoraTargetRequired:
+          "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:
           "מודלי החלטה צריכים את העמודות state, questions ו-gold (או answers). חסרות: {columns}.",
         decisionOwnerOnly:
@@ -5108,6 +5167,8 @@ export const he = {
     sectionBundled: "מובנות",
     sectionBundledHint: "מגיעות עם Unsloth. קריאה בלבד.",
     linked: "קישור",
+    agentOnly: "לסוכן בלבד",
+    agentOnlyHint: "user-invocable: false. המודל יכול לטעון את המיומנות הזו, אבל היא לא מוצעת בתפריט @.",
     discardTitle: "לבטל את השינויים?",
     discardDescription: "עריכות ב-{name} שלא נשמרו יאבדו.",
     discard: "ביטול שינויים",
@@ -5209,7 +5270,7 @@ export const he = {
       auto: "תרגום תוך כדי הקלדה",
       autoDescription: "מתחיל אוטומטית כשהמודל נטען.",
       saveHistory: "שמירת היסטוריה",
-      saveHistoryDescription: "נשמרת בדפדפן הזה בלבד.",
+      saveHistoryDescription: "נשמרת ב-Unsloth ומשותפת בכל המכשירים שלך.",
       showPrompt: "הצג פרומפט",
       showPromptDescription: "הצגת ההוראות המדויקות שנשלחות למודל.",
       keepNames: "שמירת שמות מקוריים",
@@ -5217,14 +5278,14 @@ export const he = {
         "הצגת האיות המקורי של כל שם אחריו, למשל डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "לא נשמר בהיסטוריה: האחסון של הדפדפן מלא.",
+      notSaved: "לא נשמר בהיסטוריה.",
       title: "היסטוריה",
       search: "חיפוש בהיסטוריה",
       empty: "התרגומים שלך יופיעו כאן.",
       noMatches: "אין תרגומים תואמים.",
       clearAll: "נקה הכול",
       clearTitle: "לנקות את היסטוריית התרגומים?",
-      clearDescription: "הפעולה מסירה מהדפדפן הזה את כל התרגומים השמורים.",
+      clearDescription: "פעולה זו מסירה את כל התרגומים השמורים בכל המכשירים שלך.",
       delete: "מחק תרגום",
       export: "ייצוא",
       chatRecent: "צ'אט עם תרגומים אחרונים",
@@ -5324,12 +5385,11 @@ export const he = {
       projectNone: "ללא",
       model: "מודל",
       modelLoaded: "המודל שטעון באותו רגע",
-      modelOnDevice: "במכשיר הזה",
       modelNote: "אם המודל הזה לא טעון כשהמשימה רצה, Unsloth שואל קודם.",
       modelNoteAllowed: "עובר למודל הזה רק כשאינך משתמש ב-Unsloth, ואז חוזר למה שהיה.",
-      modelEmpty: "הורד מודל ממרכז המודלים או הוסף חיבור כדי לבחור מודל אחר.",
       modelMissing: "{model} (לא במכשיר הזה)",
       modelIncompatible: "{model} (לא תומך בפלט טקסט)",
+      modelAdapter: "{model} הוא מתאם. בחרו את המודל שאליו מיזגתם או ייצאתם אותו.",
       allowLoad: "להחליף אוטומטית כשאני לא כאן",
       allowLoadHint:
         "כשמגיע זמן המשימה ולא השתמשת ב-Unsloth במשך 5 דקות, היא טוענת את המודל הזה בלי לשאול, מריצה את המשימה ואז חוזרת למודל שהיה לך. אם באותו זמן אתה משתמש ב-Unsloth או שמתבצע אימון, ההרצה מדולגת והמודל שלך נשאר כמו שהוא. כשהאפשרות כבויה, Unsloth שואל לפני הטעינה.",
@@ -5907,7 +5967,8 @@ export const he = {
     monitor: {
       dragHandleLabel: "הזז את מסך הניטור החי. מקשי החיצים מזיזים אותו מעט, ולחיצה כפולה מאפסת אותו.",
       reconnecting: "מתחבר מחדש...",
-      resizeHint: "גררו צד או פינה כדי לשנות את הרוחב. לחיצה כפולה מאפסת אותו.",
+      dragHint: "גררו כדי להזיז. לחיצה כפולה מאפסת את המיקום.",
+      resizeHint: "גררו צד או פינה כדי לשנות את הגודל. לחיצה כפולה מאפסת אותו.",
     },
   },
   projectsPage: {

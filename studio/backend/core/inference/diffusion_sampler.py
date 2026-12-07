@@ -34,6 +34,16 @@ SCHEDULE_TYPES: dict[str, tuple[str, Optional[str]]] = {
     "karras": ("Karras", "use_karras_sigmas"),
     "exponential": ("Exponential", "use_exponential_sigmas"),
 }
+# Quality-gated for FLOW_SOLVER_BASES: paired LPIPS at n=48 vs a 4x-step Euler reference (r16-neon2#4).
+FLOW_SAMPLERS: dict[str, tuple[str, str]] = {
+    "unipc_2m": ("UniPC 2M", "unipc_2m"),
+}
+FLOW_SOLVER_BASES: frozenset[str] = frozenset(
+    {
+        "qwen/qwen-image-2.1",
+    }
+)
+
 _SIGMA_FLAGS = ("use_karras_sigmas", "use_exponential_sigmas", "use_beta_sigmas", "use_lu_lambdas")
 
 # AUTOMATIC1111's per-sampler default schedule (modules/sd_samplers_kdiffusion.py); absent = keep the config's.
@@ -83,9 +93,36 @@ def _options_for(scheduler_cls: type) -> tuple[tuple[str, str, tuple[str, ...]],
     return tuple(options) if len(options) > 1 else ()
 
 
-def sampler_options(scheduler: Any) -> list[dict[str, Any]]:
-    """Empty for flow models with no compatible scheduler classes, hiding the control; cached per class."""
+def flow_solvers_allowed(*identifiers: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+    return any(
+        identifier and canonical_base(str(identifier)).strip().lower() in FLOW_SOLVER_BASES
+        for identifier in identifiers
+    )
+
+
+def _flow_options(scheduler: Any) -> list[dict[str, Any]]:
+    from .diffusion_flow_solvers import is_flow_euler
+    if not is_flow_euler(scheduler):
+        return []
+    return [
+        {
+            "id": DEFAULT_SAMPLER,
+            "label": SAMPLERS[DEFAULT_SAMPLER][0],
+            "schedule_types": [AUTOMATIC_SCHEDULE],
+        }
+    ] + [
+        {"id": sid, "label": label, "schedule_types": [AUTOMATIC_SCHEDULE]}
+        for sid, (label, _kind) in FLOW_SAMPLERS.items()
+    ]
+
+
+def sampler_options(scheduler: Any, flow_solvers: bool = False) -> list[dict[str, Any]]:
     config = getattr(scheduler, "config", None) or {}
+    if flow_solvers and scheduler is not None:
+        flow = _flow_options(scheduler)
+        if flow:
+            return flow
     # A DPM / UniPC scheduler driving a flow model lists the epsilon samplers as compatible too.
     if (
         scheduler is None
@@ -116,7 +153,10 @@ def resolve_schedule(
 
 
 def build_scheduler(
-    resident: Any, sampler: Optional[str], schedule_type: Optional[str]
+    resident: Any,
+    sampler: Optional[str],
+    schedule_type: Optional[str],
+    flow_solvers: bool = False,
 ) -> tuple[Optional[Any], Optional[str]]:
     """``(scheduler, resolved schedule)`` for a request; scheduler None keeps ``resident`` as is.
 
@@ -124,22 +164,24 @@ def build_scheduler(
     ValueError for a choice this model does not offer."""
     sampler = sampler or DEFAULT_SAMPLER
     schedule_type = schedule_type or AUTOMATIC_SCHEDULE
-    if sampler not in SAMPLERS:
+    if sampler not in SAMPLERS and sampler not in FLOW_SAMPLERS:
         raise ValueError(f"Unknown sampler '{sampler}'.")
     if schedule_type not in SCHEDULE_TYPES:
         raise ValueError(f"Unknown schedule type '{schedule_type}'.")
     if sampler == DEFAULT_SAMPLER and schedule_type == AUTOMATIC_SCHEDULE:
         return None, None
-    options = {o["id"]: o for o in sampler_options(resident)}
+    label = (SAMPLERS.get(sampler) or FLOW_SAMPLERS[sampler])[0]
+    options = {o["id"]: o for o in sampler_options(resident, flow_solvers)}
     if sampler not in options:
-        raise ValueError(
-            f"The {SAMPLERS[sampler][0]} sampler is not available for the loaded model."
-        )
+        raise ValueError(f"The {label} sampler is not available for the loaded model.")
     if schedule_type not in options[sampler]["schedule_types"]:
         raise ValueError(
             f"The {SCHEDULE_TYPES[schedule_type][0]} schedule type does not apply to the "
-            f"{SAMPLERS[sampler][0]} sampler."
+            f"{label} sampler."
         )
+    if sampler in FLOW_SAMPLERS:
+        from .diffusion_flow_solvers import flow_multistep
+        return flow_multistep(resident, FLOW_SAMPLERS[sampler][1]), None
     cls = _class_for(sampler, resident)
     params = _init_params(cls)
     overrides = {k: v for k, v in SAMPLERS[sampler][2].items() if k in params}
@@ -166,7 +208,7 @@ def build_scheduler(
 
 
 def sampler_label(sampler: Optional[str]) -> Optional[str]:
-    entry = SAMPLERS.get(sampler or "")
+    entry = SAMPLERS.get(sampler or "") or FLOW_SAMPLERS.get(sampler or "")
     return entry[0] if entry and sampler != DEFAULT_SAMPLER else None
 
 

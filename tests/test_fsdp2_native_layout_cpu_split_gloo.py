@@ -43,6 +43,7 @@ def _case_split(
     frozen = False,
     shard_frozen = None,
     cpu_offload = False,
+    cpu_offload_units = None,
 ):
     torch.manual_seed(0)
     model = _tiny_llama()  # float32 root: embed_tokens, norm, lm_head
@@ -58,6 +59,7 @@ def _case_split(
         split_large_root_embeddings = 0.01,
         shard_frozen = shard_frozen,
         cpu_offload = cpu_offload,
+        cpu_offload_units = cpu_offload_units,
     )
     model = native.shard_model(model, cfg)
     return {
@@ -111,6 +113,7 @@ def _worker(rank, world, port, out, case):
         LOCAL_RANK = str(rank),
         LOCAL_WORLD_SIZE = str(world),
         UNSLOTH_FSDP2 = "1",
+        UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING = "0",
     )
     import torch.distributed as dist
 
@@ -127,6 +130,10 @@ def _worker(rank, world, port, out, case):
             res = _case_split(native, frozen = True, shard_frozen = True)
         elif case == "split_frozen_offload":
             res = _case_split(native, frozen = True, cpu_offload = True)
+        elif case == "split_frozen_offload_auto":
+            res = _case_split(native, frozen = True, cpu_offload = True, cpu_offload_units = "auto")
+        elif case == "split_frozen_offload_units":
+            res = _case_split(native, frozen = True, cpu_offload = True, cpu_offload_units = 1)
         elif case == "split_frozen_env0":
             os.environ["UNSLOTH_FSDP2_REPLICATE_FROZEN"] = "0"
             res = _case_split(native, frozen = True)
@@ -188,9 +195,16 @@ def test_frozen_split_table_stays_whole_on_every_rank():
         assert r["extra_units"] == 0 and r["replicated"] == 1, (rank, r)
         assert r["table_dtensor"] == "Parameter" and r["table_shape"][0] == 4096, (rank, r)
         assert r["table_dtype"] == "torch.bfloat16", (rank, r)  # its own dtype group: never upcast
-    for case in ("split_frozen_shard", "split_frozen_env0", "split_frozen_offload"):
+    for case in (
+        "split_frozen_shard",
+        "split_frozen_env0",
+        "split_frozen_offload",
+        "split_frozen_offload_auto",
+    ):
         for rank, r in _run(case).items():
             assert r["extra_units"] == 1 and r["table_dtensor"] == "DTensor", (case, rank, r)
+    for rank, r in _run("split_frozen_offload_units").items():
+        assert r["extra_units"] == 0 and r["table_dtensor"] == "Parameter", (rank, r)
 
 
 def test_cpu_mesh_on_a_cuda_host_plans_the_sharded_layout():

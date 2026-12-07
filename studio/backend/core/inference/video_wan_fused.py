@@ -14,6 +14,7 @@ import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WAN_FUSED_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN"
 # rotary only (the block fusion stays): UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0
@@ -371,7 +372,7 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
         x.requires_grad or any(p.requires_grad for p in block.parameters(recurse = False))
     ):
         return False
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return False
     B, L, D = x.shape
     if D % 4 or not x.is_contiguous() or x.numel() == 0:
@@ -558,7 +559,7 @@ def _make_forward(stock: Callable) -> Callable:
         import torch
 
         # Under compile, trace stock and skip counters: dynamo guards globals, so bumps recompile.
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         if _kernels() is None or not _eligible(self, hidden_states, encoder_hidden_states, temb):
             _COUNTS["stock"] += 1
