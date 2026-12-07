@@ -697,8 +697,7 @@ def _cuda_free_bytes(index):
 
 
 def _int8_attach_peak_bytes(model, from_fp8 = False):
-    """Largest Linear's quantize_weight peak beside its resident master: int8 codes plus 4 fp32 chunk temporaries
-    (plus the layer's transient 16-bit copy when an FP8 checkpoint is converted)."""
+    """Largest Linear's quantize_weight peak: int8 codes, 4 fp32 chunk temporaries, plus the 16-bit copy when FP8."""
     head = None
     try:
         head = model.get_output_embeddings()
@@ -735,7 +734,7 @@ def _linear_master_bytes(model, from_fp8 = False):
         if weight is not None and weight.dtype in (torch.bfloat16, torch.float16):
             total += weight.numel() * weight.element_size()
         elif from_fp8 and _fp8_block_linear(module):
-            total += weight.numel() * 2  # its 16-bit master
+            total += weight.numel() * 2
     return total
 
 
@@ -821,8 +820,7 @@ def int8_lora_auto_expected(
     qat_scheme = None,
     fast_inference = False,
 ) -> bool:
-    """Before loading: will the automatic int8 base most likely take a 16-bit LoRA base on this GPU? The same
-    device / request gates as int8_lora_auto_reason; the model-dependent ones are rechecked after the load."""
+    """Pre-load estimate of int8_lora_auto_reason; its model-dependent gates are rechecked after the load."""
     import os
     try:
         if int8_lora_disabled():
@@ -908,7 +906,6 @@ def _loaded_base_kind(model):
 
 
 def _fp8_block_linear(module) -> bool:
-    """A transformers fine-grained FP8Linear: float8 weight plus 2-D block `weight_scale_inv`, no other quantized state."""
     if not isinstance(module, torch.nn.Linear):
         return False
     weight = getattr(module, "weight", None)
@@ -925,8 +922,6 @@ def _fp8_block_linear(module) -> bool:
 
 
 def _fp8_base_convertible(model) -> bool:
-    """Every quantized Linear is a block FP8Linear (a fine-grained FP8 checkpoint): the int8 base can take its
-    weights layer by layer, so the checkpoint is never materialized in 16 bit on the GPU."""
     seen = False
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
@@ -964,7 +959,6 @@ def _fp8_compute_dtype(model):
 
 
 def _fp8_linear_to_16bit(module, dtype):
-    """Dequantize one block FP8Linear into a plain nn.Linear in place (only this layer is ever 16 bit on the GPU)."""
     from ..kernels.fp8 import weight_dequant
 
     with torch.inference_mode(False), torch.no_grad():
@@ -980,7 +974,6 @@ def _fp8_linear_to_16bit(module, dtype):
 
 
 def _drop_fp8_quantization_config(model):
-    """Once every FP8 Linear is an int8 base over a 16-bit master, the model saves / merges as 16 bit."""
     from transformers import PreTrainedModel
     for module in model.modules():
         if not isinstance(module, PreTrainedModel):
@@ -1681,13 +1674,12 @@ def _model_hidden_size(model):
 
 
 def _int8_fp8_bases(model, kernels, is_hp, tower_skips):
-    """{id(base): dtype} for a fine-grained FP8 checkpoint whose every FP8 Linear is a LoRA base the int8 kernels
-    take (all or none: a partly converted model would save neither as FP8 nor as 16 bit), else None."""
+    """dtype per base if every FP8 Linear is an int8 LoRA base, else None: a partial conversion saves neither format."""
     if not _fp8_base_convertible(model):
         return None
     fp8_kernels = _load_fp8_lora_kernels()
     if fp8_kernels is None or not fp8_kernels.offload_supported():
-        return None  # the 16-bit masters would stay on the GPU: more memory than the FP8 base
+        return None
     dtype = _fp8_compute_dtype(model)
     fp8 = {id(m) for m in model.modules() if _fp8_block_linear(m)}
     swapped = _block_swapped_modules(model)
@@ -1781,7 +1773,6 @@ def enable_fp8_lora(
             skipped[name] = "vision / audio tower, projector or a layer NF4 keeps in 16 bit"
             continue
         if from_fp8 and id(base) in from_fp8:
-            # Dequantize this one layer; attach below quantizes it and moves the 16-bit master to host RAM.
             _fp8_linear_to_16bit(base, from_fp8[id(base)])
         why = kernels.eligible_base(base)
         if why is None and not allow_cpu:

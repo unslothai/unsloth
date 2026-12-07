@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The automatic int8 LoRA base takes a fine-grained FP8 checkpoint layer by layer instead of loading its 16-bit copy."""
-
 import types
 
 import pytest
@@ -15,8 +13,6 @@ GIB = 1 << 30
 
 
 class _FP8Linear(torch.nn.Linear):
-    """Shape of transformers' FP8Linear: float8 weight plus a 2-D block weight_scale_inv."""
-
     def __init__(
         self,
         out_features,
@@ -74,9 +70,7 @@ def geforce(monkeypatch):
 
 def test_block_fp8_base_is_convertible():
     assert f8t._fp8_base_convertible(_fp8_model())
-    # Only bf16 is measured: an fp16 model would round the dequantized weights.
     assert not f8t._fp8_base_convertible(_fp8_model(dtype = torch.float16))
-    # A 16-bit model has nothing to convert.
     plain = torch.nn.Sequential(torch.nn.Linear(256, 256, dtype = torch.bfloat16))
     plain.config = types.SimpleNamespace(dtype = torch.bfloat16)
     assert not f8t._fp8_base_convertible(plain)
@@ -180,18 +174,15 @@ def test_mapper_swap_to_16bit_is_undone_only_for_the_int8_base(fp8_repo):
     keep = loader_utils._keep_fp8_checkpoint_for_int8
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     assert keep("unsloth/Qwen3-4B-FP8", "unsloth/Qwen3-4B")
-    # Not a mapper swap, or not an FP8 repo.
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B-FP8")
     assert not keep("unsloth/Qwen3-8B", "unsloth/Qwen3-8B-unsloth-bnb-4bit")
     fp8_repo["expected"] = False
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     fp8_repo["expected"] = True
-    # RTX 3090 (sm_86): transformers 4.x refuses an FP8 checkpoint, 5.x dequantizes all of it at load.
     fp8_repo["cap"] = (8, 6)
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     fp8_repo["cap"] = (8, 9)
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-    # Per-tensor / row FP8 is not what the layer conversion takes.
     fp8_repo["quant"] = {"quant_method": "fp8"}
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     fp8_repo["quant"] = {"quant_method": "compressed-tensors"}
@@ -199,6 +190,5 @@ def test_mapper_swap_to_16bit_is_undone_only_for_the_int8_base(fp8_repo):
 
 
 def test_mapper_still_swaps_the_fp8_repo_name():
-    """The case this handles: a 16-bit request for an unsloth FP8 repo resolves to its 16-bit sibling."""
     from unsloth.models.mapper import MAP_TO_UNSLOTH_16bit
     assert MAP_TO_UNSLOTH_16bit["unsloth/qwen3-8b-fp8"] == "unsloth/Qwen3-8B"

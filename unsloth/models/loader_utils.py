@@ -2649,9 +2649,6 @@ def _keep_fp8_checkpoint_for_int8(
     fast_inference = False,
     full_finetuning = False,
 ):
-    """True when the mapper swapped a fine-grained (block) FP8 repo for its 16-bit sibling on a load the int8
-    LoRA base will take: loading the FP8 checkpoint and converting it to int8 layer by layer skips a 16-bit copy
-    of every Linear on the GPU (and half the download)."""
     if not isinstance(old_model_name, str) or not isinstance(new_model_name, str):
         return False
     lower = old_model_name.lower()
