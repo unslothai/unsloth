@@ -354,8 +354,7 @@ def _default_packing_batch_fixed_reason(config):
     """Why default packing may not change this run's batch size and gradient accumulation, or None.
 
     Multi-GPU (documents per step include the world size), DeepSpeed (its config can hard-code
-    train_batch_size), FSDP and UNSLOTH_GLOBAL_BATCH_SIZE (it resets gradient accumulation after the
-    shrink): packing there at the user's batch would cut optimizer steps per epoch."""
+    train_batch_size), FSDP and UNSLOTH_GLOBAL_BATCH_SIZE (it resets gradient accumulation after the shrink)."""
 
     def _env_true(name):
         return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
