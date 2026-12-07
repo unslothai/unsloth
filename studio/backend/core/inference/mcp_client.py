@@ -771,6 +771,7 @@ def _oauth(
 
     if oauth_isolated:
         from key_value.aio.stores.memory import MemoryStore
+
         store = MemoryStore()
     else:
         store = _oauth_store()
