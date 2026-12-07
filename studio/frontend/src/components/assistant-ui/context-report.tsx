@@ -63,6 +63,7 @@ export function ContextPanel({
   usage: ReactNode;
   memoryContextLength: number;
 }) {
+  const t = useT();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const incognito = useChatRuntimeStore((s) => s.incognito);
   const temporary = incognito || (remoteId && isThreadIncognito(remoteId));
@@ -80,8 +81,8 @@ export function ContextPanel({
       ) : (
         <p className="border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
           {temporary
-            ? "Memory is off for temporary chats."
-            : "Memory is available after this chat is saved."}
+            ? t("context.memoryTemporary")
+            : t("context.memoryUnsaved")}
         </p>
       )}
     </>
@@ -187,6 +188,8 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
   return (
     <ContextSummary
       ref={ref}
+      exactCounts={!usage}
+      technicalDetails={view ? usage : undefined}
       className={
         onDismiss &&
         "mx-auto mb-4 w-full max-w-(--thread-content-max-width) rounded-[16px] border border-border/70 bg-muted/20 px-5 py-3"
@@ -243,17 +246,7 @@ const ContextCard: FC<{ onDismiss?: () => void; usage?: ReactNode }> = ({
         )
       }
     >
-      {usage &&
-        (view ? (
-          <details className="border-t border-border/60 pt-2.5">
-            <summary className="context-row-label cursor-pointer rounded-sm text-ui-13 font-normal leading-5 focus-visible:outline-ring">
-              {t("common.technicalDetails")}
-            </summary>
-            <div className="mt-2">{usage}</div>
-          </details>
-        ) : (
-          usage
-        ))}
+      {!view && usage}
     </ContextSummary>
   );
 };

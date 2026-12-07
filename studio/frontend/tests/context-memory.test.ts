@@ -7,7 +7,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-function memoryApi(text: string, enabled = true, threadEnabled = true) {
+function memoryApi(body: object) {
   const urls: URL[] = [];
   const api = loadWithStubs<
     typeof import("../src/features/settings/api/learned-memory.ts")
@@ -16,32 +16,8 @@ function memoryApi(text: string, enabled = true, threadEnabled = true) {
     {
       "@/features/auth": {
         authFetch: async (path: string) => {
-          const url = new URL(path, "http://localhost");
-          urls.push(url);
-          return Response.json(
-            url.pathname === "/api/chat/memory-context"
-              ? { text, omitted: 1 }
-              : {
-                  enabled,
-                  thread_enabled: threadEnabled,
-                  revision: 2,
-                  used_bytes: 90,
-                  max_bytes: 2048,
-                  entries: {
-                    ...(url.searchParams.has("project_id")
-                      ? {
-                          sample: {
-                            value: "Project test fact",
-                            source_thread_id: "chat/A",
-                          },
-                        }
-                      : {}),
-                    other: {
-                      value: "A saved fact outside this chat's context",
-                    },
-                  },
-                },
-          );
+          urls.push(new URL(path, "http://localhost"));
+          return Response.json(body);
         },
       },
       "@/lib/format-fastapi-error": {},
@@ -50,71 +26,66 @@ function memoryApi(text: string, enabled = true, threadEnabled = true) {
   return { api, urls };
 }
 
-test("shows only the selected personal and project facts, preserving arbitrary fact text", async () => {
-  const value = 'Uses "two"\nlines.';
-  const { api, urls } = memoryApi(
-    [
-      "<remembered_facts>",
-      "Instructions.",
-      `personal.style: ${JSON.stringify(value)}`,
-      'project.style: "Rust"',
-      "</remembered_facts>",
-    ].join("\n"),
-  );
-  const result = await api.loadChatContextMemory("chat/A", 3000);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), {
-    enabled: true,
+test("reads selected facts and chat attribution independently of prompt wording", async () => {
+  const personal = {
+    scope: "personal",
+    key: "style",
+    value: 'Uses "two"\nlines.',
+  };
+  const project = { scope: "project", key: "style", value: "Rust" };
+  const omitted = {
+    scope: "project",
+    key: "sample",
+    value: "An omitted project fact",
+  };
+  const snapshot = {
+    status: "enabled",
     omitted: 1,
-    savedHere: [],
-    groups: [
-      { label: "Personal", facts: [{ key: "style", text: value }] },
-      { label: "Project", facts: [{ key: "style", text: "Rust" }] },
-    ],
+    facts: [personal, project],
+    saved_here: [omitted],
+  };
+  const { api, urls } = memoryApi({
+    ...snapshot,
+    text: "An arbitrary prompt format.",
   });
   assert.deepEqual(
-    urls.map((url) => url.searchParams.get("thread_id")),
-    ["chat/A", "chat/A"],
+    await api.loadChatContextMemory("chat/A", 3000, "load error"),
+    snapshot,
   );
-  assert.equal(urls[1].searchParams.get("context_length"), "3000");
-});
-
-test("source includes a project fact saved by this chat even when omitted from its prompt", async () => {
-  const { api } = memoryApi("");
-  const result = await api.loadChatContextMemory(
-    "chat/A",
-    3000,
-    "sample-project",
-  );
-  assert.equal(result.groups.length, 0);
-  assert.deepEqual(result.savedHere, [
-    { key: "project.sample", text: "Project test fact", scope: "Project" },
-  ]);
   assert.deepEqual(
-    (await api.loadChatContextMemory("chat/B", 3000, "sample-project"))
-      .savedHere,
-    [],
+    urls.map((url) => url.pathname),
+    ["/api/chat/memory-context"],
   );
+  assert.equal(urls[0].searchParams.get("thread_id"), "chat/A");
+  assert.equal(urls[0].searchParams.get("context_length"), "3000");
 });
 
-test("account and conversation opt-outs skip the facts request", async () => {
-  for (const [global, thread] of [
-    [false, true],
-    [true, false],
+test("distinguishes why a chat has no memory", async () => {
+  for (const status of [
+    "settings_disabled",
+    "thread_disabled",
+    "missing_thread",
   ]) {
-    const { api, urls } = memoryApi("", global, thread);
-    const result = await api.loadChatContextMemory("chat", 8192);
-    assert.equal(result.enabled, false);
-    assert.equal(result.groups.length, 0);
-    assert.equal(!!result.unavailableReason, !global);
-    assert.equal(urls.length, 1);
+    const snapshot = { status, omitted: 0, facts: [], saved_here: [] };
+    const { api } = memoryApi(snapshot);
+    assert.deepEqual(
+      await api.loadChatContextMemory("chat", 8192, "load error"),
+      snapshot,
+    );
   }
 });
 
-test("an unfamiliar server format remains available as plain text", async () => {
-  const { api } = memoryApi("Different memory format.");
-  assert.equal(
-    (await api.loadChatContextMemory("chat", 8192)).rawText,
-    "Different memory format.",
+test("settings can read the original memory response", async () => {
+  const { api } = memoryApi({ text: "Legacy prompt.", omitted: 2 });
+  assert.deepEqual(await api.getMemoryContext("chat", 8192), {
+    text: "Legacy prompt.",
+    omitted: 2,
+  });
+  await assert.rejects(
+    api.loadChatContextMemory("chat", 8192, "localized error"),
+    {
+      message: "localized error",
+    },
   );
 });
 
@@ -124,7 +95,10 @@ test("a standalone consumer renders its own categories and memory without a chat
     typeof import("../src/components/context-summary.tsx")
   >(new URL("../src/components/context-summary.tsx", import.meta.url), {
     ...ui,
-    "@/i18n": { useT: () => (key: string) => key },
+    "@/i18n": {
+      useT: () => (key: string, values?: { tokens?: string }) =>
+        [key, values?.tokens].filter(Boolean).join(" "),
+    },
     "@/lib/utils": {
       cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
     },
@@ -136,18 +110,21 @@ test("a standalone consumer renders its own categories and memory without a chat
   >(new URL("../src/components/context-memory-section.tsx", import.meta.url), {
     ...ui,
     "@/components/ui/switch": {},
+    "@/i18n": { useT: () => (key: string) => key },
   });
   const panel = React.createElement(
     ContextSummary,
     {
+      technicalDetails: "Generation usage",
       data: {
-        used: 200,
-        capacity: 800,
+        used: 1759,
+        capacity: 7024,
+        compactAt: 5268,
         segments: [
           {
             key: "steps",
             label: "Agent steps",
-            tokens: 200,
+            tokens: 1759,
             color: "var(--color-sky-400)",
           },
         ],
@@ -164,4 +141,19 @@ test("a standalone consumer renders its own categories and memory without a chat
   assert.match(html, /Agent steps/);
   assert.match(html, /25%/);
   assert.match(html, /Workspace memory/);
+  const technical = html.match(/<details[^>]*>.*<\/details>/)?.[0];
+  assert.ok(technical);
+  assert.match(technical, /common\.technicalDetails/);
+  assert.match(technical, /<dt>Agent steps<\/dt><dd[^>]*>1,759<\/dd>/);
+  assert.match(technical, /context\.compactsAt 5,268/);
+  assert.match(technical, /Generation usage/);
+
+  const inline = renderToStaticMarkup(
+    React.createElement(ContextSummary, {
+      data: panel.props.data,
+      exactCounts: true,
+    }),
+  );
+  assert.match(inline, /aria-hidden="true">1,759<\/span>/);
+  assert.match(inline, /context\.compactsAt 5,268/);
 });

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { getChatThread } from "@/features/chat/api/chat-api";
 import { ContextMemorySection } from "@/components/context-memory-section";
 import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
 import {
   loadChatContextMemory,
   requestLearnedMemory,
 } from "@/features/settings/api/learned-memory";
+import { useT } from "@/i18n";
 import { useAuiState } from "@assistant-ui/react";
 import { useCallback } from "react";
 
@@ -19,20 +19,22 @@ export function ContextMemory({
   contextLength: number;
   onChange: () => void;
 }) {
+  const t = useT();
   const running = useAuiState(({ thread }) => thread.isRunning);
   const load = useCallback(
-    async () =>
+    () =>
       loadChatContextMemory(
         threadId,
         contextLength,
-        (await getChatThread(threadId))?.projectId,
+        t("context.memoryLoadFailed"),
       ),
-    [threadId, contextLength],
+    [threadId, contextLength, t],
   );
   async function setEnabled(enabled: boolean) {
     await requestLearnedMemory(
       new URLSearchParams({ thread_id: threadId }).toString(),
       { thread_enabled: enabled },
+      t("context.memorySaveFailed"),
     );
     if (useChatRuntimeStore.getState().activeThreadId === threadId) {
       void refreshContextUsage({ invalidate: true });
@@ -41,7 +43,7 @@ export function ContextMemory({
   }
   return (
     <ContextMemorySection
-      title="Memory in this chat"
+      title={t("context.memoryTitle")}
       load={load}
       onEnabledChange={setEnabled}
       disabled={running}

@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Switch } from "@/components/ui/switch";
+import type { ContextMemorySnapshot } from "@/features/settings/api/learned-memory";
+import { useT } from "@/i18n";
 import { useEffect, useState } from "react";
 
-export type ContextMemorySnapshot = {
-  enabled: boolean;
-  unavailableReason?: string;
-  groups: readonly {
-    label: string;
-    facts: readonly { key: string; text: string }[];
-  }[];
-  savedHere?: readonly { key: string; text: string; scope: string }[];
-  omitted?: number;
-  rawText?: string;
-};
+const scopeLabels = {
+  personal: "context.memoryPersonal",
+  project: "context.memoryProject",
+} as const;
 
 /** Reads only while expanded. Supply a stable loader for the current conversation and
  * budget. Omit onEnabledChange to present read-only memory. */
 export function ContextMemorySection({
-  title = "Memory",
+  title,
   load,
   onEnabledChange,
   disabled = false,
@@ -30,35 +25,53 @@ export function ContextMemorySection({
   disabled?: boolean;
   refreshKey?: string | number | boolean;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<ContextMemorySnapshot | null>(null);
   const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   useEffect(() => {
     if (!open) return;
     let live = true;
-    setSnapshot(null);
+    setRefreshing(true);
     setError("");
     void load().then(
       (memory) => {
-        if (live) setSnapshot(memory);
+        if (live) {
+          setSnapshot(memory);
+          setRefreshing(false);
+        }
       },
       (cause: unknown) => {
-        if (live)
+        if (live) {
           setError(cause instanceof Error ? cause.message : String(cause));
+          setRefreshing(false);
+        }
       },
     );
     return () => {
       live = false;
     };
   }, [load, open, revision, refreshKey]);
+  const unavailableReason =
+    snapshot?.status === "settings_disabled"
+      ? t("context.memorySettingsDisabled")
+      : snapshot?.status === "missing_thread"
+        ? t("context.memoryUnsaved")
+        : undefined;
+  const controlDisabled =
+    disabled || saving || refreshing || !!unavailableReason;
+  const memoryLabel = t("context.memoryLabel");
+
   async function toggle(enabled: boolean) {
-    if (!onEnabledChange || saving) return;
+    if (!onEnabledChange || controlDisabled) return;
     setSaving(true);
     setError("");
     try {
       await onEnabledChange(enabled);
+      setRefreshing(true);
       setRevision((old) => old + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -71,7 +84,9 @@ export function ContextMemorySection({
       className="border-t border-border/60 pt-2.5"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
-      <summary className="context-row-label cursor-pointer rounded-sm text-ui-13 font-normal leading-5 focus-visible:outline-ring">{title}</summary>
+      <summary className="context-row-label cursor-pointer rounded-sm text-ui-13 font-normal leading-5 focus-visible:outline-ring">
+        {title ?? t("context.memoryFacts")}
+      </summary>
       {open && (
         <div className="mt-2 grid gap-2 text-ui-13 leading-5">
           {error && (
@@ -81,96 +96,93 @@ export function ContextMemorySection({
           )}
           {!snapshot && !error && (
             <p role="status" className="text-xs text-muted-foreground">
-              Loading memories…
+              {t("common.loading")}
             </p>
           )}
           {snapshot && (
             <>
               {onEnabledChange && (
                 <label className="flex items-center justify-between gap-3">
-                  Use memory
+                  {memoryLabel}
                   <Switch
-                    aria-label="Use memory"
-                    checked={snapshot.enabled}
-                    disabled={
-                      disabled || saving || !!snapshot.unavailableReason
-                    }
+                    aria-label={memoryLabel}
+                    checked={snapshot.status === "enabled"}
+                    aria-disabled={controlDisabled}
+                    className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                     onCheckedChange={(value) => void toggle(value)}
                   />
                 </label>
               )}
-              {!onEnabledChange &&
-                !snapshot.enabled &&
-                !snapshot.unavailableReason && (
-                  <p className="text-xs text-muted-foreground">
-                    Memory is off.
-                  </p>
-                )}
-              {snapshot.unavailableReason && (
+              {!onEnabledChange && snapshot.status === "thread_disabled" && (
                 <p className="text-xs text-muted-foreground">
-                  {snapshot.unavailableReason}
+                  {t("context.memoryThreadDisabled")}
                 </p>
               )}
-              {snapshot.enabled && (
+              {unavailableReason && (
+                <p className="text-xs text-muted-foreground">
+                  {unavailableReason}
+                </p>
+              )}
+              {snapshot.status === "enabled" && (
                 <>
-                  {snapshot.groups.map(({ label, facts }) => (
-                    <div key={label}>
-                      <h3 className="text-xs font-medium">{label}</h3>
-                      <ul className="mt-1 list-disc space-y-1 ps-4">
-                        {facts.map(({ key, text }) => (
+                  {(["personal", "project"] as const).map((scope) => {
+                    const facts = snapshot.facts.filter(
+                      (fact) => fact.scope === scope,
+                    );
+                    return (
+                      facts.length > 0 && (
+                        <div key={scope}>
+                          <h3 className="text-xs font-medium">
+                            {t(scopeLabels[scope])}
+                          </h3>
+                          <ul className="mt-1 list-disc space-y-1 ps-4">
+                            {facts.map(({ key, value }) => (
+                              <li
+                                key={key}
+                                className="whitespace-pre-wrap break-words"
+                              >
+                                {value}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )
+                    );
+                  })}
+                  <details className="border-t border-border/50 pt-2">
+                    <summary className="context-row-label cursor-pointer text-xs font-medium">
+                      {t("context.memorySavedHere", {
+                        count: snapshot.saved_here.length,
+                      })}
+                    </summary>
+                    {snapshot.saved_here.length ? (
+                      <ul className="mt-2 space-y-2">
+                        {snapshot.saved_here.map((fact) => (
                           <li
-                            key={key}
-                            className="whitespace-pre-wrap break-words"
+                            key={fact.scope + "." + fact.key}
+                            className="break-words"
                           >
-                            {text}
+                            <span className="me-2 text-xs text-muted-foreground">
+                              {t(scopeLabels[fact.scope])}
+                            </span>
+                            {fact.value}
                           </li>
                         ))}
                       </ul>
-                    </div>
-                  ))}
-                  {snapshot.savedHere && (
-                    <details className="border-t border-border/50 pt-2">
-                      <summary className="context-row-label cursor-pointer text-xs font-medium">
-                        Saved from this conversation (
-                        {snapshot.savedHere.length})
-                      </summary>
-                      {snapshot.savedHere.length ? (
-                        <ul className="mt-2 space-y-2">
-                          {snapshot.savedHere.map((fact) => (
-                            <li key={fact.key} className="break-words">
-                              <span className="me-2 text-xs text-muted-foreground">
-                                {fact.scope}
-                              </span>
-                              {fact.text}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="mt-2 text-xs text-muted-foreground">
-                          No current memories were last saved by this
-                          conversation.
-                        </p>
-                      )}
-                    </details>
-                  )}
-                  {snapshot.rawText && (
-                    <pre className="whitespace-pre-wrap break-words text-xs">
-                      {snapshot.rawText}
-                    </pre>
-                  )}
-                  {!snapshot.groups.length &&
-                    !snapshot.rawText &&
-                    !snapshot.omitted && (
-                      <p className="text-xs text-muted-foreground">
-                        No saved memories for this conversation yet.
+                    ) : (
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {t("context.memoryNoneSavedHere")}
                       </p>
                     )}
+                  </details>
+                  {!snapshot.facts.length && !snapshot.omitted && (
+                    <p className="text-xs text-muted-foreground">
+                      {t("context.memoryNone")}
+                    </p>
+                  )}
                   {!!snapshot.omitted && (
                     <p className="text-xs text-muted-foreground">
-                      {snapshot.omitted === 1
-                        ? "1 saved memory was left out"
-                        : `${snapshot.omitted} saved memories were left out`}{" "}
-                      because of the context limit.
+                      {t("context.memoryOmitted", { count: snapshot.omitted })}
                     </p>
                   )}
                 </>

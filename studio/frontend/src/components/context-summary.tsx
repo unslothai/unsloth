@@ -4,7 +4,7 @@ import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { ChevronRightIcon } from "lucide-react";
-import { type FC, type ReactNode, type Ref, useState } from "react";
+import { type FC, Fragment, type ReactNode, type Ref, useState } from "react";
 
 const compactTokens = new Intl.NumberFormat("en", {
   notation: "compact",
@@ -13,6 +13,10 @@ const compactTokens = new Intl.NumberFormat("en", {
 
 function tokenLabel(tokens: number): string {
   return compactTokens.format(tokens).replace(/K$/, "k");
+}
+
+function exactTokenLabel(tokens: number): string {
+  return tokens.toLocaleString();
 }
 
 /** Non-overlapping token counts, supplied by the consumer for one context window. */
@@ -41,6 +45,8 @@ export function ContextSummary({
   action,
   children,
   className,
+  exactCounts = false,
+  technicalDetails,
   ref,
 }: {
   data?: ContextSummaryData;
@@ -48,6 +54,8 @@ export function ContextSummary({
   action?: ReactNode;
   children?: ReactNode;
   className?: string;
+  exactCounts?: boolean;
+  technicalDetails?: ReactNode;
   ref?: Ref<HTMLElement>;
 }) {
   const t = useT();
@@ -64,7 +72,12 @@ export function ContextSummary({
       className={cn("grid gap-3 text-ui-13 leading-5", className)}
     >
       {data && data.capacity > 0 ? (
-        <Breakdown data={data} heading={heading} />
+        <Breakdown
+          data={data}
+          heading={heading}
+          exactCounts={exactCounts}
+          technicalDetails={technicalDetails}
+        />
       ) : (
         <>
           {heading}
@@ -94,7 +107,17 @@ function trackBackground(rows: readonly { tokens: number; color: string }[]) {
   return `linear-gradient(to right, ${stops.join(", ")})`;
 }
 
-function Breakdown({ data, heading }: { data: ContextSummaryData; heading: ReactNode }) {
+function Breakdown({
+  data,
+  heading,
+  exactCounts,
+  technicalDetails,
+}: {
+  data: ContextSummaryData;
+  heading: ReactNode;
+  exactCounts: boolean;
+  technicalDetails?: ReactNode;
+}) {
   const t = useT();
   const { capacity, used, compactAt, prompt } = data;
   const unused = Math.max(0, capacity - used);
@@ -115,26 +138,30 @@ function Breakdown({ data, heading }: { data: ContextSummaryData; heading: React
     }] : []),
   ];
   const percent = Math.min(100, Math.round((100 * used) / capacity));
+  const formatTokens = exactCounts ? exactTokenLabel : tokenLabel;
+  const exactSummary = t("context.summary", {
+    used: used.toLocaleString(),
+    window: capacity.toLocaleString(),
+    percent,
+  });
+  const compactionLabel = (format: (tokens: number) => string) =>
+    compactAt != null && compactAt > 0
+      ? t("context.compactsAt", { tokens: format(compactAt) })
+      : null;
   return (
     <>
       <div className="grid gap-2">
         {heading}
         <div className="grid gap-1">
           <div aria-live="polite">
-            <span className="sr-only">
-              {t("context.summary", {
-                used: used.toLocaleString(),
-                window: capacity.toLocaleString(),
-                percent,
-              })}
-            </span>
+            <span className="sr-only">{exactSummary}</span>
             <div
               aria-hidden="true"
               className="flex flex-wrap items-baseline justify-between gap-x-3 tabular-nums"
             >
               <span className="font-medium">{percent}%</span>
               <span className="text-muted-foreground">
-                {tokenLabel(used)} / {tokenLabel(capacity)}
+                {formatTokens(used)} / {formatTokens(capacity)}
               </span>
             </div>
           </div>
@@ -153,7 +180,12 @@ function Breakdown({ data, heading }: { data: ContextSummaryData; heading: React
         </div>
         <dl className="mt-0.5 grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-3 gap-y-1">
           {rows.map(({ key, ...row }) => (
-            <Row key={key} {...row} percent={(100 * row.tokens) / capacity} />
+            <Row
+              key={key}
+              {...row}
+              percent={(100 * row.tokens) / capacity}
+              formatTokens={formatTokens}
+            />
           ))}
         </dl>
       </div>
@@ -171,11 +203,33 @@ function Breakdown({ data, heading }: { data: ContextSummaryData; heading: React
         <div className="grid gap-1 text-xs leading-4 text-muted-foreground">
           {compactAt != null && compactAt > 0 && (
             <p title={compactAt.toLocaleString()}>
-              {t("context.compactsAt", { tokens: tokenLabel(compactAt) })}
+              {compactionLabel(formatTokens)}
             </p>
           )}
           {prompt && <PromptToggle prompt={prompt} />}
         </div>
+      )}
+      {technicalDetails && (
+        <details className="border-t border-border/60 pt-2.5">
+          <summary className="context-row-label cursor-pointer rounded-sm text-ui-13 font-normal leading-5 focus-visible:outline-ring">
+            {t("common.technicalDetails")}
+          </summary>
+          <div className="mt-2 grid gap-2">
+            <p>{exactSummary}</p>
+            <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1">
+              {rows.map(({ key, label, tokens }) => (
+                <Fragment key={key}>
+                  <dt>{label}</dt>
+                  <dd className="text-right tabular-nums">{exactTokenLabel(tokens)}</dd>
+                </Fragment>
+              ))}
+            </dl>
+            {compactAt != null && compactAt > 0 && (
+              <p>{compactionLabel(exactTokenLabel)}</p>
+            )}
+            <div className="border-t border-border/60 pt-2">{technicalDetails}</div>
+          </div>
+        </details>
       )}
     </>
   );
@@ -185,9 +239,10 @@ const Row: FC<{
   label: string;
   tokens: number;
   percent: number;
+  formatTokens: (tokens: number) => string;
   color: string;
   detail?: ReactNode;
-}> = ({ label, tokens, percent, color, detail }) => {
+}> = ({ label, tokens, percent, color, detail, formatTokens }) => {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -220,7 +275,7 @@ const Row: FC<{
       </dt>
       <dd className="col-span-2 grid grid-cols-subgrid text-right tabular-nums">
         <span title={tokens.toLocaleString()}>
-          <span aria-hidden="true">{tokenLabel(tokens)}</span>
+          <span aria-hidden="true">{formatTokens(tokens)}</span>
           <span className="sr-only">{tokens.toLocaleString()}</span>
         </span>
         <span className="text-muted-foreground">{percent.toFixed(1)}%</span>

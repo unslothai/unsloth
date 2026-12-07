@@ -83,10 +83,12 @@ def test_tool_writes_follow_the_snapshot_it_was_offered(db):
 
 def test_opted_out_chats_get_no_memory(db):
     memory.update(None, "language", "Python", 0)
-    assert memory.context("incognito")["text"] == ""
+    assert memory.context("incognito")["status"] == "missing_thread"
     memory.offer("chat")
     db[0]["memory_disabled:chat"] = True
-    assert memory.context("chat")["text"] == ""
+    assert memory.context("chat") == dict(
+        text = "", omitted = 0, status = "thread_disabled", facts = [], saved_here = []
+    )
     assert _write("language", "Rust").startswith("Error:")
     payload = ChatCompletionRequest(
         model = "test",
@@ -100,6 +102,7 @@ def test_opted_out_chats_get_no_memory(db):
     memory.apply_to_request(payload)
     assert "Persistent memory is disabled" in payload.messages[0].content
     db[0]["learned_memory_enabled"] = False
+    assert memory.context("project-chat")["status"] == "settings_disabled"
     assert memory.offer("project-chat") == []
 
 
@@ -116,6 +119,26 @@ def test_context_is_injected_bounded_and_never_slices_facts(db):
     )
     memory.apply_to_request(payload)
     assert payload.messages[0].role == "system" and "語" in payload.messages[0].content
+
+
+def test_context_reports_selected_facts_and_attribution_for_omitted_facts(db):
+    personal = dict(scope = "personal", key = "style", value = 'Use "short" examples.\nUse metric units.')
+    project = dict(scope = "project", key = "stack", value = "Rust")
+    memory.update(None, personal["key"], personal["value"], 0, thread_id = "chat")
+    memory.update("p", project["key"], project["value"], 0, thread_id = "project-chat")
+
+    full = memory.context("project-chat", 16384)
+    assert full["facts"] == [personal, project]
+    assert full["saved_here"] == [project]
+    assert full["omitted"] == 0
+    assert 'project.stack: "Rust"' in full["text"]
+
+    bounded = memory.context("project-chat", 16)
+    assert bounded["text"] == ""
+    assert bounded["facts"] == []
+    assert bounded["omitted"] == 2
+    assert bounded["saved_here"] == [project]
+    assert memory.context("chat", 16384)["facts"] == [personal]
 
 
 def _routed(**fields):
