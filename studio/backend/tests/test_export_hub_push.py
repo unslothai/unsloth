@@ -706,6 +706,26 @@ def test_mlx_export_push_never_makes_an_existing_private_repo_public(
     assert seen["uploaded"] == _MLX_MERGED_FILES
 
 
+@pytest.mark.parametrize("export", _MLX_EXPORTS)
+@pytest.mark.parametrize("has_card", [True, False])
+def test_mlx_export_push_keeps_the_card_of_an_existing_repo(
+    tmp_path, monkeypatch, export, has_card
+):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"README.md": has_card}}
+    _backend, push = _mlx_backend(
+        monkeypatch, "test_export_hub_push_mlx_keepcard_backend", calls, seen, export
+    )
+
+    success, message, _path = push(
+        str(tmp_path / "export"), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
+    )
+
+    assert success is True, message
+    assert ("README.md" in seen["uploaded"]) is not has_card
+    assert "model.safetensors" in seen["uploaded"]
+
+
 _FULL_WEIGHT_PUSHES = {
     "merged_16bit": ("export_merged_model", {}),
     "merged_4bit": ("export_merged_model", {"format_type": "4-bit (FP4)"}),
@@ -1380,6 +1400,29 @@ def test_hub_push_with_no_token_and_no_cli_login_is_refused(tmp_path, monkeypatc
     assert success is False
     assert "Hugging Face token required" in message
     assert calls == []
+
+
+@pytest.mark.parametrize("export", ["base", "gguf"])
+@pytest.mark.parametrize("has_card", [True, False])
+def test_hub_push_keeps_the_card_of_an_existing_repo(tmp_path, monkeypatch, export, has_card):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"README.md": has_card}}
+    if export == "gguf":
+        backend = _gguf_model_backend(monkeypatch, calls, seen)
+        push = functools.partial(backend.export_gguf, quantization_method = "Q4_K_M")
+        weights = "model.q4_k_m.gguf"
+    else:
+        backend = _non_mlx_backend(monkeypatch, "test_export_hub_push_base_keepcard", calls, seen)
+        push = backend.export_base_model
+        weights = "model.safetensors"
+
+    success, message, _path = push(
+        str(tmp_path / "export"), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
+    )
+
+    assert success is True, message
+    assert ("model_card" in calls) is not has_card
+    assert weights in seen["uploaded"]
 
 
 def _reexport(backend, export_dir, extra_save):

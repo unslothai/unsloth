@@ -858,12 +858,15 @@ def _push_mlx_merged(
             written = None
         hf_api = HfApi(token = hf_token)
         repo_id = _open_hub_repo(hf_api, repo_id, private)
+        ignore_patterns = _HUB_UPLOAD_IGNORE
+        if hf_api.file_exists(repo_id, "README.md", repo_type = "model"):
+            ignore_patterns = [*_HUB_UPLOAD_IGNORE, "README.md"]
         hf_api.upload_folder(
             folder_path = upload_dir,
             repo_id = repo_id,
             repo_type = "model",
             allow_patterns = _escaped_patterns(written),
-            ignore_patterns = _HUB_UPLOAD_IGNORE,
+            ignore_patterns = ignore_patterns,
             delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
         )
     return repo_id
@@ -2221,17 +2224,18 @@ class ExportBackend:
                             _ensure_hub_repo_private(hf_api, repo_id)
                         username = repo_id.split("/")[0]
 
-                        content = MODEL_CARD.format(
-                            username = username,
-                            base_model = base_model,
-                            model_type = self.current_model.config.model_type,
-                            method = "",
-                            extra = "unsloth",
-                        )
-                        card = ModelCard(content)
-                        card.push_to_hub(
-                            repo_id, token = hf_token, commit_message = "Unsloth Model Card"
-                        )
+                        if not hf_api.file_exists(repo_id, "README.md", repo_type = "model"):
+                            content = MODEL_CARD.format(
+                                username = username,
+                                base_model = base_model,
+                                model_type = self.current_model.config.model_type,
+                                method = "",
+                                extra = "unsloth",
+                            )
+                            card = ModelCard(content)
+                            card.push_to_hub(
+                                repo_id, token = hf_token, commit_message = "Unsloth Model Card"
+                            )
 
                         if save_directory:
                             hf_api.upload_folder(
@@ -2578,16 +2582,19 @@ class ExportBackend:
                         )
                     # Last (advertises the files), best-effort: RepoCard hardcodes huggingface.co.
                     try:
-                        ModelCard(
-                            GGUF_MODEL_CARD.format(
-                                name = repo_id.split("/")[-1],
-                                repo_id = repo_id,
-                                vlm_tag = "\n- vision-language-model" if exported_is_vlm else "",
-                                files = "\n".join(
-                                    f"- `{os.path.basename(f)}`" for f in exported_ggufs
-                                ),
+                        if not hf_api.file_exists(repo_id, "README.md", repo_type = "model"):
+                            ModelCard(
+                                GGUF_MODEL_CARD.format(
+                                    name = repo_id.split("/")[-1],
+                                    repo_id = repo_id,
+                                    vlm_tag = "\n- vision-language-model" if exported_is_vlm else "",
+                                    files = "\n".join(
+                                        f"- `{os.path.basename(f)}`" for f in exported_ggufs
+                                    ),
+                                )
+                            ).push_to_hub(
+                                repo_id, token = hf_token, commit_message = "Unsloth Model Card"
                             )
-                        ).push_to_hub(repo_id, token = hf_token, commit_message = "Unsloth Model Card")
                     except Exception as exception:
                         logger.warning(f"Could not publish the model card: {exception}")
                 else:
