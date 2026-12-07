@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
 
@@ -13,8 +14,7 @@ export type MmprojFallbackReason =
   | "projector_incompatible"
   | "projector_startup_failure";
 
-/** One MLX offload knob on the resident load: the fraction read from disk (null = none), as asked, and why a
- *  request is not applied. */
+/** MLX offload: applied fraction read from disk (null = none); reason says why not applied. */
 export interface MlxOffloadPart {
   applied: number | null;
   requested: "auto" | "off" | number | null;
@@ -53,6 +53,9 @@ export interface BackendLoraInfo {
   export_type?: "lora" | "merged" | "gguf" | null;
   size_bytes?: number | null;
   audio_type?: string | null;
+  is_decision?: boolean;
+  gguf_base?: string | null;
+  gguf_adapter?: string | null;
 }
 
 export interface ListLorasResponse {
@@ -66,7 +69,7 @@ export interface LoadModelRequest {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   model_path: string;
   load_request_id?: string | null;
 
@@ -77,7 +80,6 @@ export interface LoadModelRequest {
   nativePathLease?: string | null;
   hf_token: string | null;
   max_seq_length: number;
-  max_seq_length_auto_derived?: boolean;
   load_in_4bit: boolean;
   is_lora: boolean;
   gguf_variant?: string | null;
@@ -90,9 +92,13 @@ export interface LoadModelRequest {
   mlx_int8_prefill?: boolean;
   mlx_ane_prefill?: boolean;
   mlx_fast_verify?: boolean;
+  mlx_preserve_dtype?: boolean;
   /** MLX only: share of the PLE tables / routed experts read from disk, "off", or null for Auto. */
   mlx_ple_offload?: "off" | number | null;
   mlx_expert_offload?: "off" | number | null;
+  npu_power_mode?: "powersaver" | "balanced" | "performance" | "turbo";
+  npu_prefill_chunk_len?: number;
+  npu_img_pre_resize?: number;
   /** Speculative decoding mode for GGUF models: "auto" (platform-aware DSpark/DFlash when the model
    *  ships that sidecar, else MTP on MTP GGUFs, ngram-mod for sub-3B), "mtp", "dspark",
    *  "dflash", "ngram", "mtp+ngram", "off". The legacy spellings are still accepted. */
@@ -100,8 +106,7 @@ export interface LoadModelRequest {
   spec_draft_n_max?: number | null;
   /** MLX only: a companion drafter, a local directory or an already-cached repo id. */
   spec_draft_model?: string | null;
-  /** Parallel decode slots for llama-server (--parallel), 1..64. Omit/null = the launch default. The
-   *  VRAM fitter may launch fewer to stay on GPU. */
+  /** llama-server --parallel slots, 1..64; null = launch default; VRAM fitter may launch fewer. */
   n_parallel?: number | null;
   /** -1 unrestricted, 0 end immediately, >0 token cap. */
   reasoning_budget?: number;
@@ -118,6 +123,8 @@ export interface LoadModelRequest {
   llama_extra_args?: string[] | null;
   tensor_parallel?: boolean | null;
   disable_vision?: boolean | null;
+  /** GGUF only: load with the repo's standalone Engram table of this precision; null keeps the quant's own. */
+  engram_precision?: string | null;
   /** "manual": gpu_layers -1 hands sizing to llama.cpp --fit, >= 0 pins layers/n_cpu_moe. */
   gpu_memory_mode?: "auto" | "manual";
   /** -1 = Auto (--fit). */
@@ -142,6 +149,7 @@ export interface ValidateModelResponse {
   is_lora?: boolean;
   is_vision?: boolean;
   requires_trust_remote_code?: boolean;
+  custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
   context_length?: number | null;
   /** gpu-layers ceiling is this + 1, since llama.cpp counts the output layer. */
@@ -175,6 +183,18 @@ export interface GgufVariantDetail {
   partial?: boolean;
   /** Not repo-wide: one repo can hold several GGUF families. Null means the repo is one group. */
   dependency_key?: string | null;
+  /** Precision of the Engram table this quant ships with, when the repo publishes others. */
+  engram_precision?: string | null;
+  /** Engram precisions this quant loads with without downloading anything. */
+  engram_ready?: string[];
+}
+
+/** A standalone Engram table a GGUF repo publishes. */
+export interface EngramTableDetail {
+  precision: string;
+  filename: string;
+  size_bytes: number;
+  downloaded: boolean;
 }
 
 export interface GgufVariantsResponse {
@@ -186,6 +206,10 @@ export interface GgufVariantsResponse {
   context_length?: number | null;
   /** "mlx" for precision folders of an MLX repo. */
   variant_format?: string | null;
+  /** Standalone Engram tables, most precise first; absent or empty when the repo has none. */
+  engram_tables?: EngramTableDetail[];
+  /** Whether this server's llama.cpp takes --ple; null when there are no tables or no probe. */
+  engram_supported?: boolean | null;
 }
 
 export function isMultimodalResponse(
@@ -213,7 +237,7 @@ export interface LoadModelResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   evicted?: string[];
   is_npu?: boolean;
@@ -247,6 +271,7 @@ export interface LoadModelResponse {
   };
   requires_trust_remote_code?: boolean;
   context_length?: number | null;
+  npu_context_fit?: number | null;
   max_context_length?: number | null;
   native_context_length?: number | null;
   context_length_enforced?: boolean | null;
@@ -260,6 +285,7 @@ export interface LoadModelResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
@@ -276,6 +302,7 @@ export interface LoadModelResponse {
   mlx_ane_prefill_reason?: string | null;
   mlx_fast_verify?: boolean | null;
   mlx_fast_verify_requested?: boolean | null;
+  mlx_preserve_dtype?: boolean | null;
   mlx_fast_verify_reason?: string | null;
   mlx_offload?: MlxOffloadReport | null;
   chat_template?: string | null;
@@ -286,11 +313,17 @@ export interface LoadModelResponse {
   tensor_parallel?: boolean;
   /** Echoes the request, unlike vision_disabled_by_user below. */
   disable_vision?: boolean;
+  /** Standalone Engram table the model runs with; null when it runs with the quant's own. */
+  engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
   offload_total_layers?: number | null;
+  overflow_layers?: number | null;
+  gpu_weights_mib?: number | null;
+  host_weights_mib?: number | null;
+  expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
@@ -312,6 +345,8 @@ export interface LoadModelResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -334,9 +369,13 @@ export interface InferenceStatusResponse {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_mlx?: boolean;
   is_npu?: boolean;
+  /** What the resident NPU load asked FastFlowLM for; null is its default. */
+  npu_power_mode?: string | null;
+  npu_prefill_chunk_len?: number | null;
+  npu_img_pre_resize?: number | null;
   active_model: string | null;
   model_identifier?: string | null;
   is_vision: boolean;
@@ -358,6 +397,11 @@ export interface InferenceStatusResponse {
   /** e.g. {"clone": "clon"}; a task other than audio_server_task reloads. */
   audio_workflow_tasks?: Record<string, string> | null;
   audio_server_task?: string | null;
+  /** Separate: what the model is for, and the id of its one output when it filters a recording. */
+  audio_separation?: {
+    goal: "stems" | "speakers" | "voice" | "restore";
+    output: string | null;
+  } | null;
   audio_convert_route?: string | null;
   audio_convert?: AudioConvertCaps | null;
   audio_required_inputs?: string[] | null;
@@ -377,6 +421,7 @@ export interface InferenceStatusResponse {
   loaded: string[];
   serving?: string[];
   serving_checkpoints?: string[];
+  serving_quants?: (string | null)[];
   resident_mib?: number | null;
   resident_on_gpu?: boolean | null;
   /** Keep multiple models loaded, as saved on the server. Absent from older servers. */
@@ -399,9 +444,11 @@ export interface InferenceStatusResponse {
   reasoning_always_on?: boolean;
   supports_preserve_thinking?: boolean;
   preserve_thinking_default?: boolean;
+  reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   chat_template?: string | null;
   context_length?: number | null;
+  npu_context_fit?: number | null;
   max_context_length?: number | null;
   native_context_length?: number | null;
   context_length_enforced?: boolean | null;
@@ -421,6 +468,7 @@ export interface InferenceStatusResponse {
   mlx_ane_prefill_reason?: string | null;
   mlx_fast_verify?: boolean | null;
   mlx_fast_verify_requested?: boolean | null;
+  mlx_preserve_dtype?: boolean | null;
   mlx_fast_verify_reason?: string | null;
   mlx_offload?: MlxOffloadReport | null;
   chat_template_override?: string | null;
@@ -430,6 +478,8 @@ export interface InferenceStatusResponse {
   /** Whether tensor-parallel split (--split-mode tensor) is active. */
   tensor_parallel?: boolean;
   disable_vision?: boolean;
+  /** Standalone Engram table the model runs with; null when it runs with the quant's own. */
+  engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
@@ -462,6 +512,8 @@ export interface InferenceStatusResponse {
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
+  effective_n_batch?: number | null;
+  effective_n_ubatch?: number | null;
   requested_load_mode?: string | null;
   requested_spec_draft_cache_type?: string | null;
   requested_ctx_checkpoints?: number | null;
@@ -507,6 +559,7 @@ export interface ApiMonitorEntry {
   context_length?: number | null;
   context_usage?: number | null;
   prompt_tokens?: number | null;
+  cached_prompt_tokens?: number | null;
   completion_tokens?: number | null;
   total_tokens?: number | null;
   error?: string | null;
@@ -591,6 +644,7 @@ export type ProviderCompactionContentPart = {
 export type OpenAIMessageContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string }; studio_replay: true }
   | OpenAIReasoningContentPart
   | OpenAIImageGenerationCallContentPart
   | ProviderCompactionContentPart;
@@ -623,7 +677,7 @@ export interface OpenAIChatCompletionsRequest {
   /** Reasoning-class OpenAI models reject these; caller may omit. */
   temperature?: number;
   top_p?: number;
-  max_tokens: number;
+  max_tokens?: number;
   top_k?: number;
   min_p?: number;
   repetition_penalty?: number;
@@ -656,8 +710,7 @@ export interface OpenAIChatCompletionsRequest {
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */
   permission_mode?: "ask" | "auto" | "off" | "full";
-  /** "high" (default) adds the OS sandbox when it works; "low" runs Python/Terminal on software
-   *  safeguards only. Full access overrides both. */
+  /** high (default): OS sandbox if it works; low: software safeguards; full access overrides. */
   sandbox_level?: "high" | "low";
   /** Local models + enable_tools only. Full-access escape hatch. */
   bypass_permissions?: boolean;
@@ -758,8 +811,12 @@ export interface OpenAIChatChunk {
     checkpoint_started?: boolean;
     // true while the checkpoint in force was started by /compact
     manual?: boolean;
-    // true when the provider summarized earlier turns instead of Unsloth dropping them
+    // true when earlier turns were summarized rather than dropped
     summarized?: boolean;
+    // "unsloth" when Unsloth asked the model for the summary; absent when the provider wrote it
+    summary_source?: "unsloth";
+    // cloud fits only: turns were dropped, after a summary call failed (true) or could not help (false)
+    summary_failed?: boolean;
     // boundary text lets the count be re-derived after deleting an already evicted prompt
     boundary_anchor?: string;
     // discard a replayed boundary when its trim used more headroom than the current request

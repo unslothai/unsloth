@@ -165,8 +165,7 @@ def _weight_only_config() -> Any:
 
 
 def streamed_weight_only_layout(scheme: str, family: Optional[str] = None) -> dict:
-    """What a streamed build stores for the weight-only modulations (the prequant-cache key carries it): {} outside the
-    scope, else the name tokens, the mode and the dense outlier-channel count."""
+    """Weight-only layout: {} out of scope, else name tokens, mode and dense outlier count."""
     tokens = streamed_weight_only_tokens_for_scheme(scheme, family)
     if not tokens:
         return {}
@@ -307,6 +306,48 @@ def quantize_streamed_weight_only(
 _FAMILY_QUANT_EXCLUDE_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
     "quant_exclude_tokens", quant = True
 )
+
+_FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS: dict[str, tuple[str, ...]] = _profile_table(
+    "fp8_weight_only_tokens", quant = True
+)
+
+
+def apply_fp8_weight_only(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str] = None,
+    *,
+    logger: Any = None,
+) -> tuple[str, ...]:
+    """Dequantise the family's fp8 weight-only Linears to dense bf16 (hosted and runtime builds stay bitwise equal)."""
+    if scheme != TQ_FP8:
+        return ()
+    tokens = _FP8_FAMILY_WEIGHT_ONLY_NAME_TOKENS.get(str(family or "").strip().lower(), ())
+    if not tokens:
+        return ()
+    import torch
+
+    done = []
+    for fqn, module in transformer.named_modules():
+        weight = getattr(module, "weight", None)
+        if (
+            not isinstance(module, torch.nn.Linear)
+            or type(weight).__name__ != "Float8Tensor"
+            or not any(token in fqn for token in tokens)
+        ):
+            continue
+        with torch.no_grad():
+            dense = weight.dequantize().contiguous()
+        module.weight = torch.nn.Parameter(dense, requires_grad = False)
+        done.append(fqn)
+    if done and logger is not None:
+        logger.info(
+            "diffusion.transformer_quant: %d fp8 linears weight-only on %s (%s)",
+            len(done),
+            family,
+            ", ".join(done),
+        )
+    return tuple(done)
 
 
 # Int8 PER-FAMILY row PADDING (``FamilyProfile.int8_pad_tokens``), the alternative to excluding a small-M Linear.
@@ -562,8 +603,10 @@ def apply_zero_row_guard(
     logger: Any = None,
 ) -> tuple[str, ...]:
     """Guard zero-row-reachable quantized Linears; call AFTER quantization (else the first t2v render crashes). Every
-    post-quantisation site calls this, so it also installs the contiguous-input guard for MX / NVFP4 weights."""
+    post-quantisation site calls this, so it also installs the contiguous-input guard for MX / NVFP4 weights and the
+    family's fp8 weight-only Linears."""
     guard_contiguous_activations(transformer, logger = logger)
+    apply_fp8_weight_only(transformer, scheme, family, logger = logger)
     tokens = zero_row_tokens_for_scheme(scheme, family)
     if not tokens:
         return ()
@@ -614,7 +657,7 @@ def divisible_for_scheme(scheme: str) -> int:
 
 
 # int8 leads: full-rate on consumer cards (which halve fp8 FP32 accumulate).
-# nvfp4 reaches auto only via ``_FAMILY_AUTO_PREFER``.
+# nvfp4 reaches auto only via ``_FAMILY_AUTO_PREFER``. sm_103 reorders its rung: ``_sm103_order``.
 _AUTO_LADDER: tuple[tuple[tuple[int, int], tuple[str, ...]], ...] = (
     (
         (10, 0),
@@ -623,6 +666,54 @@ _AUTO_LADDER: tuple[tuple[tuple[int, int], tuple[str, ...]], ...] = (
     ((8, 9), (TQ_INT8, TQ_FP8)),  # Ada sm_89 / Hopper sm_90
     ((8, 0), (TQ_INT8,)),  # Ampere sm_80 / sm_86
 )
+# Blackwell Ultra (B300 / GB300) only, matched exactly: its tensor cores drop nearly all dense INT8 throughput
+# (datasheet 307 TOPS INT8 vs 9 PFLOPS FP8, sparse). Other caps (sm_101 / sm_107 / sm_110 / sm_12x) keep the ladder.
+_SM103_CAP = (10, 3)
+# FP8 first changes the output, so it applies only where fp8 passed the accuracy gate against bf16 (B200, LPIPS mean
+# <= 0.25 with the SSIM / CLIP bars; outputs/prequant_gate): flux.1 schnell / dev / krea-dev, both FLUX.2s, Z-Image,
+# Krea 2, Lumina 2, Qwen-Image with the activation floor (28/28), FLUX.3 Klein 0.033 (keep-list, 11 cases),
+# Wan2.2-TI2V-5B 0.17. Every other family (unmeasured, or fp8 over the bar) keeps the sm_100 int8-first order.
+_SM103_FP8_FIRST_FAMILIES = frozenset(
+    {
+        "flux.1",
+        "flux.2-klein",
+        "flux.2-dev",
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "z-image",
+        "krea-2",
+        "lumina-2",
+        "qwen-image",
+        "wan2.2-ti2v-5b",
+    }
+)
+# Of those, the families with an MXFP8 row on record (same gate): flux.1 schnell 0.160, FLUX.2 Klein 0.091,
+# FLUX.2-dev 0.106, Z-Image 0.149, Krea 2 0.170, FLUX.3 Klein 0.024. Only they try mxfp8 before int8 when fp8 fails.
+_SM103_MXFP8_BEFORE_INT8_FAMILIES = frozenset(
+    {
+        "flux.1",
+        "flux.2-klein",
+        "flux.2-dev",
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "z-image",
+        "krea-2",
+    }
+)
+
+
+def _sm103_order(order: list[str], family_key: str) -> list[str]:
+    """``order`` for an FP8-first family on sm_103: fp8, then nvfp4 (a gated head), then int8 and mxfp8, with mxfp8
+    ahead of int8 only for a family whose mxfp8 output is on record. Anything else keeps its place after them."""
+    mxfp8_first = family_key in _SM103_MXFP8_BEFORE_INT8_FAMILIES
+    rank = {
+        TQ_FP8: 0,
+        TQ_NVFP4: 1,
+        TQ_MXFP8: 2 if mxfp8_first else 3,
+        TQ_INT8: 3 if mxfp8_first else 2,
+    }
+    return sorted(order, key = lambda scheme: rank.get(scheme, 4))
+
 
 # Families whose activation ranges break specific schemes at the MODEL level (``FamilyProfile.scheme_deny``; the smoke
 # probe only proves the GEMM runs). The deny also applies to an EXPLICIT request; a passing NVFP4 gate record lifts an
@@ -636,8 +727,7 @@ _FAMILY_AUTO_PREFER: dict[str, _AutoPrefer] = _profile_table("auto_prefer", quan
 _FAMILY_AUTO_SKIP: dict[str, frozenset[str]] = _profile_table("auto_scheme_skip", quant = True)
 
 
-# AUTO keeps bf16 while it fits for these (``FamilyProfile.auto_bf16_when_resident``: measured with both sides compiled,
-# INT8 was at most ~5% faster and failed the default-on LPIPS bar); when bf16 would offload, INT8 is still picked.
+# AUTO keeps bf16 while it fits (image AUTO rule in diffusion_families); INT8 when bf16 would offload.
 _FAMILY_AUTO_BF16_WHEN_RESIDENT: dict[str, str] = _profile_table(
     "auto_bf16_when_resident", quant = True
 )
@@ -645,6 +735,44 @@ _FAMILY_AUTO_BF16_WHEN_RESIDENT: dict[str, str] = _profile_table(
 
 def auto_bf16_when_resident_reason(family: Optional[str]) -> Optional[str]:
     return _FAMILY_AUTO_BF16_WHEN_RESIDENT.get(str(family or "").strip().lower())
+
+
+def auto_bf16_when_resident_cap_reason(
+    family: Optional[str], capability: Optional[tuple[int, int]]
+) -> Optional[str]:
+    if capability is None:
+        return None
+    return _CAP_AUTO_BF16_WHEN_RESIDENT.get((str(family or "").strip().lower(), tuple(capability)))
+
+
+# Measured on B200 (sm_100); qwen-image-2.1 is deliberately absent because int8 wins there.
+_SM100_INT8_SLOWER = "bf16 kept: int8 and fp8 measured slower than bf16 on this GPU (sm_100)"
+_CAP_AUTO_BF16_WHEN_RESIDENT: dict[tuple[str, tuple[int, int]], str] = {
+    ("flux.3-klein", (10, 0)): _SM100_INT8_SLOWER,
+    ("minimax-h3-image", (10, 0)): _SM100_INT8_SLOWER,
+    ("ltx-2.5", (10, 0)): _SM100_INT8_SLOWER,
+}
+
+
+# Hosted-checkpoint auto order: int8 from Turing up (``torch._int_mm`` has no capability gate), then fp8, then bf16.
+_HOSTED_AUTO_FLOORS: tuple[tuple[str, tuple[int, int]], ...] = (
+    (TQ_INT8, (7, 5)),
+    (TQ_FP8, (8, 9)),
+)
+
+
+def hosted_auto_scheme_order(
+    family: Optional[str], cap: Optional[tuple[int, int]]
+) -> tuple[str, ...]:
+    """Hosted schemes auto tries for ``family`` at ``cap``, best first; () means bf16. Deny / auto-skip tables apply."""
+    if cap is None:
+        return ()
+    skip = _FAMILY_AUTO_SKIP.get(str(family or "").strip().lower(), frozenset())
+    return tuple(
+        scheme
+        for scheme, floor in _HOSTED_AUTO_FLOORS
+        if tuple(cap) >= floor and scheme not in skip and not _family_denied(family, scheme)
+    )
 
 
 # Schemes denied for TRAINING on top of the inference table (``FamilyProfile.train_scheme_deny``): the inference
@@ -734,9 +862,8 @@ def _family_train_denied(
 
 
 def nvfp4_gated_base(family: Optional[str]) -> Optional[str]:
-    """A base of ``family`` whose passing NVFP4 gate record lifts the family deny, or None. For a load whose base is
-    not known yet (a GGUF pick resolves it from its card tag at load time), so a network-free check can judge the
-    scheme the way the loader will if the pick turns out to be that base."""
+    """Base of family whose passing NVFP4 gate record lifts the family deny, else None; judged
+    network-free as the loader will, for GGUF picks whose base is unknown until load."""
     if not family:
         return None
     try:
@@ -809,13 +936,208 @@ def explain_unusable_scheme(
     return f"'{scheme}' is not usable for family '{family}' on this GPU"
 
 
+def _precision_card_key(device: Any, ordinal: Optional[int]) -> Optional[str]:
+    """The smoke-cache card key for ``device`` WITHOUT initialising CUDA; None when it cannot be told."""
+    if device is None:
+        return None
+    device = str(device)
+    if device != "cuda":
+        return device
+    if ordinal is not None:
+        return f"cuda:{ordinal}"
+    torch = _sys.modules.get("torch")
+    try:
+        if torch is not None and torch.cuda.is_initialized():
+            return f"cuda:{torch.cuda.current_device()}"
+    except Exception:  # noqa: BLE001 -- an unreadable index reads no probe verdict
+        pass
+    return None
+
+
+_PRECISION_PERSISTED_TABLES: dict[str, Optional[dict[str, bool]]] = {}
+
+
+def _probed_unusable(scheme: str, card: Optional[str]) -> bool:
+    """A recorded smoke-probe failure for ``scheme`` on ``card`` (this process, else the persisted table)."""
+    if card is None:
+        return False
+    cached = _SMOKE_CACHE.get((scheme, card))
+    if cached is not None:
+        return cached is False
+    # Read once per card: status polls this, and a later probe lands in ``_SMOKE_CACHE``, which wins above.
+    if card not in _PRECISION_PERSISTED_TABLES:
+        _PRECISION_PERSISTED_TABLES[card] = _persisted_probe_table(card)
+    table = _PRECISION_PERSISTED_TABLES[card]
+    return isinstance(table, dict) and table.get(scheme) is False
+
+
+def _denied_precision_reason(family: Optional[str], scheme: str, base_repo: Optional[str]) -> str:
+    """``explain_unusable_scheme``'s family-deny text, short enough for a dropdown, measured numbers kept."""
+    if scheme == TQ_NVFP4:
+        failure = _nvfp4_gate_failure(family)
+        if failure is not None:
+            return f"Measured and failed the NVFP4 accuracy gate for this model: {failure}"
+        return "No NVFP4 accuracy-gate record covers this model yet, so NVFP4 is not offered for it"
+    return (
+        f"{scheme.upper()} is ruled out for this model by the measured accuracy gate (black frames or "
+        "below the quality bar), whatever the GPU"
+    )
+
+
+def torchao_probe_governs(
+    scheme: str,
+    target: Any,
+    *,
+    model_kind: Optional[str] = "pipeline",
+    offload: Optional[bool] = None,
+    modular: bool = False,
+    family: Optional[str] = None,
+) -> bool:
+    """Whether an explicit ``scheme`` on ``target`` stands or falls on the torchao smoke probe. False when the load
+    could take a native path that skips the probe, mirroring the image and video precision checks: a ROCm / stubbed
+    torchao / MPS host, the fp16 Turing linears, or native INT8 under offload (``offload`` None = not known, counted
+    as possible). No target, or an unanswerable host check, also reads False, so a probe verdict is never applied to a
+    load that would not run the probed kernels."""
+    if target is None:
+        return False
+    try:
+        if model_kind != "pipeline":
+            return True  # a GGUF pick reaches dense quant only through torchao
+        if scheme in NATIVE_QUANT_SCHEMES and not modular and native_quant_host(target):
+            return False
+        if fp16_card_native_host(target, scheme):
+            return False
+        if (
+            offload is not False
+            and scheme in NATIVE_OFFLOAD_SCHEMES
+            and native_offload_host(target)
+        ):
+            return False
+        if scheme == TQ_FP8 and str(family or "").strip().lower() == "minimax-h3":
+            # MiniMax-H3 runs its hosted fp8 codes stored where torchao's fp8 GEMM fails (the video precision check).
+            from .video_minimax_h3_native_quant import h3_hosted_fp8_storage_host
+            if h3_hosted_fp8_storage_host(target):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 -- see the docstring
+        return False
+
+
+def precision_target(device: Any, dtype: Any, ordinal: Optional[int]) -> Any:
+    """A device target for ``precision_options`` from a load's recorded device, dtype and card, or None. No allocation;
+    the dtype may be a ``torch.dtype`` or its name."""
+    try:
+        import torch
+
+        from .diffusion_device import diffusion_device_target_from_torch_device
+
+        if not isinstance(dtype, torch.dtype):
+            dtype = getattr(torch, str(dtype or "").replace("torch.", ""), None)
+        if not isinstance(dtype, torch.dtype) or device is None:
+            return None
+        device = str(device)
+        if device == "cuda" and ordinal is not None:
+            device = f"cuda:{int(ordinal)}"
+        return diffusion_device_target_from_torch_device(device, dtype)
+    except Exception:  # noqa: BLE001 -- no target, no probe verdicts
+        return None
+
+
+def plan_precision_options(
+    family: Optional[str],
+    *,
+    model_kind: Optional[str],
+    repo_id: Optional[str],
+    base_repo: Optional[str],
+    gpu_ordinal: Optional[int],
+    target: Any = None,
+    offload: Optional[bool] = None,
+    modular: bool = False,
+) -> Optional[dict[str, Optional[str]]]:
+    """``precision_options`` for a download plan, judged on the base the load check uses: a pipeline is its own base;
+    a GGUF without one is judged on a gate-lifted base, as ``assert_precision_available`` does. None without a family.
+    Probe verdicts need the planned ``target``; without one only the family table answers."""
+    if not family:
+        return None
+    try:
+        if model_kind == "pipeline":
+            base = repo_id or base_repo
+        else:
+            base = base_repo or nvfp4_gated_base(family)
+        return precision_options(
+            family,
+            base,
+            "cuda" if gpu_ordinal is not None else None,
+            ordinal = gpu_ordinal,
+            target = target,
+            model_kind = model_kind,
+            offload = offload,
+            modular = modular,
+        )
+    except Exception:  # noqa: BLE001 -- a plan never fails over its precision hints
+        return None
+
+
+def precision_options(
+    family: Optional[str],
+    base_repo: Optional[str] = None,
+    device: Any = None,
+    *,
+    ordinal: Optional[int] = None,
+    target: Any = None,
+    model_kind: Optional[str] = "pipeline",
+    offload: Optional[bool] = None,
+    modular: bool = False,
+) -> dict[str, Optional[str]]:
+    """Each explicit dense scheme -> why an explicit request for it would be refused, or None when nothing known rules
+    it out. Sources: the family deny table (with the NVFP4 gate failures) and a recorded probe failure on this card,
+    applied only when ``torchao_probe_governs`` says the load would run the probed torchao kernels (so never without
+    a ``target``). Network-free and GPU-free: never spawns the smoke probe or initialises CUDA, and never raises (status
+    reads it). The global NVFP4 switch is left to the caller, so an nvfp4 that is only switched off reads None."""
+    options: dict[str, Optional[str]] = {scheme: None for scheme in TQ_SCHEMES}
+    try:
+        if target is not None:
+            card = _precision_card_key(
+                getattr(target, "device", None), getattr(target, "ordinal", None)
+            )
+        else:
+            card = _precision_card_key(device, ordinal)
+    except Exception:  # noqa: BLE001 -- no card, no probe verdicts
+        card = None
+    for scheme in TQ_SCHEMES:
+        try:
+            if nvfp4_blocked(scheme):
+                # Switched off, the gate lift is unreadable: only a measured failure outlives the switch.
+                if (
+                    family
+                    and family_denies_scheme(family, scheme, base_repo)
+                    and _nvfp4_gate_failure(family)
+                ):
+                    options[scheme] = _denied_precision_reason(family, scheme, base_repo)
+            elif family and family_denies_scheme(family, scheme, base_repo):
+                options[scheme] = _denied_precision_reason(family, scheme, base_repo)
+            elif _probed_unusable(scheme, card) and torchao_probe_governs(
+                scheme,
+                target,
+                model_kind = model_kind,
+                offload = offload,
+                modular = modular,
+                family = family,
+            ):
+                options[scheme] = (
+                    f"{scheme.upper()} failed this GPU's kernel probe: the GEMM this scheme needs did not run here"
+                )
+        except Exception:  # noqa: BLE001 -- an unanswerable lookup rules nothing out
+            options[scheme] = None
+    return options
+
+
 # The reason torchao cannot be used AT ALL, resolved once. None means it imports.
 _TORCHAO_UNAVAILABLE: Optional[tuple[Optional[str]]] = None
 
 
 def torchao_unavailable_reason() -> Optional[str]:
-    """A torchao that fails to import must not read as a GPU lacking kernels; the smoke probe
-    swallows it."""
+    """An import failure must not read as a GPU lacking kernels; the smoke probe swallows it."""
     global _TORCHAO_UNAVAILABLE
     if _TORCHAO_UNAVAILABLE is not None:
         return _TORCHAO_UNAVAILABLE[0]
@@ -1129,8 +1451,7 @@ def transformer_is_quantised(module: Any) -> bool:
 
 
 def dense_transformer_supported(target: Any) -> bool:
-    """Whether the dense-source quant path is usable for ``target``: a CUDA device with bf16 dtype
-    (the only config any torchao dynamic scheme accelerates). Cheap loader pre-check."""
+    """Cheap pre-check: CUDA with bf16, the only config torchao dynamic schemes accelerate."""
     if getattr(target, "device", None) != "cuda":
         return False
     # The Windows-ROCm torchao stub's quantize_ is a no-op: the probe would pass falsely.
@@ -1297,6 +1618,17 @@ def fp16_card_fp8_scheme(
     return TQ_FP8
 
 
+_FAMILY_TURING_AUTO_INT8: dict[str, str] = _profile_table("turing_auto_int8", quant = True)
+
+
+def turing_auto_int8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Measured reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None (AUTO keeps fp16)."""
+    reason = _FAMILY_TURING_AUTO_INT8.get(str(family or "").strip().lower())
+    if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    return reason
+
+
 def fp16_card_native_host(target: Any, requested: Optional[str]) -> bool:
     scheme = normalize_transformer_quant(requested)
     if scheme == TQ_FP8 and not fp16_card_fp8_enabled():
@@ -1383,34 +1715,138 @@ def _rocm_cuda(target: Any) -> bool:
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
 
 
+def _rdna_compile_tier_proven(target: Any) -> bool:
+    """Whether the compiled RDNA int8 tier may be chosen on this host. Linux: yes (measured there; the regional compile
+    probe still runs when the tier engages). Elsewhere (Windows ROCm) only once that probe has passed on this card,
+    so a failed or unanswerable probe keeps the eager weight-only path. Kill switch UNSLOTH_DIFFUSION_ROCM_COMPILE=0."""
+    if _sys.platform.startswith("linux"):
+        return True
+    try:
+        from .diffusion_rocm_compile import rocm_block_compile_works
+        return bool(rocm_block_compile_works(getattr(target, "ordinal", None)))
+    except Exception:  # noqa: BLE001 - an unanswerable probe keeps the eager path
+        return False
+
+
 def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
     reason = _FAMILY_RDNA_AUTO_W8A8.get(str(family or "").strip().lower())
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
         return None
-    # Linux only: Windows ROCm has no compile tier.
-    if not _sys.platform.startswith("linux"):
-        return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
     if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
+        return None
+    if not _rdna_compile_tier_proven(target):
+        return None
+    return reason
+
+
+_FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)
+
+# Only archs with measured W8A8 rows (kernels accept all gfx11/12); others stay weight-only. Widen per measurement.
+RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
+
+
+def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
+    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in RDNA_EXPLICIT_W8A8_ARCHS
+    except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
+        return False
+
+
+def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
+    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``)."""
+    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
+    if reason is None or rdna_explicit_int8_reason(target, family) is None:
+        return None
+    if not _rdna_explicit_w8a8_arch_measured(target):
         return None
     return reason
 
 
 def rdna_explicit_int8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Why an explicit int8 request on this ROCm RDNA card compiles its denoiser from render 1, else None (eager).
-    Weight-only int8 stays the scheme unless the family's AUTO table measured W8A8 faster (``rdna_auto_w8a8_reason``);
+    Weight-only int8 stays the scheme unless the family's AUTO table measured W8A8 faster (``rdna_auto_w8a8_reason``,
+    or ``rdna_explicit_w8a8_reason`` for explicit requests only);
     eager int8 is slower than bf16 on gfx1151 for every measured family. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
     if not _rocm_cuda(target) or not native_quant_host(target):
-        return None
-    if not _sys.platform.startswith("linux"):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
     if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
         return None
+    if not _rdna_compile_tier_proven(target):
+        return None
     return "an explicit int8 request on RDNA is measured compiled"
+
+
+RDNA_EAGER_W8A8_REASON = "eager int8 W8A8 on the RDNA Triton kernels measured faster than eager weight-only int8 on gfx1151 Windows"
+
+
+def _rdna_triton_w8a8_ready(target: Any) -> bool:
+    """Whether the RDNA W8A8 Triton kernels (rotate + act quant, int8 GEMM) passed their eager probe on ``target``'s
+    card. Pure Triton: no Inductor, no compile probe. Kill switch UNSLOTH_NATIVE_INT8_RDNA_TRITON=0. Never raises."""
+    try:
+        import torch
+
+        from . import diffusion_native_w8a8_rdna as rdna
+
+        ordinal = getattr(target, "ordinal", None)
+        device = torch.device("cuda", int(ordinal)) if isinstance(ordinal, int) else None
+        return bool(rdna.prepare(device))
+    except Exception:  # noqa: BLE001 - an unanswerable probe keeps the weight-only build
+        return False
+
+
+def rdna_eager_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Why an explicit int8 request that takes no compiled RDNA tier (``rdna_explicit_int8_reason`` None: a failed or
+    switched-off compile probe, ``speed_mode`` eager, no Inductor) may read the family's hosted int8 ConvRot DiT
+    (``rocm_image_hosted_int8_reason``) and run it W8A8 on the eager RDNA Triton kernels, else None. Never a W8A8
+    quantise at load: without the hosted file the load keeps its weight-only build. Only families whose AUTO or
+    explicit table measured W8A8, on the measured archs, off Linux (measured on Windows; Linux keeps its tiers). Kill
+    switches UNSLOTH_NATIVE_INT8_ACT=0, UNSLOTH_NATIVE_INT8_RDNA_TRITON=0, UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0."""
+    if _sys.platform.startswith("linux"):
+        return None
+    name = str(family or "").strip().lower()
+    if name not in _FAMILY_RDNA_EXPLICIT_W8A8 and name not in _FAMILY_RDNA_AUTO_W8A8:
+        return None
+    if not _rocm_cuda(target) or not native_quant_host(target) or int8_act_disabled():
+        return None
+    if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
+        return None
+    if not _rdna_explicit_w8a8_arch_measured(target):
+        return None
+    # last: the only gate that touches the card (a one-off kernel probe, cached per card)
+    if not _rdna_triton_w8a8_ready(target):
+        return None
+    return RDNA_EAGER_W8A8_REASON
+
+
+# "0" keeps an explicit int8 video DiT on ROCm weight-only and quantised from the dense shards at load.
+ROCM_VIDEO_HOSTED_INT8_ENV = "UNSLOTH_ROCM_VIDEO_HOSTED_INT8"
+
+
+def rocm_video_hosted_int8_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_HOSTED_INT8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rdna_video_explicit_w8a8_reason(
+    target: Any, family: Optional[str], requested: Optional[str]
+) -> Optional[str]:
+    """Why an EXPLICIT int8 video request runs W8A8 on this ROCm RDNA card (the family's ``rdna_explicit_w8a8``),
+    else None. AUTO is never changed. Kill switches UNSLOTH_ROCM_VIDEO_HOSTED_INT8=0, UNSLOTH_NATIVE_INT8_ACT=0."""
+    if normalize_transformer_quant(requested) != TQ_INT8 or not rocm_video_hosted_int8_enabled():
+        return None
+    if not _rocm_cuda(target):
+        return None
+    return rdna_explicit_w8a8_reason(target, family)
 
 
 def select_transformer_quant_scheme(
@@ -1423,8 +1859,7 @@ def select_transformer_quant_scheme(
     require_prequant: frozenset[str] = frozenset({TQ_NVFP4}),
     has_prequant: Optional[Callable[[str], bool]] = None,
 ) -> Optional[str]:
-    """Auto walks the ladder past failing smoke tests; an explicit scheme is honored or None, not
-    swapped."""
+    """Auto walks the ladder past failing smoke tests; an explicit scheme is honored or None."""
     requested = normalize_transformer_quant(requested)
     if requested is None or not dense_transformer_supported(target):
         return None
@@ -1435,7 +1870,7 @@ def select_transformer_quant_scheme(
         if not _scheme_supported(requested, device, unproven_ok = unproven_ok):
             return None
         return requested
-    cap = _capability()
+    cap = _target_capability(target)
     if cap is None:
         return None
     for scheme in _auto_scheme_order(family, device, cap, base_repo):
@@ -1517,7 +1952,7 @@ def auto_scheme_candidates(
     if not dense_transformer_supported(target):
         return ()
     device = str(getattr(target, "device", "cuda"))
-    cap = _capability()
+    cap = _target_capability(target)
     if cap is None:
         return ()
     return tuple(
@@ -1542,6 +1977,7 @@ def _auto_scheme_order(
             break
     if not tier:
         return ()
+    key = str(family or "").strip().lower()
     prefer = _FAMILY_AUTO_PREFER.get(str(family or "").strip().lower())
     if prefer is not None and (prefer.gated or prefer.backend) and not nvfp4_diffusion_enabled():
         # Switch off: drop gated/backend rows before their gate record or backend probe (imports flashinfer).
@@ -1561,6 +1997,8 @@ def _auto_scheme_order(
     for scheme in without_nvfp4(head + tier):
         if scheme not in order and scheme not in skip:
             order.append(scheme)
+    if tuple(cap) == _SM103_CAP and key in _SM103_FP8_FIRST_FAMILIES:
+        order = _sm103_order(order, key)
     return tuple(order)
 
 
@@ -1580,6 +2018,12 @@ def auto_scheme_candidates_cached(target: Any, family: Optional[str] = None) -> 
         if _auto_offers_scheme(scheme, family, None, frozenset({TQ_NVFP4}), None)
         and _SMOKE_CACHE.get((scheme, card), True)
     )
+
+
+def _target_capability(target: Any) -> Optional[tuple[int, int]]:
+    """The capability of ``target``'s card (its ordinal), else the current device's, as the cached readers use."""
+    ordinal = getattr(target, "ordinal", None)
+    return _capability() if ordinal is None else _capability(ordinal)
 
 
 def _capability(ordinal: Optional[int] = None) -> Optional[tuple[int, int]]:
@@ -1866,9 +2310,8 @@ _NTSTATUS_ERROR_FLOOR = 0xC0000000
 
 
 def _crashed_child_verdict(proc: Any, device: str) -> Optional[dict[str, Optional[bool]]]:
-    """Return an all-false table after a fatal probe crash, otherwise None. The child may die before
-    identifying the scheme, and every scheme shares ``quantize_``, so disable the table rather
-    than repeating a proven-fatal probe in the backend."""
+    """All-false table after a fatal probe crash, else None: the child may die before naming a
+    scheme, and all schemes share quantize_, so the table is disabled, not re-probed."""
     try:
         exitcode = proc.exitcode if proc is not None else None
     except Exception:  # noqa: BLE001 -- no handle left: nothing proven, fall back as before
@@ -1914,8 +2357,7 @@ def _forget_probe_pid(pid: Optional[int]) -> None:
 
 
 def _probe_child_alive(proc: Any) -> bool:
-    """Whether the child is KNOWN to be running: a missing or never-started handle raises here, and
-    that is not a survivor."""
+    """True only if the child is known alive; a missing or unstarted handle is not a survivor."""
     try:
         return bool(proc is not None and proc.is_alive())
     except Exception:  # noqa: BLE001
@@ -2005,9 +2447,8 @@ def _smoke_probe(
 
 
 def _run_smoke_probe(scheme: str, device: str) -> Optional[bool]:
-    """The probe body, uncached: True, False, or None for an allocator failure, which is not a
-    verdict on the scheme (see ``_smoke_probe``). Split out so the out-of-process child runs the
-    exact same code the in-process fallback does and the two verdicts cannot drift."""
+    """Uncached probe body: True, False, or None for an allocator failure (not a verdict); the
+    out-of-process child runs it too, so verdicts cannot drift."""
     try:
         import torch
         from torchao.quantization import quantize_
@@ -2131,8 +2572,12 @@ def _make_quant_config(scheme: str, fast_accum: Optional[bool] = None) -> Any:
 
         from .diffusion_nvfp4_act_quant import install_nvfp4_act_quant_patch
 
+        from .diffusion_nvfp4_weight_quant import install_nvfp4_weight_quant_patch
+
         # Before quantize_: the load-time weight pass stays on torchao (eager); compiled activations use the kernel.
         install_nvfp4_act_quant_patch()
+        # Weight scales per UNSLOTH_NVFP4_WEIGHT_QUANT.
+        install_nvfp4_weight_quant_patch()
 
         # Select the CUTLASS FP4 path, not the default Triton kernel (which needs MSLK): on a Blackwell box with
         # CUTLASS FP4 but no MSLK the default fails the smoke probe and falls back to GGUF.
@@ -2331,12 +2776,32 @@ def quantize_transformer(
                 transformer._unsloth_runtime_quant_info.update(
                     getattr(transformer, "_unsloth_weight_only_layout", None) or {}
                 )
+            if scheme == TQ_NVFP4:
+                from .diffusion_nvfp4_weight_quant import resolve_method
+
+                # The quantiser that wrote these weights, so the cache never files them under another method.
+                transformer._unsloth_runtime_quant_info["nvfp4_weight_quant"] = resolve_method()
+                # And where: 4over6 compares fp32 reductions, so a CPU build and a CUDA build differ in a few blocks.
+                transformer._unsloth_runtime_quant_info["nvfp4_quant_device"] = _nvfp4_quant_device(
+                    transformer
+                )
         except Exception:  # noqa: BLE001 - marker is best-effort
             pass
         return scheme
     except Exception as exc:  # noqa: BLE001 - leave the transformer dense -> GGUF fallback
         _warn(logger, scheme, exc)
         return None
+
+
+def _nvfp4_quant_device(transformer: Any) -> Optional[str]:
+    """``"cuda"`` / ``"cpu"`` when every NVFP4 weight sits on that device type, else None (mixed or none)."""
+    kinds = set()
+    for module in transformer.modules():
+        weight = getattr(module, "weight", None)
+        if type(weight).__name__ == "NVFP4Tensor":
+            qdata = getattr(weight, "qdata", None)
+            kinds.add(getattr(getattr(qdata, "device", None), "type", None))
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 def _quantize_native(
@@ -2373,6 +2838,17 @@ def _quantize_native(
             scale_dtype = scale_dtype,
         ):
             return None
+        if compute_dtype is not None:
+            from .diffusion_manual_cast import undo_same_width_manual_cast_
+
+            # The Linears left dense (bf16 read as stored for a float16 build) become what a float16 load holds.
+            undone = undo_same_width_manual_cast_(transformer)
+            if undone and logger is not None:
+                logger.info(
+                    "diffusion.transformer_quant: %.2f GiB of unquantised stored weights converted to %s",
+                    undone / (1 << 30),
+                    str(compute_dtype).replace("torch.", ""),
+                )
         if scale_dtype is not None:
             from .diffusion_native_quant import probe_mps_int8pack
 

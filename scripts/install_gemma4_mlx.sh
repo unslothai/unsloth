@@ -3,9 +3,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 set -euo pipefail
 
-# Gemma 4 MLX one-command setup. The uv installer payload is pinned by SHA-256;
-# rotate with: curl -sSLf https://astral.sh/uv/install.sh | shasum -a 256
-
 # ── Output style (inspired by unsloth/install.sh) ─────────────
 RULE=""
 _rule_i=0
@@ -97,12 +94,14 @@ else
 fi
 
 # ── Install uv ───────────────────────────────────────────────
-_UV_INSTALLER_SHA256="48cd5aca5d5671a3b3d5f61538cc8622e4434af63319115159990d8b0dd02416"
+# Keep the installer release and its SHA-256 together, as in install.sh.
+_UV_PINNED_VERSION="0.13.5"
+_UV_INSTALLER_SHA256="1c6e7f025499664633ac2dce43a210800510e9ef0625c52e034a8afdf8bf177a"
 
 if ! command -v uv >/dev/null 2>&1; then
     step "uv" "installing uv package manager..."
     _uv_tmp=$(mktemp)
-    curl -LsSf "https://astral.sh/uv/install.sh" -o "$_uv_tmp"
+    curl -LsSf "https://astral.sh/uv/$_UV_PINNED_VERSION/install.sh" -o "$_uv_tmp"
     _uv_actual=$(shasum -a 256 "$_uv_tmp" | awk '{print $1}')
     if [ "$_uv_actual" != "$_UV_INSTALLER_SHA256" ]; then
         rm -f "$_uv_tmp"

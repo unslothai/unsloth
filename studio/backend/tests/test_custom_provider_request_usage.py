@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from core.inference import external_provider as ep_mod
-from core.inference.external_provider import ExternalProviderClient, _reported_window
+from core.inference.external_provider import ExternalProviderClient, _listed_window
 
 # The final chunk Inception's /v1/chat/completions sends when include_usage is set.
 _INCEPTION_SSE = (
@@ -109,15 +109,27 @@ def test_the_opt_in_does_not_reach_unlisted_providers(provider_type):
         ({"context_window": 131072}, 131072),
         ({"max_context_length": 32768}, 32768),
         ({"top_provider": {"context_length": 65536}}, 65536),
-        ({"max_model_len": 8192, "context_length": 4096}, 8192),
-        ({"meta": {"n_ctx": 4096}, "max_model_len": 8192, "context_length": 16384}, 4096),
         ({"context_length": 0, "context_window": "big", "max_context_length": True}, None),
         ({"context_length": -1, "top_provider": {"context_length": 2048}}, 2048),
         ({}, None),
     ],
 )
-def test_reported_window_fields(entry, window):
-    assert _reported_window(entry) == window
+def test_listed_window_fields(entry, window):
+    assert _listed_window(entry) == window
+
+
+def test_a_gateway_listed_window_does_not_turn_on_include_usage(monkeypatch):
+    # Mistral lists max_context_length and rejects stream_options.
+    async def models_payload(self, timeout):
+        return None, [{"id": "m", "max_context_length": 32768}]
+
+    monkeypatch.setattr(ExternalProviderClient, "_models_payload", models_payload)
+    client = ExternalProviderClient(
+        provider_type = "custom", base_url = "http://gateway.example/v1", api_key = "k"
+    )
+    window = asyncio.new_event_loop().run_until_complete(client.served_context_window("m"))
+    assert window == 32768
+    assert client._known_served_window("m") is None
 
 
 def _route_chunks(
@@ -200,7 +212,13 @@ def test_no_served_window_read_without_auto_compact(monkeypatch):
 
 
 def test_the_catalogue_window_the_client_sent_wins(monkeypatch):
-    chunks = _route_chunks(monkeypatch, 260000, ui_events = True, context_window = 128000)
+    chunks = _route_chunks(
+        monkeypatch,
+        260000,
+        ui_events = True,
+        context_window = 128000,
+        context_overflow = "truncate_oldest",
+    )
     assert _window_frames(chunks) == [{"type": "context_usage", "context_window": 128000}]
 
 

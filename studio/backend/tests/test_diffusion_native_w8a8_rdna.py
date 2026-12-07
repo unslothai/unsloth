@@ -23,7 +23,7 @@ import core.inference.diffusion_native_w8a8_rdna as rdna
 BACKEND = Path(__file__).resolve().parents[1]
 
 
-def test_tile_plan_whole_rows_per_program():
+def test_tile_plan_whole_rows_per_program(shipped_rotq):
     assert rdna._rotq_tile(3072, 256) == (256, 12, 64, 5)
     assert rdna._rotq_tile(12288, 256) == (256, 48, 64, 1)
     assert rdna._rotq_tile(256 * 100, 256) == (256, 100, 128, 1)
@@ -169,3 +169,155 @@ def test_gemm_tile_follows_rows_and_k():
     assert rdna._tile_overrides('{"mm_large_short_k": [64, 64, 128, 8, 4, 2]}') == {
         "mm_large_short_k": (64, 64, 128, 8, 4, 2)
     }
+
+
+def _fresh_state(monkeypatch, on = None):
+    monkeypatch.setattr(
+        rdna,
+        "_STATE",
+        {"devices": {}, "on": dict(on or {}), "broken": None, "rotq": None, "mm": None},
+    )
+
+
+def _fake_linear(in_features, out_features, device):
+    """An nn.Linear whose weights are fake tensors on ``device``, built inside an active FakeTensorMode.
+
+    ``nn.Linear(..., device="cuda:N")`` initialises its weights, and on a CPU-only torch build the fake
+    ``uniform_`` reaches CUDA's generator and raises "PyTorch is not linked with support for cuda devices";
+    moving a fake CUDA tensor that requires grad aborts the process there. Inference weights carry no grad,
+    so these are plain uninitialised fakes and the test runs on any build."""
+    lin = torch.nn.Linear(in_features, out_features, device = "meta")
+    lin.weight = torch.nn.Parameter(
+        torch.empty(out_features, in_features, device = device), requires_grad = False
+    )
+    lin.bias = torch.nn.Parameter(torch.empty(out_features, device = device), requires_grad = False)
+    return lin
+
+
+def test_layer_probes_the_card_its_weight_is_on(monkeypatch):
+    # A layer quantised on cuda:1 must probe cuda:1, not whichever card is current.
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    _fresh_state(monkeypatch)
+    seen = []
+    monkeypatch.setattr(rdna, "prepare", lambda device = None: seen.append(device) or False)
+    with FakeTensorMode(allow_non_fake_inputs = True):
+        lin = _fake_linear(512, 256, "cuda:1")
+        nq.native_linear_class()(lin, nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
+    assert seen == [torch.device("cuda", 1)]
+
+
+def _operand(index):
+    return types.SimpleNamespace(
+        is_cuda = True,
+        dtype = torch.bfloat16,
+        requires_grad = False,
+        device = torch.device("cuda", index),
+        numel = lambda: 4096 * 512,
+    )
+
+
+@pytest.mark.parametrize("rocm", [True, False])
+def test_layer_built_off_its_card_follows_the_operand_card(monkeypatch, rocm):
+    # Built while an unsupported card (or the CPU) is current: an operand on a ready RDNA card still takes the kernels.
+    import core.inference.rocm_bf16 as rocm_bf16
+
+    _fresh_state(monkeypatch, on = {1: True} if rocm else {})
+    monkeypatch.setattr(rdna, "prepare", lambda device = None: False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: rocm)
+    lin = torch.nn.Linear(512, 256, dtype = torch.float32)
+    layer = nq.native_linear_class()(lin, nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
+    assert layer._rdna is False
+    assert layer._rdna_on(_operand(1)) is rocm
+    assert layer._rdna_on(_operand(0)) is False
+
+
+def test_kill_switch_keeps_a_layer_off_the_rdna_kernels_after_a_card_passed(monkeypatch):
+    # A card that passed its probe earlier in the process must not pull a new layer onto RDNA once disabled.
+    import core.inference.rocm_bf16 as rocm_bf16
+
+    _fresh_state(monkeypatch, on = {1: True})
+    monkeypatch.setenv(rdna.RDNA_TRITON_ENV, "0")
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: True)
+    lin = torch.nn.Linear(512, 256, dtype = torch.float32)
+    layer = nq.native_linear_class()(lin, nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
+    assert layer._rdna is False and layer._rdna_rocm is False
+    assert layer._rdna_on(_operand(1)) is False
+
+
+@pytest.fixture
+def shipped_rotq(monkeypatch):
+    monkeypatch.delenv(rdna.RDNA_TILES_ENV, raising = False)
+    monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", False)
+    monkeypatch.setitem(rdna._CFG, "rotq", rdna._ROTQ_DEFAULT)
+    monkeypatch.setattr(rdna, "_ROTQ_WARPS_BY_CARD", {})
+
+
+@pytest.mark.parametrize(
+    "version, warps",
+    [
+        ("3.8.0.post29", 8),
+        ("3.8.0", 8),
+        ("3.8.1", 8),
+        ("3.9.0.post30", 4),
+        ("3.9.1", 4),
+        ("4.0.0", 4),
+        ("3.6.0", 4),
+        ("3.7.1", 4),
+        ("3.2.0", 4),
+        ("", 4),
+    ],
+)
+def test_rotq_warps_follow_the_measured_triton_release(shipped_rotq, version, warps):
+    assert rdna._rotq_warps(version, "gfx1151") == warps
+
+
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1150", "gfx1201", "", None])
+def test_rotq_warps_stay_at_the_tile_default_on_unmeasured_archs(shipped_rotq, arch):
+    assert rdna._rotq_warps("3.8.0", arch) == 4
+
+
+def test_rotq_warps_keep_an_explicit_tile_override(shipped_rotq, monkeypatch):
+    monkeypatch.setattr(rdna, "_ROTQ_OVERRIDDEN", True)
+    monkeypatch.setitem(rdna._CFG, "rotq", (64, 32, 2, 1))
+    assert rdna._rotq_warps("3.8.0", "gfx1151") == 2
+    assert rdna._rotq_warps("3.6.0", "gfx1151") == 2
+
+
+def test_rotq_warps_read_the_installed_triton(shipped_rotq):
+    triton = pytest.importorskip("triton")
+    assert rdna._triton_version() == str(triton.__version__)
+    assert rdna._rotq_warps(arch = "gfx1151") == rdna._rotq_warps(triton.__version__, "gfx1151")
+
+
+def test_rotq_warps_are_read_once_per_card(shipped_rotq, monkeypatch):
+    from core.inference import rocm_bf16
+
+    asked = []
+
+    def arch(_torch, index):
+        asked.append(index)
+        return {0: "gfx1151", 1: "gfx1100"}[index]
+
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", arch)
+    monkeypatch.setattr(rdna, "_triton_version", lambda: "3.8.0")
+    card0, card1 = types.SimpleNamespace(index = 0), types.SimpleNamespace(index = 1)
+    assert [rdna._rotq_warps_for(d) for d in (card0, card1, card0, card1)] == [8, 4, 8, 4]
+    assert asked == [0, 1]
+
+
+def test_rotq_launch_uses_the_cards_warps(shipped_rotq, monkeypatch):
+    seen = {}
+
+    def fake_launch(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages):
+        seen["warps"], seen["bm"], seen["bk"] = warps, bm, bk
+
+    monkeypatch.setattr(rdna, "_launch_rotq", fake_launch)
+    monkeypatch.setattr(rdna, "_kernels", lambda: types.SimpleNamespace(triton = None))
+    monkeypatch.setattr(rdna, "_rotq_warps_for", lambda device: 8)
+    monkeypatch.setattr(
+        rdna, "_STATE", {"devices": {}, "on": {}, "broken": None, "rotq": None, "mm": None}
+    )
+    x = torch.zeros(4, 512, dtype = torch.float16)
+    rdna._rotq_launch(x, 0)
+    assert seen == {"warps": 8, "bm": 64, "bk": 32}

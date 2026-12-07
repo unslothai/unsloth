@@ -9,6 +9,12 @@ import { installLocalStorageFake } from "./helpers/kit.ts";
 
 installLocalStorageFake();
 Object.assign(window.location, { href: "http://localhost/" });
+// sonner injects its stylesheet at import.
+Object.assign(document, {
+  head: { appendChild() {} },
+  createElement: () => ({ appendChild() {} }),
+  createTextNode: () => ({}),
+});
 const vite = await createServer({
   appType: "custom",
   logLevel: "silent",

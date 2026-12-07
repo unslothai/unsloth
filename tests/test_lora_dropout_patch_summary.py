@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused LoRA kernels are skipped when lora_dropout or bias is set, and the summary must say why.
+"""Fused LoRA kernels are skipped when lora_dropout is set (under the kill switch), and the summary must say why.
+
+PEFT's bias = "all" / "lora_only" does not skip them: it only unfreezes existing base biases, and a projection
+with a base bias keeps PEFT's forward through its own per-layer check.
 
 The fused kernels now run lora_dropout > 0 themselves, so the dropout clause only appears under
 the UNSLOTH_FUSED_LORA_DROPOUT=0 kill switch, which these tests set.
@@ -41,16 +44,16 @@ def test_lora_dropout_is_named_with_its_value():
     assert "Training is unaffected." in reason
 
 
-def test_bias_is_named_with_its_value():
-    reason = _fused_lora_skip_reason(0, "all")
-    assert "bias = 'all'" in reason
-    assert "lora_dropout" not in reason
+@pytest.mark.parametrize("bias", ["all", "lora_only"])
+def test_peft_bias_does_not_close_the_gate(bias):
+    assert _fused_lora_skip_reason(0, bias) == ""
+    assert "bias" not in _fused_lora_skip_reason(0.1, bias)
 
 
 def test_both_reasons_are_joined():
-    reason = _fused_lora_skip_reason(0.05, "lora_only")
+    reason = _fused_lora_skip_reason(0.05, "lora_only", fsdp = True)
     assert "lora_dropout = 0.05" in reason
-    assert "bias = 'lora_only'" in reason
+    assert "FSDP1" in reason
     assert " and " in reason
 
 
@@ -64,19 +67,13 @@ def test_reason_appends_cleanly_to_the_summary_sentence():
 
 
 @pytest.mark.parametrize(
-    "lora_dropout,bias,float32_base,fsdp",
-    list(
-        itertools.product(
-            [0, 0.0, 0.1, 0.5], ["none", "all", "lora_only"], [False, True], [False, True]
-        )
-    ),
+    "lora_dropout,bias,fsdp",
+    list(itertools.product([0, 0.0, 0.1, 0.5], ["none", "all", "lora_only"], [False, True])),
 )
-def test_reason_is_non_empty_exactly_when_the_fused_gate_is_closed(
-    lora_dropout, bias, float32_base, fsdp
-):
+def test_reason_is_non_empty_exactly_when_the_fused_gate_is_closed(lora_dropout, bias, fsdp):
     """Parity with the fused-kernel gate in patch_peft_model."""
-    fused_installed = lora_dropout == 0 and bias == "none" and not float32_base and not fsdp
-    reason = _fused_lora_skip_reason(lora_dropout, bias, float32_base, fsdp = fsdp)
+    fused_installed = lora_dropout == 0 and not fsdp
+    reason = _fused_lora_skip_reason(lora_dropout, bias, fsdp = fsdp)
     assert bool(reason) is not fused_installed
 
 
@@ -87,14 +84,14 @@ def test_lora_dropout_keeps_the_fused_gate_open_by_default(monkeypatch, lora_dro
 
 
 def _gate_tests(source: str) -> list[str]:
-    """Every `if` test in patch_peft_model that reads both lora_dropout and bias."""
+    """Every `if` test in patch_peft_model that reads lora_dropout and the FSDP decline."""
     tree = ast.parse(textwrap.dedent(source))
     out = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.If):
             continue
         names = {n.id for n in ast.walk(node.test) if isinstance(n, ast.Name)}
-        if {"lora_dropout", "bias"} <= names:
+        if {"lora_dropout", "fused_lora_declined_for_fsdp"} <= names:
             out.append(ast.unparse(node.test))
     return out
 
@@ -103,7 +100,7 @@ def test_patch_peft_model_still_gates_the_fused_kernels_on_the_same_values():
     """Every gate condition needs a matching _fused_lora_skip_reason clause."""
     source = inspect.getsource(llama_module.FastLlamaModel.patch_peft_model)
     assert _gate_tests(source) == [
-        "(lora_dropout == 0 or _fast_lora.FUSED_LORA_DROPOUT) and bias == 'none' and (not float32_base) and (not fused_lora_declined_for_fsdp)"
+        "(lora_dropout == 0 or _fast_lora.FUSED_LORA_DROPOUT) and (not fused_lora_declined_for_fsdp)"
     ]
 
 
@@ -111,14 +108,13 @@ def test_the_summary_call_carries_the_reason():
     source = inspect.getsource(llama_module.FastLlamaModel.patch_peft_model)
     flat = "".join(source.split())
     assert (
-        "unfused_reason=_fused_lora_skip_reason(lora_dropout,bias,float32_base,fsdp=fused_lora_declined_for_fsdp)"
+        "unfused_reason=_fused_lora_skip_reason(lora_dropout,bias,fsdp=fused_lora_declined_for_fsdp)"
         in flat
     )
     assert "MLP layers.{unfused_reason}" in source
 
 
-# has_real_accelerator(), not torch.cuda.is_available(): the zoo CUDA spoof patches the
-# latter True process-wide before skipif runs.
+# Zoo CUDA spoof makes torch.cuda.is_available() True process-wide; use has_real_accelerator().
 @pytest.mark.gpu
 @pytest.mark.skipif(
     not has_real_accelerator(),
