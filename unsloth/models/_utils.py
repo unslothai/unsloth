@@ -221,6 +221,10 @@ try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
+try:
+    from unsloth_zoo.block_swap import host_offload_budget_bytes
+except ImportError:  # unsloth_zoo predates the host RAM budget
+    host_offload_budget_bytes = None
 from unsloth_zoo.gradient_checkpointing import (
     Unsloth_Offloaded_Gradient_Checkpointer,
     unsloth_offloaded_gradient_checkpoint,
@@ -12308,17 +12312,26 @@ def _offload_embedding_for_room(model, require_frozen = True):
 _AUTO_OFFLOAD_BATCH_SIZE = 2
 
 
+def _optimizer_state_bytes_per_param(optim):
+    """Card bytes per trainable param an optimizer adds: two 8-bit moments for the bitsandbytes 8-bit ones,
+    else AdamW's two fp32 moments plus the foreach temp. Unknown (no trainer yet): the fp32 figure."""
+    name = str(getattr(optim, "value", optim) or "").lower()
+    return 2 if "8bit" in name else 12
+
+
 def _training_reserve_bytes(
     model,
     seq_len = None,
     trainable = True,
     batch_size = None,
+    optim = None,
 ):
-    # Grads, AdamW's two fp32 moments and the foreach temp; before get_peft_model every param still says requires_grad.
+    # Grads plus optimizer state; before get_peft_model every param still says requires_grad.
     extra = 0
     if trainable:
+        state = _optimizer_state_bytes_per_param(optim)
         extra = sum(
-            p.numel() * (p.element_size() + 12) for p in model.parameters() if p.requires_grad
+            p.numel() * (p.element_size() + state) for p in model.parameters() if p.requires_grad
         )
     seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
     reserve = estimate_training_reserve_bytes(
@@ -13654,24 +13667,70 @@ def _gguf_planner_view(model):
     return gguf_offload_planner_view(model)
 
 
+def _auto_offload_host_bytes(model, layers, indices):
+    """Host RAM an "auto" plan takes: the swapped layers' GPU weights plus the input embedding if it moves too."""
+    total = 0
+    for i in indices:
+        total += sum(p.nbytes for p in layers[i].parameters() if p.device.type == "cuda")
+    try:
+        weight = getattr(model.get_input_embeddings(), "weight", None)
+    except Exception:
+        weight = None
+    if weight is not None and weight.device.type == "cuda":
+        total += weight.nbytes
+    return total
+
+
+class AutoOffloadDoesNotFit(RuntimeError):
+    """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
+
+
+def _auto_offload_too_big_message(batch_size, seq_len, reserve, free, swapped, n_layers):
+    return (
+        f"Unsloth: offload_layers = 'auto' cannot fit per_device_train_batch_size = {batch_size} at "
+        f"{seq_len} tokens: a training step needs about {reserve / 2**30:.2f} GiB of GPU memory, but only "
+        f"{max(0, free) / 2**30:.2f} GiB is free even with {swapped} of {n_layers} decoder layers in host RAM. "
+        "Lower per_device_train_batch_size (raise gradient_accumulation_steps to keep the effective batch) "
+        "or max_seq_length."
+    )
+
+
 def _auto_block_swap_indices(
     model,
     prefetch_depth,
     batch_size = None,
     seq_len = None,
+    strict = False,
+    optim = None,
 ):
-    """Layers to swap so each GPU keeps a training step's reserve free; [] when it already does."""
+    """Layers to swap so each GPU keeps a training step's reserve free; [] when it already does.
+    strict (the trainer's final batch): raise instead of warning when no plan can fit."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
             "Run `pip install --upgrade unsloth_zoo`."
         )
     layers = find_decoder_layers(model)
-    reserve, seq_len = _training_reserve_bytes(
-        model, seq_len, batch_size = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
-    )
+    rows = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
+    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     with _gguf_planner_view(model):
         indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+    if indices and host_offload_budget_bytes is not None:
+        budget = host_offload_budget_bytes()
+        need = _auto_offload_host_bytes(model, layers, indices)
+        if budget is not None and need > budget:
+            message = (
+                f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
+                f"{budget / 2**30:.2f} GiB is free after the system reserve"
+            )
+            if strict:
+                raise AutoOffloadDoesNotFit(
+                    message
+                    + f". Lower per_device_train_batch_size (now {rows}) or max_seq_length, "
+                    "or set UNSLOTH_OFFLOAD_HOST_LIMIT."
+                )
+            print(message + ", so nothing is swapped.")
+            return []
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
         with _gguf_planner_view(model):
@@ -13687,6 +13746,12 @@ def _auto_block_swap_indices(
             f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
+        if strict:
+            raise AutoOffloadDoesNotFit(
+                _auto_offload_too_big_message(
+                    rows, seq_len, reserve, reserve - left, len(indices), len(layers)
+                )
+            )
         print(
             f"Unsloth: offload_layers = 'auto' is still {left / 2**30:.2f} GiB short; "
             "lower max_seq_length, or load with from_pretrained(offload_layers = 'auto')."
@@ -13938,6 +14003,8 @@ def _replan_auto_offload_safely(trainer):
     global _REPLAN_FAILED_PRINTED
     try:
         return replan_auto_offload_for_trainer(trainer)
+    except AutoOffloadDoesNotFit:
+        raise
     except Exception as e:
         if not _REPLAN_FAILED_PRINTED:
             _REPLAN_FAILED_PRINTED = True
@@ -14157,7 +14224,8 @@ def replan_auto_offload_for_trainer(trainer):
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
     rows = batch_size * (2 if pairs else 1)
-    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows)
+    optim = getattr(args, "optim", None)
+    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
@@ -14195,6 +14263,8 @@ def replan_auto_offload_for_trainer(trainer):
             auto_plan_depth(prefetch_depth),
             batch_size = rows,
             seq_len = seq_len,
+            strict = True,
+            optim = optim,
         )
         # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest), new picks kept.
         indices = sorted(set(old) | set(indices))
