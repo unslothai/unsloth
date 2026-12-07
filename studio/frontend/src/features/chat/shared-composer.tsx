@@ -41,7 +41,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { BulbIcon } from "@/lib/bulb-icon";
-import { AiSpeechIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { MenuTickIcon, Tick02Icon } from "@/lib/tick-icon";
@@ -143,7 +143,6 @@ import {
   Scroll01Icon,
   MoreHorizontalIcon,
   PlusSignIcon,
-  SlidersHorizontalIcon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
@@ -2019,7 +2018,9 @@ export function SharedComposer({
           const upgraded = await confirmTransformersUpgradeIfNeeded({
             modelName: sel.id,
             upgrade: validation.transformers_upgrade,
-            trustRemoteCodeFallback: validation.requires_trust_remote_code,
+            trustRemoteCodeFallback:
+              validation.custom_code_fallback ??
+              validation.requires_trust_remote_code,
             forceCancelActive:
               compareStopDecision?.forceCancelActive ?? false,
           });
@@ -3077,7 +3078,7 @@ export function SharedComposer({
                         scrollTarget: "chat-composer",
                       })}
                     >
-                      <HugeiconsIcon icon={SlidersHorizontalIcon} className="size-4" />
+                      <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} className="size-4" />
                       {t("composerSettings.settings")}
                     </DropdownMenuItem>
                   </DropdownMenuSubContent>

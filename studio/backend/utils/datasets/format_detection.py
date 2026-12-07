@@ -616,6 +616,7 @@ def detect_multimodal_dataset(dataset):
 
     image_keywords = [
         "image",
+        "images",
         "img",
         "pixel",
         "jpg",
@@ -1148,10 +1149,11 @@ def detect_vlm_dataset_structure(dataset):
         if not has_image_placeholder:
             continue
         image_col = None
-        for col in column_names:
+        # Row order, not set order, so the pick is hash-seed independent; the word-boundary match misses plural `images`.
+        for col in sample:
             if col == chat_col:
                 continue
-            if _keyword_in_column("image", col) or _keyword_in_column("img", col):
+            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img")):
                 image_col = col
                 break
         if image_col:

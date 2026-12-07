@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import math
 import importlib.util
 import sys
 import types
@@ -376,6 +377,74 @@ def test_fused_matches_trl_chunked_loss_and_fp64_oracle(
         )
 
 
+@pytest.mark.parametrize("beta", [0.0, 0.5])
+def test_confident_student_tail_matches_fp64(tmp_path, zoo_kernel, beta):
+    # The candidates hold all but 5e-11 .. 2e-4 of the student's mass: TRL's fp32 log(1 - sum p) cancels.
+    import inspect
+
+    if "return_score_tail" not in inspect.signature(zoo_kernel).parameters:
+        pytest.skip(reason = "unsloth_zoo fused_linear_logprobs predates return_score_tail")
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, zoo_kernel)
+    case = _inputs(n = 40, seed = 5)
+    h, w = case["h"], case["w"].clone()
+    k = case["ids"].shape[-1]
+    w[: h.shape[0]] += h * 24.0 / h.norm(dim = -1, keepdim = True) ** 2  # row r's top id is r
+    ids = (h @ w.t()).topk(k, -1).indices
+    t = torch.log_softmax(
+        torch.randn(ids.shape, generator = torch.Generator().manual_seed(1), dtype = torch.float64), -1
+    ) + math.log(0.95)
+    case.update(w = w, ids = ids, t = t, mask = torch.ones_like(ids, dtype = torch.bool))
+    tail = torch.log_softmax(h @ w.t(), -1).scatter(-1, ids, float("-inf")).logsumexp(-1).exp()
+    assert 1e-12 < float(tail.min()) and float(tail.max()) < 1e-3, (tail.min(), tail.max())
+    # fp64 oracle: TRL's loss with an fp64 head matmul and without its 1 - 1e-7 clamp (fp64 resolves these tails).
+    source = TRL_SOURCE.replace("max=-1e-7", "max=-1e-300")
+    source = source.replace(
+        "hidden_chunk.float() @ lm_head_weight.float().t()", "hidden_chunk @ lm_head_weight.t()"
+    )
+    assert source.count("-1e-300") == 1 and "hidden_chunk @ lm_head_weight.t()" in source
+    exact = _trl_copy(tmp_path, "fake_trl_fp64", source)
+    kw = dict(beta = beta, tail = True)
+    want = _run(stock, case, torch.float32, **kw)
+    got = _run(head, case, torch.float32, **kw)
+    oracle = _run(exact, case, torch.float64, **kw)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 1, "stock": 0}
+    print(
+        "loss",
+        _rel(got[0][0], oracle[0][0]),
+        _rel(want[0][0], oracle[0][0]),
+        "grad",
+        _rel(got[1], oracle[1]),
+        _rel(want[1], oracle[1]),
+    )
+    assert _rel(got[0][0], oracle[0][0]) < 1e-5, _rel(got[0][0], oracle[0][0])
+    assert _rel(got[1], oracle[1]) < 1e-4, (_rel(got[1], oracle[1]), _rel(want[1], oracle[1]))
+
+
+@pytest.mark.parametrize("k", [1, 2])
+def test_confident_teacher_tail_keeps_trl_floor(tmp_path, zoo_kernel, k):
+    # A teacher logprob of 0.0 (or a support summing to 1) gets TRL's 1e-7 tail floor, not fp32 tiny.
+    import inspect
+
+    if "return_score_tail" not in inspect.signature(zoo_kernel).parameters:
+        pytest.skip(reason = "unsloth_zoo fused_linear_logprobs predates return_score_tail")
+    stock = _trl_copy(tmp_path, "fake_trl_stock")
+    fused, head = _patched(tmp_path, zoo_kernel)
+    case = _inputs(n = 40, k = 2, seed = 7)
+    ids = case["ids"][:, :k].clone()
+    ids[ids < 0] = 3
+    if k == 2:
+        ids[:, 1] = (ids[:, 0] + 1) % case["w"].shape[0]
+    t = torch.full(ids.shape, -math.log(k), dtype = torch.float64)
+    case.update(ids = ids, t = t, mask = torch.ones_like(ids, dtype = torch.bool))
+    kw = dict(beta = 1.0, tail = True)
+    want = _run(stock, case, torch.float32, **kw)
+    got = _run(head, case, torch.float32, **kw)
+    assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 1, "stock": 0}
+    assert _rel(got[0][0], want[0][0]) < 1e-4, (float(got[0][0]), float(want[0][0]))
+    assert _rel(got[1], want[1]) < 1e-4, _rel(got[1], want[1])
+
+
 def test_kill_switch_and_unsupported_inputs_run_trl_bitwise(tmp_path, zoo_kernel, monkeypatch):
     stock = _trl_copy(tmp_path, "fake_trl_stock")
     fused, head = _patched(tmp_path, zoo_kernel)
@@ -546,3 +615,54 @@ def test_fp32_head_switch_keeps_trls_loop(tmp_path, zoo_kernel, monkeypatch):
     monkeypatch.setenv("UNSLOTH_ASYNC_DISTILL_FP32_HEAD", "1")
     _run(head, _inputs(seed = 4), torch.float32, beta = 0.0, tail = True)
     assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 0, "stock": 1}
+
+
+def _rl_head_helpers():
+    import ast
+    import contextlib
+
+    tree = ast.parse(RL_PY.read_text(encoding = "utf-8"))
+    names = (
+        "_async_distill_autocast_available",
+        "_ASYNC_DISTILL_AUTOCAST_AVAILABLE",
+        "_async_distill_autocast_off",
+    )
+    body = [
+        node
+        for node in tree.body
+        if (isinstance(node, ast.FunctionDef) and node.name in names)
+        or (
+            isinstance(node, ast.Assign)
+            and any(getattr(target, "id", None) in names for target in node.targets)
+        )
+    ]
+    namespace = {"torch": torch, "contextlib": contextlib}
+    exec(compile(ast.Module(body = body, type_ignores = []), str(RL_PY), "exec"), namespace)
+    return namespace["_async_distill_autocast_off"]
+
+
+def test_fp32_head_autocast_guard_compiles_without_the_autocast_probe(monkeypatch):
+    # Untraceable probe stand-in: torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available.
+    autocast_off = _rl_head_helpers()
+    autocast_mode = torch.amp.autocast_mode
+    monkeypatch.setattr(
+        autocast_mode,
+        "is_autocast_available",
+        torch.compiler.disable(autocast_mode.is_autocast_available),
+    )
+
+    def head(hidden, weight):
+        with autocast_off(hidden.device.type):
+            return hidden.float() @ weight.float().t()
+
+    hidden = torch.randn(70, 24, requires_grad = True)
+    weight = torch.randn(61, 24)
+    torch._dynamo.reset()
+    try:
+        out = torch.compile(head, fullgraph = True, backend = "eager")(hidden, weight)
+        out.sum().backward()
+    finally:
+        torch._dynamo.reset()
+    torch.testing.assert_close(out, hidden.detach() @ weight.t())
+    with autocast_off("meta"):
+        pass

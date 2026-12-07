@@ -3937,7 +3937,6 @@ function ActiveBranchRegistrar({
   return null;
 }
 
-// The header meter sits outside AssistantRuntimeProvider, so the count is published upward.
 // Same set the thread renders notices for, so the meter never disagrees with the transcript.
 function CompactionCountRegistrar({
   onCountChange,

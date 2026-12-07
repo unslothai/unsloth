@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ModelType } from "@/types/training";
+import type {
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  ModelType,
+  QatScheme,
+} from "@/types/training";
 import type { PipelineType } from "@huggingface/hub";
 export const CONTEXT_LENGTHS = [
   512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
@@ -115,6 +121,7 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
   { value: "ademamix_8bit", label: "AdEMAMix 8-bit" },
   { value: "paged_ademamix_8bit", label: "Paged AdEMAMix 8-bit" },
   { value: "muon", label: "Muon" },
+  { value: "muon_8bit", label: "Muon 8-bit" },
 ];
 
 // Must match SUPPORTED_MLX_OPTIMIZERS in unsloth-zoo's mlx/trainer.py.
@@ -136,6 +143,8 @@ export const LR_SCHEDULER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "linear", label: "Linear" },
   { value: "cosine", label: "Cosine" },
+  { value: "constant_with_warmup", label: "Constant + warmup" },
+  { value: "constant", label: "Constant" },
 ];
 
 /** Method-aware LR defaults; mirrored in studio/backend/assets/configs/. */
@@ -183,7 +192,14 @@ export const DEFAULT_HYPERPARAMS = {
   packing: true,
   trainOnCompletions: true,
   gradientCheckpointing: "unsloth" as const,
-  offloadLayers: 0 as number | "auto",
+  ggufInt8Base: "auto" as GgufInt8Base,
+  loraBasePrecision: "default" as LoraBasePrecision,
+  qatScheme: "none" as QatScheme,
+  fullFinetuningPrecision: "default" as FullFinetuningPrecision,
+  offloadOptimizerState: false,
+  asyncCheckpoint: false,
+  // Auto swaps nothing when the model fits; off lets Windows silently spill an oversized run into RAM.
+  offloadLayers: "auto" as number | "auto",
   offloadVramGb: null as number | null,
   offloadVramGbPerDevice: {} as Record<string, number | null>,
   prefetchDepth: 2 as number | "auto",

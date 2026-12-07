@@ -762,7 +762,7 @@ def apply_speed_optims(
         ):
             applied["int8_gemm_eager"] = True
 
-    if mode in (SPEED_DEFAULT, SPEED_MAX) and on_cuda and tf32_enabled():
+    if mode in (SPEED_DEFAULT, SPEED_MAX) and on_cuda and tf32_wanted(family):
         applied["tf32"] = _enable_tf32(logger)
     if mode == SPEED_MAX:
         applied["fused_qkv"] = _fuse_qkv(pipe, logger)
@@ -2270,6 +2270,56 @@ TF32_ENV = "UNSLOTH_DIFFUSION_TF32"
 def tf32_enabled() -> bool:
     import os
     return (os.environ.get(TF32_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def tf32_wanted(family: Any) -> bool:
+    """TF32 on the default tier: "0" / "1" force it; unset keeps it on unless the family declares ``strict_fp32``."""
+    import os
+
+    value = (os.environ.get(TF32_ENV) or "").strip().lower()
+    if value:
+        return value not in ("0", "off", "false", "no")
+    return not bool(getattr(family, "strict_fp32", False))
+
+
+@contextmanager
+def _tf32_off() -> Iterator[None]:
+    import torch
+
+    saved = []
+    for obj in (
+        getattr(torch.backends.cuda, "matmul", None),
+        getattr(torch.backends, "cudnn", None),
+    ):
+        # Legacy flag first (what _enable_tf32 writes); torch >= 2.9 raises on it once fp32_precision was set.
+        for name, off in (("allow_tf32", False), ("fp32_precision", "ieee")):
+            try:
+                before = getattr(obj, name)
+                setattr(obj, name, off)
+            except Exception:  # noqa: BLE001 - missing or refused: try the other API
+                continue
+            saved.append((obj, name, before))
+            break
+    try:
+        yield
+    finally:
+        for obj, name, before in reversed(saved):
+            try:
+                setattr(obj, name, before)
+            except Exception:  # noqa: BLE001 - best-effort restore
+                pass
+
+
+def family_render_tf32_scope(family: Any, device: Any) -> Any:
+    """Hold TF32 off for a render of a ``strict_fp32`` family: the flag is process-wide, so a co-resident load can
+    have turned it on. ``UNSLOTH_DIFFUSION_TF32=1`` opts out."""
+    if (
+        not getattr(family, "strict_fp32", False)
+        or tf32_wanted(family)
+        or not str(device or "").startswith("cuda")
+    ):
+        return nullcontext()
+    return _tf32_off()
 
 
 def _enable_tf32(logger: Any) -> bool:

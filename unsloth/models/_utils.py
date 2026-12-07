@@ -221,6 +221,18 @@ try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
+try:
+    from unsloth_zoo.block_swap import host_offload_budget_bytes
+except ImportError:
+    host_offload_budget_bytes = None
+try:
+    from unsloth_zoo.block_swap import _swappable as _block_swap_swappable
+except ImportError:
+    _block_swap_swappable = None
+try:
+    from unsloth_zoo.block_swap_disk import disk_tier_reason
+except ImportError:
+    disk_tier_reason = None
 from unsloth_zoo.gradient_checkpointing import (
     Unsloth_Offloaded_Gradient_Checkpointer,
     unsloth_offloaded_gradient_checkpoint,
@@ -9770,10 +9782,7 @@ def validate_loftq_config(
         )
 
     if bias != "none":
-        logger.warning_once(
-            f"Unsloth: bias = `none` is supported for fast patching. You are using bias = {bias}.\n"
-            f"Unsloth will patch all other layers, except LoRA matrices, causing a performance hit."
-        )
+        logger.warning_once(f"Unsloth: bias = {bias} also trains the base layers' existing biases.")
 
     validate_init_lora_weights(init_lora_weights, model, r)
 
@@ -10571,8 +10580,27 @@ def _merged_torchao_config_for_peft_qat(model):
     return TorchAoConfig(quant_type = ModuleFqnToConfig(module_to_fqn_dict), **kwargs)
 
 
-# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device).
-_TORCHAO_CONVERT_DEVICE = []
+class _ThreadStack(threading.local):
+    """A per-thread list (append / pop / [-1] / truth): one export's setting never reaches another thread's."""
+
+    def __init__(self):
+        self.items = []
+
+    def append(self, item):
+        self.items.append(item)
+
+    def pop(self):
+        return self.items.pop()
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+    def __len__(self):
+        return len(self.items)
+
+
+# Set by an FSDP2 export whose gathered weights sit on the CPU (fsdp2_save._torchao_convert_device), per thread.
+_TORCHAO_CONVERT_DEVICE = _ThreadStack()
 
 
 def _convert_module_by_module(model, base_config, filter_fn, device):
@@ -11073,13 +11101,16 @@ def _nvfp4_qat_linear_op():
     )
     from torchao.prototype.mx_formats.utils import hp_data_dims_to_swizzled_scale_dims_nvfp4
 
+    from ..kernels.nvfp4_fused_quant import nvfp4_amax, nvfp4_dequantize_fused, to_nvfp4_fused
+
     def quantize(t, per_tensor, swizzled):
         scale = None
         if per_tensor:
             from .qat_expert_stacks import nvfp4_nonzero_per_tensor_scale
-            scale = nvfp4_nonzero_per_tensor_scale(
-                per_tensor_amax_to_scale(torch.max(torch.abs(t)))
-            )
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(nvfp4_amax(t)))
+        fused = to_nvfp4_fused(t, scale, swizzled)
+        if fused is not None:
+            return fused
         return NVFP4Tensor.to_nvfp4(t, per_tensor_scale = scale, is_swizzled_scales = swizzled)
 
     def quantize_weight(weight, per_tensor, swizzled, triton):
@@ -11104,6 +11135,11 @@ def _nvfp4_qat_linear_op():
     def per_tensor(t, like):
         scale = t.per_tensor_scale
         return like.new_ones((), dtype = torch.float32) if scale is None else scale.float()
+
+    def dequantize(qdata, scale, per_tensor_scale, has_per_tensor, swizzled, dtype):
+        return nvfp4_dequantize_fused(
+            qdata, scale, per_tensor_scale if has_per_tensor else None, dtype, swizzled
+        )
 
     @torch.library.custom_op(name, mutates_args = (), schema = forward_schema)
     def forward(x, weight, bias, act_per_tensor, w_per_tensor, w_swizzled, w_triton, mm_dtype):
@@ -11163,6 +11199,8 @@ def _nvfp4_qat_linear_op():
         # GEMM output or dense weight is live while the activation dequantizes (full fine-tuning peak).
         x_dq = w_dq = None
         if need_w:
+            x_dq = dequantize(x_qdata, x_scale, x_per_tensor_scale, act_per_tensor, False, x_dtype)
+        if need_w and x_dq is None:
             x_dq = NVFP4Tensor(
                 x_qdata,
                 x_scale,
@@ -11171,6 +11209,10 @@ def _nvfp4_qat_linear_op():
                 per_tensor_scale = x_per_tensor_scale if act_per_tensor else None,
             ).dequantize(x_dtype)
         if need_x:
+            w_dq = dequantize(
+                w_qdata, w_scale, w_per_tensor_scale, w_per_tensor, w_swizzled, w_dtype
+            )
+        if need_x and w_dq is None:
             # Positional: the swizzle flag is `_is_swizzled_scales` in torchao 0.15, `is_swizzled_scales` later.
             w_dq = NVFP4Tensor(
                 w_qdata,
@@ -12278,17 +12320,25 @@ def _offload_embedding_for_room(model, require_frozen = True):
 _AUTO_OFFLOAD_BATCH_SIZE = 2
 
 
+def _optimizer_state_bytes_per_param(optim):
+    """2 bytes for 8-bit optimizers, else 12 (AdamW's two fp32 moments plus the foreach temp)."""
+    name = str(getattr(optim, "value", optim) or "").lower()
+    return 2 if "8bit" in name else 12
+
+
 def _training_reserve_bytes(
     model,
     seq_len = None,
     trainable = True,
     batch_size = None,
+    optim = None,
 ):
-    # Grads, AdamW's two fp32 moments and the foreach temp; before get_peft_model every param still says requires_grad.
+    # Before get_peft_model every param still says requires_grad.
     extra = 0
     if trainable:
+        state = _optimizer_state_bytes_per_param(optim)
         extra = sum(
-            p.numel() * (p.element_size() + 12) for p in model.parameters() if p.requires_grad
+            p.numel() * (p.element_size() + state) for p in model.parameters() if p.requires_grad
         )
     seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
     reserve = estimate_training_reserve_bytes(
@@ -12316,6 +12366,24 @@ def _gc_keep_layers_env():
             f"Unsloth: UNSLOTH_GC_KEEP_LAYERS = {value!r} is not K, max or auto; ignored."
         )
         return 0
+
+
+def _gc_keep_max_bytes(device = None):
+    """Byte cap on "auto"'s kept activations: GB, or "N%" of the card's memory. Explicit counts are not capped."""
+    value = os.environ.get("UNSLOTH_GC_KEEP_MAX_GB", "").strip().lower()
+    if value == "":
+        return None
+    try:
+        if value.endswith("%"):
+            share = float(value[:-1]) / 100.0
+            total = int(torch.cuda.get_device_properties(device).total_memory)
+            return max(0, int(total * share))
+        return max(0, int(float(value) * 2**30))
+    except Exception:
+        logger.warning(
+            f"Unsloth: UNSLOTH_GC_KEEP_MAX_GB = {value!r} is not a number of GB or a percentage; ignored."
+        )
+        return None
 
 
 def _local_numel(t):
@@ -12650,7 +12718,24 @@ class _AutoCheckpointSkip:
         if hidden is not None and hidden.is_cuda:
             self.layer_rows = hidden.shape[-2] if hidden.dim() >= 3 else hidden.shape[0]
             self.layer_batch = math.prod(hidden.shape[:-2]) if hidden.dim() >= 3 else 1
-            self.before = (index, torch.cuda.memory_allocated(hidden.device), hidden.device)
+            self.before = (
+                index,
+                torch.cuda.memory_allocated(hidden.device),
+                hidden.device,
+                self._recompute_kept_bytes(hidden.device),
+            )
+
+    @staticmethod
+    def _recompute_kept_bytes(device):
+        # A packed GGUF Linear's recompute keeps its decoded weight for its backward; a kept layer never does.
+        # None with a warm dequant cache: a cached weight was allocated before the measurement, so subtract nothing.
+        import sys
+
+        kept = getattr(sys.modules.get("unsloth.models.gguf_packed"), "recompute_kept_bytes", None)
+        if kept is None:
+            return 0
+        cached = getattr(sys.modules.get("unsloth.kernels.dequant_cache"), "cached_count", None)
+        return None if cached is not None and cached() else kept(device)
 
     def _uncheck_probes(self, after):
         """A checkpointed layer called in grad mode outside backward: non-reentrant checkpointing (Unsloth's under
@@ -12684,7 +12769,11 @@ class _AutoCheckpointSkip:
         if self.before is None or self.before[0] != index or index in self.measured:
             return
         device = self.before[2]
-        cost = max(0, torch.cuda.memory_allocated(device) - self.before[1])
+        cost = torch.cuda.memory_allocated(device) - self.before[1]
+        kept = self._recompute_kept_bytes(device)
+        if kept is not None and self.before[3] is not None:
+            cost -= kept - self.before[3]
+        cost = max(0, cost)
         self.measured.add(index)
         # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
@@ -12853,6 +12942,10 @@ class _AutoCheckpointSkip:
         # Under torchrun the ranks agree: MIN over the world (DDP / TP / FSDP2), over each stage (PP).
         # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
         budget = headroom * self.FRACTION - margin
+        free_budget = budget
+        cap = _gc_keep_max_bytes(device)
+        if cap is not None:
+            budget = min(budget, cap)
         per_layer = self.layer_bytes * scale * in_flight
         if multi is not None:
             counts = self._stage_counts(
@@ -12889,6 +12982,7 @@ class _AutoCheckpointSkip:
                 exponent = self._seq_exponent(),
                 eligible = len(self._eligible()),
                 margin = margin,
+                cap = cap,
                 target = (batch, max_seq),
             )
             self.peak_seen = self._reserved_peak(device)
@@ -12899,17 +12993,35 @@ class _AutoCheckpointSkip:
             )
             self._install_step_hooks(device)
             self.model._unsloth_auto_skip = self
+        capped = cap is not None and cap < free_budget
+        spent = len(self.kept) * per_layer / 2**30
+        budgeted = f"{spent:.2f} GB of a {max(0, budget) / 2**30:.2f} GB budget" + (
+            f" (capped by UNSLOTH_GC_KEEP_MAX_GB; free VRAM allowed {max(0, free_budget) / 2**30:.2f} GB)"
+            if capped
+            else " taken from free VRAM"
+        )
+        hint = (
+            "Cap it with UNSLOTH_GC_KEEP_MAX_GB = N (GB, or N% of the card), "
+            "or recompute every layer with UNSLOTH_GC_KEEP_LAYERS = 0."
+        )
         if not self.quiet:
             print(
                 f'Unsloth: checkpoint_skip_layers = "auto" keeps {len(self.kept)} of {len(self.layers)} '
                 f"decoder layers un-checkpointed ({per_layer / 2**30:.2f} GB each, "
-                f"{max(0, headroom) / 2**30:.1f} GB headroom)"
-                + ("; shorter batches keep more." if self.sizing is not None else ".")
+                f"{max(0, headroom) / 2**30:.1f} GB headroom; {budgeted})"
+                + ("; shorter batches keep more. " if self.sizing is not None else ". ")
+                + hint
             )
-        elif self.kept or (self.sizing is not None and self.count_for(self.layer_batch, rows) > 0):
+        elif (
+            self.kept
+            or cap is not None
+            or (self.sizing is not None and self.count_for(self.layer_batch, rows) > 0)
+        ):
             print(
-                "Unsloth: gradient checkpointing skips the recompute of decoder layers whose activations fit in "
-                "free VRAM (UNSLOTH_GC_KEEP_LAYERS = 0 turns this off)."
+                f"Unsloth: gradient checkpointing keeps {len(self.kept)} of {len(self.layers)} decoder layers' "
+                f"activations instead of recomputing them, using {budgeted}"
+                + ("; shorter batches keep more. " if self.sizing is not None else ". ")
+                + hint
             )
         return self.kept
 
@@ -13386,6 +13498,8 @@ class _AutoCheckpointSkip:
         budget = (s["usable"] - activation_peak - s["optimizer"]) * self.FRACTION - s.get(
             "margin", self.MARGIN
         )
+        if s.get("cap") is not None:
+            budget = min(budget, s["cap"])
         count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
         return min(count, s["eligible"])
 
@@ -13573,26 +13687,95 @@ def embedding_tight_at_load(
         return None
 
 
+def _gguf_planner_view(model):
+    try:
+        from .gguf_packed import gguf_offload_planner_view
+    except ImportError:
+        return contextlib.nullcontext()
+    return gguf_offload_planner_view(model)
+
+
+def _auto_offload_host_bytes(layers, indices):
+    """Host RAM the swapped layers take: only what BlockSwap moves (frozen, non-LoRA weights)."""
+    total = 0
+    for i in indices:
+        if _block_swap_swappable is not None:
+            params = [p for _, p in _block_swap_swappable(layers[i])]
+        else:
+            params = [
+                p
+                for n, p in layers[i].named_parameters()
+                if not p.requires_grad and "lora_" not in n
+            ]
+        total += sum(p.nbytes for p in params if p.device.type == "cuda")
+    return total
+
+
+def _reserve_is_measured():
+    """Older unsloth_zoo summed the loss and backward peaks, so its reserve ran high enough to refuse runs that fit."""
+    try:
+        return "flash_attention" in inspect.signature(estimate_training_reserve_bytes).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+class AutoOffloadDoesNotFit(RuntimeError):
+    """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
+
+
+def _auto_offload_too_big_message(batch_size, seq_len, reserve, free, swapped, n_layers):
+    return (
+        f"Unsloth: offload_layers = 'auto' cannot fit per_device_train_batch_size = {batch_size} at "
+        f"{seq_len} tokens: a training step needs about {reserve / 2**30:.2f} GiB of GPU memory, but only "
+        f"{max(0, free) / 2**30:.2f} GiB is free even with {swapped} of {n_layers} decoder layers in host RAM. "
+        "Lower per_device_train_batch_size (raise gradient_accumulation_steps to keep the effective batch) "
+        "or max_seq_length."
+    )
+
+
 def _auto_block_swap_indices(
     model,
     prefetch_depth,
     batch_size = None,
     seq_len = None,
+    strict = False,
+    optim = None,
 ):
-    """Layers to swap so each GPU keeps a training step's reserve free; [] when it already does."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
             "Run `pip install --upgrade unsloth_zoo`."
         )
     layers = find_decoder_layers(model)
-    reserve, seq_len = _training_reserve_bytes(
-        model, seq_len, batch_size = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
-    )
-    indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+    strict = strict and _reserve_is_measured()
+    rows = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
+    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
+    with _gguf_planner_view(model):
+        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+        with _gguf_planner_view(model):
+            indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
+    if (
+        indices
+        and host_offload_budget_bytes is not None
+        and (disk_tier_reason is None or disk_tier_reason() is not None)
+    ):
+        budget = host_offload_budget_bytes()
+        need = _auto_offload_host_bytes(layers, indices)
+        if budget is not None and need > budget:
+            message = (
+                f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
+                f"{budget / 2**30:.2f} GiB is free after the system reserve"
+            )
+            if strict:
+                raise AutoOffloadDoesNotFit(
+                    message
+                    + f". Lower per_device_train_batch_size (now {rows}) or max_seq_length, "
+                    "or set UNSLOTH_OFFLOAD_HOST_LIMIT."
+                )
+            print(message + ", so nothing is swapped.")
+            return []
     if not indices:
         print(
             f"Unsloth: offload_layers = 'auto' swaps nothing: every GPU keeps the "
@@ -13604,6 +13787,12 @@ def _auto_block_swap_indices(
             f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
+        if strict:
+            raise AutoOffloadDoesNotFit(
+                _auto_offload_too_big_message(
+                    rows, seq_len, reserve, reserve - left, len(indices), len(layers)
+                )
+            )
         print(
             f"Unsloth: offload_layers = 'auto' is still {left / 2**30:.2f} GiB short; "
             "lower max_seq_length, or load with from_pretrained(offload_layers = 'auto')."
@@ -13656,15 +13845,57 @@ def _layer_devices(layers):
     devices = set()
     for layer in layers:
         p = next(layer.parameters(), None)
-        if p is not None and p.device.type == "cuda":
-            devices.add(p.device)
+        device = None if p is None else p.device
+        if device is not None and device.type != "cuda":
+            # GGUF blocks held in host RAM next to their int8 codes: the layer still lives on their GPU.
+            device = next(
+                (
+                    m.__dict__["_unsloth_gguf_packed_home"]
+                    for m in layer.modules()
+                    if "_unsloth_gguf_packed_home" in m.__dict__
+                ),
+                device,
+            )
+        if device is not None and device.type == "cuda":
+            devices.add(device)
     return devices
 
 
 def _attach_block_swap(model, offload_layers, prefetch_depth):
     layers = find_decoder_layers(model)
+    # The swapper takes over the weights it swaps: GGUF blocks held in host RAM next to int8 codes come back first.
+    # Known indices (a re-plan): only those layers, codes freed before their blocks return; the rest stay in host RAM.
+    restored = []
+    try:
+        from .gguf_packed import (
+            _GGUF_OFFLOADED_LAYERS,
+            _drop_gguf_int8,
+            restore_offloaded_gguf_packed,
+        )
+        if not _GGUF_OFFLOADED_LAYERS:
+            pass
+        elif isinstance(offload_layers, (list, tuple)):
+            for i in offload_layers:
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        else:
+            restored = restore_offloaded_gguf_packed(model)
+    except ImportError:
+        pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
-    swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+    try:
+        swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+    except BaseException:
+        if restored:
+            # No swap after all (host RAM, a bad index): the restored blocks go back to host RAM.
+            from .gguf_packed import offload_prepared_gguf_packed
+            offload_prepared_gguf_packed(restored)
+        raise
     if swapper is not None:
         from ._qat_lora_merged_experts import place_masters_for_offload
         try:
@@ -13672,6 +13903,24 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
         except Exception:
             swapper.remove()
             raise
+    if swapper is not None:
+        # Swapped weights leave the GPU between uses: drop their int8 codes (a trainer re-plan swaps prepared layers).
+        try:
+            from .gguf_packed import _drop_gguf_int8
+            for i in getattr(swapper, "indices", ()):
+                _drop_gguf_int8(
+                    [
+                        m
+                        for m in layers[i].modules()
+                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+                    ]
+                )
+        except ImportError:
+            pass
+    if restored:
+        # Layers left resident keep their codes: their blocks go back to host RAM.
+        from .gguf_packed import offload_prepared_gguf_packed
+        offload_prepared_gguf_packed(restored)
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
@@ -13795,6 +14044,8 @@ def _replan_auto_offload_safely(trainer):
     global _REPLAN_FAILED_PRINTED
     try:
         return replan_auto_offload_for_trainer(trainer)
+    except AutoOffloadDoesNotFit:
+        raise
     except Exception as e:
         if not _REPLAN_FAILED_PRINTED:
             _REPLAN_FAILED_PRINTED = True
@@ -14014,7 +14265,8 @@ def replan_auto_offload_for_trainer(trainer):
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
     rows = batch_size * (2 if pairs else 1)
-    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows)
+    optim = getattr(args, "optim", None)
+    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
@@ -14037,8 +14289,11 @@ def replan_auto_offload_for_trainer(trainer):
                 f"get_peft_model(offload_layers = {want}) or lower per_device_train_batch_size."
             )
             return swapper
-    elif not auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]:
-        return swapper
+    else:
+        with _gguf_planner_view(model):
+            planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]
+        if not planned:
+            return swapper
     if swapper is not None:
         swapper.remove()
         layers._unsloth_block_swap = None
@@ -14049,6 +14304,8 @@ def replan_auto_offload_for_trainer(trainer):
             auto_plan_depth(prefetch_depth),
             batch_size = rows,
             seq_len = seq_len,
+            strict = True,
+            optim = optim,
         )
         # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest), new picks kept.
         indices = sorted(set(old) | set(indices))
@@ -15002,10 +15259,13 @@ def _select_moe_detection_targets(
     scoped_target_modules,
     finetune_mlp_modules = True,
     finetune_language_layers = True,
+    auto_regex = False,
 ):
-    """Pick what get_moe_target_parameters keys expert detection on. Prefer the caller's ORIGINAL explicit leaf list over the scoped regex so an attention-only request is not pushed into the experts by get_peft_regex's ``mlp|feed_forward|ffn|dense`` component block. But only when the MLP and language families are BOTH still in scope: if the caller scoped either OFF the scoped regex already drops the MoE experts, and reusing the original list would wrongly re-introduce them."""
+    """Pick what get_moe_target_parameters keys expert detection on. Prefer the caller's ORIGINAL leaf list over the scoped regex (get_peft_regex's ``mlp|feed_forward|ffn|dense`` block would push an attention-only request into the experts), but only while MLP and language are both in scope. *auto_regex*: a get_peft_regex regex with either scoped OFF is not read either: its ``experts`` lookahead and shared-expert gate/up/down leaves read as an MLP request."""
     if original_target_modules is not None and finetune_mlp_modules and finetune_language_layers:
         return original_target_modules
+    if auto_regex and not (finetune_mlp_modules and finetune_language_layers):
+        return None
     return scoped_target_modules
 
 

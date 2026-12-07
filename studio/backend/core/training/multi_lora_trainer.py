@@ -194,7 +194,7 @@ def _load_base(trainer, config: dict, hf_token, event_queue) -> Optional[bool]:
             actual_model_repo_id = config.get("actual_model_repo_id"),
             model_revision = None if local_only else config.get("model_revision"),
             use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
-            offload_layers = config.get("offload_layers", 0),
+            offload_layers = config.get("offload_layers") or 0,
             prefetch_depth = config.get("prefetch_depth", 2),
             offload_plan_shape = worker._offload_plan_shape(config),
         )
@@ -1456,7 +1456,8 @@ def _build_sft_trainer(
                     for m in live
                 ]
                 optim = config.get("optim", "adamw_8bit") or "adamw_8bit"
-                if optim == "adamw_8bit":
+                # adamw_bnb_8bit is the same optimizer as adamw_8bit (Studio relabels it).
+                if optim in ("adamw_8bit", "adamw_bnb_8bit"):
                     import bitsandbytes as bnb
                     self.optimizer = bnb.optim.AdamW8bit(groups)
                 elif optim == "adamw_4bit_unsloth":
