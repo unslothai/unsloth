@@ -9,11 +9,14 @@ the XPU translator consumes. Off XPU the kernel must stay byte for byte what it 
 import pytest
 import torch
 
-from triton.backends.compiler import GPUTarget
-from triton.compiler import compile as triton_compile
-from triton.compiler.compiler import ASTSource
+pytest.importorskip("triton")
 
-from unsloth.kernels import rope_embedding as RE
+from triton.backends import backends  # noqa: E402
+from triton.backends.compiler import GPUTarget  # noqa: E402
+from triton.compiler import compile as triton_compile  # noqa: E402
+from triton.compiler.compiler import ASTSource  # noqa: E402
+
+from unsloth.kernels import rope_embedding as RE  # noqa: E402
 
 
 _CONSTEXPR = dict(
