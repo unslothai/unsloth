@@ -686,12 +686,12 @@ def test_an_epoch_begun_without_x_beside_a_pinned_turn_keeps_replaying():
     assert report["fits"] and not report["checkpoint_started"] and branch[-1] in replayed
 
 
-@pytest.mark.parametrize("case", ["repeated", "picture_only", "notice", "nudged"])
+@pytest.mark.parametrize("case", ["repeated", "picture_only", "notice", "nudged", "picture_nudged"])
 def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
     from core.inference import llama_cpp
 
     followup = {"role": "user", "content": "continue"}
-    if case == "picture_only":
+    if case in ("picture_only", "picture_nudged"):
         followup["content"] = [
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
         ]
@@ -711,6 +711,11 @@ def test_an_inline_recalled_followup_restates_the_turn_before_it(case):
     if case == "nudged":
         # The external loop merges its nudge into a trailing user turn.
         recalled = {**followup, "content": "continue\n\nFinish with a final answer."}
+    if case == "picture_nudged":
+        recalled = {
+            **followup,
+            "content": [*followup["content"], {"type": "text", "text": "\n\nFinish now."}],
+        }
     conversation = [*branch[:-1], recalled]
     if case == "notice":
         conversation += [
@@ -3894,6 +3899,28 @@ def test_a_picture_sent_without_its_own_answer_is_restated():
     assert [m["role"] for m in fitted] == ["system", "user", "assistant", "user"]
 
 
+def test_an_older_picture_comes_back_with_the_reply_right_after_it():
+    from core.inference.context_window import messages_with_priced_images
+
+    image = _image_turn("The wiring diagram.", payload = 2)
+    reply = {"role": "assistant", "content": "The diagram shows three relays."}
+    messages = [
+        _thread()[0],
+        image,
+        reply,
+        *_exchange(1, "relay status"),
+        *_thread()[1:-1],
+        {"role": "user", "content": "Which relay was on the left in the diagram?"},
+    ]
+
+    fitted, truncation = _fit(
+        messages, count_tokens = lambda rows: count(messages_with_priced_images(rows, lambda _: 35))
+    )
+
+    assert truncation["checkpoint_started"] and image in fitted
+    assert fitted[fitted.index(image) + 1] == reply
+
+
 def test_an_unusable_newer_picture_turn_does_not_hide_an_older_one():
     from core.inference.context_window import messages_with_priced_images
 
@@ -3945,7 +3972,8 @@ def test_an_oversized_previous_reply_does_not_cost_the_screenshot_its_recap():
     assert fitted[-1] is followup
 
 
-def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notice():
+@pytest.mark.parametrize("reply_chars", [0, 2400])
+def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notice(reply_chars):
     from core.inference.context_window import messages_with_priced_images
 
     call = {
@@ -3968,7 +3996,7 @@ def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notic
         call,
         {"role": "tool", "tool_call_id": "shot", "content": "Captured."},
         screenshot,
-        {"role": "assistant", "content": "I will click the toggle next."},
+        {"role": "assistant", "content": "I will click the toggle next." + "z" * reply_chars},
         notice,
     ]
 
@@ -3985,7 +4013,8 @@ def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notic
 
     assert truncation["checkpoint_started"]
     assert request in fitted and screenshot in fitted and fitted[-1] is notice
-    assert messages[-2] in fitted
+    # Its reply comes along unless it is too long to; the picture stays either way.
+    assert (messages[-2] in fitted) is not bool(reply_chars)
     roles = [m["role"] for m in fitted]
     assert ("user", "user") not in zip(roles, roles[1:])
 

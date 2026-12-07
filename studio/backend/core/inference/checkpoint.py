@@ -390,12 +390,12 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
         if (
             message == target
             or (text.strip() and f"\n{text}\n" in f"\n{_text_of(message)}\n")
-            # A picture-only message gets the recalled text as a part of its own.
+            # A picture-only message gets recalled text or a nudge as a part of its own.
             or (
                 isinstance(parts, list)
                 and parts
                 and isinstance(content, list)
-                and content[1:] == parts
+                and parts in (content[1:], content[:-1], content[1:-1])
             )
         ):
             return index
@@ -430,6 +430,17 @@ def _completed_turn(messages: list[dict], end: int) -> Optional[tuple[int, ...]]
     if results == answer or call <= request or not messages[call].get("tool_calls"):
         return request, answer
     return request, *range(call, answer + 1)
+
+
+def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, ...]]:
+    """A recap whole, then smaller: arguments can stay large after compaction, and a long reply
+    must not cost its picture the place."""
+    forms = [span]
+    if len(span) > 2:
+        forms.append((span[0], span[-1]))
+    if len(span) > 1 and _has_image(messages[span[0]]):
+        forms.append((span[0],))
+    return forms
 
 
 def _has_image(message: dict) -> bool:
@@ -640,8 +651,7 @@ def fit_checkpoint_context(
         chosen: list[tuple[int, ...]] = []
         # Each turn on its own: an oversized previous reply must not cost the screenshot its place.
         for span in spans:
-            # Arguments can stay large after compaction: then the request and answer alone.
-            for variant in (span, (span[0], span[-1])) if len(span) > 2 else (span,):
+            for variant in _recap_forms(messages, span):
                 candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
                 try:
                     candidate_tokens = count_tokens(candidate)
