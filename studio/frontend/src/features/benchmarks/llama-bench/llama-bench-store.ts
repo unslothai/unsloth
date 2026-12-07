@@ -183,6 +183,8 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           },
         });
         let touched = false;
+        // The run could not be read to its end, so it may still be on the GPU.
+        let unread = false;
         try {
           if (
             model &&
@@ -215,13 +217,26 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           const job = await startLlamaBench(get().config);
           if (original.active_model) set({ pendingRestore: pending(job.id) });
           set({ job, phase: "running" });
-          const done = await pollUntilDone(set);
+          let done: LlamaBenchJob | null;
+          try {
+            done = await pollUntilDone(set);
+          } catch (err) {
+            unread = true;
+            throw new Error(
+              `Lost contact with the run: ${
+                err instanceof Error ? err.message : String(err)
+              }. Reopen this tab to pick it back up.`,
+            );
+          }
           if (done?.status === "error")
             set({ error: done.error ?? "llama-bench failed" });
         } catch (err) {
           set({ error: err instanceof Error ? err.message : String(err) });
         } finally {
-          if (touched && original.active_model) {
+          if (unread) {
+            // Neither restored nor released: the restore stays owed to this run, and the refresh
+            // on the tab's next mount puts chat's model back, as it does after a reload.
+          } else if (touched && original.active_model) {
             set({ pendingRestore: pending(get().job?.id ?? null) });
             await putChatBack(set, get);
           } else {
