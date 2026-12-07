@@ -6246,6 +6246,7 @@ export const vi = {
     monitor: {
       dragHandleLabel:
         "Di chuyển bảng giám sát trực tiếp. Phím mũi tên để dịch chuyển nhẹ, nhấp đúp để đặt lại.",
+      dragHint: "Kéo để di chuyển. Nhấp đúp để đặt lại vị trí.",
       resizeHint: "Kéo một cạnh hoặc góc để đổi kích thước. Nhấp đúp để đặt lại.",
       reconnecting: "Đang kết nối lại...",
     },

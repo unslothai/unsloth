@@ -6269,6 +6269,7 @@ export const cs = {
     monitor: {
       dragHandleLabel:
         "Přesunout živý monitor. Šipky ho posunou, dvojklik ho vrátí na výchozí místo.",
+      dragHint: "Přetažením přesunete. Dvojklik obnoví pozici.",
       resizeHint: "Přetažením okraje nebo rohu změníte velikost. Dvojklik ji obnoví.",
       reconnecting: "Opětovné připojování...",
     },

@@ -191,8 +191,6 @@ const BACKGROUND_DRAG_EXCLUDED =
   'button, a, input, select, textarea, [role="button"], [data-testid="floating-monitor-resize"]';
 
 const RESIZE_HANDLES: { edge: string; edges: ResizeEdges; className: string }[] = [
-  { edge: "n", edges: { x: 0, y: -1 }, className: "inset-x-0 top-0 h-1.5 cursor-ns-resize" },
-  { edge: "s", edges: { x: 0, y: 1 }, className: "inset-x-0 bottom-0 h-1.5 cursor-ns-resize" },
   { edge: "w", edges: { x: -1, y: 0 }, className: "inset-y-0 left-0 w-1.5 cursor-ew-resize" },
   { edge: "e", edges: { x: 1, y: 0 }, className: "inset-y-0 right-0 w-1.5 cursor-ew-resize" },
   { edge: "nw", edges: { x: -1, y: -1 }, className: "left-0 top-0 z-20 size-3 cursor-nwse-resize" },
@@ -247,25 +245,24 @@ function storeNumber(key: string, value: number | null): void {
   }
 }
 
-// A side edge keeps the scale, so its width limits grow and shrink with it.
-function sideBounds(scale: number): Pick<PanelResizeOptions, "minWidth" | "maxWidth"> {
-  return {
-    minWidth: MONITOR_RESIZE.minWidth * scale,
-    maxWidth: MONITOR_RESIZE.maxWidth * scale,
-  };
+interface ResizeGesture {
+  startX: number;
+  width: number;
+  scale: number;
+  edges: ResizeEdges;
+  min: number;
+  max: number;
 }
 
-type ResizeGesture =
-  | {
-      kind: "corner";
-      startX: number;
-      width: number;
-      scale: number;
-      edges: ResizeEdges;
-      min: number;
-      max: number;
-    }
-  | { kind: "height"; startY: number; direction: -1 | 1; height: number };
+// A width from before the card scaled: keep that width, drawn at the size that fits it.
+function initialScale(): number {
+  const stored = readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale);
+  if (stored !== null) {
+    return clampMonitorScale(stored);
+  }
+  const width = readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorWidth);
+  return width === null ? 1 : clampMonitorScale(width / MONITOR_RESIZE.defaultWidth());
+}
 
 interface FloatingMonitorPanelProps {
   dockedBesideRunSettings: boolean;
@@ -289,20 +286,12 @@ function FloatingMonitorPanel({
   const [constraintsElement, setConstraintsElement] =
     useState<HTMLDivElement | null>(null);
   const cornerCard = useCornerCardFrameStore((state) => state.frame);
-  const [scale, setScale] = useState(() =>
-    clampMonitorScale(readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale)),
-  );
+  const [scale, setScale] = useState(initialScale);
   const scaleRef = useRef(scale);
-  // Content height at scale 1, so a taller card keeps its shape when a corner scales it.
-  const [contentMinHeight, setContentMinHeight] = useState(() =>
-    readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorHeight),
-  );
-  const contentMinHeightRef = useRef(contentMinHeight);
   const gestureRef = useRef<ResizeGesture | null>(null);
   // One object for the hook's lifetime: it keeps the reference, so limits are updated in place.
   const [resizeOptions] = useState<PanelResizeOptions>(() => ({
     ...MONITOR_RESIZE,
-    ...sideBounds(scaleRef.current),
     defaultWidth: () => MONITOR_RESIZE.defaultWidth() * scaleRef.current,
   }));
   const {
@@ -330,50 +319,39 @@ function FloatingMonitorPanel({
     resizeOptions,
   );
 
+  // Every edge scales the card: the width the hook tracks is only how the size is chosen.
   function beginResize(event: PointerEvent<HTMLElement>, edges: ResizeEdges) {
     const monitor = monitorRef.current;
-    const content = contentRef.current;
     gestureRef.current = null;
-    if (event.button === 0 && monitor && content && constraintsElement) {
-      if (edges.x !== 0 && edges.y !== 0) {
-        const box = monitor.getBoundingClientRect();
-        const bounds = constraintsElement.getBoundingClientRect();
-        const room = edges.x === -1 ? box.right - bounds.left : bounds.right - box.left;
-        const perScale = box.width / scaleRef.current;
-        resizeOptions.minWidth = perScale * FLOATING_MONITOR_SCALE_MIN;
-        resizeOptions.maxWidth = perScale * FLOATING_MONITOR_SCALE_MAX;
-        gestureRef.current = {
-          kind: "corner",
-          startX: event.clientX,
-          width: box.width,
-          scale: scaleRef.current,
-          edges,
-          min: resizeOptions.minWidth,
-          max: Math.min(resizeOptions.maxWidth, room),
-        };
-      } else if (edges.x === 0) {
-        gestureRef.current = {
-          kind: "height",
-          startY: event.clientY,
-          direction: edges.y === -1 ? -1 : 1,
-          height: content.offsetHeight,
-        };
+    if (event.button === 0 && monitor && constraintsElement && edges.x !== 0) {
+      const box = monitor.getBoundingClientRect();
+      const bounds = constraintsElement.getBoundingClientRect();
+      const room = edges.x === -1 ? box.right - bounds.left : bounds.right - box.left;
+      const perScale = box.width / scaleRef.current;
+      resizeOptions.minWidth = perScale * FLOATING_MONITOR_SCALE_MIN;
+      resizeOptions.maxWidth = perScale * FLOATING_MONITOR_SCALE_MAX;
+      gestureRef.current = {
+        startX: event.clientX,
+        width: box.width,
+        scale: scaleRef.current,
+        edges,
+        min: resizeOptions.minWidth,
+        max: Math.min(resizeOptions.maxWidth, room),
+      };
+      // Sub-pixel rounding between the card and its content must not draw a scrollbar mid-drag.
+      if (scrollRef.current) {
+        scrollRef.current.style.overflowY = "hidden";
       }
-    }
-    // Sub-pixel rounding between the card and its content must not draw a scrollbar mid-drag.
-    if (event.button === 0 && scrollRef.current) {
-      scrollRef.current.style.overflowY = "hidden";
     }
     startResize(event, edges);
   }
 
-  // The node is written before the hook measures it: a frame of old limits around new content
+  // The node is scaled before the hook measures it: a frame of old limits around new content
   // is what flashed a scrollbar.
   function moveResize(event: PointerEvent<HTMLElement>) {
     const gesture = gestureRef.current;
     const monitor = monitorRef.current;
-    const content = contentRef.current;
-    if (gesture?.kind === "corner" && monitor) {
+    if (gesture && monitor) {
       const width = resizedWidth(gesture, event.clientX - gesture.startX, {
         min: gesture.min,
         max: gesture.max,
@@ -382,35 +360,19 @@ function FloatingMonitorPanel({
       for (const [name, value] of Object.entries(monitorScaleStyle(next))) {
         monitor.style.setProperty(name, String(value));
       }
-      if (content && contentMinHeightRef.current !== null) {
-        content.style.minHeight = `${contentMinHeightRef.current * next}px`;
-      }
       scaleRef.current = next;
       setScale(next);
-    } else if (gesture?.kind === "height" && content && constraintsElement) {
-      const height = Math.max(
-        0,
-        Math.min(
-          constraintsElement.clientHeight,
-          gesture.height + gesture.direction * (event.clientY - gesture.startY),
-        ),
-      );
-      content.style.minHeight = `${height}px`;
-      contentMinHeightRef.current = height / scaleRef.current;
-      setContentMinHeight(contentMinHeightRef.current);
     }
     updateResize(event);
   }
 
   function endResize(event: PointerEvent<HTMLElement>) {
-    const gesture = gestureRef.current;
+    if (gestureRef.current) {
+      storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scaleRef.current);
+    }
     gestureRef.current = null;
     if (scrollRef.current) {
       scrollRef.current.style.overflowY = "";
-    }
-    Object.assign(resizeOptions, sideBounds(scaleRef.current));
-    if (gesture?.kind === "corner") {
-      storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scaleRef.current);
     }
     finishResize(event);
   }
@@ -418,10 +380,7 @@ function FloatingMonitorPanel({
   function resetSize() {
     scaleRef.current = 1;
     setScale(1);
-    contentMinHeightRef.current = null;
-    setContentMinHeight(null);
     storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, null);
-    Object.assign(resizeOptions, sideBounds(1));
     resetWidth();
   }
 
@@ -439,12 +398,6 @@ function FloatingMonitorPanel({
   }, [monitorRef, onRenderedWidth]);
 
   const scaleStyle = scale === 1 ? undefined : monitorScaleStyle(scale);
-  useEffect(() => {
-    storeNumber(
-      FLOATING_PANEL_POSITION_KEYS.liveMonitorHeight,
-      contentMinHeight === null ? null : Math.round(contentMinHeight),
-    );
-  }, [contentMinHeight]);
 
   const zIndex = useFloatingPanelZIndex("resource-monitor");
   const raisePanel = useFloatingPanelOrderStore((state) => state.raise);
@@ -688,7 +641,7 @@ function FloatingMonitorPanel({
         className={cn(
           // transition-none: reduce motion's 0.01ms duration otherwise turns the drop's transform to
           // left/top handoff into a transition, and the compositor paints a frame at the start spot.
-          "settings-surface glass-card bg-background pointer-events-auto absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-xl border border-border/70 px-4 pt-3 pb-4.5 font-heading shadow-border ring-0",
+          "settings-surface glass-card bg-background pointer-events-auto absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-xl border border-border/70 px-4 pt-3 pb-4 font-heading [box-shadow:var(--composer-shadow)] ring-0",
           layout ? "top-0 left-0" : "right-0 bottom-0",
         )}
         data-testid="floating-monitor"
@@ -764,7 +717,7 @@ function FloatingMonitorPanel({
               role="button"
               tabIndex={0}
               aria-label={t("floatingPanels.monitor.dragHandleLabel")}
-              title={t("floatingPanels.loadedModels.dragToMove")}
+              title={t("floatingPanels.monitor.dragHint")}
               onPointerDown={startDrag}
               onPointerMove={updateDrag}
               onPointerUp={finishDrag}
@@ -795,13 +748,7 @@ function FloatingMonitorPanel({
           <div
             ref={contentRef}
             data-testid="floating-monitor-content"
-            className={cn(
-              "flex flex-col justify-between gap-3 transition-opacity",
-              stale && "opacity-50",
-            )}
-            style={
-              contentMinHeight === null ? undefined : { minHeight: contentMinHeight * scale }
-            }
+            className={cn("flex flex-col gap-3 transition-opacity", stale && "opacity-50")}
           >
             <MeterRow
               testId="floating-monitor-cpu"

@@ -5937,6 +5937,7 @@ export const fr = {
     monitor: {
       dragHandleLabel: "Déplacer le moniteur en direct. Les touches fléchées le déplacent légèrement, un double-clic le réinitialise.",
       reconnecting: "Reconnexion...",
+      dragHint: "Faites glisser pour déplacer. Double-cliquez pour rétablir la position.",
       resizeHint: "Faites glisser un côté ou un coin pour changer la taille. Double-cliquez pour la rétablir.",
     },
   },

@@ -6,7 +6,6 @@ export const FLOATING_PANEL_POSITION_KEYS = {
   apiMonitor: "unsloth_api_monitor_position",
   liveMonitorWidth: "unsloth_live_monitor_width",
   liveMonitorScale: "unsloth_live_monitor_scale",
-  liveMonitorHeight: "unsloth_live_monitor_height",
 } as const;
 
 /** User's drop spot in its constraints box; a null axis stays anchored to the far edge. */

@@ -5921,6 +5921,7 @@ export const it = {
     monitor: {
       dragHandleLabel: "Sposta il monitor in tempo reale. I tasti freccia lo spostano leggermente, il doppio clic lo reimposta.",
       reconnecting: "Riconnessione...",
+      dragHint: "Trascina per spostare. Doppio clic per ripristinare la posizione.",
       resizeHint: "Trascina un lato o un angolo per cambiare la dimensione. Doppio clic la ripristina.",
     },
   },

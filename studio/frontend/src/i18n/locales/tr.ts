@@ -6243,6 +6243,7 @@ export const tr = {
     monitor: {
       dragHandleLabel:
         "Canlı izleyiciyi taşıyın. Ok tuşları onu kaydırır, çift tıklama sıfırlar.",
+      dragHint: "Taşımak için sürükleyin. Konumu sıfırlamak için çift tıklayın.",
       resizeHint: "Boyutu değiştirmek için bir kenarı veya köşeyi sürükleyin. Çift tıklama sıfırlar.",
       reconnecting: "Yeniden bağlanılıyor...",
     },

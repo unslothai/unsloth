@@ -6298,6 +6298,7 @@ export const pl = {
     monitor: {
       dragHandleLabel:
         "Przesuń monitor na żywo. Klawisze strzałek lekko go przesuwają, dwukrotne kliknięcie przywraca położenie.",
+      dragHint: "Przeciągnij, aby przenieść. Dwuklik przywraca położenie.",
       resizeHint: "Przeciągnij krawędź lub róg, aby zmienić rozmiar. Dwuklik przywraca domyślny.",
       reconnecting: "Ponowne łączenie...",
     },

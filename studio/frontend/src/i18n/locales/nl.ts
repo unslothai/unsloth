@@ -6302,6 +6302,7 @@ export const nl = {
     monitor: {
       dragHandleLabel:
         "De live monitor verplaatsen. Pijltoetsen verschuiven hem, dubbelklikken zet hem terug.",
+      dragHint: "Sleep om te verplaatsen. Dubbelklik om de positie te herstellen.",
       resizeHint: "Sleep een zijkant of hoek om de grootte te wijzigen. Dubbelklik om te herstellen.",
       reconnecting: "Opnieuw verbinden...",
     },

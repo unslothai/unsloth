@@ -5911,6 +5911,7 @@ export const en = {
       dragHandleLabel:
         "Move the live monitor. Arrow keys nudge it, double-click resets it.",
       reconnecting: "Reconnecting...",
+      dragHint: "Drag to move. Double-click to reset position.",
       resizeHint: "Drag a side or corner to make it bigger or smaller. Double-click resets it.",
     },
   },

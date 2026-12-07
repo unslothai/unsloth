@@ -5882,6 +5882,7 @@ export const ptBR = {
     monitor: {
       dragHandleLabel: "Mover o monitor ao vivo. As setas do teclado o deslocam um pouco; clique duplo o redefine.",
       reconnecting: "Reconectando...",
+      dragHint: "Arraste para mover. Clique duas vezes para redefinir a posição.",
       resizeHint: "Arraste uma lateral ou um canto para mudar o tamanho. Clique duas vezes para redefinir.",
     },
   },

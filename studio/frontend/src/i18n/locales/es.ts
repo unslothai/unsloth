@@ -5926,6 +5926,7 @@ export const es = {
     monitor: {
       dragHandleLabel: "Mover el monitor en vivo. Las teclas de flecha lo desplazan un poco; con doble clic se restablece.",
       reconnecting: "Reconectando...",
+      dragHint: "Arrastra para mover. Doble clic para restablecer la posición.",
       resizeHint: "Arrastra un lado o una esquina para cambiar el tamaño. Doble clic lo restablece.",
     },
   },

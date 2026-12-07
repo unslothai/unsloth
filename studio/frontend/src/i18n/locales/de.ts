@@ -5927,6 +5927,7 @@ export const de = {
     monitor: {
       dragHandleLabel: "Live-Monitor verschieben. Mit den Pfeiltasten feinjustieren, per Doppelklick zurücksetzen.",
       reconnecting: "Verbindung wird wiederhergestellt...",
+      dragHint: "Zum Verschieben ziehen. Doppelklick setzt die Position zurück.",
       resizeHint: "Zum Ändern der Größe an einer Seite oder Ecke ziehen. Doppelklick setzt sie zurück.",
     },
   },

@@ -6095,6 +6095,7 @@ export const sv = {
     monitor: {
       dragHandleLabel: "Flytta liveövervakaren. Piltangenterna flyttar den lite i taget, dubbelklick återställer den.",
       reconnecting: "Återansluter …",
+      dragHint: "Dra för att flytta. Dubbelklicka för att återställa positionen.",
       resizeHint: "Dra i en sida eller ett hörn för att ändra storleken. Dubbelklicka för att återställa den.",
     },
   },

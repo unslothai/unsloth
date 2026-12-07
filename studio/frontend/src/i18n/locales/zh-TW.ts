@@ -5937,6 +5937,7 @@ export const zhTW = {
     },
     monitor: {
       dragHandleLabel: "移動即時監視器。可用方向鍵微調位置，按兩下可重設位置。",
+      dragHint: "拖曳以移動。按兩下可重設位置。",
       resizeHint: "拖曳邊緣或角落以變更大小。按兩下可重設。",
       reconnecting: "正在重新連線…",
     },

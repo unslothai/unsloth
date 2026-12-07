@@ -6249,6 +6249,7 @@ export const id = {
     monitor: {
       dragHandleLabel:
         "Pindahkan pemantau langsung. Tombol panah menggesernya sedikit, klik dua kali untuk mengatur ulang.",
+      dragHint: "Seret untuk memindahkan. Klik dua kali untuk mengatur ulang posisi.",
       resizeHint: "Seret sisi atau sudut untuk mengubah ukuran. Klik dua kali untuk mengatur ulang.",
       reconnecting: "Menyambungkan kembali...",
     },
