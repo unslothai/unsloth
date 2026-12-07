@@ -969,6 +969,7 @@ def test_dataset_answers_are_generated_whole(env, tmp_path, monkeypatch, suffix,
         ("Read " * 400, ["a", "word " * 300], False, 112),
         ("", ["ok", "word " * 600], False, 511),
         ("Read " * 400, "word " * 300, True, 316),
+        ("Read " * 500, None, False, 12),
     ],
 )
 def test_dataset_budget_values(tmp_path, question, answer, seq2seq, expected):
@@ -978,14 +979,6 @@ def test_dataset_budget_values(tmp_path, question, answer, seq2seq, expected):
         data, "question", "answer", _tokenizer(), 512, seq2seq = seq2seq
     )
     assert budget == expected
-
-
-def test_dataset_budget_skips_a_row_without_an_answer(tmp_path):
-    data = tmp_path / "qa.jsonl"
-    _write_dataset(
-        data, [{"question": "q", "answer": "word " * 300}, {"question": "q", "answer": None}]
-    )
-    assert evalmod._completion_budget(data, "question", "answer", _tokenizer(), 512) == 316
 
 
 def test_dataset_budget_renders_each_question_through_the_chat_template(tmp_path):
