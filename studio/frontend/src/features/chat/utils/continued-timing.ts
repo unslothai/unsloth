@@ -120,9 +120,13 @@ export function withPriorServerTimings<T extends object>(
     ["predicted_per_second", "predicted_ms", "predicted_n", "predicted_per_token_ms"],
   ] as const) {
     const totalMs = value(merged, ms);
-    // A pass without a rate (a burst reply) must not average the other pass down to 0 tok/s.
-    if (totalMs <= 0 || !(value(now, rate) > 0 || value(prior, rate) > 0)) continue;
-    merged[rate] = (value(now, rate) * value(now, ms) + value(prior, rate) * value(prior, ms)) / totalMs;
+    if (totalMs <= 0) continue;
+    // Weighted over rated passes only: a rate-less pass (a burst reply) must not dilute the rate.
+    const rated = (fields: Record<string, unknown>) => (value(fields, rate) > 0 ? value(fields, ms) : 0);
+    const ratedMs = rated(now) + rated(prior);
+    if (ratedMs > 0) {
+      merged[rate] = (value(now, rate) * rated(now) + value(prior, rate) * rated(prior)) / ratedMs;
+    }
     const tokens = value(merged, n);
     if (tokens > 0) merged[perToken] = totalMs / tokens;
   }

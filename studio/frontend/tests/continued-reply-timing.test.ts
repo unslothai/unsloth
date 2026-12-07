@@ -167,3 +167,12 @@ test("continuing two rate-less passes leaves the rate unset", () => {
   assert.equal(merged.predicted_n, 80);
   assert.equal("predicted_per_second" in merged, false);
 });
+
+test("a rate-less pass does not dilute the other pass's rate", () => {
+  const merged = withPriorServerTimings(
+    { source: "studio", predicted_n: 30, predicted_ms: 40 },
+    { predicted_n: 50, predicted_ms: 80, predicted_per_second: 625 } as Record<string, number>,
+  ) as Record<string, unknown>;
+  assert.equal(merged.predicted_per_second, 625);
+  assert.equal(merged.predicted_n, 80);
+});
