@@ -11,7 +11,6 @@ import json
 import os
 import queue
 import sys
-import threading
 import traceback
 import types
 from collections import OrderedDict
@@ -219,7 +218,6 @@ def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, reque
 
 _FORMAT_MEMO_SIZE = 4
 _FORMAT_MEMO: OrderedDict = OrderedDict()
-_FORMAT_MEMO_LOCK = threading.Lock()
 # Every setting _format_rows reads; a missing one would serve stale memo hits.
 _FORMAT_KEYS = (
     "model_name",
@@ -264,19 +262,17 @@ def _format_memo_key(config: dict, rows: list) -> str | None:
 
 def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
     key = _format_memo_key(config, rows)
-    if key is not None:
-        with _FORMAT_MEMO_LOCK:
-            hit = _FORMAT_MEMO.get(key)
-            if hit is not None and hit[0] is tokenizer:
-                _FORMAT_MEMO.move_to_end(key)
-                return copy.deepcopy(hit[1])
+    hit = _FORMAT_MEMO.get(key) if key is not None else None
+    if hit is not None and hit[0] is tokenizer:
+        _FORMAT_MEMO.move_to_end(key)
+        return copy.deepcopy(hit[1])
+    # Copy the tokenizer: templates mutate it.
     result = _format_rows(copy.deepcopy(tokenizer), config, rows)
     if key is not None:
-        with _FORMAT_MEMO_LOCK:
-            _FORMAT_MEMO[key] = (tokenizer, copy.deepcopy(result))
-            _FORMAT_MEMO.move_to_end(key)
-            while len(_FORMAT_MEMO) > _FORMAT_MEMO_SIZE:
-                _FORMAT_MEMO.popitem(last = False)
+        _FORMAT_MEMO[key] = (tokenizer, copy.deepcopy(result))
+        _FORMAT_MEMO.move_to_end(key)
+        while len(_FORMAT_MEMO) > _FORMAT_MEMO_SIZE:
+            _FORMAT_MEMO.popitem(last = False)
     return result
 
 
@@ -306,7 +302,7 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         )
         first_text = texts[0]
     else:
-        # Copy the tokenizer: templates mutate it; the pool decides raw-text and BOS rules.
+        # The pool decides raw-text and BOS rules.
         texts, final_format, dataset_template = _format_pool(
             tokenizer, {**config, **request}, request["rows"]
         )
