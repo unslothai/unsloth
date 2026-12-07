@@ -388,7 +388,6 @@ def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequ
     token never reaches another host; one short request per repo, then kept for minutes."""
     try:
         from utils.hub_settings import active_source, hugging_face_endpoint, MODELSCOPE
-
         if active_source() != MODELSCOPE:
             return None
         endpoint = hugging_face_endpoint()
@@ -404,7 +403,6 @@ def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequ
             return known or {}
     try:
         from huggingface_hub import HfApi
-
         info = HfApi(endpoint = endpoint, token = False).model_info(
             repo_id,
             files_metadata = True,

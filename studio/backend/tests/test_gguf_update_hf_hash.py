@@ -41,7 +41,6 @@ def _fresh_cache():
 
 def _source(monkeypatch, name):
     import utils.hub_settings as hs
-
     monkeypatch.setattr(hs, "active_source", lambda: name)
     monkeypatch.setattr(hs, "hugging_face_endpoint", lambda: "https://hf.example")
 
@@ -116,5 +115,11 @@ def test_a_newer_hugging_face_hash_flags_the_old_download(monkeypatch):
     _source(monkeypatch, "modelscope")
     _hub(monkeypatch)
     requirement = GV._hf_update_requirements("org/repo")["ud-q4_k_xl"]
-    assert GV._variant_update_available_from_requirement({NAME: {OLD}}, requirement, "UD-Q4_K_XL") is True
-    assert GV._variant_update_available_from_requirement({NAME: {NEW}}, requirement, "UD-Q4_K_XL") is False
+    assert (
+        GV._variant_update_available_from_requirement({NAME: {OLD}}, requirement, "UD-Q4_K_XL")
+        is True
+    )
+    assert (
+        GV._variant_update_available_from_requirement({NAME: {NEW}}, requirement, "UD-Q4_K_XL")
+        is False
+    )
