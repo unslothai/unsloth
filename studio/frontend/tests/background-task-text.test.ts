@@ -41,6 +41,14 @@ test("a moved call's card finds its task", () => {
   assert.equal(backgroundTaskLabel(EXPLICIT), "bg-a2b3");
 });
 
+test("the compact block sent to a nearly full chat is recognized too", () => {
+  const compact =
+    "Output so far: left out to fit this chat's room.\n" +
+    "[Still running after 10 minutes, so it moved to the background as task bg-k3f9 and keeps running. Do not start it again.\n" +
+    '- See its progress: background_task with {"task_id": "bg-k3f9"}]';
+  assert.equal(backgroundTaskLabel(compact), "bg-k3f9");
+});
+
 test("a completion note after the block does not hide the task", () => {
   const withNote = `${AUTO}\n\n[Background task bg-zz99 (make) has ended: finished after 3 minutes, exit code 0. See its output with background_task {"task_id": "bg-zz99"}.]`;
   assert.equal(backgroundTaskLabel(withNote), "bg-k3f9");

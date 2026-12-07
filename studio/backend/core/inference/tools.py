@@ -15566,7 +15566,10 @@ def _run_code_tool_backgroundable(
             card_callback = output_callback,
             enter = _enter,
         )
-    return tool_tasks.append_notes(result, tool_tasks.completion_notes(thread_id))
+    return tool_tasks.append_notes(
+        result,
+        tool_tasks.completion_notes(thread_id, max_chars = tool_tasks.notes_room(result)),
+    )
 
 
 def execute_tool(
@@ -15910,7 +15913,11 @@ def execute_tool(
             output_callback = output_callback,
         )
         return _fit_result_to_room(
-            tool_tasks.append_notes(result, tool_tasks.completion_notes(thread_id)), name
+            tool_tasks.append_notes(
+                result,
+                tool_tasks.completion_notes(thread_id, max_chars = tool_tasks.notes_room(result)),
+            ),
+            name,
         )
     if name in ("python", "terminal") and background_tasks and thread_id:
         backgrounded = _run_code_tool_backgroundable(
@@ -23403,6 +23410,21 @@ def _truncate(
         # cmd-only Windows lacks sed/tail/head; do not promise paging.
         return head + common + ".)" + hint
     return head + common + f" -- continue with:\n  {resume})" + hint
+
+
+def _fit_tail_to_room(text: str, reserve_tokens: float) -> str:
+    """The newest whole lines of `text` that fit the request's priced room after `reserve_tokens`."""
+    if not text or _request_result_room() is None:
+        return text
+    # Measured from the end: the tail is what is kept.
+    limit = _dense_char_limit(text[::-1], len(text), reserve_tokens = reserve_tokens)
+    if limit >= len(text):
+        return text
+    if limit <= 0:
+        return ""
+    tail = text[-limit:]
+    newline = tail.find("\n")
+    return tail[newline + 1 :] if newline != -1 else ""
 
 
 def _fit_result_to_room(text, name = None):

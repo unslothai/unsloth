@@ -41,6 +41,7 @@ def _run(
     cancel_event = None,
     background = True,
     session_id = None,
+    result_budget_tokens = None,
 ):
     """Like stream_tool_execution: a short-lived worker thread that ends when the tool returns."""
     out: dict = {}
@@ -53,6 +54,7 @@ def _run(
             timeout = timeout,
             thread_id = thread_id,
             session_id = session_id,
+            result_budget_tokens = result_budget_tokens,
             disable_sandbox = True,
             background_tasks = background,
         )
@@ -479,3 +481,69 @@ def test_ended_records_expire_in_every_chat_and_go_with_their_chat(thread_id, mo
     assert tool_tasks.get_task(ended.uid) is None  # an ended record goes at once
     assert running.done.wait(10)
     assert tool_tasks.get_task(running.uid) is None  # a running one when it has ended
+
+
+_DENSE = "import secrets, time\nfor i in range(40):\n    print(secrets.token_hex(400), flush=True)\ntime.sleep(20)\n"
+
+
+@posix_only
+def test_the_handoff_fits_the_result_budget_and_keeps_the_task_id(thread_id):
+    roomy, _ = _run("python", {"code": _DENSE}, thread_id, timeout = 1)
+    assert len(roomy) > 3000
+    _task(thread_id, _label(roomy)).stop("model")
+    tight, _ = _run(
+        "python", {"code": _DENSE + "# 2\n"}, thread_id, timeout = 1, result_budget_tokens = 100
+    )
+    label = _label(tight)
+    assert len(tight) <= 400, tight
+    # The compact form still carries what the card parses.
+    assert "Do not start it again.\n- See its progress: background_task" in tight
+    assert tight.rstrip().endswith(f'{{"task_id": "{label}"}}]')
+
+
+@posix_only
+def test_a_call_refused_at_the_handoff_keeps_its_file_chips(thread_id, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_MAX", "1")
+    other = f"{thread_id}-b"
+    results: dict = {}
+
+    def one(tid):
+        results[tid] = _run(
+            "terminal",
+            {"command": "echo built > report.txt; sleep 20"},
+            tid,
+            timeout = 1,
+            session_id = tid,
+        )[0]
+
+    try:
+        workers = [threading.Thread(target = one, args = (tid,)) for tid in (thread_id, other)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(60)
+        refused = [r for r in results.values() if "Not moved to the background" in r]
+        assert len(refused) == 1, results
+        assert "__FILES__" in refused[0] and "report.txt" in refused[0]
+    finally:
+        tool_tasks.stop_threads([other])
+
+
+@posix_only
+def test_a_long_script_sent_again_is_refused_as_a_duplicate(thread_id):
+    code = "# " + "x" * 4500 + "\nprint('long', flush=True)\nimport time\ntime.sleep(20)\n"
+    first, _ = _run("python", {"code": code}, thread_id, timeout = 1)
+    label = _label(first)
+    again, _ = _run("python", {"code": code}, thread_id, timeout = 1)
+    assert again.startswith("Not started: the same python call is already running")
+    assert label in again
+    assert sum(1 for t in tool_tasks.thread_tasks(thread_id) if t.running()) == 1
+
+
+def test_the_off_switch_also_hides_the_tools(monkeypatch):
+    from core.inference.tools import PYTHON_TOOL, TERMINAL_TOOL
+
+    tools = [PYTHON_TOOL, TERMINAL_TOOL]
+    monkeypatch.setenv("UNSLOTH_STUDIO_DISABLE_BACKGROUND_TASKS", "1")
+    assert tool_tasks.with_background_tools(tools) is tools
+    assert not tool_tasks.offers_background_tasks(tool_tasks.with_background_tools(tools))
