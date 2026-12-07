@@ -131,6 +131,10 @@ export const uk = {
     removeFromMessage: "Вилучити з повідомлення",
   },
   browser: {
+    lanGrant: {
+      title: "Дозволити цей сайт у приватній мережі?",
+      description: "Використання браузера може читати {origin} і взаємодіяти з ним у цій вкладці. Доступ припиняється, коли ви залишаєте сайт або закриваєте вкладку.",
+    },
     drafts: {
       title: "Вивантажити сторінку з введеним текстом?",
       description:
@@ -839,8 +843,6 @@ export const uk = {
       "Команду скопійовано. Виконайте її в терміналі на комп’ютері, де працює Unsloth, а потім перейдіть на рівень «Високий».",
     ownerOnly:
       "Інсталювати його може лише власник, на комп’ютері, де працює Unsloth.",
-    windowsNote:
-      "Після кожного перезавантаження потрібна дія адміністратора. MXC — це попередня версія, а не межа безпеки.",
     running:
       "Налаштування. Підтвердьте запит пароля або прав адміністратора на комп’ютері, де працює Unsloth…",
     succeeded:
@@ -1550,7 +1552,7 @@ export const uk = {
       personalization: "Персоналізація",
       voice: "Голос",
       connections: "Підключення",
-      data: "Дані",
+      data: "Дані та архів",
       knowledge: "Знання",
       apiKeys: "API",
       remoteLan: "Віддалений доступ і LAN",
@@ -3085,6 +3087,14 @@ export const uk = {
           "Відкриває невелику панель, коли надходить трафік API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Підкачка",
+        cpuHint: "Навантаження процесора на всіх ядрах.",
+        ramHint: "Використана системна пам'ять із загальної.",
+        swapHint: "Пам'ять, перенесена на диск через нестачу ОЗП. Активне використання сповільнює моделі.",
+        vramHint: "Використана пам'ять GPU із загальної.",
+        gpuLoadHint: "Наскільки зайнятий GPU.",
+        temperatureHint: "Температура GPU. Занадто гаряча карта сповільнюється.",
+        powerHint: "Потужність, яку споживає GPU, відносно ліміту.",
         disk: "Диск",
         modelsDisk: "Диск моделей",
         vram: "VRAM",
@@ -3810,6 +3820,16 @@ export const uk = {
       sourceUpdated: "Нових повідомлень додано з {source}: {count}.",
       sourceUpToDate: "Розмови з {source} уже актуальні.",
       importedSourcePartial: "Деякі розмови з {source} не вдалося імпортувати.",
+      importFromUnsloth: "Імпорт з іншої інсталяції Unsloth",
+      importFromUnslothDescription:
+        "Об'єднайте чати та проєкти з іншої інсталяції Unsloth, наприклад старішої або копії з іншого комп'ютера.",
+      importFromUnslothDialogDescription:
+        "Чати та проєкти копіюються поруч із вашими. Повторний імпорт тієї самої папки додає лише нове.",
+      importFromUnslothFolder: "Папка Unsloth",
+      importFromUnslothFolderHint:
+        "Папка, що містить studio.db, зазвичай .unsloth/studio в домашній папці іншої інсталяції.",
+      importFromUnslothFound: "Знайдено на цьому комп'ютері",
+      importFromUnslothChatCount: "Чатів: {count}",
       clearHistory: "Очистити історію чатів",
       clearHistoryDescription: "Видалити історію чатів із цього пристрою.",
       clearAction: "Очистити",
@@ -3930,7 +3950,7 @@ export const uk = {
           "Архівні чати ({count}) і їхні повідомлення буде видалено назавжди. Цю дію не можна скасувати.",
         deleting: "Видалення...",
       },
-      title: "Дані",
+      title: "Дані та архів",
       backToData: "Назад до даних",
       exportFailed: "Не вдалося експортувати чати",
       description:
@@ -4589,6 +4609,7 @@ export const uk = {
       advancedSettings: "Розширені налаштування",
       defaultAdvancedSettings: "Стандартні",
       nonDefaultAdvancedSettings: "Змінено: {count}",
+      ggufQuant: "Квантування GGUF",
     },
     datasetPicker: {
       noun: "набори даних",
@@ -4942,6 +4963,8 @@ export const uk = {
       drafterDraftSteps: "Чорнові токени",
       maxSteps: "Макс. кроків",
       epochs: "Епохи",
+      modelDefaultsReplacedEdits:
+        "Застосовано рекомендовані налаштування для {model}. Замінено: {fields}.",
       useMaxSteps: "Використовувати макс. кроків",
       useEpochs: "Використовувати епохи",
       stepGuidancePass: "Близько {steps} кроків це один прохід вашими {rows} рядками при ефективному батчі {batch}.",
@@ -4990,7 +5013,7 @@ export const uk = {
       memory: "Пам’ять",
       optimizer: "Оптимізатор",
       optimizerTooltip:
-        "Алгоритм оптимізації. 8-бітні варіанти зменшують використання пам’яті. Для мультимодальних моделей із зором рекомендовано Fused.",
+        "Алгоритм оптимізації. 8-бітні варіанти зменшують використання пам’яті. Для мультимодальних моделей із зором рекомендовано Fused. Lion і AdEMAMix зазвичай потребують нижчої швидкості навчання, ніж AdamW.",
       optimizerTooltipMlx:
         "Алгоритм оптимізації. За замовчуванням використовується AdamW. Lion використовує менше пам’яті, але зазвичай потребує нижчої швидкості навчання.",
       lrScheduler: "Планувальник LR",
@@ -4999,10 +5022,18 @@ export const uk = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Лінійний",
@@ -5041,6 +5072,20 @@ export const uk = {
         "Зберігати шари декодера в системній RAM і передавати кожен на GPU безпосередньо перед виконанням, щоб модель, більша за вашу VRAM, могла навчатися з LoRA. «Авто» переносить якомога менше шарів; кількість переносить рівно стільки шарів. Потрібні контрольні точки градієнта.",
       offloadOff: "Вимкнено",
       offloadAuto: "Авто",
+      ggufInt8Base: "База GGUF в int8",
+      ggufInt8BaseTooltip: "LoRA на файлі GGUF: заморожені базові ваги працюють в int8 для швидшого навчання. На одній GPU ваги GGUF на час навчання переносяться в системну RAM, і GPU тримає замість них приблизно 1 байт на вагу; на кількох GPU або коли вільної RAM замало, займає приблизно 1 байт додаткової VRAM на вагу. Auto вмикає це там, де виміряно прискорення і копія вміщується у вільну VRAM.",
+      ggufInt8On: "Увімк.",
+      loraBasePrecision: "Точність бази LoRA",
+      loraBasePrecisionTooltip: "Квантує заморожені базові ваги під час завантаження 16-бітної моделі замість 4-бітного QLoRA. FP8 LoRA зберігає 16-бітну базу й виконує множення матриць у FP8 (NVIDIA L4 / RTX 40 або новіші). FP8 і FP8 block зберігають ваги у FP8 (H100 або новіші). NVFP4 і MXFP4 зберігають їх у 4 бітах. Лише LoRA; вимикає QAT.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Навчання з урахуванням квантування: імітує цей формат квантування під час навчання, щоб модель лишалася точною після експорту в ньому. Навчається на 16-бітній базі, тому використовує більше VRAM, ніж QLoRA.",
+      fullFinetuningPrecision: "Точність повного донавчання",
+      fullFinetuningPrecisionTooltip: "Лише для повного донавчання. INT8 виконує більшість матричних множень лінійних шарів у INT8 замість 16 біт; ваги, оптимізатор і збережена модель лишаються 16-бітними, використання пам'яті не змінюється. Виміряно: приблизно в 1,3 раза швидше за крок на RTX 3090 і RTX 5090, втрата на валідації в межах близько 0,2%; інші GPU ще не вимірювалися. Найкорисніше на GPU без FP8, наприклад RTX 30. Лише NVIDIA; вимикає QAT.",
+      precisionDefault: "За замовчуванням",
+      offloadOptimizerState: "Вивантажувати стан оптимізатора",
+      offloadOptimizerStateTooltip: "Зберігає стан оптимізатора в системній пам'яті та передає його на GPU на кожному кроці. Звільняє більшу частину відеопам'яті оптимізатора, що найбільше допомагає під час повного донавчання. Використовує більше системної пам'яті й трохи сповільнює кожен крок.",
+      asyncCheckpoint: "Зберігати чекпоінти у фоні",
+      asyncCheckpointTooltip: "Записує чекпоінти у фоні, поки навчання триває, тож кожне збереження лише ненадовго призупиняє навчання. Використовує додаткову системну пам'ять для копії. Запуски FSDP2, tensor, pipeline та expert parallel зберігають як зазвичай і відхиляють це налаштування.",
       offloadCount: "Кількість",
       offloadVramBudget: "Ліміт VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5421,6 +5466,8 @@ export const uk = {
     sectionBundled: "Вбудовані",
     sectionBundledHint: "Постачаються з Unsloth. Лише читання.",
     linked: "Посилання",
+    agentOnly: "Лише для агента",
+    agentOnlyHint: "user-invocable: false. Модель може завантажити цю навичку, але вона не пропонується в меню @.",
     discardTitle: "Відхилити зміни?",
     discardDescription: "Незбережені зміни в {name} буде втрачено.",
     discard: "Відхилити",
@@ -6260,7 +6307,8 @@ export const uk = {
     monitor: {
       dragHandleLabel:
         "Перемістити монітор реального часу. Клавіші зі стрілками зсувають його, подвійне клацання скидає положення.",
-      resizeHint: "Перетягніть край або кут, щоб змінити ширину. Подвійне клацання скидає її.",
+      dragHint: "Перетягніть, щоб перемістити. Подвійне клацання скидає положення.",
+      resizeHint: "Перетягніть край або кут, щоб змінити розмір. Подвійне клацання скидає його.",
       reconnecting: "Повторне підключення...",
     },
   },

@@ -222,3 +222,111 @@ def test_the_file_is_unmapped_before_the_replace(tmp_path, monkeypatch):
     monkeypatch.setattr(gguf_packed.os, "replace", replace)
     assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), _model()) == 3
     assert mapped == [False]
+
+
+def _qwen35_model():
+    root = torch.nn.Module()
+    inner = torch.nn.Module()
+    lm = torch.nn.Module()
+    linear = _layer(True)
+    full = _layer(False)
+    for layer in (linear, full):
+        del layer.attn_hyper_connection, layer.mlp_hyper_connection
+    lm.layers = torch.nn.ModuleList([linear, full])
+    inner.language_model = lm
+    root.model = inner
+    return root
+
+
+def _qwen35_lora():
+    rng = np.random.default_rng(1)
+    tensors = {}
+    for name, rows in (
+        ("blk.0.attn_qkv", _QKV),
+        ("blk.0.attn_gate", _Z),
+        ("blk.0.ssm_beta", _HEADS),
+        ("blk.0.ssm_alpha", _HEADS),
+        ("blk.0.ssm_out", _HIDDEN),
+        ("blk.1.attn_q", 128),
+    ):
+        tensors[f"{name}.weight.lora_a"] = rng.standard_normal((4, _HIDDEN)).astype(np.float32)
+        tensors[f"{name}.weight.lora_b"] = rng.standard_normal((rows, 4)).astype(np.float32)
+    return tensors
+
+
+def test_qwen35_keeps_the_split_lora_and_writes_the_fused_one_beside_it(tmp_path):
+    model = _qwen35_model()
+    model.model.language_model.layers[0].linear_attn.in_proj_b = _Lora(_HEADS)
+    model.model.language_model.layers[0].linear_attn.in_proj_a = _Lora(_HEADS)
+    assert gguf_packed._hf_fused_rows(model, "qwen35") == {
+        "blk.0.attn_qkv_gate.weight": [_QKV, _Z],
+        "blk.0.ssm_beta_alpha.weight": [_HEADS, _HEADS],
+    }
+    path = tmp_path / "Qwen3.5-9B-lora-f16.gguf"
+    halves = _qwen35_lora()
+    _write(path, halves, arch = "qwen35")
+    assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), model) == 0
+    assert set(_read(path)[0]) == set(halves)
+    assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), model, sibling = True) == 2
+    sibling = tmp_path / "Qwen3.5-9B-lora-f16-fused.gguf"
+    assert gguf_packed.fused_lora_gguf_sibling(str(path)) == str(sibling)
+    assert set(_read(path)[0]) == set(halves)
+    out, keys = _read(sibling)
+    assert {name.rsplit(".lora_", 1)[0] for name in out} == {
+        "blk.0.attn_qkv_gate.weight",
+        "blk.0.ssm_beta_alpha.weight",
+        "blk.0.ssm_out.weight",
+        "blk.1.attn_q.weight",
+    }
+    assert gguf.Keys.Adapter.LORA_ALPHA in keys
+
+    def fused(stem):
+        return _delta(out[f"{stem}.weight.lora_a"], out[f"{stem}.weight.lora_b"])
+
+    def half(stem):
+        return _delta(halves[f"{stem}.weight.lora_a"], halves[f"{stem}.weight.lora_b"])
+
+    tol = dict(rtol = 1e-5, atol = 1e-4)
+    np.testing.assert_allclose(
+        fused("blk.0.attn_qkv_gate"),
+        np.concatenate([half("blk.0.attn_qkv"), half("blk.0.attn_gate")]),
+        **tol,
+    )
+    np.testing.assert_allclose(
+        fused("blk.0.ssm_beta_alpha"),
+        np.concatenate([half("blk.0.ssm_beta"), half("blk.0.ssm_alpha")]),
+        **tol,
+    )
+    for stem in ("blk.0.ssm_out", "blk.1.attn_q"):
+        for leaf in ("lora_a", "lora_b"):
+            np.testing.assert_array_equal(
+                out[f"{stem}.weight.{leaf}"], halves[f"{stem}.weight.{leaf}"]
+            )
+
+
+def test_sibling_only_for_qwen35_and_only_when_the_gdn_halves_are_adapted(tmp_path, monkeypatch):
+    path = tmp_path / "qwen4.gguf"
+    _write(path, _converter_lora())
+    assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), _model(), sibling = True) == 0
+    assert not os.path.exists(gguf_packed.fused_lora_gguf_sibling(str(path)))
+    path = tmp_path / "attn-only.gguf"
+    halves = {k: v for k, v in _qwen35_lora().items() if k.startswith(("blk.0.ssm_out", "blk.1."))}
+    _write(path, halves, arch = "qwen35")
+    open(gguf_packed.fused_lora_gguf_sibling(str(path)), "wb").close()
+    assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), _qwen35_model(), sibling = True) == 0
+    assert not os.path.exists(gguf_packed.fused_lora_gguf_sibling(str(path)))
+    path = tmp_path / "opt-out.gguf"
+    _write(path, _qwen35_lora(), arch = "qwen35")
+    monkeypatch.setenv("UNSLOTH_LORA_GGUF_FUSE", "0")
+    assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), _qwen35_model(), sibling = True) == 0
+    assert not os.path.exists(gguf_packed.fused_lora_gguf_sibling(str(path)))
+
+
+def test_save_writes_the_qwen35_sibling_after_placing_the_lora():
+    import inspect
+
+    from unsloth import save
+
+    source = inspect.getsource(save._unsloth_save_lora_gguf)
+    place = source.index("_place_gguf_output(partial_gguf, out_gguf)")
+    assert source.index("fuse_hf_lora_gguf_halves(out_gguf, model, sibling = True)") > place

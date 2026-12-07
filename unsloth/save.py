@@ -1137,6 +1137,9 @@ def _without_runtime_truncation(
 def _left_padding_side(tokenizer):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False):
+        yield
+        return
     old_padding_side = source_tokenizer.padding_side
     source_tokenizer.padding_side = "left"
     try:
@@ -1416,6 +1419,23 @@ def _stitch_mtp_head(model, save_directory):
 # `save_pretrained` wrapper (unsloth/models/speculative.py) does not stitch it a second time,
 # however the wrappers are stacked (an export reload wraps it again from outside).
 _INTERNAL_MTP_SAVE = contextvars.ContextVar("unsloth_internal_mtp_save", default = False)
+
+
+@contextmanager
+def _dtensor_state_dict_outside_inference_mode(model):
+    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather, so save with it off."""
+    sharded = False
+    if torch.is_inference_mode_enabled() and isinstance(model, torch.nn.Module):
+        try:
+            from torch.distributed.tensor import DTensor
+        except Exception:
+            DTensor = None
+        sharded = DTensor is not None and any(isinstance(p, DTensor) for p in model.parameters())
+    if not sharded:
+        yield
+        return
+    with torch.inference_mode(False), torch.no_grad():
+        yield
 
 
 @contextmanager
@@ -1980,7 +2000,7 @@ def unsloth_save_model(
         if save_method == "lora":
             save_pretrained_settings["selected_adapters"] = None
 
-        with _internal_mtp_save():
+        with _internal_mtp_save(), _dtensor_state_dict_outside_inference_mode(model):
             model.save_pretrained(**save_pretrained_settings)
         if save_method == "lora":
             _save_mtp_head_beside_adapter(model, save_pretrained_settings["save_directory"])
@@ -5294,6 +5314,16 @@ def _model_basename(name_or_path, default = "model") -> str:
     if not isinstance(text, str) or not text.strip():
         return default
 
+    # HF cache snapshot (models--org--repo/snapshots/<commit>, e.g. a model trained on a cached GGUF): name it after the repo.
+    parts = text.replace("\\", "/").rstrip("/").split("/")
+    if len(parts) >= 3 and parts[-2] == "snapshots" and parts[-3].startswith("models--"):
+        commit = parts[-1].lower()
+        repo = parts[-3][len("models--") :].split("--", 1)[-1]
+        if len(commit) == 40 and all(c in "0123456789abcdef" for c in commit) and repo:
+            if repo.lower().endswith("-gguf") and len(repo) > len("-gguf"):
+                repo = repo[: -len("-gguf")]
+            return repo
+
     # A real directory wins: a POSIX directory name may legally contain a backslash.
     try:
         if os.path.isdir(text):
@@ -6839,6 +6869,15 @@ def _lora_gguf_converter_input(
         for n, m in model.named_modules()
         if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
     }
+    from transformers.pytorch_utils import Conv1D
+
+    # Conv1D stores (in, out), so the converter transposes the (A, B) pair: store (B.T, A.T) to get (A, B) back.
+    conv1d = set()
+    for n in live:
+        base = model.get_submodule(n).get_base_layer()
+        cls = getattr(base, "source_cls", None)
+        if isinstance(base, Conv1D) or (isinstance(cls, type) and issubclass(cls, Conv1D)):
+            conv1d.add(n + ".lora_B.weight")
     weights = load_peft_weights(source, device = "cpu")
     factors = {}
     for key in weights:
@@ -6855,13 +6894,16 @@ def _lora_gguf_converter_input(
         factors[key] = scale * r / gguf_alpha
     # As saved only if llama.cpp, now or once it reads use_rslora / alpha_pattern, applies exactly these factors.
     if (
-        not (rewritten_base or rslora or alphas)
+        not (rewritten_base or rslora or alphas or conv1d)
         and alpha
         and all(abs(f - 1) < 1e-9 for f in factors.values())
     ):
         return source
     for key, factor in factors.items():
         weights[key] = (weights[key].float() * factor).to(weights[key].dtype)
+    for key in conv1d & weights.keys():
+        a = key[: -len("B.weight")] + "A.weight"
+        weights[a], weights[key] = weights[key].T, weights[a].T
     # A fresh folder: `source` may be scratch_dir, and Windows cannot replace a file it just read.
     out = os.path.join(scratch_dir, "gguf")
     os.makedirs(out, exist_ok = True)
@@ -7246,6 +7288,24 @@ def _unsloth_save_lora_gguf(
         _place_gguf_output(partial_gguf, out_gguf)
         if base_gguf:
             print(lora_gguf_base_note(base_gguf))
+        else:
+            # One file can't load split (Hub) and fused (newer llama.cpp) Qwen3.5 GDN names: write a sibling.
+            try:
+                from .models.gguf_packed import fuse_hf_lora_gguf_halves, fused_lora_gguf_sibling
+                with use_local_gguf(os.path.join(os.path.dirname(converter), "gguf-py")):
+                    sibling = fuse_hf_lora_gguf_halves(out_gguf, model, sibling = True)
+            except Exception as error:
+                sibling = 0
+                print(
+                    "Unsloth: could not write the fused-name LoRA GGUF "
+                    f"({type(error).__name__}: {error}); llama.cpp may refuse this LoRA on a fused base GGUF."
+                )
+            if sibling:
+                print(
+                    f"Unsloth: '{out_gguf}' targets base GGUFs with split GDN projections (attn_qkv / attn_gate, "
+                    f"ssm_beta / ssm_alpha). For a base converted by llama.cpp from 2026-11-12 on, which fuses them, "
+                    f"use '{fused_lora_gguf_sibling(out_gguf)}'."
+                )
 
         if not push_to_hub:
             print(f"Unsloth: Done. Saved LoRA GGUF to '{out_gguf}'")
@@ -9445,6 +9505,11 @@ def _snapshot_dispatch_state(root):
         root.named_buffers(remove_duplicate = False)
     )
     places = {name: tensor.device for name, tensor in named}
+    # Packed GGUF blocks held in host RAM next to their int8 codes belong on their GPU.
+    for name, mod in root.named_modules():
+        home = mod.__dict__.get("_unsloth_gguf_packed_home")
+        if home is not None:
+            places[f"{name}.weight_packed" if name else "weight_packed"] = home
     # Tied weights share one storage, but the CPU round trip repoints every tensor while tied_params_map is keyed on the old pointer, so replaying hooks alone yields independent copies: double VRAM and divergent updates. Skip meta tensors, since offloaded parameters all have pointer 0 and would collapse into one fake tied group.
     groups = {}
     for name, tensor in named:
@@ -9572,6 +9637,18 @@ def _restore_dispatch_state(root, snapshot) -> None:
         _drop_accelerator_tied_param_cache(snapshot)
 
 
+def _parameter_homes(model):
+    """Devices of the model's parameters; packed GGUF blocks in host RAM next to their int8 codes count as on their
+    GPU."""
+    modules = getattr(model, "modules", None)
+    homes = {
+        id(mod._parameters.get("weight_packed")): mod.__dict__["_unsloth_gguf_packed_home"]
+        for mod in (modules() if callable(modules) else ())
+        if "_unsloth_gguf_packed_home" in getattr(mod, "__dict__", {})
+    }
+    return [homes.get(id(p), p.device) for p in model.parameters()]
+
+
 def _offload_model_for_quantize_subprocess(model):
     """Best-effort: move the model's weights off the GPU before the quantized export loads its own copy from disk, so the GPUs need not hold both. Returns an opaque token for ``_restore_model_after_quantize_subprocess`` (None if nothing moved). A single-device CUDA/XPU model goes ``.to("cpu")`` and is restored with ``.to(device)``. An accelerate-dispatched model (a multi-GPU ``device_map`` shard) has its hooks removed and is moved to CPU, restored by replaying the dispatch: a plain ``.to("cpu")`` is invalid there, which is why the old single-device-only move left every GPU holding a full copy. A map spilling to CPU is still released, but disk/meta targets are left alone, since accelerate keeps those parameters off the model and moving would materialize the whole checkpoint. Quantized (bnb) models are attempted too rather than skipped, because Unsloth exports load 4-bit by DEFAULT and skipping them left a shard on every GPU. transformers refuses ``.to()`` for some bitsandbytes builds and that refusal raises before anything moves, so the failure path restores the model and returns None, the old behaviour."""
     try:
@@ -9609,9 +9686,10 @@ def _offload_model_for_quantize_subprocess(model):
             if snapshot is not None:
                 _drop_accelerator_tied_param_cache(snapshot)
             return ("dispatch", dict(device_map))
-        devices = {str(p.device) for p in model.parameters()}
+        homes = _parameter_homes(model)
+        devices = {str(d) for d in homes}
         if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu")):
-            device = next(model.parameters()).device
+            device = homes[0]
             try:
                 model.to("cpu")
             except Exception:
@@ -10093,6 +10171,8 @@ def _unsloth_save_torchao(
                 trust_remote_code = model_trust,
                 **dtype_kw,
             )
+        # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+        _finite_float8_zero_scales(quantized_model)
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
