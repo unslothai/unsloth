@@ -52,6 +52,9 @@ def test_nvidia_bus_ids_decide_whatever_the_names(monkeypatch):
         {"name": "NVIDIA GeForce RTX 3070", "pci_id": "0000:06:00.0"},
     ]
     assert _marks(displayed, vulkan, backend = "cuda") == [True, False]
+    # Each known bus id decides its own row; one without an id stays unknown, even if its name matches.
+    vulkan = [{"name": "NVIDIA GeForce RTX 3070", "pci_id": "0000:06:00.0"}, {"name": "NVIDIA GeForce RTX 3070"}]
+    assert _marks(displayed, vulkan, backend = "cuda") == [False, None]
 
 
 def test_unified_memory_and_an_unread_device_type_are_never_billed_as_vram():
@@ -59,6 +62,8 @@ def test_unified_memory_and_an_unread_device_type_are_never_billed_as_vram():
     displayed = [XTX, {"name": "AMD Radeon 8060S Graphics", "unified_memory": True}]
     vulkan = [XTX, {"name": "AMD Radeon 8060S Graphics", "type_known": False}]
     assert _marks(displayed, vulkan) == [True, None]
+    # Two identical cards, torch shows one, Vulkan could not type one: either may be the shown one.
+    assert _marks([XTX], [{**XTX, "type_known": False}, XTX]) == [None, None]
 
 
 def test_without_a_torch_gpu_the_vulkan_cards_are_the_displayed_ones():

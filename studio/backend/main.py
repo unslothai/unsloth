@@ -3032,15 +3032,14 @@ def _get_cached_system_gpu_info(
                     logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
                 # SMI row numbers, not the ordinals a pin is applied in.
-                inference_gpu_info = {
-                    **cross_vendor_info,
-                    "gguf_gpu_ids_supported": False,
-                    # NVIDIA cards beside non-CUDA torch: another vendor, never a displayed card.
-                    "devices": [
+                inference_gpu_info = {**cross_vendor_info, "gguf_gpu_ids_supported": False}
+                if gpu_info.get("available"):
+                    # NVIDIA cards beside ROCm or XPU torch: another vendor, never a displayed card.
+                    # Without a torch GPU the bar shows these cards, placed by resident_on_gpu.
+                    inference_gpu_info["devices"] = [
                         {**dev, "is_displayed_gpu": False}
                         for dev in cross_vendor_info.get("devices") or []
-                    ],
-                }
+                    ]
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:

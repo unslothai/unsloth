@@ -7770,41 +7770,41 @@ def mark_displayed_vulkan_devices(
     """Sets ``is_displayed_gpu`` on each device of llama.cpp's Vulkan inventory: True when it is
     proven to be a card the Live monitor's VRAM bar shows, False when proven not to be, None
     otherwise. Without a torch GPU the bar shows this inventory itself, so each discrete card is
-    its own. Beside CUDA or ROCm torch, the proof is the PCI bus id when every displayed NVIDIA card
-    has one; else a card name (driver tag dropped) matches only when every card on both sides is
-    named, it names no more Vulkan cards than displayed ones, and GGML_VK_VISIBLE_DEVICES does not
-    mask the Vulkan list. A name mismatch proves nothing: two APIs may format one card's name
-    differently. An iGPU is never a displayed card, and a device of unread type is unknown."""
+    its own. Beside CUDA torch, a device's PCI bus id decides it when every displayed card has
+    one. Else a card name (driver tag dropped) proves a match when every card on both sides is
+    named, it names no more Vulkan cards than displayed ones, and GGML_VK_VISIBLE_DEVICES does
+    not mask the Vulkan list; a mismatch proves nothing, as two APIs may name one card differently.
+    An iGPU is never a displayed card; a device of unread type is never proven one by name, but
+    still counts as a possible match for the others."""
+    devices = inference_info.get("devices") or []
+    for dev in devices:
+        dev["is_displayed_gpu"] = False if dev.get("shared_memory") else None
+    candidates = [dev for dev in devices if not dev.get("shared_memory")]
+    if not gpu_info.get("available"):
+        for dev in candidates:
+            if dev.get("type_known") is not False:
+                dev["is_displayed_gpu"] = True
+        return
     displayed = [
-        d
-        for d in gpu_info.get("devices") or []
-        if gpu_info.get("available") and not d.get("shared_memory") and not d.get("unified_memory")
+        d for d in gpu_info.get("devices") or [] if not d.get("shared_memory") and not d.get("unified_memory")
     ]
-    candidates = []
-    for dev in inference_info.get("devices") or []:
-        if dev.get("shared_memory"):
-            dev["is_displayed_gpu"] = False
-        elif dev.get("type_known") is False:
-            dev["is_displayed_gpu"] = None
-        else:
-            dev["is_displayed_gpu"] = True if not displayed else None
-            candidates.append(dev)
     if not displayed or not candidates:
         return
 
     from . import nvidia
 
-    if (
-        gpu_info.get("backend") == "cuda"
-        and all(dev.get("pci_id") for dev in candidates)
+    if gpu_info.get("backend") == "cuda" and any(dev.get("pci_id") for dev in candidates):
         # Bus ids are keyed by nvidia-smi row, which only a physical index names.
-        and all(d.get("index_kind", "physical") == "physical" for d in displayed)
-    ):
         bus_ids = nvidia.get_pci_bus_ids()
-        displayed_bus = {bus_ids.get(d.get("index")) for d in displayed}
+        displayed_bus = {
+            bus_ids.get(d.get("index")) if d.get("index_kind", "physical") == "physical" else None
+            for d in displayed
+        }
         if None not in displayed_bus:
+            # Each known bus id decides its own device; one without an id stays unknown.
             for dev in candidates:
-                dev["is_displayed_gpu"] = nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
+                if dev.get("pci_id"):
+                    dev["is_displayed_gpu"] = nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
             return
     names = [_real_card_name(d) for d in displayed]
     vulkan_names = [_real_card_name(dev) for dev in candidates]
@@ -7813,7 +7813,7 @@ def mark_displayed_vulkan_devices(
     if str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
         return
     for dev, name in zip(candidates, vulkan_names):
-        if 0 < vulkan_names.count(name) <= names.count(name):
+        if dev.get("type_known") is not False and vulkan_names.count(name) <= names.count(name):
             dev["is_displayed_gpu"] = True
 
 
