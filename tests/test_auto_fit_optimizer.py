@@ -1732,6 +1732,20 @@ def test_planned_state_bytes_match_a_custom_torchao_class(af, name):
     assert plan["states"] == real, (name, plan["states"], real)
 
 
+@pytest.mark.parametrize(
+    "module, expected",
+    [
+        ("torchao.optim.adam", "adamw_torch_8bit"),
+        ("torchao.prototype.low_bit_optim.adam", "adamw_torch_8bit"),
+        ("bitsandbytes.optim.adamw", "adamw_torch adamw8bit bnb"),
+    ],
+)
+def test_torchao_class_label_follows_its_module(af, module, expected):
+    # torchao < 0.11 (still imported by the Trainer there) ships the classes under prototype.low_bit_optim.
+    cls = type("AdamW8bit", (), {"__module__": module})
+    assert af._optimizer_label("adamw_torch", cls) == expected
+
+
 def _qwen3_4b_meta():
     transformers = pytest.importorskip("transformers")
     config = transformers.Qwen3Config(

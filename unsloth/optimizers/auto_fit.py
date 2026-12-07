@@ -1084,9 +1084,7 @@ def _bitsandbytes_embedding_ids(model):
 def _optimizer_label(optim_name, optimizer_cls):
     """optim name + class name, lowercased; a class from bitsandbytes gets a "bnb" marker (priced as its state)."""
     # A torchao low-bit class is priced by its own state layout, whatever args.optim says.
-    torchao = (
-        _state_size().torchao_layout_name(optimizer_cls) if optimizer_cls is not None else None
-    )
+    torchao = _state_size().torchao_layout_name(optimizer_cls)
     if torchao is not None:
         return torchao
     cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""

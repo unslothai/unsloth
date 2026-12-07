@@ -60,8 +60,10 @@ _TORCHAO_CLASSES = {
 
 
 def torchao_layout_name(optimizer_cls):
-    """The _TORCHAO layout of a torchao.optim low-bit Adam / AdamW class, else None."""
-    if not str(getattr(optimizer_cls, "__module__", "") or "").startswith("torchao.optim"):
+    """The _TORCHAO layout of a torchao low-bit Adam / AdamW class, else None."""
+    module = str(getattr(optimizer_cls, "__module__", "") or "")
+    # torchao < 0.11 shipped them as torchao.prototype.low_bit_optim (the Trainer still imports it there).
+    if not module.startswith(("torchao.optim", "torchao.prototype.low_bit_optim")):
         return None
     return _TORCHAO_CLASSES.get(getattr(optimizer_cls, "__name__", ""))
 
