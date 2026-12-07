@@ -60,6 +60,20 @@ test("the API page's Run settings open on the live config Chat holds for the mon
   assert.match(picker, /\[checkpoint, source\?\.activeModelCheckpoint\]\.some\(/);
 });
 
+test("adopting a model loaded elsewhere drops the previous file grant", () => {
+  // Run settings would otherwise reload the granted file instead of the adopted model.
+  // Keyed on the name alone: the post-load read of a file pick brings its first quant.
+  assert.match(
+    RUNTIME,
+    /if \(checkpointId !== selectedCheckpoint\) \{\s*useChatRuntimeStore\.setState\(\{\s*activeNativePathToken: null,\s*activeNativePathExpiresAtMs: null,/,
+  );
+  const hub = readSrc("features/hub/hub-page.tsx");
+  assert.match(
+    hub,
+    /setCheckpoint: \(checkpointId, ggufVariant\) => \{[^}]*if \(checkpointId !== store\.params\.checkpoint\) \{\s*useChatRuntimeStore\.setState\(\{\s*activeNativePathToken: null,/,
+  );
+});
+
 test("a settings reload checks the chats of the quant it reloads", () => {
   assert.match(
     RUNTIME,
