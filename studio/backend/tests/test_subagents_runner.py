@@ -727,3 +727,113 @@ def test_without_a_shared_instance_the_child_gets_its_own_permissions(executed, 
     )
     assert len(asking.asks) == 1
     assert _records()["Run python"]["status"] == "completed"
+
+
+def test_children_never_get_client_driven_tools(executed):
+    browser = _tool("browser_navigate")
+    research = _tool("deep_research")
+    parent = ScriptedTransport(
+        [
+            _tool_turn(("p1", "spawn_subagent", _spawn_args("Plain", "x"))),
+            _answer_turn("ok"),
+        ]
+    )
+    child = AnsweringTransport()
+    _drive(parent, _spawner(lambda model: child), tools = [sa.SUBAGENT_TOOL, WEB, browser, research])
+    assert _names(child.requests[0]["tools"]) == ["web_search"]
+
+
+def test_error_after_earlier_text_fails_the_child(executed):
+    parent = ScriptedTransport(
+        [
+            _tool_turn(("p1", "spawn_subagent", _spawn_args("Half done", "x"))),
+            _answer_turn("parent recovered"),
+        ]
+    )
+    child = ScriptedTransport(
+        [
+            [
+                _sse({"content": "I will search."}),
+                *_tool_turn(("c1", "web_search", {"query": "q"})),
+            ],
+            ['data: {"error": {"message": "rate limited"}}'],
+        ]
+    )
+    _drive(parent, _spawner(lambda model: child))
+    [content] = [m["content"] for m in _tool_messages(parent)]
+    assert content.startswith("Error: subagent") and "rate limited" in content
+    assert "Partial report" in content
+    assert _records()["Half done"]["status"] == "failed"
+
+
+def test_duplicate_spawn_in_one_batch_starts_one_child(executed):
+    args = _spawn_args("Same", "same brief")
+    parent = ScriptedTransport(
+        [
+            _tool_turn(("p1", "spawn_subagent", args), ("p2", "spawn_subagent", args)),
+            _answer_turn("ok"),
+        ]
+    )
+    briefs: list[str] = []
+
+    def make_transport(model):
+        briefs.append(model)
+        return AnsweringTransport()
+
+    _drive(parent, _spawner(make_transport))
+    assert len(briefs) == 1
+    assert len(sa._runs) == 1
+
+
+def test_a_queued_child_stops_at_once_when_cancelled(executed, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SUBAGENT_MAX_PARALLEL", "1")
+    parent = ScriptedTransport(
+        [
+            _tool_turn(
+                ("p1", "spawn_subagent", _spawn_args("Busy", "first")),
+                ("p2", "spawn_subagent", _spawn_args("Queued", "second")),
+            ),
+            _answer_turn("ok"),
+        ]
+    )
+    stopped: list[bool] = []
+
+    def on_line(line):
+        if '"tool_start"' in line and not stopped:
+            stopped.append(False)
+
+            def _cancel():
+                queued = next(r for r in sa._runs.values() if r.record["description"] == "Queued")
+                stopped[0] = sa.cancel_subagent(queued.record["id"])
+                cancelled_at[0] = time.time()
+
+            threading.Timer(0.3, _cancel).start()
+
+    cancelled_at = [0.0]
+    slow = AnsweringTransport(delay = 3)
+    _drive(parent, _spawner(lambda model: slow), on_line = on_line)
+    assert stopped == [True]
+    queued = _records()["Queued"]
+    assert queued["status"] == "cancelled"
+    assert queued["finishedAt"] / 1000 - cancelled_at[0] < 1.5
+
+
+def test_transcript_writer_surfaces_a_skill_load_approval():
+    writer, record = _writer()
+    writer.feed(
+        _event(
+            type = "skill_load",
+            load_id = "skill-load-1",
+            name = "pdf",
+            status = "awaiting_approval",
+            approval_id = "ap9",
+        )
+    )
+    assert record["pendingApproval"] == {
+        "approvalId": "ap9",
+        "toolName": "read_skill (pdf)",
+        "toolCallId": "skill-load-1",
+        "arguments": {"name": "pdf"},
+    }
+    writer.feed(_event(type = "skill_load", load_id = "skill-load-1", name = "pdf", status = "loaded"))
+    assert record["pendingApproval"] is None

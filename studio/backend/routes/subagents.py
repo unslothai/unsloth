@@ -56,12 +56,14 @@ def list_subagents(
     parent_thread_id: str = Query(..., min_length = 1),
     current_subject: str = Depends(get_current_subject),
 ):
+    # DB first: a run registers live before its first save, so one started in between is still live.
+    stored = db.list_subagents(parent_thread_id)
     live = _live()
     live_rows = live.live_subagents_for_parent(parent_thread_id) if live is not None else []
     live_ids = {record["id"] for record in live_rows}
     merged = {
         record["id"]: record if record["id"] in live_ids else _settle_stale(record)
-        for record in db.list_subagents(parent_thread_id)
+        for record in stored
     }
     for record in live_rows:
         merged[record["id"]] = record
@@ -76,7 +78,9 @@ def get_subagent(subagent_id: str, current_subject: str = Depends(get_current_su
         record = live.live_subagent(subagent_id)
     if record is None:
         record = db.get_subagent(subagent_id)
-        if record is not None:
+        if record is not None and live is not None:
+            record = live.live_subagent(subagent_id) or _settle_stale(record)
+        elif record is not None:
             record = _settle_stale(record)
     if record is None:
         raise HTTPException(status_code = 404, detail = _NOT_FOUND)

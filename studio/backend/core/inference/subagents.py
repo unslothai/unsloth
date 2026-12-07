@@ -19,6 +19,8 @@ from utils.account_context import current_account_id
 logger = get_logger(__name__)
 
 SUBAGENT_TOOL_NAME = "spawn_subagent"
+# Need the chat tab to act (browser actions, Deep Research), which a child has no channel to.
+_CLIENT_DRIVEN_TOOLS = frozenset({"deep_research"})
 
 SUBAGENT_TOOL: dict[str, Any] = {
     "type": "function",
@@ -260,6 +262,18 @@ class _TranscriptWriter:
                     "arguments": item["arguments"],
                 }
             return
+        if event_type == "skill_load":
+            load_id = str(payload.get("load_id") or "")
+            if payload.get("status") == "awaiting_approval" and payload.get("approval_id"):
+                record["pendingApproval"] = {
+                    "approvalId": payload["approval_id"],
+                    "toolName": f"read_skill ({payload.get('name') or ''})",
+                    "toolCallId": load_id,
+                    "arguments": {"name": payload.get("name")},
+                }
+            else:
+                self._clear_approval(load_id)
+            return
         if event_type == "tool_approved":
             card_id = str(payload.get("tool_call_id") or "")
             index = self.run.tool_items.get(card_id)
@@ -358,10 +372,13 @@ class SubagentSpawner:
         if model is not None and (len(model) > 200 or model == self.parent_model):
             model = None if model == self.parent_model else model[:200]
 
+        from core.inference.browser_agent import BROWSER_TOOL_NAMES
+
+        blocked = {SUBAGENT_TOOL_NAME, *_CLIENT_DRIVEN_TOOLS, *BROWSER_TOOL_NAMES}
         available = [
             tool
             for tool in parent_policy.tools
-            if tool.get("function", {}).get("name") != SUBAGENT_TOOL_NAME
+            if tool.get("function", {}).get("name") not in blocked
         ]
         requested = arguments.get("tools")
         child_tools = available
@@ -439,9 +456,9 @@ class SubagentSpawner:
                     record["transcript"].append(
                         {"kind": "status", "text": "Waiting for a free subagent slot"}
                     )
-            async with semaphore:
-                if run.cancel_event.is_set():
-                    raise asyncio.CancelledError
+            if not await _acquire_unless_cancelled(semaphore, run.cancel_event):
+                raise asyncio.CancelledError
+            try:
                 transport = self.make_transport(model)
                 child_policy = dataclasses.replace(
                     parent_policy,
@@ -480,9 +497,11 @@ class SubagentSpawner:
                         writer.feed(line)
                 finally:
                     await stream.aclose()
+            finally:
+                semaphore.release()
             if run.cancel_event.is_set():
                 status = "cancelled"
-            elif writer.error and not writer.final_answer():
+            elif writer.error:
                 status, error = "failed", writer.error
             else:
                 status = "completed"
@@ -524,6 +543,7 @@ class SubagentHandle:
     run: _Run
     task: "asyncio.Future[None]"
     arguments: dict[str, Any]
+    key: Any = None
 
     @property
     def subagent_id(self) -> str:
@@ -560,6 +580,24 @@ class _SubagentToolStream:
     def close(self) -> None:
         if not self._handle.run.done_event.is_set():
             self._handle.cancel()
+
+
+async def _acquire_unless_cancelled(semaphore: asyncio.Semaphore, cancel: threading.Event) -> bool:
+    acquire = asyncio.ensure_future(semaphore.acquire())
+    while not acquire.done():
+        if cancel.is_set():
+            acquire.cancel()
+            try:
+                await acquire
+            except asyncio.CancelledError:
+                return False
+            semaphore.release()
+            return False
+        await asyncio.wait({acquire}, timeout = _CANCEL_POLL_S)
+    if cancel.is_set():
+        semaphore.release()
+        return False
+    return True
 
 
 async def _link_cancel(parent: threading.Event, child: threading.Event) -> None:

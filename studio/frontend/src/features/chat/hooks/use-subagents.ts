@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { getAuthSessionEpoch } from "@/features/auth";
 import { useBrowserStore } from "@/features/browser";
 import { useEffect, useState } from "react";
 import {
@@ -45,8 +46,9 @@ export function useSubagentsPolling(
     const tick = async () => {
       let delay = intervalMs;
       try {
+        const epoch = getAuthSessionEpoch();
         const records = await listSubagents(threadId, controller.signal);
-        if (cancelled) return;
+        if (cancelled || epoch !== getAuthSessionEpoch()) return;
         const store = useSubagentsStore.getState();
         const prevCount = store.byThread[threadId]?.length;
         store.setList(threadId, records);
@@ -109,8 +111,9 @@ export function useSubagentDetailPolling(
 
     const tick = async () => {
       try {
+        const epoch = getAuthSessionEpoch();
         const next = await getSubagent(subagentId, controller.signal);
-        if (cancelled) return;
+        if (cancelled || epoch !== getAuthSessionEpoch()) return;
         useSubagentsStore.getState().setDetail(next);
       } catch {
         // 404 or a dropped connection: keep what is on screen.

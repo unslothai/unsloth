@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session";
 import { create } from "zustand";
 import type { SubagentRecord } from "../types/subagents";
 import { mergeSubagentDetail, mergeSubagentList } from "../utils/subagents";
@@ -70,3 +71,9 @@ export const useSubagentsStore = create<SubagentsState>()((set) => ({
     })),
   reset: () => set({ ...INITIAL }),
 }));
+
+if (typeof window !== "undefined") {
+  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () =>
+    useSubagentsStore.getState().reset(),
+  );
+}

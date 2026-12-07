@@ -243,12 +243,12 @@ test("a tool card finds its subagent only when the description is unique", () =>
   assert.equal(subagentForDescription(undefined, "Read docs"), null);
 });
 
-test("the toggle puts spawn_subagent into the external Studio-tools request", () => {
+test("the toggle puts spawn_subagent into the external Studio-tools request, never temporary or Compare chats", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.equal(SUBAGENT_TOOL_NAME, "spawn_subagent");
   assert.match(
     adapter,
-    /\.\.\.\(subagentsEnabled \? \[SUBAGENT_TOOL_NAME\] : \[\]\)/,
+    /\.\.\.\(subagentsEnabled && !browserTemporary && !options\.pairId\s*\?\s*\[SUBAGENT_TOOL_NAME\]\s*:\s*\[\]\)/,
   );
   const store = readSrc("features/chat/stores/chat-runtime-store.ts");
   assert.match(

@@ -33735,6 +33735,13 @@ async def _proxy_to_external_provider(
                 # Same connection as the parent; the probed tool format applies to the parent's model only.
                 def _child_transport(model_override):
                     same_model = model_override is None
+                    if not same_model:
+                        try:
+                            account_access.require_connection_model_allowed(
+                                saved_provider_snapshot, model_override
+                            )
+                        except HTTPException as exc:
+                            raise ValueError(f"Model '{model_override}': {exc.detail}") from None
                     return OAICompatTransport(
                         client,
                         model = model_override or model,

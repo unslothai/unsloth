@@ -2262,6 +2262,7 @@ async def _stream_with_studio_tools(
                         parent_permissions = live_permissions,
                     )
                 # Start later spawn_subagent calls now; results still return in call order.
+                in_flight_keys = {decision.key, *(h.key for h in started_subagents.values())}
                 for next_index in range(call_index + 1, len(calls)):
                     if not (unlimited or remaining - (next_index - call_index) >= 1):
                         break
@@ -2279,7 +2280,11 @@ async def _stream_with_studio_tools(
                     ):
                         continue
                     spec = controller.prepare_call(calls[next_index])
-                    if not spec.should_execute or spec.tool_name != SUBAGENT_TOOL_NAME:
+                    if (
+                        not spec.should_execute
+                        or spec.tool_name != SUBAGENT_TOOL_NAME
+                        or spec.key in in_flight_keys
+                    ):
                         continue
                     follower_mode, follower_bypass = live_permissions.apply(
                         permission_mode, bypass_permissions
@@ -2297,13 +2302,16 @@ async def _stream_with_studio_tools(
                         thread_id = thread_id,
                     ):
                         continue
-                    started_subagents[next_index] = spawner.start(
+                    started = spawner.start(
                         spec.arguments,
                         parent_run = run,
                         parent_policy = policy,
                         parent_cancel = cancel_event,
                         parent_permissions = live_permissions,
                     )
+                    started.key = spec.key
+                    in_flight_keys.add(spec.key)
+                    started_subagents[next_index] = started
                 tool_stream = handle.tool_stream()
             if tool_stream is None:
                 # Same wrapper as local loops: live stdout for the card and a heartbeat keeping long calls alive.
