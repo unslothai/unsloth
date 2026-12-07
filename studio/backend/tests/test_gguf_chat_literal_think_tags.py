@@ -409,7 +409,14 @@ def test_marco_thoughts_only_tool_round_keeps_later_reasoning_fallback(monkeypat
     opened = []
 
     @contextlib.contextmanager
-    def fake_stream(_client, _url, payload, _cancel, headers = None, first_token_deadline = None):
+    def fake_stream(
+        _client,
+        _url,
+        payload,
+        _cancel,
+        headers = None,
+        first_token_deadline = None,
+    ):
         opened.append(payload)
         frames = rounds[min(len(opened), len(rounds)) - 1]
         yield type("R", (), {"status_code": 200, "chunks": frames, "close": lambda self: None})()
