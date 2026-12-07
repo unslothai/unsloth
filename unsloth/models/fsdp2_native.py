@@ -1473,6 +1473,26 @@ def _float32_kept_param_ids(model):
     return {id(p) for name, p in model.named_parameters() if keep.search(name)}
 
 
+def _frozen_dtype_mismatch(model, param_dtype):
+    """The frozen floating dtype other than a 16-bit ``param_dtype`` when it holds more than a small minority
+    of the frozen floating elements, else None. Small ones (norms) and _keep_in_fp32_modules weights
+    stay replicated in their own dtype, as in _unify_dtypes."""
+    if param_dtype not in (torch.bfloat16, torch.float16):
+        return None
+    kept = _float32_kept_param_ids(model)
+    total = 0
+    other = {}
+    for p in model.parameters():
+        if p.requires_grad or not _floating(p) or _is_quantized_param(p) or id(p) in kept:
+            continue
+        total += p.numel()
+        if p.dtype != param_dtype:
+            other[p.dtype] = other.get(p.dtype, 0) + p.numel()
+    if not other or sum(other.values()) <= _REPLICATE_MINORITY_FRACTION * total:
+        return None
+    return max(other, key = other.get)
+
+
 def _unify_dtypes(
     model,
     units,
@@ -2932,6 +2952,25 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         layout.replicate_frozen = False
         layout.root_only = False
         layout.reasons.append("replicate_frozen=False (fully_shard has no ignored_params)")
+    mismatched = _frozen_dtype_mismatch(model, param_dtype) if layout.replicate_frozen else None
+    if mismatched is not None:
+        # Replicated, frozen weights skip the gather's param_dtype cast: a float32 base would get 16-bit
+        # activations ("mat1 and mat2 must have the same dtype"). Sharded, the gather casts them.
+        if (
+            config.shard_frozen is None
+            and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not True
+        ):
+            layout.replicate_frozen = False
+            layout.root_only = False
+            layout.reasons.append(
+                f"replicate_frozen=False (frozen weights are {mismatched}, param_dtype {param_dtype})"
+            )
+        else:
+            raise ValueError(
+                f"Unsloth: native FSDP2 cannot keep the frozen weights replicated: they are {mismatched} "
+                f"but compute runs in {param_dtype}. Load the model in {param_dtype}, or shard them "
+                "(shard_frozen = True / UNSLOTH_FSDP2_REPLICATE_FROZEN=0)."
+            )
     from .fsdp2_reduce import half_transport_mode
 
     transport_mode = half_transport_mode()

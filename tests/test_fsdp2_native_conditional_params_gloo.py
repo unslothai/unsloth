@@ -79,12 +79,12 @@ def _reference(world):
     return {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
 
 
-def _run(native, fit, rank):
+def _run(native, fit, rank, param_dtype):
     from torch.distributed.tensor import DTensor
 
     os.environ["UNSLOTH_FSDP2_GA_SYNC"] = "skip"
     model = _model()
-    native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, fit_layout = fit))
+    native.shard_model(model, native.FSDP2Config(param_dtype = param_dtype, fit_layout = fit))
     for i in range(MICRO):
         _set(model, USES[rank][i])
         ids = _ids(rank, i)
@@ -98,12 +98,20 @@ def _run(native, fit, rank):
     }
 
 
-def _worker(rank, world, port, out, path, fit):
+def _worker(
+    rank,
+    world,
+    port,
+    out,
+    path,
+    fit,
+    half = False,
+):
     import datetime
     dist = _init(rank, world, port)
     try:
         native = _load_native()
-        grads = _run(native, fit, rank)
+        grads = _run(native, fit, rank, torch.float16 if half else torch.float32)
         dist.monitored_barrier(timeout = datetime.timedelta(seconds = 60))
         if rank == 0:
             torch.save({"grads": grads, "ref": _reference(world)}, path)
@@ -114,21 +122,28 @@ def _worker(rank, world, port, out, path, fit):
         dist.destroy_process_group()
 
 
-@pytest.mark.parametrize("fit", [False, True])
-def test_rank_conditional_adapter_reduce_scatter(tmp_path, fit):
+@pytest.mark.parametrize(
+    "fit,half",
+    [(False, False), (True, False), (False, True), (True, True)],
+    ids = ["sharded", "fit", "sharded-fp16", "fit-fp16"],
+)
+def test_rank_conditional_adapter_reduce_scatter(tmp_path, fit, half):
+    """The fp16 cases keep the float32 weights under a float16 param_dtype: the fit layout must not
+    replicate the frozen float32 base, which would then see float16 activations."""
     pytest.importorskip("transformers")
     path = str(tmp_path / "cond.pt")
-    payloads = _spawn(_worker, path, fit)
+    payloads = _spawn(_worker, path, fit, half)
     assert payloads == ["ok"], payloads
     res = torch.load(path)
     ref, got = res["ref"], res["grads"]
     assert any("adapter_proj" in n for n in ref)
     assert not any("unused_proj" in n for n in ref)
+    rtol, atol = (2e-2, 1e-3) if half else (1e-4, 1e-6)
     bad = []
     for n in sorted(ref):
         if n not in got:
             bad.append((n, "no gradient"))
-        elif not torch.allclose(got[n], ref[n], rtol = 1e-4, atol = 1e-6):
+        elif not torch.allclose(got[n], ref[n], rtol = rtol, atol = atol):
             bad.append((n, (got[n] - ref[n]).abs().max().item()))
     bad += [(n, "gradient for a module no rank ran") for n in set(got) - set(ref)]
     assert not bad, bad[:10]
