@@ -3697,6 +3697,16 @@ export const sv = {
       sourceUpdated: "Lade till {count} nya meddelanden från {source}.",
       sourceUpToDate: "{source}-konversationerna är redan uppdaterade.",
       importedSourcePartial: "Vissa {source}-konversationer kunde inte importeras.",
+      importFromUnsloth: "Importera från en annan Unsloth-installation",
+      importFromUnslothDescription:
+        "Slå ihop chattar och projekt från en annan Unsloth-installation, till exempel en äldre eller en kopia från en annan dator.",
+      importFromUnslothDialogDescription:
+        "Chattar och projekt kopieras in bredvid dina egna. Om du importerar samma mapp igen läggs bara det som är nytt till.",
+      importFromUnslothFolder: "Unsloth-mapp",
+      importFromUnslothFolderHint:
+        "Mappen som innehåller studio.db, vanligtvis .unsloth/studio i den andra installationens hemmapp.",
+      importFromUnslothFound: "Hittades på den här datorn",
+      importFromUnslothChatCount: "{count} chattar",
       clearHistory: "Rensa chatthistorik",
       clearHistoryDescription: "Ta bort chatthistorik från denna enhet.",
       clearAction: "Rensa",

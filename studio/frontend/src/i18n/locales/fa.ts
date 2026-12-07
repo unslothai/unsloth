@@ -3777,6 +3777,16 @@ export const fa = {
       sourceUpdated: "{count} پیام جدید از {source} اضافه شد.",
       sourceUpToDate: "گفتگوهای {source} از قبل به‌روز هستند.",
       importedSourcePartial: "برخی از گفتگوهای {source} وارد نشدند.",
+      importFromUnsloth: "وارد کردن از یک نصب دیگر Unsloth",
+      importFromUnslothDescription:
+        "گفتگوها و پروژه‌های یک نصب دیگر Unsloth را ادغام کنید، مثلاً یک نصب قدیمی‌تر یا نسخه‌ای از رایانه‌ای دیگر.",
+      importFromUnslothDialogDescription:
+        "گفتگوها و پروژه‌ها در کنار موارد شما کپی می‌شوند. وارد کردن دوبارهٔ همان پوشه فقط موارد جدید را اضافه می‌کند.",
+      importFromUnslothFolder: "پوشهٔ Unsloth",
+      importFromUnslothFolderHint:
+        "پوشه‌ای که studio.db در آن است، معمولاً .unsloth/studio در پوشهٔ خانگی نصب دیگر.",
+      importFromUnslothFound: "در این رایانه پیدا شد",
+      importFromUnslothChatCount: "{count} گفتگو",
       clearHistory: "پاک کردن تاریخچهٔ گفتگو",
       clearHistoryDescription: "تاریخچهٔ گفتگو را از این دستگاه حذف کنید.",
       clearAction: "پاک کردن",

@@ -3530,6 +3530,16 @@ export const ar = {
       sourceUpdated: "تمت إضافة {count} رسالة جديدة من {source}.",
       sourceUpToDate: "محادثات {source} محدَّثة بالفعل.",
       importedSourcePartial: "تعذّر استيراد بعض محادثات {source}.",
+      importFromUnsloth: "الاستيراد من تثبيت Unsloth آخر",
+      importFromUnslothDescription:
+        "ادمج المحادثات والمشاريع من تثبيت Unsloth آخر، مثل تثبيت أقدم أو نسخة من حاسوب آخر.",
+      importFromUnslothDialogDescription:
+        "تُنسخ المحادثات والمشاريع إلى جانب ما لديك. إعادة استيراد المجلد نفسه تضيف الجديد فقط.",
+      importFromUnslothFolder: "مجلد Unsloth",
+      importFromUnslothFolderHint:
+        "المجلد الذي يحتوي على studio.db، وعادةً يكون .unsloth/studio في المجلد الرئيسي للتثبيت الآخر.",
+      importFromUnslothFound: "عُثر عليه على هذا الحاسوب",
+      importFromUnslothChatCount: "{count} محادثة",
       clearHistory: "مسح سجل المحادثات",
       clearHistoryDescription: "حذف سجل المحادثات من هذا الجهاز.",
       clearAction: "مسح",

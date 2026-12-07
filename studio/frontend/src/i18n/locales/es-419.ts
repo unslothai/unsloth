@@ -3842,6 +3842,16 @@ export const es419 = {
       sourceUpToDate: "Las conversaciones de {source} ya están actualizadas.",
       importedSourcePartial:
         "No se pudieron importar algunas conversaciones de {source}.",
+      importFromUnsloth: "Importar desde otra instalación de Unsloth",
+      importFromUnslothDescription:
+        "Combina chats y proyectos de otra instalación de Unsloth, como una más antigua o una copia de otra computadora.",
+      importFromUnslothDialogDescription:
+        "Los chats y proyectos se copian junto a los tuyos. Al importar de nuevo la misma carpeta solo se agrega lo nuevo.",
+      importFromUnslothFolder: "Carpeta de Unsloth",
+      importFromUnslothFolderHint:
+        "La carpeta que contiene studio.db, normalmente .unsloth/studio en la carpeta personal de la otra instalación.",
+      importFromUnslothFound: "Encontrado en esta computadora",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Borrar historial de chat",
       clearHistoryDescription:
         "Elimina el historial de chat de este dispositivo.",

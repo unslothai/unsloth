@@ -3833,6 +3833,16 @@ export const nl = {
       sourceUpToDate: "{source}-gesprekken zijn al up-to-date.",
       importedSourcePartial:
         "Sommige {source}-gesprekken konden niet worden geïmporteerd.",
+      importFromUnsloth: "Importeren uit een andere Unsloth-installatie",
+      importFromUnslothDescription:
+        "Voeg chats en projecten samen uit een andere Unsloth-installatie, zoals een oudere of een kopie van een andere computer.",
+      importFromUnslothDialogDescription:
+        "Chats en projecten worden naast die van jou gekopieerd. Dezelfde map opnieuw importeren voegt alleen toe wat nieuw is.",
+      importFromUnslothFolder: "Unsloth-map",
+      importFromUnslothFolderHint:
+        "De map die studio.db bevat, meestal .unsloth/studio in de thuismap van de andere installatie.",
+      importFromUnslothFound: "Gevonden op deze computer",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Chatgeschiedenis wissen",
       clearHistoryDescription: "Chatgeschiedenis van dit apparaat verwijderen.",
       clearAction: "Wissen",

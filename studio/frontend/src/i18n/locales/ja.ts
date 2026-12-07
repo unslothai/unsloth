@@ -3512,6 +3512,15 @@ export const ja = {
       sourceUpdated: "{source} から {count} 件の新しいメッセージを追加しました。",
       sourceUpToDate: "{source} の会話はすでに最新です。",
       importedSourcePartial: "一部の {source} の会話をインポートできませんでした。",
+      importFromUnsloth: "別の Unsloth からインポート",
+      importFromUnslothDescription: "古いインストールや別のコンピューターからのコピーなど、別の Unsloth のチャットとプロジェクトを統合します。",
+      importFromUnslothDialogDescription:
+        "チャットとプロジェクトは現在のものに追加でコピーされます。同じフォルダーを再度インポートしても、新しいものだけが追加されます。",
+      importFromUnslothFolder: "Unsloth フォルダー",
+      importFromUnslothFolderHint:
+        "studio.db が入っているフォルダーです。通常は、もう一方のインストールのホームフォルダーにある .unsloth/studio です。",
+      importFromUnslothFound: "このコンピューターで見つかりました",
+      importFromUnslothChatCount: "{count} 件のチャット",
       clearHistory: "チャット履歴を消去",
       clearHistoryDescription: "このデバイスからチャット履歴を削除します。",
       clearAction: "消去",

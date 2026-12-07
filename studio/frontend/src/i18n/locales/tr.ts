@@ -3792,6 +3792,16 @@ export const tr = {
       sourceUpdated: "{source} kaynağından {count} yeni mesaj eklendi.",
       sourceUpToDate: "{source} sohbetleri zaten güncel.",
       importedSourcePartial: "Bazı {source} sohbetleri içe aktarılamadı.",
+      importFromUnsloth: "Başka bir Unsloth kurulumundan içe aktar",
+      importFromUnslothDescription:
+        "Daha eski bir kurulum veya başka bir bilgisayardan alınmış bir kopya gibi başka bir Unsloth kurulumundaki sohbetleri ve projeleri birleştirin.",
+      importFromUnslothDialogDescription:
+        "Sohbetler ve projeler sizinkilerin yanına kopyalanır. Aynı klasörü yeniden içe aktarmak yalnızca yeni olanları ekler.",
+      importFromUnslothFolder: "Unsloth klasörü",
+      importFromUnslothFolderHint:
+        "studio.db dosyasını içeren klasör; genellikle diğer kurulumun ana klasöründeki .unsloth/studio.",
+      importFromUnslothFound: "Bu bilgisayarda bulundu",
+      importFromUnslothChatCount: "{count} sohbet",
       clearHistory: "Sohbet geçmişini temizle",
       clearHistoryDescription: "Sohbet geçmişini bu cihazdan silin.",
       clearAction: "Temizle",

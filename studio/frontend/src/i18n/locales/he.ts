@@ -3612,6 +3612,16 @@ export const he = {
       sourceUpdated: "נוספו {count} הודעות חדשות מ-{source}.",
       sourceUpToDate: "השיחות מ-{source} כבר מעודכנות.",
       importedSourcePartial: "לא ניתן היה לייבא חלק מהשיחות מ-{source}.",
+      importFromUnsloth: "ייבוא מהתקנת Unsloth אחרת",
+      importFromUnslothDescription:
+        "מיזוג צ'אטים ופרויקטים מהתקנת Unsloth אחרת, למשל התקנה ישנה יותר או עותק ממחשב אחר.",
+      importFromUnslothDialogDescription:
+        "הצ'אטים והפרויקטים מועתקים לצד אלה שלך. ייבוא חוזר של אותה תיקייה מוסיף רק את מה שחדש.",
+      importFromUnslothFolder: "תיקיית Unsloth",
+      importFromUnslothFolderHint:
+        "התיקייה שמכילה את studio.db, בדרך כלל .unsloth/studio בתיקיית הבית של ההתקנה האחרת.",
+      importFromUnslothFound: "נמצא במחשב זה",
+      importFromUnslothChatCount: "{count} צ'אטים",
       clearHistory: "ניקוי היסטוריית צ'אט",
       clearHistoryDescription: "מחק את היסטוריית הצ'אט ממכשיר זה.",
       clearAction: "נקה",

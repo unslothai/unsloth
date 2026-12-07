@@ -3789,6 +3789,16 @@ export const vi = {
       sourceUpdated: "Đã thêm {count} tin nhắn mới từ {source}.",
       sourceUpToDate: "Các cuộc trò chuyện {source} đã được cập nhật đầy đủ.",
       importedSourcePartial: "Không thể nhập một số cuộc trò chuyện {source}.",
+      importFromUnsloth: "Nhập từ một bản cài đặt Unsloth khác",
+      importFromUnslothDescription:
+        "Gộp các cuộc trò chuyện và dự án từ một bản cài đặt Unsloth khác, chẳng hạn bản cũ hơn hoặc bản sao từ máy tính khác.",
+      importFromUnslothDialogDescription:
+        "Các cuộc trò chuyện và dự án được sao chép vào cùng với của bạn. Nhập lại cùng thư mục chỉ thêm những gì mới.",
+      importFromUnslothFolder: "Thư mục Unsloth",
+      importFromUnslothFolderHint:
+        "Thư mục chứa studio.db, thường là .unsloth/studio trong thư mục chính của bản cài đặt kia.",
+      importFromUnslothFound: "Tìm thấy trên máy tính này",
+      importFromUnslothChatCount: "{count} cuộc trò chuyện",
       clearHistory: "Xóa lịch sử trò chuyện",
       clearHistoryDescription: "Xóa lịch sử trò chuyện khỏi thiết bị này.",
       clearAction: "Xóa",

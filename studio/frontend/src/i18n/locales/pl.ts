@@ -3831,6 +3831,16 @@ export const pl = {
       sourceUpToDate: "Rozmowy z {source} są już aktualne.",
       importedSourcePartial:
         "Nie udało się zaimportować niektórych rozmów z {source}.",
+      importFromUnsloth: "Importuj z innej instalacji Unsloth",
+      importFromUnslothDescription:
+        "Scal czaty i projekty z innej instalacji Unsloth, na przykład starszej lub kopii z innego komputera.",
+      importFromUnslothDialogDescription:
+        "Czaty i projekty są kopiowane obok Twoich. Ponowny import tego samego folderu dodaje tylko to, co nowe.",
+      importFromUnslothFolder: "Folder Unsloth",
+      importFromUnslothFolderHint:
+        "Folder zawierający studio.db, zwykle .unsloth/studio w folderze domowym drugiej instalacji.",
+      importFromUnslothFound: "Znaleziono na tym komputerze",
+      importFromUnslothChatCount: "Czaty: {count}",
       clearHistory: "Wyczyść historię czatów",
       clearHistoryDescription: "Usuń historię czatów z tego urządzenia.",
       clearAction: "Wyczyść",

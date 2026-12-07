@@ -3541,6 +3541,16 @@ export const ru = {
       sourceUpdated: "Добавлено новых сообщений из {source}: {count}.",
       sourceUpToDate: "Диалоги {source} уже актуальны.",
       importedSourcePartial: "Некоторые диалоги {source} не удалось импортировать.",
+      importFromUnsloth: "Импорт из другой установки Unsloth",
+      importFromUnslothDescription:
+        "Объедините чаты и проекты из другой установки Unsloth, например более старой или копии с другого компьютера.",
+      importFromUnslothDialogDescription:
+        "Чаты и проекты копируются рядом с вашими. Повторный импорт той же папки добавляет только новое.",
+      importFromUnslothFolder: "Папка Unsloth",
+      importFromUnslothFolderHint:
+        "Папка, в которой находится studio.db, обычно .unsloth/studio в домашней папке другой установки.",
+      importFromUnslothFound: "Найдено на этом компьютере",
+      importFromUnslothChatCount: "Чатов: {count}",
       clearHistory: "Очистить историю чатов",
       clearHistoryDescription: "Удалить историю чатов с этого устройства.",
       clearAction: "Очистить",

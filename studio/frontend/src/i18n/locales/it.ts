@@ -3436,6 +3436,16 @@ export const it = {
       sourceUpdated: "Aggiunti {count} nuovi messaggi da {source}.",
       sourceUpToDate: "Le conversazioni di {source} sono già aggiornate.",
       importedSourcePartial: "Alcune conversazioni di {source} non sono state importate.",
+      importFromUnsloth: "Importa da un'altra installazione di Unsloth",
+      importFromUnslothDescription:
+        "Unisci chat e progetti da un'altra installazione di Unsloth, ad esempio una più vecchia o una copia da un altro computer.",
+      importFromUnslothDialogDescription:
+        "Chat e progetti vengono copiati accanto ai tuoi. Importando di nuovo la stessa cartella si aggiunge solo ciò che è nuovo.",
+      importFromUnslothFolder: "Cartella di Unsloth",
+      importFromUnslothFolderHint:
+        "La cartella che contiene studio.db, di solito .unsloth/studio nella cartella home dell'altra installazione.",
+      importFromUnslothFound: "Trovato su questo computer",
+      importFromUnslothChatCount: "{count} chat",
       clearHistory: "Cancella la cronologia delle chat",
       clearHistoryDescription:
         "Elimina la cronologia delle chat da questo dispositivo.",
