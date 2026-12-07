@@ -1487,7 +1487,7 @@ export const sv = {
       personalization: "Anpassning",
       voice: "Röst",
       connections: "Anslutningar",
-      data: "Data",
+      data: "Data & arkiv",
       knowledge: "Kunskap",
       apiKeys: "API",
       remoteLan: "Fjärråtkomst och LAN",
@@ -3811,7 +3811,7 @@ export const sv = {
           "{count} arkiverade chattar och deras meddelanden raderas permanent. Det går inte att ångra.",
         deleting: "Tar bort...",
       },
-      title: "Data",
+      title: "Data & arkiv",
       backToData: "Tillbaka till Data",
       exportFailed: "Det gick inte att exportera chattarna",
       description:

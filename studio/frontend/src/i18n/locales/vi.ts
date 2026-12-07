@@ -1542,7 +1542,7 @@ export const vi = {
       personalization: "Cá nhân hóa",
       voice: "Giọng nói",
       connections: "Kết nối",
-      data: "Dữ liệu",
+      data: "Dữ liệu & lưu trữ",
       knowledge: "Tri thức",
       apiKeys: "API",
       remoteLan: "Từ xa & LAN",
@@ -3908,7 +3908,7 @@ export const vi = {
           "{count} cuộc trò chuyện đã lưu trữ và các tin nhắn của chúng sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.",
         deleting: "Đang xóa...",
       },
-      title: "Dữ liệu",
+      title: "Dữ liệu & lưu trữ",
       backToData: "Quay lại Dữ liệu",
       exportFailed: "Không thể xuất cuộc trò chuyện",
       description:

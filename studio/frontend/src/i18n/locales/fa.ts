@@ -1533,7 +1533,7 @@ export const fa = {
       personalization: "شخصی‌سازی",
       voice: "صدا",
       connections: "اتصال‌ها",
-      data: "داده",
+      data: "داده‌ها و بایگانی",
       knowledge: "دانش",
       apiKeys: "API",
       remoteLan: "دسترسی از راه دور و LAN",
@@ -3894,7 +3894,7 @@ export const fa = {
           "{count} گفتگوی بایگانی‌شده و پیام‌های آن‌ها برای همیشه حذف می‌شوند. این کار قابل بازگشت نیست.",
         deleting: "در حال حذف...",
       },
-      title: "داده‌ها",
+      title: "داده‌ها و بایگانی",
       backToData: "بازگشت به داده‌ها",
       exportFailed: "خروجی گرفتن از گفتگوها ممکن نشد",
       description:

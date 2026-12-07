@@ -1414,7 +1414,7 @@ export const ar = {
       apiKeys: "API",
       remoteLan: "الوصول عن بُعد والشبكة المحلية",
       about: "حول",
-      data: "البيانات",
+      data: "البيانات والأرشيف",
       knowledge: "المعرفة",
       agents: "الوكلاء",
       debugging: "السجلات",
@@ -3640,7 +3640,7 @@ export const ar = {
         deleteArchivedWarning: "سيتم حذف المحادثات المؤرشفة ({count}) ورسائلها نهائيًا. لا يمكن التراجع عن هذا الإجراء.",
         deleting: "جارٍ الحذف...",
       },
-      title: "البيانات",
+      title: "البيانات والأرشيف",
       backToData: "العودة إلى البيانات",
       exportFailed: "تعذّر تصدير المحادثات",
       description:

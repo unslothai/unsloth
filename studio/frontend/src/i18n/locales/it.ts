@@ -1286,7 +1286,7 @@ export const it = {
       personalization: "Personalizzazione",
       voice: "Voce",
       connections: "Connessioni",
-      data: "Dati",
+      data: "Dati e archivio",
       knowledge: "Conoscenza",
       apiKeys: "API",
       remoteLan: "Remoto e LAN",
@@ -3547,7 +3547,7 @@ export const it = {
         deleteArchivedWarning: "{count} chat archiviate e i relativi messaggi verranno eliminati definitivamente. Questa azione non può essere annullata.",
         deleting: "Eliminazione...",
       },
-      title: "Dati",
+      title: "Dati e archivio",
       backToData: "Torna a Dati",
       exportFailed: "Impossibile esportare le chat",
       description:

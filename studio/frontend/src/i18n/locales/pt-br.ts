@@ -1418,7 +1418,7 @@ export const ptBR = {
       remoteLan: "Remoto e LAN",
       about: "Sobre",
       voice: "Voz",
-      data: "Dados",
+      data: "Dados e arquivo",
       knowledge: "Conhecimento",
       agents: "Agentes",
       debugging: "Registros",
@@ -3653,7 +3653,7 @@ export const ptBR = {
         deleteArchivedWarning: "{count} chats arquivados e suas mensagens serão excluídos permanentemente. Essa ação não pode ser desfeita.",
         deleting: "Excluindo...",
       },
-      title: "Dados",
+      title: "Dados e arquivo",
       backToData: "Voltar para Dados",
       exportFailed: "Não foi possível exportar os chats",
       description:

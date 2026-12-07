@@ -1540,7 +1540,7 @@ export const id = {
       personalization: "Personalisasi",
       voice: "Suara",
       connections: "Koneksi",
-      data: "Data",
+      data: "Data & Arsip",
       knowledge: "Pengetahuan",
       apiKeys: "API",
       remoteLan: "Jarak jauh & LAN",
@@ -3909,7 +3909,7 @@ export const id = {
           "{count} chat yang diarsipkan dan pesannya akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan.",
         deleting: "Menghapus...",
       },
-      title: "Data",
+      title: "Data & Arsip",
       backToData: "Kembali ke Data",
       exportFailed: "Tidak dapat mengekspor chat",
       description:

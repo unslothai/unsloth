@@ -1552,7 +1552,7 @@ export const pl = {
       personalization: "Personalizacja",
       voice: "Głos",
       connections: "Połączenia",
-      data: "Dane",
+      data: "Dane i archiwum",
       knowledge: "Wiedza",
       apiKeys: "API",
       remoteLan: "Zdalnie i LAN",
@@ -3951,7 +3951,7 @@ export const pl = {
           "Zarchiwizowane czaty ({count}) i ich wiadomości zostaną trwale usunięte. Tej operacji nie można cofnąć.",
         deleting: "Usuwanie...",
       },
-      title: "Dane",
+      title: "Dane i archiwum",
       backToData: "Wróć do Danych",
       exportFailed: "Nie udało się wyeksportować czatów",
       description:

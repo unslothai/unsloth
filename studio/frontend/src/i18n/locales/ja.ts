@@ -1417,7 +1417,7 @@ export const ja = {
       remoteLan: "リモートとLAN",
       about: "情報",
       voice: "音声",
-      data: "データ",
+      data: "データとアーカイブ",
       knowledge: "ナレッジ",
       agents: "エージェント",
       debugging: "ログ",
@@ -3613,7 +3613,7 @@ export const ja = {
         deleteArchivedWarning: "アーカイブ済みの {count} 件のチャットとそのメッセージは完全に削除されます。この操作は取り消せません。",
         deleting: "削除中...",
       },
-      title: "データ",
+      title: "データとアーカイブ",
       backToData: "データに戻る",
       exportFailed: "チャットをエクスポートできませんでした",
       description:

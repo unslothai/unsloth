@@ -1422,7 +1422,7 @@ export const en = {
       personalization: "Personalization",
       voice: "Voice",
       connections: "Connections",
-      data: "Data",
+      data: "Data & Archive",
       knowledge: "Knowledge",
       apiKeys: "API",
       remoteLan: "Remote & LAN",
@@ -3663,7 +3663,7 @@ export const en = {
         deleteArchivedWarning: "This permanently deletes {count} archived chats and their messages. This cannot be undone.",
         deleting: "Deleting...",
       },
-      title: "Data",
+      title: "Data & Archive",
       backToData: "Back to Data",
       exportFailed: "Could not export chats",
       description:
