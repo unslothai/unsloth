@@ -8,6 +8,7 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { orderParentsFirst } from "../src/features/chat/utils/message-order.ts";
 
 const provider = readSrc("features/chat/runtime-provider.tsx");
@@ -94,4 +95,67 @@ test("Don't show again is remembered only once a save succeeds", () => {
   assert.ok(save.indexOf("await target.save()") < save.indexOf("if (dontShowAgain) rememberSkipConfirm()"));
   assert.doesNotMatch(save.slice(save.indexOf("catch")), /rememberSkipConfirm/);
   assert.match(button, /if \(skipConfirm\(\)\) void save\(\);\s*else setOpen\(true\);/);
+});
+
+type Original = { sha256: string; sizeBytes: number };
+type Attachment = { id: string; name: string; file?: unknown; original?: Original };
+type Exported = {
+  headId: string;
+  messages: { parentId: string | null; message: { id: string; role: string; attachments?: Attachment[] } }[];
+};
+const originals = loadWithStubs<{
+  savedAttachmentOriginals: (records: { id: string; attachments?: unknown[] }[]) => Map<string, Map<string, Original>>;
+  withSavedAttachmentOriginals: (exported: Exported, saved: Map<string, Map<string, Original>>) => Exported | null;
+}>(new URL("../src/features/chat/attachment-originals.ts", import.meta.url), {
+  "./api/chat-api": {},
+  "@/lib/audio-utils": {},
+  "@/lib/base64-bytes": {},
+});
+const docx: Original = { sha256: "a".repeat(64), sizeBytes: 36_587 };
+
+test("the open thread gets the originals the save uploaded, so the next autosave keeps them", () => {
+  const file = new Blob(["docx"]);
+  const exported: Exported = {
+    headId: "a2",
+    messages: [
+      { parentId: null, message: { id: "u1", role: "user", attachments: [{ id: "doc", name: "r.docx", file }, { id: "txt", name: "n.txt" }] } },
+      { parentId: "u1", message: { id: "a1", role: "assistant" } },
+      { parentId: "a1", message: { id: "u2", role: "user", attachments: [{ id: "doc", name: "same id elsewhere", file }] } },
+    ],
+  };
+  const saved = originals.savedAttachmentOriginals([
+    { id: "u1", attachments: [{ id: "doc", name: "r.docx", original: docx }, { id: "txt", name: "n.txt" }] },
+    { id: "a1" },
+  ]);
+  const patched = originals.withSavedAttachmentOriginals(exported, saved);
+  assert.ok(patched);
+  assert.equal(patched.headId, "a2");
+  assert.deepEqual(patched.messages[0]!.message.attachments, [
+    { id: "doc", name: "r.docx", original: docx },
+    { id: "txt", name: "n.txt" },
+  ]);
+  // Matched by message too: the same attachment id on another message is left alone.
+  assert.equal(patched.messages[2], exported.messages[2]);
+  assert.equal(patched.messages[1], exported.messages[1]);
+  assert.equal(exported.messages[0]!.message.attachments![0]!.file, file, "the export is not mutated");
+});
+
+test("a thread that already has every saved original is not re-imported", () => {
+  const exported: Exported = {
+    headId: "u1",
+    messages: [{ parentId: null, message: { id: "u1", role: "user", attachments: [{ id: "doc", name: "r.docx", original: docx }] } }],
+  };
+  const saved = originals.savedAttachmentOriginals([{ id: "u1", attachments: [{ id: "doc", original: docx }] }]);
+  assert.equal(originals.withSavedAttachmentOriginals(exported, saved), null);
+  assert.equal(originals.withSavedAttachmentOriginals(exported, new Map()), null);
+});
+
+test("the save patches the current thread with what it saved, not the export it started from", () => {
+  assert.match(persistBody(), /return savedAttachmentOriginals\(records\);/);
+  const start = button.indexOf("save: async () => {");
+  const save = button.slice(start, button.indexOf("markdown: () =>", start));
+  assert.match(save, /const saved = await persistTemporaryThread\(/);
+  assert.match(save, /if \(aui\.threadListItem\(\)\.getState\(\)\.remoteId === threadId\) \{/);
+  assert.match(save, /withSavedAttachmentOriginals\(thread\.export\(\), saved\)/);
+  assert.ok(save.indexOf("thread.import(patched)") < save.indexOf("setIncognito(false)"));
 });

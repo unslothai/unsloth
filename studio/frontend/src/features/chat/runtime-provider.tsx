@@ -91,6 +91,8 @@ import {
   type ChatAttachmentOriginal,
   persistAttachmentOriginals,
   reuseStagedUpload,
+  type SavedAttachmentOriginals,
+  savedAttachmentOriginals,
   withAttachmentOriginal,
 } from "./attachment-originals";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
@@ -2083,7 +2085,7 @@ function parentsFirst(
 }
 
 /** Save a temporary chat to history in one transaction: a failure leaves at most an empty row,
- *  which a retry reuses. */
+ *  which a retry reuses. Returns the originals it saved, which the open thread does not have yet. */
 export async function persistTemporaryThread({
   threadId,
   modelType,
@@ -2092,7 +2094,7 @@ export async function persistTemporaryThread({
   threadId: string;
   modelType: ModelType;
   messages: readonly ExportedMessageRepositoryItem[];
-}): Promise<void> {
+}): Promise<SavedAttachmentOriginals> {
   unmarkThreadIncognito(threadId);
   try {
     const times = messages
@@ -2134,6 +2136,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    return savedAttachmentOriginals(records);
   } catch (error) {
     markThreadIncognito(threadId);
     throw error;

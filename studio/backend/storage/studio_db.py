@@ -4634,6 +4634,41 @@ def _reconcile_chat_message_uploads(
     return reconciled
 
 
+def _keep_stored_attachment_originals(
+    message: dict, stored_attachments_json: Optional[str]
+) -> dict:
+    """Keep a stored original on an incoming attachment with the same id that has none.
+
+    A client that never saw the upload (an open chat saved from temporary) cannot know the original,
+    and writing without it would orphan the stored file for the sweep.
+    """
+    attachments = message.get("attachments")
+    if not isinstance(attachments, list) or not stored_attachments_json:
+        return message
+    if '"original"' not in stored_attachments_json:
+        return message
+    stored = {
+        str(attachment["id"]): attachment["original"]
+        for attachment in _json_loads(stored_attachments_json, [])
+        if isinstance(attachment, dict)
+        and attachment.get("id")
+        and chat_originals.attachment_sha256(attachment) is not None
+    }
+    if not stored:
+        return message
+    kept = [
+        {**attachment, "original": stored[str(attachment.get("id"))]}
+        if isinstance(attachment, dict)
+        and chat_originals.attachment_sha256(attachment) is None
+        and str(attachment.get("id") or "") in stored
+        else attachment
+        for attachment in attachments
+    ]
+    if all(new is old for new, old in zip(kept, attachments)):
+        return message
+    return {**message, "attachments": kept}
+
+
 def _chat_attachment_metadata_text(value, fallback: Optional[str] = None) -> Optional[str]:
     """Keep untyped legacy/import metadata safe for SQLite binding."""
     if value is None:
@@ -4936,6 +4971,13 @@ def upsert_chat_message(
             message,
             *deletions.get(message["id"], (set(), 0)),
         )
+        if isinstance(reconciled.get("attachments"), list):
+            stored_attachments = conn.execute(
+                "SELECT attachments_json FROM chat_messages WHERE thread_id = ? AND id = ?",
+                (message["threadId"], message["id"]),
+            ).fetchone()
+            if stored_attachments is not None:
+                reconciled = _keep_stored_attachment_originals(reconciled, stored_attachments[0])
         if allow_generation_edit and prior is not None and saved_revision:
             metadata = reconciled.get("metadata")
             if saved_revision >= _chat_message_revision(metadata):
@@ -5186,8 +5228,13 @@ def sync_chat_messages(
             thread_id,
             [m["id"] for m in messages],
         )
+        # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
+        current_rows = _stored_chat_message_values(conn, thread_id, [m["id"] for m in messages])
         reconciled_messages = [
-            _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
+            _keep_stored_attachment_originals(
+                _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0))),
+                current_rows[m["id"]][3] if m["id"] in current_rows else None,
+            )
             for m in messages
         ]
         serialized_messages = [
@@ -5199,10 +5246,6 @@ def sync_chat_messages(
             )
             for original, m in zip(messages, reconciled_messages)
         ]
-        # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
-        current_rows = _stored_chat_message_values(
-            conn, thread_id, [m["id"] for m in reconciled_messages]
-        )
         changed_rows = []
         accepted_ids = set()
         for original, m, content_json, attachments_json in serialized_messages:
