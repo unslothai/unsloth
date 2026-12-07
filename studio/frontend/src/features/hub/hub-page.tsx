@@ -261,7 +261,6 @@ class RunConfigOpenCoordinator {
 }
 
 const DEFAULT_DISCOVER_CHANNEL: ChannelId = "unsloth-trending";
-// Trending Now's length; the feed fetches a few more so formats this host cannot run leave no gap.
 const FEED_TRENDING_CARDS = 20;
 const FEED_LIST_CHANNEL_ID: ChannelId = "unsloth-latest";
 

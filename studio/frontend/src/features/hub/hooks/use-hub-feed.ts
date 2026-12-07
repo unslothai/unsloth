@@ -31,7 +31,7 @@ export interface UseHubFeedResult {
 }
 
 const CHANNEL_IDS: readonly ChannelId[] = ["unsloth-trending"];
-// Any format, then the page shows what this host runs; 24 (the cache cap) leaves room for the rows it hides.
+// The cache cap: room for rows this host cannot run.
 const FEED_PAGE_SIZE = 24;
 const MAX_RETRIES = 5;
 const BACKOFF_BASE_MS = 800;

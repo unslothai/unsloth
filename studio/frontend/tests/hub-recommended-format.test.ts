@@ -283,11 +283,9 @@ test("Recommended keeps a format only where the host runs it, MLX included", () 
   assert.equal(runsRecommendedFormat(mlx, [], true), true);
   assert.equal(runsRecommendedFormat(cardTaggedMlx, [], true), true);
   assert.equal(runsRecommendedFormat(mlx, ["fp8", "nvfp4"], false), false);
-  // MLX weights named for their quant never pass as an NVFP4 checkpoint on a Blackwell PC.
   const mlxNvfp4 = { id: "unsloth/Qwen3.6-27B-UD-MLX-NVFP4", isGguf: false };
   assert.equal(runsRecommendedFormat(mlxNvfp4, ["nvfp4"], false), false);
   assert.equal(runsRecommendedFormat(mlxNvfp4, [], true), true);
-  // A GGUF carrying an mlx card tag stays a GGUF everywhere.
   assert.equal(
     runsRecommendedFormat({ ...gguf, tags: ["gguf", "mlx"] }, [], false),
     true,

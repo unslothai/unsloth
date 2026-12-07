@@ -12,7 +12,7 @@ import { resolveOwnerProviderLogo } from "./provider-logos";
 // Under Recommended, iconless models (no provider logo, e.g. Ornith, Inkling) show once they clear this many likes.
 const MIN_ICONLESS_MODEL_LIKES = 30;
 
-/** Unsloth's own uploads in a format the host runs skip the likes curation, as GGUFs do: new releases start with few likes. */
+/** Unsloth uploads the host runs skip the likes curation: new releases start with few likes. */
 export function matchesRecommendedBrowse(
   result: HfModelResult,
   quantFormats: readonly string[],
