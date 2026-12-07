@@ -5196,13 +5196,8 @@ def _single_file_fp8_upcast(single_file_path: Any, fam: Any) -> bool:
 
 
 def _single_file_plain_fp8_native(fam: Any, *, lora: bool = False) -> bool:
-    """Whether a plain fp8 single file (fp8 weights, no scales) takes the ComfyUI fp8 path as unit-scale layers
-    (native fp8 where the card runs it, the same dequant elsewhere) instead of diffusers' ``from_single_file``, which
-    widens every weight to the compute dtype (~2x resident). Only where that generic widening is the alternative: not a
-    whole-pipeline file, Anima, a family with its own original-layout loader (which already stores fp8), or a load
-    with a LoRA (kept on the widened weights). Opt-in (``UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE=1``): the widened load is
-    the more exact one (Z-Image Turbo on L4: LPIPS vs bf16 0.185 widened, 0.195 native fp8, at 1.57x the speed). The
-    load and its memory pricing both ask here, so with the switch off a plain file is planned and loaded as before."""
+    """Whether a plain fp8 single file loads as unit-scale fp8 layers instead of ``from_single_file`` widening.
+    Opt-in: the widened load is the more exact one. Load and memory pricing both ask here so they agree."""
     from .diffusion_comfy_quant import PLAIN_FP8_ENV
 
     if (os.environ.get(PLAIN_FP8_ENV) or "").strip().lower() not in ("1", "on", "true", "yes"):

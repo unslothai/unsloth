@@ -41,7 +41,7 @@ class _Block(nn.Module):
 
 
 class _Tiny(nn.Module):
-    """Stand-in diffusers transformer: diffusers names, a ComfyUI checkpoint with a fused qkv."""
+    """Stand-in diffusers transformer: diffusers names; the checkpoint has a fused qkv."""
 
     _keep_in_fp32_modules = None
     _keys_to_ignore_on_load_unexpected = None
@@ -99,7 +99,7 @@ def _sfm():
 
 
 def _dense_tensors(seed: int = 3) -> tuple:
-    """``_Tiny`` in its ComfyUI layout (fused qkv): ``{layer: (weight, bias)}`` plus the norm."""
+    """``_Tiny`` in its original layout (fused qkv): ``{layer: (weight, bias)}`` plus the norm."""
     torch.manual_seed(seed)
     dense = _Tiny()
     layers = {}
@@ -177,7 +177,6 @@ def _converter(monkeypatch):
     monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
 
 
-# ------------------------------------------------------------------ scaled, no marker
 @pytest.mark.parametrize("fmt", ["float8_e4m3fn", "float8_e5m2"])
 @pytest.mark.parametrize("scalar", [True, False])
 def test_unmarked_scaled_fp8_reads_as_the_legacy_format(tmp_path, fmt, scalar):
@@ -304,7 +303,6 @@ def test_mixed_or_ambiguous_unmarked_files_are_refused(tmp_path, case, why):
         assert "without a scaled_fp8 marker" in str(err.value)
 
 
-# ------------------------------------------------------------------ plain fp8, no scales
 def test_plain_fp8_is_unit_scale_layers_only_when_asked(tmp_path):
     path, _tensors = _plain_file(tmp_path)
     assert cq.scan_comfy_quant(path) is None  # every other caller: unchanged
@@ -395,7 +393,6 @@ def test_plain_fp8_resident_size_is_priced_at_the_stored_codes(tmp_path):
     assert kept is not None and widened is not None and kept < widened
 
 
-# ------------------------------------------------------------------ the image single-file route
 def test_plain_fp8_route_is_only_where_the_generic_load_widens(monkeypatch):
     from core.inference import diffusion as d
 

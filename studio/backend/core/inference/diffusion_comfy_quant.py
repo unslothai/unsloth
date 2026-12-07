@@ -23,9 +23,7 @@ QUANT_METADATA_KEY = "_quantization_metadata"
 LEGACY_SCALED_FP8_KEY = "scaled_fp8"
 COMFY_INT8_ENV = "UNSLOTH_DIFFUSION_COMFY_INT8"
 COMFY_FP8_ENV = "UNSLOTH_DIFFUSION_COMFY_FP8"
-# ``1``: a plain fp8 single file (fp8 weights, no scales) takes the fp8 path as unit-scale layers (native fp8 GEMMs,
-# ~half the resident size) instead of the generic widened load. Off by default: the fp8 GEMM's activation rounding
-# moves pixels further from bf16 than the widened load does.
+# ``1``: plain fp8 single files load as unit-scale fp8 layers. Off by default: further from bf16 than widening.
 PLAIN_FP8_ENV = "UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE"
 # Store fp8 layers no fp8 GEMM takes as fp8, widened per layer (ComfyUI manual_cast). Unset: only when widening
 # would offload or crowd host RAM (per-layer widen costs eager steps); ``1``: always; ``0``: never.
@@ -227,11 +225,8 @@ def legacy_marker_key(keys: Any) -> Optional[str]:
 
 
 def _unmarked_scaled_fp8(header: dict, keys: set) -> tuple[Optional[str], list]:
-    """``(format, problems)`` for a file with legacy ``.scale_weight`` scales but no ``scaled_fp8`` marker. It
-    has one meaning only when every fp8 weight matrix has its own scale, all in one fp8 format: the legacy layout
-    minus the marker (other fp8 tensors, biases and norms, are cast as they are, as the legacy format does). Anything
-    else (a scale on a non-fp8 weight, an fp8 matrix without a scale, two formats) could be read more than one way,
-    so it is refused rather than guessed."""
+    """``(format, problems)`` for legacy ``.scale_weight`` scales without a marker: unambiguous only when every
+    fp8 weight matrix has its own scale, all in one fp8 format; anything else is refused, not guessed."""
     names = sorted(k[: -len(".scale_weight")] for k in keys if k.endswith(".scale_weight"))
     problems = []
     formats = set()
@@ -272,8 +267,7 @@ def _unmarked_scaled_fp8(header: dict, keys: set) -> tuple[Optional[str], list]:
 
 
 def _plain_fp8_scan(header: dict) -> Optional[ComfyQuantScan]:
-    """Unit-scale fp8 layers of a file whose fp8 tensors are all one OCP format with no scales anywhere, else None
-    (the generic widened load keeps it: FNUZ codes, two fp8 formats, or no 2-D fp8 weight)."""
+    """Unit-scale fp8 layers when every fp8 tensor is one OCP format, else None (generic widened load)."""
     fp8 = {
         key: entry
         for key, entry in header.items()
@@ -292,9 +286,8 @@ def _plain_fp8_scan(header: dict) -> Optional[ComfyQuantScan]:
 
 
 def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optional[ComfyQuantScan]:
-    """Torch-free header read; None for a plain checkpoint, and never raises on an unreadable file. ``plain_fp8``:
-    a file of fp8 weights with no scales at all is read as unit-scale fp8 layers (the image single-file loader's
-    native fp8 route) instead of None."""
+    """Torch-free header read; None for a plain checkpoint, never raises. ``plain_fp8``: an unscaled fp8 file
+    reads as unit-scale fp8 layers instead of None."""
     if not path or not str(path).lower().endswith(".safetensors") or not os.path.isfile(path):
         return None
     try:
@@ -330,7 +323,6 @@ def scan_comfy_quant(path: Optional[str], *, plain_fp8: bool = False) -> Optiona
             if key.endswith(".scale_weight"):
                 declared.setdefault(key[: -len(".scale_weight")], {"format": fmt})
     elif not declared and not raw_meta and any(k.endswith(".scale_weight") for k in keys):
-        # The legacy layout without its marker: read the format off the weights when that is unambiguous.
         fmt, problems = _unmarked_scaled_fp8(header, keys)
         if problems:
             scan.problems.extend(problems)
