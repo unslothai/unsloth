@@ -427,6 +427,7 @@ export function ModelReadme({
         current.baseUrl
           ? [[rehypeReadmeUrls, { baseUrl: current.baseUrl }]]
           : [],
+        { dataImages: true },
       ),
     [current.baseUrl],
   );

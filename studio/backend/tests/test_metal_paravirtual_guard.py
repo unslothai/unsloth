@@ -847,7 +847,7 @@ def test_the_crash_replay_keeps_the_extras_the_caller_still_sends():
     """Comparators must see the caller's original extras, else the crashed MTP setup reloads."""
     src = inspect.getsource(llama_cpp.LlamaCppBackend._maybe_recover_from_mtp_crash)
     load_at = src.index("self.load_model(fallback)")
-    restore_at = src.index("self._requested_extra_args = (")
+    restore_at = src.index('restored["_requested_extra_args"] = (')
     assert load_at < restore_at
     assert "if fallback_extra_args is not snapshot.extra_args:" in src
     assert "self._strip_device_extra_args(_ea)" in src
@@ -1107,7 +1107,7 @@ def test_the_startup_fallback_records_the_extras_it_actually_launched():
     src = _load_model_source()
     strip_at = src.index("_fb_stripped_extras = strip_shadowing_flags(")
     swap_at = src.index("extra_args = _fb_stripped_extras")
-    record_at = src.index("self._extra_args = (")
+    record_at = src.index("self._extra_args = _without_studio_lora(")
     assert strip_at < swap_at < record_at, "the swap must land before the launch is recorded"
     kept = src[src.index("_pv_suppressed_spec_extra_args = (", swap_at - 400) : swap_at]
     assert "list(extra_args or [])" in kept
@@ -1739,7 +1739,7 @@ def test_the_drop_records_the_requested_extras_before_rewriting_them():
     assert src.index("_pv_suppressed_spec_extra_args = list(extra_args)") < src.index(
         "                            strip_spec = True,"
     )
-    assert "self._requested_extra_args = (" in src
+    assert "self._requested_extra_args = _without_studio_lora(" in src
 
 
 def _restore_requested_spec_mode(*, requested_extras):

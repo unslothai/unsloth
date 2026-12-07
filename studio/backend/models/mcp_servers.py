@@ -5,6 +5,8 @@ from typing import Annotated, Literal, Optional
 
 from pydantic import AfterValidator, BaseModel, Field, StrictStr
 
+from core.inference.mcp_client import OAUTH_CALLBACK_HOSTS
+
 
 class McpImageInputMapping(BaseModel):
     """A top-level string field of ``tool`` that receives the user's approved image."""
@@ -22,6 +24,8 @@ def _one_field_per_tool(mappings: list[McpImageInputMapping]) -> list[McpImageIn
     return mappings
 
 
+OAuthCallbackHost = Optional[Literal[OAUTH_CALLBACK_HOSTS]]
+
 McpImageInputMappings = Annotated[list[McpImageInputMapping], AfterValidator(_one_field_per_tool)]
 
 
@@ -33,6 +37,7 @@ class McpServerCreate(BaseModel):
     use_oauth: bool = False
     oauth_client_id: Optional[str] = None
     oauth_client_secret: Optional[str] = None
+    oauth_callback_host: OAuthCallbackHost = None
     image_input_mappings: McpImageInputMappings = Field(default_factory = list, max_length = 64)
 
 
@@ -45,6 +50,7 @@ class McpServerUpdate(BaseModel):
     use_oauth: Optional[bool] = None
     oauth_client_id: Optional[str] = None
     oauth_client_secret: Optional[str] = None
+    oauth_callback_host: OAuthCallbackHost = None
     image_input_mappings: Optional[McpImageInputMappings] = Field(None, max_length = 64)
 
 
@@ -58,6 +64,7 @@ class McpServerResponse(BaseModel):
     use_oauth: bool = False
     oauth_client_id: Optional[str] = None
     has_oauth_client_secret: bool = False
+    oauth_callback_host: OAuthCallbackHost = None
     image_input_mappings: list[McpImageInputMapping] = Field(default_factory = list)
     # False when no mapping matches a cached tool schema any more; true while the tools are unknown.
     image_mappings_active: bool = False
@@ -71,6 +78,7 @@ class McpServerTestRequest(BaseModel):
     use_oauth: bool = False
     oauth_client_id: Optional[str] = None
     oauth_client_secret: Optional[str] = None
+    oauth_callback_host: OAuthCallbackHost = None
     # Edit form: reuse this server's stored secret when the secret field is left blank.
     server_id: Optional[str] = None
 

@@ -214,6 +214,7 @@ export function ApiModelLoadControls({
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const loadedContextLength = useChatRuntimeStore((s) => s.loadedContextLength);
   const runtimeVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
   const { checkpoint: runtimeCheckpoint, config: runtimeConfig } =
     useActiveModelConfig();
   const localModelInventory = useDeviceInventorySources(["localModels"]);
@@ -262,6 +263,7 @@ export function ApiModelLoadControls({
       updatedAt: lora.updatedAt,
       source: lora.source,
       exportType: lora.exportType,
+      ggufBase: lora.ggufBase,
     }));
     return [
       ...fromLoras,
@@ -386,6 +388,11 @@ export function ApiModelLoadControls({
       },
       deleteDisabled: modelLoading,
       activeModelConfig: runtimeIsResident ? runtimeConfig : null,
+      // Only the file the server holds: two files can share the monitor's stem.
+      activeModelCheckpoint:
+        runtimeIsResident && runtimeCheckpoint === residentCheckpoint
+          ? runtimeCheckpoint
+          : null,
       loadedContextLength: runtimeIsResident ? loadedContextLength : null,
       loaded: isLoaded,
       connections: false,
@@ -413,6 +420,8 @@ export function ApiModelLoadControls({
       modelLoading,
       runtimeIsResident,
       runtimeConfig,
+      runtimeCheckpoint,
+      residentCheckpoint,
       loadedContextLength,
       isLoaded,
       effectiveModel,

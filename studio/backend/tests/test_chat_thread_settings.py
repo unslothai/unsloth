@@ -40,6 +40,9 @@ SETTINGS = {
     "ragAutoInject": "on",
     "ragAutoInjectMinScore": 0.42,
     "reasoningEffort": "high",
+    "temperature": 0.7,
+    "temperatureEdited": True,
+    "topPEdited": False,
 }
 
 

@@ -38,6 +38,8 @@ NO_TORCH_TRUTHY: Tuple[str, ...] = ("1", "true", "yes", "on")
 
 # Outlives the manifest (dropped before every pass), so an interrupted GGUF-only install is not stale.
 NO_TORCH_MARKER = ".unsloth-no-torch"
+# UNSLOTH_FORCE_ROCM_TORCH=1 remembered until =0; outside the manifest, which every pass drops.
+ROCM_TORCH_MARKER = ".unsloth-rocm-torch-requested"
 
 # Fingerprinted into the manifest, relative to studio/backend/requirements/.
 TRACKED_REQUIREMENT_FILES: Tuple[str, ...] = (
@@ -821,6 +823,25 @@ def recorded_no_torch(root: Optional[Path] = None) -> Optional[bool]:
     return None
 
 
+def set_rocm_torch_marker(requested: bool, root: Optional[Path] = None) -> None:
+    """Never raises."""
+    path = (root or venv_root()) / ROCM_TORCH_MARKER
+    try:
+        if requested:
+            path.write_text("", encoding = "utf-8")
+        else:
+            path.unlink(missing_ok = True)
+    except OSError:
+        pass
+
+
+def recorded_rocm_torch_requested(root: Optional[Path] = None) -> bool:
+    try:
+        return ((root or venv_root()) / ROCM_TORCH_MARKER).is_file()
+    except OSError:
+        return False
+
+
 def recorded_torch_flavor(root: Optional[Path] = None) -> Optional[str]:
     """Torch flavor, or None when unknown: never read None as cpu, or repairs clobber deliberate
     builds; no marker, as the manifest drops each pass; setup-exported runs never reach this."""
@@ -896,6 +917,26 @@ def _version_satisfies(version: str, specifier: str) -> bool:
         return False
 
 
+# torchvision 0.26 dropped io.VideoReader, which datasets < 4.8.4 imports unguarded; the installer
+# swaps the datasets pin for this one under torchvision 0.26+, so boot checks must accept it.
+DATASETS_VIDEOREADER_SAFE_SPEC = "datasets==4.8.4"
+
+
+def torchvision_lacks_videoreader(version: Optional[str]) -> bool:
+    match = re.match(r"\s*(\d+)\.(\d+)", version or "")
+    return bool(match) and (int(match.group(1)), int(match.group(2))) >= (0, 26)
+
+
+def _torchvision_version(installed: Optional[Dict[str, str]]) -> Optional[str]:
+    if installed is not None:
+        return installed.get("torchvision")
+    try:
+        from importlib.metadata import version
+        return version("torchvision")
+    except Exception:
+        return None
+
+
 def missing_requirements(
     req_file: Optional[Path] = None, installed: Optional[Dict[str, str]] = None
 ) -> List[str]:
@@ -917,6 +958,10 @@ def missing_requirements(
         name, marker, specifier = parsed
         if not _marker_applies(marker):
             continue
+        if _canonical(name) == "datasets" and torchvision_lacks_videoreader(
+            _torchvision_version(installed)
+        ):
+            specifier = DATASETS_VIDEOREADER_SAFE_SPEC[len("datasets") :]
         if installed is not None:
             version = installed.get(_canonical(name))
             if version is None or not _version_satisfies(version, specifier):

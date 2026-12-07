@@ -46,7 +46,10 @@ def _store() -> Any:
                     "diffusion_minimax_h3_image_batch.py",
                     "diffusion_minimax_h3_image.py",
                     "diffusion_minimax_h3_image_speed.py",
+                    "diffusion_fp8_row_quant.py",
                     "video_minimax_h3_rowmod.py",
+                    "video_minimax_h3_attn.py",
+                    "video_minimax_h3_qknorm.py",
                 ),
             )
         )
@@ -76,7 +79,11 @@ def shape_key(width: Any, height: Any, steps: Any) -> str:
 
 def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> str:
     from .diffusion_batch_race import load_key
-    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}"
+    from .video_minimax_h3_qknorm import qk_rope_batched_enabled
+
+    # q/k norm + RoPE run per row (UNSLOTH_H3_QK_ROPE_BATCHED=0): another batched arm, its own verdict
+    rows = "" if qk_rope_batched_enabled() else "#qkrows"
+    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}"
 
 
 def lookup(state: Any, width: Any, height: Any, steps: Any, size: int) -> Optional[dict]:

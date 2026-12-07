@@ -1212,6 +1212,7 @@ def _download_gguf_variant(
                 protected_revisions = frozenset(
                     [state.published_commit, *(sha for _, sha in state.attempts)]
                 ),
+                published_revision = state.published_commit,
             )
         except Exception as e:
             print(
@@ -1475,6 +1476,11 @@ def _progress_class(heartbeat: str | None) -> type | None:
                 writer.add(int(n))
             return super().update(n)
 
+        def update_transfer(self, n):
+            # Parallel Range chunks arrive before they are written; keep the stall watchdog armed meanwhile.
+            if n and n > 0:
+                writer.add(int(n))
+
     return _Heartbeat
 
 
@@ -1512,6 +1518,9 @@ def main() -> None:
     hf_token = os.environ.get("HF_TOKEN") or None
     _lift_http_ceiling_on_modelscope()
     _install_speed_limit()
+    if args.transport == "http":
+        from hub.utils import parallel_http
+        parallel_http.install()
 
     if args.transport == "xet" and os.environ.get("UNSLOTH_HF_XET_FORCE_STALL") == "1":
         _force_stall_for_tests(args.repo_id, "dataset" if args.dataset else "model")

@@ -5,6 +5,7 @@
 process group (tests/test_parallel_cp_compose_gloo.py trains the composed layouts on gloo ranks)."""
 
 import dataclasses
+import types
 
 import pytest
 import torch
@@ -289,6 +290,38 @@ def test_parallelize_after_a_load_refuses_any_layout_change(clean_env, first, se
         u.parallelize(**second)
 
 
+def test_parallelize_undoes_its_nccl_graph_register(clean_env):
+    """NCCL_GRAPH_REGISTER=0 written for a Ulysses layout is undone by a later non-Ulysses parallelize(); a user
+    value is never touched."""
+    import os
+
+    import unsloth as u
+    from unsloth import nccl_env
+    from unsloth.models import tp_env
+
+    clean_env.setattr(nccl_env, "_nccl_version", lambda: (2, 30, 7))
+    clean_env.delenv("NCCL_GRAPH_REGISTER", raising = False)
+    clean_env.setenv("WORLD_SIZE", "4")
+    tp_env._reset_env_layout()
+    try:
+        u.parallelize(cp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "0"
+        u.parallelize(cp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "0"
+        u.parallelize(cp = 2, cp_backend = "ring")
+        assert "NCCL_GRAPH_REGISTER" not in os.environ
+        u.parallelize(cp = 2)
+        u.parallelize(tp = 2)
+        assert "NCCL_GRAPH_REGISTER" not in os.environ
+        clean_env.setenv("NCCL_GRAPH_REGISTER", "1")
+        u.parallelize(cp = 2)
+        u.parallelize(tp = 2)
+        assert os.environ.get("NCCL_GRAPH_REGISTER") == "1"
+    finally:
+        os.environ.pop("NCCL_GRAPH_REGISTER", None)
+        tp_env._reset_env_layout()
+
+
 def test_parallelize_before_a_load_can_still_change_the_layout(clean_env):
     import unsloth as u
     from unsloth.models import tp_env
@@ -355,8 +388,11 @@ def test_interleaved1f1b_flag_translates_and_reads_into_the_layout(clean_env):
 
 def test_interleaved1f1b_is_refused_beside_another_axis():
     from unsloth import parallel_capabilities as caps
+
     caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b"), cells = False)
-    for other in (dict(dp = 2), dict(tp = 2)):
+    # DDP-style dp replicas compose (test_pp_env_interleaved1f1b_with_ddp_replicas_matches_one_process).
+    caps.check(_q(pp = 2, pp_schedule = "interleaved1f1b", dp = 2, fsdp2 = False), cells = False)
+    for other in (dict(dp = 2, fsdp2 = True), dict(tp = 2)):
         with pytest.raises(
             NotImplementedError, match = r"^Unsloth: pp x schedule: interleaved1f1b with"
         ):
@@ -576,6 +612,22 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
         caps.check(_q(**query))
     message = str(info.value)
     assert message.startswith(f"Unsloth: {axis}: ") and f"Instead: {instead}" in message, message
+
+
+def test_tp_with_a_tensor_parallel_vllm_engine_is_16bit_lora_only():
+    from unsloth import parallel_capabilities as caps
+
+    caps.check(_q(trainer = "grpo", tp = 2, vllm = True, vllm_tp = True), cells = False)
+    caps.check(_q(trainer = "grpo", tp = 2, dp = 2, vllm = True, vllm_tp = True), cells = False)
+    for refused in (
+        dict(mode = "qlora"),
+        dict(mode = "full"),
+        dict(vllm_tp = False),
+    ):
+        query = dict(trainer = "grpo", tp = 2, vllm = True, vllm_tp = True)
+        query.update(refused)
+        with pytest.raises(NotImplementedError, match = "pp / tp x vLLM"):
+            caps.check(_q(**query), cells = False)
 
 
 @pytest.mark.parametrize(
@@ -948,6 +1000,27 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
         caps.refuse_shard_unaware_optimizer(torch_muon, what)
     caps.check(_q(dp = 2, optim = "muon"))  # DDP holds whole matrices
     from unsloth.models import fsdp2_native
+
+    from unsloth.optimizers.muon import UnslothMuon
+
+    ours = UnslothMuon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
+    ours_8bit = UnslothMuon([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1, momentum_8bit = True)
+    caps.refuse_shard_unaware_optimizer(ours, "fsdp2")
+    caps.refuse_shard_unaware_optimizer("muon", "fsdp2")
+    fsdp2_native._refuse_bnb_optimizer_instance(ours)
+    for optimizer, what in (
+        (ours, "tp"),
+        ("muon", "tp"),
+        (ours_8bit, "fsdp2"),
+        ("muon_8bit", "fsdp2"),
+    ):
+        with pytest.raises(NotImplementedError, match = r"^Unsloth: fsdp2 / tp x optimizer: Muon "):
+            caps.refuse_shard_unaware_optimizer(optimizer, what)
+    marked = types.SimpleNamespace(
+        optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
+    )
+    assert caps._optimizer_name(marked) == "muon_8bit"
+    assert caps._optimizer_name(None, muon) != "muon"
 
     with pytest.raises(NotImplementedError, match = "Muon"):
         fsdp2_native._refuse_bnb_optimizer_instance(
@@ -1726,6 +1799,9 @@ def test_pp_env_refuses_sft_loss_types_the_pipeline_skips():
     import trl
     from unsloth.models import pp_env
 
+    if "loss_type" not in getattr(trl.SFTConfig, "__dataclass_fields__", {}):
+        # Unsloth drops loss_type with a warning there, so there is nothing to refuse.
+        pytest.skip("TRL < 0.23 has no SFTConfig.loss_type")
     layout = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
     dft = trl.SFTConfig(output_dir = "unused", report_to = "none", loss_type = "dft")
     with pytest.raises(NotImplementedError, match = "loss_type"):

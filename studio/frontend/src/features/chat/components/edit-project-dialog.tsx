@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -47,10 +47,12 @@ function ProjectWorkingFolder({
   project,
   disabled,
   onPendingChange,
+  chosenFolderOptions,
 }: {
   project: ProjectRecord;
   disabled: boolean;
   onPendingChange: (pending: boolean) => void;
+  chosenFolderOptions: ReactNode;
 }) {
   const [saved, setSaved] = useState(project);
   const seed = `${project.id}\n${project.workingFolder ?? ""}\n${project.workingFolderStatus ?? ""}`;
@@ -70,13 +72,44 @@ function ProjectWorkingFolder({
   }
 
   return (
-    <WorkingFolderPicker
-      value={folder.chosen ? folder.label : null}
-      detail={folder}
-      onChange={apply}
-      disabled={disabled}
-      onPendingChange={onPendingChange}
-    />
+    <div className="flex flex-col gap-2">
+      <WorkingFolderPicker
+        value={folder.chosen ? folder.label : null}
+        detail={folder}
+        onChange={apply}
+        disabled={disabled}
+        onPendingChange={onPendingChange}
+      />
+      {folder.chosen ? chosenFolderOptions : null}
+    </div>
+  );
+}
+
+function ProjectFolderSandbox({
+  checked,
+  onChange,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-1 px-1">
+      <label className="flex items-center gap-2 text-ui-13">
+        <Checkbox
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={(next) => onChange(next === true)}
+        />
+        Keep the sandbox on in this folder
+      </label>
+      <p className="text-ui-13 text-muted-foreground">
+        When Sandbox is High, Python and Terminal can change files only in this
+        folder and cannot read your other files. Builds that need folders
+        outside it may fail.
+      </p>
+    </div>
   );
 }
 
@@ -176,6 +209,9 @@ export function EditProjectDialog({
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
   const [mcpServerIds, setMcpServerIds] = useState(project?.mcpServerIds ?? null);
+  const [sandboxFolder, setSandboxFolder] = useState(
+    project?.sandboxWorkingFolder ?? false,
+  );
   const [busy, setBusy] = useState(false);
   const [folderBusy, setFolderBusy] = useState(false);
   const nameImeRef = useRef(newInputImeState());
@@ -195,6 +231,7 @@ export function EditProjectDialog({
     setName(project?.name ?? "");
     setInstructions(project?.instructions ?? "");
     setMcpServerIds(project?.mcpServerIds ?? null);
+    setSandboxFolder(project?.sandboxWorkingFolder ?? false);
     setBusy(false);
     setFolderBusy(false);
   }
@@ -215,7 +252,10 @@ export function EditProjectDialog({
       previousMcpServerIds === null ||
       mcpServerIds.length !== previousMcpServerIds.length ||
       mcpServerIds.some((id) => !previousMcpServerIds.includes(id)));
-  const dirty = nameChanged || instructionsChanged || mcpChanged;
+  const sandboxChanged =
+    sandboxFolder !== (project.sandboxWorkingFolder ?? false);
+  const dirty =
+    nameChanged || instructionsChanged || mcpChanged || sandboxChanged;
 
   function close() {
     if (busy || folderBusy) return;
@@ -238,6 +278,11 @@ export function EditProjectDialog({
       if (mcpChanged) {
         await updateStoredChatProject(target.id, { mcpServerIds });
         void refreshContextUsage({ invalidate: true });
+      }
+      if (sandboxChanged) {
+        await updateStoredChatProject(target.id, {
+          sandboxWorkingFolder: sandboxFolder,
+        });
       }
       onOpenChange(false);
     } catch (err) {
@@ -349,6 +394,13 @@ export function EditProjectDialog({
           project={project}
           disabled={busy}
           onPendingChange={setFolderBusy}
+          chosenFolderOptions={
+            <ProjectFolderSandbox
+              checked={sandboxFolder}
+              onChange={setSandboxFolder}
+              disabled={busy || folderBusy}
+            />
+          }
         />
         {/* The Sources tab's own manager, so a folder linked here is linked there. */}
         <div className="flex flex-col gap-1.5">

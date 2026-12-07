@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 
-import ast, logging, os
+import ast, functools, logging, os
 import pytest
 import torch
 from real_accelerator import has_real_cuda
@@ -13,10 +13,12 @@ from transformers import Qwen3Config, Qwen3ForCausalLM
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 GC_KWARGS = os.path.join(HERE, "unsloth", "_gc_kwargs.py")  # _skip_aware_flag
+DEQUANT_CACHE = os.path.join(HERE, "unsloth", "kernels", "dequant_cache.py")  # vllm_engine_loaded
 NAMES = (
     "_skip_aware_flag",
     "skip_checkpointing",
     "_gc_keep_layers_env",
+    "_gc_keep_max_bytes",
     "_AutoCheckpointSkip",
     "usable_cuda_bytes",
     "_size_auto_checkpoint_skip_for_trainer",
@@ -31,6 +33,30 @@ NAMES = (
 )
 
 
+@functools.cache
+def _vllm_engine_loaded():
+    """dequant_cache.vllm_engine_loaded, loaded from its file (no unsloth import)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_test_gc_skip_dequant_cache", DEQUANT_CACHE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.vllm_engine_loaded
+
+
+def _vllm_case(monkeypatch, case):
+    """vllm_imported: the module only (unsloth probes it at import); vllm_engine: an in-process engine's world."""
+    import sys
+
+    for name in ("vllm", "vllm.distributed.parallel_state"):
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    if case in ("vllm_imported", "vllm_engine"):
+        monkeypatch.setitem(sys.modules, "vllm", type(sys)("vllm"))
+        state = type(sys)("vllm.distributed.parallel_state")
+        state._WORLD = object() if case == "vllm_engine" else None
+        monkeypatch.setitem(sys.modules, "vllm.distributed.parallel_state", state)
+
+
 def _load():
     src = open(UTILS, encoding = "utf-8").read() + "\n" + open(GC_KWARGS, encoding = "utf-8").read()
     ns = {
@@ -41,6 +67,7 @@ def _load():
         "_MULTI_FORWARD_TRAINERS": ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer"),
         "logger": logging.getLogger("test_gc_skip_auto"),
         "find_decoder_layers": lambda m: list(_base(m).model.layers),
+        "_vllm_engine_loaded": _vllm_engine_loaded(),
     }
     found = set()
     for n in ast.parse(src).body:
@@ -740,25 +767,22 @@ def test_unset_env_stays_off_where_the_default_does_not_apply(monkeypatch):
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("case", ["clean", "world", "local_world", "vllm", "standby", "no_cuda"])
+@pytest.mark.parametrize(
+    "case", ["clean", "world", "local_world", "vllm_imported", "vllm_engine", "standby", "no_cuda"]
+)
 def test_default_applies_to_one_process_on_one_cuda_gpu_without_vllm(monkeypatch, case):
-    import sys
-
     ns, found = _load()
     monkeypatch.setattr(torch.cuda, "is_available", lambda: case != "no_cuda")
     for key in ("WORLD_SIZE", "LOCAL_WORLD_SIZE", "UNSLOTH_VLLM_STANDBY"):
         monkeypatch.delenv(key, raising = False)
-    if case == "vllm":
-        monkeypatch.setitem(sys.modules, "vllm", type(sys)("vllm"))
-    else:
-        monkeypatch.delitem(sys.modules, "vllm", raising = False)
+    _vllm_case(monkeypatch, case)
     if case == "world":
         monkeypatch.setenv("WORLD_SIZE", "2")
     if case == "local_world":
         monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
     if case == "standby":
         monkeypatch.setenv("UNSLOTH_VLLM_STANDBY", "1")
-    assert ns["_default_checkpoint_skip_allowed"]() == (case == "clean")
+    assert ns["_default_checkpoint_skip_allowed"]() == (case in ("clean", "vllm_imported"))
 
 
 def test_auto_resizes_for_each_batch_shape(monkeypatch):
@@ -1021,24 +1045,22 @@ def test_trainer_torch_compile_keeps_the_fixed_plan(monkeypatch):
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("case", ["torchrun", "torchrun_off", "vllm"])
+@pytest.mark.parametrize("case", ["torchrun", "torchrun_off", "vllm_imported", "vllm_engine"])
 def test_default_applies_under_torchrun_when_planning_checks_ddp(monkeypatch, case):
     """distributed_ok: torchrun keeps the default (plain DDP is checked at planning); UNSLOTH_GC_KEEP_LAYERS_DDP = 0
-    keeps distributed launches fully checkpointed, and vLLM still turns it off."""
-    import sys
-
+    keeps distributed launches fully checkpointed, and a vLLM engine (not vllm merely imported) still turns it off."""
     ns, found = _load()
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.delenv("UNSLOTH_VLLM_STANDBY", raising = False)
     monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS_DDP", raising = False)
-    monkeypatch.delitem(sys.modules, "vllm", raising = False)
     monkeypatch.setenv("WORLD_SIZE", "2")
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
     if case == "torchrun_off":
         monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS_DDP", "0")
-    if case == "vllm":
-        monkeypatch.setitem(sys.modules, "vllm", type(sys)("vllm"))
-    assert ns["_default_checkpoint_skip_allowed"](distributed_ok = True) == (case == "torchrun")
+    _vllm_case(monkeypatch, case)
+    assert ns["_default_checkpoint_skip_allowed"](distributed_ok = True) == (
+        case in ("torchrun", "vllm_imported")
+    )
     assert (
         ns["_default_checkpoint_skip_allowed"]() is False
     )  # one-process callers keep the old answer
@@ -1415,4 +1437,137 @@ def test_auto_fits_to_a_peak_inside_the_margin_of_the_fraction_cap(monkeypatch):
     _backward(model)
     model(torch.zeros(1, 16, 4))
     assert planner.planned < planned, (planner.planned, planned)
+    monkeypatch.undo()
+
+
+def _planned(
+    monkeypatch,
+    ns,
+    usable,
+    costs,
+    rows = 16,
+    target_batch = None,
+):
+    memory = _fake_cuda(monkeypatch, ns, usable = usable)
+    model = _FakeModel(costs, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    if target_batch is not None:
+        planner.target_batch = target_batch
+    _fake_step(model, rows = rows)
+    model(torch.zeros(1, rows, 4))
+    return model, planner
+
+
+@pytest.mark.parametrize(
+    "cap, kept_long, kept_short",
+    [(None, 2, 8), ("0.25", 1, 4), ("0.0625", 0, 1), ("0", 0, 0), ("100", 2, 8)],
+)
+def test_keep_max_gb_caps_the_auto_budget(monkeypatch, cap, kept_long, kept_short):
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_MAX_GB", raising = False)
+    if cap is not None:
+        monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap)
+    model, planner = _planned(monkeypatch, ns, 4 * gib + (1 << 20), [gib // 16] * 8, target_batch = 4)
+    assert len(planner.kept) == kept_long, planner.kept
+    assert planner.sizing is not None and planner.count_for(1, 16) == kept_short
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == kept_short, planner.kept
+    monkeypatch.undo()
+
+
+def test_keep_max_gb_percent_is_a_share_of_the_card(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    props = type("Props", (), {"total_memory": 16 * gib})()
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", "1.5625%")  # 0.25 GiB of 16 GiB
+    model, planner = _planned(monkeypatch, ns, 10 * gib, [gib // 16] * 8)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
+    assert ns["_gc_keep_max_bytes"]() == gib // 4
+    planner.remove()
+    planner.unmark()
+    model, planner = _planned(monkeypatch, ns, 10 * gib, [gib // 16] * 8)
+    assert len(planner.kept) == 4, planner.kept
+    monkeypatch.undo()
+
+
+def test_keep_max_gb_invalid_value_is_ignored(monkeypatch, caplog):
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", "lots")
+    with caplog.at_level(logging.WARNING):
+        model, planner = _planned(monkeypatch, ns, 10 * gib, [gib // 16] * 8)
+    assert len(planner.kept) == 8
+    assert "UNSLOTH_GC_KEEP_MAX_GB" in caplog.text
+    monkeypatch.undo()
+
+
+def test_keep_max_gb_leaves_explicit_counts_alone(monkeypatch):
+    ns, found = _load()
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", "0")
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "3")
+    model = _model(layers = 6)
+    assert len(ns["skip_checkpointing"](model, 0)) == 3
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("cap", [None, "0.25"])
+def test_default_plan_prints_its_decision_once(monkeypatch, capsys, cap):
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS", raising = False)
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_MAX_GB", raising = False)
+    if cap is not None:
+        monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap)
+    ns["_default_checkpoint_skip_allowed"] = lambda **kwargs: True
+    memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
+    model = _FakeModel([gib // 16] * 8, memory)
+    ns["skip_checkpointing"](model, 0)
+    planner = model._unsloth_auto_skip
+    assert planner.quiet
+    for _ in range(3):
+        _fake_step(model, rows = 16)
+        model(torch.zeros(1, 16, 4))
+    lines = [l for l in capsys.readouterr().out.splitlines() if "decoder layers" in l]
+    assert len(lines) == 1, lines
+    line = lines[0]
+    kept = 8 if cap is None else 4
+    assert f"keeps {kept} of 8" in line and "GB budget" in line, line
+    assert "UNSLOTH_GC_KEEP_MAX_GB" in line and "UNSLOTH_GC_KEEP_LAYERS = 0" in line, line
+    assert ("capped by UNSLOTH_GC_KEEP_MAX_GB" in line) == (cap is not None), line
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("other_gib", [0, 3, 6])
+def test_auto_plan_leaves_room_for_other_processes_on_a_shared_card(monkeypatch, other_gib):
+    ns, found = _load()
+    gib = 1 << 30
+    total = 12 * gib
+    memory = _fake_cuda(monkeypatch, ns, usable = 0)
+    del ns["usable_cuda_bytes"]
+    exec(
+        "def usable_cuda_bytes(device):\n"
+        "    free, total = torch.cuda.mem_get_info(device)\n"
+        "    return max(0, int(free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)))\n",
+        ns,
+    )
+    real_usable = ns["usable_cuda_bytes"]
+    _fake_card(monkeypatch, total, [0], other = other_gib * gib)
+    monkeypatch.setattr(
+        torch.cuda,
+        "mem_get_info",
+        lambda device = None: (total - other_gib * gib - memory["allocated"], total),
+    )
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: memory["allocated"])
+    model = _FakeModel([gib // 4] * 16, memory)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    step = 16 * (gib // 4)
+    kept_bytes = len(planner.kept) * (gib // 4)
+    margin = planner.sizing["margin"] if planner.sizing else gib
+    assert step + kept_bytes + margin <= total - other_gib * gib, (len(planner.kept), other_gib)
     monkeypatch.undo()

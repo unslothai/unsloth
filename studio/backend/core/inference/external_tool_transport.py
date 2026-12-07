@@ -12,8 +12,16 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-from core.inference.cloud_compaction import fit_steps as _fit_steps, stream_with_overflow_retry
-from core.inference.external_provider import ExternalProviderClient, _is_kimi_k3
+from core.inference.cloud_compaction import (
+    fit_steps as _fit_steps,
+    sse_line_refuses_tools,
+    stream_with_overflow_retry,
+)
+from core.inference.external_provider import (
+    CONTINUATION_FLAG_PROVIDERS,
+    ExternalProviderClient,
+    _is_kimi_k3,
+)
 
 
 # The cancel paths only set a threading.Event, so poll it (same interval as the Codex client).
@@ -52,9 +60,12 @@ class OAICompatTransport:
         ]
         | None = None,
         overflow_refitter: Callable[..., Any] | None = None,
+        tools_refused_refitter: Callable[..., Any] | None = None,
         first_turn_overrides: dict[str, Any] | None = None,
         reply_limit: Callable[[list[dict[str, Any]], list[dict[str, Any]] | None], int]
         | None = None,
+        native_tool_format: Any = None,
+        thought_closers_for: Callable[[dict[str, Any]], tuple[str, ...]] | None = None,
         **request_kwargs: Any,
     ) -> None:
         """message_fitter: coroutine or async generator yielding progress lines, then (messages,
@@ -66,9 +77,14 @@ class OAICompatTransport:
         self._continue_final_message = continue_final_message
         self._message_fitter = message_fitter
         self._overflow_refitter = overflow_refitter
+        # Same shape as overflow_refitter: refits for a resend without tools when the server refuses them.
+        self._tools_refused_refitter = tools_refused_refitter
+        self._tools_withdrawn = False
         self._first_turn_overrides = dict(first_turn_overrides or {})
         self._reply_limit = reply_limit
         self._request_kwargs = request_kwargs
+        self.native_tool_format = native_tool_format
+        self._thought_closers_for = thought_closers_for
         # Anthropic can leave a hosted call pending beside a client call; its continuation accepts only tool results.
         self.tool_result_only_continuation = client.provider_type == "anthropic"
         self._initial_message_count: int | None = None
@@ -90,6 +106,8 @@ class OAICompatTransport:
         tool_choice: Any,
         cancel_event: threading.Event,
     ) -> AsyncIterator[str]:
+        if self._tools_withdrawn:
+            tools, tool_choice = None, None
         if tools:
             self._last_tools = tools
         elif self.tool_result_only_continuation and self._last_tools:
@@ -147,13 +165,27 @@ class OAICompatTransport:
             request_kwargs["max_tokens"] = self._reply_limit(messages, tools)
         self.sent_messages = messages
 
-        def _send(messages: list[dict[str, Any]], request_kwargs: dict[str, Any]):
+        def _send(
+            messages: list[dict[str, Any]],
+            request_kwargs: dict[str, Any],
+            tools = tools,
+            tool_choice = tool_choice,
+        ):
             # Re-derived per turn: a last tool/user message must not resume an assistant turn.
             continue_final_message = bool(self._continue_final_message) and bool(
                 messages
                 and isinstance(messages[-1], dict)
                 and messages[-1].get("role") == "assistant"
             )
+            self.prefilled_thought_closers = ()
+            if self._thought_closers_for is not None and not (
+                continue_final_message and self._client.provider_type in CONTINUATION_FLAG_PROVIDERS
+            ):
+
+                def on_prompt(body):
+                    self.prefilled_thought_closers = self._thought_closers_for(body)
+
+                request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
             return self._client.stream_chat_completion(
                 messages = messages,
                 model = self._model,
@@ -163,9 +195,9 @@ class OAICompatTransport:
                 **request_kwargs,
             )
 
-        async def _recover():
+        async def _recover(send_tools = tools, send_choice = tool_choice):
             fit = None
-            async for step in _fit_steps(self._overflow_refitter(unfitted, tools)):
+            async for step in _fit_steps(self._overflow_refitter(unfitted, send_tools)):
                 if not isinstance(step, str):
                     fit = step
             if fit is None or fit[0] is None:
@@ -175,23 +207,65 @@ class OAICompatTransport:
                 refit_messages = self.before_send(refit_messages)
             if self._reply_limit is not None:
                 # The refit sizes the reply from the request's window, not the smaller one served.
-                max_tokens = self._reply_limit(refit_messages, tools)
+                max_tokens = self._reply_limit(refit_messages, send_tools)
             self.sent_messages = refit_messages
 
             async def _resend():
                 if truncation_line:
                     yield truncation_line
                 async for line in _send(
-                    refit_messages, {**request_kwargs, "max_tokens": max_tokens}
+                    refit_messages,
+                    {**request_kwargs, "max_tokens": max_tokens},
+                    tools = send_tools,
+                    tool_choice = send_choice,
                 ):
                     yield line
 
             return _resend
 
-        if self._overflow_refitter is not None:
-            upstream = stream_with_overflow_retry(lambda: _send(messages, request_kwargs), _recover)
+        async def _withdraw_tools():
+            fit = None
+            async for step in _fit_steps(self._tools_refused_refitter(unfitted)):
+                if not isinstance(step, str):
+                    fit = step
+            if fit is None or fit[0] is None:
+                return None
+            self._tools_withdrawn = True
+            refit_messages, max_tokens, truncation_line = fit
+            if self.before_send is not None:
+                refit_messages = self.before_send(refit_messages)
+            if self._reply_limit is not None:
+                max_tokens = self._reply_limit(refit_messages, None)
+            self.sent_messages = refit_messages
+            resend_kwargs = {**request_kwargs, "max_tokens": max_tokens}
+
+            async def _resend():
+                if truncation_line:
+                    yield truncation_line
+
+                def first():
+                    return _send(refit_messages, resend_kwargs, tools = None, tool_choice = None)
+
+                # A server smaller than the estimate can still refuse the tool-free prompt as too long.
+                resent = (
+                    stream_with_overflow_retry(first, lambda: _recover(None, None))
+                    if self._overflow_refitter is not None
+                    else first()
+                )
+                async for line in resent:
+                    yield line
+
+            return _resend
+
+        def _start():
+            if self._overflow_refitter is not None:
+                return stream_with_overflow_retry(lambda: _send(messages, request_kwargs), _recover)
+            return _send(messages, request_kwargs)
+
+        if tools and self._tools_refused_refitter is not None:
+            upstream = stream_with_overflow_retry(_start, _withdraw_tools, sse_line_refuses_tools)
         else:
-            upstream = _send(messages, request_kwargs)
+            upstream = _start()
         try:
             async for line in upstream:
                 yield line
