@@ -31851,7 +31851,7 @@ class LlamaCppBackend:
                                 )
 
                     _qwen4_ctx_policy = False
-                    # Nothing enumerated (same test as the "could not enumerate any GPU" warning): the
+                    # Nothing enumerated (same test as the empty-probe warning): the
                     # GTT of an APU reads as VRAM to --fit, so an unsized native window lands in host RAM.
                     _blind_plan_host_ctx = bool(
                         not gpus
