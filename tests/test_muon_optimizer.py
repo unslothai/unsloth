@@ -164,22 +164,23 @@ def test_expert_stack_split_across_stacks(monkeypatch):
     )
 
 
-def test_cpu_defaults_to_float32_newton_schulz():
+def test_cpu_defaults_to_float32_newton_schulz(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS", raising = False)
     params = _params(torch.float32, [(32, 16)] * 3)
     opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02)
     _set_grads(params, 0)
     seen = []
-    original = M.zeropower_via_newtonschulz
+    original = M._orthogonalize_owned
 
-    def spy(X, *args):
+    def spy(holder, *args):
         seen.append(args[3])
-        return original(X, *args)
+        return original(holder, *args)
 
-    M.zeropower_via_newtonschulz = spy
+    M._orthogonalize_owned = spy
     try:
         opt.step()
     finally:
-        M.zeropower_via_newtonschulz = original
+        M._orthogonalize_owned = original
     assert seen == [torch.float32]
 
 
@@ -677,3 +678,38 @@ def test_checkpoint_saved_before_norm_routing_still_loads():
         p.grad = torch.randn_like(p)
     opt.step()
     assert "exp_avg" in opt.state[new.norm.weight]
+
+
+def test_owned_newton_schulz_matches_and_public_call_leaves_input():
+    # The step hands its scratch stack over (normalized in place); the public function must not touch its input.
+    torch.manual_seed(0)
+    for X, dtype in (
+        (torch.randn(4, 24, 40), torch.float32),
+        (torch.randn(4, 40, 24), torch.float16),
+        (torch.randn(3, 24, 40).bfloat16(), torch.bfloat16),
+        (torch.randn(1, 24, 40), torch.float32),
+    ):
+        before = X.clone()
+        ref = M.zeropower_via_newtonschulz(X, COEFFS, 5, 1e-7, dtype = dtype)
+        assert torch.equal(X, before)
+        holder = [X.clone()]
+        owned = M._orthogonalize_owned(holder, COEFFS, 5, 1e-7, dtype, False)
+        assert holder == []
+        assert torch.equal(owned, ref)
+
+
+def test_stack_cap_is_small_on_gpus_with_few_sms(monkeypatch):
+    import types
+
+    for sms, want in ((58, 8 << 20), (108, 128 << 20), (188, 128 << 20)):
+        monkeypatch.setattr(M, "_STACK_BYTES", {})
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda device, sms = sms: types.SimpleNamespace(multi_processor_count = sms),
+        )
+        assert M._stack_bytes(torch.device("cuda", 0)) == want, sms
+    monkeypatch.setattr(M, "_STACK_BYTES", {})
+    assert M._stack_bytes(torch.device("cpu")) == M._MAX_STACK_BYTES
+    monkeypatch.setattr(M, "_MAX_STACK_BYTES", 1 << 20)
+    assert M._stack_bytes(torch.device("cpu")) == 1 << 20

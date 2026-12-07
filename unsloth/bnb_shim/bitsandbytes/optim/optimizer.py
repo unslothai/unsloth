@@ -134,11 +134,22 @@ def _modes_active():
                 return True
         except Exception:
             return True
+    try:
+        # vmap / grad / functionalize: wrapped tensors have no real data_ptr, so no raw-pointer launch
+        level = getattr(getattr(torch._C, "_functorch", None), "maybe_current_level", None)
+        if level is not None and level() is not None:
+            return True
+        if torch.jit.is_tracing():
+            return True
+    except Exception:
+        return True
     length = getattr(torch._C, "_len_torch_function_stack", None)
     at = getattr(torch._C, "_get_function_stack_at", None)
     try:
         n = length() if length is not None else 0
-        if n and at is None:
+        if not n:
+            return False
+        if at is None:
             return True
         from torch.utils._device import DeviceContext
 

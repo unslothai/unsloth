@@ -19,6 +19,10 @@ PREFETCH_DEPTH_ENV = "UNSLOTH_DIFFUSION_PREFETCH_DEPTH"
 CROSS_FORWARD_ENV = "UNSLOTH_DIFFUSION_PREFETCH_CROSS_FORWARD"
 # "0": pins always count on top of the host copies they replace
 PIN_REPLACES_HOST_ENV = "UNSLOTH_DIFFUSION_PIN_REPLACES_HOST"
+# "0": a streamed list's first forward records its order instead of prefetching in list order
+SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
+# "0": a block_level streamed module's first forward records its order instead of prefetching in block order
+SEED_GROUP_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_GROUP_ORDER"
 # Groups carried while the last streamed block still runs (see GroupPrefetcher._carry).
 TAIL_CARRY_GROUPS = 1
 DEFAULT_PREFETCH_DEPTH = 2
@@ -59,6 +63,24 @@ def cross_forward_enabled() -> bool:
 
 def pin_replaces_host_enabled() -> bool:
     return (os.environ.get(PIN_REPLACES_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def seed_list_order_enabled() -> bool:
+    return (os.environ.get(SEED_LIST_ORDER_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def seed_group_order_enabled() -> bool:
+    return (os.environ.get(SEED_GROUP_ORDER_ENV) or "").strip().lower() not in (
         "0",
         "off",
         "false",
@@ -986,6 +1008,12 @@ class GroupPrefetcher:
         self.on_order = bool(self.order)
         self.pending = True
         self.capturing = False
+        if self.__dict__.pop("seeded", False):
+            # groups made resident since the order was seeded never reach ``onload``: the recorded order skips them
+            self.order = [
+                gid for gid in self.order if gid in self.by_id and self.owns(self.by_id[gid])
+            ]
+            self.on_order = bool(self.order)
         if capturing:
             self.capturing = True
             self.stream.wait_stream(self._compute())
@@ -1166,6 +1194,36 @@ def _tensor_holder(tensors: list) -> Any:
     return _Holder()
 
 
+def seeded_group_order(
+    module: Any,
+    groups: list,
+    top: Any = None,
+) -> list:
+    """Group ids in run order when the groups other than ``top`` are, in order, one each of the members of
+    ``module``'s only block list (diffusers ``block_level``): ``top`` first, then the blocks. Anything else (leaf_level
+    groups, several block lists, a group spanning blocks or outside the list): [], the first forward records it."""
+    import torch
+
+    lists = [
+        c for c in module.children() if isinstance(c, (torch.nn.ModuleList, torch.nn.Sequential))
+    ]
+    if len(lists) != 1 or not len(lists[0]):
+        return []
+    index = {id(block): i for i, block in enumerate(lists[0])}
+    rest = [g for g in groups if g is not top]
+    if top is not None and (not groups or groups[0] is not top):
+        return []
+    last = -1
+    for group in rest:
+        members = list(getattr(group, "modules", None) or ())
+        at = index.get(id(members[0])) if len(members) == 1 else None
+        if at is None or at <= last:
+            return []
+        last = at
+    order = [id(g) for g in rest]
+    return [id(top)] + order if top is not None else order
+
+
 def install_group_prefetch(
     module: Any,
     device: Any,
@@ -1230,6 +1288,10 @@ def install_group_prefetch(
             groups = [top] + groups
         pf = GroupPrefetcher(module, groups, device, prefetch_depth() if depth is None else depth)
         pf.fence_first = top is None
+        if seed_group_order_enabled():
+            # block_level runs the top group, then the list in order: prefetch from the first forward
+            pf.order = seeded_group_order(module, groups, top)
+            pf.seeded = bool(pf.order)
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
 
         def _eager(fn: Any) -> Any:
@@ -1343,6 +1405,8 @@ def capture_refusal(module: Any) -> Optional[str]:
     pf = module_prefetcher(module)
     if pf is None:
         return "block streaming without the event-fenced prefetch (its stream waits are host synchronizations)"
+    if getattr(module, "_unsloth_small_host_mapped", False):
+        return "the small-host route casts this memory-mapped denoiser per call (graph replay produced NaN on a T4)"
     try:
         from .diffusion_memory import _offload_groups
         for group in _offload_groups(module):
@@ -1565,8 +1629,8 @@ def spread_stream_indices(
 
 class PrefetchedListStreamer:
     """Streams ``blocks[resident:]`` (or as many members spread among the resident ones) via pinned slabs and
-    event-fenced copies ``depth`` members ahead, from the second forward on (the first records the order); a forward
-    that raises still releases its queued copies."""
+    event-fenced copies ``depth`` members ahead, in list order from the first forward (``SEED_LIST_ORDER_ENV`` = 0:
+    from the second, the first records the order); a forward that raises still releases its queued copies."""
 
     def __init__(self) -> None:
         self.handles: list = []
@@ -1826,6 +1890,9 @@ def stream_module_list(
             block.to(onload)
         pf = GroupPrefetcher(owner, streamer.groups, onload, depth)
         pf.fence_first = True
+        if seed_list_order_enabled():
+            # a forward leaving list order stops prefetching (``onload``); ``end`` records the order that ran
+            pf.order = [id(g) for g in streamer.groups]
         disable = getattr(getattr(torch, "compiler", None), "disable", None)
 
         def _eager(fn: Any) -> Any:

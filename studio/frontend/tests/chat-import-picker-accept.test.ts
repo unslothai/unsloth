@@ -11,7 +11,7 @@ const ACCEPT = /export const CHAT_IMPORT_ACCEPT = "([^"]+)";/.exec(RUNNER)?.[1] 
 test("every chat import picker offers the same file types", () => {
   assert.match(RUNNER, /input\.accept = CHAT_IMPORT_ACCEPT;/);
   // A literal list here went stale once: the Projects page hid Markdown exports.
-  for (const page of ["features/chat/projects-page.tsx", "features/settings/tabs/data-tab.tsx"]) {
+  for (const page of ["features/chat/projects-page.tsx", "features/settings/tabs/import-export-tab.tsx"]) {
     const accepts = [...readSrc(page).matchAll(/\baccept=(\{[^}]*\}|"[^"]*")/g)].map((match) => match[1]);
     assert.deepEqual(accepts, ["{CHAT_IMPORT_ACCEPT}"], page);
   }

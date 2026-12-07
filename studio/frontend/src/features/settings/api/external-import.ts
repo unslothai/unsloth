@@ -4,7 +4,12 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-export const EXTERNAL_IMPORT_SOURCES = ["cursor", "claude", "codex"] as const;
+export const EXTERNAL_IMPORT_SOURCES = [
+  "cursor",
+  "claude",
+  "codex",
+  "opencode",
+] as const;
 
 export type ExternalImportSource = (typeof EXTERNAL_IMPORT_SOURCES)[number];
 
@@ -12,7 +17,10 @@ export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   cursor: "Cursor",
   claude: "Claude Code",
   codex: "Codex",
+  opencode: "OpenCode",
 };
+
+export type UnslothInstall = { path: string; chats: number };
 
 export type ExternalImportStatus = {
   available: boolean;
@@ -39,17 +47,91 @@ export function loadExternalImportStatus(
   return request(`/api/import/${source}/status`);
 }
 
-export async function importExternalChats(
-  source: ExternalImportSource,
-): Promise<ExternalImportResult> {
-  const result = await request<{
-    new_chats: number;
-    messages: number;
-    warnings: string[];
-  }>(`/api/import/${source}`, { method: "POST" });
+type ImportResponse = { new_chats: number; messages: number; warnings: string[] };
+
+function toResult(result: ImportResponse): ExternalImportResult {
   return {
     newChats: result.new_chats,
     messages: result.messages,
     warnings: result.warnings,
   };
+}
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+/** `excluded` leaves those projects out now and on every later sync; omitted keeps the saved choice. */
+export async function importExternalChats(
+  source: ExternalImportSource,
+  excluded?: string[],
+): Promise<ExternalImportResult> {
+  return toResult(
+    await request<ImportResponse>(`/api/import/${source}`, {
+      method: "POST",
+      ...(excluded
+        ? { headers: JSON_HEADERS, body: JSON.stringify({ excluded }) }
+        : {}),
+    }),
+  );
+}
+
+/** A project the source would import; key "" is chats outside any project. */
+export type ExternalImportProject = { key: string; name: string; chats: number };
+
+export function loadExternalImportProjects(
+  source: ExternalImportSource,
+): Promise<ExternalImportProject[]> {
+  return request(`/api/import/${source}/projects`);
+}
+
+export type ExternalImportSourceState = {
+  lastImportedAt: number | null;
+  excluded: string[];
+  path: string | null;
+};
+
+export type ExternalImportOverview = {
+  autoSync: boolean;
+  intervalMinutes: number;
+  sources: Partial<Record<ExternalImportSource | "unsloth", ExternalImportSourceState>>;
+};
+
+export function loadExternalImportOverview(): Promise<ExternalImportOverview> {
+  return request("/api/import/overview");
+}
+
+export function saveExternalImportSettings(settings: {
+  autoSync: boolean;
+}): Promise<ExternalImportOverview> {
+  return request("/api/import/settings", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(settings),
+  });
+}
+
+export function saveExternalImportSelection(
+  source: ExternalImportSource,
+  excluded: string[],
+): Promise<ExternalImportSourceState> {
+  return request(`/api/import/${source}/selection`, {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ excluded }),
+  });
+}
+
+export function loadUnslothInstalls(): Promise<UnslothInstall[]> {
+  return request("/api/import/unsloth/candidates");
+}
+
+export async function importUnslothInstall(
+  path: string,
+): Promise<ExternalImportResult> {
+  return toResult(
+    await request<ImportResponse>("/api/import/unsloth", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ path }),
+    }),
+  );
 }

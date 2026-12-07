@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 NAMES = (
     "_training_reserve_bytes",
+    "_gguf_planner_view",
     "_auto_block_swap_indices",
     "install_block_swap",
     "auto_plan_depth",
@@ -145,12 +146,23 @@ class _Layers(list):
     pass
 
 
+class _Layer:
+    """A decoder layer: like nn.Module, `modules()` yields itself and its submodules (one GGUF base here)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.base = types.SimpleNamespace()
+
+    def modules(self):
+        return [self, self.base]
+
+
 class _Model:
     config = None
     max_seq_length = 2048
 
     def __init__(self, n = 8):
-        self.layers = _Layers(types.SimpleNamespace(name = f"L{i}") for i in range(n))
+        self.layers = _Layers(_Layer(f"L{i}") for i in range(n))
 
     def parameters(self):
         return []
@@ -456,3 +468,64 @@ def test_an_installed_swap_moves_merged_qat_masters_to_follow_it(monkeypatch):
     seen.clear()
     ns["install_block_swap"](_Model(), 0)
     assert seen == []
+
+
+def test_swapped_layers_drop_their_gguf_int8_codes():
+    # Swapped weights leave the GPU between uses, so their int8 codes must go; layers that stay keep theirs.
+    ns, state = _load(free = 10 * GIB)
+    model = _Model()
+    for layer in model.layers:
+        layer.base.__dict__.update(_unsloth_gguf_int8_ok = True, _unsloth_gguf_int8_codes = object())
+    ns["install_block_swap"](model, 2)
+    swapped = set(model._unsloth_block_swap.indices)
+    assert swapped and len(swapped) < len(model.layers)
+    for i, layer in enumerate(model.layers):
+        base = layer.base.__dict__
+        if i in swapped:
+            assert (
+                base["_unsloth_gguf_int8_ok"] is False and "_unsloth_gguf_int8_codes" not in base
+            ), i
+        else:
+            assert base["_unsloth_gguf_int8_ok"] is True and "_unsloth_gguf_int8_codes" in base, i
+
+
+def test_layer_devices_counts_layers_whose_gguf_blocks_are_in_host_ram():
+    import torch
+    from torch import nn
+
+    ns = {}
+    node = next(
+        n
+        for n in ast.parse(SRC).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_layer_devices"
+    )
+    exec(ast.get_source_segment(SRC, node), ns)
+    layer = nn.Module()
+    layer.q_proj = nn.Module()
+    layer.q_proj.weight_packed = nn.Parameter(
+        torch.zeros(2, 2, dtype = torch.uint8), requires_grad = False
+    )
+    # Blocks in host RAM next to their int8 codes: the layer belongs on cuda:1.
+    layer.q_proj.__dict__["_unsloth_gguf_packed_home"] = torch.device("cuda", 1)
+    assert ns["_layer_devices"]([layer]) == {torch.device("cuda", 1)}
+    plain = nn.Linear(2, 2)
+    assert ns["_layer_devices"]([plain]) == set()
+
+
+def test_failed_swap_sends_restored_gguf_blocks_back_to_host_ram(monkeypatch):
+    import pytest
+    from unsloth.models import gguf_packed as gp
+
+    ns, state = _load()
+    model = _Model(4)
+    restored = [object()]
+    offloaded = []
+    monkeypatch.setattr(gp, "_GGUF_OFFLOADED_LAYERS", [object()])
+    monkeypatch.setattr(
+        gp, "restore_offloaded_gguf_packed", lambda model, keep_host = False: restored
+    )
+    monkeypatch.setattr(gp, "offload_prepared_gguf_packed", lambda layers: offloaded.append(layers))
+    state.fail = 1
+    with pytest.raises(RuntimeError, match = "pinned allocation failed"):
+        ns["_attach_block_swap"](model, 2, 1)
+    assert offloaded == [restored]

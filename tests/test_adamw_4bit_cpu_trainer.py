@@ -32,13 +32,17 @@ model = torch.nn.Sequential(torch.nn.Linear(128, 128))
 d = tempfile.mkdtemp()
 fresh = UnslothTrainingArguments(output_dir = d, optim = "adamw_4bit_unsloth", report_to = "none")
 saved = fresh.to_dict()
-for how in ("build_training_args", "direct", "rebuilt", "parser", "renormalized"):
+for how in ("build_training_args", "direct", "rebuilt", "parser", "renormalized", "trl_sftconfig"):
     kw = dict(output_dir = d, optim = "adamw_4bit_unsloth", report_to = "none", learning_rate = 1e-3)
     try:
         if how == "build_training_args":
             args = build_training_args(UnslothTrainingArguments, **kw)
         elif how == "direct":
             args = UnslothTrainingArguments(**kw)
+        elif how == "trl_sftconfig":  # stock TRL SFTConfig, as CPU scripts write it
+            import trl
+
+            args = trl.SFTConfig(**kw)
         elif how == "rebuilt":  # arguments rebuilt from a saved config's optim / optim_args
             args = UnslothTrainingArguments(output_dir = d, optim = saved["optim"], optim_args = saved["optim_args"],
                                             report_to = "none", learning_rate = 1e-3)
@@ -89,7 +93,14 @@ def test_cpu_trainer_builds_the_4bit_adamw():
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-8000:]
     out = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
     assert out["backend_cpu"], out
-    for how in ("build_training_args", "direct", "rebuilt", "parser", "renormalized"):
+    for how in (
+        "build_training_args",
+        "direct",
+        "rebuilt",
+        "parser",
+        "renormalized",
+        "trl_sftconfig",
+    ):
         row = out[how]
         assert row.get("cls") == "AdamW4bitFromTrainer" and row["marked"] and row["moved"], (
             how,
