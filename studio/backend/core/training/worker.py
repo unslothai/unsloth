@@ -2817,7 +2817,7 @@ def _require_mlx_video_collation(*splits):
         raise ValueError(_MLX_ZOO_VIDEO_TOO_OLD)
 
 
-_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant"}
+_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant", "constant_with_warmup"}
 
 
 # Fallback mirroring unsloth_zoo._normalize_mlx_optimizer_name when mlx isn't importable.
@@ -6789,7 +6789,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     else:
         effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
-        steps_per_epoch = max(len_dataloader // gradient_accumulation_steps, 1)
+        steps_per_epoch = max(
+            len_dataloader // gradient_accumulation_steps
+            + int(len_dataloader % gradient_accumulation_steps > 0),
+            1,
+        )
         total_steps = steps_per_epoch * effective_epochs
 
     progress_callback = _create_embedding_progress_callback(

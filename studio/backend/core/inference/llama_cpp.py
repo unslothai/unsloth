@@ -48186,7 +48186,10 @@ class LlamaCppBackend:
                             and not _is_reprompt_repeat(_stripped, _last_reprompt_text)
                             # _stripped is what gets replayed; intent text may be a short tail.
                             and len(_stripped) < _REPROMPT_MAX_CHARS
-                            and _is_short_intent_without_action(_intent_text)
+                            # Promoted reasoning is a display fallback; the model did not ask the user.
+                            and _is_short_intent_without_action(
+                                _intent_text, shown = bool(_visible_answer)
+                            )
                             and not (_artifact_text and _has_answer_artifact(_artifact_text))
                         ):
                             _reprompt_count += 1
