@@ -8649,7 +8649,7 @@ def _delta_text(delta: dict[str, Any], in_think: bool) -> tuple[int, int, bool]:
     answer = _texts_len(delta.get("refusal"))
     content = delta.get("content")
     if isinstance(content, str):
-        # Responses, Anthropic and inline-think providers stream reasoning as <think> content.
+        # Responses and inline-think providers stream reasoning as <think> content.
         r, a, in_think = _split_think(content, in_think)
         reasoning += r
         answer += a

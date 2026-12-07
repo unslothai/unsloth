@@ -33835,8 +33835,7 @@ async def _proxy_to_external_provider(
                     stream = payload.stream,
                     **{**_provider_kwargs, **overrides},
                 )
-                # Managed FastFlowLM reports its own speeds or none at all; Anthropic's usage
-                # cannot separate thinking from the reply, so its speed is not measurable.
+                # Managed FastFlowLM reports its own speeds; Anthropic usage cannot split thinking from the reply.
                 if (
                     payload.stream
                     and managed is None

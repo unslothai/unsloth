@@ -137,7 +137,6 @@ def test_anthropic_cache_read_and_hidden_reasoning(clock):
     )
     t = chunks[-1]["timings"]
     assert t["cache_n"] == 10 and t["prompt_n"] == 20
-    # Reasoning never streamed, so it ran before the first delta and is left out of the rate.
     assert t["predicted_n"] == 20
     assert t["predicted_per_second"] == pytest.approx(5.0)
     # Time to first token spans the hidden reasoning, so it is not reported as prompt time.
