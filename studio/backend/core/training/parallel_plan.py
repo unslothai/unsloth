@@ -469,6 +469,10 @@ def _routed_expert_gb(config, four_bit: bool) -> Optional[float]:
 _GGUF_UNPACKED_TYPES = frozenset({0, 1, 30})
 _GGUF_BLOCK = re.compile(r"blk\.\d+\.")
 _GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
+# The block linears Studio's default LoRA targets (q / k / v / o, gate / up / down), dense or expert stacks.
+_GGUF_LORA_LINEAR = re.compile(
+    r"blk\.\d+\.(?:attn_(?:q|k|v|output)|ffn_(?:gate|up|down|gate_up)(?:_exps)?)\.weight$"
+)
 _GGUF_SIZES: dict = {}
 
 
@@ -563,7 +567,13 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
         return None
     if key in _GGUF_SIZES:
         return _GGUF_SIZES[key]
-    sizes: Optional[dict] = {"held_bytes": 0, "elements": 0, "is_moe": False}
+    sizes: Optional[dict] = {
+        "held_bytes": 0,
+        "elements": 0,
+        "is_moe": False,
+        "vocab": 0,
+        "lora_in_out": 0,  # sum of in + out over the block linears LoRA wraps (per expert on stacks)
+    }
     try:
         from gguf.constants import GGML_QUANT_SIZES
 
@@ -571,6 +581,7 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
 
         # Not gguf.GGUFReader: it decodes every tokenizer KV (~7 s on an 8B).
         tensors = {}
+        dims_of = {}
         for shard in shards:
             for raw_name, dims, ggml_type, _offset in _layout_of_local(
                 shard, _MAX_HEADER_BYTES
@@ -579,6 +590,7 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
                 for dim in dims:
                     elements *= int(dim)
                 block, type_size = GGML_QUANT_SIZES[ggml_type]
+                dims_of[raw_name.decode("utf-8", "replace")] = tuple(dims)
                 tensors[raw_name.decode("utf-8", "replace")] = (
                     elements,
                     elements // block * type_size,
@@ -603,6 +615,13 @@ def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
             sizes["held_bytes"] += n_bytes if packed else max(n_bytes, elements * 2)
             sizes["elements"] += elements
             sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(name))
+            if name == "token_embd.weight" and dims_of.get(name):
+                sizes["vocab"] = int(dims_of[name][-1])
+            elif _GGUF_LORA_LINEAR.match(name) and len(dims_of.get(name, ())) in (2, 3):
+                dims = dims_of[name]
+                sizes["lora_in_out"] += (int(dims[2]) if len(dims) == 3 else 1) * (
+                    int(dims[0]) + int(dims[1])
+                )
     except Exception:  # noqa: BLE001 -- unreadable header or unknown quant type: plan without a size
         sizes = None
     if sizes is not None and not sizes["elements"]:
@@ -616,9 +635,65 @@ def gguf_required_gb(gguf_file: str, batch_size: int, max_seq_length: int) -> Op
     return _gguf_facts(gguf_file, batch_size, max_seq_length)["required_gb"]
 
 
+def _zoo_training_reserve():
+    """(unsloth_zoo's estimate_training_reserve_bytes, its LoRA bytes per param rule), or None on a zoo without them.
+    The same estimate offload_layers = "auto" plans with, so a GGUF price and the planner agree."""
+    previous = os.environ.get("UNSLOTH_IS_PRESENT")
+    os.environ["UNSLOTH_IS_PRESENT"] = "1"
+    try:
+        from unsloth_zoo.block_swap import estimate_training_reserve_bytes
+        from unsloth_zoo.device_map_planner import _lora_training_bytes
+    except Exception:  # noqa: BLE001 -- no zoo, or one that predates them: the run stays unpriced
+        return None
+    finally:
+        if previous is None:
+            os.environ.pop("UNSLOTH_IS_PRESENT", None)
+        else:
+            os.environ["UNSLOTH_IS_PRESENT"] = previous
+    return estimate_training_reserve_bytes, _lora_training_bytes
+
+
+def _gguf_reserve_bytes(
+    gguf_file: str,
+    sizes: dict,
+    batch_size: int,
+    max_seq_length: int,
+    lora_rank: int = 16,
+):
+    """A LoRA step's reserve for this GGUF (activations, logits, adapter + adamw_8bit state), or None."""
+    zoo = _zoo_training_reserve()
+    if zoo is None:
+        return None
+    estimate, lora_bytes = zoo
+    from utils.models.gguf_metadata import _parse_gguf_arch_uints
+
+    dims = (
+        _parse_gguf_arch_uints(
+            gguf_file,
+            frozenset({"embedding_length", "attention.head_count", "attention.key_length"}),
+        )
+        or {}
+    )
+    hidden = dims.get("embedding_length")
+    if not hidden:
+        return None
+    config = types.SimpleNamespace(
+        hidden_size = hidden,
+        vocab_size = sizes.get("vocab") or 0,
+        num_attention_heads = dims.get("attention.head_count") or 0,
+        head_dim = dims.get("attention.key_length"),
+    )
+    extra = lora_bytes(lora_rank * sizes.get("lora_in_out", 0))
+    try:
+        # The GPU is not picked yet: price for sm80+ attention, the larger of the two.
+        return estimate(config, max_seq_length, batch_size, extra_bytes = extra, flash_attention = True)
+    except TypeError:  # a zoo before the sm80+ attention term
+        return estimate(config, max_seq_length, batch_size, extra_bytes = extra)
+
+
 def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
-    """Packed weights plus LoRA, activations and CUDA overhead as estimate_required_model_memory_gb's
-    config-less LoRA estimate charges them (a GGUF has no config.json)."""
+    """Packed weights plus a LoRA step's reserve (unsloth_zoo's estimate_training_reserve_bytes, as
+    offload_layers = "auto" plans) and CUDA overhead; required_gb None when either cannot be read."""
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},  # FSDP2 keeps packed blocks replicated, so no sharded figure
@@ -638,15 +713,13 @@ def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
     sizes = gguf_packed_sizes(gguf_file)
     if sizes is None:
         return facts
+    facts["is_moe"] = sizes["is_moe"]
+    reserve = _gguf_reserve_bytes(gguf_file, sizes, batch_size, max_seq_length)
+    if reserve is None:
+        return facts
     from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
 
-    gib = 1024**3
-    dense_gb = sizes["elements"] * 2 / gib
-    lora_gb = dense_gb * 0.04
-    act_gb = dense_gb * 0.15 * (batch_size / 4) * (max_seq_length / 2048)
-    required = sizes["held_bytes"] / gib + lora_gb + act_gb + CUDA_OVERHEAD_BYTES / gib
-    facts["required_gb"] = round(required, 2)
-    facts["is_moe"] = sizes["is_moe"]
+    facts["required_gb"] = round((sizes["held_bytes"] + reserve + CUDA_OVERHEAD_BYTES) / 1024**3, 2)
     return facts
 
 

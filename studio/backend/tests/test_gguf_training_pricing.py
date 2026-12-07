@@ -36,10 +36,74 @@ def _model(need, mode = "lora"):
     return {"required_gb": need, "per_gpu_gb": {1: need}, "mode": mode, "trainer": "sft"}
 
 
-@pytest.fixture
-def sized_gguf(monkeypatch):
-    sizes = {"held_bytes": 22 * GIB, "elements": 35 * 10**9, "is_moe": True}
+def _gguf(monkeypatch, sizes, hidden, heads, head_dim):
+    import utils.models.gguf_metadata as meta
     monkeypatch.setattr(pp, "gguf_packed_sizes", lambda path: sizes)
+    monkeypatch.setattr(
+        meta,
+        "_parse_gguf_arch_uints",
+        lambda path, wanted: {
+            "embedding_length": hidden,
+            "attention.head_count": heads,
+            "attention.key_length": head_dim,
+        },
+    )
+
+
+@pytest.fixture
+def zoo_reserve():
+    zoo = pp._zoo_training_reserve()
+    if zoo is None:
+        pytest.skip("unsloth_zoo with estimate_training_reserve_bytes is not installed")
+    return zoo
+
+
+@pytest.fixture
+def sized_gguf(monkeypatch, zoo_reserve):
+    sizes = {
+        "held_bytes": 22 * GIB,
+        "elements": 35 * 10**9,
+        "is_moe": True,
+        "vocab": 151936,
+        "lora_in_out": 48 * 40000,
+    }
+    _gguf(monkeypatch, sizes, hidden = 2048, heads = 32, head_dim = 128)
+
+
+# Qwen3-1.7B: hidden 2048, 16 heads x 128, intermediate 6144, 28 layers; Q4_K_M holds 1.43 GiB on the GPU.
+_QWEN3_1_7B = {
+    "held_bytes": int(1.43 * GIB),
+    "elements": 2_031_739_904,
+    "is_moe": False,
+    "vocab": 151936,
+    "lora_in_out": 28 * ((2048 + 2048) * 2 + (2048 + 1024) * 2 + (2048 + 6144) * 3),
+}
+
+
+def test_gguf_price_is_the_auto_planner_reserve(monkeypatch, zoo_reserve):
+    """One formula: the price is the packed weights, CUDA overhead and unsloth_zoo's training reserve, exactly
+    what offload_layers = "auto" keeps free (on sm80+, which the price assumes before a GPU is picked)."""
+    from types import SimpleNamespace
+
+    from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
+
+    _gguf(monkeypatch, _QWEN3_1_7B, hidden = 2048, heads = 16, head_dim = 128)
+    estimate, lora_bytes = zoo_reserve
+    config = SimpleNamespace(
+        hidden_size = 2048, vocab_size = 151936, num_attention_heads = 16, head_dim = 128
+    )
+    try:
+        reserve = estimate(
+            config,
+            2048,
+            4,
+            extra_bytes = lora_bytes(16 * _QWEN3_1_7B["lora_in_out"]),
+            flash_attention = True,
+        )
+    except TypeError:
+        reserve = estimate(config, 2048, 4, extra_bytes = lora_bytes(16 * _QWEN3_1_7B["lora_in_out"]))
+    expected = round((_QWEN3_1_7B["held_bytes"] + reserve + CUDA_OVERHEAD_BYTES) / GIB, 2)
+    assert pp.gguf_required_gb("/m/q.gguf", 4, 2048) == expected
 
 
 def test_gguf_required_gb_prices_the_packed_file(sized_gguf):
@@ -139,3 +203,43 @@ def test_plan_warning_for_a_full_finetune_does_not_offer_offload():
 
 def test_plan_does_not_warn_off_an_accelerator():
     assert pp.plan({"offload_layers": 0}, _host(device = "mps"), _model(99.0))["warnings"] == []
+
+
+_QWEN3_8B = {
+    "held_bytes": 5 * GIB,
+    "elements": 8_190_735_360,
+    "is_moe": False,
+    "vocab": 151936,
+    "lora_in_out": 36 * ((4096 + 4096) * 2 + (4096 + 1024) * 2 + (4096 + 12288) * 3),
+}
+
+
+def test_gguf_reserve_covers_a_measured_fitting_l4_step(monkeypatch, zoo_reserve):
+    """Qwen3-8B 4-bit LoRA r16, batch 24 x 2048 on an L4: the step took 12.77 GiB above the loaded model (offload
+    off fits at 90% of the 22.03 GiB card). The price keeps that, and still fits the card."""
+    from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
+
+    _gguf(monkeypatch, _QWEN3_8B, hidden = 4096, heads = 32, head_dim = 128)
+    need = pp.gguf_required_gb("/m/q8.gguf", 24, 2048)
+    reserve = need - (_QWEN3_8B["held_bytes"] + CUDA_OVERHEAD_BYTES) / GIB
+    assert 12.77 <= reserve <= 12.77 * 1.25
+    assert need <= 22.03
+
+
+@pytest.mark.parametrize(
+    "batch, measured_step_gib, measured_peak_gib",
+    [(4, 0.94, 2.41), (8, 1.72, 3.20), (16, 3.25, 4.72)],
+)
+def test_gguf_price_covers_the_measured_t4_run(
+    monkeypatch, zoo_reserve, batch, measured_step_gib, measured_peak_gib
+):
+    """Qwen3-1.7B Q4_K_M LoRA r16 under SFTTrainer on a T4, UNSLOTH_GC_KEEP_LAYERS=0 (no checkpoint skips: those
+    only fill memory the card has spare, 7.07 GiB at batch 4 against 6.72 GiB at batch 8). The step above the
+    1.47 GiB load, and the whole peak, stay inside the price."""
+    from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
+
+    _gguf(monkeypatch, _QWEN3_1_7B, hidden = 2048, heads = 16, head_dim = 128)
+    need = pp.gguf_required_gb("/m/q.gguf", batch, 2048)
+    reserve = need - (_QWEN3_1_7B["held_bytes"] + CUDA_OVERHEAD_BYTES) / GIB
+    assert measured_step_gib <= reserve <= measured_step_gib * 2.0
+    assert measured_peak_gib <= need
