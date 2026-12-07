@@ -597,9 +597,6 @@ const REVEAL_WITH_OPEN_MENU_PROJECT_CHAT =
 const NO_SLEEPING_CHATS: SidebarItem[] = [];
 /** How soon a chat sleeping "until it finishes" is asked about again while its run goes on. */
 const SLEEP_RUN_RECHECK_MS = 5_000;
-/** How long an open sleeping chat must sit with nothing running before a run in it counts as a
- *  new message: a run that is ending, or being picked up after a reload, drops out for a moment. */
-const SLEEP_IDLE_MS = 3_000;
 /** The sleeping chats `query` leaves out: archiving a whole list must leave none to come back. */
 const readSleepingRows = (query: Parameters<typeof readAllSidebarRows>[0]) =>
   chatSleepSupported()
@@ -3414,69 +3411,48 @@ export function AppSidebar() {
 
   // Rows being woken, or whose run is being asked about: left alone until that settles.
   const wakingRowIdsRef = useRef(new Set<string>());
-  // Since when each open sleeping chat has had nothing running.
-  const idleAsleepSinceRef = useRef(new Map<string, number>());
   const [runRecheck, setRunRecheck] = useState(0);
   // Chats whose sleep is over: shown as news (unread, top of the list) and their sleep cleared.
+  // A message sent in a sleeping chat is not news: the server clears that sleep as it stores it.
   useEffect(() => {
     const held = wakingRowIdsRef.current;
-    const idleSince = idleAsleepSinceRef.current;
-    const now = Date.now();
     const pending = new Set<string>();
     const arrived: SidebarItem[] = [];
-    const resumed: SidebarItem[] = [];
     const finishing: SidebarItem[] = [];
     for (const item of allChatItems) {
-      if (!item.wokeAt && !item.sleepEvent && !item.sleepUntil) continue;
+      if (!item.wokeAt && !item.sleepEvent) continue;
       pending.add(item.id);
       if (held.has(item.id)) continue;
-      const running = getSidebarItemThreadIds(item).some((id) => runningByThreadId[id]);
       if (item.wokeAt) {
         arrived.push(item);
-      } else if (item.sleepEvent === "run") {
-        if (!running) finishing.push(item);
-      } else if (item.id !== activeThreadId) {
-        idleSince.delete(item.id);
-      } else if (!running) {
-        if (!idleSince.has(item.id)) idleSince.set(item.id, now);
-      } else {
-        // Sent a message in a sleeping chat: it is in use again. A chat put to sleep while it
-        // generates and then opened was never idle, so opening it does not wake it.
-        const since = idleSince.get(item.id);
-        idleSince.delete(item.id);
-        if (since !== undefined && now - since >= SLEEP_IDLE_MS) resumed.push(item);
+      } else if (!getSidebarItemThreadIds(item).some((id) => runningByThreadId[id])) {
+        finishing.push(item);
       }
     }
     // a woken row stays held until a read shows it awake, however long that read takes
     for (const id of held) if (!pending.has(id)) held.delete(id);
-    const release = (items: SidebarItem[]) => {
-      for (const item of items) held.delete(item.id);
-    };
-    const wake = (items: SidebarItem[], isNews: boolean) => {
+    const wake = (items: SidebarItem[]) => {
       if (items.length === 0) return;
       for (const item of items) held.add(item.id);
-      if (isNews) {
-        const rows: Record<string, string> = {};
-        const unread: string[] = [];
-        for (const item of items) {
-          if (item.id === activeThreadId) continue;
-          for (const id of getSidebarItemThreadIds(item)) {
-            rows[id] = item.id;
-            unread.push(id);
-          }
+      const rows: Record<string, string> = {};
+      const unread: string[] = [];
+      for (const item of items) {
+        if (item.id === activeThreadId) continue;
+        for (const id of getSidebarItemThreadIds(item)) {
+          rows[id] = item.id;
+          unread.push(id);
         }
-        markThreadsUnread(unread, rows);
       }
+      markThreadsUnread(unread, rows);
       // a failed wake is tried again
-      void wakeChatItems(items, isNews ? { arrivedAt: Date.now() } : undefined).catch(() =>
+      void wakeChatItems(items, { arrivedAt: Date.now() }).catch(() =>
         setTimeout(() => {
-          release(items);
+          for (const item of items) held.delete(item.id);
           setRunRecheck((n) => n + 1);
         }, SLEEP_RUN_RECHECK_MS),
       );
     };
-    wake(arrived, true);
-    wake(resumed, false);
+    wake(arrived);
     // This window only knows the runs it follows, so the server says whether one still goes on:
     // another window, or this one before a reload, may have started it.
     for (const item of finishing) {
@@ -3485,7 +3461,7 @@ export function AppSidebar() {
         .then((runs) => {
           if (runs.some((active) => active.length > 0)) throw new Error("still running");
           held.delete(item.id);
-          wake([item], true);
+          wake([item]);
         })
         .catch(() =>
           setTimeout(() => {

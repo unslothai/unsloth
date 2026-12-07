@@ -796,6 +796,19 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         END
         """
     )
+    # A new user message puts a sleeping chat back in use, whichever writer stores it. Saving a
+    # message that already exists is an update and wakes nothing.
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS chat_message_wakes_thread
+        AFTER INSERT ON chat_messages
+        WHEN NEW.role = 'user'
+        BEGIN
+            UPDATE chat_threads SET sleep_until = NULL, sleep_event = NULL
+            WHERE id = NEW.thread_id AND (sleep_until IS NOT NULL OR sleep_event IS NOT NULL);
+        END
+        """
+    )
     # Scoped to inventory columns so status-only changes skip rehashing; the old trigger is dropped first, since a create would keep it.
     _replace_inventory_update_trigger(conn)
     conn.execute(
@@ -3071,7 +3084,11 @@ def list_chat_sidebar_rows(
             SELECT row_id,
                    MAX(is_pair) AS is_pair,
                    MAX(created_at) AS created_at,
-                   MAX(activity_at) AS updated_at,
+                   -- A chat whose sleep is over counts as active since it woke, so it leads the
+                   -- list from any depth instead of waiting on a page nobody loads.
+                   CASE WHEN MAX(asleep) = 0 AND MAX(sleep_until) IS NOT NULL
+                        THEN MAX(MAX(activity_at), MAX(sleep_until))
+                        ELSE MAX(activity_at) END AS updated_at,
                    MAX(modified_at) AS modified_at,
                    MAX(CASE WHEN member_rank = 1 THEN title END) AS title,
                    MAX(CASE WHEN member_rank = 1 THEN project_id END) AS project_id,
