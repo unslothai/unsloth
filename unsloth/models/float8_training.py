@@ -1069,8 +1069,8 @@ def _fp8_checkpoint_to_16bit(model):
         _fp8_linear_to_16bit(module, dtype)
     _drop_fp8_quantization_config(model)
     print(
-        f"Unsloth: the int8 LoRA base is off for this run, so the FP8 checkpoint's {len(layers)} layers were "
-        "dequantized to 16 bit. Load the 16-bit repo to train on its original weights."
+        f"Unsloth: the int8 LoRA base cannot take this run's FP8 layers directly, so the FP8 checkpoint's "
+        f"{len(layers)} layers were dequantized to 16 bit. Load the 16-bit repo to train on its original weights."
     )
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
