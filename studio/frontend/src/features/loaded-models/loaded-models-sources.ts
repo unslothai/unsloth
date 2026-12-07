@@ -49,8 +49,6 @@ export type LoadedModelEntry = {
   residentOnGpu?: boolean;
   /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
   residentVulkanMib?: Readonly<Record<string, number>>;
-  /** Vulkan ordinals holding buffers of an unread device type. */
-  residentVulkanUntyped?: readonly number[];
   /** One short line: quantisation, family, device. */
   detail: string;
   /** Only on a `tts` row: the Audio page workflows that run the model, first one first. */
@@ -213,12 +211,6 @@ function residentVulkanMib(value: unknown): { residentVulkanMib?: Record<string,
   return Object.keys(sizes).length > 0 ? { residentVulkanMib: sizes } : {};
 }
 
-function residentVulkanUntyped(value: unknown): { residentVulkanUntyped?: number[] } {
-  if (!Array.isArray(value)) return {};
-  const ordinals = value.filter((index): index is number => Number.isInteger(index) && index >= 0);
-  return ordinals.length > 0 ? { residentVulkanUntyped: ordinals } : {};
-}
-
 /** Rows for whatever the chat runtime holds. `audio_type` splits TTS and whisper
  *  out of the chat row: same picker, but neither answers prompts. */
 export function describeInferenceStatus(
@@ -270,7 +262,6 @@ export function describeInferenceStatus(
       ...residentMib(status.resident_mib),
       ...(typeof status.resident_on_gpu === "boolean" ? { residentOnGpu: status.resident_on_gpu } : {}),
       ...residentVulkanMib(status.resident_vulkan_mib),
-      ...residentVulkanUntyped(status.resident_vulkan_untyped),
     });
   }
   // /status reports the whole load, so loads started in another tab still show.
@@ -347,7 +338,6 @@ export function withServingResident(
     ...residentMib(status.resident_mib),
     ...(typeof status.resident_on_gpu === "boolean" ? { residentOnGpu: status.resident_on_gpu } : {}),
     ...residentVulkanMib(status.resident_vulkan_mib),
-    ...residentVulkanUntyped(status.resident_vulkan_untyped),
   };
 }
 
@@ -607,7 +597,6 @@ export function sameLoadedModels(
       entry.residentOnGpu === other.residentOnGpu &&
       JSON.stringify(entry.residentVulkanMib ?? null) ===
         JSON.stringify(other.residentVulkanMib ?? null) &&
-      (entry.residentVulkanUntyped ?? []).join() === (other.residentVulkanUntyped ?? []).join() &&
       (entry.workflows ?? []).join() === (other.workflows ?? []).join()
     );
   });

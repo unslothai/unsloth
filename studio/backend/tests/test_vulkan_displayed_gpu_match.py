@@ -61,6 +61,22 @@ def test_a_masked_vulkan_list_cannot_prove_a_name_match(monkeypatch):
     assert _marks(info) == [None, False]
 
 
+def test_the_probe_ordinal_label_is_not_a_name():
+    # The probe found no name and Studio labelled the device "Vulkan0": that proves nothing.
+    cuda = {"backend": "cuda", "devices": [{"index": 0, "name": "NVIDIA GeForce RTX 3090"}]}
+    info = _vulkan({"index": 0, "name": "Vulkan0", "shared_memory": False})
+    mark_displayed_vulkan_devices(cuda, info)
+    assert _marks(info) == [None]
+
+
+def test_a_mismatch_needs_every_displayed_card_named():
+    # A displayed card torch could not name may be the Vulkan card, whatever its name.
+    rocm = {"backend": "rocm", "devices": [{"index": 0, "name": ""}]}
+    info = _vulkan({"index": 0, "name": "AMD Radeon RX 7900 XTX", "shared_memory": False})
+    mark_displayed_vulkan_devices(rocm, info)
+    assert _marks(info) == [None]
+
+
 def test_nvidia_matches_by_pci_bus_id_when_every_card_has_one(monkeypatch):
     monkeypatch.setattr(
         nvidia, "get_pci_bus_ids", lambda: {0: (0, "01:00.0"), 1: (0, "02:00.0")}

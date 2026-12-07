@@ -261,37 +261,41 @@ def test_vulkan_buffers_count_only_on_cards_known_to_be_discrete():
     backend._stdout_lines = list(_VULKAN_LOAD)
     # Not a Vulkan launch (or a CUDA + Vulkan build, which the CUDA scan owns).
     assert backend.vulkan_gpu_footprint_gb() is None
-    # An iGPU's buffers are host RAM: neither sized nor unknown.
+    # An iGPU's buffers are host RAM: typed, but not VRAM.
     backend._vulkan_child_card_types = _types(discrete = {0}, integrated = {1})
     assert backend.vulkan_gpu_footprint_gb() is None
-    assert backend.vulkan_untyped_ordinals() == frozenset()
-    # A device the probe could not type (a failed or older probe): reported as unknown.
+    # A device the probe could not type (a failed or older probe): no sizes at all.
+    backend._vulkan_footprint_cache = None
     backend._vulkan_child_card_types = _types()
     assert backend.vulkan_gpu_footprint_gb() is None
-    assert backend.vulkan_untyped_ordinals() == frozenset({1})
 
 
-def test_untyped_buffers_beside_sized_ones_are_reported(monkeypatch):
-    # 1 GiB on a typed card, 8 GiB on one whose type lookup failed.
+def test_one_untyped_card_makes_the_whole_measurement_unknown(monkeypatch):
+    # 1 GiB on a typed discrete card, 8 GiB on one whose type lookup failed: 1 GiB is not the answer.
     backend = _backend(_Alive())
     backend._vulkan_child_card_types = _types(discrete = {0})
     backend._stdout_lines = [
         "load_tensors:      Vulkan0 model buffer size =  1024.00 MiB",
         "load_tensors:      Vulkan1 model buffer size =  8192.00 MiB",
     ]
-    assert backend.vulkan_gpu_footprint_gb() == {0: 1.0}
-    assert backend.vulkan_untyped_ordinals() == frozenset({1})
+    assert backend.vulkan_gpu_footprint_gb() is None
     monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: False))
+    fake = SimpleNamespace(memory_info = lambda: SimpleNamespace(rss = 2441 * 1024 * 1024))
     loaded = SimpleNamespace(
         is_loaded = True,
         resident_memory_mib = backend.resident_memory_mib,
         reclaimable_gpu_memory_gb = backend.reclaimable_gpu_memory_gb,
         vulkan_gpu_footprint_gb = backend.vulkan_gpu_footprint_gb,
-        vulkan_untyped_ordinals = backend.vulkan_untyped_ordinals,
     )
+    with patch("psutil.Process", return_value = fake):
+        status = _run_status(monkeypatch, loaded)
+    # Unknown pool, so every display path (Vulkan-only too) leaves the VRAM bar unsplit.
+    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (2441, None, None)
+    # Typed, the same log is complete: the iGPU's buffers are host RAM, not missing VRAM.
+    backend._vulkan_footprint_cache = None
+    backend._vulkan_child_card_types = _types(discrete = {0}, integrated = {1})
     status = _run_status(monkeypatch, loaded)
-    assert (status.resident_mib, status.resident_on_gpu) == (1024, True)
-    assert (status.resident_vulkan_mib, status.resident_vulkan_untyped) == ({0: 1024}, [1])
+    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (1024, True, {0: 1024})
 
 
 _TYPED_ROWS = [
@@ -353,7 +357,6 @@ def test_vulkan_scan_runs_once_per_healthy_process():
     backend._stdout_lines = _CountingLines(_VULKAN_LOAD)
     for _ in range(5):
         assert backend.vulkan_gpu_footprint_gb()
-        assert backend.vulkan_untyped_ordinals() == frozenset()
     assert _CountingLines.copies == 1
 
 
@@ -479,7 +482,6 @@ def test_status_says_whether_the_size_is_gpu_buffers_or_unknown(monkeypatch):
     assert (status.resident_mib, status.resident_on_gpu) == (1553, True)
     # Per Vulkan ordinal, so the monitor bills only the displayed cards among them.
     assert status.resident_vulkan_mib == {1: 1556}
-    assert status.resident_vulkan_untyped is None
     assert _run_status(monkeypatch, on_gpu).resident_vulkan_mib is None
 
 

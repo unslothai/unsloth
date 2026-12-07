@@ -10560,46 +10560,30 @@ class LlamaCppBackend:
         picked = scanned[which]
         return dict(picked) if picked else None
 
-    def _vulkan_buffers_gb(self) -> "Optional[tuple[_VulkanCardTypes, dict[int, float]]]":
-        """The launch's card types and every buffer the Vulkan llama-server logged, by Vulkan
-        ordinal; None off Vulkan or without a live child."""
+    def vulkan_gpu_footprint_gb(self) -> Optional[dict[int, float]]:
+        """Every buffer a Vulkan llama-server allocated on a discrete card, by Vulkan ordinal, from
+        the startup log; an iGPU's buffers are host RAM and are left out. None off Vulkan, and None
+        when any buffer sits on a card this load's probe could not type: the sizes would be partial,
+        so the caller reports an unknown placement instead."""
         process = self._process
         types = getattr(self, "_vulkan_child_card_types", None)
         if types is None or process is None or process.poll() is not None:
             return None
         cached = getattr(self, "_vulkan_footprint_cache", None)
         if cached is not None and cached[0] is process:
-            return types, dict(cached[1])
-        healthy = bool(getattr(self, "_healthy", False))
-        _model, total = self._scan_gpu_buffers(None, _VULKAN_BUFFER_RE)
-        total = dict(total or {})
-        if self._process is not process or process.poll() is not None:
+            total = cached[1]
+        else:
+            healthy = bool(getattr(self, "_healthy", False))
+            _model, total = self._scan_gpu_buffers(None, _VULKAN_BUFFER_RE)
+            total = dict(total or {})
+            if self._process is not process or process.poll() is not None:
+                return None
+            if healthy:
+                self._vulkan_footprint_cache = (process, total)
+        if any(idx not in types.discrete and idx not in types.integrated for idx in total):
             return None
-        if healthy:
-            self._vulkan_footprint_cache = (process, total)
-        return types, dict(total)
-
-    def vulkan_gpu_footprint_gb(self) -> Optional[dict[int, float]]:
-        """Every buffer a Vulkan llama-server allocated on a discrete card, by Vulkan ordinal, from
-        the startup log. None off Vulkan. Only ordinals the probe typed as discrete count: an iGPU's
-        buffers are host RAM, and a device of unknown type is reported by vulkan_untyped_ordinals."""
-        scanned = self._vulkan_buffers_gb()
-        if scanned is None:
-            return None
-        types, total = scanned
         picked = {idx: gb for idx, gb in total.items() if idx in types.discrete}
         return picked or None
-
-    def vulkan_untyped_ordinals(self) -> frozenset:
-        """Vulkan ordinals holding logged buffers that the probe typed neither discrete nor
-        integrated: memory of unknown kind, so a measurement that leaves them out is incomplete."""
-        scanned = self._vulkan_buffers_gb()
-        if scanned is None:
-            return frozenset()
-        types, total = scanned
-        return frozenset(
-            idx for idx in total if idx not in types.discrete and idx not in types.integrated
-        )
 
     def _scan_gpu_buffers(
         self,

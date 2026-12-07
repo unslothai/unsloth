@@ -137,146 +137,84 @@ test("a model size ahead of the memory sample is scaled into the measured share"
   assert.deepEqual(steady.map((segment) => [segment.kind, segment.gb]), [["model", 8], ["app", 4], ["other", 8], ["free", 12]]);
 });
 
-test("llama.cpp on a separate, other-vendor inference GPU is not billed to the displayed cards", () => {
+// llama.cpp's separate inventory (a Vulkan build beside CUDA or ROCm torch, NVIDIA cards beside
+// ROCm torch): a chat model is billed per card the backend proved displayed, counts 0 on cards
+// proven elsewhere, and anything unproven leaves the VRAM bar unsplit rather than read 0 GiB.
+const chat = (sizes?: Record<string, number>, residentMib?: number) => ({
+  id: "chat:gguf", name: "a/Chat-GGUF", source: "chat",
+  residentMib: residentMib ?? Object.values(sizes ?? {}).reduce((a, b) => a + b, 0),
+  ...(sizes ? { residentOnGpu: true, residentVulkanMib: sizes } : {}),
+});
+const vramSplit = (entries: Parameters<typeof poolSplit>[0]["entries"], cards: ReturnType<typeof displayedInferenceCards>, vramUsedGb: number) =>
+  poolSplit({
+    entries, showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
+    processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb, vramTotalGb: 24,
+  }).vram?.map((segment) => [segment.kind, Number(segment.gb.toFixed(2))]) ?? null;
+const cuda = { backend: "cuda", devices: [{ index: 0 }] };
+const vulkan = (...marks: (boolean | null | undefined)[]) => ({
+  backend: "vulkan",
+  devices: marks.map((is_displayed_gpu, index) => ({ index, is_displayed_gpu })),
+});
+
+test("a combined inference inventory that includes the displayed backend is not separate", () => {
+  // get_mixed_vulkan_inference_gpu_info: llama.cpp built with CUDA and Vulkan reports the CUDA cards too.
+  assert.equal(displayedInferenceCards(cuda, { backend: "cuda+vulkan" }), null);
+  assert.equal(displayedInferenceCards(cuda, { backend: null }), null);
+  assert.equal(displayedInferenceCards({ backend: undefined }, vulkan(true)), null);
+  assert.equal(displayedInferenceCards(null, null), null);
+  assert.deepEqual(displayedInferenceCards(cuda, vulkan(true, false, null, undefined)), {
+    displayed: new Set([0]), elsewhere: new Set([1]), allElsewhere: false,
+  });
+});
+
+test("a Vulkan model is billed to the displayed card its buffers sit on", () => {
+  // Reported on Windows: ROCm torch and a Vulkan llama.cpp on one RX 7900 XTX read "Unsloth 0.00 GiB".
+  const rocm = { backend: "rocm", devices: [{ index: 0 }] };
+  assert.deepEqual(vramSplit([chat({ "0": 22 * 1024 })], displayedInferenceCards(rocm, vulkan(true)), 22.4), [
+    ["unsloth", 22], ["unattributed", 0.4], ["free", 1.6],
+  ]);
+});
+
+test("cards proven elsewhere add nothing, and the split still draws", () => {
+  // Pinned to a card that is not displayed (an AMD card beside CUDA-displayed NVIDIA ones).
+  const cards = displayedInferenceCards(cuda, vulkan(true, false));
+  assert.deepEqual(vramSplit([chat({ "1": 8 * 1024 })], cards, 3), [["unsloth", 0], ["unattributed", 3], ["free", 21]]);
+  // The cross-vendor inventory: NVIDIA cards beside ROCm torch, all marked elsewhere, sizes from CUDA buffers.
+  const otherVendor = displayedInferenceCards({ backend: "rocm" }, { backend: "cuda", devices: [{ index: 0, is_displayed_gpu: false }] });
   const entries = [
     { id: "gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 4096, residentOnGpu: true },
     { id: "img", name: "a/Image", source: "image", residentMib: 2048, residentOnGpu: true },
   ];
-  // An unmarked separate inventory (cross-vendor, or an older backend): its cards are elsewhere.
-  const otherVendor = displayedInferenceCards({ backend: "rocm" }, { backend: "cuda", devices: [{ index: 0 }] });
   assert.deepEqual(modelShares(entries, true, otherVendor).map((model) => model.id), ["img"]);
   assert.deepEqual(modelShares(entries, true, null).map((model) => model.id), ["gguf", "img"]);
-  // The RAM split is untouched.
   assert.deepEqual(modelShares(entries, false, otherVendor).map((model) => model.id), ["gguf", "img"]);
-  // And the VRAM bar still splits: the model is known not to be on the displayed cards.
-  const split = poolSplit({
-    entries, showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: otherVendor,
-    processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 3, vramTotalGb: 24,
-  });
-  assert.deepEqual(split.vram?.map((segment) => [segment.kind, segment.gb]), [["unsloth", 2], ["unattributed", 1], ["free", 21]]);
+  assert.deepEqual(vramSplit(entries, otherVendor, 3), [["unsloth", 2], ["unattributed", 1], ["free", 21]]);
 });
 
-test("a combined inference inventory that includes the displayed backend is not elsewhere", () => {
-  // get_mixed_vulkan_inference_gpu_info: llama.cpp built with CUDA and Vulkan reports the CUDA cards too.
-  const gpu = (backend: string | null | undefined) => ({ backend, devices: [] });
-  const none = { displayed: new Set(), elsewhere: new Set(), unplaced: new Set(), enumerated: false };
-  assert.equal(displayedInferenceCards(gpu("cuda"), gpu("cuda+vulkan")), null);
-  assert.deepEqual(displayedInferenceCards(gpu("cuda"), gpu("vulkan")), none);
-  assert.deepEqual(displayedInferenceCards(gpu("cuda"), gpu("rocm")), none);
-  assert.equal(displayedInferenceCards(gpu("cuda"), gpu(null)), null);
-  assert.equal(displayedInferenceCards(gpu(undefined), gpu("vulkan")), null);
-  assert.equal(displayedInferenceCards(null, null), null);
-});
-
-test("a Vulkan model is billed to the displayed cards its buffers sit on, and only those", () => {
-  // Reported on Windows: ROCm torch and a Vulkan llama.cpp on one RX 7900 XTX read "Unsloth 0.00 GiB".
-  const rocm = { backend: "rocm", devices: [{ index: 0 }] };
-  const vulkan = {
-    backend: "vulkan",
-    // The backend matched ordinal 0 to the displayed card; 1 is the iGPU; 2 could not be told.
-    devices: [
-      { index: 0, is_displayed_gpu: true },
-      { index: 1, is_displayed_gpu: false },
-      { index: 2, is_displayed_gpu: null },
-    ],
-  };
-  const cards = displayedInferenceCards(rocm, vulkan);
-  assert.deepEqual(cards, { displayed: new Set([0]), elsewhere: new Set([1]), unplaced: new Set([2]), enumerated: true });
-  const split = (sizes: Record<string, number> | undefined, vramUsedGb: number, residentMib?: number) =>
-    poolSplit({
-      entries: [{
-        id: "chat:gguf", name: "a/Chat-GGUF", source: "chat",
-        residentMib: residentMib ?? Object.values(sizes ?? {}).reduce((a, b) => a + b, 0),
-        ...(sizes ? { residentOnGpu: true, residentVulkanMib: sizes } : {}),
-      }],
-      showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
-      processGb: 17.3, ramUsedGb: 30.5, ramTotalGb: 31.1, vramUsedGb, vramTotalGb: 24,
-    }).vram?.map((segment) => [segment.kind, Number(segment.gb.toFixed(2))]) ?? null;
-  // On the displayed card: counted instead of reading as 0 GiB.
-  assert.deepEqual(split({ "0": 22 * 1024 }, 22.4), [["unsloth", 22], ["unattributed", 0.4], ["free", 1.6]]);
-  // Pinned to a card known not to be displayed (an AMD card beside a CUDA-displayed NVIDIA one): nothing.
-  assert.deepEqual(split({ "1": 8 * 1024 }, 3), [["unsloth", 0], ["unattributed", 3], ["free", 21]]);
-  // On a card the backend could not place, alone or beside a displayed one: the bar is left unsplit.
-  assert.equal(split({ "2": 8 * 1024 }, 9), null);
-  assert.equal(split({ "0": 6 * 1024, "2": 2 * 1024 }, 9), null);
-  // On an ordinal the inventory does not list: unsplit too.
-  assert.equal(split({ "5": 8 * 1024 }, 9), null);
-  // A displayed card, but a size from RSS (no per-card buffers): unsplit, not 0 GiB.
-  assert.equal(split(undefined, 9, 2441), null);
-});
-
-test("two identical cards, one displayed: an unplaceable model leaves the bar unsplit", () => {
-  // The backend marks both same-named Vulkan cards null when torch shows only one.
-  const cards = displayedInferenceCards(
-    { backend: "cuda", devices: [{ index: 0 }] },
-    { backend: "vulkan", devices: [{ index: 0, is_displayed_gpu: null }, { index: 1, is_displayed_gpu: null }] },
-  );
-  const split = poolSplit({
-    entries: [{
-      id: "chat:gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 8192,
-      residentOnGpu: true, residentVulkanMib: { "1": 8192 },
-    }],
-    showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: cards,
-    processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 9, vramTotalGb: 24,
-  });
-  assert.equal(split.vram, null);
-  // The RAM bar is unaffected.
-  assert.ok(split.ram);
-});
-
-test("a Vulkan inventory that listed nothing is no evidence about the displayed cards", () => {
-  // The inference probe failed: llama.cpp's cards are unknown, and status fell back to RSS.
-  const cards = displayedInferenceCards(
-    { backend: "cuda", devices: [{ index: 0 }] },
-    { backend: "vulkan", available: false, devices: [] },
-  );
-  assert.equal(cards?.enumerated, false);
-  const entries = [
-    { id: "chat:gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 2441 },
-    // Even with per-card sizes, nothing says which card ordinal 0 is.
-    { id: "chat:sized", name: "a/Sized-GGUF", source: "chat", residentMib: 1832, residentOnGpu: true, residentVulkanMib: { "0": 1832 } },
-  ];
-  for (const entry of entries) {
-    const split = poolSplit({
-      entries: [entry], showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
-      processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 3, vramTotalGb: 24,
-    });
-    assert.equal(split.vram, null, entry.id);
+test("an unproven placement leaves the VRAM bar unsplit instead of reading 0 GiB", () => {
+  const cards = displayedInferenceCards(cuda, vulkan(true, null, undefined));
+  // Sizes on a card the backend could not prove either way (null), or did not mark, or does not list.
+  assert.equal(vramSplit([chat({ "1": 8 * 1024 })], cards, 9), null);
+  assert.equal(vramSplit([chat({ "2": 8 * 1024 })], cards, 9), null);
+  assert.equal(vramSplit([chat({ "0": 6 * 1024, "5": 2 * 1024 })], cards, 9), null);
+  // No per-card sizes (the backend found the measurement partial, or a size from RSS).
+  assert.equal(vramSplit([chat(undefined, 2441)], cards, 9), null);
+  // An inventory that listed nothing, or that the probe could not read, proves nothing.
+  for (const inventory of [{ backend: "vulkan", devices: [] }, { backend: "vulkan", available: false, devices: [{ index: 0, is_displayed_gpu: false }] }]) {
+    const none = displayedInferenceCards(cuda, inventory);
+    assert.equal(vramSplit([chat(undefined, 2441)], none, 9), null);
+    assert.equal(vramSplit([chat({ "0": 1832 })], none, 9), null);
   }
 });
 
-test("buffers on a card of unread memory type make the Vulkan sizes partial", () => {
-  const cards = displayedInferenceCards(
-    { backend: "cuda", devices: [{ index: 0 }] },
-    { backend: "vulkan", devices: [{ index: 0, is_displayed_gpu: false }, { index: 1, is_displayed_gpu: true }] },
-  );
-  const split = (residentVulkanUntyped: number[]) =>
-    poolSplit({
-      entries: [{
-        id: "chat:gguf", name: "a/Chat-GGUF", source: "chat", residentMib: 1024, residentOnGpu: true,
-        residentVulkanMib: { "0": 1024 }, residentVulkanUntyped,
-      }],
-      showShare: true, showBreakdown: false, modelsInVram: true, inferenceCards: cards,
-      processGb: 4, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 9, vramTotalGb: 24,
-    }).vram?.map((segment) => [segment.kind, segment.gb]) ?? null;
-  // 1 GiB sized on an undisplayed card, 8 GiB of unknown type on the displayed one: unsplit, not 0.
-  assert.equal(split([1]), null);
-  // Untyped buffers on a card known to be elsewhere leave the displayed measurement complete.
-  assert.deepEqual(split([0]), [["unsloth", 0], ["unattributed", 9], ["free", 15]]);
-});
-
 test("a model known to be in RAM adds no VRAM and does not hide the VRAM split", () => {
-  const cards = displayedInferenceCards(
-    { backend: "cuda", devices: [{ index: 0 }] },
-    { backend: "vulkan", devices: [{ index: 0, is_displayed_gpu: true }] },
-  );
   const split = poolSplit({
     entries: [
       // An NPU chat model, reported in RAM.
       { id: "npu", name: "a/Npu-Chat", source: "chat", residentMib: 3072, residentOnGpu: false },
       { id: "img", name: "a/Image", source: "image", residentMib: 4096, residentOnGpu: true },
     ],
-    showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: cards,
+    showShare: true, showBreakdown: true, modelsInVram: true, inferenceCards: displayedInferenceCards(cuda, vulkan(true)),
     processGb: 6, ramUsedGb: 10, ramTotalGb: 32, vramUsedGb: 5, vramTotalGb: 24,
   });
   assert.deepEqual(split.vram?.map((segment) => [segment.kind, segment.gb]), [["model", 4], ["unattributed", 1], ["free", 19]]);
