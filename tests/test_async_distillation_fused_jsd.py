@@ -379,8 +379,7 @@ def test_fused_matches_trl_chunked_loss_and_fp64_oracle(
 
 @pytest.mark.parametrize("beta", [0.0, 0.5])
 def test_confident_student_tail_matches_fp64(tmp_path, zoo_kernel, beta):
-    # The student puts all but 5e-11 .. 2e-4 of its mass on the teacher's candidates: TRL's log(1 - sum p) of fp32 scores
-    # cancels (tail ~10% off, hidden grad off), the kernel's tail matches the fp64 run.
+    # The candidates hold all but 5e-11 .. 2e-4 of the student's mass: TRL's fp32 log(1 - sum p) cancels.
     import inspect
 
     if "return_score_tail" not in inspect.signature(zoo_kernel).parameters:

@@ -98,8 +98,7 @@ def _takes_tail(kernel):
 
 
 def _stable_tail(log_probs, mask):
-    # log(1 - sum p) as log(-expm1(m + log1p(rest))): TRL's log(-expm1(logsumexp)) rounds the sum to 1 (and clamps
-    # it to 1 - 1e-7) when the support holds nearly all the mass.
+    # log(1 - sum p) without TRL's rounding of the sum to 1 (and its 1 - 1e-7 clamp) when the support holds ~all mass.
     lp = torch.where(mask, log_probs, torch.full_like(log_probs, -math.inf))
     m, i = lp.max(dim = -1, keepdim = True)
     none = ~torch.isfinite(m)
@@ -200,8 +199,7 @@ def _fused_jsd_loss(
     exact_tail = add_tail_bucket and _takes_tail(kernel)
     with torch.autocast(device_type = lm_head_weight.device.type, enabled = False):
         if exact_tail:
-            # The kernel's tail has its own gradient: through 1 - sum p, a confident student's tail gradient is
-            # 1 / tail sized terms that cancel in fp32 (or are clamped to 0).
+            # Through 1 - sum p a confident student's tail gradient cancels in fp32 (or is clamped to 0).
             _, student_scores, student_tail = kernel(
                 hidden_valid,
                 lm_head_weight,
