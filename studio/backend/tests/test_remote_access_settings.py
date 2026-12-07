@@ -915,3 +915,89 @@ def test_a_connector_that_died_during_a_failed_handoff_is_not_put_back_online(mo
             setattr(cloudflare_tunnel, name, value)
         cloudflare_tunnel._detached_tunnels[:] = detached
         cloudflare_tunnel._retiring_tunnels[:] = retiring
+
+
+@pytest.fixture
+def tunnel_globals():
+    names = (
+        "_active_tunnel",
+        "_tunnel_state",
+        "_tunnel_url",
+        "_tunnel_owner",
+        "_tunnel_error",
+        "_shutdown_requested",
+        "_tunnel_generation",
+        "_tunnel_lifecycle",
+        "_accepting_starts",
+    )
+    saved = {name: getattr(cloudflare_tunnel, name) for name in names}
+    detached = list(cloudflare_tunnel._detached_tunnels)
+    retiring = list(cloudflare_tunnel._retiring_tunnels)
+    cloudflare_tunnel._detached_tunnels.clear()
+    cloudflare_tunnel._retiring_tunnels.clear()
+    yield
+    for name, value in saved.items():
+        setattr(cloudflare_tunnel, name, value)
+    cloudflare_tunnel._detached_tunnels[:] = detached
+    cloudflare_tunnel._retiring_tunnels[:] = retiring
+
+
+class _LiveConnector:
+    def __init__(self, url):
+        self.url = url
+        self.stopped = threading.Event()
+
+    def _publish_if_running(self, callback):
+        callback()
+        return True
+
+    def is_running(self):
+        return not self.stopped.is_set()
+
+    def stop(self):
+        self.stopped.set()
+        return True
+
+
+def _online(connector):
+    cloudflare_tunnel._active_tunnel = connector
+    cloudflare_tunnel._tunnel_state = "online"
+    cloudflare_tunnel._tunnel_url = connector.url
+    cloudflare_tunnel._tunnel_owner = "settings"
+    cloudflare_tunnel._tunnel_error = None
+    cloudflare_tunnel._shutdown_requested = False
+    cloudflare_tunnel._accepting_starts = True
+
+
+def test_a_stale_restart_leaves_the_newer_tunnel_alone(tunnel_globals, monkeypatch):
+    live = _LiveConnector("http://new")
+    _online(live)
+    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.0)
+    stale = (cloudflare_tunnel._tunnel_lifecycle, cloudflare_tunnel._tunnel_generation - 1)
+
+    assert cloudflare_tunnel.handoff_studio_tunnel(9, admission = stale) is None
+    assert cloudflare_tunnel._active_tunnel is live
+    assert not live.stopped.wait(0.2)
+
+
+def test_a_start_that_refuses_untouched_puts_the_connector_back(tunnel_globals, monkeypatch):
+    live = _LiveConnector("http://old")
+    _online(live)
+    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.0)
+    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", lambda *_a, **_k: None)
+
+    assert cloudflare_tunnel.handoff_studio_tunnel(9) is None
+    assert cloudflare_tunnel._active_tunnel is live
+    assert cloudflare_tunnel.get_studio_tunnel_status()["state"] == "online"
+    assert not live.stopped.wait(0.2)
+
+
+def test_a_stop_while_stopping_also_stops_a_connector_set_aside_by_a_handoff(tunnel_globals):
+    aside = _LiveConnector("http://old")
+    cloudflare_tunnel._active_tunnel = None
+    cloudflare_tunnel._tunnel_state = "stopping"
+    cloudflare_tunnel._detached_tunnels.append(aside)
+
+    cloudflare_tunnel.stop_studio_tunnel()
+    assert aside.stopped.is_set()
+    assert cloudflare_tunnel._detached_tunnels == []
