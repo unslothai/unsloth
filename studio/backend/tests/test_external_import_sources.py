@@ -528,3 +528,71 @@ def test_unsloth_routes_import_by_path(tmp_path, monkeypatch):
     body = client.post("/api/import/unsloth", json = {"path": str(other)}).json()
     assert (body["new_chats"], body["messages"]) == (2, 4)
     assert client.get("/api/import/unsloth/candidates").status_code == 200
+
+
+# Review, selection and automatic sync
+
+
+def _client():
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/import")
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    return TestClient(app)
+
+
+def test_a_reviewed_import_leaves_out_unchecked_projects_and_remembers_it(claude_home):
+    _cwd_session(claude_home, "-Users-me-app", "a", "/Users/me/app")
+    _cwd_session(claude_home, "-Users-me-api", "b", "/Users/me/api")
+    client = _client()
+    projects = client.get("/api/import/claude/projects").json()
+    assert sorted((p["key"], p["name"], p["chats"]) for p in projects) == [
+        ("-Users-me-api", "api", 1),
+        ("-Users-me-app", "app", 1),
+    ]
+
+    body = client.post("/api/import/claude", json = {"excluded": ["-Users-me-api"]}).json()
+    assert body["new_chats"] == 1
+    assert _thread(claude.SOURCE, "b") is None
+    # A plain re-import (and sync) keeps the selection; new chats elsewhere still land.
+    _cwd_session(claude_home, "-Users-me-app", "c", "/Users/me/app")
+    assert client.post("/api/import/claude").json()["new_chats"] == 1
+    assert _thread(claude.SOURCE, "b") is None
+    overview = client.get("/api/import/overview").json()
+    assert overview["sources"]["claude"]["excluded"] == ["-Users-me-api"]
+    assert overview["sources"]["claude"]["lastImportedAt"] > 0
+
+
+def test_sync_reimports_only_sources_imported_before_and_only_when_on(
+    claude_home, codex_home, monkeypatch
+):
+    from core.external_import import sync
+
+    started = []
+    monkeypatch.setattr(sync, "start_sync_now", lambda: started.append(True))
+    _session(claude_home)
+    _rollout(codex_home, sid = "x")
+    client = _client()
+    client.post("/api/import/claude")
+
+    path = claude_home / "projects" / "-Users-me-app" / "s1.jsonl"
+    _append(path, [c_user("u9", "More", parent = "a1", ts = _ts(30))])
+    assert sync.sync_all() == {}  # off by default
+
+    assert client.put("/api/import/settings", json = {"autoSync": True}).json()["autoSync"] is True
+    assert started == [True]
+    results = sync.sync_all()
+    assert set(results) == {"claude"}  # Codex was never imported, so it is not synced
+    assert results["claude"].messages == 1
+    assert _thread(codex.SOURCE, "x") is None
+    client.put("/api/import/settings", json = {"autoSync": True})
+    assert started == [True]  # already on: no second kick
+
+
+def test_a_saved_selection_applies_to_the_next_import(claude_home):
+    _cwd_session(claude_home, "-Users-me-app", "a", "/Users/me/app")
+    _cwd_session(claude_home, "-Users-me-api", "b", "/Users/me/api")
+    client = _client()
+    saved = client.put("/api/import/claude/selection", json = {"excluded": ["-Users-me-app"]}).json()
+    assert saved["excluded"] == ["-Users-me-app"]
+    client.post("/api/import/claude")
+    assert _thread(claude.SOURCE, "a") is None and _thread(claude.SOURCE, "b") is not None

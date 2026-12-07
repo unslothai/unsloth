@@ -22,6 +22,7 @@ import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/l
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  ArrowDataTransferHorizontalIcon,
   Cursor02Icon,
   ApiIcon,
   BotIcon,
@@ -115,6 +116,10 @@ const TAB_LOADERS = {
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),
+  "import-export": () =>
+    import("./tabs/import-export-tab").then((m) => ({
+      default: m.ImportExportTab,
+    })),
   knowledge: () =>
     import("./tabs/knowledge-tab").then((m) => ({ default: m.KnowledgeTab })),
   "keyboard-shortcuts": () =>
@@ -348,6 +353,11 @@ const TABS: TabDef[] = [
     icon: DatabaseSettingIcon,
   },
   {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: ArrowDataTransferHorizontalIcon,
+  },
+  {
     id: "library",
     labelKey: "shell.navigation.library",
     icon: LibrariesIcon,
@@ -391,7 +401,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.dataAccess",
-    ids: ["sandbox", "accounts", "data", "library", "knowledge"],
+    ids: ["sandbox", "accounts", "data", "import-export", "library", "knowledge"],
   },
   { headingKey: null, ids: ["debugging", "about"] },
 ];
@@ -722,6 +732,7 @@ export function SettingsDialog() {
     "keyboard-shortcuts": null,
     library: null,
     data: null,
+    "import-export": null,
     knowledge: null,
     "api-keys": null,
     "remote-lan": null,

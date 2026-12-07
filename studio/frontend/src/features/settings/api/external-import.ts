@@ -57,12 +57,67 @@ function toResult(result: ImportResponse): ExternalImportResult {
   };
 }
 
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+/** `excluded` leaves those projects out now and on every later sync; omitted keeps the saved choice. */
 export async function importExternalChats(
   source: ExternalImportSource,
+  excluded?: string[],
 ): Promise<ExternalImportResult> {
   return toResult(
-    await request<ImportResponse>(`/api/import/${source}`, { method: "POST" }),
+    await request<ImportResponse>(`/api/import/${source}`, {
+      method: "POST",
+      ...(excluded
+        ? { headers: JSON_HEADERS, body: JSON.stringify({ excluded }) }
+        : {}),
+    }),
   );
+}
+
+/** A project the source would import; key "" is chats outside any project. */
+export type ExternalImportProject = { key: string; name: string; chats: number };
+
+export function loadExternalImportProjects(
+  source: ExternalImportSource,
+): Promise<ExternalImportProject[]> {
+  return request(`/api/import/${source}/projects`);
+}
+
+export type ExternalImportSourceState = {
+  lastImportedAt: number | null;
+  excluded: string[];
+  path: string | null;
+};
+
+export type ExternalImportOverview = {
+  autoSync: boolean;
+  intervalMinutes: number;
+  sources: Partial<Record<ExternalImportSource | "unsloth", ExternalImportSourceState>>;
+};
+
+export function loadExternalImportOverview(): Promise<ExternalImportOverview> {
+  return request("/api/import/overview");
+}
+
+export function saveExternalImportSettings(settings: {
+  autoSync: boolean;
+}): Promise<ExternalImportOverview> {
+  return request("/api/import/settings", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(settings),
+  });
+}
+
+export function saveExternalImportSelection(
+  source: ExternalImportSource,
+  excluded: string[],
+): Promise<ExternalImportSourceState> {
+  return request(`/api/import/${source}/selection`, {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ excluded }),
+  });
 }
 
 /** Other Studio folders on the host besides the running one. */
@@ -76,7 +131,7 @@ export async function importUnslothInstall(
   return toResult(
     await request<ImportResponse>("/api/import/unsloth", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: JSON_HEADERS,
       body: JSON.stringify({ path }),
     }),
   );

@@ -81,6 +81,7 @@ const SETTINGS_ROWS: &[Row] = &[
     Row::Action("settings-computer-use", "Computer use", ""),
     Row::Action("settings-keyboard-shortcuts", "Shortcuts", ""),
     Row::Action("settings-data", "Data", ""),
+    Row::Action("settings-import-export", "Import & export", ""),
     Row::Action("settings-library", "Library", ""),
     Row::Action("settings-knowledge", "Knowledge", ""),
     Row::Action("settings-debugging", "Logs", ""),
