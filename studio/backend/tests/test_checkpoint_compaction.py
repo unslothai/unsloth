@@ -518,6 +518,86 @@ def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
     assert _fit(fitted + _exchange(3, "D" * 400))[1] is None
 
 
+def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_boundary():
+    from core.inference import llama_cpp
+
+    previous = [
+        {"role": "user", "content": "Draft the invitation."},
+        {"role": "assistant", "content": "Join the workshop on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+    messages = _thread() + previous + [followup]
+
+    fitted, truncation = _fit(messages, keep_previous_plain = True)
+
+    assert truncation["checkpoint_started"]
+    assert fitted[1:] == [*previous, followup]
+    assert all(fitted[index + 1] is previous[index] for index in range(2))
+    assert previous[0]["content"] not in fitted[0]["content"]
+    boundary = llama_cpp._boundary_metadata(fitted, messages)
+    assert boundary["boundary_anchor"] == previous[0]["content"]
+
+    response = {"role": "assistant", "content": "Thursday workshop."}
+    next_user = {"role": "user", "content": "Add the location."}
+    replayed, replay = _fit(
+        [*messages, response, next_user], sticky_dropped = boundary["boundary_messages"]
+    )
+    assert not replay["checkpoint_started"]
+    assert replayed[1:] == [*previous, followup, response, next_user]
+
+
+@pytest.mark.parametrize("reason", ["too_large", "manual", "tool_result", "unpriced_media"])
+def test_previous_plain_exchange_is_not_partially_kept(reason):
+    previous = [
+        {"role": "user", "content": "Draft the invitation."},
+        {"role": "assistant", "content": "Join the workshop on Thursday."},
+    ]
+    if reason == "too_large":
+        previous[-1]["content"] = "text " * 1200
+    elif reason == "tool_result":
+        previous[1:1] = _exchange(0, "Thursday")
+    followup = {"role": "user", "content": "Shorten that."}
+    if reason == "unpriced_media":
+        followup["content"] = [
+            {"type": "text", "text": "Shorten that."},
+            {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
+        ]
+
+    fitted, truncation = _fit(
+        _thread() + previous + [followup],
+        keep_previous_plain = True,
+        force_reset = reason == "manual",
+    )
+
+    assert truncation["fits"]
+    if reason == "tool_result":
+        assert truncation["boundary_tool_answer"]
+        assert fitted[1:] == [previous[0], previous[-1], followup]
+    else:
+        assert fitted[1:] == [followup]
+
+
+def test_a_refit_leaves_a_reduced_tool_turn_to_the_tool_answer_restore():
+    older = [
+        {"role": "user", "content": "Old notes. " + "x" * 5000},
+        {"role": "assistant", "content": "Noted."},
+    ]
+    request = {"role": "user", "content": "Check the deploy log."}
+    answer = {"role": "assistant", "content": "The deploy finished at 14:02."}
+    followup = {"role": "user", "content": "Shorten that."}
+    system = {"role": "system", "content": "you are helpful"}
+    branch = [system, *older, request, *_exchange(1, "deploy ok"), answer, followup]
+
+    fitted, report = _fit(
+        [system, *older, request, answer, followup],
+        keep_previous_plain = True,
+        checkpoint_source = branch,
+    )
+
+    assert report["checkpoint_started"] and report["boundary_tool_answer"] is True
+    assert fitted[-3:] == [request, answer, followup]
+
+
 def test_the_carried_forward_block_is_capped_and_excludes_the_giant_instruction():
     """A single enormous instruction is the thing that could starve the window, so it is
     excluded whole. Half an instruction is worse than none: it reads as complete."""

@@ -131,6 +131,10 @@ export const fa = {
     removeFromMessage: "برداشتن از پیام",
   },
   browser: {
+    lanGrant: {
+      title: "این سایت شبکهٔ خصوصی مجاز شود؟",
+      description: "استفاده از مرورگر می‌تواند {origin} را در این زبانه بخواند و با آن کار کند. دسترسی با ترک سایت یا بستن زبانه پایان می‌یابد.",
+    },
     drafts: {
       title: "صفحه‌ای با متن واردشده تخلیه شود؟",
       description:
@@ -1533,7 +1537,7 @@ export const fa = {
       personalization: "شخصی‌سازی",
       voice: "صدا",
       connections: "اتصال‌ها",
-      data: "داده",
+      data: "داده‌ها و بایگانی",
       knowledge: "دانش",
       apiKeys: "API",
       remoteLan: "دسترسی از راه دور و LAN",
@@ -3048,6 +3052,14 @@ export const fa = {
         autoOpenDescription: "وقتی ترافیک API می‌رسد، یک پنل کوچک باز می‌شود.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "بار پردازنده روی همه هسته‌ها.",
+        ramHint: "حافظه سیستمِ در حال استفاده از کل.",
+        swapHint: "حافظه‌ای که به‌دلیل کمبود RAM به دیسک منتقل شده است. استفاده زیاد مدل‌ها را کند می‌کند.",
+        vramHint: "حافظه GPU در حال استفاده از کل.",
+        gpuLoadHint: "میزان مشغول بودن GPU.",
+        temperatureHint: "دمای GPU. کارت وقتی بیش از حد داغ شود کند می‌شود.",
+        powerHint: "توانی که GPU مصرف می‌کند، نسبت به حد آن.",
         disk: "دیسک",
         modelsDisk: "دیسک مدل‌ها",
         vram: "VRAM",
@@ -3886,7 +3898,7 @@ export const fa = {
           "{count} گفتگوی بایگانی‌شده و پیام‌های آن‌ها برای همیشه حذف می‌شوند. این کار قابل بازگشت نیست.",
         deleting: "در حال حذف...",
       },
-      title: "داده‌ها",
+      title: "داده‌ها و بایگانی",
       backToData: "بازگشت به داده‌ها",
       exportFailed: "خروجی گرفتن از گفتگوها ممکن نشد",
       description:
@@ -4930,7 +4942,7 @@ export const fa = {
       memory: "حافظه",
       optimizer: "بهینه‌ساز",
       optimizerTooltip:
-        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود.",
+        "الگوریتم بهینه‌سازی. گونه‌های 8 بیتی مصرف حافظه را کاهش می‌دهند. نسخهٔ Fused برای مدل‌های بینایی پیشنهاد می‌شود. Lion و AdEMAMix معمولاً به نرخ یادگیری کمتری نسبت به AdamW نیاز دارند.",
       optimizerTooltipMlx:
         "الگوریتم بهینه‌سازی. AdamW پیش‌فرض است. Lion حافظهٔ کمتری مصرف می‌کند اما معمولاً به نرخ یادگیری کمتری نیاز دارد.",
       lrScheduler: "زمان‌بند نرخ یادگیری",
@@ -4939,10 +4951,18 @@ export const fa = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "خطی",
@@ -4979,6 +4999,20 @@ export const fa = {
         "لایه‌های رمزگشا در RAM سیستم نگه داشته می‌شوند و هر کدام درست پیش از اجرا به GPU منتقل می‌شود، تا مدلی بزرگ‌تر از VRAM شما با LoRA آموزش ببیند. حالت خودکار تا حد امکان لایه‌های کمتری را برون‌سپاری می‌کند؛ تعیین تعداد، دقیقاً همان تعداد را برون‌سپاری می‌کند. به gradient checkpointing نیاز دارد.",
       offloadOff: "خاموش",
       offloadAuto: "خودکار",
+      ggufInt8Base: "پایهٔ GGUF با int8",
+      ggufInt8BaseTooltip: "LoRA روی فایل GGUF: وزن‌های پایهٔ منجمد برای آموزش سریع‌تر با int8 اجرا می‌شوند. روی یک GPU وزن‌های GGUF هنگام آموزش به RAM سیستم منتقل می‌شوند، پس GPU به جای آن‌ها حدود 1 بایت برای هر وزن نگه می‌دارد؛ با چند GPU، یا وقتی RAM آزاد کم است، برای هر وزن حدود 1 بایت VRAM بیشتر مصرف می‌کند. حالت خودکار آن را جایی روشن می‌کند که سریع‌تر اندازه‌گیری شده و نسخه در VRAM آزاد جا می‌شود.",
+      ggufInt8On: "روشن",
+      loraBasePrecision: "دقت پایه LoRA",
+      loraBasePrecisionTooltip: "وزن‌های پایه منجمد را هنگام بارگذاری مدل ۱۶ بیتی کوانتیزه می‌کند، به جای QLoRA چهار بیتی. FP8 LoRA پایه ۱۶ بیتی را نگه می‌دارد و ضرب ماتریس‌ها را در FP8 انجام می‌دهد (NVIDIA L4 / RTX 40 یا جدیدتر). FP8 و FP8 block وزن‌ها را در FP8 نگه می‌دارند (H100 یا جدیدتر). NVFP4 و MXFP4 آن‌ها را در ۴ بیت نگه می‌دارند. فقط LoRA؛ QAT را خاموش می‌کند.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "آموزش آگاه از کوانتیزه‌سازی: این قالب کوانتیزه را هنگام آموزش شبیه‌سازی می‌کند تا مدل پس از خروجی گرفتن در آن دقیق بماند. روی پایه ۱۶ بیتی آموزش می‌بیند، پس VRAM بیشتری از QLoRA مصرف می‌کند.",
+      fullFinetuningPrecision: "دقت تنظیم دقیق کامل",
+      fullFinetuningPrecisionTooltip: "فقط برای تنظیم دقیق کامل. INT8 بیشتر ضرب‌های ماتریسی لایه‌های خطی را به جای 16 بیت با INT8 اجرا می‌کند؛ وزن‌ها، بهینه‌ساز و مدل ذخیره‌شده 16 بیتی می‌مانند و مصرف حافظه تغییر نمی‌کند. روی RTX 3090 و RTX 5090 حدود 1.3x سریع‌تر در هر گام اندازه‌گیری شده و خطای ارزیابی در حدود 0.2% مانده است؛ GPUهای دیگر هنوز اندازه‌گیری نشده‌اند. بیشترین فایده روی GPUهای بدون FP8 مانند RTX 30 است. فقط NVIDIA؛ QAT را خاموش می‌کند.",
+      precisionDefault: "پیش‌فرض",
+      offloadOptimizerState: "انتقال وضعیت بهینه‌ساز به رم",
+      offloadOptimizerStateTooltip: "وضعیت بهینه‌ساز را در رم سیستم نگه می‌دارد و در هر گام به GPU منتقل می‌کند. بیشتر VRAM بهینه‌ساز را آزاد می‌کند که بیشتر در تنظیم دقیق کامل کمک می‌کند. رم سیستم بیشتری مصرف می‌کند و هر گام را کمی کندتر می‌کند.",
+      asyncCheckpoint: "ذخیرهٔ چک‌پوینت در پس‌زمینه",
+      asyncCheckpointTooltip: "چک‌پوینت‌ها را در پس‌زمینه می‌نویسد در حالی که آموزش ادامه دارد، بنابراین هر ذخیره آموزش را فقط کوتاه متوقف می‌کند. برای نسخه، رم سیستم اضافی مصرف می‌کند. اجراهای FSDP2، تنسوری، پایپ‌لاین و expert parallel به‌طور عادی ذخیره می‌کنند و این تنظیم را رد می‌کنند.",
       offloadCount: "تعداد",
       offloadVramBudget: "بودجهٔ VRAM (GiB)",
       offloadVramBudgetTooltip:
@@ -5034,6 +5068,8 @@ export const fa = {
         learningRatePositive: "نرخ یادگیری بزرگ‌تر از صفر وارد کنید.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        cptLoraTargetRequired:
+          "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:
           "مدل‌های تصمیم‌گیری به ستون‌های state، questions و gold (یا answers) نیاز دارند. موارد ناموجود: {columns}.",
         decisionOwnerOnly:
@@ -5352,6 +5388,8 @@ export const fa = {
     sectionBundled: "همراه برنامه",
     sectionBundledHint: "همراه Unsloth ارائه شده است. فقط‌خواندنی.",
     linked: "پیوند",
+    agentOnly: "فقط برای عامل",
+    agentOnlyHint: "user-invocable: false. مدل می\u200cتواند این مهارت را بارگذاری کند، اما در منوی @ نمایش داده نمی\u200cشود.",
     discardTitle: "تغییرات دور ریخته شود؟",
     discardDescription: "ویرایش‌های ذخیره‌نشدهٔ {name} از بین خواهند رفت.",
     discard: "دور ریختن",
@@ -6189,7 +6227,8 @@ export const fa = {
     monitor: {
       dragHandleLabel:
         "جابه‌جایی پایشگر زنده. کلیدهای جهت‌نما آن را کمی جابه‌جا می‌کنند و دوبار کلیک آن را بازنشانی می‌کند.",
-      resizeHint: "برای تغییر عرض، یک لبه یا گوشه را بکشید. دوبار کلیک آن را بازنشانی می‌کند.",
+      dragHint: "برای جابه‌جایی بکشید. برای بازنشانی موقعیت دوبار کلیک کنید.",
+      resizeHint: "برای تغییر اندازه، یک لبه یا گوشه را بکشید. دوبار کلیک آن را بازنشانی می‌کند.",
       reconnecting: "در حال اتصال دوباره...",
     },
   },

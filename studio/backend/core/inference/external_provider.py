@@ -35,6 +35,10 @@ from core.inference.openai_responses_shared import (
 )
 from core.inference.sse_control_frames import sanitize_provider_sse_line
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.openai_realtime_speech import (
+    create_openai_realtime_speech,
+    uses_openai_realtime_speech,
+)
 from models.providers import (
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
@@ -7328,7 +7332,11 @@ class ExternalProviderClient:
         speed: Optional[float] = None,
         instructions: Optional[str] = None,
     ) -> tuple[bytes, str]:
-        """POST /audio/speech (OpenAI CreateSpeech). Returns (audio_bytes, media_type)."""
+        """Synthesize speech on a saved provider. Returns (audio_bytes, media_type)."""
+        if uses_openai_realtime_speech(self.provider_type, self.base_url, model):
+            return await create_openai_realtime_speech(
+                text, voice, speed, instructions, self._auth_headers(), self._timeout.read
+            )
         body: dict[str, Any] = {
             "model": model,
             "input": text,
@@ -7713,6 +7721,25 @@ class ExternalProviderClient:
                 return _positive_int(entry.get("context_length"))
         return None
 
+    async def _read_lmstudio_loaded_window(self, model: str) -> Optional[int]:
+        response = await _client().get(
+            _native_server_path(self.base_url, "/api/v1/models"),
+            headers = self._auth_headers(),
+            timeout = _SERVED_WINDOW_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        body = response.json()
+        listed = body.get("models") if isinstance(body, dict) else None
+        for entry in listed if isinstance(listed, list) else []:
+            instances = entry.get("loaded_instances") if isinstance(entry, dict) else None
+            for instance in instances if isinstance(instances, list) else []:
+                if isinstance(instance, dict) and instance.get("id") == model:
+                    config = instance.get("config")
+                    return _positive_int(
+                        config.get("context_length") if isinstance(config, dict) else None
+                    )
+        return None
+
     async def load_ollama_window(self, model: str) -> Optional[int]:
         response = await _client().post(
             _native_server_path(self.base_url, "/api/generate"),
@@ -7740,6 +7767,8 @@ class ExternalProviderClient:
         if window is None and isinstance(parent, str) and parent in by_id:
             # vLLM and SGLang LoRA adapters use their base model's context window.
             window = _reported_window(by_id[parent])
+        if window is None and entry.get("owned_by") == "organization_owner":
+            return await self._read_lmstudio_loaded_window(model)
         if window is not None or entry.get("owned_by") != "llamacpp":
             return window
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.

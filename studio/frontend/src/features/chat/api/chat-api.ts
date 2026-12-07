@@ -766,6 +766,8 @@ export interface LoadProgressResponse {
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
+  /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */
+  warning?: string | null;
 }
 
 /** GGUF load mmap/upload progress, covering the download-to-ready window for large models. */
@@ -871,9 +873,11 @@ export async function getCachedModelPath(
 export async function revealCachedModel(
   repoId: string,
   variant?: string,
+  cachePath?: string | null,
 ): Promise<void> {
   const payload: Record<string, string> = { repo_id: repoId };
   if (variant) payload.variant = variant;
+  if (cachePath) payload.cache_path = cachePath;
   const response = await authFetch("/api/models/reveal-cached-model", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

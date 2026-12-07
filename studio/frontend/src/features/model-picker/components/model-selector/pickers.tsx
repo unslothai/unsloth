@@ -1058,7 +1058,8 @@ function QuantChip({ label }: { label: string }) {
       title={label}
       className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] min-w-0 max-w-full items-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1 font-mono text-ui-9 text-muted-foreground dark:bg-muted"
     >
-      <span className="min-w-0 truncate">{label}</span>
+      {/* The system monospace fallback's metrics leave line-box centring ~1px high. */}
+      <span className="cap-centered min-w-0 truncate">{label}</span>
     </span>
   );
 }
@@ -1489,9 +1490,9 @@ export function ModelRow({
           {alignMeta !== "device" && quantChip ? (
             <span
               title={quantChip}
-              className="ml-2 min-w-0 max-w-[14ch] shrink truncate rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 py-px font-mono text-ui-10 text-muted-foreground dark:bg-muted"
+              className="ml-2 inline-flex h-[calc(18px*var(--ui-space-scale,1))] min-w-0 max-w-[14ch] shrink items-center self-center overflow-hidden rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-10 text-muted-foreground dark:bg-muted"
             >
-              {quantChip}
+              <span className="cap-centered min-w-0 truncate">{quantChip}</span>
             </span>
           ) : null}
           {tags && tags.length > 0 ? (
@@ -1695,6 +1696,7 @@ interface DeviceRowListProps {
 
 interface DeviceRowExpanderProps {
   diffusionLoad: boolean;
+  imageLoad: boolean;
   hostPooledMemory: boolean;
   gpuCount: number | undefined;
   gpuGb: number | undefined;
@@ -1864,7 +1866,7 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
       <span className={isPartial ? ROW_ACTIONS_PINNED_CLASS : ROW_ACTIONS_CLASS}>
         <ModelRowMenu
           ariaLabel={`More options for ${c.repo_id}`}
-          cachePath={{ repoId: c.repo_id }}
+          cachePath={{ repoId: c.repo_id, path: c.cache_path }}
           items={ejectMenuItemsFor(actions, c.repo_id, ejectable)}
           runSettings={configTarget}
           pin={{
@@ -1933,6 +1935,7 @@ function renderDeviceGgufExpander({
   return (
     <GgufVariantExpander
       diffusionLoad={expander.diffusionLoad}
+      imageLoad={expander.imageLoad}
       hostPooledMemory={expander.hostPooledMemory}
       gpuCount={expander.gpuCount}
       repoId={c.repo_id}
@@ -2090,7 +2093,14 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
         <span className={ROW_ACTIONS_CLASS}>
           <ModelRowMenu
             ariaLabel={`More options for ${onDeviceRepoLabel(c.repo_id)} ${variant.quant}`}
-            cachePath={{ repoId: c.repo_id, variant: variant.quant }}
+            cachePath={{
+              repoId: c.repo_id,
+              variant: variant.quant,
+              path:
+                variant.cache_ref ??
+                variant.cache_path ??
+                (mediaPageForTask(c.task) ? c.cache_path : null),
+            }}
             runSettings={configTarget}
             // The expander reads Hub-only state (updates, companions); a collapsed row never asks.
             items={[
@@ -2251,7 +2261,7 @@ const DownloadedGgufDeviceRow = memo(function DownloadedGgufDeviceRow({
           <span className={ROW_ACTIONS_PINNED_CLASS}>
             <ModelRowMenu
               ariaLabel={`More options for ${onDeviceRepoLabel(c.repo_id)}`}
-              cachePath={{ repoId: c.repo_id }}
+              cachePath={{ repoId: c.repo_id, path: c.cache_path }}
               del={{
                 title: "Delete cached model?",
                 impact: { repoId: c.repo_id },
@@ -2454,6 +2464,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
       {showExpander && (
         <GgufVariantExpander
           diffusionLoad={expander.diffusionLoad}
+          imageLoad={expander.imageLoad}
           hostPooledMemory={expander.hostPooledMemory}
           gpuCount={expander.gpuCount}
           repoId={m.id}
@@ -2690,6 +2701,7 @@ function GgufVariantExpander({
   allowPin = false,
   onHasVision,
   diffusionLoad = false,
+  imageLoad = false,
   hostPooledMemory = false,
   gpuCount,
   loadedQuants,
@@ -2699,6 +2711,8 @@ function GgufVariantExpander({
   pipelineTag?: string | null;
   /** Images / Video: the diffusion backend places GGUFs, so the llama.cpp budget does not apply. */
   diffusionLoad?: boolean;
+  /** Images only: CPU-only / Mac hosts get the accuracy-first quant ladder (`hostImageQuantPick`). */
+  imageLoad?: boolean;
   /** The load device's memory is a window into host RAM (Apple Silicon, ROCm APU). */
   hostPooledMemory?: boolean;
   /** How many GPUs gpuGb is the sum of, for the loader's per-card VRAM reserve. */
@@ -2946,6 +2960,12 @@ function GgufVariantExpander({
     () => groupGgufVariantsForPicker(variants ?? []),
     [variants],
   );
+  // Image GGUFs on a CPU-only host or a Mac render through sd.cpp / MLX, where Q8_0 keeps accuracy for little speed:
+  // recommend the accuracy-first ladder there. A torch GPU host, and Video, keep the repo default.
+  // deviceType is the browser's guess until the server answers, so a Mac browser on a remote GPU host must wait.
+  const hostIsMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
+  const hostQuantLadder =
+    diffusionLoad && imageLoad && (hostIsMac || !((gpuGb ?? 0) > 0));
   const effectiveRecommendedByGroup = useMemo(
     () =>
       recommendedQuantByGroup(variantGroups, defaultVariant, {
@@ -2953,8 +2973,19 @@ function GgufVariantExpander({
         anyBudget: anyBudgetGb,
         budgetKnown,
         cardGb,
+        hostQuantLadder,
+        repoId,
       }),
-    [variantGroups, defaultVariant, anyBudgetGb, budgetKnown, getGgufFit, cardGb],
+    [
+      variantGroups,
+      defaultVariant,
+      anyBudgetGb,
+      budgetKnown,
+      getGgufFit,
+      cardGb,
+      hostQuantLadder,
+      repoId,
+    ],
   );
   // Keyed by presentation group while footprints bucket by dependency_key, so ask via the variant.
   const recommendedQuantForVariant = useMemo(() => {
@@ -3329,7 +3360,9 @@ function GgufVariantExpander({
                 iconClassName="size-3"
                 runSettings={configTarget}
                 cachePath={
-                  isLocalPath ? undefined : { repoId, variant: v.quant }
+                  isLocalPath
+                    ? undefined
+                    : { repoId, variant: v.quant, path: v.cache_ref ?? v.cache_path }
                 }
                 pin={
                   allowPin && v.downloaded
@@ -3895,6 +3928,13 @@ export function HubModelPicker({
   const diffusionLoad = useMemo(() => {
     const tasks = task ? (typeof task === "string" ? [task] : task) : [];
     return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
+  }, [task]);
+  const imageLoad = useMemo(() => {
+    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
+    return (
+      tasks.length > 0 &&
+      tasks.every((entry) => (IMAGE_GEN_TASKS as readonly string[]).includes(entry))
+    );
   }, [task]);
   useEffect(() => {
     // Capabilities import optional media libraries, so ask only when this picker is open.
@@ -7068,6 +7108,7 @@ export function HubModelPicker({
   const deviceExpanderProps = useMemo<DeviceRowExpanderProps>(
     () => ({
       diffusionLoad,
+      imageLoad,
       hostPooledMemory,
       gpuCount: expanderGpuCount,
       gpuGb: expanderGpuGb,
@@ -7078,6 +7119,7 @@ export function HubModelPicker({
     }),
     [
       diffusionLoad,
+      imageLoad,
       hostPooledMemory,
       expanderGpuCount,
       expanderGpuGb,
@@ -7225,6 +7267,7 @@ export function HubModelPicker({
         {expanded && (
           <GgufVariantExpander
             diffusionLoad={diffusionLoad}
+            imageLoad={imageLoad}
             hostPooledMemory={gpu.loadDeviceSharesHostMemory}
             gpuCount={expanderGpuCount}
             repoId={entry.id}
@@ -7977,7 +8020,7 @@ export function HubModelPicker({
           onScroll={(e) => updateListFades(e.currentTarget)}
           className={cn(
             // Padding keeps the focus ring off the clip edges; the right inset lives in index.css.
-            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto scroll-py-1.5 pl-0.5",
+            "model-list-scroll max-h-[calc(335px*var(--ui-space-scale,1))] overflow-y-auto overflow-x-hidden scroll-py-1.5 pl-0.5",
             listScrolled && "is-scrolled",
             listMoreBelow && "is-bottom-faded",
           )}
@@ -8725,6 +8768,7 @@ export function HubModelPicker({
                             {expandedGguf === id && (
                               <GgufVariantExpander
                                 diffusionLoad={diffusionLoad}
+                                imageLoad={imageLoad}
                                 hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                                 gpuCount={expanderGpuCount}
                                 repoId={id}
@@ -8860,6 +8904,7 @@ export function HubModelPicker({
                           {expandedGguf === id && (
                             <GgufVariantExpander
                               diffusionLoad={diffusionLoad}
+                              imageLoad={imageLoad}
                               hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                               gpuCount={expanderGpuCount}
                               repoId={id}
@@ -9002,6 +9047,7 @@ export function HubModelPicker({
                             {expandedGguf === id && (
                               <GgufVariantExpander
                                 diffusionLoad={diffusionLoad}
+                                imageLoad={imageLoad}
                                 hostPooledMemory={gpu.loadDeviceSharesHostMemory}
                                 gpuCount={expanderGpuCount}
                                 repoId={id}

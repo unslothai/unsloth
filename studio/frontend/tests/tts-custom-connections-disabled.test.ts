@@ -103,6 +103,7 @@ function load(
         stripSearchImageTokens: (text: string) => text,
       },
       "../voice/speech-text": speechText,
+      "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": {
         markdownToSpeechText: toSpeech,

@@ -106,7 +106,7 @@ test("the quant chip ellipsizes long labels and shows the full label on hover", 
   );
   assert.match(
     pickers,
-    /title=\{label\}[\s\S]{0,400}<span className="min-w-0 truncate">\{label\}<\/span>/,
+    /title=\{label\}[\s\S]{0,600}<span className="cap-centered min-w-0 truncate">\{label\}<\/span>/,
   );
-  assert.match(pickers, /title=\{quantChip\}[\s\S]{0,300}truncate/);
+  assert.match(pickers, /title=\{quantChip\}[\s\S]{0,600}truncate/);
 });

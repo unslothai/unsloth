@@ -477,7 +477,11 @@ def qat_distill_compute_loss(
     # Structured outputs for both forwards: a config with return_dict = False would hand back tuples.
     forward_inputs["return_dict"] = True
 
-    from .rl_replacements import _unsloth_gkd_logit_transforms, _unsloth_grpo_returns_hidden_states
+    from .rl_replacements import (
+        _unsloth_gkd_logit_transforms,
+        _unsloth_grpo_returns_hidden_states,
+        _unsloth_head_vocab_padded,
+    )
 
     head = _head(unwrapped)
     fused = None
@@ -494,6 +498,8 @@ def qat_distill_compute_loss(
         reason = "unsloth_zoo has no fused_linear_jsd / fused_linear_cross_entropy"
     elif not _fusable_head(head):
         reason = "the output head is not a plain dense projection"
+    elif _unsloth_head_vocab_padded(unwrapped, head.weight):
+        reason = "the output head is padded past unpadded_vocab_size"
     elif os.environ.get("UNSLOTH_FUSED_LINEAR", "1") == "0":
         reason = "UNSLOTH_FUSED_LINEAR=0"
 

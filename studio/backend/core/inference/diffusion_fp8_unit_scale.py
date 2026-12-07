@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import time
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 UNIT_SCALE_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE"
 MIN_ROWS_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS"
@@ -76,8 +77,7 @@ def _min_rows() -> int:
 def _compiling() -> bool:
     # Counters are eager-only: a module-global mutated inside a traced region makes Dynamo guard on it and recompile.
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001 - no torch.compiler: nothing is being traced
         return False
 
@@ -647,7 +647,16 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                     and not tg.card_failed(index)
                 ):
-                    return tg.traced_gemm(a_data, a_scale, b_data, b_scale, bias, output_dtype)
+                    return tg.traced_gemm(
+                        a_data,
+                        a_scale,
+                        b_data,
+                        b_scale,
+                        bias,
+                        output_dtype,
+                        fast_accum = bool(use_fast_accum),
+                        acc_fp32 = index in fp32_acc,
+                    )
             else:
                 if index in pending["eager"] or index in pending["accuracy"]:
                     retry_pending(index, a_data.device)
@@ -728,7 +737,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         if fallback
         else ""
     )
-    # The compiled graphs of a card on the fused kernel hold a triton_op the FX / AOT caches key without its source.
+    # FX / AOT caches key the fused kernel's op by name, not source.
     if triton_compiled:
         missing_tag += (
             f":gemm=triton-{'+'.join(str(i) for i in sorted(triton_compiled))}-{tg.source_digest()}"

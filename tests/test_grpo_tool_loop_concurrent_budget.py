@@ -462,6 +462,22 @@ def test_budget_scope_skips_tensor_parallel(helper):
         assert engine.max_tokens == [[40, 40, 40]]
 
 
+def test_budget_scope_skips_unsloth_tensor_parallel_engine(helper):
+    engine = _Engine()
+    engine._unsloth_tensor_parallel = 2
+    trainer = types.SimpleNamespace(
+        use_vllm = True,
+        vllm_mode = "colocate",
+        max_completion_length = 40,
+        vllm_generation = types.SimpleNamespace(llm = engine),
+        args = types.SimpleNamespace(vllm_tensor_parallel_size = 1),
+    )
+    with helper.post_tool_budget_scope(trainer, [10, 39, 45]):
+        assert "generate" not in engine.__dict__
+        engine.generate([{"prompt_token_ids": [1]}] * 3, sampling_params = _Params(40))
+    assert engine.max_tokens == [[40, 40, 40]]
+
+
 def test_run_tool_rows_matches_per_row_gather(helper):
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target = loop.run_forever, daemon = True)

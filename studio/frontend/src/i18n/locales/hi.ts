@@ -131,6 +131,10 @@ export const hi = {
     removeFromMessage: "मैसेज से हटाएँ",
   },
   browser: {
+    lanGrant: {
+      title: "इस निजी नेटवर्क साइट को अनुमति दें?",
+      description: "ब्राउज़र उपयोग इस टैब में {origin} को पढ़ और उससे इंटरैक्ट कर सकता है। साइट छोड़ने या टैब बंद करने पर एक्सेस खत्म हो जाता है।",
+    },
     drafts: {
       title: "दर्ज किए गए टेक्स्ट वाला पेज अनलोड करें?",
       description: "चैट को तेज़ बनाए रखने के लिए दर्ज किए गए टेक्स्ट वाले केवल तीन छिपे पेज चलते रहते हैं। जारी रखने पर {pages} अनलोड होगा और बिना सहेजा टेक्स्ट खो सकता है। रद्द करने पर पिछले टैब पर लौटेंगे।",
@@ -1418,7 +1422,7 @@ export const hi = {
       apiKeys: "API",
       remoteLan: "रिमोट और LAN",
       about: "परिचय",
-      data: "डेटा",
+      data: "डेटा और संग्रह",
       knowledge: "ज्ञान",
       agents: "एजेंट",
       debugging: "लॉग",
@@ -2851,6 +2855,14 @@ export const hi = {
         autoOpenDescription: "API ट्रैफ़िक आने पर एक छोटा पैनल खोलता है।",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "सभी कोर पर प्रोसेसर का लोड।",
+        ramHint: "कुल में से उपयोग में सिस्टम मेमोरी।",
+        swapHint: "RAM कम पड़ने पर डिस्क पर भेजी गई मेमोरी। ज़्यादा उपयोग मॉडल को धीमा करता है।",
+        vramHint: "कुल में से उपयोग में GPU मेमोरी।",
+        gpuLoadHint: "GPU कितना व्यस्त है।",
+        temperatureHint: "GPU का तापमान। बहुत गर्म होने पर कार्ड धीमा हो जाता है।",
+        powerHint: "GPU द्वारा ली जा रही पावर, उसकी सीमा के मुकाबले।",
         disk: "डिस्क",
         modelsDisk: "मॉडल डिस्क",
         vram: "VRAM",
@@ -3640,7 +3652,7 @@ export const hi = {
         deleteArchivedWarning: "{count} संग्रहीत चैट और उनके संदेश स्थायी रूप से मिटा दिए जाएँगे। इसे पूर्ववत नहीं किया जा सकता।",
         deleting: "मिटाया जा रहा है...",
       },
-      title: "डेटा",
+      title: "डेटा और संग्रह",
       backToData: "डेटा पर वापस जाएँ",
       exportFailed: "चैट एक्सपोर्ट नहीं की जा सकीं",
       description:
@@ -4647,7 +4659,7 @@ export const hi = {
       memory: "मेमोरी",
       optimizer: "ऑप्टिमाइज़र",
       optimizerTooltip:
-        "ऑप्टिमाइज़ेशन एल्गोरिदम। 8-बिट वेरिएंट मेमोरी उपयोग कम करते हैं। विज़न मॉडल के लिए Fused अनुशंसित है।",
+        "ऑप्टिमाइज़ेशन एल्गोरिदम। 8-बिट वेरिएंट मेमोरी उपयोग कम करते हैं। विज़न मॉडल के लिए Fused अनुशंसित है। Lion और AdEMAMix को आमतौर पर AdamW से कम लर्निंग रेट की ज़रूरत होती है।",
       optimizerTooltipMlx:
         "ऑप्टिमाइज़ेशन एल्गोरिदम। AdamW डिफ़ॉल्ट है। Lion कम मेमोरी उपयोग करता है, लेकिन आम तौर पर कम लर्निंग रेट की आवश्यकता होती है।",
       lrScheduler: "LR शेड्यूलर",
@@ -4656,10 +4668,18 @@ export const hi = {
       optimizerOptions: {
         adamw8bit: "AdamW 8-bit",
         pagedAdamw8bit: "Paged AdamW 8-bit",
-        adamwBnb8bit: "AdamW BNB 8-bit",
+        adamwBnb8bit: "AdamW 8-bit (adamw_bnb_8bit)",
         pagedAdamw32bit: "Paged AdamW 32-bit",
         adamwTorch: "AdamW (PyTorch)",
         adamwTorchFused: "AdamW (PyTorch Fused)",
+        adamwTorch8bit: "AdamW 8-bit (torchao)",
+        adamw4bitUnsloth: "AdamW 4-bit (Unsloth)",
+        lion8bit: "Lion 8-bit",
+        pagedLion8bit: "Paged Lion 8-bit",
+        ademamix8bit: "AdEMAMix 8-bit",
+        pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
+        muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Linear",
@@ -4694,6 +4714,20 @@ export const hi = {
       offloadLayersTooltip: "डिकोडर परतों को सिस्टम RAM में रखें और हर परत को चलने से ठीक पहले GPU पर भेजें, ताकि VRAM से बड़ा मॉडल LoRA के साथ ट्रेन हो सके। ऑटो जितनी कम ज़रूरी हों उतनी ऑफ़लोड करता है; संख्या ठीक उतनी। ग्रेडिएंट चेकपॉइंटिंग आवश्यक है।",
       offloadOff: "बंद",
       offloadAuto: "ऑटो",
+      ggufInt8Base: "GGUF int8 बेस",
+      ggufInt8BaseTooltip: "GGUF फ़ाइल पर LoRA: जमे हुए बेस वेट तेज़ ट्रेनिंग के लिए int8 में चलते हैं। एक GPU पर ट्रेनिंग के दौरान GGUF वेट सिस्टम RAM में चले जाते हैं, इसलिए GPU उनकी जगह हर वेट पर लगभग 1 बाइट रखता है; कई GPU पर, या खाली RAM कम होने पर, हर वेट पर लगभग 1 बाइट अतिरिक्त VRAM लगता है। ऑटो इसे वहाँ चालू करता है जहाँ यह तेज़ मापा गया है और कॉपी खाली VRAM में आ जाती है।",
+      ggufInt8On: "चालू",
+      loraBasePrecision: "LoRA बेस प्रिसिज़न",
+      loraBasePrecisionTooltip: "16-बिट मॉडल लोड होते समय फ़्रोज़न बेस वेट्स को 4-बिट QLoRA के बजाय क्वांटाइज़ करता है। FP8 LoRA 16-बिट बेस रखता है और मैट्रिक्स गुणन FP8 में चलाता है (NVIDIA L4 / RTX 40 या नया)। FP8 और FP8 block वेट्स को FP8 में रखते हैं (H100 या नया)। NVFP4 और MXFP4 उन्हें 4 बिट में रखते हैं। केवल LoRA; QAT बंद करता है।",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "क्वांटाइज़ेशन-अवेयर ट्रेनिंग: ट्रेनिंग के दौरान इस क्वांटाइज़्ड फ़ॉर्मेट का अनुकरण करता है ताकि उसमें एक्सपोर्ट करने के बाद भी मॉडल सटीक रहे। 16-बिट बेस पर ट्रेन होता है, इसलिए QLoRA से ज़्यादा VRAM लेता है।",
+      fullFinetuningPrecision: "फ़ुल फ़ाइन-ट्यूनिंग प्रिसिज़न",
+      fullFinetuningPrecisionTooltip: "सिर्फ़ फ़ुल फ़ाइन-ट्यूनिंग के लिए। INT8 लीनियर लेयरों के ज़्यादातर मैट्रिक्स गुणन 16-बिट के बजाय INT8 में चलाता है; वेट, ऑप्टिमाइज़र और सेव किया गया मॉडल 16-बिट ही रहते हैं और मेमोरी उपयोग नहीं बदलता। RTX 3090 और RTX 5090 पर प्रति स्टेप लगभग 1.3x तेज़ मापा गया, eval loss लगभग 0.2% के भीतर; दूसरे GPU अभी मापे नहीं गए। FP8 के बिना वाले GPU, जैसे RTX 30, पर सबसे उपयोगी। सिर्फ़ NVIDIA; QAT बंद कर देता है।",
+      precisionDefault: "डिफ़ॉल्ट",
+      offloadOptimizerState: "ऑप्टिमाइज़र स्टेट ऑफ़लोड करें",
+      offloadOptimizerStateTooltip: "ऑप्टिमाइज़र स्टेट को सिस्टम RAM में रखता है और हर स्टेप में GPU पर भेजता है। ऑप्टिमाइज़र की ज़्यादातर VRAM खाली करता है, जो फ़ुल फ़ाइन-ट्यूनिंग में सबसे ज़्यादा मदद करता है। ज़्यादा सिस्टम RAM लेता है और हर स्टेप को थोड़ा धीमा करता है।",
+      asyncCheckpoint: "चेकपॉइंट बैकग्राउंड में सेव करें",
+      asyncCheckpointTooltip: "ट्रेनिंग चलते रहने के दौरान चेकपॉइंट बैकग्राउंड में लिखता है, ताकि हर सेव ट्रेनिंग को बस थोड़ी देर रोके। कॉपी के लिए अतिरिक्त सिस्टम RAM लेता है। FSDP2, tensor, pipeline और expert parallel रन सामान्य तरीके से सेव करते हैं और इस सेटिंग को अस्वीकार करते हैं।",
       offloadCount: "संख्या",
       offloadVramBudget: "VRAM बजट (GiB)",
       offloadVramBudgetTooltip: "यह रन अधिकतम कितना VRAM इस्तेमाल कर सकता है। ऑटो इसके भीतर रहने लायक परतें ऑफ़लोड करता है, और दो रन एक कार्ड बाँट सकते हैं। खाली छोड़ने पर पूरा कार्ड।",
@@ -4761,6 +4795,8 @@ export const hi = {
         learningRatePositive: "शून्य से अधिक लर्निंग रेट दर्ज करें।",
         embeddingLearningRateRange:
           "0 से अधिक और 1 से कम एम्बेडिंग लर्निंग रेट दर्ज करें।",
+        cptLoraTargetRequired:
+          "कम से कम एक प्रोजेक्शन मॉड्यूल चुनें, जैसे q_proj। embed_tokens और lm_head LoRA के साथ ट्रेन होते हैं, अकेले नहीं।",
         decisionColumnsMissing:
           "निर्णय मॉडल को state, questions और gold (या answers) कॉलम चाहिए। गायब कॉलम: {columns}।",
         decisionOwnerOnly:
@@ -5051,6 +5087,8 @@ export const hi = {
     sectionBundled: "बंडल्ड",
     sectionBundledHint: "Unsloth के साथ आते हैं। केवल पढ़ने के लिए।",
     linked: "लिंक",
+    agentOnly: "केवल एजेंट",
+    agentOnlyHint: "user-invocable: false. मॉडल इस कौशल को लोड कर सकता है, लेकिन यह @ मेनू में नहीं दिखाया जाता।",
     discardTitle: "बदलाव छोड़ दें?",
     discardDescription: "{name} में बिना सहेजे बदलाव खो जाएँगे।",
     discard: "छोड़ें",
@@ -5832,7 +5870,8 @@ export const hi = {
     monitor: {
       dragHandleLabel: "लाइव मॉनिटर हिलाएँ। एरो कुंजियाँ इसे थोड़ा खिसकाती हैं, डबल-क्लिक करने पर यह रीसेट हो जाता है।",
       reconnecting: "फिर से कनेक्ट हो रहा है...",
-      resizeHint: "चौड़ाई बदलने के लिए कोई किनारा या कोना खींचें। डबल-क्लिक से रीसेट होता है।",
+      dragHint: "ले जाने के लिए खींचें। स्थिति रीसेट करने के लिए डबल-क्लिक करें।",
+      resizeHint: "आकार बदलने के लिए कोई किनारा या कोना खींचें। डबल-क्लिक से रीसेट होता है।",
     },
   },
   projectsPage: {

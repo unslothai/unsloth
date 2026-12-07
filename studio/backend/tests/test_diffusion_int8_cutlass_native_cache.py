@@ -13,6 +13,9 @@ from core.inference import diffusion_int8_gemm as g8
 
 torch = pytest.importorskip("torch")
 
+_TILES = {m: (2 if m >= 4096 else None) for m in cut._NATIVE_RACE_M}
+_P = len(cut._NATIVE_RACE_M)
+
 
 class _Wq:
     """A CUDA-looking int8 weight: ``native_prepare`` reads the shape, card and draws its scales on the device."""
@@ -50,7 +53,7 @@ def env(monkeypatch):
         epilogue = cut.EPI_TORCHAO,
     ):
         raced.append((w.shape, m))
-        return {"tile": {512: None, 4096: 2}[m], "us": {}}
+        return {"tile": _TILES[m], "us": {}}
 
     monkeypatch.setattr(cut, "race", fake_race)
     yield table, raced
@@ -67,9 +70,9 @@ def test_a_fresh_process_reads_the_native_race_back(env):
     table, raced = env
     cut.native_prepare(_Wq(3072, 3072), torch.float16, False)
     cut.native_prepare(_Wq(9216, 3072), torch.float16, False)
-    assert len(raced) == 4
+    assert len(raced) == 2 * _P
     plan = dict(cut._NATIVE_PLAN)
-    assert plan[(None, 3072, 3072)] == {512: None, 4096: 2}
+    assert plan[(None, 3072, 3072)] == _TILES
     _fresh_process()
     del raced[:]
     cut.native_prepare(_Wq(3072, 3072), torch.float16, False)
@@ -78,7 +81,7 @@ def test_a_fresh_process_reads_the_native_race_back(env):
     assert cut._NATIVE_PLAN == plan
     # a new shape still races, and only it
     cut.native_prepare(_Wq(3072, 12288), torch.float16, False)
-    assert raced == [((3072, 12288), 512), ((3072, 12288), 4096)]
+    assert raced == [((3072, 12288), m) for m in cut._NATIVE_RACE_M]
 
 
 def test_a_cached_tile_the_library_no_longer_probes_races_again(env):
@@ -90,7 +93,7 @@ def test_a_cached_tile_the_library_no_longer_probes_races_again(env):
         for entry in slot.values():
             entry["4096"] = 7
     cut.native_prepare(_Wq(3072, 3072), torch.float16, False)
-    assert len(raced) == 2 and cut._NATIVE_PLAN[(None, 3072, 3072)] == {512: None, 4096: 2}
+    assert len(raced) == _P and cut._NATIVE_PLAN[(None, 3072, 3072)] == _TILES
 
 
 def test_the_native_cache_follows_the_timing_mode_and_switch(env, monkeypatch):
@@ -100,7 +103,7 @@ def test_the_native_cache_follows_the_timing_mode_and_switch(env, monkeypatch):
     del raced[:]
     monkeypatch.setenv(cut.CUTLASS_ENV, "force")
     cut.native_prepare(_Wq(3072, 3072), torch.float16, False)
-    assert len(raced) == 2  # a forced pick is its own plan, never the raced one
+    assert len(raced) == _P  # a forced pick is its own plan, never the raced one
     assert len(table) == 2 and all("|native|" in k_ for k_ in table)
 
 
