@@ -4,6 +4,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
+import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
+
 interface SidebarCollapseState {
   collapsedKeys: string[];
   setOpen: (key: string, open: boolean) => void;
@@ -39,3 +41,5 @@ export const useSidebarCollapseStore = create<SidebarCollapseState>()(
     },
   ),
 );
+
+syncAcrossWindows(useSidebarCollapseStore);
