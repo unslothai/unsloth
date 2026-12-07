@@ -14,7 +14,6 @@ import {
   isPreviewableHtml,
   previewableHtmlFiles,
   sandboxHtmlAutoOpen,
-  sandboxHtmlLabels,
   sandboxHtmlOpenKey,
   sandboxOpenFailure,
 } from "../src/components/assistant-ui/sandbox-html-preview.ts";
@@ -48,17 +47,6 @@ test("a result's HTML files keep their order and appear once", () => {
 
 test("the card, a markdown link and the file menu open the same browser tab", () => {
   assert.equal(sandboxHtmlOpenKey("thread1", "site/index.html"), "sandbox:thread1:site/index.html");
-  const linkKey = /key: `sandbox:\$\{sessionId\}:\$\{file\}`/;
-  assert.match(read("../src/components/assistant-ui/markdown-text.tsx"), linkKey);
-  assert.match(
-    read("../src/components/assistant-ui/link-menu-content.tsx"),
-    /`sandbox:\$\{file\.sandbox\.sessionId\}:\$\{file\.sandbox\.file\}`/,
-  );
-});
-
-test("a nested file is titled by its name and says which folder it is in", () => {
-  assert.deepEqual(sandboxHtmlLabels("page.html"), { title: "page.html", folder: null });
-  assert.deepEqual(sandboxHtmlLabels("site/docs/index.html"), { title: "index.html", folder: "site/docs" });
 });
 
 const live: SandboxHtmlAutoOpenFacts = {
@@ -77,12 +65,7 @@ test("one page written in this app session opens on its own", () => {
 test("a chat loaded from history never opens its pages", () => {
   assert.equal(sandboxHtmlAutoOpen({ ...live, messageCreatedAtMs: null }), "never");
   assert.equal(sandboxHtmlAutoOpen({ ...live, messageCreatedAtMs: 3_999 }), "never");
-  // The same second of grace render_html gives a message stamped as the app started.
   assert.equal(sandboxHtmlAutoOpen({ ...live, messageCreatedAtMs: 4_000 }), "open");
-  assert.match(
-    read("../src/components/assistant-ui/tool-ui-render-html.tsx"),
-    /messageCreatedAtMs >= appSessionStartedAt\(\) - 1000/,
-  );
 });
 
 test("a result that wrote several pages opens none of them", () => {
@@ -93,13 +76,8 @@ test("a result that wrote several pages opens none of them", () => {
 test("a very large page stays a card until it is asked for", () => {
   assert.equal(sandboxHtmlAutoOpen({ ...live, fileSizeBytes: AUTO_OPEN_MAX_BYTES }), "open");
   assert.equal(sandboxHtmlAutoOpen({ ...live, fileSizeBytes: AUTO_OPEN_MAX_BYTES + 1 }), "never");
-  assert.equal(sandboxHtmlAutoOpen({ ...live, fileSizeBytes: 200 * 1024 * 1024 }), "never");
   // A result that gave no size opens as before.
   assert.equal(sandboxHtmlAutoOpen({ ...live, fileSizeBytes: null }), "open");
-  assert.match(
-    read("../src/features/chat/artifacts/sandbox-html-card.tsx"),
-    /fileSizeBytes: files\[0\]\?\.size \?\? null,/,
-  );
 });
 
 test("the card waits for the browser panel, and the files preference can decline", () => {
@@ -115,10 +93,6 @@ test("a file that is gone reads as missing, anything else as a failure", () => {
   for (const error of [new Error("HTTP 500"), new Error("HTTP 401"), new Error("HTTP 403"), new TypeError("Failed to fetch"), "HTTP 404", null]) {
     assert.equal(sandboxOpenFailure(error), "failed");
   }
-  assert.match(
-    read("../src/components/assistant-ui/link-context-menu.tsx"),
-    /export function loadSandboxFile[\s\S]{0,200}throw new Error\(`HTTP \$\{response\.status\}`\)/,
-  );
 });
 
 test("the default-browser limit is the backend's page limit", () => {

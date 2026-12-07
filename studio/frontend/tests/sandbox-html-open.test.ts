@@ -124,20 +124,8 @@ test("a page opening by itself is refused over the limit on the bytes read; a cl
   assert.deepEqual(await opener.open({ sessionId: "t1", file: "page.html", view: "preview", maxBytes: 10 }), { ok: true });
   assert.deepEqual(await opener.open({ sessionId: "t1", file: "page.html", view: "preview" }), { ok: true });
   assert.equal(opened.length, 2);
-});
-
-test("the page text is refused over the limit, measured on the bytes read", async () => {
-  const { opener } = harness(async () => page("héllo wörld ✓"));
-  assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html" }), { ok: true, text: "héllo wörld ✓" });
-  const bytes = new TextEncoder().encode("héllo wörld ✓").length;
-  assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html", maxBytes: bytes }), {
-    ok: true,
-    text: "héllo wörld ✓",
-  });
-  assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html", maxBytes: bytes - 1 }), {
-    ok: false,
-    reason: "too-large",
-  });
+  assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html", maxBytes: 9 }), { ok: false, reason: "too-large" });
+  assert.deepEqual(await opener.readText({ sessionId: "t1", file: "page.html", maxBytes: 10 }), { ok: true, text: "0123456789" });
 });
 
 test("a page is offered once per message, however often the message remounts", () => {

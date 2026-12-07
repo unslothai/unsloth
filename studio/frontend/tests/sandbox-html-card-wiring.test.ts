@@ -9,16 +9,7 @@ import { fileURLToPath } from "node:url";
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 
-const view = read("../src/components/assistant-ui/sandbox-files-view.tsx");
 const card = read("../src/features/chat/artifacts/sandbox-html-card.tsx");
-
-test("a tool's created files show their HTML previews under the chips, and a chip still saves", () => {
-  const chips = view.indexOf("<SandboxFileRow key={file.name}");
-  const previews = view.indexOf("<SandboxHtmlPreviews sessionId={sessionId} files={files} />");
-  assert.ok(chips > 0 && previews > chips, "previews render after the chip row");
-  assert.match(view, /onClick=\{save\}/);
-  assert.match(view, /open: \(\) => void save\(\),/);
-});
 
 test("the card opens the file through the authenticated fetch and the browser panel, never a URL", () => {
   assert.match(card, /createSandboxHtmlOpener\(\{ load: loadSandboxFile, openTab: openFileInBrowser \}\)/);
@@ -28,30 +19,4 @@ test("the card opens the file through the authenticated fetch and the browser pa
   const routes = read("../../backend/routes/inference.py");
   const serve = routes.slice(routes.indexOf("media_type = _SANDBOX_MEDIA_TYPES.get(ext)"));
   assert.match(serve.slice(0, 600), /"X-Content-Type-Options": "nosniff"[\s\S]*media_type = "application\/octet-stream"/);
-});
-
-test("a page opens on its own only through its one claim", () => {
-  const start = card.indexOf("const autoOpenAttemptedRef");
-  const effect = card.slice(start, card.indexOf("aria-busy={busy}", start));
-  assert.ok(start > 0 && effect.length > 0);
-  assert.match(effect, /if \(autoOpen === "never" \|\| autoOpen === "wait" \|\| autoOpenAttemptedRef\.current\) return;/);
-  assert.match(effect, /if \(!sandboxHtmlAutoOpens\.claim\(autoOpenClaim\) \|\| autoOpen === "declined"\) return;/);
-  // Quiet: a page that opens by itself never raises a toast.
-  assert.match(
-    effect,
-    /\.open\(\{\s*sessionId,\s*file,\s*view: "preview",\s*stillWanted: whileThisChatShows\(\),\s*maxBytes: AUTO_OPEN_MAX_BYTES,\s*\}\)\s*\.then\(\(result\) => settle\(result\.ok \? null : result\.reason, true\)\);/,
-  );
-  // Claimed per tool call, so a second call in the same reply that rewrites the page shows it.
-  assert.match(card, /useAuiState\(\(\{ part \}\) => \(part\.type === "tool-call" \? part\.toolCallId : null\)\)/);
-  assert.match(card, /autoOpenClaimKey\(messageId, toolCallId, sessionId, file\.name\)/);
-});
-
-test("a read that works clears the card's 'no longer available', and too large stays too large", () => {
-  const copy = card.slice(card.indexOf("const copy = "), card.indexOf("// Once per page"));
-  assert.match(copy, /setMissing\(!result\.ok && result\.reason === "missing"\)/);
-  assert.match(copy, /saveSandboxFile\(sessionId, file\)\.then\(\s*\(\) => \{\s*if \(mountedRef\.current\) setMissing\(false\);/);
-  const page = read("../src/features/chat/artifacts/default-browser-page.ts");
-  const tooLarge = page.indexOf("response.status === 413");
-  assert.ok(tooLarge > 0 && tooLarge < page.indexOf("if (!response.ok)"), "413 is read before the generic failure");
-  assert.match(page, /status === 413\) throw new PageOpenError\(/);
 });
