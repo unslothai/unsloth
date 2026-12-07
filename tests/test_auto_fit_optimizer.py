@@ -1716,9 +1716,6 @@ def test_planned_state_bytes_match_the_real_optimizer(af, optim):
 
 @pytest.mark.parametrize("name", ["AdamW8bit", "Adam8bit", "AdamW4bit", "AdamWFp8", "AdamFp8"])
 def test_planned_state_bytes_match_a_custom_torchao_class(af, name):
-    """A torchao low-bit class passed as optimizer_cls_and_kwargs used to be priced by its name: AdamW8bit as
-    bitsandbytes (embeddings at float32, 8 B per element; torchao quantizes them too) and AdamWFp8 as two moments
-    in the weight's dtype plus a foreach temporary."""
     torchao_optim = pytest.importorskip("torchao.optim")
     cls = getattr(torchao_optim, name)
     model = _PricedModel()
@@ -1741,7 +1738,6 @@ def test_planned_state_bytes_match_a_custom_torchao_class(af, name):
     ],
 )
 def test_torchao_class_label_follows_its_module(af, module, expected):
-    # torchao < 0.11 (still imported by the Trainer there) ships the classes under prototype.low_bit_optim.
     cls = type("AdamW8bit", (), {"__module__": module})
     assert af._optimizer_label("adamw_torch", cls) == expected
 
@@ -1766,8 +1762,7 @@ def _qwen3_4b_meta():
 
 
 def _torchao_formula(params, block, code_bytes, qmap):
-    # torchao.optim.adam._AdamBase._new_buffer: whole-block weights of 4096+ elements get codes + a float32 scale
-    # per block + the float32 code map, per moment; the rest keep zeros_like(weight).
+    # Mirrors torchao.optim.adam._AdamBase._new_buffer.
     total = 0
     for p in params:
         n = p.numel()
@@ -1783,9 +1778,6 @@ def _torchao_formula(params, block, code_bytes, qmap):
     [("AdamW8bit", (256, 1, 256)), ("AdamW4bit", (128, 0.5, 16)), ("AdamWFp8", (256, 1, 0))],
 )
 def test_qwen3_4b_custom_torchao_state_matches_its_layout(af, name, layout):
-    """Qwen3-4B full finetune (meta, no weights): the planned state is torchao's own layout. Before, AdamWFp8 was
-    priced at 4 B per element (2x) plus a moment-sized step temporary, and AdamW8bit charged the 389M-element
-    embedding 8 B per element (+2.2 GiB)."""
     torchao_optim = pytest.importorskip("torchao.optim")
     model = _qwen3_4b_meta()
     params = [p for p in model.parameters() if p.requires_grad]

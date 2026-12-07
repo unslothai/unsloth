@@ -52,7 +52,6 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, float] = {
     "adamw_torch_8bit": 4,
     # 1.0625 B of 4-bit codes + scales per element, at adamw_8bit's 4 / 2.03 calibration.
     "adamw_4bit_unsloth": 2.1,
-    # torchao's 4-bit AdamW: the same 4-bit codes + a float32 scale per 128 elements (API only, not in the UI).
     "adamw_torch_4bit": 2.1,
     # Per state: 2 bytes at 8-bit, 4 at 32-bit (adamw_8bit's 4 and paged_adamw_32bit's 8, over two states).
     "lion_8bit": 2,
