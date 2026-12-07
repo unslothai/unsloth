@@ -1105,7 +1105,7 @@ export const en = {
       showMore: "Show more",
       showLess: "Show less",
       settings: "Settings",
-      api: "API",
+      api: "API & Serving",
       apiMonitor: "API Monitor",
       lightMode: "Light Mode",
       darkMode: "Dark Mode",
@@ -6157,7 +6157,7 @@ export const en = {
   },
   routes: {
     chat: "Chat",
-    api: "API",
+    api: "API & Serving",
     dataRecipes: "Data Recipes",
     login: "Login",
     changePassword: "Change Password",

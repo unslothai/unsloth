@@ -49,6 +49,10 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
       auto_start: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       default_auto_start: true,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      allow_tools: true,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      allow_mcp: true,
       available: true,
       // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
@@ -70,6 +74,8 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     error: null,
     autoStart: true,
     defaultAutoStart: true,
+    allowTools: true,
+    allowMcp: true,
     available: true,
     managedBy: "settings",
     canStart: false,
@@ -355,4 +361,12 @@ test("every connector error the backend reports gets a next step", () => {
     remoteAccessErrorMessage("Cloudflare tunnel failed"),
     "Cloudflare tunnel failed",
   );
+});
+
+test("the permissions default to off when the server does not report them", () => {
+  const s = normalizeRemoteAccessStatus(
+    apiStatus({ state: "online", url: TUNNEL }),
+  );
+  assert.equal(s.allowTools, false);
+  assert.equal(s.allowMcp, false);
 });

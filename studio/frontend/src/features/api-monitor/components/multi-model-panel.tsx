@@ -25,13 +25,14 @@ import { type ReactElement, useEffect, useState } from "react";
 
 const READ_FAILED = "Failed to read the multiple models setting";
 const SAVE_FAILED = "Failed to save the multiple models setting";
-const OPTIONS_OPEN_KEY = "unsloth_api_multi_model_options_open";
+const PANEL_OPEN_KEY = "unsloth_api_multi_model_panel_open";
 
-function readOptionsOpen(): boolean {
+// Closed until opened: the switches sit out of the way on the API screen.
+function readPanelOpen(): boolean {
   try {
-    return window.localStorage.getItem(OPTIONS_OPEN_KEY) !== "0";
+    return window.localStorage.getItem(PANEL_OPEN_KEY) === "1";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -45,7 +46,7 @@ export function MultiModelPanel(): ReactElement | null {
   const [mode, setMode] = useState<MultiModelMode | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [optionsOpen, setOptionsOpen] = useState(readOptionsOpen);
+  const [panelOpen, setPanelOpen] = useState(readPanelOpen);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,11 +76,11 @@ export function MultiModelPanel(): ReactElement | null {
     );
   }
 
-  const toggleOptions = () => {
-    const next = !optionsOpen;
-    setOptionsOpen(next);
+  const togglePanel = () => {
+    const next = !panelOpen;
+    setPanelOpen(next);
     try {
-      window.localStorage.setItem(OPTIONS_OPEN_KEY, next ? "1" : "0");
+      window.localStorage.setItem(PANEL_OPEN_KEY, next ? "1" : "0");
     } catch {
       // Not persisted; the choice still holds for this visit.
     }
@@ -114,41 +115,44 @@ export function MultiModelPanel(): ReactElement | null {
   return (
     <CompactRowsContext.Provider value={true}>
       <div className="flex flex-col">
-        <SettingsRow
-          label="Load multiple models"
-          hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
-          below={
-            error ? (
-              <span role="alert" className="text-right text-xs text-destructive">
-                {error}
-              </span>
-            ) : null
-          }
+        <button
+          type="button"
+          onClick={togglePanel}
+          aria-expanded={panelOpen}
+          className="flex items-center gap-1 self-start py-1.5 text-ui-12 font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
-          <Switch
-            checked={on}
-            disabled={busy}
-            onCheckedChange={(next) => void toggle(next)}
-            aria-label="Load multiple models"
+          <ChevronDownIcon
+            className={cn(
+              "size-3.5 transition-transform",
+              !panelOpen && "-rotate-90",
+            )}
           />
-        </SettingsRow>
-        {on ? (
+          Multiple models{on ? " · On" : ""}
+        </button>
+        {panelOpen ? (
           <>
-            <button
-              type="button"
-              onClick={toggleOptions}
-              aria-expanded={optionsOpen}
-              className="flex items-center gap-1 self-start py-1.5 text-ui-12 font-medium text-muted-foreground transition-colors hover:text-foreground"
+            <SettingsRow
+              label="Load multiple models"
+              hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
+              below={
+                error ? (
+                  <span
+                    role="alert"
+                    className="text-right text-xs text-destructive"
+                  >
+                    {error}
+                  </span>
+                ) : null
+              }
             >
-              <ChevronDownIcon
-                className={cn(
-                  "size-3.5 transition-transform",
-                  !optionsOpen && "-rotate-90",
-                )}
+              <Switch
+                checked={on}
+                disabled={busy}
+                onCheckedChange={(next) => void toggle(next)}
+                aria-label="Load multiple models"
               />
-              Switching options
-            </button>
-            {optionsOpen ? <ModelAutoSwitchSection compact={true} /> : null}
+            </SettingsRow>
+            {on ? <ModelAutoSwitchSection compact={true} /> : null}
           </>
         ) : null}
       </div>
