@@ -23,7 +23,9 @@ QUANT_METADATA_KEY = "_quantization_metadata"
 LEGACY_SCALED_FP8_KEY = "scaled_fp8"
 COMFY_INT8_ENV = "UNSLOTH_DIFFUSION_COMFY_INT8"
 COMFY_FP8_ENV = "UNSLOTH_DIFFUSION_COMFY_FP8"
-# ``0``: a plain fp8 single file (fp8 weights, no scales) keeps the generic widened load instead of the fp8 path.
+# ``1``: a plain fp8 single file (fp8 weights, no scales) takes the fp8 path as unit-scale layers (native fp8 GEMMs,
+# ~half the resident size) instead of the generic widened load. Off by default: the fp8 GEMM's activation rounding
+# moves pixels further from bf16 than the widened load does.
 PLAIN_FP8_ENV = "UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE"
 # Store fp8 layers no fp8 GEMM takes as fp8, widened per layer (ComfyUI manual_cast). Unset: only when widening
 # would offload or crowd host RAM (per-layer widen costs eager steps); ``1``: always; ``0``: never.

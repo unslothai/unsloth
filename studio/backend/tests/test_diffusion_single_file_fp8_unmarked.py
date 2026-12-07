@@ -420,7 +420,10 @@ def test_plain_fp8_route_is_only_where_the_generic_load_widens(monkeypatch):
             name = "x", transformer_class = cls, single_file_is_pipeline = False, **kw
         )
 
+    # off by default: a plain file keeps the generic widened load
     monkeypatch.delenv(cq.PLAIN_FP8_ENV, raising = False)
+    assert not d._single_file_plain_fp8_native(fam())
+    monkeypatch.setenv(cq.PLAIN_FP8_ENV, "1")
     assert d._single_file_plain_fp8_native(fam())
     assert not d._single_file_plain_fp8_native(fam(), lora = True)
     assert not d._single_file_plain_fp8_native(fam("B"))
@@ -433,3 +436,34 @@ def test_plain_fp8_route_is_only_where_the_generic_load_widens(monkeypatch):
     monkeypatch.setattr(d, "is_anima_family", lambda f: False)
     monkeypatch.setenv(cq.PLAIN_FP8_ENV, "0")
     assert not d._single_file_plain_fp8_native(fam())
+
+
+def test_plain_fp8_pricing_follows_the_switch(tmp_path, monkeypatch):
+    """Planning prices a plain file through the same switch as the load: the widened estimate unless opted in."""
+    from core.inference import diffusion as d
+
+    class _WithSingleFile:
+        from_single_file = classmethod(lambda cls, *a, **k: None)
+
+    monkeypatch.setattr(d, "_family_model_class", lambda _diffusers, name: _WithSingleFile)
+    path, _tensors = _plain_file(tmp_path)
+    fam = types.SimpleNamespace(name = "x", transformer_class = "A", single_file_is_pipeline = False)
+    seen = []
+    real_scan = cq.scan_comfy_quant
+
+    def scan(p, *, plain_fp8 = False):
+        seen.append(plain_fp8)
+        return real_scan(p, plain_fp8 = plain_fp8)
+
+    monkeypatch.setattr(cq, "scan_comfy_quant", scan)
+    target = types.SimpleNamespace(device = torch.device("cpu"), dtype = torch.bfloat16)
+    monkeypatch.delenv(cq.PLAIN_FP8_ENV, raising = False)
+    assert (
+        d.DiffusionBackend._comfy_single_file_resident_mib(path, fam, target, "base/repo") is None
+    )
+    assert seen == [False]
+    monkeypatch.setenv(cq.PLAIN_FP8_ENV, "1")
+    d.DiffusionBackend._comfy_single_file_resident_mib(path, fam, target, "base/repo")
+    assert seen[-1] is True
+    d.DiffusionBackend._comfy_single_file_resident_mib(path, fam, target, "base/repo", lora = True)
+    assert seen[-1] is False

@@ -5200,10 +5200,12 @@ def _single_file_plain_fp8_native(fam: Any, *, lora: bool = False) -> bool:
     (native fp8 where the card runs it, the same dequant elsewhere) instead of diffusers' ``from_single_file``, which
     widens every weight to the compute dtype (~2x resident). Only where that generic widening is the alternative: not a
     whole-pipeline file, Anima, a family with its own original-layout loader (which already stores fp8), or a load
-    with a LoRA (kept on the widened weights). ``UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE=0`` keeps the generic load."""
+    with a LoRA (kept on the widened weights). Opt-in (``UNSLOTH_DIFFUSION_PLAIN_FP8_NATIVE=1``): the widened load is
+    the more exact one (Z-Image Turbo on L4: LPIPS vs bf16 0.185 widened, 0.195 native fp8, at 1.57x the speed). The
+    load and its memory pricing both ask here, so with the switch off a plain file is planned and loaded as before."""
     from .diffusion_comfy_quant import PLAIN_FP8_ENV
 
-    if (os.environ.get(PLAIN_FP8_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+    if (os.environ.get(PLAIN_FP8_ENV) or "").strip().lower() not in ("1", "on", "true", "yes"):
         return False
     if lora or getattr(fam, "single_file_is_pipeline", False) or is_anima_family(fam):
         return False
