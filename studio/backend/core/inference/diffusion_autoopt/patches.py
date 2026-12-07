@@ -590,9 +590,14 @@ def _builtin_specs() -> list[PatchSpec]:
         uninstall()
 
     def flux_convrot_fused_load(ctx: PatchContext) -> Any:
-        if ctx.explicit_off or _env_off("UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED"):
+        from ..diffusion_flux_convrot_fused import install_eager_rdna, uninstall
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        if off or _env_off("UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED"):
+            uninstall()
             return None
-        from ..diffusion_flux_convrot_fused import install_eager_rdna
         return install_eager_rdna(getattr(ctx.pipe, "transformer", None), ctx.logger)
 
     def moss_fused(ctx: PatchContext) -> Any:

@@ -227,16 +227,32 @@ def test_kill_switches_keep_the_stock_forwards(rdna_cpu, flux3, monkeypatch, env
     assert calls["rotq"] == 6
 
 
-def test_explicit_speed_off_keeps_the_stock_forwards(rdna_cpu, flux3):
+@pytest.mark.parametrize("explicit_off", [True, None])
+def test_speed_off_keeps_the_stock_forwards(rdna_cpu, flux3, explicit_off):
     cls, _calls = rdna_cpu
     f3, fused = flux3
     block = _block(f3, cls, "mode")
-    _out, audit = _load(
-        types.SimpleNamespace(transformer = Flux3Transformer2DModel(block)),
-        speed = "off",
-        explicit_off = True,
-    )
+    pipe = types.SimpleNamespace(transformer = Flux3Transformer2DModel(block))
+    _load(pipe)
+    assert fused.is_installed()
+    _out, audit = _load(pipe, speed = "off", explicit_off = explicit_off)
     assert audit.status("patch:" + _LOAD_SPEC) == "declined"
+    assert not fused.is_installed()
+
+
+@pytest.mark.parametrize(
+    "env", ["UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED", "UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED"]
+)
+def test_kill_switch_after_an_install_restores_the_stock_forwards(
+    rdna_cpu, flux3, monkeypatch, env
+):
+    cls, _calls = rdna_cpu
+    f3, fused = flux3
+    pipe = types.SimpleNamespace(transformer = Flux3Transformer2DModel(_block(f3, cls, "mode")))
+    _load(pipe)
+    assert fused.is_installed()
+    monkeypatch.setenv(env, "0")
+    _load(pipe)
     assert not fused.is_installed()
 
 
