@@ -656,3 +656,11 @@ def test_sync_keeps_chats_deleted_by_clearing_history_deleted(claude_home, monke
     assert sync.sync_all()["claude"].new_chats == 0
     assert _thread(claude.SOURCE, "s1") is None
     assert client.post("/api/import/claude").json()["new_chats"] == 1
+
+
+def test_the_review_lists_chats_in_the_managed_codex_home(codex_home):
+    from utils.paths import auth_root
+
+    _rollout(auth_root() / "agents" / "codex", sid = "launched")
+    projects = _client().get("/api/import/codex/projects").json()
+    assert sum(p["chats"] for p in projects) == 1

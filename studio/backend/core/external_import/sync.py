@@ -61,7 +61,7 @@ def preview(key: str, home: Optional[Path] = None) -> list[dict]:
     source = sources()[key]
     return [
         {"key": project_key(p), "name": p.name, "chats": len(p.sessions)}
-        for p in source.list_projects(source.home(home))
+        for p in source.projects(home)
     ]
 
 
