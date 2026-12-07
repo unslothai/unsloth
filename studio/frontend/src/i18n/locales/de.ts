@@ -131,6 +131,10 @@ export const de = {
     removeFromMessage: "Aus Nachricht entfernen",
   },
   browser: {
+    lanGrant: {
+      title: "Diese Website im privaten Netzwerk erlauben?",
+      description: "Browsernutzung kann {origin} in diesem Tab lesen und bedienen. Der Zugriff endet, wenn du die Website verlässt oder den Tab schließt.",
+    },
     drafts: {
       title: "Seite mit eingegebenem Text entladen?",
       description: "Damit der Chat reaktionsschnell bleibt, laufen nur drei ausgeblendete Seiten mit eingegebenem Text weiter. Beim Fortfahren wird {pages} entladen. Nicht gespeicherter Text kann verloren gehen. Abbrechen kehrt zum vorherigen Tab zurück.",

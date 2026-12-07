@@ -132,6 +132,10 @@ export const es419 = {
     removeFromMessage: "Quitar del mensaje",
   },
   browser: {
+    lanGrant: {
+      title: "¿Permitir este sitio de la red privada?",
+      description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
+    },
     drafts: {
       title: "¿Descartar una página con texto escrito?",
       description:

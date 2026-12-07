@@ -131,6 +131,10 @@ export const nl = {
     removeFromMessage: "Verwijderen uit bericht",
   },
   browser: {
+    lanGrant: {
+      title: "Deze site in het privénetwerk toestaan?",
+      description: "Browsergebruik kan {origin} in dit tabblad lezen en bedienen. De toegang stopt wanneer je de site verlaat of het tabblad sluit.",
+    },
     drafts: {
       title: "Pagina met ingevoerde tekst ontladen?",
       description:

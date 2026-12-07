@@ -810,6 +810,7 @@ function AddressBar({
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
   const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
+  // Typing a local address is what lets it open: never a link, a redirect or the agent.
   function openTypedUrl(url: string) {
     if (!tab) return;
     const open = () => useBrowserStore.getState().navigate(tab.id, { url });

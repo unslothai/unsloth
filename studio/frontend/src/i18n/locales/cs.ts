@@ -131,6 +131,10 @@ export const cs = {
     removeFromMessage: "Odebrat ze zprávy",
   },
   browser: {
+    lanGrant: {
+      title: "Povolit tento web v soukromé síti?",
+      description: "Ovládání prohlížeče může v této kartě číst {origin} a pracovat s ním. Přístup skončí, když web opustíte nebo kartu zavřete.",
+    },
     drafts: {
       title: "Uvolnit stránku se zadaným textem?",
       description:

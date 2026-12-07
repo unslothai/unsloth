@@ -130,7 +130,7 @@ export const en = {
   browser: {
     lanGrant: {
       title: "Allow this private network site?",
-      description: "Browser Use can read and interact with {origin} in this tab. Access ends when you leave the site or close the tab.",
+      description: "Browser use can read and interact with {origin} in this tab. Access ends when you leave the site or close the tab.",
     },
     drafts: {
       title: "Unload a page with entered text?",

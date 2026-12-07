@@ -100,7 +100,8 @@ test("private LAN grants accept only HTTP(S) private IP literals", () => {
     assert.equal(isPrivateLanUrl(`https://${host}:8080/dashboard`), true, host);
   }
   for (const host of ["10.example.org", "172.15.0.1", "172.32.0.1", "100.64.0.1", "169.254.5.1",
-    "[fe80::1]", "[::ffff:c0a8:114]", "localhost", "127.0.0.1", "printer.local", "user@10.0.0.1"]) {
+    "[fe80::1]", "[::ffff:c0a8:114]", "[fc0::1]", "192.167.1.1", "localhost", "127.0.0.1", "printer.local",
+    "user@10.0.0.1", ":pw@10.0.0.1"]) {
     assert.equal(isPrivateLanUrl(`http://${host}/`), false, host);
   }
   assert.equal(isPrivateLanUrl("ws://192.168.1.20/"), false);

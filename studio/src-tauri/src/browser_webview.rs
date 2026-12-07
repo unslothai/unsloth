@@ -3561,6 +3561,26 @@ mod tests {
         assert!(excepted(lan, "wss://192.168.1.20:8443/ws"));
         assert!(!excepted(lan, "http://192.168.1.20:8443/app.js"));
         assert!(!excepted(lan, "https://192.168.1.21:8443/app.js"));
+        let blocked = |granted: &str, url: &str| {
+            let origin = Url::parse(granted).unwrap().origin();
+            let rules: serde_json::Value =
+                serde_json::from_str(&content_rules_json(Some(&origin))).unwrap();
+            rules.as_array().unwrap().iter().any(|rule| {
+                rule["action"]["type"] == "block"
+                    && regex::Regex::new(rule["trigger"]["url-filter"].as_str().unwrap())
+                        .unwrap()
+                        .is_match(url)
+            })
+        };
+        for url in [
+            "https://example.com/a.js",
+            "http://example.com/a.js",
+            "wss://example.com/ws",
+            "ws://example.com/ws",
+        ] {
+            assert!(blocked(lan, url), "{url}");
+            assert!(!blocked("http://localhost/", url), "{url}");
+        }
         assert!(excepted("http://localhost/", "http://localhost/app.js"));
         assert!(excepted("http://localhost/", "ws://localhost/hmr"));
         assert!(!excepted("http://localhost/", "https://localhost/"));

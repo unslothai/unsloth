@@ -106,6 +106,7 @@ def test_navigate_refuses_the_port_this_studio_listens_on(monkeypatch):
         ("localhost:7860", "http://localhost:7860"),
         ("http://192.168.1.20:8080/app", "http://192.168.1.20:8080/app"),
         ("http://10.1.2.3/", "http://10.1.2.3/"),
+        ("http://172.16.4.5:3000/", "http://172.16.4.5:3000/"),
         ("https://[fd00::20]/", "https://[fd00::20]/"),
         ("127.0.0.1:3000/", "http://127.0.0.1:3000/"),
         ("http://[::1]:5173/", "http://[::1]:5173/"),
@@ -372,6 +373,9 @@ def test_private_lan_result_requires_matching_tab_approval_and_website_policy():
         assert "NAS status" not in browser_agent.format_result("browser_snapshot", result, None)
     result["approved_lan_origin"] = url
     assert "NAS status" in browser_agent.format_result("browser_snapshot", result, None)
+    metadata = {"ok": True, "url": "http://169.254.169.254/", "text": "secret"}
+    metadata["approved_lan_origin"] = "http://169.254.169.254"
+    assert "secret" not in browser_agent.format_result("browser_snapshot", metadata, None)
     policy = {"blockedDomains": ["192.168.1.20"]}
     assert "NAS status" not in browser_agent.format_result("browser_snapshot", result, policy)
     with pytest.raises(ValueError, match = "disallows"):
