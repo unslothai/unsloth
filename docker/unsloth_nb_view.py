@@ -19,6 +19,7 @@ import urllib.parse
 
 _NB_RE = re.compile(r"nb/([\w.()%\-]+?\.ipynb)")
 _OTHER = "Other Notebooks"
+_MANIFEST = ".unsloth_view_links"
 
 
 def _load_makedirs_as_host():
@@ -150,9 +151,16 @@ def build_view(
 
     # Keyed on DEST/nb (where our links point), so a user's own shortcut survives the rebuild.
     nb_real = os.path.realpath(nb_dir)
-    _clear_view(view, nb_real)
+    manifest = os.path.join(view, _MANIFEST)
+    try:
+        with open(manifest, encoding = "utf-8") as f:
+            owned = set(f.read().splitlines())
+    except OSError:
+        owned = None
+    kept = _clear_view(view, nb_real, owned)
     _makedirs(view)
 
+    created = []
     n_links = 0
     for i, section in enumerate(order, start = 1):
         folder = os.path.join(view, f"{i:02d} {section}")
@@ -160,6 +168,8 @@ def build_view(
         for fname in by_section[section]:
             link = os.path.join(folder, fname)
             target = os.path.join(nb_dir, fname)
+            if os.path.realpath(target) in kept:
+                continue
             rel = os.path.relpath(target, folder)
             try:
                 if os.path.islink(link) and _points_into(link, nb_real):
@@ -168,9 +178,15 @@ def build_view(
                     print(f"[unsloth-nb] view: keep user file, skip link {fname}", file = sys.stderr)
                     continue
                 os.symlink(rel, link)
+                created.append(os.path.relpath(link, view))
                 n_links += 1
             except OSError as e:
                 print(f"[unsloth-nb] view: skip {fname}: {e}", file = sys.stderr)
+    try:
+        with open(manifest, "w", encoding = "utf-8") as f:
+            f.write("".join(p + "\n" for p in created))
+    except OSError as e:
+        print(f"[unsloth-nb] view: cannot record links: {e}", file = sys.stderr)
     return len(order), n_links
 
 
@@ -183,14 +199,22 @@ def _points_into(link, nb_real):
     return target == nb_real or target.startswith(nb_real + os.sep)
 
 
-def _clear_view(path, nb_real):
+def _clear_view(path, nb_real, owned):
     # VIEW is JupyterLab's landing dir: unlink only our links, rmdir emptied dirs, keep root.
+    kept = set()
     if os.path.islink(path) or not os.path.isdir(path):
-        return
+        return kept
     for root, dirs, files in os.walk(path, topdown = False):
         for name in files:
             p = os.path.join(root, name)
             if os.path.islink(p) and _points_into(p, nb_real):
+                if (
+                    owned is not None
+                    and os.path.exists(p)
+                    and os.path.relpath(p, path) not in owned
+                ):
+                    kept.add(os.path.realpath(p))
+                    continue
                 try:
                     os.remove(p)
                 except OSError:
@@ -205,6 +229,7 @@ def _clear_view(path, nb_real):
                     os.rmdir(p)  # succeeds only if we emptied it
             except OSError:
                 pass
+    return kept
 
 
 def main(argv):
