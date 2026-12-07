@@ -14,6 +14,7 @@ import torch
 __all__ = [
     "resolve_optim_name",
     "bnb_layout",
+    "torchao_layout_name",
     "state_bytes_fn",
     "total_state_bytes",
     "muon_workspace_bytes",
@@ -36,11 +37,32 @@ def _sibling(name):
     return module
 
 
-# torchao low-bit AdamW (optim = "adamw_torch_8bit" / "adamw_torch_4bit"): blocks of 256 / 128 elements, int8 or
-# packed 4-bit codes plus one float32 scale per block and a float32 code map (256 / 16 entries), for each of the two
-# moments. Weights under 4096 elements or not a whole number of blocks keep zeros_like(weight) moments
+# torchao low-bit AdamW, per moment: (block elements, code bytes per element, float32 code-map entries), as built by
 # (torchao.optim.adam._AdamBase._new_buffer).
-_TORCHAO = {"adamw_torch_8bit": (256, 1.0, 256), "adamw_torch_4bit": (128, 0.5, 16)}
+_TORCHAO = {
+    "adamw_torch_8bit": (256, 1.0, 256),
+    "adamw_torch_4bit": (128, 0.5, 16),
+    "adamw_torch_fp8": (256, 1.0, 0),
+}
+# Unlike bitsandbytes under the Trainer, torchao quantizes embeddings like any weight (no 32-bit override).
+_TORCHAO_CLASSES = {
+    "Adam8bit": "adamw_torch_8bit",
+    "AdamW8bit": "adamw_torch_8bit",
+    "Adam4bit": "adamw_torch_4bit",
+    "AdamW4bit": "adamw_torch_4bit",
+    "AdamFp8": "adamw_torch_fp8",
+    "AdamWFp8": "adamw_torch_fp8",
+}
+
+
+def torchao_layout_name(optimizer_cls):
+    module = str(getattr(optimizer_cls, "__module__", "") or "")
+    # torchao < 0.11 shipped them under torchao.prototype.low_bit_optim.
+    if not module.startswith(("torchao.optim", "torchao.prototype.low_bit_optim")):
+        return None
+    return _TORCHAO_CLASSES.get(getattr(optimizer_cls, "__name__", ""))
+
+
 _TORCHAO_MIN = 4096
 # optim = "adamw_4bit_unsloth" (optimizers/adamw_4bit.py): packed 4-bit m and v codes plus a float32 scale per 128
 # elements each, and v's float32 column scale; others keep float32 moments.

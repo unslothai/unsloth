@@ -1083,6 +1083,9 @@ def _bitsandbytes_embedding_ids(model):
 
 def _optimizer_label(optim_name, optimizer_cls):
     """optim name + class name, lowercased; a class from bitsandbytes gets a "bnb" marker (priced as its state)."""
+    torchao = _state_size().torchao_layout_name(optimizer_cls)
+    if torchao is not None:
+        return torchao
     cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
     label = ((optim_name or "") + " " + cls_name).lower()
     if str(getattr(optimizer_cls, "__module__", "") or "").startswith("bitsandbytes"):
@@ -1112,7 +1115,13 @@ def _state_bytes(
         return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
     # Unsloth Muon / 4-bit AdamW and torchao low-bit AdamW: their own state layouts (optimizers/state_size.py).
     total_state_bytes = state_size.total_state_bytes
-    for known in ("muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"):
+    for known in (
+        "muon",
+        "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        "adamw_torch_4bit",
+        "adamw_torch_fp8",
+    ):
         if known in label or (known == "muon" and "unslothmuon" in label):
             return total_state_bytes(known, params, model, args, world, options)
     if "adamw4bit" in label:  # AdamW4bit / AdamW4bitFromTrainer passed as optimizer_cls
@@ -1270,6 +1279,7 @@ def plan_auto_fit(
         or "paged" in label
         or "fused" in label
         or "4bit" in label
+        or "fp8" in label  # torchao low-bit Adam steps weight by weight
         or "muon" in label
         or _sr_on(params)
     )
