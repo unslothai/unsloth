@@ -3020,6 +3020,27 @@ class TestLoopRePrompt:
 
         _shared_setup_4(exec_fn, loop)
 
+    @pytest.mark.parametrize(
+        "turn, prefilled",
+        [
+            ("<think>Let me check the docs. Is this option supported?</think>", False),
+            ("Let me check the docs. Is this option supported?", True),
+        ],
+    )
+    def test_reasoning_only_intent_ending_in_a_question_still_reprompts(self, turn, prefilled):
+        loop, exec_fn = _make_loop(
+            turns = [
+                [turn],
+                ['<tool_call>{"name":"web_search","arguments":{"query":"cats"}}</tool_call>'],
+                ["Here is the answer."],
+            ],
+            exec_results = ["result"],
+            nudge_tool_calls = True,
+            reasoning_prefilled = prefilled,
+        )
+
+        _shared_setup_4(exec_fn, loop)
+
     def test_prefilled_no_close_reasoning_intent_still_reprompts(self):
         loop, exec_fn = _make_loop(
             turns = [
@@ -3416,6 +3437,38 @@ class TestGGUFSafetensorsHealingParity:
         ):
             assert not shared_re.search(plain), f"wrongly fired on {plain!r}"
             assert not shared_fn(plain), f"helper wrongly fired on {plain!r}"
+
+    def test_a_turn_closing_on_a_question_to_the_user_is_not_a_plan(self):
+        from core.inference.tool_call_parser import (
+            INTENT_SIGNAL as shared_re,
+            is_short_intent_without_action as shared_fn,
+        )
+        for asking in (
+            "I'll add the labels to every stack. Want me to go ahead?",
+            "I'll add the labels to every stack.\n\nGreen light? \U0001f6a6",
+            "Let me know the domains and I'll wire them up. Shall I proceed?",
+            "I will restart the container next. OK to continue?**",
+            "I'll update the compose file. _Should I?_",
+            "I'll edit it now, ok？",
+            "I'll edit the stacks. Proceed?   \n",
+            "Let me search for that. What's the best query to use?",
+            "I'll search the docs next. Want me to go ahead?",
+        ):
+            assert shared_re.search(asking), f"precondition: no intent in {asking!r}"
+            assert not shared_fn(asking), f"nudged a question to the user: {asking!r}"
+            assert shared_fn(asking, shown = False), f"missed a stall in reasoning: {asking!r}"
+
+        for plan in (
+            "Should I search? I'll search the web now.",
+            "What does the doc say? Let me check.",
+            "Ready? Let me run the numbers.",
+            'Let me search for "how do I fix docker port binding?"',
+            "I'll look up `why does nginx return 502?`",
+            "I'll run the query (SELECT * FROM t WHERE x = ?)",
+            "Let me search for: how do I fix docker port binding?",
+            "I'll look up what the latest Python version is?",
+        ):
+            assert shared_fn(plan), f"missed the plan in {plan!r}"
 
     def test_max_reprompts_equal_on_both_backends(self):
         from core.inference.llama_cpp import _MAX_REPROMPTS as gguf_cap
