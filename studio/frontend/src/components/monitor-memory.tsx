@@ -10,68 +10,72 @@ import {
   StorageBar,
   type StorageSegment,
 } from "@/features/settings/components/storage-overview";
+import { formatGiB, type UsageLevel } from "./monitor-details";
 import type { MemorySegment } from "./monitor-share";
 
-export function usageIndicatorClass(percent: number): string {
-  if (percent >= 90) return "bg-destructive";
-  if (percent >= 70) return "bg-amber-500";
-  return "bg-control-accent";
-}
+const LEVEL_FILL: Record<UsageLevel, string> = {
+  ok: "bg-control-accent",
+  warm: "bg-amber-500",
+  hot: "bg-[#df4530] dark:bg-[#ef5b40]",
+};
 
-export function usageTextClass(percent: number): string {
-  if (percent >= 90) return "text-destructive";
-  if (percent >= 70) return "text-amber-600 dark:text-amber-400";
-  return "text-primary";
-}
-
-export function formatGiB(value: number): string {
-  // Backend reports binary units (bytes / 1024**3), so label GiB.
-  return `${value.toFixed(value >= 10 ? 1 : 2)} GiB`;
-}
+// Only a critical reading tints its number: under a red theme accent the bar alone cannot say it.
+const LEVEL_TEXT: Record<UsageLevel, string> = {
+  ok: "text-muted-foreground",
+  warm: "text-muted-foreground",
+  hot: "text-[#df4530] dark:text-[#ef5b40]",
+};
 
 export function MeterRow({
   label,
+  title,
   readout,
-  readoutClassName,
+  percent,
+  level = "ok",
   children,
   footer,
   testId,
 }: {
-  label: ReactNode;
+  label: string;
+  title?: string;
   readout: string;
-  readoutClassName?: string;
-  children: ReactNode;
+  /** null is an unknown reading and draws an empty track; leave it out for a row with no bar. */
+  percent?: number | null;
+  level?: UsageLevel;
+  children?: ReactNode;
   footer?: ReactNode;
   testId?: string;
 }) {
   return (
     <div className="space-y-1.5" data-testid={testId}>
-      <div className="flex items-baseline justify-between gap-2 text-xs">
-        <span className="min-w-0 truncate font-medium text-foreground">{label}</span>
+      <div className="flex items-baseline justify-between gap-3 text-ui-12 leading-4">
+        <span className="min-w-0 truncate font-medium text-foreground" title={title}>
+          {label}
+        </span>
         <span
           className={cn(
-            "shrink-0 font-mono tabular-nums text-muted-foreground",
-            readoutClassName,
+            "shrink-0 tabular-nums",
+            LEVEL_TEXT[typeof percent === "number" ? level : "ok"],
           )}
         >
           {readout}
         </span>
       </div>
+      {percent !== undefined && (
+        <Progress
+          value={Math.max(0, Math.min(100, percent ?? 0))}
+          aria-label={label}
+          className="h-1.5"
+          indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
+        />
+      )}
       {children}
       {footer && (
-        <div className="space-y-0.5 text-ui-11 text-muted-foreground">{footer}</div>
+        <div className="space-y-0.5 text-ui-11 leading-4 text-muted-foreground">
+          {footer}
+        </div>
       )}
     </div>
-  );
-}
-
-export function UsageBar({ percent }: { percent: number | null }) {
-  return (
-    <Progress
-      value={percent ?? 0}
-      className="h-1.5 rounded-full bg-muted"
-      indicatorClassName={usageIndicatorClass(percent ?? 0)}
-    />
   );
 }
 
@@ -99,9 +103,12 @@ function segmentColor(kind: MemorySegment["kind"], modelIndex: number): string {
 export function MemoryShareBar({
   segments,
   noModels = false,
+  legend = "inline",
 }: {
   segments: MemorySegment[];
   noModels?: boolean;
+  /** "list" gives each slice its own line, sizes in one column: for a narrow card. */
+  legend?: "inline" | "list";
 }) {
   const t = useT();
   const label = (segment: MemorySegment) => {
@@ -132,11 +139,27 @@ export function MemoryShareBar({
     <div className="space-y-1.5" data-testid="monitor-share-bar">
       <StorageBar
         segments={storageSegments}
-        legend="inline"
+        legend={legend === "inline" ? "inline" : false}
         barClassName="h-1.5 rounded-full"
       />
+      {legend === "list" && (
+        <div className="space-y-0.5 text-ui-11 leading-4 text-muted-foreground">
+          {storageSegments.map((segment) => (
+            <div key={segment.key} className="flex items-center gap-1.5">
+              <span className={cn("size-1.5 shrink-0 rounded-full", segment.color)} />
+              <span className="min-w-0 flex-1 truncate" title={segment.label}>
+                {segment.label}
+              </span>
+              <span className="shrink-0 tabular-nums">{segment.value}</span>
+            </div>
+          ))}
+        </div>
+      )}
       {noModels && (
-        <div className="text-ui-11 text-muted-foreground" data-testid="monitor-no-models">
+        <div
+          className="text-ui-11 leading-4 text-muted-foreground"
+          data-testid="monitor-no-models"
+        >
           {t("settings.resources.liveMonitor.noModelLoaded")}
         </div>
       )}

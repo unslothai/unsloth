@@ -54,3 +54,35 @@ test("at a fast refresh the GPU rows follow it instead of the backend's 10 s GPU
   // Settings keeps the default cache: only the monitor opts in.
   assert.doesNotMatch(readSrc("features/settings/tabs/resources-tab.tsx"), /gpuFollowsPoll/);
 });
+
+test("a normal reading is not tinted with the theme accent, which is red in some themes", () => {
+  const meter = readSrc("components/monitor-memory.tsx");
+  assert.match(meter, /ok: "text-muted-foreground"/);
+  assert.doesNotMatch(meter, /text-primary|text-control-accent/);
+  assert.doesNotMatch(floatingMonitor, /text-primary|text-control-accent/);
+});
+
+test("CPU, GPU load and power take no warning level: a busy host is the normal case", () => {
+  const load = floatingMonitor.match(/label=\{t\("settings\.resources\.liveMonitor\.gpuLoad"\)\}[\s\S]*?\/>/)?.[0];
+  const power = floatingMonitor.match(/label=\{t\("settings\.resources\.liveMonitor\.power"\)\}[\s\S]*?\/>/)?.[0];
+  const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
+  for (const row of [load, power, cpu]) {
+    assert.ok(row);
+    assert.doesNotMatch(row, /level=/);
+  }
+  assert.match(floatingMonitor, /level=\{temperatureLevel\(row\.temperatureC\)\}/);
+  assert.match(floatingMonitor, /level=\{usageLevel\(ramPercent\)\}/);
+});
+
+test("a card's name shows once: its readings sit under it with the VRAM row", () => {
+  assert.match(floatingMonitor, /const soloTelemetry = soloCard \? telemetry\.get\(soloCard\) : undefined;/);
+  assert.match(floatingMonitor, /!soloTelemetry &&\s+cardLabel &&/);
+  assert.match(floatingMonitor, /\{!soloTelemetry && totalVramRow\}/);
+  assert.match(floatingMonitor, /const details = card \? telemetry\.get\(card\) : undefined;/);
+});
+
+test("every bar is one size and is named for assistive tech", () => {
+  const meter = readSrc("components/monitor-memory.tsx");
+  assert.match(meter, /aria-label=\{label\}\s+className="h-1\.5"/);
+  assert.doesNotMatch(floatingMonitor, /<Progress|className="h-1 /);
+});

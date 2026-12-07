@@ -6,22 +6,13 @@ import {
   type ResizeEdges,
 } from "@/hooks/floating-panel-position";
 import { useFloatingPanelLayout } from "@/hooks/use-floating-panel-layout";
-import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { FIND_PORTAL_ATTRIBUTE } from "@/features/find-in-page/lib/find-attributes";
 
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
 import { monitorRefreshMs } from "./monitor-refresh";
 import { holdsModelsInVram, npuActive, npuCard, vramCards } from "./monitor-cards";
-import {
-  formatGiB,
-  MeterRow,
-  MemoryShareBar,
-  UsageBar,
-  usageIndicatorClass,
-  usageTextClass,
-} from "./monitor-memory";
+import { MeterRow, MemoryShareBar } from "./monitor-memory";
 import { inferenceGpuDisjoint, poolSplit } from "./monitor-share";
 import type { LoadedModelEntry } from "@/features/loaded-models";
 import { useNpuStatus } from "@/features/npu";
@@ -32,7 +23,11 @@ import { useChatSettingsWidth } from "@/hooks/use-chat-settings-width";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useSidebarWidth } from "@/hooks/use-sidebar-width";
-import { aggregateGpuMemoryTotalGb, useSystemInfo } from "@/hooks/use-system";
+import {
+  aggregateGpuMemoryTotalGb,
+  type GpuDevice,
+  useSystemInfo,
+} from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import {
   useFloatingPanelOrderStore,
@@ -43,6 +38,7 @@ import { useRouterState } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
 import {
   lazy,
+  type ReactNode,
   Suspense,
   useEffect,
   useRef,
@@ -51,11 +47,15 @@ import {
 } from "react";
 
 import {
+  formatGiB,
+  formatGiBUsage,
   formatPower,
   formatTemperature,
-  gpuTelemetryRows,
+  type GpuTelemetryRow,
+  gpuTelemetryByDevice,
   selectedDetailMetrics,
   temperatureLevel,
+  usageLevel,
 } from "./monitor-details";
 import {
   FLOATING_MONITOR_WIDTH,
@@ -71,45 +71,62 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-const LEVEL_INDICATOR_CLASS = {
-  ok: "bg-control-accent",
-  warm: "bg-amber-500",
-  hot: "bg-destructive",
-} as const;
+const ICON_BUTTON_CLASS =
+  "flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-const LEVEL_TEXT_CLASS = {
-  ok: "text-primary",
-  warm: "text-amber-600 dark:text-amber-400",
-  hot: "text-destructive",
-} as const;
-
-function DetailBar({
-  label,
-  value,
-  percent,
-  indicatorClassName,
-  textClassName,
+function MonitorSection({
+  title,
+  testId,
+  children,
 }: {
-  label: string;
-  value: string;
-  percent: number;
-  indicatorClassName: string;
-  textClassName: string;
+  title: string;
+  testId?: string;
+  children?: ReactNode;
 }) {
   return (
-    <div className="space-y-0.5">
-      <div className="flex justify-between gap-2 text-xs text-muted-foreground">
-        <span className="truncate">{label}</span>
-        <span className={cn("shrink-0 font-mono tabular-nums", textClassName)}>
-          {value}
-        </span>
+    <div className="flex flex-col gap-3 border-t border-border/60 pt-3" data-testid={testId}>
+      <div
+        className="-mb-1 truncate text-ui-11 font-medium leading-4 text-muted-foreground"
+        title={title}
+      >
+        {title}
       </div>
-      <Progress
-        value={clampPercent(percent)}
-        className="h-1 rounded-full bg-muted"
-        indicatorClassName={indicatorClassName}
-      />
+      {children}
     </div>
+  );
+}
+
+// Load and power stay on the accent: a busy GPU is the normal case. Only heat warns.
+function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
+  const t = useT();
+  return (
+    <>
+      {row.loadPct !== null && (
+        <MeterRow
+          label={t("settings.resources.liveMonitor.gpuLoad")}
+          readout={`${Math.round(row.loadPct)}%`}
+          percent={row.loadPct}
+        />
+      )}
+      {row.temperatureC !== null && (
+        <MeterRow
+          label={t("settings.resources.liveMonitor.temperature")}
+          readout={formatTemperature(row.temperatureC)}
+          percent={row.temperatureC}
+          level={temperatureLevel(row.temperatureC)}
+        />
+      )}
+      {row.powerDrawW !== null && (
+        <MeterRow
+          label={t("settings.resources.liveMonitor.power")}
+          readout={formatPower(
+            row.powerDrawW,
+            row.powerPct !== null ? row.powerLimitW : null,
+          )}
+          percent={row.powerPct ?? undefined}
+        />
+      )}
+    </>
   );
 }
 
@@ -245,10 +262,10 @@ function FloatingMonitorPanel({
   const cpuPercent = ramKnown
     ? clampPercent(systemInfo.cpu?.usage_percent ?? 0)
     : null;
-  const telemetryRows =
+  const telemetry =
     showDetails && displayedGpu?.available
-      ? gpuTelemetryRows(displayedGpu.devices, detailMetrics)
-      : [];
+      ? gpuTelemetryByDevice(displayedGpu.devices, detailMetrics)
+      : new Map<GpuDevice, GpuTelemetryRow>();
 
   const hasGpu =
     (displayedGpu?.available ?? false) &&
@@ -270,6 +287,18 @@ function FloatingMonitorPanel({
   const modelsInVram = discreteVram && holdsModelsInVram(vram.cards);
   const cardLabel =
     vram.cards.length === 1 ? (vram.cards[0]?.name ?? undefined) : undefined;
+  // A card's readings sit under its name with its VRAM row, so the name shows once.
+  const soloCard =
+    discreteVram && vram.rows.length === 0 && vram.cards.length === 1
+      ? vram.cards[0]
+      : undefined;
+  const soloTelemetry = soloCard ? telemetry.get(soloCard) : undefined;
+  const sectionCards = new Set<GpuDevice>(
+    !discreteVram ? [] : soloCard ? [soloCard] : vram.rows.length > 0 ? vram.cards : [],
+  );
+  const otherTelemetry = [...telemetry]
+    .filter(([device]) => !sectionCards.has(device))
+    .map(([, row]) => row);
 
   const showShare = useMonitorOverlayStore((state) => state.showUnslothShare);
   const showBreakdown = useMonitorOverlayStore(
@@ -301,8 +330,66 @@ function FloatingMonitorPanel({
   const ramSegments = split.ram;
   const vramSegments = split.vram;
   const ramAmount = ramKnown
-    ? `${formatGiB(ramUsed)} / ${formatGiB(ramTotal)}`
+    ? formatGiBUsage(ramUsed, ramTotal)
     : "-- / --";
+
+  const totalVramRow = discreteVram && (vram.showTotal || vramSegments) && (
+    <MeterRow
+      testId="floating-monitor-vram"
+      label={t("settings.resources.liveMonitor.vram")}
+      readout={formatGiBUsage(vram.usedGb, vram.totalGb)}
+      percent={vramSegments ? undefined : cardsUsedKnown ? cardsPercent : null}
+      level={usageLevel(cardsPercent)}
+      footer={
+        !soloTelemetry &&
+        cardLabel && (
+          <div className="truncate" title={cardLabel}>
+            {cardLabel}
+          </div>
+        )
+      }
+    >
+      {vramSegments && (
+        <MemoryShareBar
+          segments={vramSegments}
+          noModels={split.noModels}
+          legend="list"
+        />
+      )}
+    </MeterRow>
+  );
+  // Several cards: each is a row of its own, the same size as the rest.
+  const cardRows = !discreteVram
+    ? []
+    : vram.rows.map((row, position) => {
+        const card = vram.cards[position];
+        const details = card ? telemetry.get(card) : undefined;
+        const percent =
+          row.usedGb !== null && row.totalGb > 0
+            ? clampPercent((row.usedGb / row.totalGb) * 100)
+            : null;
+        return {
+          key: row.key,
+          details,
+          meter: (
+            <MeterRow
+              key={row.key}
+              testId="floating-monitor-gpu-card"
+              label={
+                details
+                  ? t("settings.resources.liveMonitor.vram")
+                  : card?.name
+                    ? `${row.label} · ${row.name}`
+                    : row.label
+              }
+              title={details ? undefined : row.title}
+              readout={formatGiBUsage(row.usedGb, row.totalGb)}
+              percent={percent}
+              level={usageLevel(percent ?? 0)}
+            />
+          ),
+        };
+      });
 
   // The container sits on the floating panel layer, above the bottom-right overlay stack. The stack
   // is anchored to that same corner and does not move for this monitor; at its default corner the
@@ -356,7 +443,7 @@ function FloatingMonitorPanel({
         className={cn(
           // transition-none: reduce motion's 0.01ms duration otherwise turns the drop's transform to
           // left/top handoff into a transition, and the compositor paints a frame at the start spot.
-          "settings-surface glass-card bg-background pointer-events-auto absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-2xl border border-border/70 p-3 shadow-border ring-0",
+          "settings-surface glass-card bg-background pointer-events-auto absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-xl border border-border/70 p-3 font-heading shadow-border ring-0",
           layout ? "top-0 left-0" : "right-0 bottom-0",
         )}
         data-testid="floating-monitor"
@@ -405,23 +492,26 @@ function FloatingMonitorPanel({
             className={cn("absolute z-10 touch-none", className)}
           />
         ))}
-        <div className="mb-2 flex items-center justify-between gap-2 border-b border-border/60 pb-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-xs font-semibold text-foreground">
-            <HugeiconsIcon icon={ChipIcon} strokeWidth={2} className="size-3.5 shrink-0 text-primary" />
-            <span className="truncate">
-              {t("settings.resources.liveMonitor.title")}
+        <div className="flex items-center gap-1.5 pb-2.5">
+          <HugeiconsIcon
+            icon={ChipIcon}
+            strokeWidth={1.75}
+            className="size-[calc(15px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
+          />
+          <span className="min-w-0 truncate text-ui-12p5 font-semibold text-foreground">
+            {t("settings.resources.liveMonitor.title")}
+          </span>
+          {stale && (
+            <span
+              className="min-w-0 truncate text-ui-11 text-muted-foreground"
+              aria-live="polite"
+              data-testid="floating-monitor-stale"
+            >
+              {t("floatingPanels.monitor.reconnecting")}
             </span>
-            {stale && (
-              <span
-                className="truncate font-normal text-muted-foreground"
-                aria-live="polite"
-                data-testid="floating-monitor-stale"
-              >
-                {t("floatingPanels.monitor.reconnecting")}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
+          )}
+          {/* -mr-1.5: the close glyph ends where the bars do. */}
+          <div className="-my-0.5 -mr-1.5 ml-auto flex shrink-0 items-center">
             <div
               data-testid="floating-monitor-drag-handle"
               // biome-ignore lint/a11y/useSemanticElements: a pointer-captured drag grip, not a pressable control.
@@ -436,21 +526,22 @@ function FloatingMonitorPanel({
               onLostPointerCapture={finishDrag}
               onDoubleClick={resetPosition}
               onKeyDown={(event) => void nudge(event)}
-              className="touch-none cursor-grab rounded-full px-1 text-muted-foreground/60 transition-colors hover:bg-muted/60 hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+              className={cn(
+                ICON_BUTTON_CLASS,
+                "touch-none cursor-grab text-muted-foreground/60 active:cursor-grabbing",
+              )}
             >
               <HugeiconsIcon icon={DragDropVerticalIcon} strokeWidth={1.75} className="size-3.5" />
             </div>
-
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              className="text-muted-foreground hover:text-foreground"
+            <button
+              type="button"
+              className={cn(ICON_BUTTON_CLASS, "text-muted-foreground")}
               onClick={onClose}
               title={t("common.close")}
               aria-label={t("common.close")}
             >
-              <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
-            </Button>
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-3.5" />
+            </button>
           </div>
         </div>
 
@@ -464,12 +555,8 @@ function FloatingMonitorPanel({
               testId="floating-monitor-cpu"
               label={t("settings.resources.liveMonitor.cpu")}
               readout={cpuPercent === null ? "--" : `${Math.round(cpuPercent)}%`}
-              readoutClassName={
-                cpuPercent === null ? undefined : usageTextClass(cpuPercent)
-              }
-            >
-              <UsageBar percent={cpuPercent} />
-            </MeterRow>
+              percent={cpuPercent}
+            />
             <MeterRow
               testId={unifiedRow ? "floating-monitor-memory" : "floating-monitor-ram"}
               label={
@@ -478,151 +565,85 @@ function FloatingMonitorPanel({
                   : t("settings.resources.liveMonitor.ram")
               }
               readout={ramAmount}
+              percent={ramSegments ? undefined : ramKnown ? ramPercent : null}
+              level={usageLevel(ramPercent)}
               footer={
                 unifiedRow &&
                 !ramSegments && (
                   <>
-                    <div className="flex justify-between gap-2">
-                      <span>{t("settings.resources.liveMonitor.gpuInUse")}</span>
-                      <span className="shrink-0 font-mono tabular-nums">
+                    <div className="flex justify-between gap-3">
+                      <span className="truncate">
+                        {t("settings.resources.liveMonitor.gpuInUse")}
+                      </span>
+                      <span className="shrink-0 tabular-nums">
                         {vramUsageKnown ? formatGiB(vramUsed) : unknownLabel}
                       </span>
                     </div>
                     {memoryDisplay.unifiedAvailableGb !== null && (
-                        <div className="flex justify-between gap-2">
-                          <span>
-                            {t("settings.resources.liveMonitor.availableForModels")}
-                          </span>
-                          <span className="shrink-0 font-mono tabular-nums">
-                            {formatGiB(memoryDisplay.unifiedAvailableGb)}
-                          </span>
-                        </div>
-                      )}
+                      <div className="flex justify-between gap-3">
+                        <span className="truncate">
+                          {t("settings.resources.liveMonitor.availableForModels")}
+                        </span>
+                        <span className="shrink-0 tabular-nums">
+                          {formatGiB(memoryDisplay.unifiedAvailableGb)}
+                        </span>
+                      </div>
+                    )}
                   </>
                 )
               }
             >
-              {ramSegments ? (
+              {ramSegments && (
                 <MemoryShareBar
                   segments={ramSegments}
                   noModels={!modelsInVram && split.noModels}
+                  legend="list"
                 />
-              ) : (
-                <UsageBar percent={ramKnown ? ramPercent : null} />
               )}
             </MeterRow>
-            {/* One card, an aggregate the cards cannot split, or the share on: one VRAM row over every card. */}
-            {discreteVram && (vram.showTotal || vramSegments) && (
-              <MeterRow
-                testId="floating-monitor-vram"
-                label={t("settings.resources.liveMonitor.vram")}
-                readout={`${cardsUsedKnown ? formatGiB(cardsUsed) : "--"} / ${formatGiB(vram.totalGb)}`}
-                footer={
-                  cardLabel && (
-                    <div className="truncate" title={cardLabel}>
-                      {cardLabel}
-                    </div>
-                  )
-                }
+            {!soloTelemetry && totalVramRow}
+            {cardRows.map((row) => (row.details ? null : row.meter))}
+            {soloTelemetry && (
+              <MonitorSection
+                title={soloTelemetry.name}
+                testId="floating-monitor-gpu-details"
               >
-                {vramSegments ? (
-                  <MemoryShareBar
-                    segments={vramSegments}
-                    noModels={split.noModels}
-                  />
-                ) : (
-                  <UsageBar percent={cardsUsedKnown ? cardsPercent : null} />
-                )}
-              </MeterRow>
+                {totalVramRow}
+                <TelemetryRows row={soloTelemetry} />
+              </MonitorSection>
             )}
-            {/* Several cards: each is a row of its own, the same size as the rest. */}
-            {discreteVram &&
-              vram.rows.map((row) => {
-                const percent =
-                  row.usedGb !== null && row.totalGb > 0
-                    ? clampPercent((row.usedGb / row.totalGb) * 100)
-                    : null;
-                return (
-                  <MeterRow
+            {cardRows.map(
+              (row) =>
+                row.details && (
+                  <MonitorSection
                     key={row.key}
-                    testId="floating-monitor-gpu-card"
-                    label={row.label}
-                    readout={`${row.usedGb === null ? "--" : formatGiB(row.usedGb)} / ${formatGiB(row.totalGb)}`}
-                    footer={
-                      <div className="truncate" title={row.title}>
-                        {row.name}
-                      </div>
-                    }
+                    title={row.details.name}
+                    testId="floating-monitor-gpu-details"
                   >
-                    <UsageBar percent={percent} />
-                  </MeterRow>
-                );
-              })}
-            {hasGpu && memoryDisplay.sharedDevices.length > 0 && (
-              <div className="space-y-1 text-xs">
-                <div className="font-medium">
-                  {t("settings.resources.gpu.sharedWithSystemRam")}
-                </div>
-                {memoryDisplay.sharedAvailableGb !== null && (
-                  <div className="font-mono tabular-nums text-muted-foreground">
-                    {t("settings.resources.gpu.estimatedAvailable", {
-                      value: formatGiB(memoryDisplay.sharedAvailableGb),
-                    })}
-                  </div>
-                )}
-              </div>
+                    {row.meter}
+                    <TelemetryRows row={row.details} />
+                  </MonitorSection>
+                ),
             )}
-            {separateInferenceGpu && (
-              <div className="space-y-1 border-t border-border/60 pt-2 text-ui-11">
-                <span className="block font-medium text-muted-foreground">
-                  {t("settings.resources.gpu.ggufInference")}
-                </span>
-                <span className="block text-foreground">
-                  {t("settings.resources.gpu.llamaCppBuild", {
-                    backend: separateInferenceGpu.backend?.toUpperCase() ?? "GPU",
-                  })}
-                  {separateInferenceGpu.available ? (
-                    inferenceVramTotal ? (
-                      <span className="block">
-                        {t("settings.resources.gpu.vramUtilization")}:{" "}
-                        {formatGiB(inferenceVramTotal)}
-                      </span>
-                    ) : (
-                      ""
-                    )
-                  ) : (
-                    ` · ${t("settings.resources.gpu.unavailable")}`
-                  )}
-                  {separateInferenceGpu.available &&
-                    inferenceDisplay.sharedDevices.length > 0 && (
-                      <span className="block normal-case">
-                        {inferenceDisplay.sharedAvailableGb === null
-                          ? t("settings.resources.gpu.sharedWithSystemRam")
-                          : t("settings.resources.gpu.estimatedAvailable", {
-                              value: formatGiB(inferenceDisplay.sharedAvailableGb),
-                            })}
-                      </span>
-                    )}
-                </span>
-              </div>
-            )}
+            {otherTelemetry.map((row) => (
+              <MonitorSection
+                key={row.key}
+                title={row.name}
+                testId="floating-monitor-gpu-details"
+              >
+                <TelemetryRows row={row} />
+              </MonitorSection>
+            ))}
             {npu && (
-              <MeterRow
-                testId="floating-monitor-npu"
-                label={t("settings.resources.liveMonitor.npu")}
-                readout={
-                  npu.loadPercent === null ? "" : `${Math.round(npu.loadPercent)}%`
-                }
-                readoutClassName={
-                  npu.loadPercent === null
-                    ? undefined
-                    : usageTextClass(npu.loadPercent)
-                }
-                footer={
-                  <>
-                    <div className="truncate" title={npu.name}>
-                      {npu.name}
-                    </div>
+              <MonitorSection title={npu.name}>
+                <MeterRow
+                  testId="floating-monitor-npu"
+                  label={t("settings.resources.liveMonitor.npu")}
+                  readout={
+                    npu.loadPercent === null ? "" : `${Math.round(npu.loadPercent)}%`
+                  }
+                  percent={npu.loadPercent ?? undefined}
+                  footer={
                     <div className="truncate">
                       {npu.model
                         ? npu.residentGb !== null
@@ -633,66 +654,50 @@ function FloatingMonitorPanel({
                           : npu.model
                         : t("settings.resources.liveMonitor.noModelLoaded")}
                     </div>
-                  </>
-                }
-              >
-                {npu.loadPercent !== null && (
-                  <UsageBar percent={clampPercent(npu.loadPercent)} />
-                )}
-              </MeterRow>
+                  }
+                />
+              </MonitorSection>
             )}
-            {telemetryRows.map((row) => (
-              <div
-                key={row.key}
-                className="space-y-1.5 border-t border-border/60 pt-2"
-                data-testid="floating-monitor-gpu-details"
-              >
-                <div className="truncate text-xs font-medium text-foreground">
-                  {row.name}
-                </div>
-                {row.loadPct !== null && (
-                  <DetailBar
-                    label={t("settings.resources.liveMonitor.gpuLoad")}
-                    value={`${Math.round(row.loadPct)}%`}
-                    percent={row.loadPct}
-                    indicatorClassName={usageIndicatorClass(row.loadPct)}
-                    textClassName={usageTextClass(row.loadPct)}
-                  />
+            {hasGpu && memoryDisplay.sharedDevices.length > 0 && (
+              <MonitorSection title={t("settings.resources.gpu.sharedWithSystemRam")}>
+                {memoryDisplay.sharedAvailableGb !== null && (
+                  <div className="text-ui-12 leading-4 tabular-nums text-foreground">
+                    {t("settings.resources.gpu.estimatedAvailable", {
+                      value: formatGiB(memoryDisplay.sharedAvailableGb),
+                    })}
+                  </div>
                 )}
-                {row.temperatureC !== null && (
-                  <DetailBar
-                    label={t("settings.resources.liveMonitor.temperature")}
-                    value={formatTemperature(row.temperatureC)}
-                    percent={row.temperatureC}
-                    indicatorClassName={
-                      LEVEL_INDICATOR_CLASS[temperatureLevel(row.temperatureC)]
-                    }
-                    textClassName={
-                      LEVEL_TEXT_CLASS[temperatureLevel(row.temperatureC)]
-                    }
-                  />
-                )}
-                {row.powerDrawW !== null &&
-                  (row.powerPct !== null ? (
-                    <DetailBar
-                      label={t("settings.resources.liveMonitor.power")}
-                      value={formatPower(row.powerDrawW, row.powerLimitW)}
-                      percent={row.powerPct}
-                      indicatorClassName={usageIndicatorClass(row.powerPct)}
-                      textClassName={usageTextClass(row.powerPct)}
-                    />
-                  ) : (
-                    <div className="flex justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="truncate">
-                        {t("settings.resources.liveMonitor.power")}
-                      </span>
-                      <span className="shrink-0 font-mono tabular-nums text-primary">
-                        {formatPower(row.powerDrawW, null)}
-                      </span>
+              </MonitorSection>
+            )}
+            {separateInferenceGpu && (
+              <MonitorSection title={t("settings.resources.gpu.ggufInference")}>
+                <div className="space-y-0.5 text-ui-11 leading-4 text-muted-foreground">
+                  <div className="text-ui-12 text-foreground">
+                    {t("settings.resources.gpu.llamaCppBuild", {
+                      backend: separateInferenceGpu.backend?.toUpperCase() ?? "GPU",
+                    })}
+                    {!separateInferenceGpu.available &&
+                      ` · ${t("settings.resources.gpu.unavailable")}`}
+                  </div>
+                  {separateInferenceGpu.available && inferenceVramTotal > 0 && (
+                    <div className="tabular-nums">
+                      {t("settings.resources.gpu.vramUtilization")}:{" "}
+                      {formatGiB(inferenceVramTotal)}
                     </div>
-                  ))}
-              </div>
-            ))}
+                  )}
+                  {separateInferenceGpu.available &&
+                    inferenceDisplay.sharedDevices.length > 0 && (
+                      <div className="tabular-nums">
+                        {inferenceDisplay.sharedAvailableGb === null
+                          ? t("settings.resources.gpu.sharedWithSystemRam")
+                          : t("settings.resources.gpu.estimatedAvailable", {
+                              value: formatGiB(inferenceDisplay.sharedAvailableGb),
+                            })}
+                      </div>
+                    )}
+                </div>
+              </MonitorSection>
+            )}
           </div>
         </div>
       </motion.div>

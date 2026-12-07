@@ -91,23 +91,35 @@ _system_gpu_probe_s = 0.0
 _CPU_PERCENT_MIN_WINDOW_S = 1.0
 _cpu_percent_lock = threading.Lock()
 _cpu_percent_reading: Optional[tuple[float, Optional[float]]] = None
+_cpu_times_sample: Optional[tuple[float, float]] = None
+
+
+def _cpu_busy_and_total() -> tuple[float, float]:
+    import psutil
+
+    times = psutil.cpu_times()
+    # Linux counts guest time inside user and nice.
+    total = sum(times) - getattr(times, "guest", 0.0) - getattr(times, "guest_nice", 0.0)
+    return total - times.idle - getattr(times, "iowait", 0.0), total
 
 
 def _prime_cpu_percent() -> None:
-    global _cpu_percent_reading
+    global _cpu_percent_reading, _cpu_times_sample
     try:
-        import psutil
-        psutil.cpu_percent(interval = None)
+        sample = _cpu_busy_and_total()
     except Exception:
         return
     with _cpu_percent_lock:
+        _cpu_times_sample = sample
         _cpu_percent_reading = (time.monotonic(), None)
 
 
 def _cpu_usage_percent() -> float:
-    """cpu_percent(None) measures since anyone's last call: sample at most once per window."""
-    global _cpu_percent_reading
-    import psutil
+    """Busy share since the last sample, taken at most once per window.
+
+    Not psutil.cpu_percent(None): its baseline is per thread, so a pool worker's first call reads 0.
+    """
+    global _cpu_percent_reading, _cpu_times_sample
 
     with _cpu_percent_lock:
         now = time.monotonic()
@@ -118,7 +130,15 @@ def _cpu_usage_percent() -> float:
             and now - reading[0] < _CPU_PERCENT_MIN_WINDOW_S
         ):
             return reading[1]
-        value = psutil.cpu_percent(interval = None)
+        busy, total = _cpu_busy_and_total()
+        previous = _cpu_times_sample
+        last = reading[1] if reading is not None and reading[1] is not None else 0.0
+        if previous is None or total <= previous[1]:
+            value = last
+        else:
+            share = (busy - previous[0]) / (total - previous[1]) * 100
+            value = round(max(0.0, min(100.0, share)), 1)
+        _cpu_times_sample = (busy, total)
         _cpu_percent_reading = (now, value)
         return value
 

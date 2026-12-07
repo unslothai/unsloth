@@ -877,7 +877,7 @@ def exercise_floating_monitor_geometry(page):
                 if (!(monitor && content)) return false;
                 // DEFAULT_SYSTEM reports a 0 GiB RAM total; a real payload never does.
                 const readout = content.innerText.match(
-                    /([\d.]+)\s*GiB\s*\/\s*([\d.]+)\s*GiB/
+                    /([\d.]+)\s*\/\s*([\d.]+)\s*GiB/
                 );
                 if (!readout || !(Number.parseFloat(readout[2]) > 0)) return false;
                 // The rows commit a pass before the panel resizes to them, so the

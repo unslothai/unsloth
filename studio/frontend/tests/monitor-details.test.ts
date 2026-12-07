@@ -7,11 +7,14 @@ import test from "node:test";
 
 import {
   MONITOR_DETAIL_METRICS,
+  formatGiBUsage,
   formatPower,
   formatTemperature,
+  gpuTelemetryByDevice,
   gpuTelemetryRows,
   selectedDetailMetrics,
   temperatureLevel,
+  usageLevel,
 } from "../src/components/monitor-details.ts";
 
 const ALL = selectedDetailMetrics(undefined);
@@ -133,4 +136,28 @@ test("the Detailed view row follows the Live monitor cards without a divider", (
   );
   assert.ok(row);
   assert.doesNotMatch(row[0], /border-t/);
+});
+
+test("a card finds its own readings by identity, not by its place in a filtered list", () => {
+  const igpu = { index: 0, name: "AMD Radeon 780M", temperature_c: 44 };
+  const card = { index: 1, name: "NVIDIA GeForce RTX 4090", gpu_utilization_pct: 97 };
+  const silent = { index: 2, name: "NVIDIA GeForce RTX 4090" };
+  const rows = gpuTelemetryByDevice([igpu, card, silent], ALL);
+  assert.equal(rows.get(card)?.loadPct, 97);
+  assert.equal(rows.get(card)?.name, "GPU 1: NVIDIA GeForce RTX 4090");
+  assert.equal(rows.get(igpu)?.temperatureC, 44);
+  assert.equal(rows.has(silent), false);
+  assert.deepEqual([...rows.values()], gpuTelemetryRows([igpu, card, silent], ALL));
+});
+
+test("memory warns at 70% and turns critical at 90%", () => {
+  assert.equal(usageLevel(69.9), "ok");
+  assert.equal(usageLevel(70), "warm");
+  assert.equal(usageLevel(90), "hot");
+});
+
+test("a used / total readout carries the unit once and never invents a zero", () => {
+  assert.equal(formatGiBUsage(11.2, 12), "11.2 / 12.0 GiB");
+  assert.equal(formatGiBUsage(3.2, 24), "3.20 / 24.0 GiB");
+  assert.equal(formatGiBUsage(null, 12), "-- / 12.0 GiB");
 });
