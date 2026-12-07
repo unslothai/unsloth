@@ -5,9 +5,7 @@
 any row count; swaps match by module and call kind, not call order; plan mismatch or error keeps
 one card.
 FLUX.2 runs one joint text + image sequence: each card holds half the text and half the image tokens,
-and every self-attention rebuilds the one-card key order (all text, then all image tokens).
-FLUX.3 first runs per-mode blocks (text alone, image alone: each card's half of one mode, no text prefix), then joint
-blocks over text + image as FLUX.2."""
+and every self-attention rebuilds the one-card key order."""
 
 from __future__ import annotations
 
@@ -71,7 +69,6 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("", "input", "txt_ids", 0, 2),
         ("proj_out", "gather_input", 0, 1, 3),
     ),
-    # No diffusers plan (0.42): the same cut as FLUX.2 (its ids are [S, 4]), gated on the checked source instead.
     "Flux3Transformer2DModel": (
         ("", "input", "hidden_states", 1, 3),
         ("", "input", "encoder_hidden_states", 1, 3),
@@ -82,9 +79,7 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("proj_out", "gather_input", 0, 1, 3),
     ),
 }
-# Classes diffusers attaches no ``_cp_plan`` to: split only while the sources the plan relies on hash as checked (the
-# root forward's per-mode then joint order, the joint block's text-first concat, the processor passing
-# ``parallel_config``). Studio's own replacements of those forwards mirror the same stock sources.
+# Classes with no diffusers ``_cp_plan``: split only while the sources they rely on hash as checked.
 SP_SOURCE_GATED = frozenset({"Flux3Transformer2DModel"})
 # Attention processor classes whose self-attention call passes ``parallel_config`` (diffusers' context parallel
 # hook point): the mark Studio sets there is how a call is told apart from cross-attention.
@@ -94,8 +89,7 @@ SP_PROCESSORS = frozenset(
         "Flux2AttnProcessor",
         "Flux2ParallelSelfAttnProcessor",
         "Flux3AttnProcessor",
-        # Studio's FLUX.3 processors run the stock call whenever ``_parallel_config`` is set (diffusion_flux3_qk_rope,
-        # diffusion_flux3_attn); the INT8 kernel the strided one would pick is chosen in ``_ulysses`` instead.
+        # Studio's FLUX.3 processors run the stock call under the mark; ``_ulysses`` picks their INT8 kernel instead.
         "UnslothFlux3QkProcessor",
         "UnslothFlux3StridedAttnProcessor",
     }
@@ -106,11 +100,9 @@ SP_JOINT_PREFIX: dict[str, str] = {
     "Flux2Transformer2DModel": "encoder_hidden_states",
     "Flux3Transformer2DModel": "encoder_hidden_states",
 }
-# Classes where only some attention modules see the joint sequence (the qualified-name prefix of those); the rest
-# attend within one token mode, whose one-card order is rank 0's tokens then rank 1's. Absent: every call is joint.
+# Name prefix of the joint modules (unlisted classes: all joint); the rest take no text prefix.
 SP_JOINT_BLOCKS: dict[str, str] = {"Flux3Transformer2DModel": "single_transformer_blocks."}
-# Classes whose every marked self-attention a split call must swap exactly as marked (a Studio fast path that attended
-# without the swap would have seen half the tokens): the name prefixes a plain text-to-image call never runs.
+# Marked attention under these prefixes is exempt from the swap check: a plain text-to-image call never runs it.
 SP_SWAP_CHECKED: dict[str, tuple] = {"Flux3Transformer2DModel": ("mode_blocks.image_cond.",)}
 # Root inputs a joint call must leave unset: reference-image KV caching changes what each attention sees.
 SP_UNSPLIT_INPUTS: dict[str, tuple] = {
@@ -120,7 +112,6 @@ SP_UNSPLIT_INPUTS: dict[str, tuple] = {
         "num_ref_tokens",
         "joint_attention_kwargs",
     ),
-    # Reference images (edits) and precomputed conditioning states are not split yet; a LoRA scale stays one-card.
     "Flux3Transformer2DModel": (
         "image_cond_hidden_states",
         "image_cond_ids",
@@ -158,8 +149,7 @@ def _torch():
 
 class _Mark:
     """Set as ``processor._parallel_config`` during a split call: names the attention module, so the two cards'
-    swaps pair by module (diffusers passes it only on a self-attention call). ``int8``: (token floor, sink mode) of
-    the primary's INT8 attention kernel for this module, or None."""
+    swaps pair by module."""
 
     __slots__ = ("name", "int8")
 
@@ -194,7 +184,6 @@ _SOURCE_CHECKED: dict = {}
 
 
 def _stock_of(fn: Any, patched: Any, stock: dict, cls: type) -> Any:
-    """The diffusers function behind a Studio replacement of ``cls``'s forward (diffusion_cond_blocks)."""
     if fn is patched:
         for c in cls.__mro__:
             if c in stock:
@@ -244,15 +233,13 @@ def _sources_checked(cls: type) -> bool:
     if hit is None:
         try:
             hit = bool(_SOURCE_CHECKS[cls.__name__](cls))
-        except Exception:  # noqa: BLE001 - an unreadable source: no split
+        except Exception:  # noqa: BLE001
             hit = False
         _SOURCE_CHECKED[key] = hit
     return hit
 
 
 def read_plan(cls: Any) -> Optional[tuple]:
-    """The checked plan for ``cls`` when its diffusers ``_cp_plan`` matches ``SP_PLANS`` (or, for
-    :data:`SP_SOURCE_GATED` classes, its diffusers sources hash as checked), else None."""
     name = getattr(cls, "__name__", "")
     if name in SP_SOURCE_GATED:
         return SP_EXEC_PLANS[name] if isinstance(cls, type) and _sources_checked(cls) else None
@@ -402,8 +389,7 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
     return None
 
 
-# FLUX.3's text step pads a prompt to a multiple of this many tokens (diffusers' default ``pad_multiple``), not to
-# ``max_sequence_length``: a default prompt is one window.
+# FLUX.3 text pads to a multiple of diffusers' default ``pad_multiple`` (80), not ``max_sequence_length``.
 FLUX3_TEXT_WINDOW = 80
 
 
@@ -418,9 +404,7 @@ def _flux3_text_window(pipe: Any) -> int:
 
 
 def default_request_tokens(pipe: Any, width: int, height: int) -> Optional[tuple]:
-    """(image tokens, text tokens) of a ``width`` x ``height`` default render of ``pipe``, for joint-sequence denoisers
-    only (FLUX.2 / FLUX.3: 2 x 2 latent patches; FLUX.2 pads the prompt to the pipeline's ``max_sequence_length``,
-    FLUX.3 to one text window). None when unreadable."""
+    """(image, text) tokens of a default ``width`` x ``height`` render; None when unreadable or not joint-sequence."""
     try:
         name = type(getattr(pipe, "transformer", None)).__name__
         if name not in SP_JOINT_PREFIX:
@@ -490,7 +474,6 @@ class _Store:
         self.entries: dict = {}
         self.names: tuple = ([], [])
         self.failed: Optional[str] = None
-        # attention names each rank swapped
         self.seen: tuple = (set(), set())
 
     def fail(self, why: str) -> None:
@@ -550,10 +533,6 @@ class _Store:
 
 
 class _Rank:
-    """``prefix``: (rank 0's, rank 1's) joint-prefix tokens at the front of every joint self-attention sequence.
-    ``joint``: the qualified-name prefix of the joint attention modules (None: every module is joint); the others
-    attend within one token mode and take no prefix."""
-
     __slots__ = ("store", "rank", "prefix", "joint")
 
     def __init__(
@@ -599,9 +578,7 @@ def _ulysses(
     kwargs: dict,
     int8: Optional[tuple] = None,
 ) -> Any:
-    """Self-attention over both cards' tokens for half of the heads; returns this card's tokens, every head. ``int8``
-    (token floor, sink mode): a call of at least the floor's tokens in all runs the INT8 kernel the primary's strided
-    processor would have run on one card, on both cards alike."""
+    """Self-attention over both cards' tokens for half the heads; ``int8``: (token floor, sink mode)."""
     torch = _torch()
     q, k, v = (_arg(args, kwargs, i, n) for i, n in enumerate(("query", "key", "value")))
     if not all(torch.is_tensor(t) and t.dim() == 4 for t in (q, k, v)):
@@ -694,8 +671,6 @@ def _dispatch_modules(modules: tuple) -> list:
 
 
 def _int8_routes(module: Any, device: Any) -> dict:
-    """{attention module name: (token floor, sink mode)} of the processors that run the INT8 kernel on ``device``
-    (the primary card: one card would have run every head there)."""
     routes: dict = {}
     for name, sub in module.named_modules():
         proc = getattr(sub, "processor", None)
@@ -712,9 +687,7 @@ def _int8_routes(module: Any, device: Any) -> dict:
 
 @contextlib.contextmanager
 def _patched(modules: tuple, device: Any = None):
-    """Marks every split-capable processor of ``modules`` and wraps its module's ``dispatch_attention_fn`` for the
-    duration of one split call; both are put back after it. ``device``: the first module's card, whose INT8 attention
-    routes both modules' marks carry."""
+    """Marks ``modules``' processors and wraps their ``dispatch_attention_fn`` for one split call, then restores both."""
     marks = []
     routes = _int8_routes(modules[0], device) if modules else {}
     for module in modules:

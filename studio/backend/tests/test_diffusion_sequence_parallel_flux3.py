@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 two-card sequence parallel (diffusion_sequence_parallel), run on CPU with two threads: a tiny real
-diffusers Flux3 transformer (flow map, per-mode text and image blocks, joint blocks) through the CFG router, against
-one card, with the stock and Studio's compact forward; per-mode calls swap without the text prefix, joint calls with
-it; and the refusals (reference images, odd token counts, a changed diffusers source)."""
-
 import sys
 import threading
 
@@ -25,7 +20,6 @@ from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import diffusion_sequence_parallel as sp  # noqa: E402
 
 STEPS = 4
-# tokens per call: image (a 4 x 6 latent grid) and text (8 per card)
 IMG, TXT = 24, 16
 CH, JOINT = 8, 16
 LAYERS, SINGLE = 1, 2
@@ -42,7 +36,6 @@ def _assert_split_matches(out, ref):
 
 @pytest.fixture(autouse = True)
 def _force(monkeypatch):
-    # 40 tokens: under MIN_TOKENS, so the default would never split it
     monkeypatch.setenv(sp.SP_ENV, "force")
     for k in list(sp.STATS):
         sp.STATS[k] = None if k == "last_error" else 0
@@ -64,7 +57,6 @@ def _model(compact = False):
         flow_map = True,
     ).eval()
     if compact:
-        # what a Studio load runs: the class forward patched, one modulation row per sample (diffusion_cond_blocks)
         assert cond_blocks.patch_class(type(model)) is None
         model.__dict__[cond_blocks._COMPACT_ATTR] = True
     return model
@@ -124,7 +116,6 @@ def _router(model, factory = None):
 
 
 def test_the_studio_checked_plan_admits_this_diffusers():
-    # diffusers attaches no context-parallel plan to FLUX.3; Studio checks the forward source it was written against
     assert sp.read_plan(Flux3Transformer2DModel) is not None
 
 
@@ -147,12 +138,12 @@ def test_single_call_steps_split_by_tokens_and_match_one_card_bit_for_bit(compac
     router, built = _router(model)
     out = _loop(model)
     _assert_split_matches(out, ref)
-    # step 1 learns there is one call per step; steps 2-4 run half the text and half the image tokens on each card
+    # step 1 learns there is one call per step, so steps 2-4 split
     assert router.stats["sequence_splits"] == STEPS - 1, router.stats
     assert len(built) == 1
     assert sp.STATS["forwards"] == STEPS - 1
     assert sp.STATS["failures"] == 0
-    # (text + image per-mode blocks + joint blocks) x (q/k/v swap + output swap) + the gather at proj_out, per rank
+    # per rank: (per-mode + joint blocks) x (q/k/v + output swap), plus the proj_out gather
     assert sp.STATS["swaps"] == (STEPS - 1) * 2 * ((2 * LAYERS + SINGLE) * 2 + 1)
 
 
@@ -205,7 +196,6 @@ def _swap_both(q_parts, prefix, joint, name):
     "name", ["txt_mode_blocks.0.attn", "mode_blocks.image.0.attn", "mode_blocks.image_cond.0.attn"]
 )
 def test_a_per_mode_call_swaps_without_the_text_prefix(name):
-    # each card holds half of ONE mode's tokens: the one-card order is rank 0's, then rank 1's
     torch.manual_seed(4)
     full = torch.randn(1, 10, 4, 2)
     parts = (full[:, :5].contiguous(), full[:, 5:].contiguous())
@@ -268,7 +258,6 @@ def test_the_int8_route_follows_the_primary_cards_floor(monkeypatch):
             t.start()
         for t in threads:
             t.join(30)
-        # 10 tokens in all: the kernel from a floor of 10 down, the incumbent above it, on both cards alike
         assert (used == {0: "inner", 1: "inner"}) == (route[0] > 10)
     assert calls == [(10, 0), (10, 0), (10, 2), (10, 2)]
 
@@ -367,8 +356,6 @@ def test_a_fast_path_that_attends_without_the_swap_reruns_the_step_on_one_card()
     from diffusers.models.transformers.transformer_flux3 import Flux3AttnProcessor
 
     class Bypass(Flux3AttnProcessor):
-        """A marked processor that drops the mark: it would attend over this card's half of the tokens only."""
-
         def __call__(
             self,
             attn,
@@ -414,7 +401,6 @@ def test_the_default_request_size_is_the_image_plus_one_text_window():
         ):
             pass
 
-    # FLUX.3 pads the prompt to a multiple of 80 tokens, not to max_sequence_length
     assert sp.default_request_tokens(Klein(_model()), 1024, 1024) == (4096, 80)
     assert sp.default_request_tokens(Klein(_model()), 768, 768) == (2304, 80)
 
