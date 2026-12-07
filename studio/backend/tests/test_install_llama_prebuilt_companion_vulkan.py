@@ -201,7 +201,11 @@ class TestResolveReleaseAssetChoice:
             ],
         )
         checksums = _checksums(
-            {"app-cuda.zip": CUDA_SHA, "app-vulkan-x64.zip": VULKAN_SHA, "app-vulkan-arm64.zip": "c" * 64}
+            {
+                "app-cuda.zip": CUDA_SHA,
+                "app-vulkan-x64.zip": VULKAN_SHA,
+                "app-vulkan-arm64.zip": "c" * 64,
+            }
         )
         published = _cuda_choice(
             repo = release.repo,
@@ -245,10 +249,23 @@ class TestInstallFromArchives:
         "ggml-vulkan.dll": b"vk-backend",
     }
 
-    def _run(self, monkeypatch, tmp_path, vulkan_members, *, fail_vulkan = False):
+    def _run(
+        self,
+        monkeypatch,
+        tmp_path,
+        vulkan_members,
+        *,
+        fail_vulkan = False,
+    ):
         calls: list[tuple[str, str | None]] = []
 
-        def fake_download(url, destination, *, expected_sha256 = None, label = ""):
+        def fake_download(
+            url,
+            destination,
+            *,
+            expected_sha256 = None,
+            label = "",
+        ):
             calls.append((Path(destination).name, expected_sha256))
             if Path(destination).name == VULKAN_ASSET:
                 if fail_vulkan:
