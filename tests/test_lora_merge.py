@@ -180,3 +180,19 @@ def test_merge_adapter_keeps_peft_rounding(monkeypatch):
     model.merge_adapter()
     merged = model.base_model.model[0].base_layer.weight
     assert torch.equal(merged, _nearest(W, delta))
+
+
+def test_fp32_bias_follows_the_dense_weight():
+    model = _peft((128, 128), True)
+    base = model.base_model.model.q_proj.get_base_layer()
+    bias = base.bias
+    base.bias = nn.Parameter(bias.data.float())
+    fp32_bias = base.bias
+    model.merge_adapter()
+    assert base.bias.dtype == base.weight.dtype == torch.bfloat16
+    base(torch.randn(2, base.in_features, dtype = torch.bfloat16))
+    model.unmerge_adapter()
+    assert base.bias is fp32_bias
+    merged = model.merge_and_unload().q_proj
+    assert merged.bias.dtype == merged.weight.dtype
+    merged(torch.randn(2, merged.in_features, dtype = torch.bfloat16))

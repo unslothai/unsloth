@@ -68,7 +68,7 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
-def _densify_fp8(base, dtype):
+def _densify_fp8(base, dtype, out_dtype):
     scale_name = _fp8_scale_name(base)
     if scale_name is None:
         return False
@@ -80,6 +80,11 @@ def _densify_fp8(base, dtype):
     base.__dict__[_FP8_MERGE_STATE] = (type(base), saved)
     _swap_class(base, nn.Linear)
     base.weight = nn.Parameter(dense, requires_grad = False)
+    bias = base._parameters.get("bias")
+    if bias is not None and bias.dtype != out_dtype:
+        # FP8Linear adds an fp32 bias with promotion; nn.Linear needs it in the weight dtype.
+        saved["bias"] = base._parameters.pop("bias")
+        base.bias = nn.Parameter(bias.detach().to(out_dtype), requires_grad = bias.requires_grad)
     return True
 
 
@@ -135,7 +140,7 @@ def patch_peft_lora_merge() -> bool:
         densified = (
             bool(fp8_classes)
             and isinstance(base, fp8_classes)
-            and _densify_fp8(base, torch.float32 if key is not None else dtype)
+            and _densify_fp8(base, torch.float32 if key is not None else dtype, dtype)
         )
         weight = _plain_weight(base) if key is not None else None
         if weight is not None:
