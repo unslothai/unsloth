@@ -276,6 +276,8 @@ test("a file-picker load listed by its file name matches the monitor's stem", ()
   assert.equal(residentMatchesMonitor(resident, { ...monitor, checkpoint: null }, 1_000), false);
   assert.equal(residentMatchesMonitor(resident, monitor, 1_000), true);
   assert.equal(pickerTakesLiveSettings({ ...resident, nativePathExpiresAtMs: null }, "Q8_0"), true);
+  // After a page reload /status restores only the file name, without a grant to load it again.
+  assert.equal(residentMatchesMonitor({ ...resident, nativePathToken: null }, monitor, 1_000), false);
   // An expired lease still can't apply settings.
   assert.equal(residentMatchesMonitor(resident, monitor, 2_000), false);
 });

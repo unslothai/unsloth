@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  isNativeFileLabel,
   isStandaloneGgufPath,
   modelIdsMatch,
   publicModelId,
@@ -35,12 +36,11 @@ export function residentHasRunSettings(
   if (!resident) {
     return false;
   }
-  // An expired file token cannot reload the model, so there is nothing to apply the change to.
-  return !(
-    resident.nativePathToken &&
-    resident.nativePathExpiresAtMs != null &&
-    nowMs >= resident.nativePathExpiresAtMs
-  );
+  // A file-picked model reloads only through a live file token, so there is nothing to apply the change to.
+  if (!resident.nativePathToken) {
+    return !isNativeFileLabel(resident.checkpoint);
+  }
+  return !(resident.nativePathExpiresAtMs != null && nowMs >= resident.nativePathExpiresAtMs);
 }
 
 /** Only a llama-server load reports slots to the monitor; the diffusion runner gets no --parallel. */
