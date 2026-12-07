@@ -356,7 +356,6 @@ test("a CPU PyTorch install is recommended BF16 and bitsandbytes checkpoints, no
   assert.equal(runsRecommendedFormat(bf16, [], false), false);
   assert.equal(runsRecommendedFormat(bf16, [], false, true), true);
   assert.equal(runsRecommendedFormat(bnb, [], false, true), true);
-  // MLX stays MLX-only, even on a CPU PyTorch install.
   const mlx = { id: "unsloth/Qwen3.6-27B-UD-MLX-4bit", isGguf: false };
   assert.equal(runsRecommendedFormat(mlx, [], false, true), false);
   const page = await readSrcAsync("features/hub/hub-page.tsx");
@@ -379,7 +378,6 @@ test("the picker's MLX filter lists MLX where it cannot run, and picking one dow
     picker,
     /const pick = async \(row: Row\) => \{\s*if \(!source\) \{\s*return;\s*\}\s*if \(row\.format === "mlx" && !servesMlx\) \{\s*downloadUnloadableMlx\(row\);\s*return;\s*\}/,
   );
-  // Never blocks: the download starts and one toast says why it won't load.
   assert.match(
     picker,
     /requestStart\(\{\s*kind: "model",\s*repoId: row\.id,\s*variant: null,[\s\S]{0,120}callerToast: \{ title: `Downloading \$\{row\.label\}`, description: note \}/,

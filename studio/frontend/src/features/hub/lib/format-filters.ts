@@ -199,7 +199,6 @@ export function runsRecommendedFormat(
 
 const BNB_NAME = /(?:^|[-_/.])bnb(?:[-_/.]|$)/i;
 
-/** A plain 16-bit checkpoint or a bitsandbytes quant: what PyTorch on a CPU loads. */
 export function loadsOnTorchCpu(result: {
   id: string;
   isGguf: boolean;
@@ -225,8 +224,7 @@ export function matchesRecommendedDiffusion(
   );
 }
 
-// Unsloth's own non-GGUF uploads need this many to be recommended; other publishers' are already
-// ranked by the listing's trending sort.
+// Unsloth's own non-GGUF uploads only; other publishers' are already ranked by trending.
 export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
 export function hasRecommendedCheckpointLikes(result: {

@@ -458,7 +458,6 @@ export function ModelsPage() {
   const servesMlx = usePlatformStore((s) =>
     isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
   );
-  // CPU PyTorch installs load BF16 and bitsandbytes checkpoints.
   const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const hubSearch = useSearch({ from: "/hub" });
   const urlModel = hubSearch.model ?? null;

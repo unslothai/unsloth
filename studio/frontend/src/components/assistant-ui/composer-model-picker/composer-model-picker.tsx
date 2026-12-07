@@ -2025,7 +2025,6 @@ export function ComposerModelPicker({
         quantMethod: r.quantMethod,
         deviceType,
       }).status !== "unsupported";
-    // The MLX filter lists MLX repos even where MLX cannot run, so it is never empty; picking one warns first.
     const mlxAnyway = (r: (typeof hubResults)[number]) =>
       formatFilter === "mlx" &&
       !servesMlx &&
@@ -3563,7 +3562,6 @@ export function ComposerModelPicker({
     quantsEpoch,
   ]);
 
-  // MLX loads only on Apple Silicon: elsewhere picking one still downloads it and says why it won't load.
   const downloadUnloadableMlx = (row: Row) => {
     const note =
       "MLX models run only on Macs with Apple Silicon, so it can't load on this computer.";
