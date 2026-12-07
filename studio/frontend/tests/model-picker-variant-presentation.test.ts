@@ -243,3 +243,14 @@ test("a lowercase quant key displays in quant case, but the key stays raw", () =
     "bf16 · full",
   );
 });
+
+test("a key naming no quant shows as GGUF, not its clipped file stem (#21197)", () => {
+  assert.equal(ggufQuantChipLabel("PaddleOCR-VL-1.8-GGUF"), "GGUF");
+  assert.equal(ggufQuantChipLabel("distilled/model"), "GGUF");
+  assert.equal(ggufQuantChipLabel("Qwen3-4B-Instruct"), "GGUF");
+  assert.equal(ggufQuantChipLabel("paddleocr-vl-1.8-f16"), "paddleocr-vl-1.8-f16");
+  assert.equal(ggufQuantChipLabel("MXFP4_MOE"), "MXFP4_MOE");
+  assert.equal(ggufQuantChipLabel("TQ1_0"), "TQ1_0");
+  assert.equal(ggufQuantChipLabel("IQ4_XS-3.53bpw"), "IQ4_XS-3.53bpw");
+  assert.equal(ggufQuantDetailLabel("PaddleOCR-VL-1.8-GGUF"), "PaddleOCR-VL-1.8-GGUF");
+});
