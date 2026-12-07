@@ -2486,8 +2486,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         weight = named.get("weight", kwargs.get("weight"))
         bias = named.get("bias", kwargs.get("bias"))
         activation = named.get("activation", kwargs.get("activation"))
-        # The modeling module's causal_conv1d_fn also serves non-GatedDeltaNet callers: Qwen4's PLE short conv
-        # passes dilation = ngram_size. The op is dilation 1 only; dropping it changed that layer's output.
+        # Qwen4's PLE short conv shares this global and passes dilation = ngram_size; the fused op is dilation 1 only.
         dilation = kwargs.get("dilation")
         dilation = 1 if dilation is None else dilation
         if (

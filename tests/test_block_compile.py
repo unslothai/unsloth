@@ -3006,9 +3006,7 @@ def test_causal_depthwise_conv_dilation_matches_conv1d():
 
 
 def test_causal_conv_adapter_keeps_dilation():
-    """Qwen4's PLE short conv calls the modeling module's causal_conv1d_fn with dilation = ngram_size. Routing that
-    global for the GatedDeltaNet conv dropped the dilation inside compiled blocks, so the PLE layer's output changed
-    (GRPO trainer vs vLLM logprobs: mean 0.05 instead of 0.0002 on a tiny Qwen4 MoE)."""
+    """Qwen4's PLE short conv calls the routed causal_conv1d_fn with dilation = ngram_size."""
     M = _load()
     G = _load("_gdn_op")
 

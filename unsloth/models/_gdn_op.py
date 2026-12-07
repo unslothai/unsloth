@@ -18,8 +18,7 @@ def _causal_depthwise_conv(
     weight,
     dilation = 1,
 ):
-    """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length.
-    dilation spaces the taps as F.conv1d(dilation = d) does (Qwen4's PLE short conv uses the n-gram size)."""
+    """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length."""
     seq_len, padding = x.shape[-1], (weight.shape[-1] - 1) * dilation
     acc = torch.promote_types(torch.promote_types(x.dtype, weight.dtype), torch.float32)
     xp = F.pad(x, (padding, 0)).to(acc)
