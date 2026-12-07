@@ -31515,9 +31515,34 @@ class LlamaCppBackend:
                                 fit_target_delta_mib = _fit_target_delta_mib,
                                 supports_fit_target = bool(server_caps.get("supports_fit_target")),
                             )
+                            # Priced at the lightest type the later Auto KV step may pick, so the bound holds.
+                            _kv_type = (
+                                _KV_STEP_TYPES[-1]
+                                if (
+                                    _kv_step_enabled()
+                                    and not _kv_step_user_type
+                                    and gpu_memory_mode != "manual"
+                                    and not tensor_parallel
+                                    and planned_flash_attn
+                                    and self._kv_step_head_dims_ok()
+                                )
+                                else cache_type_kv
+                            )
                             _card = gpus[0][1] * 1024 * 1024
                             _budget = max(0.0, gpus[0][1] - _margin_mib) * 1024 * 1024
-                            _shared = _kv_bytes(_ctx) + _cc_bytes(_ctx, 1) - _budget
+                            _shared = (
+                                self._estimate_kv_cache_bytes(
+                                    _ctx,
+                                    _kv_type,
+                                    n_parallel = n_parallel,
+                                    swa_full = swa_full,
+                                    kv_unified = planned_kv_unified,
+                                    n_ubatch = _effective_ubatch,
+                                    flash_attn = planned_flash_attn,
+                                )
+                                + _cc_bytes(_ctx, 1, 0, _kv_type)
+                                - _budget
+                            )
                             _without = _moe_resident_expert_share(
                                 _probe_base(False, 1) + _shared, _expert_bytes
                             )
@@ -31535,7 +31560,7 @@ class LlamaCppBackend:
                                 )
                                 _one_kv = self._estimate_kv_cache_bytes(
                                     _one_ctx,
-                                    cache_type_kv,
+                                    _kv_type,
                                     n_parallel = 1,
                                     swa_full = swa_full,
                                     kv_unified = planned_kv_unified,
@@ -31543,7 +31568,9 @@ class LlamaCppBackend:
                                     flash_attn = planned_flash_attn,
                                 )
                                 if (
-                                    _probe_base(False, 1, 1) + _one_kv + _cc_bytes(_one_ctx, 1, 1)
+                                    _probe_base(False, 1, 1)
+                                    + _one_kv
+                                    + _cc_bytes(_one_ctx, 1, 1, _kv_type)
                                     <= _card
                                 ):
                                     return None

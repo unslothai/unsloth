@@ -8188,3 +8188,20 @@ def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
         avail_mib = 60 * 1024,
     )
     assert backend._last_load_warning == expected
+
+
+@pytest.mark.parametrize("cache_type_kv,keeps", [(None, True), ("f16", False)])
+def test_the_spill_share_is_priced_at_the_auto_kv_step_type(tmp_path, cache_type_kv, keeps):
+    """Auto may step f16 KV to q8_0 after the check; a user-set type is never stepped."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
+    backend._estimate_kv_cache_bytes = lambda ctx, kv = None, *a, **k: int(
+        (2 if (kv or "f16") == "q8_0" else 4) * 1024**3
+    )
+    backend._kv_step_head_dims_ok = lambda: True
+
+    cmd = _launch_auto_8k(
+        backend, gguf, dspark_draft_path = str(sidecar), cache_type_kv = cache_type_kv
+    )["cmd"]
+
+    assert (cmd[cmd.index("--spec-type") + 1] == "draft-dspark") is keeps
+    assert backend.spec_fallback_reason == (None if keeps else "drafter_moe_spill")
