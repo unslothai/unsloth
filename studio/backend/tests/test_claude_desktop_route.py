@@ -346,7 +346,7 @@ def test_claude_follows_the_first_model_studio_has_loaded(monkeypatch):
 
 
 def test_main_wires_the_route_and_both_lifecycle_hooks():
-    source = (Path(_BACKEND_DIR) / "main.py").read_text()
+    source = (Path(_BACKEND_DIR) / "main.py").read_text(encoding = "utf-8")
     assert 'prefix = "/api/settings/claude-desktop"' in source
     startup, shutdown = source.split("    yield\n", 1)
     assert "_claude_desktop.recover()" in startup
