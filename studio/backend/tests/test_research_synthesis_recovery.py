@@ -246,6 +246,42 @@ def test_a_recovery_padded_with_a_source_list_does_not_win_on_length(research_ho
     assert FIRST_DRAFT in finished["report"]
 
 
+OVERVIEW = "## Overview\n\nDemand rose 4% in 2025."
+RECOMMENDATIONS = "## Recommendations\n\nAdd four hours of overnight battery storage by 2030."
+ENERGY_SOURCES = (
+    "## Sources\n\nSolar and wind now supply 38% of generation; gas covers the evening peak."
+)
+BIBLIOGRAPHY = "## References\n\n- [Grid report](https://example.test/grid)\n- https://example.test/what-happened"
+
+
+@pytest.mark.parametrize(
+    "draft, expected",
+    [
+        (
+            f"{OVERVIEW}\n\n{ENERGY_SOURCES}\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n{ENERGY_SOURCES}\n\n{RECOMMENDATIONS}",
+        ),
+        (
+            f"{OVERVIEW}\n\n{BIBLIOGRAPHY}\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n{RECOMMENDATIONS}",
+        ),
+        (f"{OVERVIEW}\n\n{RECOMMENDATIONS}\n\n{BIBLIOGRAPHY}", f"{OVERVIEW}\n\n{RECOMMENDATIONS}"),
+    ],
+    ids = ["substantive-sources", "middle-bibliography", "terminal-bibliography"],
+)
+def test_only_a_source_list_is_removed_from_the_saved_report(
+    research_home, monkeypatch, draft, expected
+):
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (draft, "", "stop", None),
+        recovery = ("", "", "stop", None),
+    )
+
+    assert finished["status"] == "completed"
+    assert finished["report"] == expected
+
+
 @pytest.mark.parametrize(
     "tail",
     [

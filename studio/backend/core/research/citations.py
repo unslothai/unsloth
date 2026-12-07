@@ -22,6 +22,9 @@ _SOURCES_HEADING = re.compile(
     r"(?:\*\*)?\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
+_HEADING = re.compile(r"^(?:#{1,6}\s+\S.*|\*\*[^*\n]+\*\*\s*)$", re.MULTILINE)
+_SOURCE_ENTRY = re.compile(r"\s*(?:[-*+]|\d+[.)]|\[\^?\d+\]:?)\s")
+_SOURCE_LINK = re.compile(r"https?://|\[(?:Document|MCP):", re.IGNORECASE)
 _NUMBERED_CITATION = re.compile(r"(?<!\^)\[(\d+)]")
 _AUTOLINK = re.compile(r"<(https?://[^>\s]+)>", re.IGNORECASE)
 # \x00 stops a URL glued to masked code from swallowing its placeholder.
@@ -184,15 +187,54 @@ def _restore_placeholders(text: str, placeholders: dict[str, str]) -> str:
     return _PLACEHOLDER.sub(restore, text)
 
 
+def _heading_level(heading: re.Match) -> int:
+    text = heading.group(0)
+    return len(text) - len(text.lstrip("#")) or 7
+
+
+def _is_source_list(body: str) -> bool:
+    lines = [line for line in body.splitlines() if line.strip()]
+    return any(_SOURCE_LINK.search(line) for line in lines) and all(
+        _SOURCE_LINK.search(line)
+        or _SOURCE_ENTRY.match(line)
+        or _HEADING.match(line)
+        or line[0].isspace()
+        for line in lines
+    )
+
+
+def _strip_source_lists(report: str) -> str:
+    pieces = []
+    cursor = 0
+    for heading in _SOURCES_HEADING.finditer(report):
+        if heading.start() < cursor:
+            continue
+        level = _heading_level(heading)
+        end = next(
+            (
+                match.start()
+                for match in _HEADING.finditer(report, heading.end())
+                if _heading_level(match) <= level
+            ),
+            None,
+        )
+        if end is None:
+            pieces.append(report[cursor : heading.start()])
+            return "".join(pieces)
+        if _is_source_list(report[heading.end() : end]):
+            pieces.append(report[cursor : heading.start()])
+            cursor = end
+    pieces.append(report[cursor:])
+    return "".join(pieces)
+
+
 def _validate_masked_sources(report: str, sources: list[dict], placeholders: dict[str, str]) -> str:
     source_by_url = {
         str(source.get("url") or ""): source for source in sources if source.get("url")
     }
     source_urls = list(source_by_url)
 
-    heading = _SOURCES_HEADING.search(report)
-    if heading:
-        report = report[: heading.start()]
+    report = _strip_source_lists(report)
 
     def catalog_url(url: str) -> str | None:
         # The scheme is case-insensitive; the catalog spells it in lower case.
