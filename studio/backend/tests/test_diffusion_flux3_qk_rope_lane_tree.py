@@ -90,6 +90,9 @@ def _compile_ttgir(
             options = {"num_warps": qr._WARPS, "enable_fp_fusion": False},
         )
     except Exception as exc:  # noqa: BLE001
+        # every Triton 3.x targets sm_80, and a kernel source error is a failure on any arch
+        if arch == 80 or type(exc).__name__ == "CompilationError":
+            raise
         pytest.skip(reason = f"this Triton cannot target sm_{arch}: {type(exc).__name__}")
     return compiled.asm["ttgir"]
 
@@ -97,7 +100,7 @@ def _compile_ttgir(
 def _reduce_layouts(ttgir):
     """Blocked layout of every ``tt.reduce`` input: (sizePerThread, threadsPerWarp, warpsPerCTA)."""
     defs = {}
-    for name, body in re.findall(r"^#(\w+) = #ttg\.blocked<\{(.*)\}>", ttgir, re.M):
+    for name, body in re.findall(r"^#(\w+) = #(?:ttg|triton_gpu)\.blocked<\{(.*)\}>", ttgir, re.M):
         defs[name] = tuple(
             tuple(int(v) for v in re.search(rf"{key} = \[([\d, ]+)\]", body).group(1).split(","))
             for key in ("sizePerThread", "threadsPerWarp", "warpsPerCTA")
@@ -105,7 +108,7 @@ def _reduce_layouts(ttgir):
     return [
         defs[name]
         for name in re.findall(
-            r"\}\) : \(tensor<\d+x32xf32, #(\w+)>\) -> tensor<\d+xf32, #ttg\.slice<\{dim = 1",
+            r"\}\) : \(tensor<\d+x32xf32, #(\w+)>\) -> tensor<\d+xf32, #(?:ttg|triton_gpu)\.slice<\{dim = 1",
             ttgir,
         )
     ]
