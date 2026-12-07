@@ -313,7 +313,9 @@ def model_facts(
     from utils.hardware import hardware as hw
 
     if gguf_file:
-        return _gguf_facts(gguf_file, batch_size, max_seq_length, lora_rank)
+        return _gguf_facts(
+            gguf_file, batch_size, max_seq_length, lora_rank, optimizer, gradient_checkpointing
+        )
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},
@@ -647,9 +649,13 @@ def gguf_required_gb(
     batch_size: int,
     max_seq_length: int,
     lora_rank: int = 16,
+    optimizer: str = "adamw_8bit",
+    gradient_checkpointing: Any = "unsloth",
 ) -> Optional[float]:
     """GiB a GGUF LoRA run needs on the card, from the file's own header; None when it cannot be read."""
-    return _gguf_facts(gguf_file, batch_size, max_seq_length, lora_rank)["required_gb"]
+    return _gguf_facts(
+        gguf_file, batch_size, max_seq_length, lora_rank, optimizer, gradient_checkpointing
+    )["required_gb"]
 
 
 @functools.lru_cache(maxsize = 1)
@@ -676,6 +682,8 @@ def _gguf_reserve_bytes(
     batch_size: int,
     max_seq_length: int,
     lora_rank: int = 16,
+    optimizer: str = "adamw_8bit",
+    gradient_checkpointing: Any = "unsloth",
 ):
     zoo = _zoo_training_reserve()
     if zoo is None:
@@ -694,6 +702,7 @@ def _gguf_reserve_bytes(
                     "hyper_connection.count",
                     "hyper_connection.sinkhorn_iterations",
                     "hyper_connection.low_rank",
+                    "block_count",
                 }
             ),
         )
@@ -713,7 +722,14 @@ def _gguf_reserve_bytes(
         hc_sinkhorn_iters = dims.get("hyper_connection.sinkhorn_iterations"),
         hc_lowrank = dims.get("hyper_connection.low_rank"),
     )
-    extra = lora_bytes(lora_rank * sizes.get("lora_in_out", 0))
+    params = lora_rank * sizes.get("lora_in_out", 0)
+    # 32-bit AdamW: fp32 weight + grad + two fp32 moments + the foreach temp (unsloth's _optimizer_state_bytes_per_param).
+    extra = lora_bytes(params) if "8bit" in str(optimizer or "adamw_8bit").lower() else params * 20
+    if checkpointing_is_off(gradient_checkpointing):
+        # Every layer keeps its activations: 34 B per token x hidden per layer at 16 bit (flash attention, no s^2 term).
+        extra += (
+            int(batch_size) * int(max_seq_length) * hidden * 34 * int(dims.get("block_count") or 0)
+        )
     try:
         # No GPU picked yet: price sm80+ attention; a zoo predating that term raises TypeError, caught below.
         return estimate(config, max_seq_length, batch_size, extra_bytes = extra, flash_attention = True)
@@ -726,6 +742,8 @@ def _gguf_facts(
     batch_size: int,
     max_seq_length: int,
     lora_rank: int = 16,
+    optimizer: str = "adamw_8bit",
+    gradient_checkpointing: Any = "unsloth",
 ) -> dict:
     facts: dict = {
         "required_gb": None,
@@ -748,7 +766,13 @@ def _gguf_facts(
         return facts
     facts["is_moe"] = sizes["is_moe"]
     reserve = _gguf_reserve_bytes(
-        gguf_file, sizes, batch_size, max_seq_length, int(lora_rank or 16)
+        gguf_file,
+        sizes,
+        batch_size,
+        max_seq_length,
+        int(lora_rank or 16),
+        optimizer,
+        gradient_checkpointing,
     )
     if reserve is None:
         dense = sizes["elements"] * 2

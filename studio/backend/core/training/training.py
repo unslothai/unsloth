@@ -1920,6 +1920,8 @@ class TrainingBackend:
                     gpu_selection_kwargs["batch_size"],
                     gpu_selection_kwargs["max_seq_length"],
                     gpu_selection_kwargs["lora_rank"],
+                    gpu_selection_kwargs["optimizer"],
+                    gpu_selection_kwargs["gradient_checkpointing"],
                 )
             except Exception:  # noqa: BLE001 -- an unreadable header leaves the run unpriced, as before
                 gguf_gb = None

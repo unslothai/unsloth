@@ -384,3 +384,35 @@ def test_gguf_lora_count_includes_hybrid_linear_attention(tmp_path):
     writer.close()
     split = (hidden + qkv) + (hidden + z) + (z + hidden)
     assert pp.gguf_packed_sizes(str(path))["lora_in_out"] == 2 * split
+
+
+def test_gguf_price_follows_the_optimizer_and_checkpointing(monkeypatch, zoo_reserve):
+    import utils.models.gguf_metadata as meta
+
+    _gguf(monkeypatch, _QWEN3_8B, hidden = 4096, heads = 32, head_dim = 128)
+    parse = meta._parse_gguf_arch_uints
+    monkeypatch.setattr(
+        meta,
+        "_parse_gguf_arch_uints",
+        lambda path, wanted: {**parse(path, wanted), "block_count": 36},
+    )
+    base = pp.gguf_required_gb("/m/q.gguf", 4, 2048, 64)
+    adamw32 = pp.gguf_required_gb("/m/q.gguf", 4, 2048, 64, "adamw_torch")
+    no_gc = pp.gguf_required_gb("/m/q.gguf", 4, 2048, 64, "adamw_8bit", "false")
+    assert adamw32 > base
+    # 4 x 2048 tokens x 4096 x 34 B x 36 layers kept without checkpointing.
+    assert no_gc - base >= 4 * 2048 * 4096 * 34 * 36 / GIB
+
+
+def test_start_prices_a_gguf_run_with_its_optimizer_and_checkpointing(sized_gguf):
+    seen = _start_and_capture(
+        gguf_file = "/m/x.gguf",
+        batch_size = 4,
+        max_seq_length = 2048,
+        optim = "adamw_torch",
+        gradient_checkpointing = "false",
+    )
+    assert seen["required_override_gb"] == pp.gguf_required_gb(
+        "/m/x.gguf", 4, 2048, 16, "adamw_torch", "false"
+    )
+    assert seen["required_override_gb"] > pp.gguf_required_gb("/m/x.gguf", 4, 2048)
