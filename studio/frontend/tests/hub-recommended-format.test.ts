@@ -383,4 +383,8 @@ test("the picker's MLX filter lists MLX where it cannot run, and picking one dow
     /requestStart\(\{\s*kind: "model",\s*repoId: row\.id,\s*variant: null,[\s\S]{0,120}callerToast: \{ title: `Downloading \$\{row\.label\}`, description: note \}/,
   );
   assert.doesNotMatch(picker, /This model needs a Mac/);
+  assert.match(
+    picker,
+    /const downloads =\s*\(row\.kind === "hub" && !row\.onDevice\) \|\|\s*\(row\.kind === "cached" && row\.partial === true\);\s*if \(!downloads\) \{\s*toast\.info/,
+  );
 });

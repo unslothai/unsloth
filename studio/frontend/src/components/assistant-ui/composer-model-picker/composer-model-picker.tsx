@@ -3566,7 +3566,12 @@ export function ComposerModelPicker({
     const note =
       "MLX models run only on Macs with Apple Silicon, so it can't load on this computer.";
     resetView();
-    if (row.onDevice) {
+    // On Device rows carry no onDevice flag, and a local row's id is a path: only a Hub repo not yet on
+    // disk, or a cached partial to resume, starts a download.
+    const downloads =
+      (row.kind === "hub" && !row.onDevice) ||
+      (row.kind === "cached" && row.partial === true);
+    if (!downloads) {
       toast.info(`${row.label} is already downloaded`, { description: note });
       return;
     }
