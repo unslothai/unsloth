@@ -89,8 +89,6 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
   };
 }
 
-export type SandboxHtmlOpener = ReturnType<typeof createSandboxHtmlOpener>;
-
 export function createAutoOpenRegistry() {
   const claimed = new Set<string>();
   return {

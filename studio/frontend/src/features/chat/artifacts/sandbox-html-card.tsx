@@ -126,10 +126,10 @@ function SandboxHtmlCard({
   );
 
   const openInPanel = useCallback(
-    async (view: HtmlView, quiet = false) => {
+    async (view: HtmlView) => {
       setBusy(true);
       const result = await opener.open({ sessionId, file, view, stillWanted: whileThisChatShows() });
-      settle(result.ok ? null : result.reason, quiet);
+      settle(result.ok ? null : result.reason);
     },
     [file, sessionId, settle],
   );
