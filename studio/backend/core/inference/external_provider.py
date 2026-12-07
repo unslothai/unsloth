@@ -99,15 +99,15 @@ _CATALOG_WINDOW_PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
 _SERVED_WINDOW_TTL_S = 60.0
 _SERVED_WINDOW_TIMEOUT_S = 5.0
 _GEMINI_MAX_MODEL_PAGES = 20
-# Thinking floor: reject thinkingLevel "minimal" (coerce to "low"). Gemini 3.7/3.8 Flash + 4+.
+# These reject thinkingLevel "minimal".
 _GEMINI_RESTRICTED_GENERATION = re.compile(
     r"^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
 )
-# Presence penalty omit only (#21372). Broader than the thinking floor: 3.6+ Flash, any 3.x
-# flash-lite, and Gemini 4+. Keeps gemini-3.5-flash (non-lite) able to send presencePenalty.
+# Known to 400 "Penalty is not enabled for this model"; others learn it via _gemini_penalty_refused.
 _GEMINI_NO_PRESENCE_PENALTY = re.compile(
-    r"^gemini-(?:3\.(?:[6-9]|\d{2,})-flash|3\.\d+-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
+    r"^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
 )
+_gemini_penalty_refused: set[str] = set()
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
@@ -1188,6 +1188,29 @@ async def _stream_post_with_compat_fallbacks(
             else:
                 yield response
                 return
+
+
+@contextlib.asynccontextmanager
+async def _gemini_stream_post(
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
+):
+    """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
+    async with http.stream("POST", url, json = body, **kwargs) as response:
+        gen_config = body.get("generationConfig") or {}
+        if response.status_code != 400 or "presencePenalty" not in gen_config:
+            yield response
+            return
+        error_text = (await response.aread()).decode("utf-8", errors = "replace")
+        if "Penalty is not enabled" not in error_text:
+            yield response
+            return
+    _gemini_penalty_refused.add(model_lc)
+    logger.info("Gemini refused presencePenalty for %s; retrying without it", model_lc)
+    retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
+    async with http.stream(
+        "POST", url, json = {**body, "generationConfig": retry_config}, **kwargs
+    ) as response:
+        yield response
 
 
 _OPENROUTER_CATALOG_TTL_S = 3600.0
@@ -4646,7 +4669,9 @@ class ExternalProviderClient:
 
         model_lc = model.lower()
         restricted_generation = bool(_GEMINI_RESTRICTED_GENERATION.match(model_lc))
-        omit_presence_penalty = bool(_GEMINI_NO_PRESENCE_PENALTY.match(model_lc))
+        omit_presence_penalty = (
+            bool(_GEMINI_NO_PRESENCE_PENALTY.match(model_lc)) or model_lc in _gemini_penalty_refused
+        )
         gen_config: dict[str, Any] = {}
         if temperature is not None:
             gen_config["temperature"] = temperature
@@ -5112,10 +5137,11 @@ class ExternalProviderClient:
         last_code_exec_result_text: str = ""
 
         try:
-            async with _client().stream(
-                "POST",
+            async with _gemini_stream_post(
+                _client(),
                 url,
-                json = body,
+                body,
+                model_lc,
                 headers = self._auth_headers(),
                 timeout = self._stream_timeout,
             ) as response:

@@ -64,11 +64,12 @@ test("Gemini 4 and 3.7/3.8 Flash omit presencePenalty and clamp reasoning to low
   assert.equal(getProviderCapabilities("gemini", undefined, "gemini-3.5-flash")?.presencePenalty, true);
 });
 
-test("Gemini 3.6 Flash and 3.x Flash Lite omit presencePenalty but keep minimal (#21372)", () => {
+test("Gemini 3.6 Flash and 3.x Flash Lite omit presencePenalty but keep minimal", () => {
   for (const model of [
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
   ]) {
     assert.equal(
       getProviderCapabilities("gemini", undefined, model)?.presencePenalty,

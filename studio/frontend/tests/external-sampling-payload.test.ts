@@ -171,10 +171,10 @@ test("Gemini 4 and 3.7/3.8 Flash omit presence_penalty from the request body", (
     "gemini-4-carbon",
     "gemini-4-neon",
     "gemini-4-hydrogen",
-    // #21372
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
   ]) {
     const body = bodyFor("gemini", PARAMS, undefined, model);
     assert.ok(!("presence_penalty" in body), model);
