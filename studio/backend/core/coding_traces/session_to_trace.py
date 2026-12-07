@@ -122,10 +122,7 @@ def _model_parts(message: dict) -> list:
     """Parts minus mcpToolOnly ones (modelVisibleMessage); only user rows keep attachments."""
     parts = message.get("content")
     if message.get("role") == "user":
-        # By choice, [] (nothing typed, or a restored backup) takes the live first send: only the
-        # attachments. A reload, and so every restored [] row, sends a "\n" before their text
-        # instead (toThreadMessage loads "" and chat-adapter.ts joins with "\n"). Content that is
-        # not a list never comes from a send, so it keeps that replay form.
+        # [] takes the live first send (attachments only); non-list content keeps the reload form.
         loaded = parts if isinstance(parts, list) else [{"type": "text", "text": ""}]
         parts = with_attachments({**message, "content": loaded})
     if not isinstance(parts, list):
@@ -225,7 +222,6 @@ def _convert_row(
                     split = True
                 continue
             flush_pair, pending_round = _close_call_group(part, kind, pending, pending_round, out)
-            # A native call stays pending, so the next text or reasoning starts a new message.
             pieces = _open_assistant(message, out, pieces, split and kind != "tool-call")
             split = split and kind == "tool-call"
             current = groups.enter(out[-1])
@@ -338,9 +334,8 @@ def _tool_message(part: dict, name: str, call_id: str, message: dict) -> TraceMe
 
 
 class _UiGroups:
-    """One row's UI message groups (serializeAssistantReplayMessages). The trace can merge several
-    groups into one message, so each mark is ``[message, kept reasoning, text start, call start,
-    first group]``. A stopped turn decides each group's reasoning on its own."""
+    """One row's UI groups (serializeAssistantReplayMessages); mark = [message, kept reasoning,
+    text start, call start, first group], so a stopped turn trims each group's reasoning."""
 
     def __init__(self) -> None:
         self.marks: dict[int, list] = {}
@@ -446,12 +441,8 @@ def _abandoned(message: dict) -> bool:
 
 
 def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
-    """Drop refused and abandoned turns as pruneOutboundHistory (chat-adapter.ts) does, and give an
-    empty stopped turn its label, as fillStoppedAssistantReplay does. An unsettled run's row gets no
-    "Response interrupted" label: the UI asks the server if the run is live, and rows lack that.
-    Each part an abandoned or labelled turn drops, and the prompt an abandoned turn takes with it,
-    gets the warning it would get in a kept turn. A refused turn and its prompt get none: the UI
-    drops that exchange by design, not because a run failed, so the trace loses nothing it needs."""
+    """pruneOutboundHistory + fillStoppedAssistantReplay (chat-adapter.ts). Dropped abandoned turns
+    keep their warnings; refused exchanges are dropped silently, as the UI does by design."""
 
     meta = [_as_dict(m.get("metadata")) for m in chain]  # runtime-provider.tsx: metadata.custom
     assistant = [m.get("role") != "user" for m in chain]
@@ -621,21 +612,16 @@ def session_to_trace(
     project: Optional[dict] = None,
     head_id: Optional[str] = None,
 ) -> ChatTrace:
-    """Turn a saved Studio thread and its message rows into one coding trace branch.
-
-    head_id picks the branch like a saved UI branch head (its newest leaf); None uses the newest
-    row's leaf. Unlike the UI, an unsaved id raises ChatTraceError instead of falling back.
-    Consecutive assistant rows merge (importers split one reply into rows; the UI sends each row).
-    Reasoning is kept as for a local model; the UI drops it for most external providers, which rows
-    do not record. Tool text is the restored replay text; MCP image envelopes are left out.
-    """
+    """One branch of a saved thread as a coding trace. head_id picks the branch as a saved UI head
+    (newest leaf; None = newest row); unlike the UI, an unsaved id raises ChatTraceError.
+    Consecutive assistant rows merge, and reasoning is kept as for a local model."""
     if not messages:
         raise ChatTraceError(f"Thread {thread.get('id')!r} has no messages")
     warnings: list[TraceWarning] = []
     chain = _branch(messages, head_id, warnings)
     row_warnings: list[TraceWarning] = []
     trace_messages = _convert(_prune(chain, row_warnings), row_warnings)
-    # _prune warns for the turns it drops before _convert runs; a stable sort restores row order.
+    # _prune warns before _convert runs; a stable sort restores row order.
     order = {m["id"]: i for i, m in enumerate(chain)}
     warnings += sorted(row_warnings, key = lambda w: order[w.message_id])
     if not any(m.role != "user" or m.text for m in trace_messages):
@@ -660,8 +646,7 @@ def session_to_trace(
 
 
 def load_session_trace(thread_id: str, *, head_id: Optional[str] = None) -> ChatTrace:
-    """Load a saved Studio thread from the database and turn it into a coding trace; head_id
-    works as in session_to_trace."""
+    """session_to_trace for a thread read from studio_db."""
     thread = studio_db.get_chat_thread(thread_id)
     if thread is None:
         raise ChatTraceError(f"Thread {thread_id!r} does not exist")
