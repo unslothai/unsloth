@@ -249,7 +249,10 @@ export function AboutTab() {
         </Button>
       </header>
 
-      <StudioVersionSection desktopAppVersion={desktopAppVersion} />
+      <StudioVersionSection
+        desktopAppVersion={desktopAppVersion}
+        versions={studioVersions}
+      />
 
       <EngineVersionsSection />
       <InferenceEnginesSection />

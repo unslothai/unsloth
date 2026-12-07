@@ -34,6 +34,7 @@ test("formats the full About diagnostics snapshot", () => {
       versions: { fastflowlm: "1.0.12", lemonade: "2.0.0" },
     },
     system: {
+      status: "ready",
       platform: "macOS 15.2",
       device_backend: "cuda",
       python_version: "3.13.1",
@@ -86,6 +87,7 @@ test("omits missing and empty fields", () => {
       versions: { fastflowlm: "1.0.12", lemonade: null },
     },
     system: {
+      status: "ready",
       platform: "",
       device_backend: "cpu",
       python_version: "3.13.1",
@@ -111,6 +113,7 @@ test("uses engine status fallbacks and environment package versions", () => {
       audio: { installed_tag: "a9" },
     },
     system: {
+      status: "ready",
       platform: "Linux",
       device_backend: "xpu",
       python_version: "3.12.0",
@@ -133,4 +136,22 @@ test("uses engine status fallbacks and environment package versions", () => {
       "Transformers: 4.51.0",
     ].join("\n"),
   );
+});
+
+test("drops a system reading that has not landed", () => {
+  const placeholder = {
+    platform: "Unknown",
+    device_backend: "cpu",
+    python_version: "Unknown",
+    ml_packages: {},
+  };
+  for (const status of ["pending", "unavailable", undefined]) {
+    assert.equal(
+      formatAboutDiagnostics({
+        studioVersion: "dev",
+        system: { ...placeholder, status },
+      }),
+      "Unsloth: dev",
+    );
+  }
 });

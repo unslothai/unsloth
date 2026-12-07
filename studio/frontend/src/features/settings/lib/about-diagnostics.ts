@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { hardwareGpuMemoryGb } from "../../../hooks/gpu-vram.ts";
+import { npuVersionTag } from "../../npu/runtime-versions.ts";
 
 type TextValue = string | null | undefined;
 
@@ -41,6 +42,7 @@ export type AboutDiagnosticsInput = {
     } | null;
   } | null;
   system?: {
+    status?: TextValue;
     platform?: TextValue;
     device_backend?: TextValue;
     python_version?: TextValue;
@@ -62,11 +64,6 @@ function addLine(lines: string[], label: string, value: TextValue): void {
   if (content) lines.push(`${label}: ${content}`);
 }
 
-function taggedVersion(value: TextValue): string | null {
-  const version = text(value);
-  return version ? `v${version.replace(/^v/, "")}` : null;
-}
-
 function gpuMemoryText(gpu: AboutDiagnosticsGpu): string | null {
   const memory = hardwareGpuMemoryGb({
     vramTotalGb: gpu.vramTotalGb ?? null,
@@ -84,7 +81,8 @@ export function formatAboutDiagnostics(input: AboutDiagnosticsInput): string {
   const hardware = input.hardware;
   const llamaStatus = input.llamaStatus;
   const npuStatus = input.npuStatus;
-  const system = input.system;
+  // A pending or failed read carries placeholders ("Unknown", backend "cpu"), not this host.
+  const system = input.system?.status === "ready" ? input.system : null;
 
   addLine(lines, "Unsloth", input.studioVersion);
   addLine(lines, "Package", input.packageVersion);
@@ -102,10 +100,10 @@ export function formatAboutDiagnostics(input: AboutDiagnosticsInput): string {
   );
   addLine(lines, "MLX", hardware?.mlx);
   if (npuStatus?.hardware?.present) {
-    const fastflowlm = taggedVersion(npuStatus.versions?.fastflowlm);
+    const fastflowlm = npuVersionTag(text(npuStatus.versions?.fastflowlm));
     if (fastflowlm) {
       addLine(lines, "FastFlowLM", fastflowlm);
-      addLine(lines, "Lemonade", taggedVersion(npuStatus.versions?.lemonade));
+      addLine(lines, "Lemonade", npuVersionTag(text(npuStatus.versions?.lemonade)));
     }
   }
 

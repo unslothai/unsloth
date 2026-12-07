@@ -68,26 +68,31 @@ export async function fetchStudioVersions(): Promise<StudioVersions> {
 // Shared "Unsloth" version block (General and About); engine builds live in EngineVersionsSection.
 export function StudioVersionSection({
   desktopAppVersion,
+  versions,
   children,
 }: {
   desktopAppVersion?: string | null;
+  // Passed by a parent that already fetched them, so the section skips its own request.
+  versions?: StudioVersions;
   children?: ReactNode;
 } = {}) {
   const t = useT();
-  const [packageVersion, setPackageVersion] = useState("dev");
-  const [studioVersion, setStudioVersion] = useState("dev");
+  const [fetched, setFetched] = useState<StudioVersions>(EMPTY_VERSIONS);
+  const shown = versions ?? fetched;
+  const packageVersion = shown.packageVersion ?? "dev";
+  const studioVersion = shown.studioVersion ?? "dev";
+  const owned = versions === undefined;
 
   useEffect(() => {
+    if (!owned) return;
     let canceled = false;
     fetchStudioVersions().then((next) => {
-      if (canceled) return;
-      if (next.packageVersion) setPackageVersion(next.packageVersion);
-      if (next.studioVersion) setStudioVersion(next.studioVersion);
+      if (!canceled) setFetched(next);
     });
     return () => {
       canceled = true;
     };
-  }, []);
+  }, [owned]);
 
   return (
     <SettingsSection title="Unsloth" hideHeading={true}>
