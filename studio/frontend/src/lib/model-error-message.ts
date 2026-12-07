@@ -3,9 +3,6 @@
 
 export const MODEL_ERROR_SUMMARY_LIMIT = 240;
 
-// Sonner pauses only on hover or a hidden page, so a timed error expired behind another window (#21169).
-export const LOAD_FAILURE_TOAST_DURATION = Number.POSITIVE_INFINITY;
-
 // Labels the backend's _with_startup_diagnostics appends after the human-readable message.
 const DIAGNOSTICS_BOUNDARY = /\r?\n\r?\n(?:llama-server output:|Full log: )/;
 const NEWLINE = /\r?\n/;

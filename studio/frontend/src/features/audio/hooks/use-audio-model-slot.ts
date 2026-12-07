@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { LOAD_FAILURE_TOAST_DURATION } from "@/lib/model-error-message";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isAccountOwner } from "@/features/auth";
@@ -439,6 +443,7 @@ export function useAudioModelSlot({
         });
         if (!isCurrent()) return;
         if (res.is_audio && isTtsAudioType(res.audio_type)) {
+          dismissLoadFailureToasts();
           const offloadNotice = offloadWarning(offloadCountsFrom(res));
           const showToast = offloadNotice ? toast.warning : toast.success;
           const evicted = evictedSlotsFrom(res);
@@ -505,16 +510,16 @@ export function useAudioModelSlot({
               void retryLoad("cpu");
             },
           });
-          modelErrorToast((error as Error).message, {
+          trackLoadFailureToast(modelErrorToast((error as Error).message, {
             id: toastId,
             duration: LOAD_FAILURE_TOAST_DURATION,
             action: action && { label: action.label, onClick: action.onClick },
-          });
+          }));
         } else if (isCurrent()) {
-          modelErrorToast(
+          trackLoadFailureToast(modelErrorToast(
             error instanceof Error ? error.message : "Model load failed.",
             { id: toastId, duration: LOAD_FAILURE_TOAST_DURATION },
-          );
+          ));
         } else {
           toast.dismiss(toastId);
         }
@@ -549,10 +554,10 @@ export function useAudioModelSlot({
             else toast.dismiss(restoreToastId);
           } catch (restoreError) {
             if (isCurrent())
-              modelErrorToast(
+              trackLoadFailureToast(modelErrorToast(
                 `Could not reload ${restore.label}: ${restoreError instanceof Error ? restoreError.message : "Model load failed."}`,
                 { id: restoreToastId, duration: LOAD_FAILURE_TOAST_DURATION },
-              );
+              ));
             else toast.dismiss(restoreToastId);
           }
         }

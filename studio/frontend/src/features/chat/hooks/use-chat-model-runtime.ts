@@ -63,7 +63,11 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 import { loadFailureToastParts } from "../lib/load-failure-message";
-import { LOAD_FAILURE_TOAST_DURATION } from "@/lib/model-error-message";
+import {
+  dismissLoadFailureToasts,
+  LOAD_FAILURE_TOAST_DURATION,
+  trackLoadFailureToast,
+} from "@/lib/load-failure-toasts";
 import { isSettingsRouteAbsent } from "@/features/settings/api/settings-route-absent";
 import {
   failureLogPath,
@@ -3537,6 +3541,7 @@ export function useChatModelRuntime() {
           const loadedTitle = notice.title;
           const loadedDescription = notice.description;
           const showLoadedToast = notice.degraded ? toast.warning : toast.success;
+          dismissLoadFailureToasts();
           if (loadToastDismissedRef.current) {
             showLoadedToast(loadedTitle, {
               description: loadedDescription,
@@ -3577,13 +3582,13 @@ export function useChatModelRuntime() {
               ? modelMemorySettingsAction()
               : (managedLogsAction ?? engineSettingsAction(message) ?? logsAction);
             if (loadToastDismissedRef.current) {
-              toast.error(title, {
+              trackLoadFailureToast(toast.error(title, {
                 description,
                 action,
                 duration: LOAD_FAILURE_TOAST_DURATION,
-              });
+              }));
             } else {
-              toast.error(title, {
+              trackLoadFailureToast(toast.error(title, {
                 id: toastId,
                 description,
                 action,
@@ -3592,7 +3597,7 @@ export function useChatModelRuntime() {
                 closeButton: true,
                 duration: LOAD_FAILURE_TOAST_DURATION,
                 onDismiss: undefined,
-              });
+              }));
             }
           }
           throw err;
@@ -3777,6 +3782,7 @@ export function useChatModelRuntime() {
         });
         syncModelCapabilities(modelPath, status);
         void refreshContextUsage({ afterModelLoad: true });
+        dismissLoadFailureToasts();
         toast.success(`${displayName} loaded on the NPU`, {
           id: toastId,
           closeButton: true,
@@ -3788,11 +3794,11 @@ export function useChatModelRuntime() {
           error instanceof Error ? error.message : "Failed to load model";
         setModelsError(message);
         setLastModelLoadError(message);
-        modelErrorToast(message, {
+        trackLoadFailureToast(modelErrorToast(message, {
           id: toastId,
           closeButton: true,
           duration: LOAD_FAILURE_TOAST_DURATION,
-        });
+        }));
         await syncInferenceStatusToStore().catch(() => {});
       } finally {
         resetLoadingUiForRun(loadRun);
