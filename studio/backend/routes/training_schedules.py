@@ -53,7 +53,7 @@ def _require_ui_session(via_api_key: bool) -> None:
     if via_api_key:
         raise HTTPException(
             status_code = 403,
-            detail = "Training schedules can only be changed from the Unsloth app, not with an API key.",
+            detail = "Training schedules are only available in the Unsloth app, not with an API key.",
         )
 
 
@@ -64,7 +64,12 @@ def _wake_scheduler(request: Request) -> None:
 
 
 @router.get("", response_model = TrainingScheduleList)
-def list_training_schedules(current_subject: str = Depends(get_current_subject)):
+def list_training_schedules(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    # Rows carry local model paths and raw errors, which API-key callers never see.
+    _require_ui_session(via_api_key)
     return {"schedules": db.list_schedules(), "now": db.now_ms()}
 
 

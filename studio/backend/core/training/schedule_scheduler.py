@@ -41,6 +41,10 @@ def retire_account_training_schedules(account: AccountContext) -> None:
         scheduler.wake()
 
 
+def _start_request_id(schedule_id: str) -> str:
+    return f"schedule-{schedule_id}"
+
+
 def _error_text(message: Any) -> str:
     if isinstance(message, dict) and isinstance(message.get("message"), str):
         message = message["message"]
@@ -185,7 +189,7 @@ class TrainingScheduleScheduler:
             await self._settle(account, schedule_id, status, job_id = job_id, error = error)
         except asyncio.CancelledError:
             # Shutdown is not a failure: release the claim unless the worker already spawned.
-            if await asyncio.to_thread(self._training_active):
+            if await asyncio.to_thread(self._training_active, _start_request_id(schedule_id)):
                 await self._settle(account, schedule_id, db.STARTED)
             else:
                 await asyncio.to_thread(db.release_claim, schedule_id)
@@ -205,6 +209,8 @@ class TrainingScheduleScheduler:
             )
         try:
             request = request_from_payload(payload)
+            # Tags the spawn, so a shutdown can tell this start from any other active run.
+            request.start_request_id = _start_request_id(schedule_id)
         except ValueError:
             logger.warning("training_schedules.invalid_payload", schedule = schedule_id)
             return (
@@ -241,10 +247,13 @@ class TrainingScheduleScheduler:
         return db.STARTED, response.job_id or None, None
 
     @staticmethod
-    def _training_active() -> bool:
+    def _training_active(start_request_id: str) -> bool:
         try:
             from core.training import get_training_backend
-            return bool(get_training_backend().is_training_active())
+            backend = get_training_backend()
+            return backend.current_start_request_id == start_request_id and bool(
+                backend.is_training_active()
+            )
         except Exception:
             return False
 

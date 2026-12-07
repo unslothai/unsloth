@@ -321,7 +321,7 @@ def test_a_bad_start_is_refused_over_http(client, start_at, zone):
     assert response.status_code == 400
 
 
-def test_an_api_key_cannot_change_schedules(monkeypatch):
+def test_an_api_key_cannot_use_schedules(monkeypatch):
     app = FastAPI()
     app.include_router(router, prefix = "/api/train/schedules")
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
@@ -335,7 +335,9 @@ def test_an_api_key_cannot_change_schedules(monkeypatch):
                 "request": make_request().model_dump(mode = "json"),
             },
         )
+        listed = api_client.get("/api/train/schedules")
     assert response.status_code == 403
+    assert listed.status_code == 403
 
 
 def test_a_waiting_schedule_refuses_a_manual_start():
@@ -605,7 +607,9 @@ def test_the_scheduler_loop_rewrites_a_settlement_after_a_transient_failure(monk
 
 
 def test_a_start_interrupted_by_shutdown_is_given_back(monkeypatch):
-    monkeypatch.setattr(TrainingScheduleScheduler, "_training_active", staticmethod(lambda: False))
+    monkeypatch.setattr(
+        TrainingScheduleScheduler, "_training_active", staticmethod(lambda start_request_id: False)
+    )
     with pytest.raises(asyncio.CancelledError):
         _run_execute(monkeypatch, error = asyncio.CancelledError())
     restored = db.list_schedules()[0]
@@ -671,3 +675,32 @@ def test_settlements_owed_to_a_retired_account_are_dropped(monkeypatch):
     scheduler._pending_settlements["queued"] = (OWNER, db.STARTED, None, None)
     scheduler_module.retire_account_training_schedules(OWNER)
     assert not scheduler._pending_settlements
+
+
+def test_shutdown_settles_only_the_run_this_schedule_spawned(monkeypatch):
+    import core.training as training_pkg
+
+    seen = []
+
+    async def fake_start(request, current_subject, via_api_key):
+        seen.append(request.start_request_id)
+        raise asyncio.CancelledError()
+
+    backend = SimpleNamespace(
+        current_start_request_id = "someone-else", is_training_active = lambda: True
+    )
+    monkeypatch.setattr(training_pkg, "get_training_backend", lambda: backend)
+    monkeypatch.setattr(training_routes, "start_training", fake_start)
+    schedule = _claimed_schedule()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(TrainingScheduleScheduler(SimpleNamespace())._execute(OWNER, schedule))
+    assert seen == [f"schedule-{schedule['id']}"]
+    assert db.get_schedule(schedule["id"])["status"] == db.PENDING
+
+    db.cancel_pending(schedule["id"])
+    schedule_two = store(id = "second")
+    db.poll(schedule_two["startAt"])
+    backend.current_start_request_id = f"schedule-{schedule_two['id']}"
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(TrainingScheduleScheduler(SimpleNamespace())._execute(OWNER, schedule_two))
+    assert db.get_schedule(schedule_two["id"])["status"] == db.STARTED
