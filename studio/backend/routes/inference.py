@@ -33548,7 +33548,7 @@ async def _proxy_to_external_provider(
         if not _fit_active:
             yield messages, _external_max_tokens, None
             return
-        _checkpoint_pass.clear()
+        # A reset fit this request (manual /compact included) already recalled inline: reuse it.
         async for step in _external_fit_steps(messages, None):
             yield step
 
