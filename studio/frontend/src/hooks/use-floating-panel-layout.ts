@@ -602,15 +602,20 @@ export function useFloatingPanelLayout(
       min: options.minWidth,
       max: Math.min(options.maxWidth, room),
     });
-    if (!session.moved && Math.abs(next - session.width) < 0.5) {
+    // A top or bottom edge leaves the width alone: the caller grew the content, and this re-seats the card.
+    const vertical = session.edges.x === 0;
+    const travel = vertical ? event.clientY - session.startY : next - session.width;
+    if (!session.moved && Math.abs(travel) < 0.5) {
       return;
     }
     session.moved = true;
     const left = session.hx === -1 ? right - next : session.left;
     // Write the node first: motion.div style lands a frame late, and text rewraps at the new width.
-    monitor.style.maxWidth = `${session.constraintsWidth - left}px`;
-    monitor.style.width = `${next}px`;
-    monitor.style.left = `${left}px`;
+    if (!vertical) {
+      monitor.style.maxWidth = `${session.constraintsWidth - left}px`;
+      monitor.style.width = `${next}px`;
+      monitor.style.left = `${left}px`;
+    }
     const height = desiredPanelHeight(
       monitor.offsetHeight,
       scrollRef.current,
@@ -625,8 +630,10 @@ export function useFloatingPanelLayout(
     monitor.style.minHeight = `${height}px`;
     monitor.style.maxHeight = `${session.constraintsHeight - top}px`;
     session.last = { width: next, left, top };
-    widthRef.current = next;
-    setWidth(next);
+    if (!vertical) {
+      widthRef.current = next;
+      setWidth(next);
+    }
     setLayout((current) =>
       current
         ? {
@@ -657,10 +664,12 @@ export function useFloatingPanelLayout(
         top: previous.top === null && session.vy === -1 ? null : top,
       };
       storePanelIntent(storageKey, intentRef.current);
-      try {
-        localStorage.setItem(options.storageKey, String(Math.round(last)));
-      } catch {
-        // Storage blocked: the width still applies this session.
+      if (session.edges.x !== 0) {
+        try {
+          localStorage.setItem(options.storageKey, String(Math.round(last)));
+        } catch {
+          // Storage blocked: the width still applies this session.
+        }
       }
     }
     reconcileRef.current?.();

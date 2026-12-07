@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Progress } from "@/components/ui/progress";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
@@ -29,6 +30,7 @@ const LEVEL_TEXT: Record<UsageLevel, string> = {
 export function MeterRow({
   label,
   title,
+  hint,
   readout,
   percent,
   level = "ok",
@@ -39,6 +41,8 @@ export function MeterRow({
 }: {
   label: string;
   title?: string;
+  /** One plain sentence on what the row measures, shown on hover. */
+  hint?: string;
   readout: string;
   /** null is an unknown reading and draws an empty track; leave it out for a row with no bar. */
   percent?: number | null;
@@ -49,7 +53,7 @@ export function MeterRow({
   footer?: ReactNode;
   testId?: string;
 }) {
-  return (
+  const row = (
     <div className={compact ? "space-y-1" : "space-y-1.5"} data-testid={testId}>
       <div className="flex items-baseline justify-between gap-3 text-ui-12 leading-4">
         <span className="min-w-0 truncate font-medium text-foreground" title={title}>
@@ -79,6 +83,17 @@ export function MeterRow({
         </div>
       )}
     </div>
+  );
+  if (!hint) {
+    return row;
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>{row}</TooltipTrigger>
+      <TooltipContent side="left" sideOffset={12} className="max-w-56">
+        {hint}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

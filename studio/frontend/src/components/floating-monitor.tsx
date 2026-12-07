@@ -3,7 +3,9 @@
 
 import {
   FLOATING_PANEL_POSITION_KEYS,
+  type PanelResizeOptions,
   type ResizeEdges,
+  resizedWidth,
 } from "@/hooks/floating-panel-position";
 import { useFloatingPanelLayout } from "@/hooks/use-floating-panel-layout";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
@@ -39,6 +41,7 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   type CSSProperties,
   lazy,
+  type PointerEvent,
   type ReactNode,
   Suspense,
   useEffect,
@@ -62,7 +65,10 @@ import {
 import {
   FLOATING_MONITOR_WIDTH,
   floatingMonitorConstraintStyle,
-  floatingMonitorScale,
+  clampMonitorScale,
+  cornerScale,
+  FLOATING_MONITOR_SCALE_MAX,
+  FLOATING_MONITOR_SCALE_MIN,
   getFloatingMonitorLayout,
 } from "./floating-monitor-layout";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -107,6 +113,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
       {row.loadPct !== null && (
         <MeterRow
           label={t("settings.resources.liveMonitor.gpuLoad")}
+          hint={t("settings.resources.liveMonitor.gpuLoadHint")}
           readout={`${Math.round(row.loadPct)}%`}
           percent={row.loadPct}
           compact={true}
@@ -115,6 +122,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
       {row.temperatureC !== null && (
         <MeterRow
           label={t("settings.resources.liveMonitor.temperature")}
+          hint={t("settings.resources.liveMonitor.temperatureHint")}
           readout={formatTemperature(row.temperatureC)}
           percent={row.temperatureC}
           level={temperatureLevel(row.temperatureC)}
@@ -124,6 +132,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
       {row.powerDrawW !== null && (
         <MeterRow
           label={t("settings.resources.liveMonitor.power")}
+          hint={t("settings.resources.liveMonitor.powerHint")}
           readout={formatPower(
             row.powerDrawW,
             row.powerPct !== null ? row.powerLimitW : null,
@@ -182,6 +191,8 @@ const BACKGROUND_DRAG_EXCLUDED =
   'button, a, input, select, textarea, [role="button"], [data-testid="floating-monitor-resize"]';
 
 const RESIZE_HANDLES: { edge: string; edges: ResizeEdges; className: string }[] = [
+  { edge: "n", edges: { x: 0, y: -1 }, className: "inset-x-0 top-0 h-1.5 cursor-ns-resize" },
+  { edge: "s", edges: { x: 0, y: 1 }, className: "inset-x-0 bottom-0 h-1.5 cursor-ns-resize" },
   { edge: "w", edges: { x: -1, y: 0 }, className: "inset-y-0 left-0 w-1.5 cursor-ew-resize" },
   { edge: "e", edges: { x: 1, y: 0 }, className: "inset-y-0 right-0 w-1.5 cursor-ew-resize" },
   { edge: "nw", edges: { x: -1, y: -1 }, className: "left-0 top-0 z-20 size-3 cursor-nwse-resize" },
@@ -214,6 +225,48 @@ function monitorScaleStyle(scale: number): CSSProperties {
   } as CSSProperties;
 }
 
+function readStoredNumber(key: string): number | null {
+  try {
+    const raw = localStorage.getItem(key);
+    const value = raw === null ? Number.NaN : Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeNumber(key: string, value: number | null): void {
+  try {
+    if (value === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, String(value));
+    }
+  } catch {
+    // Storage blocked: the size still applies this session.
+  }
+}
+
+// A side edge keeps the scale, so its width limits grow and shrink with it.
+function sideBounds(scale: number): Pick<PanelResizeOptions, "minWidth" | "maxWidth"> {
+  return {
+    minWidth: MONITOR_RESIZE.minWidth * scale,
+    maxWidth: MONITOR_RESIZE.maxWidth * scale,
+  };
+}
+
+type ResizeGesture =
+  | {
+      kind: "corner";
+      startX: number;
+      width: number;
+      scale: number;
+      edges: ResizeEdges;
+      min: number;
+      max: number;
+    }
+  | { kind: "height"; startY: number; direction: -1 | 1; height: number };
+
 interface FloatingMonitorPanelProps {
   dockedBesideRunSettings: boolean;
   onClose: () => void;
@@ -236,6 +289,22 @@ function FloatingMonitorPanel({
   const [constraintsElement, setConstraintsElement] =
     useState<HTMLDivElement | null>(null);
   const cornerCard = useCornerCardFrameStore((state) => state.frame);
+  const [scale, setScale] = useState(() =>
+    clampMonitorScale(readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale)),
+  );
+  const scaleRef = useRef(scale);
+  // Content height at scale 1, so a taller card keeps its shape when a corner scales it.
+  const [contentMinHeight, setContentMinHeight] = useState(() =>
+    readStoredNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorHeight),
+  );
+  const contentMinHeightRef = useRef(contentMinHeight);
+  const gestureRef = useRef<ResizeGesture | null>(null);
+  // One object for the hook's lifetime: it keeps the reference, so limits are updated in place.
+  const [resizeOptions] = useState<PanelResizeOptions>(() => ({
+    ...MONITOR_RESIZE,
+    ...sideBounds(scaleRef.current),
+    defaultWidth: () => MONITOR_RESIZE.defaultWidth() * scaleRef.current,
+  }));
   const {
     monitorRef,
     scrollRef,
@@ -258,8 +327,103 @@ function FloatingMonitorPanel({
     undefined,
     FLOATING_PANEL_POSITION_KEYS.liveMonitor,
     cornerCard,
-    MONITOR_RESIZE,
+    resizeOptions,
   );
+
+  function beginResize(event: PointerEvent<HTMLElement>, edges: ResizeEdges) {
+    const monitor = monitorRef.current;
+    const content = contentRef.current;
+    gestureRef.current = null;
+    if (event.button === 0 && monitor && content && constraintsElement) {
+      if (edges.x !== 0 && edges.y !== 0) {
+        const box = monitor.getBoundingClientRect();
+        const bounds = constraintsElement.getBoundingClientRect();
+        const room = edges.x === -1 ? box.right - bounds.left : bounds.right - box.left;
+        const perScale = box.width / scaleRef.current;
+        resizeOptions.minWidth = perScale * FLOATING_MONITOR_SCALE_MIN;
+        resizeOptions.maxWidth = perScale * FLOATING_MONITOR_SCALE_MAX;
+        gestureRef.current = {
+          kind: "corner",
+          startX: event.clientX,
+          width: box.width,
+          scale: scaleRef.current,
+          edges,
+          min: resizeOptions.minWidth,
+          max: Math.min(resizeOptions.maxWidth, room),
+        };
+      } else if (edges.x === 0) {
+        gestureRef.current = {
+          kind: "height",
+          startY: event.clientY,
+          direction: edges.y === -1 ? -1 : 1,
+          height: content.offsetHeight,
+        };
+      }
+    }
+    // Sub-pixel rounding between the card and its content must not draw a scrollbar mid-drag.
+    if (event.button === 0 && scrollRef.current) {
+      scrollRef.current.style.overflowY = "hidden";
+    }
+    startResize(event, edges);
+  }
+
+  // The node is written before the hook measures it: a frame of old limits around new content
+  // is what flashed a scrollbar.
+  function moveResize(event: PointerEvent<HTMLElement>) {
+    const gesture = gestureRef.current;
+    const monitor = monitorRef.current;
+    const content = contentRef.current;
+    if (gesture?.kind === "corner" && monitor) {
+      const width = resizedWidth(gesture, event.clientX - gesture.startX, {
+        min: gesture.min,
+        max: gesture.max,
+      });
+      const next = cornerScale(gesture.scale, gesture.width, width);
+      for (const [name, value] of Object.entries(monitorScaleStyle(next))) {
+        monitor.style.setProperty(name, String(value));
+      }
+      if (content && contentMinHeightRef.current !== null) {
+        content.style.minHeight = `${contentMinHeightRef.current * next}px`;
+      }
+      scaleRef.current = next;
+      setScale(next);
+    } else if (gesture?.kind === "height" && content && constraintsElement) {
+      const height = Math.max(
+        0,
+        Math.min(
+          constraintsElement.clientHeight,
+          gesture.height + gesture.direction * (event.clientY - gesture.startY),
+        ),
+      );
+      content.style.minHeight = `${height}px`;
+      contentMinHeightRef.current = height / scaleRef.current;
+      setContentMinHeight(contentMinHeightRef.current);
+    }
+    updateResize(event);
+  }
+
+  function endResize(event: PointerEvent<HTMLElement>) {
+    const gesture = gestureRef.current;
+    gestureRef.current = null;
+    if (scrollRef.current) {
+      scrollRef.current.style.overflowY = "";
+    }
+    Object.assign(resizeOptions, sideBounds(scaleRef.current));
+    if (gesture?.kind === "corner") {
+      storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, scaleRef.current);
+    }
+    finishResize(event);
+  }
+
+  function resetSize() {
+    scaleRef.current = 1;
+    setScale(1);
+    contentMinHeightRef.current = null;
+    setContentMinHeight(null);
+    storeNumber(FLOATING_PANEL_POSITION_KEYS.liveMonitorScale, null);
+    Object.assign(resizeOptions, sideBounds(1));
+    resetWidth();
+  }
 
   // offsetWidth, not the bounding rect: a drag's transform skews the rect.
   useEffect(() => {
@@ -274,12 +438,13 @@ function FloatingMonitorPanel({
     return () => observer.disconnect();
   }, [monitorRef, onRenderedWidth]);
 
-  const scale = floatingMonitorScale(
-    width,
-    layout?.maxWidth,
-    width === null ? 0 : MONITOR_RESIZE.defaultWidth(),
-  );
   const scaleStyle = scale === 1 ? undefined : monitorScaleStyle(scale);
+  useEffect(() => {
+    storeNumber(
+      FLOATING_PANEL_POSITION_KEYS.liveMonitorHeight,
+      contentMinHeight === null ? null : Math.round(contentMinHeight),
+    );
+  }, [contentMinHeight]);
 
   const zIndex = useFloatingPanelZIndex("resource-monitor");
   const raisePanel = useFloatingPanelOrderStore((state) => state.raise);
@@ -408,6 +573,7 @@ function FloatingMonitorPanel({
     <MeterRow
       testId="floating-monitor-vram"
       label={t("settings.resources.liveMonitor.vram")}
+      hint={t("settings.resources.liveMonitor.vramHint")}
       readout={formatGiBUsage(vram.usedGb, vram.totalGb)}
       percent={vramSegments ? undefined : cardsUsedKnown ? cardsPercent : null}
       level={usageLevel(cardsPercent)}
@@ -456,6 +622,7 @@ function FloatingMonitorPanel({
                     : row.label
               }
               title={section ? undefined : row.title}
+              hint={t("settings.resources.liveMonitor.vramHint")}
               readout={formatGiBUsage(row.usedGb, row.totalGb)}
               percent={percent}
               level={usageLevel(percent ?? 0)}
@@ -521,7 +688,7 @@ function FloatingMonitorPanel({
         className={cn(
           // transition-none: reduce motion's 0.01ms duration otherwise turns the drop's transform to
           // left/top handoff into a transition, and the compositor paints a frame at the start spot.
-          "settings-surface glass-card bg-background pointer-events-auto absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-xl border border-border/70 px-4 pt-3.5 pb-4 font-heading shadow-border ring-0",
+          "settings-surface glass-card bg-background pointer-events-auto absolute flex max-h-full w-64 transition-none max-w-full cursor-grab select-none active:cursor-grabbing flex-col overflow-hidden rounded-xl border border-border/70 px-4 pt-3 pb-4.5 font-heading shadow-border ring-0",
           layout ? "top-0 left-0" : "right-0 bottom-0",
         )}
         data-testid="floating-monitor"
@@ -562,12 +729,12 @@ function FloatingMonitorPanel({
             data-testid="floating-monitor-resize"
             data-edge={edge}
             title={t("floatingPanels.monitor.resizeHint")}
-            onPointerDown={(event) => startResize(event, edges)}
-            onPointerMove={updateResize}
-            onPointerUp={finishResize}
-            onPointerCancel={finishResize}
-            onLostPointerCapture={finishResize}
-            onDoubleClick={resetWidth}
+            onPointerDown={(event) => beginResize(event, edges)}
+            onPointerMove={moveResize}
+            onPointerUp={endResize}
+            onPointerCancel={endResize}
+            onLostPointerCapture={endResize}
+            onDoubleClick={resetSize}
             className={cn("absolute z-10 touch-none", className)}
           />
         ))}
@@ -597,7 +764,7 @@ function FloatingMonitorPanel({
               role="button"
               tabIndex={0}
               aria-label={t("floatingPanels.monitor.dragHandleLabel")}
-              title={t("floatingPanels.monitor.dragHandleLabel")}
+              title={t("floatingPanels.loadedModels.dragToMove")}
               onPointerDown={startDrag}
               onPointerMove={updateDrag}
               onPointerUp={finishDrag}
@@ -628,11 +795,18 @@ function FloatingMonitorPanel({
           <div
             ref={contentRef}
             data-testid="floating-monitor-content"
-            className={cn("space-y-3 transition-opacity", stale && "opacity-50")}
+            className={cn(
+              "flex flex-col justify-between gap-3 transition-opacity",
+              stale && "opacity-50",
+            )}
+            style={
+              contentMinHeight === null ? undefined : { minHeight: contentMinHeight * scale }
+            }
           >
             <MeterRow
               testId="floating-monitor-cpu"
               label={t("settings.resources.liveMonitor.cpu")}
+              hint={t("settings.resources.liveMonitor.cpuHint")}
               readout={cpuPercent === null ? "--" : `${Math.round(cpuPercent)}%`}
               percent={cpuPercent}
             />
@@ -643,6 +817,7 @@ function FloatingMonitorPanel({
                   ? t("settings.resources.liveMonitor.memory")
                   : t("settings.resources.liveMonitor.ram")
               }
+              hint={t("settings.resources.liveMonitor.ramHint")}
               readout={ramAmount}
               percent={ramSegments ? undefined : ramKnown ? ramPercent : null}
               level={usageLevel(ramPercent)}
@@ -684,6 +859,7 @@ function FloatingMonitorPanel({
               <MeterRow
                 testId="floating-monitor-swap"
                 label={t("settings.resources.liveMonitor.swap")}
+                hint={t("settings.resources.liveMonitor.swapHint")}
                 readout={formatGiBUsage(swap.usedGb, swap.totalGb)}
                 percent={swap.percent}
               />

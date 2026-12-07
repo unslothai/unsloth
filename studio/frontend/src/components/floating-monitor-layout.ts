@@ -142,22 +142,20 @@ export function floatingMonitorConstraintStyle({
   };
 }
 
-const FLOATING_MONITOR_MIN_SCALE = 0.75;
+/** A corner drag from the default width ends at the same 232 px and 520 px a side drag does. */
+export const FLOATING_MONITOR_SCALE_MIN = 232 / FLOATING_MONITOR_WIDTH;
+export const FLOATING_MONITOR_SCALE_MAX = 520 / FLOATING_MONITOR_WIDTH;
 
-/**
- * How much bigger or smaller than the default the card draws: its text and spacing follow its
- * width, so an edge drag resizes the whole card. No chosen width is the default size.
- */
-export function floatingMonitorScale(
-  width: number | null,
-  /** The room the viewport leaves; a chosen width wider than it is drawn at this. */
-  maxWidth: number | undefined,
-  defaultWidth: number,
-): number {
-  if (width === null || !(defaultWidth > 0)) {
+/** Junk (a hand-edited or stale stored value) is the default size. */
+export function clampMonitorScale(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     return 1;
   }
-  const shown = maxWidth !== undefined && maxWidth > 0 ? Math.min(width, maxWidth) : width;
-  const scale = Math.round((shown / defaultWidth) * 1000) / 1000;
-  return Number.isFinite(scale) ? Math.max(FLOATING_MONITOR_MIN_SCALE, scale) : 1;
+  const scale = Math.round(value * 1000) / 1000;
+  return Math.max(FLOATING_MONITOR_SCALE_MIN, Math.min(FLOATING_MONITOR_SCALE_MAX, scale));
+}
+
+/** Only a corner makes the card bigger: its scale follows its width, so the shape is kept. */
+export function cornerScale(startScale: number, startWidth: number, width: number): number {
+  return startWidth > 0 ? clampMonitorScale((startScale * width) / startWidth) : startScale;
 }
