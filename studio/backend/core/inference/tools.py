@@ -10424,6 +10424,16 @@ def _completion_reason(proc, timed_out: bool, cancel_event) -> str:
     return "finished"
 
 
+def _record_task_end(task, proc, timed_out: bool, output: str, sandboxed: bool) -> None:
+    """A background task's exit, plus the sandbox note its result would have led with."""
+    task.exit_code = proc.returncode
+    if timed_out and task.stopped_by is None:
+        task.stopped_by = "ceiling"
+    task.note = (
+        _memory_exceeded_note(proc) + _file_size_exceeded_note(proc, output, sandboxed)
+    ).strip()
+
+
 def _memory_exceeded_note(proc) -> str:
     limit_bytes = getattr(proc, "_unsloth_memory_exceeded", None)
     if not limit_bytes:
@@ -25303,9 +25313,7 @@ def _python_exec(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
         if task is not None:
-            task.exit_code = proc.returncode
-            if timed_out and task.stopped_by is None:
-                task.stopped_by = "ceiling"
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:
@@ -25629,9 +25637,7 @@ def _bash_exec(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
         if task is not None:
-            task.exit_code = proc.returncode
-            if timed_out and task.stopped_by is None:
-                task.stopped_by = "ceiling"
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:

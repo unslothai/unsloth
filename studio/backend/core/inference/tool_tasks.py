@@ -134,6 +134,8 @@ class ToolTask:
     discard: bool = False
     # Of the whole source: `command` is a preview, so a long script would not match itself.
     source_digest: str = ""
+    # Why it ended, when the executor's result said more than the exit code (a sandbox limit, an error).
+    note: str = ""
 
     def tee(self, text: str) -> None:
         """Output sink handed to the executor: keeps the latest output and feeds the card while foreground."""
@@ -262,6 +264,7 @@ class ToolTask:
             "exit_code": self.exit_code,
             "stopped_by": self.stopped_by,
             "output_lines": total,
+            "note": "" if self.running() else self.note,
             "tail": "\n".join(rows),
         }
 
@@ -476,6 +479,8 @@ def run_backgroundable(
             task.ended_at = time.time()
             if task.state != "foreground":
                 task.state = "stopped" if task.stopped_by is not None else "finished"
+                if not task.note and result.startswith("Execution error:"):
+                    task.note = result[:_LINE_CHARS]
             task.forward = None
         task.done.set()
         if task.state == "foreground" or task.discard:
@@ -638,6 +643,8 @@ def status_text(
     heading: str = "Output",
 ) -> str:
     head = f"Task {task.label} ({task.kind}): {_first_line(task.command)}\n{_state_line(task)}"
+    if task.note and not task.running():
+        head += "\n" + _defuse(task.note)
     return head + "\n" + _tail_block(task, lines, 12000, heading = heading)
 
 

@@ -18,6 +18,7 @@ def _public(task: tool_tasks.ToolTask, lines: int) -> dict:
     data = task.public(lines)
     data["tail"] = redact_studio_credentials(data["tail"])
     data["command"] = redact_studio_credentials(data["command"])
+    data["note"] = redact_studio_credentials(data["note"])
     return data
 
 

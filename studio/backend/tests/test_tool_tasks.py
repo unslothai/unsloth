@@ -131,6 +131,22 @@ def test_nonzero_exit_is_reported(thread_id):
 
 
 @posix_only
+def test_a_sandbox_limit_note_survives_the_handoff(thread_id, monkeypatch):
+    from core.inference import tools
+
+    note = "Stopped: this call used more than the 8 GB sandbox memory limit (Settings > Security > Memory limit).\n"
+    monkeypatch.setattr(
+        tools, "_memory_exceeded_note", lambda proc: note if proc.returncode else ""
+    )
+    result, _ = _run("terminal", {"command": "sleep 1.5; exit 137"}, thread_id, timeout = 1)
+    task = _task(thread_id, _label(result))
+    task.done.wait(10)
+    status = execute_tool("background_task", {"task_id": task.label}, thread_id = thread_id)
+    assert note.strip() in status
+    assert task.public()["note"] == note.strip()
+
+
+@posix_only
 def test_python_call_moves_to_background(thread_id):
     code = (
         "import time\nfor i in range(4):\n    print('tick', i, flush=True)\n    time.sleep(0.5)\n"

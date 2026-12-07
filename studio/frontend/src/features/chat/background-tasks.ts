@@ -25,6 +25,7 @@ export interface BackgroundTask {
   stoppedBy: string | null;
   outputLines: number;
   tail: string;
+  note: string;
 }
 
 function fromApi(raw: Record<string, unknown>): BackgroundTask {
@@ -41,6 +42,7 @@ function fromApi(raw: Record<string, unknown>): BackgroundTask {
     stoppedBy: raw.stopped_by == null ? null : String(raw.stopped_by),
     outputLines: Number(raw.output_lines ?? 0),
     tail: String(raw.tail ?? ""),
+    note: String(raw.note ?? ""),
   };
 }
 

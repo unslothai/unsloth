@@ -159,6 +159,9 @@ export function BackgroundTaskPanel({
           ago. This is the output from when it moved to the background.
         </p>
       )}
+      {task?.note && (
+        <p className="mt-1 text-xs text-muted-foreground">{task.note}</p>
+      )}
       {truncated && (
         <p className="mt-1 text-xs text-muted-foreground">
           Last {TAIL_LINES} of {task.outputLines.toLocaleString()} lines
