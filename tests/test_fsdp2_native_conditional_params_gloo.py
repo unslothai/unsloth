@@ -84,6 +84,9 @@ def _run(native, fit, rank, param_dtype):
 
     os.environ["UNSLOTH_FSDP2_GA_SYNC"] = "skip"
     model = _model()
+    if param_dtype == "auto":
+        model.config.torch_dtype = torch.bfloat16
+        param_dtype = None
     native.shard_model(model, native.FSDP2Config(param_dtype = param_dtype, fit_layout = fit))
     for i in range(MICRO):
         _set(model, USES[rank][i])
@@ -105,13 +108,13 @@ def _worker(
     out,
     path,
     fit,
-    half = False,
+    dtype = "float32",
 ):
     import datetime
     dist = _init(rank, world, port)
     try:
         native = _load_native()
-        grads = _run(native, fit, rank, torch.float16 if half else torch.float32)
+        grads = _run(native, fit, rank, dtype if dtype == "auto" else getattr(torch, dtype))
         dist.monitored_barrier(timeout = datetime.timedelta(seconds = 60))
         if rank == 0:
             torch.save({"grads": grads, "ref": _reference(world)}, path)
@@ -123,15 +126,23 @@ def _worker(
 
 
 @pytest.mark.parametrize(
-    "fit,half",
-    [(False, False), (True, False), (False, True), (True, True)],
-    ids = ["sharded", "fit", "sharded-fp16", "fit-fp16"],
+    "fit,dtype",
+    [
+        (False, "float32"),
+        (True, "float32"),
+        (False, "float16"),
+        (True, "float16"),
+        (True, "auto"),
+    ],
+    ids = ["sharded", "fit", "sharded-fp16", "fit-fp16", "fit-bf16-config"],
 )
-def test_rank_conditional_adapter_reduce_scatter(tmp_path, fit, half):
-    """fp16 cases: float32 weights under a float16 param_dtype; fit must not replicate the float32 base."""
+def test_rank_conditional_adapter_reduce_scatter(tmp_path, fit, dtype):
+    """fp16 cases: float32 weights under a float16 param_dtype; fit must not replicate the float32 base.
+    fit-bf16-config: a bfloat16 config over float32 weights and masters keeps float32 compute."""
+    half = dtype == "float16"
     pytest.importorskip("transformers")
     path = str(tmp_path / "cond.pt")
-    payloads = _spawn(_worker, path, fit, half)
+    payloads = _spawn(_worker, path, fit, dtype)
     assert payloads == ["ok"], payloads
     res = torch.load(path)
     ref, got = res["ref"], res["grads"]

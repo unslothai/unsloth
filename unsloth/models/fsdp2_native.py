@@ -2547,6 +2547,15 @@ def _all_trainable_float32(model):
     return bool(trainable) and all(p.dtype == torch.float32 for p in trainable)
 
 
+def _fit_gathers_as_stored(model, config, param_dtype):
+    """Replicated-frozen fit layout gathers float32 LoRA masters as stored (no 16-bit cast anywhere)."""
+    return (
+        config.param_dtype is None
+        and param_dtype in (torch.bfloat16, torch.float16)
+        and _all_trainable_float32(model)
+    )
+
+
 def _agree_over_ranks(
     dist,
     device,
@@ -2950,7 +2959,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         layout.replicate_frozen = False
         layout.root_only = False
         layout.reasons.append("replicate_frozen=False (fully_shard has no ignored_params)")
-    mismatched = _frozen_dtype_mismatch(model, param_dtype) if layout.replicate_frozen else None
+    mismatched = (
+        _frozen_dtype_mismatch(model, param_dtype)
+        if layout.replicate_frozen and not _fit_gathers_as_stored(model, config, param_dtype)
+        else None
+    )
     if mismatched is not None:
         # Replicated weights skip the gather's param_dtype cast, so a float32 base meets 16-bit activations.
         if (
@@ -3101,12 +3114,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     if extra_units:
         check_shard_units(model, units + extra_units, ignored_params = None)
     gather_dtype = param_dtype
-    if (
-        config.param_dtype is None
-        and layout.replicate_frozen
-        and param_dtype in (torch.bfloat16, torch.float16)
-        and _all_trainable_float32(model)
-    ):
+    if layout.replicate_frozen and _fit_gathers_as_stored(model, config, param_dtype):
         # Fit layout: only trainable params are sharded; gather float32 LoRA masters as they are (a
         # 16-bit gather moves grad norms off one GPU); the 4-bit storage stays 16-bit.
         gather_dtype = None
