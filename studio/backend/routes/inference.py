@@ -20240,6 +20240,8 @@ async def load_model_gated(
     from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
 
     extra = None
+    # Set when the beside attempt was pinned to its repo's GPUs; the replacing retry drops that pin.
+    quant_pinned_to_repo_gpus = False
     evicted: list[str] = []
     # Every model this load unloads, as {kind, model}: kept slots dropped here and anything the arbiter evicts.
     evicted_slots: list[dict] = []
@@ -20278,6 +20280,9 @@ async def load_model_gated(
             new_slot = extra is not None and extra not in model_slots.slots
             if new_slot:
                 model_slots.slots.append(extra)
+                pinned = await asyncio.to_thread(_pin_quant_beside_its_repo, request, extra)
+                if pinned is not None:
+                    request, quant_pinned_to_repo_gpus = pinned, True
             if extra is not None:
                 model_slots.loading = (extra, request.model_path)
                 extra.llama._llama_update_in_progress = getattr(
@@ -20590,9 +20595,14 @@ async def load_model_gated(
                 _pending_load_attempts.pop(attempt.token, None)
             _finish_load_attempt(attempt)
     token = _replaces_its_repo.set(True)
+    # Auto placement again for the replacement: the pin only bounded the beside attempt.
+    replacing = {
+        "force_alongside": False,
+        **({"gpu_ids": None} if quant_pinned_to_repo_gpus else {}),
+    }
     try:
         return await load_model_gated(
-            request.model_copy(update = {"force_alongside": False}),
+            request.model_copy(update = replacing),
             fastapi_request,
             current_subject,
             user_initiated = user_initiated,
@@ -20652,6 +20662,49 @@ def _repo_loaded_beside(repo: str, exclude) -> bool:
         for slot in (None, *model_slots.visible())
         if slot is not exclude
     )
+
+
+# 1 lets another quant of a loaded repo load beside it on any GPU with room, as before.
+_QUANT_BESIDE_ANY_GPU_ENV = "UNSLOTH_QUANT_BESIDE_ANY_GPU"
+
+
+def _gpus_of_loaded_repo(repo: str, exclude) -> Optional[list[int]]:
+    """GPUs the loaded quants of ``repo`` run on, or None when any of them is unpriced (CPU, unknown)."""
+    gpus: set[int] = set()
+    for slot in (None, *model_slots.visible()):
+        if slot is exclude or not model_slots.in_slot(slot, lambda: _loaded_satisfies(repo)):
+            continue
+        planned = model_slots.in_slot(
+            slot, lambda: dict(getattr(get_llama_cpp_backend(), "_planned_vram_mib", None) or {})
+        )
+        if not planned:
+            return None
+        gpus.update(int(idx) for idx in planned)
+    return sorted(gpus) or None
+
+
+def _pin_quant_beside_its_repo(request: LoadRequest, extra) -> Optional[LoadRequest]:
+    """Another quant of a loaded repo stays beside it only on that quant's GPUs: placed on any GPU
+    with room, a quant switch could land on a slower card. Short there, it replaces its repo, which
+    then places on the freed GPUs. None: no pin (user pin, kill switch, or the repo's GPUs unknown)."""
+    if os.environ.get(_QUANT_BESIDE_ANY_GPU_ENV, "").strip() == "1":
+        return None
+    if request.gpu_ids or not request.gguf_variant:
+        return None
+    if not _repo_loaded_beside(request.model_path, extra):
+        return None
+    gpus = _gpus_of_loaded_repo(request.model_path, extra)
+    if not gpus:
+        return None
+    logger.info(
+        "Another quant of %s is loaded on GPU(s) %s: loading %s beside it there, "
+        "else replacing it (%s=1 allows any GPU)",
+        request.model_path,
+        gpus,
+        request.gguf_variant,
+        _QUANT_BESIDE_ANY_GPU_ENV,
+    )
+    return request.model_copy(update = {"gpu_ids": gpus})
 
 
 def _refuse_oom_beside_media_under_always() -> None:
