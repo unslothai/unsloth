@@ -760,7 +760,6 @@ export const ru = {
     copyFailed: "Не удалось скопировать команду",
     copiedRunIt: "Команда скопирована. Выполните её в терминале на компьютере, где запущен Unsloth, и переключитесь на Высокий.",
     ownerOnly: "Установить её может только владелец, с компьютера, где запущен Unsloth.",
-    windowsNote: "После каждой перезагрузки нужен шаг администратора. MXC пока предварительная версия, а не граница безопасности.",
     running: "Идёт настройка. Подтвердите запрос пароля или администратора на компьютере, где запущен Unsloth…",
     succeeded: "Песочница ОС готова. Уровень песочницы Высокий включён.",
     stillUnavailable: "Настройка завершена, но песочница ОС всё ещё не проходит проверку.",
@@ -3541,6 +3540,16 @@ export const ru = {
       sourceUpdated: "Добавлено новых сообщений из {source}: {count}.",
       sourceUpToDate: "Диалоги {source} уже актуальны.",
       importedSourcePartial: "Некоторые диалоги {source} не удалось импортировать.",
+      importFromUnsloth: "Импорт из другой установки Unsloth",
+      importFromUnslothDescription:
+        "Объедините чаты и проекты из другой установки Unsloth, например более старой или копии с другого компьютера.",
+      importFromUnslothDialogDescription:
+        "Чаты и проекты копируются рядом с вашими. Повторный импорт той же папки добавляет только новое.",
+      importFromUnslothFolder: "Папка Unsloth",
+      importFromUnslothFolderHint:
+        "Папка, в которой находится studio.db, обычно .unsloth/studio в домашней папке другой установки.",
+      importFromUnslothFound: "Найдено на этом компьютере",
+      importFromUnslothChatCount: "Чатов: {count}",
       clearHistory: "Очистить историю чатов",
       clearHistoryDescription: "Удалить историю чатов с этого устройства.",
       clearAction: "Очистить",
@@ -4288,6 +4297,7 @@ export const ru = {
       advancedSettings: "Расширенные настройки",
       defaultAdvancedSettings: "По умолчанию",
       nonDefaultAdvancedSettings: "Нестандартных: {count}",
+      ggufQuant: "Квантизация GGUF",
     },
     datasetPicker: {
       noun: "датасеты",
@@ -4627,6 +4637,8 @@ export const ru = {
       drafterDraftSteps: "Черновые токены",
       maxSteps: "Макс. шагов",
       epochs: "Эпохи",
+      modelDefaultsReplacedEdits:
+        "Применены рекомендуемые настройки для {model}. Заменено: {fields}.",
       useMaxSteps: "Использовать макс. шаги",
       useEpochs: "Использовать эпохи",
       stepGuidancePass: "Около {steps} шагов это один проход по вашим {rows} строкам при эффективном батче {batch}.",

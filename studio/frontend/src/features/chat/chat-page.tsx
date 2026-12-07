@@ -318,6 +318,9 @@ import {
   resolveToolsEnabledOnLoad,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { refreshContextBreakdown } from "./api/context-breakdown-refresh";
+import { breakdownInScope, contextBreakdownScope } from "./utils/context-breakdown-key";
+import { useContextReportStore } from "./stores/context-report-store";
 import {
   engramSwitchCandidate,
   engramTableNeedsDownload,
@@ -3117,6 +3120,9 @@ export function ChatPage({
     (state) => state.nativeContextLength,
   );
   const contextUsage = useChatRuntimeStore((state) => state.contextUsage);
+  const contextBreakdown = useContextReportStore((state) => state.breakdown);
+  const contextBreakdownKey = useContextReportStore((state) => state.breakdownKey);
+  const breakdownScope = useChatRuntimeStore(contextBreakdownScope);
   const loadedEngine = useChatRuntimeStore((state) => state.loadedEngine);
   const usageRows = useMemo(
     () =>
@@ -5363,6 +5369,7 @@ export function ChatPage({
                 // Keyed like the adapter's run (resolvedThreadId || "__default"), local ids included.
                 liveThreadKey={activeThreadId ?? "__default"}
                 compactUnknownAsIcon={view.mode === "single"}
+                pinOnClick
                 used={contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null}
                 // A cloud model shows its catalogued window; null when the catalogue has none.
                 total={isExternalModel ? cloudContextWindow : loadedContextLength}
@@ -5385,6 +5392,16 @@ export function ChatPage({
                 parallelSlots={loadedParallelSlots}
                 contextBudget={loadedContextBudget}
                 estimated={contextUsage?.estimated}
+                onOpen={() => void refreshContextBreakdown()}
+                breakdown={
+                  contextBreakdown &&
+                  breakdownInScope(contextBreakdownKey, breakdownScope) &&
+                  contextBreakdown.used ===
+                    (contextUsage?.recountedTokens ?? contextUsage?.contextTokens ?? contextUsage?.totalTokens ?? null) &&
+                  contextBreakdown.window === (isExternalModel ? cloudContextWindow : loadedContextLength)
+                    ? contextBreakdown
+                    : null
+                }
                 className="h-[var(--studio-chat-control-height,34px)]"
               />
             ) : null}

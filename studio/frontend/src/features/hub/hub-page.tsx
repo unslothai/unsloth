@@ -23,6 +23,7 @@ import {
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,
   hfModelFitsDevice,
+  isServedByMlx,
   loadScopedGpu,
   requestModelConfigHandoff,
 } from "@/features/model-picker";
@@ -151,6 +152,7 @@ import {
   detectResultFormat,
   discoveryInventorySignature,
   hasRecommendedCheckpointLikes,
+  runsRecommendedFormat,
   isUnslothFinetunable,
   matchesHubCapability,
   matchesFormat,
@@ -198,12 +200,20 @@ function matchesDiscoverFormat(
   browsing: boolean,
   diffusion: boolean,
   quantFormats: readonly string[],
+  runsMlx: boolean,
+  loadsCpuCheckpoints: boolean,
 ): boolean {
   if (format !== "recommended") {
     return matchesFormat(detectResultFormat(result), format);
   }
   if (diffusion) return matchesRecommendedDiffusion(result, quantFormats);
-  return matchesRecommendedBrowse(result, quantFormats, browsing);
+  return matchesRecommendedBrowse(
+    result,
+    quantFormats,
+    browsing,
+    runsMlx,
+    loadsCpuCheckpoints,
+  );
 }
 
 function withoutGgufTag(
@@ -258,6 +268,7 @@ class RunConfigOpenCoordinator {
 }
 
 const DEFAULT_DISCOVER_CHANNEL: ChannelId = "unsloth-trending";
+const FEED_TRENDING_CARDS = 20;
 const FEED_LIST_CHANNEL_ID: ChannelId = "unsloth-latest";
 
 type DiscoverMode = "feed" | "channel-list" | "search";
@@ -444,6 +455,10 @@ export function ModelsPage() {
   // Browser reachability, not listing success, or the Downloaded tab stays stuck at "probing".
   const online = useOnlineStatus();
   const deviceType = usePlatformStore((s) => s.deviceType);
+  const servesMlx = usePlatformStore((s) =>
+    isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+  );
+  const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const hubSearch = useSearch({ from: "/hub" });
   const urlModel = hubSearch.model ?? null;
   const preferredGgufFile = hubSearch.file ?? null;
@@ -1072,7 +1087,7 @@ export function ModelsPage() {
   // A GGUF-tagged channel query would never fetch the FP8 / NVFP4 rows Recommended admits here.
   const widenRecommendedChannel =
     effectiveDiscoverFormat === "recommended" &&
-    checkpointQuantFormats.length > 0;
+    (checkpointQuantFormats.length > 0 || servesMlx || loadsCpuCheckpoints);
   const listChannel = useMemo<HfModelSearchChannel | null>(() => {
     if (!liveListChannel) return null;
     return {
@@ -1098,8 +1113,16 @@ export function ModelsPage() {
         searchBrowsing,
         isDiffusionResult(result),
         quantFormats,
+        servesMlx,
+        loadsCpuCheckpoints,
       );
-  }, [effectiveDiscoverFormat, searchBrowsing, quantFormatsKey]);
+  }, [
+    effectiveDiscoverFormat,
+    searchBrowsing,
+    quantFormatsKey,
+    servesMlx,
+    loadsCpuCheckpoints,
+  ]);
 
   const {
     results,
@@ -1265,6 +1288,8 @@ export function ModelsPage() {
           !hasQuery,
           isDiffusionRow(row),
           isDiffusionRow(row) ? diffusionQuantFormats : checkpointQuantFormats,
+          servesMlx,
+          loadsCpuCheckpoints,
         ) &&
         (deferredCapabilityFilters.length === 0 ||
           deferredCapabilityFilters.some(
@@ -1315,10 +1340,18 @@ export function ModelsPage() {
             !isHiddenModelId(row.id) &&
             !isConfiguredHiddenModelId(hiddenEmbeddingModelIds, row.id),
         )
-        .filter((row) => matchesFormat(row.result.isGguf, "gguf"))
-        // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.
-        .filter(
-          (row) => isDiffusionRow(row) || hasRecommendedCheckpointLikes(row.result),
+        .filter((row) =>
+          matchesFormat(row.result.isGguf, "gguf")
+            ? // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.
+              isDiffusionRow(row) || hasRecommendedCheckpointLikes(row.result)
+            : runsRecommendedFormat(
+                row.result,
+                isDiffusionRow(row)
+                  ? diffusionQuantFormats
+                  : checkpointQuantFormats,
+                servesMlx,
+                loadsCpuCheckpoints,
+              ),
         )
         // Same fit filter as the main Discover list, so the feed carousel honors the toggle too.
         .filter(
@@ -1326,8 +1359,13 @@ export function ModelsPage() {
             !fitOnDeviceOnly ||
             row.isAvailableOnDevice ||
             rowFitsDevice(row.result),
-        ),
+        )
+        .slice(0, FEED_TRENDING_CARDS),
     [
+      checkpointQuantFormats,
+      diffusionQuantFormats,
+      servesMlx,
+      loadsCpuCheckpoints,
       budgetFraction,
       rowFitsDevice,
       hubFeed.trending.results,

@@ -2633,7 +2633,7 @@ def test_native_python_renderer_refuses_a_forced_tool_choice(monkeypatch, tool_c
     backend = _ScriptedBackend(_model_that_answers_in_prose)
     backend.models["sf-model"]["chat_template_info"] = {
         "template": None,
-        "native_tool_capabilities": {"supports_tools": True},
+        "renderer_tools": {"supports_tools": True},
     }
     payload = _request(tools = [LOOKUP_TOOL], tool_choice = tool_choice, stream = False)
     with pytest.raises(HTTPException) as exc:
@@ -2645,7 +2645,7 @@ def test_native_python_renderer_keeps_auto_tool_choice(monkeypatch):
     backend = _ScriptedBackend(_model_that_answers_in_prose)
     backend.models["sf-model"]["chat_template_info"] = {
         "template": None,
-        "native_tool_capabilities": {"supports_tools": True},
+        "renderer_tools": {"supports_tools": True},
     }
     payload = _request(tools = [LOOKUP_TOOL], tool_choice = "auto", stream = False)
     assert _json_body(_call(payload, monkeypatch, backend))["choices"][0]["finish_reason"] == "stop"

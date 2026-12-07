@@ -77,6 +77,7 @@ import {
 } from "@/features/hub";
 import { useAvatarImageUrl } from "@/features/hub/catalog/owner-avatar";
 import {
+  checkpointQuantFormat,
   hasMlxCardTag,
   isMlxId,
   localRowIsMlx,
@@ -89,6 +90,7 @@ import {
   AUDIO_CATALOG,
   ConnectedModelInfoDialog,
   ConnectedModelSettingsDialog,
+  ggufQuantChipLabel,
   type LoraModelOption,
   type ModelConfigFocus,
   ModelConfigPage,
@@ -132,6 +134,7 @@ import {
   usePinnedConnectedModelsStore,
   usePinnedModelsStore,
   usePinnedRowDrag,
+  useCheckpointEngineInstalled,
 } from "@/features/model-picker";
 import {
   isChatGgufTask,
@@ -298,6 +301,7 @@ function cachedMeta(row: Row): ModelSelectorChangeMeta {
 }
 
 const EXT_PREFIX = "ext:";
+const FP8_NVFP4 = new Set(["fp8", "nvfp4"]);
 const QUANT_READ_WORKERS = 6;
 const QUANT_FLUSH_MS = 100;
 const MAKER_PREFIX = "maker:";
@@ -1023,10 +1027,15 @@ const DIM_CLASS =
 // FastFlowLM's NPU2 builds and Export page conversions are all Q4NX files.
 const NPU_QUANT = "Q4NX";
 
-function QuantPill({ quant }: { quant: string }) {
+function QuantPill({ quant, gguf }: { quant: string; gguf?: boolean }) {
   return (
-    <span className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center overflow-hidden rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted">
-      <span className="cap-centered min-w-0 truncate">{quant}</span>
+    <span
+      title={quant}
+      className="inline-flex h-[calc(18px*var(--ui-space-scale,1))] max-w-[calc(100px*var(--ui-space-scale,1))] shrink-0 items-center overflow-hidden rounded-full bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 font-mono text-ui-9 text-muted-foreground dark:bg-muted"
+    >
+      <span className="cap-centered min-w-0 truncate">
+        {gguf ? ggufQuantChipLabel(quant) : quant}
+      </span>
     </span>
   );
 }
@@ -2009,6 +2018,8 @@ export function ComposerModelPicker({
   const hidesCheckpoints = usePlatformStore(
     (s) => chatOnlyKnown && !servesMlx && !s.isCpuTrainingHost(),
   );
+  const checkpointEngine = useCheckpointEngineInstalled(open);
+  const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const recommended = useMemo<ModelOption[]>(() => {
     // The header picker's runtime gate; vLLM loads compressed-tensors checkpoints the gate refuses.
     const supported = (r: (typeof hubResults)[number]) =>
@@ -2020,10 +2031,16 @@ export function ComposerModelPicker({
         quantMethod: r.quantMethod,
         deviceType,
       }).status !== "unsupported";
+    const mlxAnyway = (r: (typeof hubResults)[number]) =>
+      formatFilter === "mlx" &&
+      !servesMlx &&
+      !r.isGguf &&
+      isMlxId(r.id, hasMlxCardTag(r)) &&
+      matchesRecommendedBrowse(r, quantFormats, !hubQuery, true);
     const fromHub = hubResults
       .filter(
         (r) =>
-          (supported(r) ||
+          (((supported(r) ||
             (r.quantMethod?.toLowerCase() === "compressed-tensors" &&
               isCapableCheckpointQuant(
                 r.id,
@@ -2032,7 +2049,13 @@ export function ComposerModelPicker({
                 r.isGguf,
               ) &&
               supported({ ...r, quantMethod: undefined }))) &&
-          (matchesRecommendedBrowse(r, quantFormats, !hubQuery) ||
+          (matchesRecommendedBrowse(
+            r,
+            quantFormats,
+            !hubQuery,
+            servesMlx,
+            loadsCpuCheckpoints,
+          ) ||
             // The browse gates still apply.
             (discoverListsCheckpoints(
               isMac,
@@ -2047,7 +2070,14 @@ export function ComposerModelPicker({
                 { ...r, isGguf: true },
                 quantFormats,
                 !hubQuery,
-              ))) &&
+              )))) ||
+            mlxAnyway(r)) &&
+          (formatFilter !== "all" ||
+            Boolean(hubQuery) ||
+            r.isGguf ||
+            isMlxId(r.id, hasMlxCardTag(r)) ||
+            (checkpointEngine &&
+              FP8_NVFP4.has(checkpointQuantFormat(r) ?? ""))) &&
           isChatTask(r.pipelineTag) &&
           !isMediaCatalogRepo(r.id) &&
           !isHiddenModelId(r.id) &&
@@ -2078,6 +2108,8 @@ export function ComposerModelPicker({
     chatOnly,
     servesMlx,
     chatOnlyKnown,
+    checkpointEngine,
+    loadsCpuCheckpoints,
   ]);
   // Hub results marked MLX only by their card, which the ModelOption rows drop.
   const mlxTaggedHub = useMemo(
@@ -3536,8 +3568,44 @@ export function ComposerModelPicker({
     quantsEpoch,
   ]);
 
+  const downloadUnloadableMlx = (row: Row) => {
+    const note =
+      "MLX models run only on Macs with Apple Silicon, so it can't load on this computer.";
+    resetView();
+    // On Device rows carry no onDevice flag, and a local row's id is a path: only a Hub repo not yet on
+    // disk, or a cached partial to resume, starts a download.
+    const downloads =
+      (row.kind === "hub" && !row.onDevice) ||
+      (row.kind === "cached" && row.partial === true);
+    if (!downloads) {
+      toast.info(`${row.label} is already downloaded`, { description: note });
+      return;
+    }
+    void downloadManager
+      .requestStart({
+        kind: "model",
+        repoId: row.id,
+        variant: null,
+        expectedBytes: hubSizeOf(row.id) ?? 0,
+        callerToast: { title: `Downloading ${row.label}`, description: note },
+      })
+      .then((outcome) => {
+        if (outcome === "busy") {
+          toast.info(`${row.label} is already downloading`, {
+            description: note,
+          });
+        } else if (outcome === "error") {
+          toast.error(`Couldn't start downloading ${row.label}`);
+        }
+      });
+  };
+
   const pick = async (row: Row) => {
     if (!source) {
+      return;
+    }
+    if (row.format === "mlx" && !servesMlx) {
+      downloadUnloadableMlx(row);
       return;
     }
     const seq = supersede();
@@ -4609,7 +4677,9 @@ export function ComposerModelPicker({
             ) : onDisk.some((v) => v.update_available) ? (
               <AmberTag label="Update" hint={UPDATE_HINT} />
             ) : null}
-            {soleQuant ? <QuantPill quant={soleQuant} /> : null}
+            {soleQuant ? (
+              <QuantPill quant={soleQuant} gguf={row.format === "gguf"} />
+            ) : null}
             {row.kind === "hub" ? (
               <span className="-ml-[calc(2.75px*var(--ui-space-scale,1))] flex shrink-0 items-center gap-[calc(5px*var(--ui-space-scale,1))]">
                 {fit ? (

@@ -43,7 +43,9 @@ MODEL = {"id": "unsloth/gemma-4-26B-A4B-it-GGUF", "context_length": 131072}
 
 def _assert_env_set(output: str, name: str, value: str) -> None:
     needle = f'$env:{name} = "{value}"' if os.name == "nt" else f"export {name}={value}"
-    assert needle in output, f"{needle!r} not found in:\n{output}"
+    # Whole lines: a substring check let `export NAME=a` pass for `export NAME=a:suffix` on POSIX only.
+    lines = [line.strip() for line in output.splitlines()]
+    assert needle in lines, f"{needle!r} not found in:\n{output}"
 
 
 def _assert_env_unset(output: str, name: str) -> None:
@@ -5085,7 +5087,8 @@ def test_connect_model_variant_suffix_defers_to_server_dedup(fake_studio):
         )
     ]
     assert f"Reusing loaded model: {MODEL['id']}:UD-Q4_K_XL\n" in result.output
-    _assert_env_set(result.output, "ANTHROPIC_MODEL", MODEL["id"])
+    # The served quant is pinned (#19169), so the agent names that quant, as its --model does.
+    _assert_env_set(result.output, "ANTHROPIC_MODEL", MODEL["id"] + ":UD-Q4_K_XL")
 
 
 def test_connect_load_knobs_reach_server_even_when_id_loaded(fake_studio):

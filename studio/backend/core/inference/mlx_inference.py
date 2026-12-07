@@ -3690,10 +3690,6 @@ MLX_TEMPLATE_CALLABLE = (
     "the installed mlx-lm supplies this model's template as code rather than text, "
     "and prefers it over any override"
 )
-MLX_TEMPLATE_PYTHON_RENDERER = (
-    "this model builds its prompt in Python code that ignores chat templates, "
-    "so an override would have no effect"
-)
 MLX_TEMPLATE_NAMED_SET = (
     "this model ships a set of named templates rather than one, and replacing the "
     "set with a single template would lose its tool-calling variant"
@@ -3751,16 +3747,12 @@ def _template_reasons(tokenizer, processor, *templates):
     try:
         from core.inference.chat_template_helpers import (
             detect_reasoning_channel_markers_from_template,
-            native_reasoning_flags,
         )
         from core.inference.llama_cpp import detect_reasoning_flags
 
         # Every body generation can render with counts, named ones too: tools can select another.
         bodies = []
-        targets = _template_render_targets(tokenizer, processor)
-        if any(native_reasoning_flags(target) for target in targets):
-            return True
-        owners = (*targets, tokenizer)
+        owners = (*_template_render_targets(tokenizer, processor), tokenizer)
         for template in (*(getattr(owner, "chat_template", None) for owner in owners), *templates):
             if isinstance(template, dict):
                 bodies.extend(template.values())
@@ -3817,12 +3809,6 @@ def _template_override_status(override, tokenizer, processor):
     if any(getattr(c, "_chat_template", None) is not None for c in rendering):
         # apply_chat_template prefers a callable template over the attribute, so an assignment would be inert.
         status["reason"] = MLX_TEMPLATE_CALLABLE
-        return [], status
-    from core.inference.chat_template_helpers import native_reasoning_flags
-
-    if any(native_reasoning_flags(c) for c in rendering):
-        # Qwen4's Python renderer never reads chat_template, so an assignment would be inert.
-        status["reason"] = MLX_TEMPLATE_PYTHON_RENDERER
         return [], status
     if any(isinstance(value, (dict, list)) for _, value in blocked):
         status["reason"] = MLX_TEMPLATE_NAMED_SET
@@ -8209,17 +8195,15 @@ class MLXInferenceBackend:
             "processor_template": None,
             "renders_image": False,
             "accepts_multiple_images": False,
+            # Reasoning and tool flags probed from a renderer with no template text.
+            "renderer_reasoning": None,
+            "renderer_tools": None,
         }
         from core.inference.chat_template_helpers import (
             chat_render_target as _chat_render_target,
-            native_reasoning_flags,
-            native_tool_capabilities,
         )
 
         _proc = entry.get("processor")
-        _render_target = _chat_render_target(_proc, tok)
-        info["native_reasoning_flags"] = native_reasoning_flags(_render_target)
-        info["native_tool_capabilities"] = native_tool_capabilities(_render_target)
         # A processor template alone does not mean the render selects it (#7066).
         _proc_tpl = (
             getattr(_proc, "chat_template", None) if _chat_render_target(_proc) is _proc else None
@@ -8257,6 +8241,13 @@ class MLXInferenceBackend:
                     if val:
                         special[attr] = val
                 info["special_tokens"] = special
+            elif tok is not None:
+                from core.inference.chat_template_helpers import (
+                    renderer_reasoning_flags,
+                    renderer_tool_flags,
+                )
+                info["renderer_reasoning"] = renderer_reasoning_flags(tok)
+                info["renderer_tools"] = renderer_tool_flags(tok)
         except Exception as exc:
             logger.warning("MLX chat_template_info capture failed: %s", exc)
         entry["chat_template_info"] = info

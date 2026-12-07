@@ -145,6 +145,7 @@ from .diffusion_multigpu import (
     AUTOMATIC_ORDINALS,
     current_selection,
     end_cfg_render,
+    flux3_rows_pair_render,
     release_cfg_prefix_kv,
     drop_displaced_cfg_router,
     install_cfg_parallel,
@@ -2035,6 +2036,7 @@ def _generation_chunks(
     layer_count: Any = None,
     pipe: Any = None,
     rows_alone: bool = False,
+    rows_pairs: bool = False,
 ) -> list:
     """Per-forward chunks of ``(prompt, seed)`` jobs. Layered: one input per forward. FLUX.3 and Anima run one image
     per modular call, so each image is its own chunk: every one then gets its own encode, denoise and decode phase, and
@@ -2044,7 +2046,15 @@ def _generation_chunks(
 
     # _flux3_rows_alone: each image is the single request's render (same graphs, no batch-size compile).
     if rows_alone:
-        return [[job] for job in jobs]
+        if not rows_pairs:
+            return [[job] for job in jobs]
+        # _flux3_rows_pairs: two rows of one prompt per call, one per card at batch 1; an odd last row alone
+        chunks, i = [], 0
+        while i < len(jobs):
+            take = 2 if i + 1 < len(jobs) and jobs[i][0] == jobs[i + 1][0] else 1
+            chunks.append(list(jobs[i : i + take]))
+            i += take
+        return chunks
     # Anima fuses rows only on a card with a G2c verdict (diffusion_batch_adapters).
     if getattr(family, BATCHED_FORWARD_ATTR, None) is not True and (
         layer_count
@@ -4797,13 +4807,16 @@ def _rocm_hosted_int8_route_reason(
     try:
         from .diffusion_rocm_hosted_int8 import (
             rocm_image_hosted_int8_enabled,
+            rocm_image_hosted_int8_family_ok,
             rocm_image_hosted_int8_reason,
         )
 
         if not rocm_image_hosted_int8_enabled() or kind != "pipeline" or fam is None:
             return None
-        # Before the eager readiness: its kernel probe must not run for AUTO / fp8 planning.
+        # Exit before the eager readiness (its kernel probe): AUTO/fp8 and no-hosted-file families must not probe.
         if normalize_transformer_quant(transformer_quant) != TQ_INT8:
+            return None
+        if not rocm_image_hosted_int8_family_ok(fam):
             return None
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
@@ -6757,6 +6770,7 @@ class DiffusionBackend:
         local_files_only: bool = False,
     ) -> Optional[str]:
         """Downloads without the lock, honouring the cancel_event of this load; local_files_only must make every resolution a cache lookup."""
+        from core.inference.diffusion_download_pool import download_workers, run_downloads
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
         # Only bytes move; caller keeps the upstream id. Reuse fetch_base when set, so every later fetch agrees with what was staged.
@@ -6764,31 +6778,44 @@ class DiffusionBackend:
         # Callers without a per-load event (tests, direct use) fall back to the current one.
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         # Also try the import-time root, or a cache-folder change breaks cached gated bases.
-        if gguf_filename and not Path(repo_id).expanduser().exists():
-            hf_hub_download_with_xet_fallback(
+        fetch_gguf = bool(gguf_filename) and not Path(repo_id).expanduser().exists()
+
+        def _fetch_gguf(event: threading.Event) -> str:
+            return hf_hub_download_with_xet_fallback(
                 repo_id,
                 gguf_filename,
                 hf_token,
-                cancel_event = cancel,
+                cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
                 gguf_header_delta = True,
             )
-        # Base repo (VAE / text-encoder / scheduler); list comes from the estimate.
-        snapshot_root: Optional[str] = None
-        # Files may resolve through different roots; only return a snapshot that holds all of them.
-        roots: set[str] = set()
-        for rfilename in base_files:
-            if cancel.is_set():
-                raise RuntimeError("Cancelled")
-            local = hf_hub_download_with_xet_fallback(
+
+        def _fetch_base_file(rfilename: str, event: threading.Event) -> str:
+            return hf_hub_download_with_xet_fallback(
                 base,
                 rfilename,
                 hf_token,
-                cancel_event = cancel,
+                cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
             )
+
+        # The checkpoint and the base repo's files (VAE / text-encoder / scheduler; list from the estimate) download
+        # together, results in this order; cache lookups need no pool.
+        tasks = [_fetch_gguf] if fetch_gguf else []
+        tasks += [functools.partial(_fetch_base_file, rfilename) for rfilename in base_files]
+        fetched = run_downloads(
+            tasks,
+            cancel = cancel,
+            cancelled = lambda: RuntimeError("Cancelled"),
+            workers = 1 if local_files_only else download_workers(len(tasks)),
+        )
+        base_paths = fetched[1:] if fetch_gguf else fetched
+        snapshot_root: Optional[str] = None
+        # Files may resolve through different roots; only return a snapshot that holds all of them.
+        roots: set[str] = set()
+        for rfilename, local in zip(base_files, base_paths):
             try:
                 root = str(Path(local).parents[len(Path(rfilename).parts) - 1])
             except (IndexError, ValueError, OSError):
@@ -6860,15 +6887,28 @@ class DiffusionBackend:
             local_files_only = local_files_only,
         )
 
-        def _resolve_hub(ref: Any) -> str:
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
+
+        def _resolve_hub(ref: Any, event: threading.Event) -> str:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
             return hf_hub_download_with_xet_fallback(
                 ref.repo_id,
                 ref.filename,
                 hf_token,
-                cancel_event = cancel_event if cancel_event is not None else self._cancel_event,
+                cancel_event = event,
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
+            )
+
+        def _resolve_hub_all(refs: Sequence[Any]) -> list[str]:
+            from core.inference.diffusion_download_pool import download_workers, run_downloads
+
+            # The picked encoders and VAE download together, like the base repo's files.
+            return run_downloads(
+                [functools.partial(_resolve_hub, ref) for ref in refs],
+                cancel = cancel,
+                cancelled = lambda: RuntimeError("Cancelled"),
+                workers = 1 if local_files_only else download_workers(len(refs)),
             )
 
         overrides = plan_component_overrides(
@@ -6879,7 +6919,7 @@ class DiffusionBackend:
             family = fam.name,
             trusted_repo = _is_trusted_diffusion_repo,
             hf_token = hf_token,
-            resolve_hub = _resolve_hub if download else None,
+            resolve_hub_all = _resolve_hub_all if download else None,
         )
         if download and overrides is not None:
             # The load path: fit every file to its real class before anything resident is unloaded.
@@ -18529,13 +18569,16 @@ class DiffusionBackend:
 
                 # Chunks: all jobs in one forward unless batch_size caps it; OOM backoff halves a
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
+                rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)
+                rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
                 chunks = _generation_chunks(
                     state.family,
                     jobs,
                     batch_size,
                     layer_count = layer_count,
                     pipe = pipe,
-                    rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state),
+                    rows_alone = rows_alone,
+                    rows_pairs = rows_pairs,
                 )
                 # Qwen-Image-2.1 lays out a batch from one row: prompts of different text lengths render apart.
                 from .diffusion_qwenimage21 import text_length_runs
@@ -19361,6 +19404,7 @@ class DiffusionBackend:
                                     else nullcontext()
                                 ),
                                 zimage_cfg_split_render(pipe, len(chunk)),
+                                flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2),
                                 decode_phase(pipe, _enter_decode_phase),
                                 _completed_step_poller(_pump),
                                 family_render_cudnn_scope(state.family, state.device),
@@ -19750,6 +19794,30 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
             return False
         return policy.get("mode") == "serial"
+
+    def _flux3_rows_pairs(self, state: Any, guidance: Any) -> bool:
+        """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
+        at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
+        instead of each image taking the token split alone. Not with guidance: its branches take the replica."""
+        try:
+            if _negative_prompt_engaged(state.family, guidance):
+                return False
+        except Exception:  # noqa: BLE001 - an unknown guidance mode: one image per call
+            return False
+        from .diffusion_multigpu import flux3_rows_pair_refusal
+
+        try:
+            why = flux3_rows_pair_refusal(getattr(state, "pipe", None))
+        except Exception as exc:  # noqa: BLE001 - one image per call
+            why = f"{type(exc).__name__}: {exc}"
+        if (
+            why is not None
+            and why != "CFG-parallel not armed"
+            and why != self.__dict__.get("_flux3_pair_logged")
+        ):
+            self.__dict__["_flux3_pair_logged"] = why
+            logger.info("diffusion.generate: FLUX.3 images render one per call (%s)", why)
+        return why is None
 
     def request_batching(self) -> Optional[dict[str, str]]:
         """``mode`` (``any`` / ``compiled_sizes`` / ``measured`` / ``serial``) and reason for status; None when nothing

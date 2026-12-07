@@ -1006,14 +1006,14 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "format_type": _tpl_info.get("format_type", "generic"),
                         "template_name": _tpl_info.get("template_name"),
                         "special_tokens": _tpl_info.get("special_tokens", {}) or {},
-                        "native_reasoning_flags": _tpl_info.get("native_reasoning_flags") or {},
-                        "native_tool_capabilities": _tpl_info.get("native_tool_capabilities") or {},
                         # The IMAGE-turn body; the whitelist is the only way out.
                         "processor_template": _tpl_info.get("processor_template"),
                         "renders_image": _tpl_info.get("renders_image"),
                         "accepts_multiple_images": _tpl_info.get("accepts_multiple_images"),
                         # The body a text render installs at generate time, when the model is mapped.
                         "mapped_template": _mapped_tpl,
+                        "renderer_reasoning": _tpl_info.get("renderer_reasoning"),
+                        "renderer_tools": _tpl_info.get("renderer_tools"),
                     }
             except Exception as _tpl_exc:
                 logger.warning("chat_template_info forward failed: %s", _tpl_exc)

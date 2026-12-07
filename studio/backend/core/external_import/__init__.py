@@ -265,7 +265,7 @@ def read_jsonl(path: Path) -> Iterator[dict]:
     """Records of a JSONL(.zst) file; a half-written last line is normal for a live session."""
     with path.open("rb") as raw:
         # Plain files catch nothing: the except clause also runs on GeneratorExit for every early close.
-        stream, corrupt = _zstd_reader(raw) if path.suffix == ".zst" else (raw, ())
+        stream, corrupt = _zstd_reader(raw) if path.suffix in (".zst", ".zstd") else (raw, ())
         try:
             for line in io.TextIOWrapper(stream, encoding = "utf-8", errors = "replace"):
                 try:
@@ -300,6 +300,64 @@ def tool_call(tool_id: str, block: dict) -> dict:
         "toolName": str(block.get("name") or "unknown"),
         "args": arguments if isinstance(arguments, dict) else {},
     }
+
+
+def folder_projects(sessions: list[tuple[Path, str]]) -> list[SourceProject]:
+    """Sessions grouped by the folder they ran in; scratch and unknown folders share "No folder"."""
+    projects: dict[str, SourceProject] = {}
+    for path, cwd in sessions:
+        folder = project_root(cwd)
+        slug = folder or "unknown-folder"
+        if slug not in projects:
+            projects[slug] = SourceProject(slug, folder_name(folder) if folder else NO_FOLDER, [])
+        projects[slug].sessions.append(path)
+    return list(projects.values())
+
+
+def linear_transcript(
+    source_key: str,
+    session_id: str,
+    thread_id: str,
+    turns: list[tuple[str, str, list[dict], Optional[int]]],
+    *,
+    title: str,
+    default_title: str,
+    created_ms: int,
+    updated_ms: int,
+) -> Transcript:
+    """A one-branch chat from (source message id, role, parts, created ms) turns; empty turns are dropped."""
+    messages: list[dict] = []
+    for index, (message_id, role, parts, created) in enumerate(turns):
+        if not parts or role not in ("user", "assistant"):
+            continue
+        messages.append(
+            {
+                "id": stable_id(source_key, session_id, message_id, length = 16),
+                "threadId": thread_id,
+                "parentId": messages[-1]["id"] if messages else None,
+                "role": role,
+                "content": parts,
+                "createdAt": int(created)
+                if isinstance(created, (int, float))
+                else created_ms + index,
+                "metadata": {"importedFrom": source_key, f"{source_key}SessionId": session_id},
+            }
+        )
+    fallback = title_from(first_user_text(messages), default_title)
+    return Transcript(
+        session_id = session_id,
+        thread_id = thread_id,
+        title = title_from(title, fallback),
+        created_at_ms = messages[0]["createdAt"] if messages else created_ms,
+        updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, updated_ms),
+        messages = messages,
+        auto_titles = frozenset({fallback}),
+    )
+
+
+def text_part(text: object) -> list[dict]:
+    cleaned = clean_text(text) if isinstance(text, str) else ""
+    return [{"type": "text", "text": cleaned}] if cleaned else []
 
 
 def first_user_text(messages: list[dict]) -> str:
@@ -582,12 +640,23 @@ def _drop_emptied_projects(project_ids: set[str]) -> None:
             studio_db.delete_chat_project(project_id)
 
 
-def run_import(source: Source, *, home: Optional[Path] = None) -> ImportSummary:
+def project_key(project: SourceProject) -> str:
+    """How the review list and the stored selection name a project; "" is Recents."""
+    return project.slug or ""
+
+
+def run_import(
+    source: Source,
+    *,
+    home: Optional[Path] = None,
+    exclude: frozenset[str] = frozenset(),
+    lift_tombstones: bool = True,
+) -> ImportSummary:
     summary = ImportSummary()
     now_ms = int(time.time() * 1000)
-    projects = source.projects(home)
+    projects = [p for p in source.projects(home) if project_key(p) not in exclude]
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.
-    if not studio_db.list_chat_threads():
+    if lift_tombstones and not studio_db.list_chat_threads():
         studio_db.lift_chat_thread_tombstones(
             thread_id_for(source, source.session_id(p))
             for project in projects
@@ -616,13 +685,36 @@ def run_import(source: Source, *, home: Optional[Path] = None) -> ImportSummary:
 
 
 def sources() -> dict[str, Source]:
-    from core.external_import import claude, codex, cursor, opencode, unsloth
+    from core.external_import import (
+        claude,
+        codex,
+        cursor,
+        dsh,
+        gemini,
+        hermes,
+        jan,
+        lmstudio,
+        ollama,
+        opencode,
+        pi,
+        unsloth,
+    )
     return {
-        "cursor": cursor.SOURCE,
-        "claude": claude.SOURCE,
-        "codex": codex.SOURCE,
-        "opencode": opencode.SOURCE,
-        "unsloth": unsloth.SOURCE,
+        source.key: source
+        for source in (
+            cursor.SOURCE,
+            claude.SOURCE,
+            codex.SOURCE,
+            opencode.SOURCE,
+            dsh.SOURCE,
+            lmstudio.SOURCE,
+            ollama.SOURCE,
+            jan.SOURCE,
+            pi.SOURCE,
+            gemini.SOURCE,
+            hermes.SOURCE,
+            unsloth.SOURCE,
+        )
     }
 
 

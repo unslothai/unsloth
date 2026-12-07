@@ -1137,6 +1137,9 @@ def _without_runtime_truncation(
 def _left_padding_side(tokenizer):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False):
+        yield
+        return
     old_padding_side = source_tokenizer.padding_side
     source_tokenizer.padding_side = "left"
     try:
@@ -6866,6 +6869,15 @@ def _lora_gguf_converter_input(
         for n, m in model.named_modules()
         if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
     }
+    from transformers.pytorch_utils import Conv1D
+
+    # Conv1D stores (in, out), so the converter transposes the (A, B) pair: store (B.T, A.T) to get (A, B) back.
+    conv1d = set()
+    for n in live:
+        base = model.get_submodule(n).get_base_layer()
+        cls = getattr(base, "source_cls", None)
+        if isinstance(base, Conv1D) or (isinstance(cls, type) and issubclass(cls, Conv1D)):
+            conv1d.add(n + ".lora_B.weight")
     weights = load_peft_weights(source, device = "cpu")
     factors = {}
     for key in weights:
@@ -6882,13 +6894,16 @@ def _lora_gguf_converter_input(
         factors[key] = scale * r / gguf_alpha
     # As saved only if llama.cpp, now or once it reads use_rslora / alpha_pattern, applies exactly these factors.
     if (
-        not (rewritten_base or rslora or alphas)
+        not (rewritten_base or rslora or alphas or conv1d)
         and alpha
         and all(abs(f - 1) < 1e-9 for f in factors.values())
     ):
         return source
     for key, factor in factors.items():
         weights[key] = (weights[key].float() * factor).to(weights[key].dtype)
+    for key in conv1d & weights.keys():
+        a = key[: -len("B.weight")] + "A.weight"
+        weights[a], weights[key] = weights[key].T, weights[a].T
     # A fresh folder: `source` may be scratch_dir, and Windows cannot replace a file it just read.
     out = os.path.join(scratch_dir, "gguf")
     os.makedirs(out, exist_ok = True)
@@ -10156,6 +10171,8 @@ def _unsloth_save_torchao(
                 trust_remote_code = model_trust,
                 **dtype_kw,
             )
+        # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+        _finite_float8_zero_scales(quantized_model)
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)

@@ -844,8 +844,6 @@ export const nl = {
       "Opdracht gekopieerd. Voer deze uit in een terminal op de computer waarop Unsloth draait en schakel daarna over naar Hoog.",
     ownerOnly:
       "Alleen de eigenaar kan deze installeren, vanaf de computer waarop Unsloth draait.",
-    windowsNote:
-      "Vereist na elke herstart een stap als beheerder. MXC is een preview, geen beveiligingsgrens.",
     running:
       "Bezig met instellen. Sta het verzoek om je wachtwoord of beheerdersrechten toe op de computer waarop Unsloth draait…",
     succeeded: "De OS-sandbox is klaar. Sandbox Hoog is ingeschakeld.",
@@ -3833,6 +3831,16 @@ export const nl = {
       sourceUpToDate: "{source}-gesprekken zijn al up-to-date.",
       importedSourcePartial:
         "Sommige {source}-gesprekken konden niet worden geïmporteerd.",
+      importFromUnsloth: "Importeren uit een andere Unsloth-installatie",
+      importFromUnslothDescription:
+        "Voeg chats en projecten samen uit een andere Unsloth-installatie, zoals een oudere of een kopie van een andere computer.",
+      importFromUnslothDialogDescription:
+        "Chats en projecten worden naast die van jou gekopieerd. Dezelfde map opnieuw importeren voegt alleen toe wat nieuw is.",
+      importFromUnslothFolder: "Unsloth-map",
+      importFromUnslothFolderHint:
+        "De map die studio.db bevat, meestal .unsloth/studio in de thuismap van de andere installatie.",
+      importFromUnslothFound: "Gevonden op deze computer",
+      importFromUnslothChatCount: "{count} chats",
       clearHistory: "Chatgeschiedenis wissen",
       clearHistoryDescription: "Chatgeschiedenis van dit apparaat verwijderen.",
       clearAction: "Wissen",
@@ -4615,6 +4623,7 @@ export const nl = {
       advancedSettings: "Geavanceerde instellingen",
       defaultAdvancedSettings: "Standaard",
       nonDefaultAdvancedSettings: "{count} niet-standaard",
+      ggufQuant: "GGUF-kwantisatie",
     },
     datasetPicker: {
       noun: "datasets",
@@ -4963,6 +4972,8 @@ export const nl = {
       drafterDraftSteps: "Draft-tokens",
       maxSteps: "Max. stappen",
       epochs: "Epochs",
+      modelDefaultsReplacedEdits:
+        "Aanbevolen instellingen voor {model} toegepast. Vervangen: {fields}.",
       useMaxSteps: "Max. stappen gebruiken",
       useEpochs: "Epochs gebruiken",
       stepGuidancePass: "Ongeveer {steps} stappen is één doorgang over je {rows} rijen bij een effectieve batch van {batch}.",
