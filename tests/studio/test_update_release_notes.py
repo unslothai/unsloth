@@ -1554,6 +1554,23 @@ def test_backend_nests_list_markers_that_share_a_line(notes_module):
     assert notes_module.strip_release_body(body) == "- -\tx\n\n        code"
 
 
+# Sections main hid must stay hidden once nested items open deeper columns.
+_STILL_HIDDEN = [
+    "- - item\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
+    "- item\n  - x\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
+    "- - item\n\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
+    "# h      ~~~\n1. *  ~~~  \nWhat's Changed\n---\n\ngenerated",
+    "\n\\~~~\n1. -    ~~~    \n## What's Changed\ngenerated",
+    "- - \t\n  ```x\nWhat's Changed\n---\n\ngenerated",
+]
+
+
+@pytest.mark.parametrize("body", _STILL_HIDDEN)
+def test_nested_items_keep_generated_sections_hidden(notes_module, run_scanner, body):
+    assert "generated" not in notes_module.strip_release_body(body)
+    assert "generated" not in json.dumps(run_scanner("preview", body))
+
+
 # Lines the backend and frontend scanners once read differently; they must classify alike.
 _PARITY_SPAN_LINES = [
     "Install to `C:\\Unsloth\\` then run `unsloth`.",

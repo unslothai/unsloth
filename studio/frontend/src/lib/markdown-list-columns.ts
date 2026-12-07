@@ -185,25 +185,13 @@ export function itemContent(line: string, afterParagraph: boolean): string {
   ) {
     return line;
   }
-  let content = line;
-  let itemIndent = indentWidth(line);
-  let nestedItem = false;
-  // Same-line markers nest as in `openLists`, so `- - ~~~` opens the inner item's fence.
-  while (true) {
-    const item = THEMATIC_BREAK.test(content) ? null : LIST_ITEM.exec(content);
-    if (item === null) {
-      return content;
-    }
-    const markerEnd = itemIndent + (item[1] ?? "").length;
-    const padding = indentWidth(item[2] ?? "", nestedItem ? markerEnd : 0);
-    const over = padding > MAX_ITEM_PADDING ? padding - 1 : 0;
-    content = `${" ".repeat(over)}${content.slice(item[0].length)}`;
-    if (over > 0 || padding === 0) {
-      return content;
-    }
-    itemIndent = markerEnd + padding;
-    nestedItem = true;
+  const item = THEMATIC_BREAK.test(line) ? null : LIST_ITEM.exec(line);
+  if (item === null) {
+    return line;
   }
+  const padding = indentWidth(item[2] ?? "");
+  const over = padding > MAX_ITEM_PADDING ? padding - 1 : 0;
+  return `${" ".repeat(over)}${line.slice(item[0].length)}`;
 }
 
 export interface QuoteState {
