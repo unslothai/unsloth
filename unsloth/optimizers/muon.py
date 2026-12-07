@@ -1040,6 +1040,15 @@ def _block_views(t, spec):
     return out
 
 
+def _spec_covers(spec, shape):
+    """The blocks tile the axis exactly (a stale spec from a replaced or resized weight would skip rows)."""
+    axis, slices = spec
+    if axis >= len(shape):
+        return False
+    n = shape[axis]
+    return sum(len(range(*s.indices(n))) for s in slices) == n
+
+
 class UnslothMuon(torch.optim.Optimizer):
     _unsloth_muon_sr = True
 
@@ -1523,27 +1532,42 @@ class UnslothMuon(torch.optim.Optimizer):
     def _split_fused(self, params, grads, bufs, sr_steps):
         """Per-block views of fused weights, cached so ids stay stable for CUDA graphs and replicas."""
         cache = self.__dict__.setdefault("_fused_views", {})
+        compiling = _compiling()
         out = ([], [], [], [], [])
         for p, g, buf in zip(params, grads, bufs):
             spec = self.fused_blocks.get(id(p))
             views = None
-            if spec is not None and _foreach_ok([p, g, buf]) and g.shape == p.shape == buf.shape:
-                hit = cache.get(id(p))
-                if hit is None or hit[0] is not p or hit[1] != (p.data_ptr(), p.shape, p.stride()):
-                    hit = cache[id(p)] = (
-                        p,
-                        (p.data_ptr(), p.shape, p.stride()),
-                        _block_views(p, spec),
-                    )
-                views = hit[2]
+            if (
+                spec is not None
+                and _foreach_ok([p, g, buf])
+                and g.shape == p.shape == buf.shape
+                and _spec_covers(spec, p.shape)
+            ):
+                if compiling:
+                    views = _block_views(p, spec)  # no data_ptr: it breaks the graph
+                else:
+                    hit = cache.get(id(p))
+                    if (
+                        hit is None
+                        or hit[0] is not p
+                        or hit[1] != (p.data_ptr(), p.shape, p.stride())
+                    ):
+                        hit = cache[id(p)] = (
+                            p,
+                            (p.data_ptr(), p.shape, p.stride()),
+                            _block_views(p, spec),
+                        )
+                    views = hit[2]
                 if id(p) in sr_steps and not all(v.is_contiguous() for v in views):
                     views = None  # stochastic rounding needs contiguous spans
             if views is None:
                 for row, t in zip(out, (p, g, buf, p, 0)):
                     row.append(t)
                 continue
-            for v, gv, bv in zip(views, _block_views(g, spec), _block_views(buf, spec)):
-                for row, t in zip(out, (v, gv, bv, p, v.storage_offset() - p.storage_offset())):
+            axis, slices = spec
+            n, stride = p.shape[axis], p.stride(axis)
+            for v, gv, bv, s in zip(views, _block_views(g, spec), _block_views(buf, spec), slices):
+                for row, t in zip(out, (v, gv, bv, p, s.indices(n)[0] * stride)):
                     row.append(t)
         return out
 
