@@ -195,9 +195,9 @@ class OAICompatTransport:
                 **request_kwargs,
             )
 
-        async def _recover():
+        async def _recover(send_tools = tools, send_choice = tool_choice):
             fit = None
-            async for step in _fit_steps(self._overflow_refitter(unfitted, tools)):
+            async for step in _fit_steps(self._overflow_refitter(unfitted, send_tools)):
                 if not isinstance(step, str):
                     fit = step
             if fit is None or fit[0] is None:
@@ -207,14 +207,17 @@ class OAICompatTransport:
                 refit_messages = self.before_send(refit_messages)
             if self._reply_limit is not None:
                 # The refit sizes the reply from the request's window, not the smaller one served.
-                max_tokens = self._reply_limit(refit_messages, tools)
+                max_tokens = self._reply_limit(refit_messages, send_tools)
             self.sent_messages = refit_messages
 
             async def _resend():
                 if truncation_line:
                     yield truncation_line
                 async for line in _send(
-                    refit_messages, {**request_kwargs, "max_tokens": max_tokens}
+                    refit_messages,
+                    {**request_kwargs, "max_tokens": max_tokens},
+                    tools = send_tools,
+                    tool_choice = send_choice,
                 ):
                     yield line
 
@@ -239,9 +242,17 @@ class OAICompatTransport:
             async def _resend():
                 if truncation_line:
                     yield truncation_line
-                async for line in _send(
-                    refit_messages, resend_kwargs, tools = None, tool_choice = None
-                ):
+
+                def first():
+                    return _send(refit_messages, resend_kwargs, tools = None, tool_choice = None)
+
+                # A server smaller than the estimate can still refuse the tool-free prompt as too long.
+                resent = (
+                    stream_with_overflow_retry(first, lambda: _recover(None, None))
+                    if self._overflow_refitter is not None
+                    else first()
+                )
+                async for line in resent:
                     yield line
 
             return _resend

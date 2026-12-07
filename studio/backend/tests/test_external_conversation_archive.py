@@ -529,3 +529,47 @@ def test_a_model_that_refuses_tools_falls_back_to_inline_recall(
     assert not sent.get("tools")
     assert not [c for c in chunks if "error" in c]
     assert "055 794 3321" in reply
+
+
+class _NoToolsSmallWindowProvider(_NoToolsProvider):
+    """Refuses tools, then refuses the first tool-free prompt as too long."""
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.server.recorded and not getattr(self.server, "overflowed", False):  # type: ignore[attr-defined]
+            length = int(self.headers.get("Content-Length") or 0)
+            self.server.recorded.append(json.loads(self.rfile.read(length) or b"{}"))  # type: ignore[attr-defined]
+            self.server.overflowed = True  # type: ignore[attr-defined]
+            message = "This model's maximum context length is 2048 tokens. However, you requested 9000 tokens."
+            raw = json.dumps({"error": {"message": message, "code": 400}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        super().do_POST()
+
+
+def test_the_tool_free_resend_still_recovers_from_an_overflow(archive_ready, monkeypatch):
+    messages = _chat()
+    _persist(THREAD, messages)
+    ri._fit_external_context(messages, _payload(THREAD))
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    chunks, sent = _proxy(
+        "vllm",
+        messages,
+        handler = _NoToolsSmallWindowProvider,
+        thread_id = THREAD,
+        enable_tools = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 3_000,
+        context_window = 4_000,
+        compaction_mode = "rolling",
+    )
+
+    assert not sent.get("tools")
+    assert not [c for c in chunks if "error" in c]
