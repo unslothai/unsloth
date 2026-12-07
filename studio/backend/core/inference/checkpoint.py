@@ -46,6 +46,7 @@ from core.inference.context_window import (
     truncate_oldest_messages,
 )
 from core.inference.instruction_pin import _has_non_text_part, is_substantive
+from core.inference.mcp_images import is_synthetic_image_turn
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
 # "rolling" is the old window, kept as A/B arm and escape hatch.
@@ -387,6 +388,9 @@ def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optio
     for index in reversed(users):
         message = messages[index]
         content = message.get("content")
+        if is_synthetic_image_turn(message):
+            # A tool's pictures are never the request, though MLX markers equal the user's.
+            continue
         if (
             message == target
             or (text.strip() and f"\n{text}\n" in f"\n{_text_of(message)}\n")

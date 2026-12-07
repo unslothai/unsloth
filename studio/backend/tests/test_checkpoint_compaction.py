@@ -4020,6 +4020,41 @@ def test_a_screenshot_taken_in_the_tool_loop_survives_a_reset_after_a_loop_notic
     assert ("user", "user") not in zip(roles, roles[1:])
 
 
+def test_a_tool_image_turn_is_not_taken_for_a_picture_only_request():
+    from core.inference.mcp_image import note_attached_image
+    from core.inference.mcp_images import placeholder_turn
+
+    photo = {"role": "user", "content": [{"type": "image"}]}
+    branch = [*_thread(), photo]
+    loop = note_attached_image(branch, [("mcp_example", "image")])
+    active = loop[-1]
+    tool_result = {"role": "tool", "tool_call_id": "call-1", "content": "Captured."}
+    shot = placeholder_turn(3)
+    reply = {"role": "assistant", "content": "I will click next."}
+    notice = {"role": "user", "content": "Call screenshot or click to act; do not only plan."}
+    loop += [_exchange(1, "")[0], tool_result, shot, reply, notice]
+
+    def priced_count(messages):
+        images = sum(
+            part.get("type") == "image"
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for part in message["content"]
+        )
+        return count(messages) + 35 * images
+
+    fitted, report = _fit(
+        loop,
+        count_tokens = priced_count,
+        checkpoint_source = branch,
+        protected_message_ids = {id(active), id(tool_result)},
+    )
+
+    at = fitted.index(active)
+    assert report["kept_turns"] == 2 and fitted[at - 2 : at] == branch[-3:-1]
+    assert fitted[-3:] == [shot, reply, notice]
+
+
 def test_a_later_screenshot_does_not_move_the_saved_boundary():
     from core.inference import llama_cpp
     from core.inference.context_window import messages_with_priced_images
