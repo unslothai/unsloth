@@ -131,6 +131,29 @@ test("markdown previews still render rich markdown", () => {
   );
 });
 
+test("composer draft preview renders LaTeX like assistant replies", () => {
+  const draft = SURFACES.composerDraft;
+  for (const md of [
+    "Energy is $E = mc^2$.",
+    "$$\n\\frac{1}{3}\n$$",
+    "Solve \\(x^2 = r^2\\).",
+    "\\[\\sum_i i\\]",
+    "Value \\$a_i\\$ here.",
+  ]) {
+    assert.match(draft(md), /class="katex"/, md);
+  }
+  for (const md of [
+    "Costs $5 today and $10 tomorrow.",
+    "Run echo $HOME and $PATH.",
+    "Inline `$E = mc^2$` and:\n\n```tex\n$$x^2$$\n```",
+  ]) {
+    assert.doesNotMatch(draft(md), /class="katex"/, md);
+  }
+  const mixed = draft("For $x_{<i}$ use Vec<T> with <placeholder>.");
+  assert.match(mixed, /class="katex"/);
+  assert.match(mixed, /Vec&lt;T&gt; with &lt;placeholder&gt;/);
+});
+
 test("markdown previews keep blocking data: images", () => {
   for (const [name, render] of Object.entries({
     preview: SURFACES.preview,
