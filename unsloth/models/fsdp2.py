@@ -452,7 +452,7 @@ def fsdp2_full_params_for_generate(module):
             unit.reshard()
 
 
-def _output_head_plan(model, FSDPModule):
+def _output_head_plan(trainer, model, FSDPModule):
     if not isinstance(model, FSDPModule):
         # Replicated (GKD's teacher) unless it holds an FSDP1 wrapper (TRL's ref model) or a DTensor.
         for module in model.modules():
@@ -479,6 +479,19 @@ def _output_head_plan(model, FSDPModule):
     owner = _fsdp_owner(output, _parents(model), FSDPModule)
     if owner is None:
         return None
+    # The root is resharded by its post-backward only. A sharded model other than the trained one (TRL's
+    # reference) never runs one, and with every module before the head frozen the hidden states carry no
+    # gradient, so FSDP never runs it either (the head's gradient would never be reduced). Keep the logits.
+    trained = [getattr(trainer, name, None) for name in ("model", "model_wrapped")]
+    if any(t is not None for t in trained) and not any(model is t for t in trained):
+        return None
+    if not any(
+        p.requires_grad
+        for module in model.modules()
+        if module is not output
+        for p in module.parameters(recurse = False)
+    ):
+        return None
     units = [model] if owner is model else [model, owner]
     # Unsharding before the root's first forward would let a later unit claim the root.
     lazy_init = getattr(model._get_fsdp_state(), "_lazy_init", None)
@@ -488,6 +501,29 @@ def _output_head_plan(model, FSDPModule):
     if not groups or not all(hasattr(group, "post_forward_mesh_info") for group in groups):
         return None
     return units
+
+
+def _keep_head_gathered_past_hidden_forwards(model, plan):
+    """accelerate < 1.14 reshards the root after forward, before the chunked loss reads the head. Only a
+    forward that skips the head (UNSLOTH_RETURN_HIDDEN_STATES=1) keeps it gathered, until the post-backward;
+    a caller that declines after the gather runs the stock forward, which reshards as usual."""
+    groups = [group for unit in plan for group in _param_groups(unit)]
+    saved = []
+
+    def keep(module, args):
+        if saved or os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1":
+            return
+        for group in groups:
+            saved.append((group, group.post_forward_mesh_info))
+            group.post_forward_mesh_info = None
+
+    def restore(module, args, output):
+        while saved:
+            group, info = saved.pop()
+            group.post_forward_mesh_info = info
+
+    model.register_forward_pre_hook(keep)
+    model.register_forward_hook(restore, always_call = True)
 
 
 def fsdp2_gather_output_head(trainer, model):
@@ -511,7 +547,7 @@ def fsdp2_gather_output_head(trainer, model):
         return False
     if "_unsloth_output_head_plan" not in model.__dict__:
         try:
-            plan = _output_head_plan(model, FSDPModule)
+            plan = _output_head_plan(trainer, model, FSDPModule)
         except (torch.cuda.OutOfMemoryError, getattr(torch, "OutOfMemoryError", MemoryError)):
             raise
         except Exception:
@@ -522,10 +558,7 @@ def fsdp2_gather_output_head(trainer, model):
         if not _all_ranks_agree(plan is not None, device):
             plan = None
         if plan:
-            # Keep them gathered: accelerate < 1.14 reshards the root after forward, before the loss reads it.
-            for unit in plan:
-                for group in _param_groups(unit):
-                    group.post_forward_mesh_info = None
+            _keep_head_gathered_past_hidden_forwards(model, plan)
         model.__dict__["_unsloth_output_head_plan"] = plan
     plan = model.__dict__["_unsloth_output_head_plan"]
     if plan is None:
