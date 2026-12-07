@@ -432,3 +432,109 @@ def test_int8_fused_errors_corrupt_entries_and_kill_switch(monkeypatch, cache, i
         i8.fused, "_kernels", lambda: None
     )  # no Triton kernels: stock path, no stored read
     assert getattr(i8.fused, fn)(0) is False and len(calls) == 2
+
+
+# ---------------------------------------------------------------- LTX-2.5 / Qwen-Image-2.1 fused QK norm + RoPE probes
+
+
+@pytest.fixture
+def rope_probes(monkeypatch, cache):
+    import contextlib
+
+    from core.inference import diffusion_qwenimage21_qkrope as q21
+    from core.inference import video_ltx25_qk_rope as ltx
+
+    monkeypatch.setattr(torch.cuda, "device", lambda *_a: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(q21, "_capturing", lambda dev: False)
+
+    def new_process():
+        monkeypatch.setattr(ltx, "_VERDICTS", {})
+        monkeypatch.setattr(q21, "_VERDICTS", {})
+        ltx._STORE.forget()
+        q21._STORE.forget()
+
+    new_process()
+    return types.SimpleNamespace(ltx = ltx, q21 = q21, new_process = new_process)
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_ltx25_probe_second_process_reads_the_stored_verdict(
+    monkeypatch, cache, rope_probes, passed
+):
+    ltx = rope_probes.ltx
+    fake, calls = _counting(passed)
+    monkeypatch.setattr(ltx, "_probe", fake)
+    q, table = torch.zeros(1, 4, 4096, dtype = torch.bfloat16), torch.zeros(1, dtype = torch.float32)
+    assert ltx.verdict(q, 32, table, True) is passed and len(calls) == 1
+    rope_probes.new_process()
+    assert ltx.verdict(q, 32, table, True) is passed and len(calls) == 1
+    assert (
+        ltx.verdict(q, 32, table, False) is passed and len(calls) == 2
+    )  # another shape key: probed
+    rope_probes.new_process()
+    cache.fp["triton"] = "3.7.0"
+    assert ltx.verdict(q, 32, table, True) is passed and len(calls) == 3
+
+
+def test_ltx25_probe_error_is_never_stored_and_corrupt_rechecks(monkeypatch, cache, rope_probes):
+    ltx = rope_probes.ltx
+    fake, _ = _counting(RuntimeError("JIT failed"))
+    monkeypatch.setattr(ltx, "_probe", fake)
+    q, table = torch.zeros(1, 4, 4096, dtype = torch.bfloat16), torch.zeros(1, dtype = torch.float32)
+    assert ltx.verdict(q, 32, table, True) is False
+    rope_probes.new_process()
+    fake, calls = _counting(True)
+    monkeypatch.setattr(ltx, "_probe", fake)
+    assert ltx.verdict(q, 32, table, True) is True and len(calls) == 1
+    (cache.dir / "diffusion_ltx25_qk_rope.json").write_text("not json")
+    rope_probes.new_process()
+    assert ltx.verdict(q, 32, table, True) is True and len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"exact": True, "fusion": ("x", "s"), "why": ""},
+        {"exact": False, "fusion": ("x", "s"), "why": "q differs (seed 11)"},
+    ],
+)
+def test_q21_qkrope_second_process_reads_the_stored_verdict(
+    monkeypatch, cache, rope_probes, result
+):
+    q21 = rope_probes.q21
+    fake, calls = _counting(result)
+    monkeypatch.setattr(q21, "_check", fake)
+    dev = torch.device("cuda", 0)
+    assert q21.verdict(dev, torch.bfloat16)["exact"] is result["exact"] and len(calls) == 1
+    rope_probes.new_process()
+    found = q21.verdict(dev, torch.bfloat16)
+    assert len(calls) == 1 and found["persisted"] is True
+    assert found["exact"] is result["exact"] and found["fusion"] == result["fusion"]
+    rope_probes.new_process()
+    monkeypatch.setattr(pc.Namespace, "_source_digest", lambda self: "edited")
+    q21.verdict(dev, torch.bfloat16)
+    assert len(calls) == 2
+
+
+def test_q21_qkrope_launch_error_is_never_stored(monkeypatch, cache, rope_probes):
+    q21 = rope_probes.q21
+    fake, _ = _counting(
+        {"exact": False, "fusion": ("x",), "why": "RuntimeError: ptxas", "error": True}
+    )
+    monkeypatch.setattr(q21, "_check", fake)
+    dev = torch.device("cuda", 0)
+    assert q21.verdict(dev, torch.bfloat16)["exact"] is False
+    rope_probes.new_process()
+    fake, calls = _counting({"exact": True, "fusion": ("x", "s"), "why": ""})
+    monkeypatch.setattr(q21, "_check", fake)
+    assert q21.verdict(dev, torch.bfloat16)["exact"] is True and len(calls) == 1
+    path = cache.dir / "diffusion_qwenimage21_qkrope.json"
+    data = json.loads(path.read_text())
+    for entry in data.values():
+        entry["decisions"] = {
+            k: {"exact": True, "fusion": None} for k in entry["decisions"]
+        }  # unusable
+    path.write_text(json.dumps(data))
+    rope_probes.new_process()
+    assert q21.verdict(dev, torch.bfloat16)["exact"] is True and len(calls) == 2
