@@ -170,8 +170,14 @@ def _av_open(av, source):
         return av.open(source, mode = "r", format = None, options = options)
 
 
+def default_audio_stream(container):
+    # PyAV < 13 has no streams.best, so it reads the first track.
+    best = getattr(container.streams, "best", None)
+    return best("audio") if best is not None else container.streams.audio[0]
+
+
 def _decoded_frames(av, container):
-    for packet in container.demux(container.streams.audio[0]):
+    for packet in container.demux(default_audio_stream(container)):
         try:
             frames = packet.decode()
         except av.error.InvalidDataError:

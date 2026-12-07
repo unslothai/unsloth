@@ -27278,9 +27278,9 @@ def _probe_audio_with_av(path) -> Optional[tuple[int, float, int]]:
     try:
         import av
 
-        from core.inference.audio_inputs import _av_open
+        from core.inference.audio_inputs import _av_open, default_audio_stream
         with _av_open(av, str(path)) as container:
-            stream = container.streams.audio[0]
+            stream = default_audio_stream(container)
             if stream.duration is not None and stream.time_base is not None:
                 seconds = float(stream.duration * stream.time_base)
             elif container.duration is not None:
@@ -30144,10 +30144,12 @@ def _av_expected_samples(container, sample_rate: int, ceiling: int) -> int:
     """The container duration is only a hint for the first allocation, clamped to the ceiling."""
     import av
 
+    from core.inference.audio_inputs import default_audio_stream
+
     micros = getattr(container, "duration", None) or 0
     seconds = float(micros) / float(av.time_base) if micros > 0 else 0.0
     if seconds <= 0.0:
-        stream = container.streams.audio[0]
+        stream = default_audio_stream(container)
         if stream.duration and stream.time_base:
             seconds = float(stream.duration * stream.time_base)
     if not (seconds > 0.0):
@@ -30179,6 +30181,8 @@ def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
     import av
     import numpy as np
 
+    from core.inference.audio_inputs import default_audio_stream
+
     # Write blocks into one buffer: collecting then joining kept two copies resident.
     joined = None
     sample_rate = 0
@@ -30204,7 +30208,7 @@ def _decode_audio_mono_with_av(raw: bytes) -> "tuple[np.ndarray, int]":
     with _av_open(av, io.BytesIO(raw), options = NO_PROTOCOLS) as container:
         if not container.streams.audio:
             raise ValueError("audio container has no audio stream")
-        for frame in container.decode(audio = 0):
+        for frame in container.decode(default_audio_stream(container)):
             if resampler is None:
                 sample_rate = int(frame.sample_rate or 0)
                 if sample_rate <= 0:

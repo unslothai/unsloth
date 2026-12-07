@@ -1220,6 +1220,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             "Speech-to-text needs the PyAV package to decode audio. "
             "Run `unsloth studio update` to install it."
         ) from exc
+    from core.inference.audio_inputs import default_audio_stream
 
     max_samples = _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
     sample_count = 0
@@ -1247,7 +1248,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             if not container.streams.audio:
                 raise SttAudioDecodeError("Could not decode the audio.")
             try:
-                for packet in container.demux(audio = 0):
+                for packet in container.demux(default_audio_stream(container)):
                     if cancel_event is not None and cancel_event.is_set():
                         raise SttTranscriptionCancelledError("Transcription cancelled.")
                     try:
