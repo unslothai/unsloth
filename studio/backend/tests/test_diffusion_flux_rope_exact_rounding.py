@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The FLUX.2 RoPE kernel (also FLUX.3's eager RoPE and the ROCm fused path) rounds every product and sum on its own
-with inline ``mul.rn`` / ``add.rn`` PTX on NVIDIA, and keeps the plain float32 ops on ROCm and under the interpreter.
-
-``enable_fp_fusion=False`` alone is not enough: Triton 3.5 / 3.6 emit packed ``mul.rn.f32x2`` / ``add.rn.f32x2`` for
-sm_100+, and their ptxas contracts those into FFMA on sm_120 for fp16 / bf16 cos and sin, which rounds once where
-stock rounds twice."""
+"""FLUX.2 RoPE kernel (also FLUX.3 eager and ROCm fused): inline ``mul.rn`` / ``add.rn`` on NVIDIA, plain ops on
+ROCm and the interpreter. Why: see the comment above ``_mul_rn``."""
 
 from __future__ import annotations
 
@@ -128,9 +124,6 @@ def test_flux3_and_rocm_fused_reuse_the_gated_kernel():
     from core.inference import diffusion_rocm_fused as rf
     for fn in (f3._kernel, rf._rope_kernel):
         assert "from .diffusion_flux2_rope import _kernel" in inspect.getsource(fn)
-
-
-# ---- SASS: compile on CPU for Blackwell with Triton's bundled ptxas, no GPU needed ----
 
 
 def _triton_sass_tools():
