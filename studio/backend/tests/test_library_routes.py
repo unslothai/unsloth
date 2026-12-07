@@ -2735,6 +2735,12 @@ def test_a_failed_linux_reveal_answers_with_an_error(client, monkeypatch, tmp_pa
         (r"D:\Studio\x", r"C:\Studio", False),
         (r"C:\Studio", r"C:\Studio", False),
         ("C:\\x", "C:\\", True),
+        (r"\\server\share\Studio", r"\\server\share", True),
+        (r"\\?\UNC\server\share\x", r"\\server\share", True),
+        (r"\\server\share\x", r"\\SERVER\Share\\", True),
+        (r"\\server\share", r"\\server\share", False),
+        (r"\\server\other\x", r"\\server\share", False),
+        (r"\\server\share2\x", r"\\server\share", False),
     ],
 )
 def test_containment_ignores_the_windows_long_path_prefix(path, root, inside):
@@ -2742,6 +2748,16 @@ def test_containment_ignores_the_windows_long_path_prefix(path, root, inside):
 
     from utils.paths.path_utils import is_path_within
     assert is_path_within(path, root, pathmod = ntpath) is inside
+
+
+def test_a_bare_unc_share_is_its_own_root():
+    import ntpath
+
+    from utils.paths.path_utils import is_path_within, same_path
+    # Without a trailing separator commonpath took the share for a relative path and raised.
+    assert same_path(r"\\server\share", "\\\\server\\share\\", pathmod = ntpath)
+    assert is_path_within(r"\\server\share", r"\\server\share", allow_root = True, pathmod = ntpath)
+    assert is_path_within(r"\\server\share\Studio", r"\\server\share", pathmod = ntpath)
 
 
 @pytest.mark.parametrize(
