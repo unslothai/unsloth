@@ -7,7 +7,6 @@ Decoration only, so every path that cannot measure answers None instead of raisi
 """
 
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -239,125 +238,17 @@ _VULKAN_LOAD = [
 ]
 
 
-def _types(discrete = (), integrated = ()):
-    from core.inference.llama_cpp import _VulkanCardTypes
-
-    return _VulkanCardTypes(frozenset(discrete), frozenset(integrated))
-
-
-def test_vulkan_buffers_size_the_model_on_its_card():
+def test_vulkan_buffers_are_read_per_ordinal_once_per_healthy_process():
     backend = _backend(_Alive())
-    backend._vulkan_child_card_types = _types(discrete = {0, 1})
-    backend._stdout_lines = list(_VULKAN_LOAD)
-    assert backend.vulkan_gpu_footprint_gb() == {1: (1407.73 + 24 + 30 + 91.18) / 1024}
-    assert backend.resident_memory_mib() == 1553
-    # The planner's CUDA readings are untouched: Vulkan has no physical-id map there.
-    assert backend.gpu_footprint_gb() is None
-    assert backend.reclaimable_gpu_memory_gb() is None
-
-
-def test_vulkan_buffers_count_only_on_cards_known_to_be_discrete():
-    backend = _backend(_Alive())
-    backend._stdout_lines = list(_VULKAN_LOAD)
-    # Not a Vulkan launch (or a CUDA + Vulkan build, which the CUDA scan owns).
-    assert backend.vulkan_gpu_footprint_gb() is None
-    # An iGPU's buffers are host RAM: typed, but not VRAM.
-    backend._vulkan_child_card_types = _types(discrete = {0}, integrated = {1})
-    assert backend.vulkan_gpu_footprint_gb() is None
-    # A device the probe could not type (a failed or older probe): no sizes at all.
-    backend._vulkan_footprint_cache = None
-    backend._vulkan_child_card_types = _types()
-    assert backend.vulkan_gpu_footprint_gb() is None
-
-
-def test_one_untyped_card_makes_the_whole_measurement_unknown(monkeypatch):
-    # 1 GiB on a typed discrete card, 8 GiB on one whose type lookup failed: 1 GiB is not the answer.
-    backend = _backend(_Alive())
-    backend._vulkan_child_card_types = _types(discrete = {0})
-    backend._stdout_lines = [
-        "load_tensors:      Vulkan0 model buffer size =  1024.00 MiB",
-        "load_tensors:      Vulkan1 model buffer size =  8192.00 MiB",
-    ]
-    assert backend.vulkan_gpu_footprint_gb() is None
-    monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: False))
-    fake = SimpleNamespace(memory_info = lambda: SimpleNamespace(rss = 2441 * 1024 * 1024))
-    loaded = SimpleNamespace(
-        is_loaded = True,
-        resident_memory_mib = backend.resident_memory_mib,
-        reclaimable_gpu_memory_gb = backend.reclaimable_gpu_memory_gb,
-        vulkan_gpu_footprint_gb = backend.vulkan_gpu_footprint_gb,
-    )
-    with patch("psutil.Process", return_value = fake):
-        status = _run_status(monkeypatch, loaded)
-    # Unknown pool, so every display path (Vulkan-only too) leaves the VRAM bar unsplit.
-    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (2441, None, None)
-    # Typed, the same log is complete: the iGPU's buffers are host RAM, not missing VRAM.
-    backend._vulkan_footprint_cache = None
-    backend._vulkan_child_card_types = _types(discrete = {0}, integrated = {1})
-    status = _run_status(monkeypatch, loaded)
-    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (1024, True, {0: 1024})
-
-
-_TYPED_ROWS = [
-    {"index": 0, "is_igpu": False, "type_known": True},
-    {"index": 1, "is_igpu": True, "type_known": True},
-    # is_igpu reads False when the type lookup failed: unknown, not discrete.
-    {"index": 2, "is_igpu": False, "type_known": False},
-]
-
-
-def test_card_types_need_a_read_device_type():
-    from core.inference import llama_cpp
-
-    with llama_cpp._load_probe_memo_scope():
-        llama_cpp._load_probe_memo_put("vulkan", "/bin/llama-server", _TYPED_ROWS)
-        assert LlamaCppBackend._vulkan_card_types("/bin/llama-server") == _types({0}, {1})
-        # No probe of this binary in this load: nothing is typed.
-        assert LlamaCppBackend._vulkan_card_types("/other/llama-server") == _types()
-    # Nor outside a load: an earlier load's enumeration may no longer hold.
-    assert LlamaCppBackend._vulkan_card_types("/bin/llama-server") == _types()
-
-
-def test_a_failed_probe_in_this_load_classifies_nothing(monkeypatch, tmp_path):
-    from core.inference import llama_cpp
-
-    binary = str(tmp_path / "llama-server")
-    with llama_cpp._load_probe_memo_scope():
-        llama_cpp._load_probe_memo_put("vulkan", binary, _TYPED_ROWS)
-        assert LlamaCppBackend._vulkan_card_types(binary) == _types({0}, {1})
-        # The same binary probed again and failing (here: its Vulkan lib is gone) returns no rows.
-        monkeypatch.setattr(llama_cpp, "_lib_dir_has_ggml_backend", lambda *_a: False)
-        assert LlamaCppBackend._run_vulkan_probe(binary) == []
-        assert LlamaCppBackend._vulkan_card_types(binary) == _types()
-
-
-def test_every_spawn_records_the_vulkan_cards(monkeypatch, tmp_path):
-    from core.inference import llama_cpp
-
-    backend = _backend()
-    monkeypatch.setattr(llama_cpp, "studio_root", lambda: tmp_path)
-    monkeypatch.setattr(backend, "_kill_process", lambda **_kw: None)
-    # Stops right before Popen, after the launch records are written.
-    monkeypatch.setattr(backend, "_spawn_is_stale", lambda: True)
-    assert not backend._start_llama_process(
-        ["llama-server"], {}, child_gpu_physical_ids = None, vulkan_card_types = _types({0})
-    )
-    assert backend._vulkan_child_card_types == _types({0})
-    # The text-only retry, which spawns through this helper, hands over the load's cards.
-    src = Path(llama_cpp.__file__).read_text()
-    retry = src[src.index("if not self._start_llama_process(") :][:400]
-    assert "vulkan_card_types = _vulkan_card_types" in retry
-
-
-def test_vulkan_scan_runs_once_per_healthy_process():
-    backend = _backend(_Alive())
-    backend._vulkan_child_card_types = _types({1})
     backend._healthy = True
     _CountingLines.copies = 0
     backend._stdout_lines = _CountingLines(_VULKAN_LOAD)
-    for _ in range(5):
-        assert backend.vulkan_gpu_footprint_gb()
+    for _ in range(3):
+        assert backend.vulkan_gpu_footprint_gb() == {1: (1407.73 + 24 + 30 + 91.18) / 1024}
     assert _CountingLines.copies == 1
+    # The planner's CUDA readings are untouched.
+    assert backend.gpu_footprint_gb() is None
+    assert backend.reclaimable_gpu_memory_gb() is None
 
 
 def test_unreadable_child_is_none_not_an_error():
@@ -467,22 +358,19 @@ def test_status_says_whether_the_size_is_gpu_buffers_or_unknown(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: True))
     status = _run_status(monkeypatch, on_cpu)
     assert (status.resident_mib, status.resident_on_gpu) == (3072, False)
-    # A GPU build with no parsed buffers says nothing about which pool holds the model.
+    # A GPU build with no parsed buffers (Vulkan, SYCL) says nothing about which pool holds the model.
     monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: False))
     status = _run_status(monkeypatch, on_cpu)
     assert (status.resident_mib, status.resident_on_gpu) == (3072, None)
-    # A Vulkan build's device buffers do: they sit on a discrete card.
+    # Vulkan buffers go out per card for the Live monitor; the pool itself stays unknown here.
     on_vulkan = SimpleNamespace(
         is_loaded = True,
-        resident_memory_mib = lambda: 1553,
+        resident_memory_mib = lambda: 2441,
         reclaimable_gpu_memory_gb = lambda: None,
-        vulkan_gpu_footprint_gb = lambda: {1: 1.52},
+        vulkan_gpu_footprint_gb = lambda: {1: 1.79},
     )
     status = _run_status(monkeypatch, on_vulkan)
-    assert (status.resident_mib, status.resident_on_gpu) == (1553, True)
-    # Per Vulkan ordinal, so the monitor bills only the displayed cards among them.
-    assert status.resident_vulkan_mib == {1: 1556}
-    assert _run_status(monkeypatch, on_gpu).resident_vulkan_mib is None
+    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (2441, None, {1: 1833})
 
 
 def test_an_unknown_size_says_nothing_about_its_pool(monkeypatch):

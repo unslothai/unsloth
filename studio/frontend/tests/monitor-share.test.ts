@@ -143,7 +143,7 @@ test("a model size ahead of the memory sample is scaled into the measured share"
 const chat = (sizes?: Record<string, number>, residentMib?: number) => ({
   id: "chat:gguf", name: "a/Chat-GGUF", source: "chat",
   residentMib: residentMib ?? Object.values(sizes ?? {}).reduce((a, b) => a + b, 0),
-  ...(sizes ? { residentOnGpu: true, residentVulkanMib: sizes } : {}),
+  ...(sizes ? { residentVulkanMib: sizes } : {}),
 });
 const vramSplit = (entries: Parameters<typeof poolSplit>[0]["entries"], cards: ReturnType<typeof displayedInferenceCards>, vramUsedGb: number) =>
   poolSplit({

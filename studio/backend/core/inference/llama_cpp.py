@@ -1084,14 +1084,7 @@ _GPU_BUFFER_RE = re.compile(
     r"([0-9]+(?:\.[0-9]+)?)\s+MiB\b",
     re.IGNORECASE,
 )
-class _VulkanCardTypes(NamedTuple):
-    """Vulkan ordinals a probe typed: discrete cards, and integrated GPUs (whose memory is host RAM)."""
-
-    discrete: frozenset
-    integrated: frozenset
-
-
-# Vulkan<i> is the ordinal --device Vulkan<i> selects, kept as is under a pin; Vulkan_Host is host RAM.
+# Vulkan<i> is the ordinal --device Vulkan<i> selects, kept under a pin; Vulkan_Host is host RAM.
 _VULKAN_BUFFER_RE = re.compile(
     r"\bVulkan(\d+)\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
@@ -9574,10 +9567,6 @@ def _load_probe_memo_get(kind, binary):
 
 
 def _load_probe_memo_put(kind, binary, rows) -> None:
-    # Every Vulkan probe of the load, armed or not, empty included: the launch classifies its cards here.
-    scoped = getattr(_LOAD_PROBE_STATE, "vulkan_rows", None) if kind == "vulkan" else None
-    if scoped is not None:
-        scoped[binary] = list(rows)
     if not _load_probe_memo_armed():
         return
     store = getattr(_LOAD_PROBE_STATE, "rows", None)
@@ -9614,12 +9603,10 @@ def _load_probe_memo_scope():
         getattr(_LOAD_PROBE_STATE, "metal_transient", None),
         getattr(_LOAD_PROBE_STATE, "logged", None),
         getattr(_LOAD_PROBE_STATE, "companion_listings", None),
-        getattr(_LOAD_PROBE_STATE, "vulkan_rows", None),
     )
     _LOAD_PROBE_STATE.metal_transient = {}
     _LOAD_PROBE_STATE.logged = set()
     _LOAD_PROBE_STATE.companion_listings = {}
-    _LOAD_PROBE_STATE.vulkan_rows = {}
     try:
         yield
     finally:
@@ -9629,7 +9616,6 @@ def _load_probe_memo_scope():
             _LOAD_PROBE_STATE.metal_transient,
             _LOAD_PROBE_STATE.logged,
             _LOAD_PROBE_STATE.companion_listings,
-            _LOAD_PROBE_STATE.vulkan_rows,
         ) = prev
 
 
@@ -10520,7 +10506,7 @@ class LlamaCppBackend:
         if process is None or process.poll() is not None:
             return None
         try:
-            gpu = self.gpu_footprint_gb() or self.vulkan_gpu_footprint_gb()
+            gpu = self.gpu_footprint_gb()
             if gpu:
                 return int(round(sum(gpu.values()) * 1024))
             import psutil
@@ -10561,29 +10547,22 @@ class LlamaCppBackend:
         return dict(picked) if picked else None
 
     def vulkan_gpu_footprint_gb(self) -> Optional[dict[int, float]]:
-        """Every buffer a Vulkan llama-server allocated on a discrete card, by Vulkan ordinal, from
-        the startup log; an iGPU's buffers are host RAM and are left out. None off Vulkan, and None
-        when any buffer sits on a card this load's probe could not type: the sizes would be partial,
-        so the caller reports an unknown placement instead."""
+        """Every device buffer a Vulkan llama-server logged, by Vulkan ordinal (the index of
+        /api/system's inference_gpu devices); None without a live child or Vulkan buffers. Which
+        of those cards the Live monitor displays is /api/system's call (is_displayed_gpu)."""
         process = self._process
-        types = getattr(self, "_vulkan_child_card_types", None)
-        if types is None or process is None or process.poll() is not None:
+        if process is None or process.poll() is not None:
             return None
         cached = getattr(self, "_vulkan_footprint_cache", None)
         if cached is not None and cached[0] is process:
-            total = cached[1]
-        else:
-            healthy = bool(getattr(self, "_healthy", False))
-            _model, total = self._scan_gpu_buffers(None, _VULKAN_BUFFER_RE)
-            total = dict(total or {})
-            if self._process is not process or process.poll() is not None:
-                return None
-            if healthy:
-                self._vulkan_footprint_cache = (process, total)
-        if any(idx not in types.discrete and idx not in types.integrated for idx in total):
+            return dict(cached[1]) or None
+        healthy = bool(getattr(self, "_healthy", False))
+        _model, total = self._scan_gpu_buffers(None, _VULKAN_BUFFER_RE)
+        if self._process is not process or process.poll() is not None:
             return None
-        picked = {idx: gb for idx, gb in total.items() if idx in types.discrete}
-        return picked or None
+        if healthy:
+            self._vulkan_footprint_cache = (process, dict(total or {}))
+        return dict(total) if total else None
 
     def _scan_gpu_buffers(
         self,
@@ -17880,18 +17859,6 @@ class LlamaCppBackend:
         _load_probe_memo_put("vulkan_outcome", binary, _outcome)
         _load_probe_memo_put("vulkan", binary, rows)
         return rows
-
-    @staticmethod
-    def _vulkan_card_types(binary: Optional[str]) -> _VulkanCardTypes:
-        """Vulkan ordinals this load's latest probe of ``binary`` typed as discrete or integrated.
-        An unread device type (an older probe, a failed registry lookup) is in neither, and a failed
-        or absent probe in this load types nothing: an earlier load's enumeration may no longer hold."""
-        rows = (getattr(_LOAD_PROBE_STATE, "vulkan_rows", None) or {}).get(binary) or ()
-        typed = [row for row in rows if row.get("type_known")]
-        return _VulkanCardTypes(
-            discrete = frozenset(int(row["index"]) for row in typed if not row.get("is_igpu")),
-            integrated = frozenset(int(row["index"]) for row in typed if row.get("is_igpu")),
-        )
 
     @staticmethod
     def _vulkan_probe_outcome(binary: Optional[str] = None) -> str:
@@ -28568,19 +28535,12 @@ class LlamaCppBackend:
         return out
 
     def _start_llama_process(
-        self,
-        cmd: list[str],
-        env: dict,
-        *,
-        child_gpu_physical_ids: Optional[tuple[int, ...]],
-        vulkan_card_types: Optional[_VulkanCardTypes] = None,
+        self, cmd: list[str], env: dict, *, child_gpu_physical_ids: Optional[tuple[int, ...]]
     ) -> bool:
-        """Returns False without spawning after teardown starts, so callers skip health wait.
-        ``vulkan_card_types``: the launch's typed Vulkan ordinals, None off Vulkan."""
+        """Returns False without spawning after teardown starts, so callers skip health wait."""
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
         self._kill_process()
         self._child_gpu_physical_ids = child_gpu_physical_ids
-        self._vulkan_child_card_types = vulkan_card_types
 
         self._stdout_lines = []
         # Tees llama-server output to a log file for post-mortems; the parent keeps only the last 50 lines.
@@ -38044,10 +38004,6 @@ class LlamaCppBackend:
 
                 # ROCm needs HIP_VISIBLE_DEVICES too. Zero-offload hides GPUs (a visible CUDA device costs ~0.5 GB reported free); user device pins keep control.
                 _child_gpu_physical_ids: Optional[tuple[int, ...]] = None
-                # Status sizes a Vulkan model from the buffers on these cards only.
-                _vulkan_card_types: Optional[_VulkanCardTypes] = (
-                    self._vulkan_card_types(binary) if is_vulkan_backend else None
-                )
                 # companion flags fitted to the child's mask, refitted by the arch-crash retry
                 _companion_fit_mask: Optional[list[int]] = None
                 _companion_added_device: Optional[list[str]] = None
@@ -38660,7 +38616,6 @@ class LlamaCppBackend:
                         # overwrite it (#5161); also reaps the crashed first attempt on retry.
                         self._kill_process()
                         self._child_gpu_physical_ids = _child_gpu_physical_ids
-                        self._vulkan_child_card_types = _vulkan_card_types
 
                         self._stdout_lines = []
                         # Tee llama-server output to a dedicated log file so a
@@ -40901,7 +40856,6 @@ class LlamaCppBackend:
                                 cmd,
                                 env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
-                                vulkan_card_types = _vulkan_card_types,
                             ):
                                 # Repriced here: a failed text-only retry can replay the vision argv on CPU, loading the projector.
                                 _cleanup_cancelled_load("App shut down during the text-only retry")
@@ -42527,7 +42481,6 @@ class LlamaCppBackend:
         # _process may be a test stand-in lacking terminate(); skip signalling, fall through to finally.
         self._diffusion_requested_ngl = None
         self._child_gpu_physical_ids = None
-        self._vulkan_child_card_types = None
         if self._process is None:
             self._planned_vram_mib = {}
             return

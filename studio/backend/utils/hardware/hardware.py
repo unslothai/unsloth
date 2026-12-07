@@ -7758,8 +7758,6 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
         if used_mib is not None and total_mib > 0
         else None,
         "shared_memory": shared_memory,
-        # Read by mark_displayed_vulkan_devices; an older probe has none.
-        **({"pci_id": row["pci_id"]} if row.get("pci_id") else {}),
     }
 
 
@@ -7768,70 +7766,25 @@ def mark_displayed_vulkan_devices(
 ) -> None:
     """Sets ``is_displayed_gpu`` on each Vulkan device of a separate inference inventory: True when it
     is proven to be one of ``gpu_info``'s cards reached through another API (CUDA or ROCm torch
-    beside a Vulkan llama.cpp), False when proven not to be, None otherwise. Only real identifiers
-    count as proof: the PCI bus id on NVIDIA when every displayed card has one, else the card name
-    with the driver tag dropped. A name proves a match only when it names no more Vulkan cards than
-    displayed ones, counting every unidentified Vulkan card as possibly one of them, and
-    GGML_VK_VISIBLE_DEVICES does not mask the Vulkan list (a masked list may hold another physical
-    card of that model); and a mismatch only when every displayed card it could be has a real name. The probe's ``Vulkan<i>`` fallback is a label, not a name. An iGPU's shared
-    memory is never a displayed card."""
-    displayed = [d for d in gpu_info.get("devices") or [] if not d.get("shared_memory")]
-    vulkan = inference_info.get("devices") or []
-    for dev in vulkan:
+    beside a Vulkan llama.cpp), False when proven not to be, None otherwise. The proof is the card
+    name with the driver tag dropped, and only when every card on both sides has a real name (the
+    probe's ``Vulkan<i>`` fallback is a label). A name matches when it names no more Vulkan cards
+    than displayed ones and GGML_VK_VISIBLE_DEVICES does not mask the Vulkan list, which could hold
+    another physical card of that model. An iGPU's shared memory is never a displayed card."""
+    displayed = [_real_card_name(d) for d in gpu_info.get("devices") or [] if not d.get("shared_memory")]
+    candidates = [d for d in inference_info.get("devices") or [] if not d.get("shared_memory")]
+    for dev in inference_info.get("devices") or []:
         dev["is_displayed_gpu"] = False if dev.get("shared_memory") or not displayed else None
-    if not displayed:
+    names = [_real_card_name(d) for d in candidates]
+    if not displayed or not all(displayed) or not all(names):
         return
-
-    from . import nvidia
-
-    # Displayed card index -> PCI bus id, by id only when every displayed card has one, else a card
-    # nvidia-smi missed would read as absent.
-    displayed_bus: dict = {}
-    if gpu_info.get("backend") == "cuda" and any(dev.get("pci_id") for dev in vulkan):
-        bus_ids = nvidia.get_pci_bus_ids()
-        displayed_bus = {
-            d["index"]: bus_ids[d["index"]]
-            for d in displayed
-            if d.get("index_kind", "physical") == "physical" and d.get("index") in bus_ids
-        }
-        if len(displayed_bus) != len(displayed):
-            displayed_bus = {}
-    matched_bus: set = set()
-    by_name: dict = {}
-    # Vulkan cards with no identifier: any of them may be the displayed card a name points at.
-    unidentified = 0
-    for dev in vulkan:
-        if dev.get("shared_memory"):
-            continue
-        key = nvidia._normalize_bus_id(dev.get("pci_id") or "") if displayed_bus else None
-        if key is not None:
-            dev["is_displayed_gpu"] = key in displayed_bus.values()
-            if dev["is_displayed_gpu"]:
-                matched_bus.add(key)
-            continue
-        name = _real_card_name(dev)
-        if name:
-            by_name.setdefault(name, []).append(dev)
-        else:
-            unidentified += 1
-    # A displayed card the bus id already paired is not left for a name to claim again.
-    unpaired = [d for d in displayed if displayed_bus.get(d.get("index")) not in matched_bus]
-    displayed_names: dict = {}
-    for d in unpaired:
-        name = _real_card_name(d)
-        if name:
-            displayed_names[name] = displayed_names.get(name, 0) + 1
-    every_named = len(displayed_names) > 0 and sum(displayed_names.values()) == len(unpaired)
-    vulkan_masked = bool(str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip())
-    for name, devs in by_name.items():
-        count = displayed_names.get(name, 0)
+    masked = bool(str(os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip())
+    for dev, name in zip(candidates, names):
+        count = displayed.count(name)
         if count == 0:
-            if every_named or not unpaired:
-                for dev in devs:
-                    dev["is_displayed_gpu"] = False
-        elif len(devs) + unidentified <= count and not vulkan_masked:
-            for dev in devs:
-                dev["is_displayed_gpu"] = True
+            dev["is_displayed_gpu"] = False
+        elif names.count(name) <= count and not masked:
+            dev["is_displayed_gpu"] = True
 
 
 def _real_card_name(device: Dict[str, Any]) -> str:

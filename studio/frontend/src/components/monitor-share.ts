@@ -79,7 +79,7 @@ type ShareEntry = {
   source?: string;
   residentMib?: number;
   residentOnGpu?: boolean;
-  /** A Vulkan llama.cpp's complete buffer sizes in MiB by Vulkan ordinal. */
+  /** A Vulkan llama.cpp's buffer sizes in MiB by Vulkan ordinal. */
   residentVulkanMib?: Readonly<Record<string, number>>;
 };
 
@@ -107,12 +107,14 @@ export function modelShares(
   inferenceCards: InferenceCards | null = null,
 ): ModelShare[] {
   // An untellable placement adds nothing here; poolSplit then leaves the VRAM bar unsplit.
-  const mibOf = (entry: ShareEntry) =>
-    gpuOnly && inferenceCards && entry.source === "chat"
-      ? (displayedVulkanMib(entry, inferenceCards) ?? 0)
-      : (entry.residentMib ?? 0);
+  const mibOf = (entry: ShareEntry) => {
+    if (!gpuOnly) return entry.residentMib ?? 0;
+    if (entry.residentOnGpu === false) return 0;
+    if (inferenceCards && entry.source === "chat") return displayedVulkanMib(entry, inferenceCards) ?? 0;
+    return entry.residentOnGpu === true ? (entry.residentMib ?? 0) : 0;
+  };
   return entries
-    .filter((entry) => mibOf(entry) > 0 && (!gpuOnly || entry.residentOnGpu === true))
+    .filter((entry) => mibOf(entry) > 0)
     .map((entry) => ({
       id: entry.id,
       name: entry.label || entry.name.split("/").pop() || entry.name,

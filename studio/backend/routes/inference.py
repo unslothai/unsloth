@@ -25250,7 +25250,7 @@ async def get_status(current_subject: str, model: Optional[str] = None):
 def _llama_resident() -> "tuple[Optional[int], Optional[bool], Optional[dict[int, int]]]":
     """The routed slot's llama-server footprint, and whether it is model buffers on the GPUs /api/system
     reports: True (parsed buffers), False (a CPU-only build's RSS), None (unknown); and a Vulkan
-    build's complete buffer sizes by Vulkan ordinal, so the monitor bills only the cards it displays."""
+    build's buffers by Vulkan ordinal, which the Live monitor bills per displayed card."""
     try:
         llama = get_llama_cpp_backend()
         if not getattr(llama, "is_loaded", False):
@@ -25258,18 +25258,17 @@ def _llama_resident() -> "tuple[Optional[int], Optional[bool], Optional[dict[int
         mib = llama.resident_memory_mib()
         if mib is None:
             return None, None, None
+        vulkan = getattr(llama, "vulkan_gpu_footprint_gb", None)
+        by_ordinal = vulkan() if callable(vulkan) else None
+        sizes = {int(i): int(round(gb * 1024)) for i, gb in by_ordinal.items()} if by_ordinal else None
         # resident_memory_mib() reports these buffers when there are any, else falls back to RSS.
         buffers = getattr(llama, "reclaimable_gpu_memory_gb", None)
         if callable(buffers) and buffers():
-            return mib, True, None
-        vulkan = getattr(llama, "vulkan_gpu_footprint_gb", None)
-        by_ordinal = vulkan() if callable(vulkan) else None
-        if by_ordinal:
-            return mib, True, {int(idx): int(round(gb * 1024)) for idx, gb in by_ordinal.items()}
+            return mib, True, sizes
         from core.inference.llama_cpp import LlamaCppBackend as _Llama
 
-        # No parsed buffers proves nothing (an unparsed backend); only a CPU-only build is a CPU run.
-        return mib, (False if _Llama._backend_lacks_gpu_lib() else None), None
+        # No parsed buffers proves nothing (Vulkan, SYCL); only a CPU-only build is a CPU run.
+        return mib, (False if _Llama._backend_lacks_gpu_lib() else None), sizes
     except Exception:  # noqa: BLE001 - optional decoration on a status read
         return None, None, None
 
