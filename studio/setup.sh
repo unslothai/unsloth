@@ -2943,7 +2943,7 @@ _setup_find_installed_uv() {
         _sfu_ver_file=$(mktemp 2>/dev/null) || _sfu_ver_file=""
     fi
     for _sfu_dir in "${UV_INSTALL_DIR:-}" "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}" \
-        "${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}" "${HOME:+$HOME/.local/bin}"; do
+        "${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}" "${HOME:+$HOME/.local/bin}" "${STUDIO_HOME:+$STUDIO_HOME/uv}"; do
         [ -n "$_sfu_dir" ] || continue
         # Once per directory, so a hanging candidate costs the ceiling once.
         case "$_sfu_seen" in *"|$_sfu_dir|"*) continue ;; esac

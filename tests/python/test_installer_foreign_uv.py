@@ -431,6 +431,11 @@ echo "unmanaged=${{UV_UNMANAGED_INSTALL:-}}"
     )
     assert (found["foreign"], found["unmanaged"]) == (str(other), "")
 
+    # A later run reuses the pinned uv the first one put beside Studio.
+    _astral_uv(studio / "uv")
+    found = _run("bash", script, {"HOME": str(tmp_path), "PATH": BASE_PATH})
+    assert found == {"found": f"{studio}/uv", "foreign": str(other), "unmanaged": f"{studio}/uv"}
+
 
 def _setup_final_guard(
     path: str,
