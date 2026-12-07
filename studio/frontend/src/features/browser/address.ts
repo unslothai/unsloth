@@ -74,6 +74,7 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
+/** A hostname never earns a grant through DNS: IP literals only. */
 export function isPrivateLanUrl(url: string): boolean {
   try {
     const { hostname, protocol, username, password } = new URL(url);
