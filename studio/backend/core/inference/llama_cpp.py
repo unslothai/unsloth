@@ -4966,6 +4966,8 @@ _QWEN4_RESIDENT_MIN_CTX = 65536
 _QWEN4_SPILL_CTX_GAIN = 2.0
 _QWEN4_SPILL_CTX_CAP = 65536
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
+# Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
+_QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
 # f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
 _QWEN4_KV_F16_ENOUGH_CTX = 131072
 # unslothai/llama.cpp#501 (first shipped in b13029-mix-3d14997): CUDA sparse FA decode over a q8_0 KV
@@ -8772,12 +8774,13 @@ def _moe_cache_share_admits(
     )
 
 
-def _spill_mtp_below_floor(resident_share: Optional[float]) -> bool:
-    floor = (
-        _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
-        if _moe_switch(_QWEN4_CTX_POLICY_ENV) != "off"
-        else _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
-    )
+def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
+    if _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off":
+        floor = _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    elif cached:
+        floor = _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE
+    else:
+        floor = _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
     return resident_share is not None and resident_share < floor
 
 
@@ -34057,10 +34060,11 @@ class LlamaCppBackend:
                                 if ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES, default = 0)
                                 else _MOE_SPILL_CACHE_MIN_KEPT
                             )
+                            # Only the cache's raise lands here, so the cached floor prices it.
                             return after >= kept * _share_before and not (
                                 _mtp_will_engage
-                                and _spill_mtp_below_floor(after)
-                                and not _spill_mtp_below_floor(_share_before)
+                                and _spill_mtp_below_floor(after, cached = True)
+                                and not _spill_mtp_below_floor(_share_before, cached = True)
                             )
 
                         _cache_serves_raise = bool(
@@ -36466,7 +36470,13 @@ class LlamaCppBackend:
                     _spec_canon == "auto"
                     and spec_draft_n_max is None
                     and _extra_args_spec_draft_n_max(extra_args) is None
-                    and _spill_mtp_below_floor(_spill_mtp_share)
+                    and _spill_mtp_below_floor(
+                        _spill_mtp_share,
+                        # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
+                        cached = bool(
+                            _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
+                        ),
+                    )
                 )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
                     _regrowth_mib = self._inkling2_fit_regrowth_mib(
