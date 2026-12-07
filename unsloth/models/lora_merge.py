@@ -18,6 +18,7 @@ import torch.nn as nn
 __all__ = ["patch_peft_lora_merge"]
 
 _FP8_MERGE_STATE = "_unsloth_fp8_merge_state"
+_FP8_MERGED = "_unsloth_fp8_merged"
 _FINAL_MERGE = contextvars.ContextVar("_unsloth_final_lora_merge", default = None)
 _MODEL_DTYPE = contextvars.ContextVar("_unsloth_lora_merge_dtype", default = None)
 _HALF = (torch.float16, torch.bfloat16)
@@ -202,6 +203,10 @@ def patch_peft_lora_merge() -> bool:
             base.bias.data = base.bias.data.to(bias_dtype)
         if densified and not self.merged_adapters:
             _restore_fp8(base)
+        elif densified and names is not None:
+            # Final merge: free the FP8 codes now rather than holding every layer's until unload ends.
+            base.__dict__.pop(_FP8_MERGE_STATE, None)
+            base.__dict__[_FP8_MERGED] = True
         return out
 
     @functools.wraps(original_unmerge)
@@ -228,7 +233,8 @@ def patch_peft_lora_merge() -> bool:
                 _FINAL_MERGE.reset(token)
         dense = []
         for name, module in model.named_modules():
-            if module.__dict__.pop(_FP8_MERGE_STATE, None) is not None:
+            stashed = module.__dict__.pop(_FP8_MERGE_STATE, None)
+            if module.__dict__.pop(_FP8_MERGED, False) or stashed is not None:
                 dense.append(name)
         _mark_dense_in_quant_config(model, dense)
         return model

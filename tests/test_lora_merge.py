@@ -233,3 +233,20 @@ def test_fp8_merge_follows_model_dtype_and_marks_dense_layers():
         "q_proj",
         "o_proj",
     ]
+
+
+def test_final_merge_frees_fp8_codes_per_layer(monkeypatch):
+    model = _peft((128, 128), False)
+    tiny = model.base_model.model
+    seen = []
+    original = LM._densify_fp8
+
+    def spy(base, *args):
+        # By the time the next layer densifies, earlier ones hold no FP8 codes.
+        seen.append(sum(LM._FP8_MERGE_STATE in m.__dict__ for m in tiny.modules()))
+        return original(base, *args)
+
+    monkeypatch.setattr(LM, "_densify_fp8", spy)
+    merged = model.merge_and_unload()
+    assert seen == [0, 0]
+    assert not any(LM._FP8_MERGED in m.__dict__ for m in merged.modules())
