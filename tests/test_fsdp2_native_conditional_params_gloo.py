@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A trainable submodule that runs on some ranks only (a modality adapter, a gated branch) and is not
-named `experts.N`: ranks must still agree on the reduce-scatter, with grads equal to one process, and a
-module no rank ran keeps grad None."""
+"""A trainable submodule some ranks skip, not named `experts.N`: ranks must still agree on the reduce-scatter."""
 
 import multiprocessing
 import os
@@ -24,7 +22,6 @@ from test_fsdp2_native_units import _build, _load_native  # noqa: E402
 
 REPO = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 MICRO = 2
-# Per rank, per micro-batch: does it carry the "modality" that runs the adapter.
 USES = {0: (True, False), 1: (False, False)}
 
 
@@ -32,7 +29,7 @@ class _Adapter(torch.nn.Module):
     def __init__(self, hidden):
         super().__init__()
         self.adapter_proj = torch.nn.Linear(hidden, hidden, bias = False)
-        self.unused_proj = torch.nn.Linear(hidden, hidden, bias = False)  # no rank ever runs it
+        self.unused_proj = torch.nn.Linear(hidden, hidden, bias = False)
         self.active = False
 
     def run(self, h):

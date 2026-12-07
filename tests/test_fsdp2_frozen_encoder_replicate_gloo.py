@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2, sharded layout, frozen vision tower and projector (LoRA on the language model only) of a
-tiny random Llava whose image family has no dummy input: rank 0 trains on an image batch, rank 1 on text
-only. The frozen encoder is replicated instead of sharded, so the mixed micro-batch neither raises nor
-hangs, and the grads equal the unsharded model's. UNSLOTH_FSDP2_REPLICATE_FROZEN_ENCODERS=0 keeps the
-old refusal; an image family with a dummy keeps its tower sharded (no extra memory)."""
-
 import datetime
 import json
 import os
@@ -39,7 +33,7 @@ def _worker(rank, world, port, mode, out):
     try:
         native, vision = T._load_native()
         if mode != "dummy":
-            vision._dummy_inputs = lambda mm, tower: None  # an image family with no dummy
+            vision._dummy_inputs = lambda mm, tower: None
         ref, model = T._build("frozen"), T._build("frozen")
         for m in (ref, model):
             for n, p in m.named_parameters():
@@ -132,5 +126,4 @@ def test_frozen_encoder_mixed_batch_sharded_layout(mode, tmp_path):
         assert r["ok"], r
         assert not r.get("missing"), r
         assert r["compared"] > 0 and r["worst"] < 1e-4, r
-        # Replicated only where no dummy exists; a dummy-capable tower stays sharded.
         assert r["tower_sharded"] == (mode == "dummy"), r

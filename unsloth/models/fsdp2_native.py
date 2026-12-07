@@ -1921,19 +1921,15 @@ def _patch_mixed_dtype_accumulation_guard():
     return True
 
 
-# A trainable param some ranks used in backward and others did not (unrouted ModuleList experts, a modality
-# adapter, a gated branch, a context parallel chunk without the tokens that reach it) makes the ranks pack
-# different reduce-scatter inputs: a collective mismatch or hang. Every rank zero-fills its unused params
-# before the reduce so the collectives match; one vote at the end of the backward then drops the grad of a
-# param no rank used (None, as in one process, so AdamW skips it). torch 2.14's
-# set_reduce_scatter_unused_params is not used: it keeps zero grads for params no rank used (AdamW then
-# moves them) and turns off the half precision reduce transport for the group.
+# Trainable params some ranks used in backward and others did not would hang the reduce-scatter (mismatched inputs).
+# So unused params are zero-filled on every rank; one vote then drops grads no rank used (None, as in one process).
+# Not torch 2.14's set_reduce_scatter_unused_params (zero grads, which AdamW moves; half-precision reduce off).
 FSDP2_UNUSED_ZERO_FILLS = [0]
 FSDP2_UNUSED_SKIPPED = [0]
 FSDP2_UNUSED_VOTES = [0]
 _UNUSED_FALSE = ("0", "false", "off", "no")
 _UNUSED_ORDER = [0]  # marking order of param groups: the same on every rank
-_UNUSED_PENDING = {}  # (group order, param index) -> [group, fsdp_param, used here, filled here, grad was None]
+_UNUSED_PENDING = {}
 
 
 def _env_off(*keys):
@@ -1941,7 +1937,7 @@ def _env_off(*keys):
 
 
 def _mark_expert_groups(model):
-    """Mark every FSDP2 param group holding a trainable param for the unused-param zero fill."""
+    """Mark every FSDP2 param group with a trainable param for the zero fill (not only experts, despite the name)."""
     if _env_off("UNSLOTH_FSDP2_ZERO_UNUSED", "UNSLOTH_FSDP2_ZERO_UNUSED_EXPERTS"):
         return 0
     marked = 0
@@ -1983,8 +1979,7 @@ def _vote_pgs(group):
 
 
 def _finish_unused_vote():
-    """After a reducing backward: drop the zero-filled grad of every param no data-parallel rank used (MAX
-    all-reduce over the reduce-scatter and, under HSDP, replicate groups). Keeps a grad accumulated before."""
+    """Drop the zero-filled grad of params no data-parallel rank used; a grad accumulated before backward stays."""
     if not _UNUSED_PENDING:
         return 0
     keys = sorted(_UNUSED_PENDING)
@@ -2716,10 +2711,7 @@ def _sync_trainable_from_first_rank(
 
 
 def _replicated_frozen_encoders(model, layout, config, pp_stage, device, dist):
-    """Sharded layout: the params of fully frozen encoders (vision / audio / video tower plus projector)
-    whose modality Unsloth has no dummy input for. Replicated (one encoder copy per rank) they issue no
-    collectives, so a micro-batch carrying that modality on some ranks only needs no refusal. The fit layout
-    already replicates every frozen weight. UNSLOTH_FSDP2_REPLICATE_FROZEN_ENCODERS=0 keeps them sharded."""
+    """Frozen encoders with no dummy input: replicated, they issue no collectives, so mixed micro-batches are safe."""
     from .fsdp2_perf import _env_tristate
 
     if (

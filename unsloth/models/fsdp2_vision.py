@@ -539,9 +539,7 @@ def _vision_modules(mm, tower):
 
 
 def frozen_encoders_without_dummy(model):
-    """Before sharding: the encoders (tower plus projectors) whose params are all frozen and whose modality
-    Unsloth has no dummy input for (audio, a separate video tower, an image family `_dummy_inputs` cannot
-    build). Inline encoders (Mllama) are left out: their image-only cross-attention layers sit in the LM."""
+    """Frozen encoders with no dummy input; inline encoders (Mllama) stay out: their cross-attention sits in the LM."""
     found = []
 
     def add(modules):
