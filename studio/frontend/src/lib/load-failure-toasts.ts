@@ -13,7 +13,6 @@ export function trackLoadFailureToast<T extends string | number>(id: T): T {
   return id;
 }
 
-// A model that loads makes earlier load failures stale.
 export function dismissLoadFailureToasts(): void {
   for (const id of shown) {
     toast.dismiss(id);
