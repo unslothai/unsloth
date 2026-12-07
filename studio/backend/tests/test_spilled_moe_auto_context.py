@@ -838,20 +838,53 @@ def test_a_refused_pin_keeps_the_expert_cache_on_a_mapped_load_ram_holds(
         assert not placement._has_moe_cache(cmd), cmd
 
 
-@pytest.mark.parametrize("gate", ["kill_switch", "rocm"])
+@pytest.mark.parametrize("gate", ["kill_switch", "rocm", "windows"])
 def test_the_mapped_expert_cache_stays_off_where_it_was_not_measured(
     tmp_path, _moe_cache_host, monkeypatch, gate
 ):
-    # The mapped cache was measured on CUDA only: UNSLOTH_MOE_CACHE_MMAP=off and a ROCm build
-    # keep the refused pin without the cache, as before.
+    # The mapped cache was measured on Linux CUDA only: UNSLOTH_MOE_CACHE_MMAP=off, a ROCm build
+    # and Windows (host lookups, garbled Qwen4 output in #22062) keep the refused pin without the cache.
     monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
     if gate == "kill_switch":
         monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "off")
-    else:
+    elif gate == "rocm":
         monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    else:
+        monkeypatch.setattr(lc, "_mapped_moe_cache_reads_on_device", lambda: False)
     _backend, cmd = _spilled_qwen4(tmp_path)
     assert _flag(cmd, "--load-mode") != "none", cmd
     assert not placement._has_moe_cache(cmd), cmd
+
+
+def test_windows_keeps_the_pinned_expert_cache_and_the_mapped_one_on_request(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    # Only the memory-mapped cache is left out on Windows: a load pinned for the cache keeps it,
+    # and UNSLOTH_MOE_CACHE_MMAP=on still adds it to a mapped load.
+    monkeypatch.setattr(lc, "_mapped_moe_cache_reads_on_device", lambda: False)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, fit_kwargs, growth_bytes, *, announce = True: growth_bytes <= 2 * GIB,
+    )
+    (tmp_path / "pinned").mkdir()
+    _backend, pinned = _spilled_qwen4(tmp_path / "pinned")
+    assert placement._has_moe_cache(pinned), pinned
+    assert _flag(pinned, "--load-mode") == "none", pinned
+
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: False)
+    monkeypatch.setenv(lc._MOE_CACHE_MMAP_ENV, "on")
+    (tmp_path / "mapped").mkdir()
+    _backend, mapped = _spilled_qwen4(tmp_path / "mapped")
+    assert _flag(mapped, "--load-mode") != "none", mapped
+    assert placement._has_moe_cache(mapped), mapped
+
+
+def test_the_mapped_expert_cache_reads_on_device_off_windows(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert lc._mapped_moe_cache_reads_on_device() is False
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert lc._mapped_moe_cache_reads_on_device() is True
 
 
 @pytest.mark.parametrize("spec_type", ["mtp", "mtp+ngram"])
