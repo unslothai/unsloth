@@ -3817,7 +3817,6 @@ _uv_probe_terminate() {
     unset _upt_grace
 }
 
-# $1 command, $2 flag (default --version), $3 file for its stdout (default /dev/null).
 _uv_probe_exec() {
     _upe_secs="${_UV_PROBE_SECONDS:-20}"
     if command -v timeout >/dev/null 2>&1 && timeout -k 1 5 true >/dev/null 2>&1; then
@@ -3866,15 +3865,13 @@ _uv_probe_exec() {
     return $_upe_rc
 }
 
-# A different program named uv (a cargo crate, #21474) can answer --version with "uv 1.2.3"; only
-# astral's lists the venv subcommand. --help asks the least of a stranger, and goes through the
-# bounded probe and a file, not $(), so a child holding the pipe open cannot hang the install.
-# studio/setup.sh mirrors this as _setup_uv_is_astral.
+# Asks --help, not --version: another program named uv (#21474) answers --version too.
+# Read through a file, not $(), so a lingering child cannot hang the install; setup.sh mirrors this.
 _uv_is_astral() {
-    # No temp file: no way to ask safely, so trust it as before this check.
+    # No temp file to ask with: trust the uv, as before this check.
     _uia_file=$(mktemp 2>/dev/null) || return 0
     _uia_rc=1
-    # The venv subcommand's own line: COLUMNS wraps its description and CLICOLOR_FORCE colours the name.
+    # Match only the venv line: COLUMNS wraps descriptions and CLICOLOR_FORCE colours the name.
     _uia_esc=$(printf '\033')
     if _uv_probe_exec "$1" --help "$_uia_file" \
        && grep -Eq "^[[:space:]]*(${_uia_esc}\[[0-9;]*m)*venv(${_uia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
@@ -3989,10 +3986,7 @@ https://github.com/astral-sh/uv/releases/download/$UV_PINNED_VERSION"
 # Only installed when no usable uv is on PATH; never written to a shell profile.
 _STUDIO_UV_DIR=""
 _STUDIO_UV_STALE=false
-# A uv on PATH that is not astral's (#21474) belongs to the user: the pinned uv goes to Studio's own
-# directory, not ~/.local/bin where it could replace that program, and goes first on PATH from there.
-# A copy an earlier such run left there is kept fresh even once PATH has astral's uv again: Studio
-# still puts it first at runtime.
+# A non-astral uv on PATH (#21474) is the user's: the pinned uv goes to Studio's own dir, not ~/.local/bin, and a copy left there stays fresh, as Studio puts it first at runtime.
 _UV_PATH_FOREIGN=""
 if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
     _UV_PATH_FOREIGN=$(command -v uv)
@@ -4084,8 +4078,7 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
         export PATH="$_UNSLOTH_UV_BIN_DIR:$PATH"
     fi
 fi
-# Whatever installed uv above, the one that runs next must be astral's (#21474). astral's script can
-# put it in a UV_INSTALL_DIR that is not on PATH, behind the other program.
+# The uv that runs next must be astral's (#21474); astral's installer may put it in a dir off PATH, behind the other program.
 if [ -n "$_UV_PATH_FOREIGN" ] && ! _uv_is_astral uv; then
     for _uv_final_dir in "${_UNSLOTH_UV_BIN_DIR:-}" "${_STUDIO_UV_DIR:-}" "${UV_INSTALL_DIR:-}" \
         "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}"; do
@@ -8767,9 +8760,7 @@ if ! _path_has_dir "$_UNSLOTH_LOGIN_PATH" "$_LOCAL_BIN"; then  # not on a new sh
         fi
 fi
 
-# Persist uv's destination too, as astral's installer did; honour both of its opt-outs. Studio's own
-# uv directory never is: Studio puts it first itself, and in a shell it would shadow the user's own
-# program named uv (#21474).
+# Also persist uv's destination, as astral's installer does, but never Studio's own: in a shell it would shadow the user's uv (#21474).
 if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] \
    && [ -z "${UV_NO_MODIFY_PATH:-}" ] && [ -z "${UV_UNMANAGED_INSTALL:-}" ] \
    && [ "$_STUDIO_HOME_REDIRECT" != "env" ] \

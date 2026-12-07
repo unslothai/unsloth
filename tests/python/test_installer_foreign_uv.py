@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A different program named uv on PATH (a cargo crate's binary, #21474) answers --version with
-"uv 1.2.3", so the version check alone took it for astral's uv and `uv venv` then failed. The
-installer and setup now ask it for --help, leave it alone, and use a pinned uv beside Studio."""
+"""A different program named uv (#21474) must not pass as astral's uv just because it answers --version."""
 
 from __future__ import annotations
 
@@ -40,8 +38,6 @@ def _function(source: str, name: str) -> str:
 
 
 def _astral_uv(directory: Path, version: str = "0.13.5") -> Path:
-    """Answers --help as astral's uv does: CLICOLOR_FORCE colours the subcommand name unless
-    NO_COLOR is set, and a narrow COLUMNS wraps its description onto the next line."""
     directory.mkdir(parents = True, exist_ok = True)
     uv = directory / "uv"
     uv.write_text(
@@ -68,7 +64,6 @@ def _astral_uv(directory: Path, version: str = "0.13.5") -> Path:
 
 
 def _other_uv(directory: Path) -> Path:
-    """The shape from the report: a clap program that bumps a version number."""
     directory.mkdir(parents = True, exist_ok = True)
     uv = directory / "uv"
     uv.write_text(
@@ -89,9 +84,6 @@ def _run(shell: str, script: str, env: dict[str, str]) -> dict[str, str]:
         [shell, "-c", script], check = True, capture_output = True, text = True, env = env
     ).stdout
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-
-
-# ── install.sh ──
 
 
 def _install_version_check() -> str:
@@ -131,8 +123,6 @@ done
     ids = ["narrow", "coloured", "narrow-coloured"],
 )
 def test_a_narrow_or_coloured_help_is_still_astrals(tmp_path, env):
-    # uv wraps --help to COLUMNS and colours it under CLICOLOR_FORCE, so the description cannot be
-    # matched; the venv subcommand's own line still can.
     other = _other_uv(tmp_path / "cargo")
     astral = _astral_uv(tmp_path / "astral")
     script = f"""
@@ -183,17 +173,14 @@ def test_another_uv_on_path_sends_the_pinned_uv_beside_studio(tmp_path):
     path = f"{other.parent}:{BASE_PATH}"
 
     found = _install_uv_dir(home, studio, path)
-    # Not ~/.local/bin, where the pinned install could replace that program.
     assert found["uvdir"] == f"{studio}/uv"
     assert found["foreign"] == str(other)
     assert found["uv"] == str(other)
 
-    # A later run finds the copy it placed and puts it first, so nothing is downloaded again.
     _astral_uv(studio / "uv")
     found = _install_uv_dir(home, studio, path)
     assert (found["uv"], found["stale"]) == (f"{studio}/uv/uv", "false")
 
-    # An explicit destination still wins.
     found = _install_uv_dir(home, studio, path, {"UV_INSTALL_DIR": str(tmp_path / "mine")})
     assert (found["uvdir"], found["foreign"]) == ("", str(other))
 
@@ -211,7 +198,6 @@ def test_astral_uv_on_path_keeps_the_default_layout(tmp_path):
 
 @needs_sh
 def test_a_copy_left_beside_studio_is_kept_fresh(tmp_path):
-    # PATH has astral's uv again, but Studio still puts its own copy first at runtime.
     home = tmp_path / "home"
     studio = home / ".unsloth" / "studio"
     astral = _astral_uv(tmp_path / "local bin")
@@ -247,12 +233,10 @@ def test_install_never_goes_on_with_the_other_program(tmp_path):
     other = _other_uv(tmp_path / "cargo bin")
     mine = _astral_uv(tmp_path / "mine")
     path = f"{other.parent}:{BASE_PATH}"
-    # astral's script installed into a UV_INSTALL_DIR that is not on PATH.
     done = _install_final_check(
         path, {"_UV_PATH_FOREIGN": str(other), "UV_INSTALL_DIR": str(mine.parent)}
     )
     assert (done.returncode, done.stdout.strip().splitlines()[-1]) == (0, f"uv={mine}")
-    # Nowhere to find astral's uv: stop with a clear message, not at `uv venv`.
     done = _install_final_check(path, {"_UV_PATH_FOREIGN": str(other)})
     assert done.returncode == 1
     assert f"step=the uv at {other} is a different program" in done.stdout
@@ -272,7 +256,6 @@ def _slow_help_uv(directory: Path, body: str) -> Path:
 @pytest.mark.parametrize("script", ["install", "setup"])
 def test_the_help_probe_is_bounded(tmp_path, script):
     hangs = _slow_help_uv(tmp_path / "hangs", "sleep 30")
-    # A child that keeps stdout open: the hang a $() capture would wait on.
     lingers = _slow_help_uv(
         tmp_path / "lingers", 'echo "  venv  Create a virtual environment"; sleep 30 &'
     )
@@ -292,7 +275,6 @@ done
 
 
 def test_studio_uv_dir_is_never_written_to_a_shell_profile():
-    # In the user's shells it would shadow their own program named uv; Studio finds it itself.
     persist = _between(
         INSTALL_SH,
         "# Persist uv's destination too, as astral's installer did",
@@ -308,9 +290,6 @@ def test_install_offline_error_names_the_other_program():
         "exit 1",
     )
     assert "the uv at $_UV_PATH_FOREIGN is a different program" in failure
-
-
-# ── studio/setup.sh (what `unsloth studio update` runs) ──
 
 
 def _setup_helpers() -> str:
@@ -405,7 +384,6 @@ def test_setup_never_runs_the_other_program(tmp_path):
     private = tmp_path / "studio" / "uv"
     path = f"{other.parent}:{BASE_PATH}"
 
-    # No astral uv beside Studio (offline): pip, not the other program.
     found = _setup_final_guard(path, str(other), str(private))
     assert found == {"use_uv": "false", "exe": "", "uv": str(other)}
 
@@ -421,17 +399,12 @@ def test_setup_never_runs_the_other_program(tmp_path):
 
 @needs_bash
 def test_setup_runs_astral_uv_even_behind_the_venvs_bin(tmp_path):
-    # The venv's bin goes back in front of the uv setup chose, so a uv there wins by name; setup
-    # runs astral's by its path instead.
     venv = tmp_path / "venv"
     other = _other_uv(venv / "bin")
     private = tmp_path / "studio" / "uv"
     _astral_uv(private)
     found = _setup_final_guard(f"{venv}/bin:{BASE_PATH}", str(other), str(private), str(venv))
     assert found == {"use_uv": "true", "exe": f"{private}/uv", "uv": str(other), "ran": "astral"}
-
-
-# ── Studio backend ──
 
 
 def test_backend_prefers_the_uv_beside_a_default_install(tmp_path, monkeypatch):
@@ -456,5 +429,4 @@ def test_backend_prefers_the_uv_beside_a_default_install(tmp_path, monkeypatch):
     (studio / "uv" / ("uv.exe" if os.name == "nt" else "uv")).write_text("")
     storage_roots._use_studio_uv_tools()
     assert os.environ["PATH"] == str(studio / "uv") + os.pathsep + str(cargo)
-    # The default layout's Python store is not moved.
     assert "UV_PYTHON_INSTALL_DIR" not in os.environ

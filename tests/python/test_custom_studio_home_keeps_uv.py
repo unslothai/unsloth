@@ -34,7 +34,7 @@ def _between(source: str, start: str, end: str) -> str:
 def _uv_stub(directory: Path) -> None:
     name = "uv.exe" if os.name == "nt" else "uv"
     directory.mkdir(parents = True, exist_ok = True)
-    # Lists venv under --help as astral's uv does: a different program named uv is refused (#21474).
+    # Lists venv under --help as astral's uv does, or it is refused as another program (#21474).
     (directory / name).write_text(
         '#!/bin/sh\n[ "$1" = --help ] && echo "  venv  Create a virtual environment"\nexit 0\n'
     )
@@ -288,8 +288,6 @@ def test_backend_points_on_demand_installs_at_the_home(tmp_path, monkeypatch):
     monkeypatch.setattr(storage_roots, "studio_root", lambda: legacy)
     storage_roots._use_studio_uv_tools()
     assert os.environ["PATH"] == str(mine)
-    # The default root gets a uv only when PATH's uv is a different program named uv (#21474), and
-    # that one goes first; the Python store stays where uv puts it.
     _uv_stub(legacy / "uv")
     storage_roots._use_studio_uv_tools()
     assert os.environ["PATH"] == str(legacy / "uv") + os.pathsep + str(mine)

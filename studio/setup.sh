@@ -327,7 +327,6 @@ _setup_probe_on_signal() {
     kill -s "$1" "$$" 2>/dev/null || :
 }
 
-# Bounded --version probe ($3 asks another flag); output goes to a file so lingering children cannot hold a pipe.
 _setup_probe_version() {
     _supe_secs="${_SETUP_PROBE_SECONDS:-20}"
     _supe_out="${2:-/dev/null}"
@@ -2879,14 +2878,10 @@ _SETUP_UV_TOO_OLD=""
 # compromised emSign CAs (GHSA-hq85-5cpj-mr62).
 _SETUP_UV_MIN_VERSION="0.13.4"
 
-# Mirrors _uv_is_astral in install.sh: a different program named uv (#21474) can answer --version
-# with "uv 1.2.3", but only astral's lists the venv subcommand. Through the bounded probe and a file,
-# not $(): a child holding the pipe open would hang `unsloth studio update`.
+# Mirrors install.sh's _uv_is_astral (#21474); keep the two in step.
 _setup_uv_is_astral() {
-    # No temp file: no way to ask safely, so trust it as before this check.
     _suia_file=$(mktemp 2>/dev/null) || return 0
     _suia_rc=1
-    # The venv subcommand's own line: COLUMNS wraps its description and CLICOLOR_FORCE colours the name.
     _suia_esc=$(printf '\033')
     if _setup_probe_version "$1" "$_suia_file" --help \
        && grep -Eq "^[[:space:]]*(${_suia_esc}\[[0-9;]*m)*venv(${_suia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
@@ -2981,8 +2976,7 @@ USE_UV=false
 # download fails (offline). One that hangs, fails or answers no version counts as old. A staged run
 # never downloads: it keeps the old uv, as before, behind the OS trust store.
 _SETUP_UV_PATH_OLD=""
-# A different program named uv on PATH (#21474) is never used, not even offline. The pinned uv goes
-# to Studio's own directory, where install.sh keeps it for this case, so that program is not replaced.
+# A different program named uv on PATH (#21474) is never used, not even offline; the pinned uv goes beside Studio.
 _SETUP_UV_PATH_FOREIGN=""
 if command -v uv &>/dev/null && command -v mktemp >/dev/null 2>&1; then
     _spu_file=$(mktemp 2>/dev/null) || _spu_file=""
@@ -3049,8 +3043,7 @@ elif {
 fi
 # No download (offline): the old uv on PATH still beats pip, as it did before the floor moved.
 [ -z "$_SETUP_UV_PATH_OLD" ] || [ "$USE_UV" = true ] || ! command -v uv &>/dev/null || USE_UV=true
-# Never hand the rest of setup that other program: astral's fallback installer puts ~/.local/bin
-# first, and the venv's bin stays ahead of the uv chosen above. Run astral's uv by its path, else pip.
+# Run astral's uv by its path: PATH order (the venv's bin, ~/.local/bin) could put the other program first.
 _SETUP_UV_EXE=""
 if [ "$USE_UV" = true ] && [ -n "$_SETUP_UV_PATH_FOREIGN" ]; then
     for _setup_uv_try in "$(command -v uv 2>/dev/null)" "${_SETUP_UV_DIR:+$_SETUP_UV_DIR/uv}" \
