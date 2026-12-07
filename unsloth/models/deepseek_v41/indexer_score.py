@@ -22,8 +22,10 @@ Opaque custom op (no gradient: the indexer only selects). UNSLOTH_DSV41_INDEXER_
 """
 
 import os
+from typing import Optional, Tuple
 
 import torch
+import torch.nn.functional as F
 
 from ...rocm_build import is_rocm_torch
 
@@ -32,6 +34,9 @@ __all__ = [
     "indexer_score",
     "indexer_score_reference",
     "fused_indexer_enabled",
+    "indexer_row_ranges",
+    "indexer_select",
+    "select_candidate_blocks",
 ]
 
 INDEXER_SCORE_STATS = {"fused": 0, "torch": 0, "fallback": 0}
@@ -295,3 +300,215 @@ def indexer_score(
     if _OP is not None and torch.compiler.is_compiling():
         return _OP(q, index_k, weights, int(ratio), int(row_offset))
     return _indexer_score_impl(q, index_k, weights, int(ratio), int(row_offset))
+
+
+def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
+    """model.py:584-611 verbatim: keep the ``topk_blocks`` best blocks per query (bool mask shaped like logits)."""
+    width = logits.size(-1)
+    scores = F.pad(logits, (0, -width % block_size), value = float("-inf"))
+    scores = scores.unflatten(-1, (-1, block_size)).amax(dim = -1)
+    num_blocks = scores.size(-1)
+    last = (compress_lens - 1) // block_size
+    scores = scores.masked_fill(
+        torch.arange(num_blocks, device = logits.device) == last, float("inf")
+    )
+    top = scores.topk(min(topk_blocks, num_blocks), dim = -1)
+    keep = torch.zeros_like(scores, dtype = torch.bool).scatter_(
+        -1, top.indices, top.values > float("-inf")
+    )
+    return keep.repeat_interleave(block_size, dim = -1)[..., :width]
+
+
+def indexer_row_ranges(q_len, per_row, budget):
+    """Query-row chunks holding at most ``budget`` score elements each (UNSLOTH_DSV41_INDEXER_Q_CHUNK: rows)."""
+    if q_len <= 0:
+        return [(0, q_len)]
+    chunk = 0
+    env = os.environ.get("UNSLOTH_DSV41_INDEXER_Q_CHUNK")
+    if env:
+        try:
+            chunk = max(1, int(env))
+        except ValueError:
+            chunk = 0
+    if chunk <= 0:
+        chunk = max(1, budget // max(1, per_row))
+    return [(start, min(start + chunk, q_len)) for start in range(0, q_len, chunk)]
+
+
+def _sorted_topk(score, k):
+    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+
+
+def _select_rows(
+    q,
+    index_k,
+    weights,
+    ratio,
+    topk,
+    offset,
+    candidates,
+    candidate_source,
+    topk_blocks,
+    block_size,
+    fused,
+    ranges,
+    topk_fn = _sorted_topk,
+):
+    """Score, candidate mask and sorted top-k per query-row chunk; rows are independent, so the result does not
+    depend on the chunking. Returns (int32 indices [b, s, topk], candidate keep mask or None)."""
+    seqlen, n_comp = q.shape[1], index_k.shape[1]
+    compress_lens = (torch.arange(1, seqlen + 1, device = q.device) // ratio).unsqueeze(-1)
+    visible = torch.arange(n_comp, device = q.device)
+    out, picked = [], []
+    for start, end in ranges:
+        lens = compress_lens[start:end]
+        if fused:
+            score = indexer_score(q[:, start:end], index_k, weights[:, start:end], ratio, start)
+        else:
+            score = torch.einsum("bshd,btd->bsht", q[:, start:end].float(), index_k)
+            score = (score.relu() * weights[:, start:end].unsqueeze(-1)).sum(dim = 2)  # [b, c, t]
+            score = score.masked_fill_(visible >= lens, float("-inf"))
+        if candidate_source:
+            picked.append(select_candidate_blocks(score, lens, topk_blocks, block_size))
+        elif candidates is not None:
+            # In place: the chunk's score is ours, and a copy would double the chunk's peak.
+            score = score.masked_fill_(~candidates[:, start:end].to(q.device), float("-inf"))
+        idxs = topk_fn(score, topk)
+        del score
+        out.append(torch.where(idxs < lens, idxs + offset, -1).to(torch.int32))
+    idxs = out[0] if len(out) == 1 else torch.cat(out, dim = 1)
+    if not candidate_source:
+        return idxs, None
+    return idxs, picked[0] if len(picked) == 1 else torch.cat(picked, dim = 1)
+
+
+def _select_op(
+    q: torch.Tensor,
+    index_k: torch.Tensor,
+    weights: torch.Tensor,
+    ratio: int,
+    topk: int,
+    offset: int,
+    candidates: Optional[torch.Tensor],
+    candidate_source: bool,
+    topk_blocks: int,
+    block_size: int,
+    fused: bool,
+    budget: int,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    heads = 1 if fused else q.shape[2]
+    per_row = q.shape[0] * max(1, index_k.shape[1]) * heads
+    idxs, picked = _select_rows(
+        q,
+        index_k,
+        weights,
+        ratio,
+        topk,
+        offset,
+        candidates,
+        candidate_source,
+        topk_blocks,
+        block_size,
+        fused,
+        indexer_row_ranges(q.shape[1], per_row, budget),
+    )
+    if picked is None:
+        picked = q.new_empty((0,), dtype = torch.bool)
+    return idxs, picked
+
+
+def _select_fake(
+    q,
+    index_k,
+    weights,
+    ratio,
+    topk,
+    offset,
+    candidates,
+    candidate_source,
+    topk_blocks,
+    block_size,
+    fused,
+    budget,
+):
+    idxs = q.new_empty((q.shape[0], q.shape[1], topk), dtype = torch.int32)
+    shape = (q.shape[0], q.shape[1], index_k.shape[1]) if candidate_source else (0,)
+    return idxs, q.new_empty(shape, dtype = torch.bool)
+
+
+def _register_select():
+    custom_op = getattr(getattr(torch, "library", None), "custom_op", None)
+    if custom_op is None:
+        return None
+    try:
+        existing = getattr(torch.ops.unsloth, "dsv41_indexer_select", None)
+    except Exception:
+        existing = None
+    if existing is not None:
+        return existing
+    try:
+        op = custom_op("unsloth::dsv41_indexer_select", mutates_args = ())(_select_op)
+        op.register_fake(_select_fake)
+        return op
+    except Exception:
+        return None
+
+
+_SELECT_OP = _register_select()
+
+
+def indexer_select(
+    q,
+    index_k,
+    weights,
+    ratio,
+    topk,
+    offset,
+    candidates,
+    candidate_source,
+    topk_blocks,
+    block_size,
+    fused,
+    ranges,
+    budget,
+    topk_fn = _sorted_topk,
+):
+    """Sorted indexer top-k (and the candidate-source keep mask) for queries q [b, s, heads, d].
+
+    ``ranges`` are the caller's query-row chunks (traced as is under torch.compile). ``ranges`` None under
+    torch.compile: one opaque op runs the same row-chunked loop, so the traced graph never holds the whole [b, s, t]
+    fp32 score (4 GiB per indexer layer at 32K tokens with ratio 1, 64 GiB at 128K) that a single traced chunk
+    would."""
+    if ranges is None:
+        if _SELECT_OP is not None and torch.compiler.is_compiling():
+            idxs, picked = _SELECT_OP(
+                q,
+                index_k,
+                weights,
+                int(ratio),
+                topk,
+                offset,
+                candidates,
+                bool(candidate_source),
+                int(topk_blocks),
+                int(block_size),
+                bool(fused),
+                int(budget),
+            )
+            return idxs, (picked if candidate_source else None)
+        ranges = [(0, q.shape[1])]
+    return _select_rows(
+        q,
+        index_k,
+        weights,
+        ratio,
+        topk,
+        offset,
+        candidates,
+        candidate_source,
+        topk_blocks,
+        block_size,
+        fused,
+        ranges,
+        topk_fn = topk_fn,
+    )
