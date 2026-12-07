@@ -1746,3 +1746,36 @@ def test_the_rescue_decision_uses_a_real_total_not_an_extrapolated_one(monkeypat
     reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
     assert fitted == reference
     assert truncation["dropped_messages"] == reference_truncation["dropped_messages"] > 0
+
+
+def test_a_filler_turn_the_cut_inserts_never_proves_an_overflow():
+    from core.inference.context_window import _OMITTED_TOOL_EXCHANGE, _counted_overflow
+
+    first, last = {"role": "user", "content": "A"}, {"role": "user", "content": "B"}
+    call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        ],
+    }
+    result = {"role": "tool", "tool_call_id": "c", "content": "r"}
+    messages = [first, call, result, last]
+    cost = {id(first): 499, id(last): 499, id(call): 1, id(result): 1}
+
+    def count(candidate):
+        # The filler costs more than the tool exchange it replaces.
+        return sum(
+            cost.get(id(m), 20 if m.get("content") == _OMITTED_TOOL_EXCHANGE else 1)
+            for m in candidate
+        )
+
+    assert count(messages) == 1000
+    proof = _counted_overflow(
+        messages,
+        1000,
+        count,
+        lambda m: 5000 if m in (call, result) else 1,
+        {id(first), id(last)},
+    )
+    assert proof is None

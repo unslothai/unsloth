@@ -886,6 +886,7 @@ def _counted_overflow(
     if target <= 0:
         return None
     total = sum(estimate_message(m) for m in messages)
+    alive = {id(m) for m in messages}
     span = target * 1.5
     while span < total:
         window, dropped = truncate_oldest_messages(
@@ -897,7 +898,14 @@ def _counted_overflow(
         if not dropped:
             return None
         tokens = count_tokens(window)
-        if tokens > target:
+        # A filler turn the cut inserts is absent from the history; a whole prompt around one bounds its cost.
+        fillers = [m for m in window if id(m) not in alive]
+        proven = tokens - (
+            len(fillers) * count_tokens([{"role": "user", "content": "."}, fillers[0]])
+            if fillers
+            else 0
+        )
+        if proven > target:
             return window, dropped, tokens
         # Size the next window from the density just measured, so a dense tokenizer costs one more count.
         density = tokens / max(1, sum(estimate_message(m) for m in window))
