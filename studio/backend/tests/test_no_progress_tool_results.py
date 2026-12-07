@@ -447,7 +447,6 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
 
     from core.inference.tools import full_result_tokens
 
-    # Room for 16,000 dense chars, not the 64-token floor, which left this result 1,798 tokens.
     assert received and received[0] >= full_result_tokens(65536) == 16000, received
     sent = {
         call["id"]: call["function"]["arguments"]

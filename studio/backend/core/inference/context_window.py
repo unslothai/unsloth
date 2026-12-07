@@ -774,9 +774,8 @@ def compact_newest_tool_arguments(
     fits: Callable[[list[dict]], bool],
     protect_last: int = 0,
 ) -> tuple[list[dict], int]:
-    """Newest calls covering only the shortfall, so the change lands near the end; no headroom:
-    a later compaction lands near the end too, while headroom pushed it back past the
-    checkpoints a hybrid model resumes from. Every call when `fits` rejects it or raises."""
+    """Newest calls covering only the shortfall, else every call when `fits` rejects or raises; no
+    headroom: it moved the change back past the checkpoints a hybrid model resumes from."""
     every, every_count = compact_completed_tool_arguments(messages, protect_last = protect_last)
     if not every_count:
         return messages, 0

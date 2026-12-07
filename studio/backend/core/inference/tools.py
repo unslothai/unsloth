@@ -18349,8 +18349,7 @@ def _other_tool_result_char_budget(name = None) -> int:
 
 
 def full_result_tokens(context_tokens: int) -> int:
-    """Room for a result no tool limiter cuts further: `_dense_char_limit` charges dense text a token
-    a char, up to its window share."""
+    """Room no tool limiter cuts further; `_dense_char_limit` charges dense text a token a char."""
     cap = max(_MAX_OUTPUT_CHARS, _MAX_PAGE_CHARS, _tool_result_max_chars())
     return min(cap, max(_MIN_PAGE_CHARS, int(context_tokens * _PAGE_CONTEXT_SHARE)))
 

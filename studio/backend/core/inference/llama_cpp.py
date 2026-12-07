@@ -49442,7 +49442,7 @@ class LlamaCppBackend:
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
                                     ):
-                                        # A full result, not the 64-token floor: that cut a result main kept whole to a few hundred tokens.
+                                        # A full result: the 64-token floor cut results that compacting every call kept whole.
                                         _wanted = max(
                                             _MIN_USEFUL_RESULT_TOKENS,
                                             full_result_tokens(self._effective_context_length),
