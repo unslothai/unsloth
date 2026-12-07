@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 on native RDNA W8A8 Linears with no regional compile (eager tiers, the renders before a deferred compile):
-the shared ConvRot rotation + act quant (``diffusion_flux_convrot_fused``) installs at load through the
-``flux_convrot_fused_load`` spec, not only inside the compile path. Bit-identical to each Linear's own forward,
-honours both kill switches and an explicit speed off, and the compile path's later install finds every patch in
-place (no second wrapper). CPU: the RDNA kernels are their eager references, counted per call."""
+"""``flux_convrot_fused_load``: FLUX.3 eager RDNA W8A8 loads share the ConvRot quant. CPU: RDNA kernels are their
+references, counted per call."""
 
 from __future__ import annotations
 
@@ -65,7 +62,6 @@ def flux3(monkeypatch):
     ):
         monkeypatch.delenv(env, raising = False)
     fused.uninstall()
-    # Only the two ConvRot sharing specs: the other load specs patch FLUX.3 classes this test does not exercise.
     built = {s.name: s for s in ap.specs()}
     assert _COMPILE_SPEC in built
     monkeypatch.setattr(
@@ -204,7 +200,6 @@ def test_compile_path_install_after_load_adds_no_second_wrapper(rdna_cpu, flux3)
     got = _call(block, "mode")
     assert calls == {"rotq": 3, "mm": 6}
     assert all(torch.equal(a, b) for a, b in zip(ref, got))
-    # unload restores the stock forwards (the registry group both specs sit in)
     ap.uninstall_group(ap.GROUP_FUSED_DIT)
     assert f3.Flux3ModeTransformerBlock.forward is stock_forward
     assert f3._get_projections is stock_proj

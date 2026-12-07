@@ -590,7 +590,6 @@ def _builtin_specs() -> list[PatchSpec]:
         uninstall()
 
     def flux_convrot_fused_load(ctx: PatchContext) -> Any:
-        # The compile-path spec's switch turns this one off too; an explicit speed off keeps the stock forwards.
         if ctx.explicit_off or _env_off("UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED"):
             return None
         from ..diffusion_flux_convrot_fused import install_eager_rdna
@@ -718,8 +717,7 @@ def _builtin_specs() -> list[PatchSpec]:
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_MPS_GLUE",
         ),
-        # FLUX.3 on native RDNA W8A8 Linears: the ConvRot quant sharing ``flux_convrot_fused`` installs inside the
-        # compile path, at load for the eager forwards (bit-identical; idempotent with the compile path's install).
+        # ``flux_convrot_fused`` at load for eager RDNA W8A8 forwards; the compile path's install is then a no-op.
         PatchSpec(
             "flux_convrot_fused_load",
             STAGE_LOAD,
