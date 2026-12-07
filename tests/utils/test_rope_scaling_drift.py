@@ -269,7 +269,6 @@ def test_extended_rope_scaling_keeps_llama3_and_carries_theta():
 
 
 def test_extended_rope_scaling_composes_native_linear():
-    # The checkpoint already reads position m as m / f0; widening its window by r needs f0 * r.
     from types import SimpleNamespace
 
     from unsloth.models.llama import _extended_rope_scaling
@@ -286,7 +285,6 @@ def test_extended_rope_scaling_composes_native_linear():
         "rope_theta": 100000.0,
     }, f"native linear 4 widened 2x must give 8 (got {scaling}); 2 replaces the trained factor."
 
-    # lmsys vicuna-v1.5-16k: unscaled 4096 window, trained 16384 kept in max_sequence_length.
     vicuna = SimpleNamespace(
         rope_scaling = {"type": "linear", "factor": 4.0},
         rope_theta = 10000.0,
@@ -299,7 +297,6 @@ def test_extended_rope_scaling_composes_native_linear():
             scaling["factor"] == expected
         ), f"vicuna-16k at {length} needs linear {expected}, got {scaling['factor']}."
 
-    # Yukang/LongAlpaca-7B: linear 8 trained at 32k, unscaled 4096 window, no max_sequence_length.
     longalpaca = SimpleNamespace(
         rope_scaling = {"type": "linear", "factor": 8.0},
         max_position_embeddings = 4096,
@@ -312,7 +309,6 @@ def test_extended_rope_scaling_composes_native_linear():
 
 
 def test_extended_rope_scaling_is_path_independent():
-    # A base widened to 16k in one step and an export at linear 2 / 8k must land on the same RoPE.
     from types import SimpleNamespace
 
     from unsloth.models.llama import _extended_rope_scaling
