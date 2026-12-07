@@ -1148,6 +1148,10 @@ async def lifespan(app: FastAPI):
     sweep_slot_save_dir()
     app.state.idle_unload_task = asyncio.create_task(idle_unload_loop())
 
+    from core.external_import.sync import sync_loop as external_import_sync_loop
+
+    app.state.external_import_sync_task = asyncio.create_task(external_import_sync_loop())
+
     # Initialize RSA key pair for API key encryption (external providers).
     _install_key_pair()
 
@@ -1243,13 +1247,14 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
 
-    _idle_task = getattr(app.state, "idle_unload_task", None)
-    if _idle_task is not None:
-        _idle_task.cancel()
-        try:
-            await _idle_task
-        except asyncio.CancelledError:
-            pass
+    for _task_name in ("idle_unload_task", "external_import_sync_task"):
+        _idle_task = getattr(app.state, _task_name, None)
+        if _idle_task is not None:
+            _idle_task.cancel()
+            try:
+                await _idle_task
+            except asyncio.CancelledError:
+                pass
 
     from state import unattended_runs as _unattended_runs
 

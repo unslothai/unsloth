@@ -78,9 +78,11 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("", "input", "txt_ids", 1, 3),
         ("proj_out", "gather_input", 0, 1, 3),
     ),
+    # Z-Image's token cuts are made in ``_zimage_rank``; this plan lists only the final joint gather.
+    "ZImageTransformer2DModel": (("all_final_layer.2-1", "gather_joint", 0, 1, 3),),
 }
 # Classes with no diffusers ``_cp_plan``: split only while the sources they rely on hash as checked.
-SP_SOURCE_GATED = frozenset({"Flux3Transformer2DModel"})
+SP_SOURCE_GATED = frozenset({"Flux3Transformer2DModel", "ZImageTransformer2DModel"})
 # Attention processor classes whose self-attention call passes ``parallel_config`` (diffusers' context parallel
 # hook point): the mark Studio sets there is how a call is told apart from cross-attention.
 SP_PROCESSORS = frozenset(
@@ -92,6 +94,7 @@ SP_PROCESSORS = frozenset(
         # Studio's FLUX.3 processors run the stock call under the mark; ``_ulysses`` picks their INT8 kernel instead.
         "UnslothFlux3QkProcessor",
         "UnslothFlux3StridedAttnProcessor",
+        "ZSingleStreamAttnProcessor",
     }
 )
 # Joint-sequence denoisers: the root input whose tokens lead every self-attention's sequence. Each card holds its
@@ -101,9 +104,20 @@ SP_JOINT_PREFIX: dict[str, str] = {
     "Flux3Transformer2DModel": "encoder_hidden_states",
 }
 # Name prefix of the joint modules (unlisted classes: all joint); the rest take no text prefix.
-SP_JOINT_BLOCKS: dict[str, str] = {"Flux3Transformer2DModel": "single_transformer_blocks."}
+SP_JOINT_BLOCKS: dict[str, str] = {
+    "Flux3Transformer2DModel": "single_transformer_blocks.",
+    "ZImageTransformer2DModel": "layers.",
+}
 # Marked attention under these prefixes is exempt from the swap check: a plain text-to-image call never runs it.
-SP_SWAP_CHECKED: dict[str, tuple] = {"Flux3Transformer2DModel": ("mode_blocks.image_cond.",)}
+SP_SWAP_CHECKED: dict[str, tuple] = {
+    "Flux3Transformer2DModel": ("mode_blocks.image_cond.",),
+    "ZImageTransformer2DModel": ("siglip_refiner.",),
+}
+# Z-Image's leading run is built in its forward, not a root input, and its pipeline passes inputs by position.
+SP_BUILT_PREFIX = frozenset({"ZImageTransformer2DModel"})
+SP_KEYWORD_BOUND = frozenset({"ZImageTransformer2DModel"})
+# Z-Image pads its image and its text run each to a multiple of this many tokens (diffusers' ``SEQ_MULTI_OF``).
+ZIMAGE_SEQ_MULTIPLE = 32
 # Root inputs a joint call must leave unset: reference-image KV caching changes what each attention sees.
 SP_UNSPLIT_INPUTS: dict[str, tuple] = {
     "Flux2Transformer2DModel": (
@@ -118,6 +132,12 @@ SP_UNSPLIT_INPUTS: dict[str, tuple] = {
         "attention_kwargs",
         "unsloth_cond",
         "unsloth_prefix",
+    ),
+    "ZImageTransformer2DModel": (
+        "controlnet_block_samples",
+        "siglip_feats",
+        "image_noise_mask",
+        "joint_attention_kwargs",
     ),
 }
 
@@ -222,8 +242,52 @@ def _flux3_sources_checked(cls: type) -> bool:
     )
 
 
+def _sha16(fn: Any) -> Optional[str]:
+    import hashlib
+    try:
+        return hashlib.sha256(inspect.getsource(fn).encode()).hexdigest()[:16]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# diffusers 0.42.1: the forward cuts no tokens, and blocks mix tokens only in attention.
+_ZIMAGE_SHA = {
+    "forward": frozenset({"b0ae2e5b7a2d0743"}),
+    "_prepare_sequence": frozenset({"179f5372e35d90f7"}),
+    "_build_unified_sequence": frozenset({"2ff82ffcdd2901cd"}),
+    "block": frozenset({"0010ab78ad4019c9"}),
+}
+
+
+def _zimage_sources_checked(cls: type) -> bool:
+    from . import diffusion_arch_patches as arch
+    from . import diffusion_zimage_fused as fused
+    from .diffusion_autoopt.patches import source_digest
+
+    mod = sys.modules.get(getattr(cls, "__module__", ""))
+    block = getattr(mod, "ZImageTransformerBlock", None)
+    proc = getattr(mod, "ZSingleStreamAttnProcessor", None)
+    if block is None or proc is None:
+        return False
+    # Studio's fused attention runs the stock call outside a trace; its block forward only fuses two residual adds
+    call = proc.__dict__.get("__call__")
+    if getattr(call, "__unsloth_zimage_fused__", False):
+        call = fused._STATE.get("stock")
+    blocks = _ZIMAGE_SHA["block"] | {_sha16(arch._zimage_forward)}
+    return (
+        all(
+            _sha16(getattr(cls, name)) in _ZIMAGE_SHA[name]
+            for name in ("forward", "_prepare_sequence", "_build_unified_sequence")
+        )
+        and _sha16(block.forward) in blocks
+        and call is not None
+        and source_digest(call) in fused._FINGERPRINTS["ZSingleStreamAttnProcessor.__call__"]
+    )
+
+
 _SOURCE_CHECKS: dict[str, Callable[[type], bool]] = {
-    "Flux3Transformer2DModel": _flux3_sources_checked
+    "Flux3Transformer2DModel": _flux3_sources_checked,
+    "ZImageTransformer2DModel": _zimage_sources_checked,
 }
 
 
@@ -351,6 +415,9 @@ def call_tokens(
     """Tokens per sample of a call on ``latent``: (B, C, F, H, W) after patching, or a packed (B, S, C) sequence plus
     the joint prefix (FLUX.2: image + text tokens). None when unreadable."""
     try:
+        if type(module).__name__ == "ZImageTransformer2DModel":
+            runs = _zimage_runs(kwargs or {})
+            return None if runs is None else sum(runs)
         prefix = SP_JOINT_PREFIX.get(type(module).__name__)
         if prefix is not None:
             text = (kwargs or {}).get(prefix)
@@ -362,9 +429,46 @@ def call_tokens(
         return None
 
 
+def joint_sequence(name: str) -> bool:
+    return name in SP_JOINT_PREFIX or name in SP_BUILT_PREFIX
+
+
+def _padded(n: int, multiple: int) -> int:
+    return -(-int(n) // multiple) * multiple
+
+
+def _zimage_runs(kwargs: dict) -> Optional[tuple]:
+    torch = _torch()
+    x, cap = kwargs.get("x"), kwargs.get("cap_feats")
+    if not (
+        isinstance(x, (list, tuple)) and isinstance(cap, (list, tuple)) and len(x) == len(cap) == 1
+    ):
+        return None
+    if not (
+        torch.is_tensor(x[0]) and x[0].dim() == 4 and torch.is_tensor(cap[0]) and cap[0].dim() == 2
+    ):
+        return None
+    patch, f_patch = int(kwargs.get("patch_size", 2)), int(kwargs.get("f_patch_size", 1))
+    f, h, w = (int(n) for n in x[0].shape[1:])
+    image = (f // f_patch) * (h // patch) * (w // patch)
+    return _padded(image, ZIMAGE_SEQ_MULTIPLE), _padded(cap[0].shape[0], ZIMAGE_SEQ_MULTIPLE)
+
+
+def _zimage_call_refusal(kwargs: dict) -> Optional[str]:
+    x, cap = kwargs.get("x"), kwargs.get("cap_feats")
+    if not (isinstance(x, (list, tuple)) and isinstance(cap, (list, tuple))):
+        return "x or cap_feats is not a list"
+    if len(x) != 1 or len(cap) != 1:
+        return f"a batch of {len(x)} images"
+    if (kwargs.get("patch_size", 2), kwargs.get("f_patch_size", 1)) != (2, 1):
+        return "patching other than 2-1"
+    if _zimage_runs(kwargs) is None:
+        return "x is not one [C, F, H, W] latent with one [S, C] caption"
+    return None
+
+
 def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
-    """Why this call's inputs are not split, or None. Joint calls need both token counts even (each card holds the
-    same number of text and of image tokens, so neither waits on the other) and no reference-image KV cache."""
+    """Why this call's inputs are not split, or None; joint calls need even token counts (equal card halves)."""
     torch = _torch()
     name = type(module).__name__
     for key in SP_UNSPLIT_INPUTS.get(name, ()):
@@ -377,6 +481,8 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
         )
         if not unset:
             return f"{key} is set"
+    if name == "ZImageTransformer2DModel":
+        return _zimage_call_refusal(kwargs)
     prefix = SP_JOINT_PREFIX.get(name)
     if prefix is None:
         return None
@@ -387,6 +493,22 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
         if int(value.shape[1]) % 2:
             return f"odd {key} token count ({int(value.shape[1])})"
     return None
+
+
+def keyword_call(module: Any, args: tuple, kwargs: dict) -> tuple:
+    """Bind positional inputs to their names for SP_KEYWORD_BOUND classes, since a split cuts inputs by name."""
+    if not args or type(module).__name__ not in SP_KEYWORD_BOUND:
+        return args, kwargs
+    try:
+        params = list(inspect.signature(type(module).forward).parameters.values())
+        bound = inspect.Signature(params).bind(module, *args, **kwargs)
+    except (TypeError, ValueError):
+        return args, kwargs
+    if any(p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) for p in params):
+        return args, kwargs
+    named = dict(bound.arguments)
+    named.pop(params[0].name, None)
+    return (), named
 
 
 # FLUX.3 text pads to a multiple of diffusers' default ``pad_multiple`` (80), not ``max_sequence_length``.
@@ -407,9 +529,13 @@ def default_request_tokens(pipe: Any, width: int, height: int) -> Optional[tuple
     """(image, text) tokens of a default ``width`` x ``height`` render; None when unreadable or not joint-sequence."""
     try:
         name = type(getattr(pipe, "transformer", None)).__name__
-        if name not in SP_JOINT_PREFIX:
+        if not joint_sequence(name):
             return None
         side = int(pipe.vae_scale_factor) * 2
+        if name == "ZImageTransformer2DModel":
+            # prompt length is unknown before a render: take the text run at its least, one padded multiple
+            image = (int(height) // side) * (int(width) // side)
+            return _padded(image, ZIMAGE_SEQ_MULTIPLE), ZIMAGE_SEQ_MULTIPLE
         if name == "Flux3Transformer2DModel":
             text = _flux3_text_window(pipe)
         else:
@@ -433,7 +559,9 @@ def _card_identity(device: Any) -> Optional[tuple]:
 
 # Classes whose split also needs two cards of one model (name and compute capability); others keep only the device
 # type rule they shipped with (Wan).
-SP_SAME_CARD = frozenset({"Flux2Transformer2DModel", "Flux3Transformer2DModel"})
+SP_SAME_CARD = frozenset(
+    {"Flux2Transformer2DModel", "Flux3Transformer2DModel", "ZImageTransformer2DModel"}
+)
 
 
 def pair_refusal(
@@ -623,6 +751,8 @@ def _ulysses(
     full = (join(q[:, :, own], pq), join(k[:, :, own], pk), join(v[:, :, own], pv))
     rest = tuple(args[3:]) if len(args) > 3 else ()
     kw = {key: val for key, val in kwargs.items() if key not in ("query", "key", "value")}
+    if "backend" in kw:
+        kw["backend"] = _primary_route(kw["backend"], q.device, ctx.store.devices[0])
     if int8 is not None and int(full[0].shape[1]) >= int(int8[0]):
         from . import diffusion_int8_attention as _i8
         out = _i8.int8_attention_call(*full, int8[1]) if int8[1] else _i8.int8_attention_call(*full)
@@ -640,6 +770,37 @@ def _ulysses(
     ctx.store.publish(r, name, "out", (their_tok.contiguous(),))
     (theirs,) = ctx.store.fetch(r, name, "out")
     return torch.cat((mine_tok, theirs) if r == 0 else (theirs, mine_tok), dim = 2)
+
+
+_PINNED: dict = {}
+
+
+def _primary_route(backend: Any, device: Any, primary: Any) -> Any:
+    """Route INT8 attention by the primary card's token floor, so both cards run the kernel the primary would."""
+    cards = getattr(backend, "cards", None)
+    if not isinstance(cards, dict) or not hasattr(backend, "incumbent"):
+        return backend
+    torch = _torch()
+    try:
+        primary, device = torch.device(primary), torch.device(device)
+    except (TypeError, RuntimeError):
+        return backend
+    if device.type != "cuda" or primary.type != "cuda":
+        return backend
+    floor = cards.get(primary.index if primary.index is not None else torch.cuda.current_device())
+    if floor is None:
+        return backend.incumbent
+    if cards.get(device.index) == floor:
+        return backend
+    key = (id(backend), device.index)
+    hit = _PINNED.get(key)
+    if hit is None or hit[0] is not backend or hit[1].cards.get(device.index) != floor:
+        clone = str.__new__(type(backend), str(backend))
+        clone.__dict__.update(backend.__dict__)
+        clone.cards = {**cards, int(device.index): int(floor)}
+        clone.min_tokens = min(clone.cards.values())
+        hit = _PINNED[key] = (backend, clone)
+    return hit[1]
 
 
 def _wrap_dispatch(inner: Callable) -> Callable:
@@ -796,7 +957,7 @@ def _install_hooks(module: Any, plan: tuple, rank: int, store: _Store, engaged: 
                 return type(output)(seq)
 
             handles.append(sub.register_forward_hook(post))
-        elif kind == "gather_input":
+        elif kind in ("gather_input", "gather_joint"):
 
             def gather_in(
                 mod,
@@ -806,6 +967,7 @@ def _install_hooks(module: Any, plan: tuple, rank: int, store: _Store, engaged: 
                 _d = dim,
                 _x = dims,
                 _k = key,
+                _j = kind == "gather_joint",
             ):
                 torch = _torch()
                 engaged[_k] = engaged.get(_k, 0) + 1
@@ -820,7 +982,13 @@ def _install_hooks(module: Any, plan: tuple, rank: int, store: _Store, engaged: 
                     raise SequenceParallelError(f"{_k} input {_n} is not a {_x}-dim tensor")
                 store.publish(rank, f"gather:{_k}", "in", (value.contiguous(),))
                 (theirs,) = store.fetch(rank, f"gather:{_k}", "in")
-                full = torch.cat((value, theirs) if rank == 0 else (theirs, value), dim = _d)
+                a, b = (value, theirs) if rank == 0 else (theirs, value)
+                t0, t1 = getattr(getattr(_TLS, "ctx", None), "prefix", (0, 0)) if _j else (0, 0)
+                if t0 or t1:
+                    pieces = (a[:, :t0], b[:, :t1], a[:, t0:], b[:, t1:])
+                    full = torch.cat(pieces, dim = _d)
+                else:
+                    full = torch.cat((a, b), dim = _d)
                 if _n in kwargs:
                     return args, {**kwargs, _n: full}
                 return (*args[:index], full, *args[index + 1 :]), kwargs
@@ -846,6 +1014,47 @@ def _install_hooks(module: Any, plan: tuple, rank: int, store: _Store, engaged: 
 
             handles.append(sub.register_forward_hook(gather))
     return handles
+
+
+@contextlib.contextmanager
+def _zimage_rank(module: Any, ctx: _Rank, engaged: dict):
+    """Cut each Z-Image token run to this card's half; the image run's halves become the swap's prefix."""
+    stock = type(module)._prepare_sequence
+
+    def _prepare_sequence(*args: Any, **kwargs: Any) -> Any:
+        torch = _torch()
+        feats, freqs, mask, seqlens, noise = stock(module, *args, **kwargs)
+        if (
+            mask is not None
+            or noise is not None
+            or not (torch.is_tensor(feats) and torch.is_tensor(freqs))
+            or feats.dim() != 3
+            or int(feats.shape[0]) != 1
+            or tuple(freqs.shape[:2]) != tuple(feats.shape[:2])
+        ):
+            raise SequenceParallelError("a masked or batched Z-Image run cannot be split by tokens")
+        runs = engaged.get("_prepare_sequence", 0)
+        engaged["_prepare_sequence"] = runs + 1
+        if runs == 0:
+            ctx.prefix = _split_sizes(int(feats.shape[1]))
+        return _chunk(feats, 1, ctx.rank), _chunk(freqs, 1, ctx.rank), None, seqlens, None
+
+    module.__dict__["_prepare_sequence"] = _prepare_sequence
+    try:
+        yield
+    finally:
+        module.__dict__.pop("_prepare_sequence", None)
+
+
+# Per-rank patches a class's split runs under, and the runs each must build (image and text).
+SP_RANK_PATCHES: dict[str, tuple] = {
+    "ZImageTransformer2DModel": (_zimage_rank, "_prepare_sequence", 2)
+}
+
+
+def _rank_patch(module: Any, ctx: _Rank, engaged: dict) -> Any:
+    patch = SP_RANK_PATCHES.get(type(module).__name__)
+    return patch[0](module, ctx, engaged) if patch is not None else contextlib.nullcontext()
 
 
 def run(
@@ -901,7 +1110,8 @@ def run(
 
             def second() -> Any:
                 try:
-                    with _as_rank(_Rank(store, 1, prefix, blocks)):
+                    ctx = _Rank(store, 1, prefix, blocks)
+                    with _as_rank(ctx), _rank_patch(replica, ctx, engaged[1]):
                         return replica(*a1, **k1)
                 except BaseException as exc:
                     replica_error.append(exc)
@@ -910,7 +1120,8 @@ def run(
 
             job = submit(second)
             try:
-                with _as_rank(_Rank(store, 0, prefix, blocks)):
+                ctx = _Rank(store, 0, prefix, blocks)
+                with _as_rank(ctx), _rank_patch(module, ctx, engaged[0]):
                     out = primary_forward(*a0, **k0)
             except BaseException as exc:
                 store.fail(f"{type(exc).__name__}: {exc}")
@@ -931,8 +1142,11 @@ def run(
         for h in handles:
             h.remove()
     needed = {p[0] if p[1] != "output" else (p[0], p[2]) for p in plan if p[0] != ""}
+    patch = SP_RANK_PATCHES.get(type(module).__name__)
     for rank in (0, 1):
         missing = sorted(map(str, needed - set(engaged[rank])))
+        if patch is not None and engaged[rank].get(patch[1], 0) != patch[2]:
+            missing.append(f"{patch[2]} {patch[1]} runs")
         if missing:
             STATS["failures"] += 1
             raise SequenceParallelError(f"rank {rank} never reached {', '.join(missing)}")

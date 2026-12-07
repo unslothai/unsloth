@@ -22,7 +22,7 @@ test("a knowledge base reports embedding progress only while documents are embed
 test("Knowledge gets a Settings tab under Library, not a sidebar entry", () => {
   assert.ok((SETTINGS_TABS as readonly string[]).includes("knowledge"));
   const dialog = readSrc("features/settings/settings-dialog.tsx");
-  assert.match(dialog, /ids: \["data", "sandbox", "accounts", "library", "knowledge"\]/);
+  assert.match(dialog, /ids: \["import-export", "data", "sandbox", "accounts", "library", "knowledge"\]/);
   assert.doesNotMatch(readSrc("components/app-sidebar.tsx"), /settings\.tabs\.knowledge/);
 });
 

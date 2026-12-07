@@ -785,6 +785,13 @@ export async function syncInferenceStatusToStore(options?: {
         ) {
           useChatRuntimeStore.setState({ activeLoadId: null });
         }
+        // By name only: a file-picked load's quant first arrives in this status read.
+        if (checkpointId !== selectedCheckpoint) {
+          useChatRuntimeStore.setState({
+            activeNativePathToken: null,
+            activeNativePathExpiresAtMs: null,
+          });
+        }
         setCheckpoint(checkpointId, statusRes.gguf_variant);
         applyActiveModelStatusToStore(statusRes, {
           previousCheckpoint: selectedCheckpoint,
