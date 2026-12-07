@@ -18,12 +18,8 @@ export type BackgroundTaskState = "running" | "finished" | "stopped";
 export interface BackgroundTask {
   id: string;
   label: string;
-  kind: "python" | "terminal";
   command: string;
   state: BackgroundTaskState;
-  startedAt: number;
-  backgroundedAt: number | null;
-  endedAt: number | null;
   elapsedS: number;
   exitCode: number | null;
   stoppedBy: string | null;
@@ -35,16 +31,11 @@ function fromApi(raw: Record<string, unknown>): BackgroundTask {
   return {
     id: String(raw.id ?? ""),
     label: String(raw.label ?? ""),
-    kind: raw.kind === "python" ? "python" : "terminal",
     command: String(raw.command ?? ""),
     state:
       raw.state === "finished" || raw.state === "stopped"
         ? raw.state
         : "running",
-    startedAt: Number(raw.started_at ?? 0),
-    backgroundedAt:
-      raw.backgrounded_at == null ? null : Number(raw.backgrounded_at),
-    endedAt: raw.ended_at == null ? null : Number(raw.ended_at),
     elapsedS: Number(raw.elapsed_s ?? 0),
     exitCode: raw.exit_code == null ? null : Number(raw.exit_code),
     stoppedBy: raw.stopped_by == null ? null : String(raw.stopped_by),

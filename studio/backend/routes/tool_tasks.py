@@ -21,15 +21,6 @@ def _public(task: tool_tasks.ToolTask, lines: int) -> dict:
     return data
 
 
-@router.get("")
-async def list_tool_tasks(
-    thread_id: str = Query(..., min_length = 1, max_length = 128),
-    lines: int = Query(0, ge = 0, le = 400),
-    _subject: str = Depends(get_current_subject),
-):
-    return {"tasks": [_public(task, lines) for task in tool_tasks.thread_tasks(thread_id)]}
-
-
 @router.get("/by-label")
 async def get_tool_task_by_label(
     thread_id: str = Query(..., min_length = 1, max_length = 128),
@@ -38,18 +29,6 @@ async def get_tool_task_by_label(
     _subject: str = Depends(get_current_subject),
 ):
     task = tool_tasks.find_task(thread_id, label)
-    if task is None:
-        raise HTTPException(status_code = 404, detail = "No such background task")
-    return _public(task, lines)
-
-
-@router.get("/{task_id}")
-async def get_tool_task(
-    task_id: str,
-    lines: int = Query(40, ge = 0, le = 400),
-    _subject: str = Depends(get_current_subject),
-):
-    task = tool_tasks.get_task(task_id)
     if task is None:
         raise HTTPException(status_code = 404, detail = "No such background task")
     return _public(task, lines)

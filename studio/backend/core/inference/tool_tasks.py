@@ -70,9 +70,6 @@ _HANDOFF_CHARS = 4000
 _LINE_CHARS = 2000
 _DEFAULT_WAIT_S = 60
 _MAX_WAIT_S = 600
-# A status with no new output since the previous one waits this long for some.
-_PACED_STATUS_WAIT_S = 15.0
-_PACED_STATUS_WINDOW_S = 90.0
 _POLL_S = 0.2
 # Finished tasks kept per chat, and for how long.
 _KEEP_FINISHED_PER_CHAT = 20
@@ -137,12 +134,6 @@ class ToolTask:
     discard: bool = False
     # Of the whole source: `command` is a preview, so a long script would not match itself.
     source_digest: str = ""
-    # The model has been told the task ended (by a status, or the completion note).
-    end_seen: bool = False
-    # Line count at the previous status, for "no new output" pacing.
-    status_seen_lines: int = -1
-    status_seen_at: float = 0.0
-    running_answers: int = 0
 
     # -- output -----------------------------------------------------------------
     def tee(self, text: str) -> None:
@@ -177,11 +168,6 @@ class ToolTask:
             time.sleep(min(due - now, 1.0))
             now = time.monotonic()
         self._pace_mark = now
-
-    def output_lines(self) -> int:
-        with self.lock:
-            open_tail = bool(self.ring) and not self.ring[-1].endswith("\n")
-            return self.total_lines + (1 if open_tail else 0)
 
     def tail(self, lines: int, max_chars: int) -> tuple[list[str], int]:
         """Latest `lines` lines (ANSI and carriage-return progress collapsed) and the total line count."""
@@ -446,24 +432,6 @@ def _command_preview(text: str) -> str:
     return text if len(text) <= 4000 else text[:4000] + " ..."
 
 
-def sleep_only(kind: str, command: str) -> bool:
-    """A call that only waits is never moved: waiting for a task is what `wait` is for."""
-    text = (command or "").strip()
-    if kind == "terminal":
-        return re.match(r"\A(?:sleep|timeout)\s+\S+\s*\Z", text) is not None
-    if kind == "python":
-        body = [
-            line.strip()
-            for line in text.splitlines()
-            if line.strip() and not line.strip().startswith("#")
-        ]
-        return bool(body) and all(
-            re.match(r"\A(?:import time|from time import sleep|(?:time\.)?sleep\(.*\))\Z", line)
-            for line in body
-        )
-    return False
-
-
 def run_backgroundable(
     kind: str,
     command: str,
@@ -699,26 +667,6 @@ def list_text(thread_id: str) -> str:
     )
 
 
-def pending_completion_notes(thread_id: Optional[str]) -> list[tuple[ToolTask, str]]:
-    """One note per task that ended since the model last looked. The caller marks one delivered
-    (`end_seen`) only once it is actually added to a result."""
-    if not thread_id:
-        return []
-    notes = []
-    for task in thread_tasks(thread_id):
-        if task.running() or task.end_seen:
-            continue
-        state = _state_line(task).removeprefix("State: ")
-        notes.append(
-            (
-                task,
-                f"[Background task {task.label} ({_first_line(task.command, 80)}) has ended: "
-                f"{state}. See its output with {BACKGROUND_TASK_TOOL_NAME} {_ref(task)}.]",
-            )
-        )
-    return notes
-
-
 def _int_arg(value: Any, default: int, low: int, high: int) -> int:
     try:
         number = int(value)
@@ -791,10 +739,8 @@ def execute_background_task(
 
     if action == "stop":
         if not task.stop("model"):
-            task.end_seen = True
             return "It had already ended.\n" + status_text(task, min(lines, 20))
         task.done.wait(10)
-        task.end_seen = True
         return f"Stopped task {task.label}.\n" + status_text(
             task, min(lines, 20), heading = "Last output"
         )
@@ -811,40 +757,8 @@ def execute_background_task(
                 if cancel_event is not None and cancel_event.is_set()
                 else f"Waited {format_duration(waited)}; it is still running.\n"
             )
-            task.running_answers += 1
-            return prefix + status_text(task, lines) + _loop_hint(task)
-        task.end_seen = True
-        task.running_answers = 0
-        return status_text(task, lines)
-
-    # status
-    now = time.monotonic()
-    prefix = ""
-    if (
-        task.running()
-        and task.status_seen_lines == task.output_lines()
-        and now - task.status_seen_at < _PACED_STATUS_WINDOW_S
-    ):
-        _wait_for(task, _PACED_STATUS_WAIT_S, cancel_event, output_callback, until_output = True)
-        if task.running() and task.output_lines() == task.status_seen_lines:
-            prefix = "No new output since the last check.\n"
-    task.status_seen_lines = task.output_lines()
-    task.status_seen_at = time.monotonic()
-    if task.running():
-        task.running_answers += 1
-        return prefix + status_text(task, lines) + _loop_hint(task)
-    task.end_seen = True
-    task.running_answers = 0
+            return prefix + status_text(task, lines)
     return status_text(task, lines)
-
-
-def _loop_hint(task: ToolTask) -> str:
-    if task.running_answers >= 3:
-        return (
-            "\n[It is still running. Checking again and again uses up this reply; if there is "
-            "nothing else to do, tell the user it is running in the background and end your reply.]"
-        )
-    return ""
 
 
 def _wait_for(
@@ -852,13 +766,10 @@ def _wait_for(
     seconds: float,
     cancel_event: Optional[threading.Event],
     output_callback: Optional[Callable[[str], None]],
-    *,
-    until_output: bool = False,
 ) -> float:
-    """Wait for the task to end (or, with until_output, for new output); streams new lines to the card."""
+    """Wait for the task to end; streams its new output to the card meanwhile."""
     start = time.monotonic()
     deadline = start + seconds
-    seen_lines = task.output_lines()
     with task.lock:
         seen_total = task.total_chars
     streamed = 0
@@ -866,8 +777,6 @@ def _wait_for(
         if task.done.wait(_POLL_S * 2.5):
             break
         if cancel_event is not None and cancel_event.is_set():
-            break
-        if until_output and task.output_lines() != seen_lines:
             break
         if output_callback is not None and streamed < 200_000:
             with task.lock:

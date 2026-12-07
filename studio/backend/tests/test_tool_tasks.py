@@ -148,13 +148,6 @@ def test_python_call_moves_to_background(thread_id):
 def test_explicit_background_returns_after_the_grace(thread_id, monkeypatch):
     monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 0.5)
     result, elapsed = _run(
-        "terminal", {"command": "sleep 30", "background": True}, thread_id, timeout = 600
-    )
-    # sleep alone is never backgrounded, explicit or not: it runs the ordinary way.
-    assert "background" not in result.lower() or "Started in the background" not in result
-    tool_tasks.stop_threads([thread_id])
-
-    result, elapsed = _run(
         "terminal",
         {"command": "echo up; sleep 30", "background": True},
         thread_id,
@@ -173,22 +166,6 @@ def test_explicit_background_that_ends_quickly_returns_normally(thread_id, monke
     )
     assert result.strip() == "quick"
     assert tool_tasks.thread_tasks(thread_id) == []
-
-
-@posix_only
-def test_sleep_only_command_is_stopped_at_the_limit(thread_id):
-    result, elapsed = _run("terminal", {"command": "sleep 30"}, thread_id, timeout = 1)
-    assert "Execution timed out after 1 seconds." in result
-    assert elapsed < 10
-    assert tool_tasks.thread_tasks(thread_id) == []
-
-
-def test_sleep_only_detection():
-    assert tool_tasks.sleep_only("terminal", "sleep 30")
-    assert tool_tasks.sleep_only("terminal", " sleep 5m ")
-    assert not tool_tasks.sleep_only("terminal", "sleep 5; make")
-    assert tool_tasks.sleep_only("python", "import time\ntime.sleep(60)")
-    assert not tool_tasks.sleep_only("python", "import time\ntime.sleep(1)\nprint(1)")
 
 
 @posix_only
@@ -239,17 +216,6 @@ def test_stop_kills_the_whole_process_group(thread_id, tmp_path):
 
 
 @posix_only
-def test_duplicate_running_command_is_refused(thread_id):
-    command = "echo dup; sleep 20"
-    result, _ = _run("terminal", {"command": command}, thread_id, timeout = 1)
-    label = _label(result)
-    again, _ = _run("terminal", {"command": command}, thread_id, timeout = 1)
-    assert again.startswith("Not started: the same terminal call is already running")
-    assert label in again
-    assert sum(1 for t in tool_tasks.thread_tasks(thread_id) if t.running()) == 1
-
-
-@posix_only
 def test_per_chat_cap(thread_id, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
     monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 0.5)
@@ -263,18 +229,6 @@ def test_per_chat_cap(thread_id, monkeypatch):
     killed, _ = _run("terminal", {"command": "echo three; sleep 20"}, thread_id, timeout = 1)
     assert "Execution timed out after 1 seconds." in killed
     assert "Not moved to the background" in killed
-
-
-@posix_only
-def test_completion_note_is_given_once(thread_id):
-    result, _ = _run("terminal", {"command": "echo x; sleep 1.5"}, thread_id, timeout = 1)
-    label = _label(result)
-    _task(thread_id, label).done.wait(10)
-    nxt, _ = _run("terminal", {"command": "echo next"}, thread_id, timeout = 30)
-    assert nxt.startswith("next")
-    assert f"[Background task {label}" in nxt and "has ended: finished" in nxt
-    again, _ = _run("terminal", {"command": "echo again"}, thread_id, timeout = 30)
-    assert "Background task" not in again
 
 
 @posix_only
@@ -300,21 +254,6 @@ def test_lenient_ids_list_and_errors(thread_id):
     assert execute_tool("background_task", {"action": "jump"}, thread_id = thread_id).startswith(
         "Error"
     )
-
-
-@posix_only
-def test_repeat_status_without_new_output_waits_then_says_so(thread_id, monkeypatch):
-    monkeypatch.setattr(tool_tasks, "_PACED_STATUS_WAIT_S", 1.0)
-    result, _ = _run("terminal", {"command": "echo once; sleep 30"}, thread_id, timeout = 1)
-    label = _label(result)
-    first = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
-    assert first.startswith(f"Task {label}")
-    started = time.monotonic()
-    second = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
-    assert time.monotonic() - started >= 0.9
-    assert second.startswith("No new output since the last check.")
-    third = execute_tool("background_task", {"task_id": label}, thread_id = thread_id)
-    assert "Checking again and again uses up this reply" in third
 
 
 @posix_only
@@ -486,60 +425,6 @@ def test_ended_records_expire_in_every_chat_and_go_with_their_chat(thread_id, mo
 _DENSE = "import secrets, time\nfor i in range(40):\n    print(secrets.token_hex(400), flush=True)\ntime.sleep(20)\n"
 
 
-@posix_only
-def test_the_handoff_fits_the_result_budget_and_keeps_the_task_id(thread_id):
-    roomy, _ = _run("python", {"code": _DENSE}, thread_id, timeout = 1)
-    assert len(roomy) > 3000
-    _task(thread_id, _label(roomy)).stop("model")
-    tight, _ = _run(
-        "python", {"code": _DENSE + "# 2\n"}, thread_id, timeout = 1, result_budget_tokens = 100
-    )
-    label = _label(tight)
-    assert len(tight) <= 400, tight
-    # The compact form still carries what the card parses.
-    assert "Do not start it again.\n- See its progress: background_task" in tight
-    assert tight.rstrip().endswith(f'{{"task_id": "{label}"}}]')
-
-
-@posix_only
-def test_a_call_refused_at_the_handoff_keeps_its_file_chips(thread_id, monkeypatch):
-    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_MAX", "1")
-    other = f"{thread_id}-b"
-    results: dict = {}
-
-    def one(tid):
-        results[tid] = _run(
-            "terminal",
-            {"command": "echo built > report.txt; sleep 20"},
-            tid,
-            timeout = 1,
-            session_id = tid,
-        )[0]
-
-    try:
-        workers = [threading.Thread(target = one, args = (tid,)) for tid in (thread_id, other)]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join(60)
-        refused = [r for r in results.values() if "Not moved to the background" in r]
-        assert len(refused) == 1, results
-        assert "__FILES__" in refused[0] and "report.txt" in refused[0]
-    finally:
-        tool_tasks.stop_threads([other])
-
-
-@posix_only
-def test_a_long_script_sent_again_is_refused_as_a_duplicate(thread_id):
-    code = "# " + "x" * 4500 + "\nprint('long', flush=True)\nimport time\ntime.sleep(20)\n"
-    first, _ = _run("python", {"code": code}, thread_id, timeout = 1)
-    label = _label(first)
-    again, _ = _run("python", {"code": code}, thread_id, timeout = 1)
-    assert again.startswith("Not started: the same python call is already running")
-    assert label in again
-    assert sum(1 for t in tool_tasks.thread_tasks(thread_id) if t.running()) == 1
-
-
 def test_the_off_switch_also_hides_the_tools(monkeypatch):
     from core.inference.tools import PYTHON_TOOL, TERMINAL_TOOL
 
@@ -570,6 +455,9 @@ def test_every_return_path_fits_the_result_budget(thread_id, monkeypatch):
     moved, _ = _run("python", {"code": _DENSE}, thread_id, timeout = 1, result_budget_tokens = budget)
     _label(moved)
     assert _fits(moved, budget), moved
+    assert (
+        "Do not start it again.\n- See its progress: background_task" in moved
+    )  # the card's anchor
     # Refused at the handoff for lack of a slot: stopped as before, fitted the same way.
     monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
     monkeypatch.setattr(tool_tasks, "has_room", lambda _thread: True)  # reach the handoff itself
@@ -578,6 +466,15 @@ def test_every_return_path_fits_the_result_budget(thread_id, monkeypatch):
     )
     assert "Execution timed out after 1 seconds." in refused
     assert _fits(refused, budget), refused
+    monkeypatch.setattr(tool_tasks, "has_room", lambda _thread: False)
+    explicit, _ = _run(
+        "terminal",
+        {"command": "echo x; sleep 20", "background": True},
+        thread_id,
+        timeout = 600,
+        result_budget_tokens = budget,
+    )
+    assert explicit.startswith("Not started") and _fits(explicit, budget), explicit
 
 
 @posix_only
@@ -586,46 +483,6 @@ def test_no_room_for_even_the_smallest_notice_stops_the_call_as_before(thread_id
     assert "background" not in result
     assert "Execution timed out after 1 seconds." in result
     assert tool_tasks.thread_tasks(thread_id) == []
-
-
-@posix_only
-def test_a_completion_note_that_does_not_fit_waits_for_a_later_result(thread_id):
-    result, _ = _run("terminal", {"command": "echo a; sleep 1.5"}, thread_id, timeout = 1)
-    task = _task(thread_id, _label(result))
-    assert task.done.wait(10)
-    tight, _ = _run(
-        "terminal", {"command": "echo next"}, thread_id, timeout = 30, result_budget_tokens = 20
-    )
-    assert "Background task" not in tight and not task.end_seen
-    roomy, _ = _run("terminal", {"command": "echo later"}, thread_id, timeout = 30)
-    assert f"[Background task {task.label}" in roomy and task.end_seen
-
-
-@posix_only
-def test_a_retry_under_max_does_not_start_a_second_copy(thread_id, monkeypatch):
-    monkeypatch.setattr(tool_tasks, "EXPLICIT_GRACE_S", 0.5)
-    code = "print('job', flush=True)\nimport time\ntime.sleep(20)\n"
-    first, _ = _run("python", {"code": code, "background": True}, thread_id, timeout = None)
-    label = _label(first)
-    again, elapsed = _run("python", {"code": code}, thread_id, timeout = None)
-    assert again.startswith("Not started: the same python call is already running")
-    assert label in again and elapsed < 5
-
-
-@posix_only
-def test_a_result_with_a_completion_note_still_fits(thread_id):
-    for budget in (40, 60, 80, 100, 130, 160):
-        result, _ = _run("terminal", {"command": "echo a; sleep 1.2"}, thread_id, timeout = 1)
-        assert _task(thread_id, _label(result)).done.wait(10)
-        out, _ = _run(
-            "terminal",
-            {"command": 'python3 -c "import secrets; print(secrets.token_hex(60))"'},
-            thread_id,
-            timeout = 30,
-            result_budget_tokens = budget,
-        )
-        if "[Background task" in out:
-            assert _fits(out, budget), (budget, out)
 
 
 @posix_only
@@ -645,26 +502,6 @@ def test_a_stop_during_the_handoff_decision_wins(thread_id, monkeypatch):
     )
     assert "background" not in result
     assert tool_tasks.thread_tasks(thread_id) == []
-
-
-@posix_only
-def test_early_refusals_fit_the_result_budget(thread_id, monkeypatch):
-    code = "print('job', flush=True)\nimport time\ntime.sleep(20)\n"
-    first, _ = _run("python", {"code": code}, thread_id, timeout = 1)
-    _label(first)
-    duplicate, _ = _run("python", {"code": code}, thread_id, timeout = 1, result_budget_tokens = 32)
-    assert _fits(duplicate, 32), duplicate
-    assert _label(first) in duplicate  # the model keeps its handle on the running copy
-    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")
-    full, _ = _run(
-        "terminal",
-        {"command": "echo other; sleep 20", "background": True},
-        thread_id,
-        timeout = 600,
-        result_budget_tokens = 100,
-    )
-    assert full.startswith("Not started"), full
-    assert _fits(full, 100), full
 
 
 @posix_only
@@ -746,17 +583,6 @@ def test_a_call_that_ends_during_the_handoff_decision_returns_its_result(
 
 
 @posix_only
-def test_a_duplicate_refusal_in_a_full_chat_is_the_task_id(thread_id):
-    code = "print('job', flush=True)\nimport time\ntime.sleep(20)\n"
-    first, _ = _run("python", {"code": code}, thread_id, timeout = 1)
-    label = _label(first)
-    for budget in (6, 10, 14):
-        again, _ = _run("python", {"code": code}, thread_id, timeout = 1, result_budget_tokens = budget)
-        assert label in again
-        assert again == label or _fits(again, budget), (budget, again)
-
-
-@posix_only
 def test_a_detached_helper_holding_stdout_does_not_hold_the_reply(thread_id, monkeypatch, tmp_path):
     """The leader exits during the handoff decision; a helper in its own session keeps stdout."""
     from core.inference import tools
@@ -787,3 +613,51 @@ def test_a_detached_helper_holding_stdout_does_not_hold_the_reply(thread_id, mon
                 os.kill(int(pidfile.read_text()), 9)
             except (ProcessLookupError, ValueError):
                 pass
+
+
+@posix_only
+def test_a_running_command_is_not_started_twice(thread_id, monkeypatch):
+    # Longer than the stored preview, so only the whole-source digest can match it.
+    code = "# " + "x" * 4500 + "\nprint('job', flush=True)\nimport time\ntime.sleep(20)\n"
+    first, _ = _run("python", {"code": code}, thread_id, timeout = 1)
+    label = _label(first)
+    again, _ = _run("python", {"code": code}, thread_id, timeout = 1)
+    assert (
+        again.startswith("Not started: the same python call is already running") and label in again
+    )
+    # Under Max nothing moves, yet a retry still must not launch a second copy.
+    again, _ = _run("python", {"code": code}, thread_id, timeout = None)
+    assert label in again
+    # In a nearly full chat the reply shrinks, but the id survives (alone, if nothing else fits).
+    for budget in (6, 32):
+        again, _ = _run("python", {"code": code}, thread_id, timeout = 1, result_budget_tokens = budget)
+        assert label in again and (again == label or _fits(again, budget)), (budget, again)
+    assert sum(1 for t in tool_tasks.thread_tasks(thread_id) if t.running()) == 1
+
+
+@posix_only
+def test_a_call_refused_at_the_handoff_keeps_its_file_chips(thread_id, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_MAX", "1")
+    other = f"{thread_id}-b"
+    results: dict = {}
+
+    def one(tid):
+        results[tid] = _run(
+            "terminal",
+            {"command": "echo built > report.txt; sleep 20"},
+            tid,
+            timeout = 1,
+            session_id = tid,
+        )[0]
+
+    try:
+        workers = [threading.Thread(target = one, args = (tid,)) for tid in (thread_id, other)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(60)
+        refused = [r for r in results.values() if "Not moved to the background" in r]
+        assert len(refused) == 1, results
+        assert "__FILES__" in refused[0] and "report.txt" in refused[0]
+    finally:
+        tool_tasks.stop_threads([other])

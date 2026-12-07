@@ -15530,18 +15530,9 @@ def _run_code_tool_backgroundable(
         window = (
             min(tool_tasks.EXPLICIT_GRACE_S, effective_timeout) if explicit else effective_timeout
         )
-    if not usable or window is None or tool_tasks.sleep_only(name, source):
+    if not usable or window is None:
         with _enter():
-            result = _call(None, effective_timeout, cancel_event, output_callback)
-        if "\nExecution timed out after " in "\n" + result and any(
-            t.running() for t in tool_tasks.thread_tasks(thread_id)
-        ):
-            result = _append_if_fits(
-                result,
-                f"[To wait for a background task, use {tool_tasks.BACKGROUND_TASK_TOOL_NAME} "
-                'with "action": "wait" instead of sleep.]',
-            )[0]
-        return _with_completion_notes(result, thread_id)
+            return _call(None, effective_timeout, cancel_event, output_callback)
     if explicit and not tool_tasks.has_room(thread_id):
         # Asked for the background with no slot free: holding the reply for the grace is pointless.
         return _truncate(
@@ -15549,7 +15540,7 @@ def _run_code_tool_backgroundable(
             f"one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
         )
     # The window is the executor's own timeout: its drain asks the task at that moment.
-    result = tool_tasks.run_backgroundable(
+    return tool_tasks.run_backgroundable(
         name,
         source,
         lambda task: _call(task, window, task.proc_cancel, task.tee),
@@ -15561,7 +15552,6 @@ def _run_code_tool_backgroundable(
         card_callback = output_callback,
         enter = _enter,
     )
-    return _with_completion_notes(result, thread_id)
 
 
 def execute_tool(
@@ -15904,9 +15894,9 @@ def execute_tool(
             timeout = effective_timeout,
             output_callback = output_callback,
         )
-        return _with_completion_notes(_fit_result_to_room(result, name), thread_id)
+        return _fit_result_to_room(result, name)
     if name in ("python", "terminal") and background_tasks and thread_id:
-        backgrounded = _run_code_tool_backgroundable(
+        return _run_code_tool_backgroundable(
             name,
             arguments,
             cancel_event = cancel_event,
@@ -15919,8 +15909,6 @@ def execute_tool(
             host_access_approved = host_access_approved,
             python_analyses = python_analyses,
         )
-        if backgrounded is not None:
-            return backgrounded
     if name == "python":
         with _session_in_flight(session_id), using_python_call_analyses(python_analyses):
             return _python_exec(
@@ -23421,17 +23409,6 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
     if not _model_text_fits(candidate):
         return result, False
     return candidate + envelope, True
-
-
-def _with_completion_notes(result: str, thread_id: "str | None") -> str:
-    """Each note that fits is added and marked delivered; one that does not waits for a later result."""
-    from . import tool_tasks
-
-    for task, note in tool_tasks.pending_completion_notes(thread_id):
-        result, added = _append_if_fits(result, note)
-        if added:
-            task.end_seen = True
-    return result
 
 
 def _fit_result_to_room(text, name = None):
