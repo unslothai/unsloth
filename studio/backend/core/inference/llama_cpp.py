@@ -4961,7 +4961,8 @@ _KV_STEP_ENV = "UNSLOTH_KV_STEP"
 _KV_STEP_AUTO_TARGET_CTX = 131072
 _QWEN4_KV_STEP_AUTO_TARGET_CTX = 262144
 _QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
-# A resident Qwen4 plan under this context yields to a spill reaching at least _QWEN4_SPILL_CTX_GAIN x it.
+# A resident Qwen4 plan under this context yields to a spill whose capped context estimate is at least
+# _QWEN4_SPILL_CTX_GAIN x it, so a plan above _QWEN4_SPILL_CTX_CAP / GAIN tokens stays on the GPU.
 _QWEN4_RESIDENT_MIN_CTX = 65536
 _QWEN4_SPILL_CTX_GAIN = 2.0
 _QWEN4_SPILL_CTX_CAP = 65536
@@ -32190,7 +32191,7 @@ class LlamaCppBackend:
 
                             def _qwen4_spill_ctx(resident_ctx: int) -> int:
                                 try:
-                                    return self._spilled_moe_context(
+                                    reach = self._spilled_moe_context(
                                         model_path,
                                         min(_AUTO_OFFLOAD_CTX, resident_ctx),
                                         _ctx_before_fit,
@@ -32217,6 +32218,8 @@ class LlamaCppBackend:
                                     )
                                 except Exception:
                                     return 0
+                                # Capped like the launch; later planning can still lower that context.
+                                return min(reach, _QWEN4_SPILL_CTX_CAP)
 
                             _qwen4_spills = False
                             for n_gpus, subset in _subsets:
@@ -32232,8 +32235,8 @@ class LlamaCppBackend:
                                     if not quiet:
                                         logger.info(
                                             "Auto: Qwen4 keeps %d tokens with every weight on the GPU; "
-                                            "spilling routed experts to host RAM reaches %d, so it "
-                                            "spills (%s=off keeps it resident).",
+                                            "spilling routed experts to host RAM reaches an estimated "
+                                            "%d (capped), so it spills (%s=off keeps it resident).",
                                             capped,
                                             _qwen4_spill_ctx(capped),
                                             _QWEN4_CTX_POLICY_ENV,

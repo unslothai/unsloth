@@ -994,3 +994,58 @@ def test_a_torchless_cuda_install_keeps_the_pin_for_cache(
     _backend, cmd = _spilled_qwen4(tmp_path)
     assert placement._has_moe_cache(cmd), cmd
     assert (_flag(cmd, "--load-mode") == "none") is pin_fits, cmd
+
+
+def _qwen4_on_24gb(tmp_path, free_mib):
+    """A 16 GB Qwen4 (14 GB routed experts) on a 24 GB card, Auto context, q8_0 KV."""
+    backend, gguf = placement._backend(tmp_path, vulkan = False, memory = [(0, free_mib, 24_576)])
+    backend._get_gguf_size_bytes = lambda _path: int(16 * GIB)
+    backend._n_layers = 40
+    backend._n_experts = 256
+    backend._leading_dense_block_count = 0
+    backend._context_length = 262144
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n, *a, **k: int(n) * 40 * 1024
+    backend._available_system_memory_mib = lambda: 64 * 1024
+    backend._gguf_tensor_scan = lambda _path: (
+        "qwen4exp",
+        {"token_embd.weight": int(0.5 * GIB), "output.weight": int(0.5 * GIB)},
+        int(14 * GIB),
+    )
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps.update(placement._CACHE_CAPS_ON)
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    return placement._launch(
+        backend,
+        gguf,
+        model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+        n_ctx = 0,
+        cache_type_kv = "q8_0",
+    )["cmd"]
+
+
+@pytest.mark.parametrize(
+    "free_mib, resident_ctx, spills",
+    [
+        (22_500, 11520, True),
+        (23_000, 24320, True),
+        (23_330, 32768, True),
+        (23_340, 33024, False),
+        (23_500, 37120, False),
+        (24_000, 49920, False),
+    ],
+)
+def test_qwen4_spills_a_short_resident_plan_only_when_the_capped_spill_doubles_it(
+    tmp_path, _moe_cache_host, monkeypatch, free_mib, resident_ctx, spills
+):
+    # The spill is capped at _QWEN4_SPILL_CTX_CAP, so a resident plan above half of it stays.
+    monkeypatch.setenv(lc._QWEN4_CTX_POLICY_ENV, "off")
+    (tmp_path / "off").mkdir()
+    assert _ctx(_qwen4_on_24gb(tmp_path / "off", free_mib)) == resident_ctx
+    monkeypatch.delenv(lc._QWEN4_CTX_POLICY_ENV)
+    (tmp_path / "on").mkdir()
+    cmd = _qwen4_on_24gb(tmp_path / "on", free_mib)
+    if spills:
+        assert _ctx(cmd) == lc._QWEN4_SPILL_CTX_CAP and placement._has_moe_cache(cmd), cmd
+    else:
+        assert _ctx(cmd) == resident_ctx and not placement._has_moe_cache(cmd), cmd
