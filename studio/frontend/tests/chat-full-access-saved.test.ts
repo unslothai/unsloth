@@ -421,3 +421,22 @@ test("Full access picked before a chat's row is read keeps that row's own level"
   assert.equal(threadRows.rows.get(CHAT)?.permissionMode, "off");
   assert.equal(threadRows.rows.get(OTHER)?.permissionMode, "auto", "a row without one records the level underneath");
 });
+
+test("Full access on an unsent New Chat does not erase the default level other chats fall back to", async () => {
+  threadRows.reset();
+  threadRows.rows.set(OTHER, { permissionMode: "off" });
+  const state = await start("draft-full-defaults");
+  state().setActiveThreadId(null);
+  state().setPermissionMode("full");
+  assert.equal(state().permissionMode, "full");
+  // The draft's first send creates its chat while Full access is still showing.
+  state().adoptDefaultThreadRun("created-from-draft");
+  state().setActiveThreadId("created-from-draft");
+  state().applyThreadScopedSettings("created-from-draft", null);
+  await settle();
+  open(state, OTHER);
+  assert.equal(state().permissionMode, "off");
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().permissionMode, "auto", "New Chat is back on the installation's level");
+});

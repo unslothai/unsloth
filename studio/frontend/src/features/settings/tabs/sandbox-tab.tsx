@@ -488,7 +488,11 @@ function SandboxLevelSection() {
         </div>
       </SettingsRow>
       {/* Its own instance: the chat-page root dialog is not mounted on every page. */}
-      <SandboxSetupDialog open={setupOpen} onOpenChange={setSetupOpen} />
+      <SandboxSetupDialog
+        open={setupOpen}
+        onOpenChange={setSetupOpen}
+        onSelectLevel={setSandboxLevel}
+      />
     </SettingsSection>
   );
 }

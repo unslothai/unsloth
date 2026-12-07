@@ -1074,7 +1074,10 @@ function readThreadScopedSettings(
 
 /** The defaults new chats fall back to: an NPU model's forced-off pills are not the installation's. */
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
-  const settings = readThreadScopedSettings(state);
+  const read = readThreadScopedSettings(state);
+  // A draft's Full access is dropped above; the installation's own level stays the fallback.
+  const settings =
+    read.permissionMode === undefined ? { ...read, permissionMode: loadPermissionMode() } : read;
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
   const out: Record<string, unknown> = { ...settings };
   for (const key of ["toolsEnabled", "codeToolsEnabled"] as const) {
@@ -7281,6 +7284,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setDefaultPermissionMode: (permissionMode) => {
     // Saved first: Settings reads the default back when the store notifies.
     if (permissionMode === "full") {
+      if (!getFullAccessAllowed()) return;
       rememberFullAccess(true);
       saveSideEffectBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
       set((state) => ({
