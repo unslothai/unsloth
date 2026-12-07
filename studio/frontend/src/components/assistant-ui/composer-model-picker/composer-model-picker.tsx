@@ -6157,6 +6157,14 @@ export function ComposerModelPicker({
               <div className="px-3 pt-0.5 pb-1.5">
                 <EffortSlider
                   title="Effort"
+                  hint={
+                    <>
+                      Select effort
+                      {modelPickerShortcut ? (
+                        <ShortcutKbd>{modelPickerShortcut}</ShortcutKbd>
+                      ) : null}
+                    </>
+                  }
                   accessory={
                     reasoning.supportsFast ? (
                       <Hint label="Fast mode">

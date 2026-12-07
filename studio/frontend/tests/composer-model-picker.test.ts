@@ -2001,3 +2001,15 @@ test("each pinned quant of a repo with two loaded quants is its own loaded copy"
     ],
   );
 });
+
+test("hovering the Effort slider shows the chip's Select effort hint", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /<EffortSlider\s+title="Effort"\s+hint=\{/);
+  const slider = readSrc(
+    "components/assistant-ui/composer-model-picker/effort-slider.tsx",
+  );
+  // The accessory (Fast mode) keeps its own hint: entering it closes this one.
+  assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
+});
