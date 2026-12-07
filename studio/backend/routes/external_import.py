@@ -71,9 +71,7 @@ def unsloth_import_candidates(current_subject: str = Depends(get_current_subject
 def unsloth_import(body: UnslothImportRequest, current_subject: str = Depends(get_current_subject)):
     home = Path(body.path.strip()).expanduser()
     if not body.path.strip() or not home.is_absolute():
-        raise HTTPException(
-            status_code = 400, detail = "Enter the full path to an Unsloth folder."
-        )
+        raise HTTPException(status_code = 400, detail = "Enter the full path to an Unsloth folder.")
     try:
         summary = run_import(unsloth_source.SOURCE, home = home)
     except (FileNotFoundError, ValueError) as exc:
