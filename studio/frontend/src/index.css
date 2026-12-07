@@ -71,8 +71,7 @@
 }
 
 @layer components {
-	/* Shortcut chip beside a tooltip or button label. kbd defaults to monospace, so pin the system
-	   sans (it draws ⌃⇧⌥⌘ on the text line) at the label's size; layered !important beats the code-font-size rule. */
+	/* kbd defaults to monospace; layered !important beats the code-font-size rule. */
 	.shortcut-kbd {
 		display: inline-flex;
 		align-items: center;

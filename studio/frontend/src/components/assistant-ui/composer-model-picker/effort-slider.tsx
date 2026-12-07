@@ -35,7 +35,6 @@ export function EffortSlider({
   onChange: (value: string) => void;
   title: string;
   accessory?: ReactNode;
-  /** Hover tooltip for the label and track; the accessory keeps its own. */
   hint?: ReactNode;
   disabled?: boolean;
 }) {
@@ -136,7 +135,7 @@ export function EffortSlider({
             {titleLabel}
             {levelLabel}
           </div>
-          {/* Its pointer events stop here, so the hint never opens beside the accessory's own. */}
+          {/* Keeps the hint from opening beside the accessory's own. */}
           <div
             className="flex shrink-0"
             onPointerMove={(event) => event.stopPropagation()}
