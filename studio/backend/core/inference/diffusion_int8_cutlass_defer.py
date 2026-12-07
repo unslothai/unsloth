@@ -25,6 +25,11 @@ waits longer than one shape (on an RTX 4090 the eager units of #21598 gave way a
 and never finished). Its winners re-record CUDA graphs once, after its last shape. One quota shape per render (#21047)
 made renders 2-7 wait 2.0-3.9 s each on A100-40 (FLUX.2 klein 4B INT8: 0.66x the reference UI over 13 renders).
 
+A point whose short timings show no ``cut._QUICK_WIN`` win is timed sustained (~2 s); on an RTX 3090 that was every
+unit, so renders waited 2-4 s each for 20-60 ms wins. Such a point is priced (``PRICE_ENV``, ``_UnitStop.price``): it
+runs in an idle spell, or once the renders since would have saved its cost (credit = win x render seconds), and each
+wait for it spends that credit (ski rental). A wait covers a whole unit, so credit can go negative; it is paid back first.
+
 A unit running in an idle spell gives way to a render that arrives (``RACE_IDLE_ENV``, default on): it stops at its next
 timing check (``cut.time_us`` / ``cut.time_sustained_us`` / ``cut.time_round_us`` check about every 25-50 ms of GPU
 work), nothing of the stopped race is published or stored, and it runs again in a later idle spell. Back-to-back
@@ -54,8 +59,10 @@ RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
 HUGE_LATER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_LATER"
 HUGE_PACE_AFTER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_PACE_AFTER"
-# 2, not 6: at 6 the 41-request run was 1.2% slower than main (FLUX.2 klein 4B).
-_HUGE_PACE_AFTER = 2
+# ski rental: pace only once the renders missed would have paid for the race's waits (A100-40: ~340; L4: never)
+_HUGE_PACE_AFTER = 320
+# back-to-back renders the staged winners wait for the 16384-row race before re-recording on their own
+_HUGE_HOLD = 2
 RENDER_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RENDER_CHECK"
 # render check (``verify``): renders timed per side, renders the release may wait for its Triton side, margin to keep
 _CHECK_RENDERS = 2
@@ -64,6 +71,10 @@ _CHECK_MARGIN = 0.005
 _FIRST_WAIT_S = 4.0
 # consecutive give-ways of an eager job's units before each render waits for one of them
 _PACE_YIELDS = 2
+PRICE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_PRICE"
+# credit per render second of a priced point whose short timings show no win: a back-to-back client still finishes it
+# (an RTX 3090 FLUX.2 klein 4B point, ~2.2 s, after about 280 renders of 1.55 s)
+_PRICE_FLOOR = 0.005
 _FIRST_WAIT_MAX_S = 60.0
 # Covers the route saving the image and a back-to-back client's next request.
 _IDLE_S = 2.0
@@ -152,7 +163,8 @@ def huge_later() -> bool:
 
 
 def huge_pace_after() -> int:
-    """Renders an idle-only 16384-row race waits before one shape per render, each run to the end (0 = idle only)."""
+    """Back-to-back renders an idle-only 16384-row race waits before one shape per render, each run to the end
+    (0 = idle only)."""
     raw = (os.environ.get(HUGE_PACE_AFTER_ENV) or "").strip()
     try:
         value = int(raw) if raw else _HUGE_PACE_AFTER
@@ -171,6 +183,12 @@ def first_wait_seconds() -> float:
     if value != value:  # NaN
         value = _FIRST_WAIT_S
     return max(0.0, min(_FIRST_WAIT_MAX_S, value))
+
+
+def pricing_enabled() -> bool:
+    """Whether a quick unit's sustained timings wait for an idle spell or the renders' credit (``_UnitStop.price``)."""
+    raw = (os.environ.get(PRICE_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
 
 
 def race_idle() -> bool:
@@ -210,6 +228,11 @@ class _Job:
         "finished",
         "pace_after",
         "idle_renders",
+        "priced",
+        "credit",
+        "rate",
+        "price_noted",
+        "charged",
     )
 
     def __init__(
@@ -234,6 +257,12 @@ class _Job:
         self.finished = 0
         self.pace_after = 0
         self.idle_renders = 0
+        # unit -> seconds of sustained timing it needs (``_UnitStop.price``); render seconds x ``rate`` buy it
+        self.priced: dict = {}
+        self.credit = 0.0
+        self.rate = 0.0
+        self.price_noted = False
+        self.charged = False  # the worker charged the credit for a paid unit a render waited for
         self.owner = owner
         self.drain = drain
         # idle-only job: becomes a drain job once this many renders ran back to back with it pending (0 = never)
@@ -268,8 +297,13 @@ _STATE: dict = {
     "quota_wait": False,
     "trickle": False,  # the running unit is a quota unit, not an idle-spell one
     "staged": False,
+    "released": False,  # the pending refresh releases staged winners: it starts the render check's CUTLASS side
     "again": False,  # one more re-record after the next (set when a paced race won)
     "huge_won": False,
+    "unit": None,  # the running unit (None: a finalizer)
+    "waiting": 0,  # renders inside a first or paced wait (not yet active)
+    "began": None,  # perf_counter the outermost render began, after its waits
+    "priced_now": False,  # the running unit stopped at its price (``_UnitStop.price``)
 }
 _STATUS: dict = {
     "state": "none",
@@ -285,6 +319,7 @@ _STATUS: dict = {
     "gave_up": 0,
     "yields": 0,  # idle-spell units that gave way to a render
     "max_wait_ms": 0.0,  # longest wait of a render on the race
+    "priced": 0,  # sustained race points put off until idle or paid for (``_UnitStop.price``)
     "error": None,
 }
 
@@ -376,8 +411,18 @@ def _eager_left() -> bool:
 
 
 def _paced_left() -> bool:
-    """Caller holds ``_COND``: the paced 16384-row race is queued; its winners re-record with the eager race's."""
-    return not _STATE["gave_up"] and any(job.pace_after for job in _JOBS.values())
+    """Caller holds ``_COND``: the paced 16384-row race is queued and pacing or still inside ``_HUGE_HOLD``
+    back-to-back renders; its winners re-record with the eager race's."""
+    return not _STATE["gave_up"] and any(
+        job.pace_after and (job.drain or job.idle_renders < min(_HUGE_HOLD, job.pace_after))
+        for job in _JOBS.values()
+    )
+
+
+def _release_staged() -> None:
+    """Caller holds ``_COND`` and nothing is left to hold the staged winners: the next render re-records on them. A
+    paced 16384-row race queued again by then (an idle-spell shape, pacing) no longer holds the check's switch."""
+    _STATE["staged"], _STATE["refresh"], _STATE["released"] = False, True, True
 
 
 def render_check_enabled() -> bool:
@@ -513,19 +558,63 @@ def _first_wait_job() -> Optional[_Job]:
     """Caller holds ``_COND``: the eager job the next render waits for once (a render has ended since it was queued)."""
     if not _STATE["rendered"] or not first_wait_seconds():
         return None
-    return next((j for j in _JOBS.values() if j.eager and not j.waited and _has_work(j)), None)
+    for j in _JOBS.values():
+        if j.eager and not j.waited:
+            if _has_work(j):
+                return j
+            if j.priced:
+                # every unit already priced out: a paid one gets a paced, credited wait instead
+                j.waited = True
+    return None
 
 
 def _has_work(job: _Job) -> bool:
-    """Caller holds ``_COND``: ``job`` has units queued or one running (a unit starts as soon as a render ends)."""
-    return bool(job.units) or (_STATE["job"] is job and _STATE["running"])
+    """Caller holds ``_COND``: ``job`` has a unit queued or running that a render may wait for (not ``_priced_out``)."""
+    if _STATE["job"] is job and _STATE["running"]:
+        unit = _STATE["unit"]
+        if unit is None or not _priced_out(job, unit):
+            return True
+    return any(not _priced_out(job, u) for u in job.units)
+
+
+def _priced_out(job: _Job, unit: Any) -> bool:
+    """Caller holds ``_COND``: ``unit`` needs more sustained timing than ``job``'s credit buys."""
+    cost = job.priced.get(unit) if job.priced else None
+    return cost is not None and job.credit < cost
+
+
+def _paid(job: _Job) -> bool:
+    """Caller holds ``_COND``: a priced unit of ``job`` is paid for, so a render waits for it as for a paced unit."""
+    if not job.priced:
+        return False
+    units = list(job.units)
+    if _STATE["job"] is job and _STATE["running"] and _STATE["unit"] is not None:
+        units.append(_STATE["unit"])
+    return any(u in job.priced and job.credit >= job.priced[u] for u in units)
+
+
+def _live_eager(job: _Job) -> bool:
+    """Caller holds ``_COND``: an eager job with a finalizer or a unit not ``_priced_out`` to run between renders."""
+    return job.eager and (not job.units or any(not _priced_out(job, u) for u in job.units))
+
+
+def _idle_spell() -> bool:
+    """Caller holds ``_COND``: no render under way or waiting, and none ended within ``idle_seconds``."""
+    return (
+        not _STATE["active"]
+        and not _STATE["waiting"]
+        and _STATE["last_end"] is not None
+        and time.perf_counter() - _STATE["last_end"] >= idle_seconds()
+    )
 
 
 def _paced_job() -> Optional[_Job]:
     """Caller holds ``_COND``: an eager job whose units kept giving way (``_PACE_YIELDS``) and still has units."""
     if not first_wait_seconds():
         return None
-    return next((j for j in _JOBS.values() if j.eager and j.paced and _has_work(j)), None)
+    return next(
+        (j for j in _JOBS.values() if j.eager and (j.paced or _paid(j)) and _has_work(j)), None
+    )
 
 
 def _held_off(job: _Job) -> bool:
@@ -608,17 +697,21 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
     entered = time.perf_counter()
     first_waited = False
     paced_waited = False
+    priced_wait = False
     with _COND:
         job = _first_wait_job() if not _STATE["active"] else None
         paced = _paced_job() if job is None and not _STATE["active"] else None
+        _STATE["waiting"] += 1
         if paced is not None:
             # a starved race: this render waits for one more of its units to finish, never cutting it (a unit cut at a
             # budget starts its point over: a 16384-row point, timed sustained, can outlast any budget and never end).
             # The wait is at most one unit, as a quota unit's on main; ``_FIRST_WAIT_MAX_S`` only guards a hung unit.
             target = paced.finished + 1
             budget = entered + _FIRST_WAIT_MAX_S
+            priced_wait = _paid(paced)
             while (
                 _job_left(paced)
+                and _has_work(paced)
                 and not _held_off(paced)
                 and paced.finished < target
                 and time.perf_counter() < budget
@@ -626,18 +719,25 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             ):
                 paced_waited = True
                 _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
+            if paced.rate > 0 and paced_waited and not paced.charged:
+                # the renders' credit pays for this wait (``_UnitStop.price``)
+                paced.credit -= time.perf_counter() - entered
+            paced.charged = False
         if job is not None:
             # still idle to the race: its units run on and do not give way until it ends or the budget does
             job.waited = True
             budget = (_STATE["last_end"] or entered) + first_wait_seconds()
             while (
                 _job_left(job)
+                and _has_work(job)
                 and not _held_off(job)
                 and time.perf_counter() < budget
                 and not (cancel is not None and cancel.is_set())
             ):
                 first_waited = True
                 _COND.wait(min(_WAIT_POLL_S, max(0.0, budget - time.perf_counter())))
+            job.charged = False
+        _STATE["waiting"] -= 1
         _STATE["active"] += 1
         # an idle-spell unit in flight stops at its next timing check (``unit_stop``); a quota unit runs to the end
         flying = ("quota" if _STATE["trickle"] else "idle") if _STATE["running"] else None
@@ -704,12 +804,14 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             _STATUS["max_wait_ms"] = max(_STATUS["max_wait_ms"], round(waited_ms, 1))
         refresh = False
         if _STATE["active"] == 1:  # a nested pass never drops the outer render's graphs
+            _STATE["began"] = time.perf_counter()
             refresh, _STATE["refresh"] = _STATE["refresh"], False
+            released, _STATE["released"] = _STATE["released"], False
             if refresh and _STATE.get("again"):
                 _STATE["again"] = False
                 _AFTER_RENDER.append((None, request_refresh))
             if _CHECK["on"]:
-                if refresh and _CHECK["phase"] == "t" and not _eager_left():
+                if refresh and _CHECK["phase"] == "t" and (released or not _eager_left()):
                     _CHECK["phase"] = (
                         "c"  # this render re-records on the released winners: the next ones are timed
                     )
@@ -735,6 +837,8 @@ def render_begin(cancel: Any = None, key: Any = None) -> bool:
             if draining
             else "the race's one wait after the first image"
             if first_waited
+            else "one sustained-timed race point the renders since paid for (priced)"
+            if paced_waited and priced_wait
             else "one unit of a race that kept giving way (paced)"
             if paced_waited
             else "one 16384-row shape: no idle spell came for that race (paced)"
@@ -781,6 +885,7 @@ def render_end(
     hooks: list = []
     checked = None
     paced_now: list = []
+    released = False
     with _COND:
         if _STATE["active"] <= 1:
             checked = _check_end(busy, timed, variant)
@@ -791,10 +896,7 @@ def render_end(
                 and not _quota_units()
                 and not _eager_left()
             ):
-                _STATE["staged"], _STATE["refresh"] = (
-                    False,
-                    True,
-                )  # the render check's Triton side is done
+                _release_staged()  # the render check's Triton side is done
         if _STATE["active"] <= 1 and _AFTER_RENDER:
             hooks, _AFTER_RENDER[:] = [fn for _o, fn in _AFTER_RENDER], []
     for fn in hooks:
@@ -804,7 +906,15 @@ def render_end(
             _STATUS["error"] = f"{type(exc).__name__}: {exc}"
     with _COND:
         _STATE["active"] = max(0, _STATE["active"] - 1)
-        _STATE["last_end"] = time.perf_counter()
+        now = time.perf_counter()
+        if not _STATE["active"] and _STATE["began"] is not None:
+            # a render on the Triton kernel where a priced point could have won: its share of the point's cost
+            ran = max(0.0, now - _STATE["began"])
+            _STATE["began"] = None
+            for job in _JOBS.values():
+                if job.eager and job.priced and not job.cancelled:
+                    job.credit += job.rate * ran
+        _STATE["last_end"] = now
         _STATE["rendered"] = True
         if busy is not None:
             _STATE["busy"] = busy
@@ -828,6 +938,17 @@ def render_end(
                     if job.idle_renders >= job.pace_after:
                         job.drain = True
                         paced_now.append(job)
+                    elif job.idle_renders == _HUGE_HOLD:
+                        released = True
+            if (
+                released
+                and _STATE["staged"]
+                and not _STATE["running"]
+                and not _quota_units()
+                and not _eager_left()
+            ):
+                # the winners stop waiting for a 16384-row race no idle spell came for
+                _release_staged()
             if _starved():
                 drained = _arm_drain()
             elif _drain_jobs() and not _STATE["gave_up"] and not _busy():
@@ -860,12 +981,66 @@ class _UnitStop:
     """``cut.race_stop`` predicate of one idle-spell unit: ``idle_unit_should_yield`` (never during an opt-in drain,
     whose render waits for the race), remembering that it fired."""
 
-    __slots__ = ("fired",)
+    __slots__ = ("fired", "idle_only")
 
     def __init__(self) -> None:
         self.fired = False
+        # started its priced sustained timings only because nothing waited: a render that starts waiting stops it
+        self.idle_only = False
+
+    def price(self, seconds: float, win: float) -> bool:
+        """``cut.race_price``: may the running eager unit start ``seconds`` of sustained timing for a point whose short
+        timings showed ``win`` (relative, under ``cut._QUICK_WIN``)? Yes once the renders since it was first priced
+        paid for it (``credit``: ``win`` x render seconds), or in an idle spell (it gives way to the next render);
+        else it stops as a give-way does, keeps the points it finished, and no render waits for it until paid."""
+        if not pricing_enabled():
+            return True
+        try:
+            from . import diffusion_int8_cutlass as cut
+            cap = float(cut._QUICK_WIN)
+        except Exception:  # noqa: BLE001
+            cap = 0.08
+        with _COND:
+            job, unit = _STATE["job"], _STATE["unit"]
+            if job is None or unit is None or not job.eager or job.cancelled:
+                return True
+            job.rate = max(job.rate, min(cap, max(_PRICE_FLOOR, float(win))))
+            cost = max(job.priced.get(unit, 0.0), float(seconds))
+            job.priced[unit] = cost
+            if job.credit >= cost:
+                return True
+            if _idle_spell():
+                self.idle_only = True
+                return True
+            _STATE["priced_now"] = True
+            _STATUS["priced"] += 1
+            note = not job.price_noted
+            job.price_noted = True
+            logger, index, rate = job.logger, job.index, job.rate
+        if note and logger is not None:
+            logger.info(
+                "diffusion.int8_gemm: a deferred CUTLASS race point on cuda:%s needs %.1f s of sustained timing (its "
+                "short timings: %.1f%% ahead of the Triton kernel); no render waits for such points until the renders "
+                "since would have saved that much at %.1f%% of their time; idle spells run them meanwhile (%s=0 waits "
+                "as before)",
+                index,
+                cost,
+                100.0 * float(win),
+                100.0 * rate,
+                PRICE_ENV,
+            )
+        self.fired = True
+        return False
 
     def __call__(self) -> bool:
+        if self.idle_only and _STATE["waiting"] and not _STATE["drain"]:
+            job = _STATE["job"]
+            if job is not None and _priced_out(job, _STATE["unit"]):
+                if not self.fired:
+                    self.fired = True
+                    with _COND:
+                        _STATUS["yields"] += 1
+                return True
         if _STATE["drain"] or not idle_unit_should_yield():
             return False
         if not self.fired:
@@ -940,9 +1115,11 @@ def _idle_left() -> Optional[float]:
         return None
     if _busy():
         return 1.0
-    if _eager_jobs():
+    if any(_live_eager(job) for job in _JOBS.values()):
         # an eager job runs as soon as a render ended (a yielded unit retries after ``_RETRY_S``)
         return max(0.0, _STATE["retry_at"] - time.perf_counter())
+    if _STATE["waiting"]:
+        return None  # a render is about to start: nothing of an idle spell runs
     since = time.perf_counter() - (_STATE["last_end"] or 0.0)
     left = max(0.0, idle_seconds() - since)
     if left and _STATE["quota"] > 0 and _drain_jobs():
@@ -952,7 +1129,10 @@ def _idle_left() -> Optional[float]:
 
 def _eager_ready() -> bool:
     """Caller holds ``_COND``: an eager job has a unit to run now (retries of a yielded unit wait ``_RETRY_S``)."""
-    return _eager_jobs() and time.perf_counter() >= _STATE["retry_at"]
+    return (
+        any(_live_eager(job) for job in _JOBS.values())
+        and time.perf_counter() >= _STATE["retry_at"]
+    )
 
 
 def _on_quota() -> bool:
@@ -985,10 +1165,20 @@ def _worker() -> None:
                     not (_STATE["drain"] or trickle)
                     and not _JOBS[key].eager
                     and _eager_ready()
-                    and time.perf_counter() - (_STATE["last_end"] or 0.0) < idle_seconds()
+                    and (
+                        _STATE["waiting"]
+                        or time.perf_counter() - (_STATE["last_end"] or 0.0) < idle_seconds()
+                    )
                 ):
                     # inside the idle threshold only an eager job may run
-                    key = next(k for k, j in _JOBS.items() if j.eager)
+                    key = next(k for k, j in _JOBS.items() if _live_eager(j))
+                if (
+                    not (_STATE["drain"] or trickle)
+                    and _JOBS[key].eager
+                    and not _live_eager(_JOBS[key])
+                    and not _idle_spell()
+                ):
+                    key = next((k for k, j in _JOBS.items() if _live_eager(j)), key)
                 job = _JOBS[key]
                 if not job.units:
                     _JOBS.pop(key)
@@ -996,7 +1186,13 @@ def _worker() -> None:
                     if trickle and job.drain and _STATE["quota"] > 0:
                         _STATE["quota"] -= 1  # the finalizer closes the quota its last unit opened
                 else:
-                    unit = job.units.pop(0)
+                    at = 0
+                    if job.priced and not _idle_spell():
+                        # between renders: a unit no render may wait for yet stays queued
+                        at = next(
+                            (i for i, u in enumerate(job.units) if not _priced_out(job, u)), 0
+                        )
+                    unit = job.units.pop(at)
                     # the last unit's quota passes to the finalizer, so a waiting render sees the vetoes
                     owed = (
                         job.drain
@@ -1016,9 +1212,11 @@ def _worker() -> None:
                 # the finalizer counts as running: cancel() waits for it
                 _STATE["running"] = True
                 _STATE["job"] = job
+                _STATE["unit"] = unit
+                _STATE["priced_now"] = False
                 _STATE["trickle"] = trickle
                 if not trickle and _STATE["staged"] and not job.eager and not _eager_left():
-                    _STATE["staged"], _STATE["refresh"] = False, True
+                    _release_staged()
             if unit is None:
                 _finish(job)
                 continue
@@ -1041,7 +1239,9 @@ def _worker() -> None:
             with _COND:
                 _STATE["running"] = False
                 _STATE["job"] = None
+                _STATE["unit"] = None
                 _STATE["trickle"] = False
+                priced_now, _STATE["priced_now"] = _STATE["priced_now"], False
                 if job.pace_after and unit is not job.before and result is not False:
                     job.idle_renders = 0
                 if job.eager and unit is not job.before:
@@ -1051,8 +1251,16 @@ def _worker() -> None:
                     elif result is not False:
                         job.gave_way = 0
                         job.finished += 1
+                        if job.priced.pop(unit, None) and _STATE["waiting"]:
+                            # charged now, before this thread picks the next unit on the same credit
+                            job.credit -= took
+                            job.charged = True
                 if not job.cancelled:
-                    if result is False:
+                    if result is False and priced_now:
+                        # put off at its price: the job's other units run first, between renders as before
+                        job.units.append(unit)
+                        _STATE["retry_at"] = time.perf_counter()
+                    elif result is False:
                         job.units.insert(0, unit)
                         if owed:
                             _STATE["quota"] += 1  # not raced: the retry keeps this render's quota
@@ -1082,13 +1290,15 @@ def _worker() -> None:
                             else:
                                 _STATE["refresh"] = True
                     if _STATE["staged"] and not _quota_units() and not _eager_left():
-                        _STATE["staged"], _STATE["refresh"] = False, True
+                        _release_staged()
                 _COND.notify_all()
     finally:
         with _COND:
             _STATE["thread"] = None
             _STATE["running"] = False
             _STATE["job"] = None
+            _STATE["unit"] = None
+            _STATE["priced_now"] = False
             _STATE["trickle"] = False
             if _JOBS and _STATE["rendered"]:
                 # a job queued while this thread was leaving
@@ -1122,7 +1332,7 @@ def _finish(job: _Job) -> None:
                 # left on, a later refresh would time renders against these Triton samples and judge the plan
                 _check_clear()
             if _STATE["staged"] and not _quota_units() and not _eager_left():
-                _STATE["staged"], _STATE["refresh"] = False, True
+                _release_staged()
             if job.pace_after and _STATE["huge_won"]:
                 _STATE["huge_won"] = False
                 if not cancelled:
@@ -1176,6 +1386,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
         if owner is None:
             _STATE["refresh"] = False
             _STATE["staged"] = False
+            _STATE["released"] = False
             _STATE["quota"] = 0
             _STATE["quota_wait"] = False
             _STATE["rendered"] = False
@@ -1186,7 +1397,7 @@ def cancel(timeout: float = _CANCEL_WAIT_S, owner: Any = None) -> None:
             _STATE["again"] = False
             _STATE["huge_won"] = False
         elif _STATE["staged"] and not _quota_units() and not _eager_left():
-            _STATE["staged"], _STATE["refresh"] = False, True
+            _release_staged()
         if had and not _JOBS and _STATUS["state"] in ("pending", "running"):
             _STATUS["state"] = "cancelled"
         _COND.notify_all()
@@ -1210,8 +1421,13 @@ def _reset_for_tests() -> None:
             quota_wait = False,
             trickle = False,
             staged = False,
+            released = False,
             again = False,
             huge_won = False,
+            unit = None,
+            waiting = 0,
+            began = None,
+            priced_now = False,
         )
         _STATUS.update(
             state = "none",
@@ -1227,5 +1443,6 @@ def _reset_for_tests() -> None:
             gave_up = 0,
             yields = 0,
             max_wait_ms = 0.0,
+            priced = 0,
             error = None,
         )

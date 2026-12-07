@@ -13,7 +13,12 @@ torch = pytest.importorskip("torch")
 from unsloth.models.deepseek_v41 import indexer_score as IS  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
 
+from unsloth.rocm_build import is_rocm_torch  # noqa: E402
+
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+fused = pytest.mark.skipif(
+    not torch.cuda.is_available() or is_rocm_torch(torch), reason = "fused route is CUDA only"
+)
 
 
 def _dtype():
@@ -98,7 +103,7 @@ CASES = [
 ]
 
 
-@cuda
+@fused
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 @pytest.mark.parametrize("unit", [False, True])
@@ -225,7 +230,7 @@ def test_compiled_is_one_graph_and_matches_eager():
     assert torch.equal(eager, compiled_dyn)
 
 
-@cuda
+@fused
 def test_indexer_module_fused_vs_kill_switch():
     """The real-width indexer layer: same indices as the einsum path except near ties; kill switch off = einsum."""
     code = r"""
@@ -278,3 +283,34 @@ json.dump(out, open(sys.argv[1], "w"))
         same = sum(len(set(x.tolist()) & set(y.tolist())) for x, y in zip(a[0], b[0]))
         total = sum(len(set(y.tolist())) for y in b[0])
         assert same / total > 0.999, (layer, same, total)
+
+
+class _CudaLike:
+    """Passes every shape / dtype check, so only the ROCm gate decides."""
+
+    device = torch.device("cuda")
+    dtype = torch.float32
+
+    def __init__(self, ndim):
+        self.shape = (1,) * (ndim - 1) + (64,)
+
+    def dim(self):
+        return len(self.shape)
+
+
+def _supported():
+    return IS._fused_supported(_CudaLike(4), _CudaLike(3), _CudaLike(3))
+
+
+def test_fused_route_accepts_cuda_wheels(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+cu128")
+    assert _supported() is True
+
+
+@pytest.mark.parametrize("hip, version", [("7.13.0", "2.11.0"), (None, "2.11.0+rocm7.13.0")])
+def test_fused_route_refuses_rocm_wheels(monkeypatch, hip, version):
+    # AMD SDK / Radeon wheels can ship with torch.version.hip unset and only a +rocm tag in __version__.
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch, "__version__", version)
+    assert _supported() is False

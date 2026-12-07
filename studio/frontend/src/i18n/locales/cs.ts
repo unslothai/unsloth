@@ -131,6 +131,10 @@ export const cs = {
     removeFromMessage: "Odebrat ze zprávy",
   },
   browser: {
+    lanGrant: {
+      title: "Povolit tento web v soukromé síti?",
+      description: "Ovládání prohlížeče může v této kartě číst {origin} a pracovat s ním. Přístup skončí, když web opustíte nebo kartu zavřete.",
+    },
     drafts: {
       title: "Uvolnit stránku se zadaným textem?",
       description:
@@ -1545,7 +1549,7 @@ export const cs = {
       personalization: "Přizpůsobení",
       voice: "Hlas",
       connections: "Připojení",
-      data: "Data",
+      data: "Data a archiv",
       knowledge: "Znalosti",
       apiKeys: "API",
       remoteLan: "Vzdálený přístup a LAN",
@@ -3076,6 +3080,14 @@ export const cs = {
         autoOpenDescription: "Když dorazí provoz API, otevře malý panel.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Vytížení procesoru napříč všemi jádry.",
+        ramHint: "Využitá systémová paměť z celkové.",
+        swapHint: "Paměť přesunutá na disk kvůli nedostatku RAM. Velké využití modely zpomaluje.",
+        vramHint: "Využitá paměť GPU z celkové.",
+        gpuLoadHint: "Jak moc je GPU vytížené.",
+        temperatureHint: "Teplota GPU. Příliš horká karta zpomalí.",
+        powerHint: "Příkon GPU vůči jeho limitu.",
         disk: "Disk",
         modelsDisk: "Disk s modely",
         vram: "VRAM",
@@ -3917,7 +3929,7 @@ export const cs = {
           "Archivované chaty ({count}) a jejich zprávy budou trvale smazány. Tuto akci nelze vrátit zpět.",
         deleting: "Mazání...",
       },
-      title: "Data",
+      title: "Data a archiv",
       backToData: "Zpět na Data",
       exportFailed: "Chaty se nepodařilo exportovat",
       description:
@@ -5030,6 +5042,8 @@ export const cs = {
       loraBasePrecisionTooltip: "Kvantizuje zmrazené základní váhy při načítání 16bitového modelu, místo 4bitové QLoRA. FP8 LoRA ponechá 16bitový základ a násobení matic počítá v FP8 (NVIDIA L4 / RTX 40 nebo novější). FP8 a FP8 block ukládají váhy v FP8 (H100 nebo novější). NVFP4 a MXFP4 je ukládají ve 4 bitech. Jen LoRA; vypne QAT.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Trénink s ohledem na kvantizaci: simuluje tento kvantizovaný formát během tréninku, aby model zůstal přesný i po exportu do něj. Trénuje na 16bitovém základu, takže potřebuje více VRAM než QLoRA.",
+      fullFinetuningPrecision: "Přesnost plného doladění",
+      fullFinetuningPrecisionTooltip: "Pouze plné doladění. INT8 provádí většinu maticových násobení lineárních vrstev v INT8 místo 16 bitů; váhy, optimalizátor i uložený model zůstávají 16bitové a spotřeba paměti se nemění. Naměřeno asi 1,3x rychlejší krok na RTX 3090 a RTX 5090, se ztrátou při vyhodnocení do zhruba 0,2 %; ostatní GPU zatím nebyla měřena. Nejužitečnější na GPU bez FP8, například RTX 30. Pouze NVIDIA; vypíná QAT.",
       precisionDefault: "Výchozí",
       offloadOptimizerState: "Odložit stav optimalizátoru",
       offloadOptimizerStateTooltip: "Uchovává stav optimalizátoru v systémové RAM a v každém kroku jej streamuje na GPU. Uvolní většinu VRAM optimalizátoru, což pomáhá hlavně při plném doladění. Spotřebuje více systémové RAM a každý krok mírně zpomalí.",
@@ -5419,6 +5433,8 @@ export const cs = {
     sectionBundled: "Přibalené",
     sectionBundledHint: "Dodáváno s Unsloth. Jen pro čtení.",
     linked: "Odkaz",
+    agentOnly: "Jen pro agenta",
+    agentOnlyHint: "user-invocable: false. Model může tuto dovednost načíst, ale v nabídce @ se nenabízí.",
     discardTitle: "Zahodit změny?",
     discardDescription: "Neuložené úpravy dovednosti {name} budou ztraceny.",
     discard: "Zahodit",
@@ -6259,7 +6275,8 @@ export const cs = {
     monitor: {
       dragHandleLabel:
         "Přesunout živý monitor. Šipky ho posunou, dvojklik ho vrátí na výchozí místo.",
-      resizeHint: "Přetažením okraje nebo rohu změníte šířku. Dvojklik ji obnoví.",
+      dragHint: "Přetažením přesunete. Dvojklik obnoví pozici.",
+      resizeHint: "Přetažením okraje nebo rohu změníte velikost. Dvojklik ji obnoví.",
       reconnecting: "Opětovné připojování...",
     },
   },

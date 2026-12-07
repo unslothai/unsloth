@@ -789,7 +789,7 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
     assert argv[argv.index("--api-key-env") + 1] == "STRATA_API_KEY"
     assert argv[argv.index("--gpu") + 1] == "0,1"
     assert argv[argv.index("--access") + 1] == "local"
-    assert argv[argv.index("--feed") + 1].endswith("/v0.2.27/strata-feed.json")
+    assert argv[argv.index("--feed") + 1].endswith("/v0.2.28/strata-feed.json")
     if system == "Windows":
         assert any(str(x).endswith("python.exe") for x in argv)
         assert command.env["LOCALAPPDATA"] == str(launch.workdir)

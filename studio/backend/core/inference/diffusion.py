@@ -5195,6 +5195,23 @@ def _single_file_fp8_upcast(single_file_path: Any, fam: Any) -> bool:
     return "fp8" in Path(single_file_path).name.lower() if stored is None else stored
 
 
+def _single_file_plain_fp8_native(fam: Any, *, lora: bool = False) -> bool:
+    """Whether a plain fp8 single file loads as unit-scale fp8 layers instead of ``from_single_file`` widening.
+    Opt-in: the widened load is the more exact one. Load and memory pricing both ask here so they agree."""
+    from .diffusion_comfy_quant import PLAIN_FP8_ENV
+
+    if (os.environ.get(PLAIN_FP8_ENV) or "").strip().lower() not in ("1", "on", "true", "yes"):
+        return False
+    if lora or getattr(fam, "single_file_is_pipeline", False) or is_anima_family(fam):
+        return False
+    try:
+        import diffusers
+        cls = _family_model_class(diffusers, fam.transformer_class)
+    except Exception:  # noqa: BLE001 -- no class: the generic load decides
+        return False
+    return hasattr(cls, "from_single_file") and cls.__name__ != "Krea2Transformer2DModel"
+
+
 def _comfy_keep_fp32_pricing(fam: Any, target: Any) -> dict:
     """``comfy_resident_mib`` kwargs for the DiT's ``_keep_in_fp32_modules``: never stored, fp32 on an fp16 load."""
     import torch
@@ -11001,7 +11018,14 @@ class DiffusionBackend:
                 assert_flux3_checkpoint_matches_family(fam, single_file_path)
                 # A ComfyUI-quantized file loads through its own path below; a format it cannot run is refused here,
                 # from the header, before planning or reading a weight, rather than loaded with its scales dropped.
-                comfy_scan = refuse_comfy_quant(single_file_path) if kind == "single_file" else None
+                comfy_scan = (
+                    refuse_comfy_quant(
+                        single_file_path,
+                        plain_fp8 = _single_file_plain_fp8_native(fam, lora = _has_active_lora(loras)),
+                    )
+                    if kind == "single_file"
+                    else None
+                )
                 # torchao weights from a ComfyUI file: compile like Studio's own quantized transformer
                 comfy_compile = False
                 transformer_cls = _family_model_class(diffusers, fam.transformer_class)
@@ -14946,7 +14970,9 @@ class DiffusionBackend:
                 divisible_for_scheme,
             )
 
-            scan = scan_comfy_quant(single_file_path)
+            scan = scan_comfy_quant(
+                single_file_path, plain_fp8 = _single_file_plain_fp8_native(fam, lora = lora)
+            )
             if scan is None or scan.problems:
                 return None
             name = getattr(fam, "name", None)

@@ -131,6 +131,10 @@ export const nl = {
     removeFromMessage: "Verwijderen uit bericht",
   },
   browser: {
+    lanGrant: {
+      title: "Deze site in het privénetwerk toestaan?",
+      description: "Browsergebruik kan {origin} in dit tabblad lezen en bedienen. De toegang stopt wanneer je de site verlaat of het tabblad sluit.",
+    },
     drafts: {
       title: "Pagina met ingevoerde tekst ontladen?",
       description:
@@ -1557,7 +1561,7 @@ export const nl = {
       personalization: "Personalisatie",
       voice: "Spraak",
       connections: "Verbindingen",
-      data: "Gegevens",
+      data: "Gegevens & archief",
       knowledge: "Kennis",
       apiKeys: "API",
       remoteLan: "Extern en LAN",
@@ -3098,6 +3102,14 @@ export const nl = {
           "Opent een klein paneel wanneer er API-verkeer binnenkomt.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Processorbelasting over alle cores.",
+        ramHint: "Systeemgeheugen in gebruik, van het totaal.",
+        swapHint: "Geheugen dat naar schijf is verplaatst omdat het RAM vol raakte. Veel gebruik vertraagt modellen.",
+        vramHint: "GPU-geheugen in gebruik, van het totaal.",
+        gpuLoadHint: "Hoe druk de GPU is.",
+        temperatureHint: "GPU-temperatuur. Een te hete kaart wordt trager.",
+        powerHint: "Vermogen dat de GPU opneemt, ten opzichte van de limiet.",
         disk: "Schijf",
         modelsDisk: "Modellenschijf",
         vram: "VRAM",
@@ -3943,7 +3955,7 @@ export const nl = {
           "Hiermee worden {count} gearchiveerde chats en hun berichten definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
         deleting: "Verwijderen...",
       },
-      title: "Gegevens",
+      title: "Gegevens & archief",
       backToData: "Terug naar Gegevens",
       exportFailed: "Kan chats niet exporteren",
       description:
@@ -5063,6 +5075,8 @@ export const nl = {
       loraBasePrecisionTooltip: "Kwantiseert de bevroren basisgewichten tijdens het laden van het 16-bits model, in plaats van 4-bits QLoRA. FP8 LoRA houdt een 16-bits basis en voert de matrixvermenigvuldigingen uit in FP8 (NVIDIA L4 / RTX 40 of nieuwer). FP8 en FP8 block slaan de gewichten op in FP8 (H100 of nieuwer). NVFP4 en MXFP4 slaan ze op in 4 bits. Alleen LoRA; zet QAT uit.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Kwantisatiebewust trainen: simuleert dit gekwantiseerde formaat tijdens het trainen, zodat het model nauwkeurig blijft na export in dat formaat. Traint op een 16-bits basis en gebruikt dus meer VRAM dan QLoRA.",
+      fullFinetuningPrecision: "Precisie van volledige finetuning",
+      fullFinetuningPrecisionTooltip: "Alleen volledige finetuning. INT8 voert de meeste matrixvermenigvuldigingen van de lineaire lagen uit in INT8 in plaats van 16 bit; gewichten, optimizer en opgeslagen model blijven 16 bit en het geheugengebruik verandert niet. Gemeten ongeveer 1,3x sneller per stap op RTX 3090 en RTX 5090, met eval-loss binnen ongeveer 0,2%; andere GPU's zijn nog niet gemeten. Het nuttigst op GPU's zonder FP8, zoals RTX 30. Alleen NVIDIA; zet QAT uit.",
       precisionDefault: "Standaard",
       offloadOptimizerState: "Optimizerstatus uitbesteden",
       offloadOptimizerStateTooltip: "Houd de optimizerstatus in het systeemgeheugen en stream die bij elke stap naar de GPU. Maakt het grootste deel van het VRAM van de optimizer vrij, vooral nuttig bij volledige fine-tuning. Gebruikt meer systeemgeheugen en maakt elke stap iets trager.",
@@ -5450,6 +5464,8 @@ export const nl = {
     sectionBundled: "Meegeleverd",
     sectionBundledHint: "Meegeleverd met Unsloth. Alleen-lezen.",
     linked: "Link",
+    agentOnly: "Alleen agent",
+    agentOnlyHint: "user-invocable: false. Het model kan deze skill laden, maar hij wordt niet aangeboden in het @-menu.",
     discardTitle: "Wijzigingen negeren?",
     discardDescription: "Niet-opgeslagen wijzigingen in {name} gaan verloren.",
     discard: "Negeren",
@@ -6292,7 +6308,8 @@ export const nl = {
     monitor: {
       dragHandleLabel:
         "De live monitor verplaatsen. Pijltoetsen verschuiven hem, dubbelklikken zet hem terug.",
-      resizeHint: "Sleep een zijkant of hoek om de breedte te wijzigen. Dubbelklik om te herstellen.",
+      dragHint: "Sleep om te verplaatsen. Dubbelklik om de positie te herstellen.",
+      resizeHint: "Sleep een zijkant of hoek om de grootte te wijzigen. Dubbelklik om te herstellen.",
       reconnecting: "Opnieuw verbinden...",
     },
   },

@@ -206,6 +206,7 @@ from .diffusion_speed import (
     SPEED_OFF,
     apply_speed_optims,
     arm_graphs_after_placement,
+    family_render_tf32_scope,
     install_streamed_eager_int8_gemm,
     engage_pinned_denoisers,
     rocm_probe_load_scoped,
@@ -3978,6 +3979,30 @@ def _h3_card_reserve_bytes(
 
         with gpu_query.fresh_reads():
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+        if not devices:
+            from utils.hardware import hardware
+            if (
+                hardware.IS_ROCM
+                and hardware.platform.system() == "Linux"
+                and not hardware._rocm_visibility_mask_active()
+            ):
+                module, _backend = hardware._torch_get_device_module()
+                if module is not None and module.is_initialized():
+                    for index in range(hardware._torch_get_physical_gpu_count() or 0):
+                        if not single_card_only and index != (
+                            0 if ordinal is None else int(ordinal)
+                        ):
+                            continue
+                        props = module.get_device_properties(index)
+                        arch = str(getattr(props, "gcnArchName", "")).split(":")[0]
+                        if arch not in hardware._ROCM_DISCRETE_ONLY_ARCHES:
+                            return None
+                        devices.append(
+                            {
+                                "visible_ordinal": index,
+                                "vram_total_gb": int(props.total_memory) / 1024**3,
+                            }
+                        )
         want = 0 if ordinal is None else int(ordinal)
         totals = [
             int(float(entry["vram_total_gb"]) * 1024**3)
@@ -14443,7 +14468,7 @@ class VideoBackend:
                 except Exception:  # noqa: BLE001
                     pass
                 try:
-                    # Stored per-card verdicts bind now; races and the Triton warm-up wait for an idle spell.
+                    # Stored per-card verdicts bind now; races wait for an idle spell, the warm-up too unless its kernels are cached.
                     from . import diffusion_vae_winograd
                     diffusion_vae_winograd.bind_at_load(pipe, logger)
                 except Exception:  # noqa: BLE001
@@ -16392,6 +16417,9 @@ class VideoBackend:
             # Lone requests too on a resident compiled load: their shape is recorded for the idle compile.
             if batch_open or join or video_batch.resident_compiled(state):
                 key_steps, key_guidance = _resolved_steps_guidance(state, steps, guidance)
+                key_frames, key_fps = video_batch.resolved_frames_fps(
+                    state.family, run_num_frames, fps
+                )
                 declined = video_batch.request_decline_reason(
                     first_frame = first_pil,
                     last_frame = last_pil,
@@ -16405,7 +16433,7 @@ class VideoBackend:
                         state.family,
                         width = canvas_w,
                         height = canvas_h,
-                        num_frames = run_num_frames,
+                        num_frames = key_frames,
                         steps = key_steps,
                     )
                 if declined is None:
@@ -16420,8 +16448,8 @@ class VideoBackend:
                     batch_shape = video_batch.request_key(
                         width = canvas_w,
                         height = canvas_h,
-                        num_frames = run_num_frames,
-                        fps = fps,
+                        num_frames = key_frames,
+                        fps = key_fps,
                         steps = key_steps,
                         guidance = key_guidance,
                         guidance_2 = guidance_2,
@@ -18465,6 +18493,7 @@ class VideoBackend:
                             )
                             stack.enter_context(scheduler_step_preview(pipe, previewer))
                         stack.enter_context(_denoise_phase(pipe, _on_denoise_entry))
+                        stack.enter_context(family_render_tf32_scope(fam, state.device))
                         if fam.name == "minimax-h3":
                             from .video_minimax_h3_forward import h3_render_scope
 
@@ -20319,10 +20348,10 @@ def _as_rider(rider: Any, target: Any, /, *args: Any, **kwargs: Any) -> Any:
 def _note_clip_started(fam, width, height, num_frames, steps) -> None:
     """Tell the video queue which shape now runs, for its ETAs; never fails a generation."""
     try:
-        from core.inference import video_queue
+        from core.inference import video_batch, video_queue
 
         name = getattr(fam, "name", None)
-        frames = num_frames if num_frames is not None else getattr(fam, "default_num_frames", None)
+        frames = video_batch.resolved_frames_fps(fam, num_frames, None)[0]
         video_queue.clip_started(
             (name, width, height, frames),
             steps if steps is not None else getattr(fam, "default_steps", None),

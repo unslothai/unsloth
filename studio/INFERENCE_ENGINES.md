@@ -321,7 +321,7 @@ require the default engine. To use Strata, install it under **Settings > System 
 Inference engines**, then select it when loading the GGUF.
 
 Strata limits:
-- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.27 rejects
+- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.28 rejects
   a local copy of these files ("not a model size Strata knows"), even an identical one.
 - The first load downloads Strata's engine (about 0.6 GB) and its own copy of the build
   plus derived files into the engine folder: about 59 GB for UD-Q4_K_XL, separate from

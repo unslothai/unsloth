@@ -710,6 +710,7 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.use_dora or request.use_loftq)
         and request.lora_base_precision == "default"
         and request.qat_scheme is None
+        and request.full_finetuning_precision == "default"
         and not (
             request.enable_wandb or request.enable_tensorboard or request.early_stopping_patience
         )

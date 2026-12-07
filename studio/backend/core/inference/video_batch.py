@@ -293,10 +293,27 @@ def admitted_rows(
     return max((size for size in sizes if 2 <= size < waiting), default = 1)
 
 
+def resolved_frames_fps(family: Any, num_frames: Any, fps: Any) -> tuple:
+    """(frames, fps) as ``generate`` resolves them (defaults, frame lattice, H3's fixed fps), so batch keys match."""
+    if family is None:
+        return num_frames, fps
+    try:
+        from .video_families import snap_num_frames
+        frames = snap_num_frames(family, int(num_frames or family.default_num_frames))
+    except (AttributeError, TypeError, ValueError):
+        frames = num_frames
+    if getattr(family, "name", None) == "minimax-h3":
+        return frames, getattr(family, "default_fps", fps)
+    try:
+        return frames, int(fps or family.default_fps)
+    except (AttributeError, TypeError, ValueError):
+        return frames, fps
+
+
 def auto_shape_decline(
     family: Any, *, width: Any, height: Any, num_frames: Any, steps: Any
 ) -> Optional[str]:
-    """Why Auto renders this shape serially (not in ``AUTO_SHAPES``), else None. ``steps=None`` = family default."""
+    """Why Auto renders this shape serially (not in ``AUTO_SHAPES``), else None. None steps / frames = family default."""
     if mode() != "auto":
         return None
     name = getattr(family, "name", None)
@@ -305,6 +322,7 @@ def auto_shape_decline(
         return None
     if steps is None:
         steps = getattr(family, "default_steps", None)
+    num_frames = resolved_frames_fps(family, num_frames, None)[0]
     try:
         shape = (int(width), int(height), int(num_frames), int(steps))
     except (TypeError, ValueError):

@@ -71,6 +71,27 @@
 }
 
 @layer components {
+	/* kbd defaults to monospace; layered !important beats the code-font-size rule. */
+	.shortcut-kbd {
+		display: inline-flex;
+		align-items: center;
+		height: 1.6em;
+		padding-inline: 0.5em;
+		border-radius: 9999px;
+		background: rgb(0 0 0 / calc(0.07 * var(--contrast-wash-gain, 1)));
+		font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+		font-size: 1em !important;
+		font-weight: 500;
+		line-height: 1;
+		letter-spacing: 0.04em;
+		white-space: nowrap;
+		color: inherit;
+		font-variant-ligatures: none;
+	}
+	.dark .shortcut-kbd {
+		background: rgb(255 255 255 / calc(0.16 * var(--contrast-wash-gain, 1)));
+	}
+
 	.media-header-layout {
 		/* Header column, settings rail and resize handle share this boundary. */
 		--media-header-min-width: calc(14rem * var(--ui-space-scale, 1) + var(--studio-chat-header-right-inset, var(--studio-window-control-inset, 0px)));

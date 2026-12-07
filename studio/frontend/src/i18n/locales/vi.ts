@@ -131,6 +131,10 @@ export const vi = {
     removeFromMessage: "Xóa khỏi tin nhắn",
   },
   browser: {
+    lanGrant: {
+      title: "Cho phép trang web trong mạng riêng này?",
+      description: "Sử dụng trình duyệt có thể đọc và tương tác với {origin} trong thẻ này. Quyền truy cập kết thúc khi bạn rời trang web hoặc đóng thẻ.",
+    },
     drafts: {
       title: "Gỡ một trang có văn bản đã nhập?",
       description:
@@ -1542,7 +1546,7 @@ export const vi = {
       personalization: "Cá nhân hóa",
       voice: "Giọng nói",
       connections: "Kết nối",
-      data: "Dữ liệu",
+      data: "Dữ liệu & lưu trữ",
       knowledge: "Tri thức",
       apiKeys: "API",
       remoteLan: "Từ xa & LAN",
@@ -3063,6 +3067,14 @@ export const vi = {
         autoOpenDescription: "Mở một bảng nhỏ khi có lưu lượng API.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Tải bộ xử lý trên mọi nhân.",
+        ramHint: "Bộ nhớ hệ thống đang dùng trên tổng số.",
+        swapHint: "Bộ nhớ bị chuyển ra đĩa vì thiếu RAM. Dùng nhiều sẽ làm mô hình chậm lại.",
+        vramHint: "Bộ nhớ GPU đang dùng trên tổng số.",
+        gpuLoadHint: "GPU đang bận đến mức nào.",
+        temperatureHint: "Nhiệt độ GPU. Card quá nóng sẽ chạy chậm lại.",
+        powerHint: "Công suất GPU đang dùng so với giới hạn.",
         disk: "Ổ đĩa",
         modelsDisk: "Ổ đĩa chứa mô hình",
         vram: "VRAM",
@@ -3900,7 +3912,7 @@ export const vi = {
           "{count} cuộc trò chuyện đã lưu trữ và các tin nhắn của chúng sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.",
         deleting: "Đang xóa...",
       },
-      title: "Dữ liệu",
+      title: "Dữ liệu & lưu trữ",
       backToData: "Quay lại Dữ liệu",
       exportFailed: "Không thể xuất cuộc trò chuyện",
       description:
@@ -5010,6 +5022,8 @@ export const vi = {
       loraBasePrecisionTooltip: "Lượng tử hóa trọng số nền được đóng băng khi tải mô hình 16 bit, thay cho QLoRA 4 bit. FP8 LoRA giữ nền 16 bit và chạy phép nhân ma trận bằng FP8 (NVIDIA L4 / RTX 40 trở lên). FP8 và FP8 block lưu trọng số ở FP8 (H100 trở lên). NVFP4 và MXFP4 lưu ở 4 bit. Chỉ cho LoRA; tắt QAT.",
       qatScheme: "QAT",
       qatSchemeTooltip: "Huấn luyện nhận biết lượng tử hóa: mô phỏng định dạng lượng tử này khi huấn luyện để mô hình vẫn chính xác sau khi xuất ở định dạng đó. Huấn luyện trên nền 16 bit nên dùng nhiều VRAM hơn QLoRA.",
+      fullFinetuningPrecision: "Độ chính xác tinh chỉnh toàn bộ",
+      fullFinetuningPrecisionTooltip: "Chỉ dành cho tinh chỉnh toàn bộ. INT8 chạy phần lớn phép nhân ma trận của các lớp tuyến tính ở INT8 thay vì 16-bit; trọng số, bộ tối ưu và mô hình đã lưu vẫn là 16-bit, mức dùng bộ nhớ không đổi. Đo được nhanh hơn khoảng 1,3x mỗi bước trên RTX 3090 và RTX 5090, loss đánh giá chênh trong khoảng 0,2%; các GPU khác chưa được đo. Hữu ích nhất trên GPU không có FP8, như RTX 30. Chỉ NVIDIA; tắt QAT.",
       precisionDefault: "Mặc định",
       offloadOptimizerState: "Chuyển trạng thái optimizer ra RAM",
       offloadOptimizerStateTooltip: "Giữ trạng thái optimizer trong RAM hệ thống và truyền sang GPU ở mỗi bước. Giải phóng phần lớn VRAM của optimizer, hữu ích nhất khi tinh chỉnh toàn bộ. Dùng thêm RAM hệ thống và làm mỗi bước chậm hơn một chút.",
@@ -5398,6 +5412,8 @@ export const vi = {
     sectionBundled: "Đi kèm",
     sectionBundledHint: "Được cung cấp cùng Unsloth. Chỉ đọc.",
     linked: "Liên kết",
+    agentOnly: "Chỉ dành cho tác tử",
+    agentOnlyHint: "user-invocable: false. Mô hình có thể tải kỹ năng này, nhưng kỹ năng không xuất hiện trong menu @.",
     discardTitle: "Hủy bỏ thay đổi?",
     discardDescription: "Các chỉnh sửa chưa lưu của {name} sẽ bị mất.",
     discard: "Hủy bỏ",
@@ -6236,7 +6252,8 @@ export const vi = {
     monitor: {
       dragHandleLabel:
         "Di chuyển bảng giám sát trực tiếp. Phím mũi tên để dịch chuyển nhẹ, nhấp đúp để đặt lại.",
-      resizeHint: "Kéo một cạnh hoặc góc để đổi chiều rộng. Nhấp đúp để đặt lại.",
+      dragHint: "Kéo để di chuyển. Nhấp đúp để đặt lại vị trí.",
+      resizeHint: "Kéo một cạnh hoặc góc để đổi kích thước. Nhấp đúp để đặt lại.",
       reconnecting: "Đang kết nối lại...",
     },
   },
