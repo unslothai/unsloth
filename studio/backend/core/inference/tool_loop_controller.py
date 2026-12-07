@@ -631,6 +631,35 @@ def _declared_properties(tool_name: str, tool_schemas) -> Any:
     return None
 
 
+_EMPTY_OBJECT_BLOCKERS = (
+    "$ref",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "required",
+    "minProperties",
+)
+
+
+def _accepts_empty_object(tool_name: str, tool_schemas) -> bool:
+    """Only when `{}` is valid by the schema's own keys; a $ref or combinator could still demand one."""
+    for tool in tool_schemas or []:
+        function = tool.get("function") if isinstance(tool, Mapping) else None
+        if not isinstance(function, Mapping) or function.get("name") != tool_name:
+            continue
+        parameters = function.get("parameters")
+        if parameters is None:
+            return True
+        return (
+            isinstance(parameters, Mapping)
+            and parameters.get("type", "object") == "object"
+            and not any(parameters.get(key) for key in _EMPTY_OBJECT_BLOCKERS)
+        )
+    return False
+
+
 def _mcp_tool_specs(tool_names: Collection[str]) -> dict[str, Any]:
     """Neutralized specs of cached MCP tools by name; one catalog build serves every name."""
     try:
@@ -1454,6 +1483,19 @@ class ToolLoopController:
         if self._auto_heal_tool_calls and name not in self._allowed_tool_names:
             return _canonical_tool_name(name, self._allowed_tool_names) or name
         return name
+
+    def fill_empty_arguments(self, tool_calls: list) -> None:
+        """A finished name-only call (#21976) means `{}` when the tool requires nothing; #20468 did this for client tools."""
+        for call in tool_calls:
+            function = call.get("function") if isinstance(call, Mapping) else None
+            if not isinstance(function, dict):
+                continue
+            arguments = function.get("arguments")
+            if isinstance(arguments, str) and not arguments.strip():
+                if _accepts_empty_object(
+                    self.resolved_tool_name(function.get("name")), self._tools
+                ):
+                    function["arguments"] = "{}"
 
     def prepare_call(
         self,
