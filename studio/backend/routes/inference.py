@@ -6314,6 +6314,7 @@ def _build_tool_action_nudge(
     full_access: bool = False,
     full_access_only: bool = False,
     user_folder: bool = False,
+    skill_sections: Optional[list[str]] = None,
 ) -> str:
     """full_access_only omits general guidance, keeping environment, skills and memory rules."""
     tool_names = {
@@ -6344,6 +6345,8 @@ def _build_tool_action_nudge(
         can_run_scripts = bool({"python", "terminal"} & tool_names),
         compact = compact,
     )
+    if skill_sections is not None and has_skills and skill_tip:
+        skill_sections.append(skill_tip)
     folder_tip = _project_folder_tip(tool_names) if user_folder else ""
     if full_access_only:
         tips = [memory_tip]
@@ -47283,6 +47286,7 @@ async def _mlx_count_chat_tokens(
     payload,
     request = None,
     via_api_key = None,
+    memory_text = None,
 ) -> Optional[JSONResponse]:
     """Count with a resident MLX or managed engine tokenizer, otherwise return None.
 
@@ -47379,6 +47383,8 @@ async def _mlx_count_chat_tokens(
     # A budget of zero never enters the loop, so the relay is what renders.
     _budget = getattr(payload, "max_tool_calls_per_message", None)
     _tools_to_use = None
+    inventory = {} if payload.breakdown else None
+    skill_sections = []
     if _takes_tools and (_tools_on or _mcp_on) and (_budget is None or _budget > 0):
         # Never MCP discovery on a count (spawns stdio servers): use the completion cache and decline if incomplete; mcp_allowed stays False
         _mcp_tools: list[dict] = []
@@ -47402,7 +47408,9 @@ async def _mlx_count_chat_tokens(
 
             # A database read, so off the loop; guarded like the GGUF count, or an interleaving edit pairs a new row with a stale schema
             async with mcp_server_snapshot_guard():
-                _mcp_tools, _mcp_complete = await asyncio.to_thread(cached_mcp_tools)
+                _mcp_tools, _mcp_complete = await asyncio.to_thread(
+                    cached_mcp_tools, inventory = inventory
+                )
             if not _mcp_complete:
                 raise HTTPException(
                     status_code = 503,
@@ -47498,6 +47506,7 @@ async def _mlx_count_chat_tokens(
         _nudge = await _apply_rag_nudge(
             _build_tool_action_nudge(
                 tools = _tools_to_use,
+                skill_sections = skill_sections,
                 model_name = public_model_id(active) or payload.model,
                 full_access = bool(payload.bypass_permissions),
                 user_folder = await _tools_run_in_user_folder(payload, _tools_to_use),
@@ -47584,10 +47593,15 @@ async def _mlx_count_chat_tokens(
         tools,
         *,
         include_system = True,
+        omit_text = None,
     ) -> int:
         instructions = system_prompt if include_system else ""
         if instructions and _tools_to_use and not tools:
             instructions = _without_tool_nudge(instructions, _nudge)
+        if omit_text:
+            instructions, count_messages = _omit_context_section(
+                instructions, count_messages, omit_text
+            )
         # The completion refuses instructions alone, so price the next send minus the user's text.
         if not any(m.get("role") not in ("system", "developer") for m in count_messages):
             count_messages = [*count_messages, {"role": "user", "content": ""}]
@@ -47604,7 +47618,13 @@ async def _mlx_count_chat_tokens(
     try:
         if payload.breakdown:
             count, breakdown = await asyncio.to_thread(
-                _count_breakdown, _count, messages, _tools_to_use
+                _count_breakdown,
+                _count,
+                messages,
+                _tools_to_use,
+                memory_text,
+                skill_sections,
+                inventory,
             )
         else:
             count, breakdown = await asyncio.to_thread(_count, messages, _tools_to_use), None
@@ -47635,21 +47655,67 @@ async def _mlx_count_chat_tokens(
     )
 
 
-def _count_breakdown(count, messages: list[dict], tools) -> tuple[int, dict]:
-    """Marginal costs of tools and history; messages carry the template framing. Each is capped
-    at what remains, since a template can grow when an instruction or catalog is removed."""
+def _omit_context_section(instructions, messages, text):
+    def without(content):
+        before, found, after = content.rpartition(text)
+        return before.rstrip() + after if found else content
+
+    if text in instructions:
+        return without(instructions), messages
+    for index, msg in enumerate(messages):
+        content = msg.get("content")
+        if (
+            msg.get("role") in ("system", "developer")
+            and isinstance(content, str)
+            and text in content
+        ):
+            reduced = without(content)
+            replacement = [{**msg, "content": reduced}] if reduced else []
+            return instructions, messages[:index] + replacement + messages[index + 1 :]
+    return instructions, messages
+
+
+def _count_breakdown(
+    count,
+    messages,
+    tools,
+    memory_text = None,
+    skill_sections = (),
+    inventory = None,
+):
+    """Marginal costs from the same template and tokenizer. Keep legacy totals inclusive."""
     total = count(messages, tools)
     without_tools = count(messages, None) if tools else total
     tool_tokens = max(0, total - without_tools)
     remainder = total - tool_tokens
     history = [m for m in messages if m.get("role") not in ("system", "developer")]
     message_tokens = min(remainder, count(history, None, include_system = False)) if history else 0
-    return total, {
+    parts = {
         "system": remainder - message_tokens,
         "tools": tool_tokens,
         "messages": message_tokens,
         "tool_names": [(t.get("function") or {}).get("name") for t in tools or []],
     }
+    if memory_text:
+        without_memory = count(messages, None, omit_text = memory_text)
+        parts["memory_tokens"] = min(parts["system"], max(0, without_tools - without_memory))
+    skill_text = next(iter(skill_sections), None)
+    without_skills = total
+    if skill_text and tools:
+        without_skills = count(messages, tools, omit_text = skill_text)
+        parts["skill_tokens"] = min(tool_tokens, max(0, total - without_skills))
+    if inventory:
+        mcp_names = set(inventory["active_names"]).intersection(parts["tool_names"])
+        if mcp_names:
+            others = [t for t in tools if t["function"]["name"] not in mcp_names]
+            without_mcp = count(messages, others, omit_text = skill_text) if others else without_tools
+            parts["mcp_tokens"] = min(
+                tool_tokens - parts.get("skill_tokens", 0), max(0, without_skills - without_mcp)
+            )
+            parts["mcp_names"] = sorted(mcp_names)
+        parts["mcp_servers"] = inventory["servers"]
+        parts["deferred_mcp_names"] = inventory["deferred_names"]
+    return total, parts
 
 
 def _without_tool_nudge(text: str, nudge: str) -> str:
@@ -47694,7 +47760,17 @@ def _count_model_id(model_id, via_api_key):
     ]
 
 
-def _count_chat_context_tokens(backend, payload, messages, tools, template_kwargs, nudge):
+def _count_chat_context_tokens(
+    backend,
+    payload,
+    messages,
+    tools,
+    template_kwargs,
+    nudge,
+    memory_text = None,
+    skill_sections = (),
+    inventory = None,
+):
     """``(total, parts, prompt)``; parts and the rendered prompt only for a breakdown."""
     from core.inference.llama_cpp import (
         _can_reset_epoch,
@@ -47788,16 +47864,19 @@ def _count_chat_context_tokens(backend, payload, messages, tools, template_kwarg
         candidate_tools,
         *,
         include_system = True,
+        omit_text = None,
     ):
         if include_system and not candidate_tools:
             candidate = without_nudge(candidate)
+        if omit_text:
+            _, candidate = _omit_context_section("", candidate, omit_text)
         return count_tokens(
             candidate,
             candidate_tools,
             on_prompt = lambda text: rendered.setdefault("prompt", text),
         )
 
-    total, parts = _count_breakdown(priced, messages, tools)
+    total, parts = _count_breakdown(priced, messages, tools, memory_text, skill_sections, inventory)
     return total, parts, rendered.get("prompt")
 
 
@@ -47843,7 +47922,7 @@ async def chat_count_tokens(
         ):
             _tool["type"] = "function"
 
-    apply_to_request(payload, _monitor_context_length())
+    memory_text = apply_to_request(payload, _monitor_context_length())
 
     # /apply-template swaps each image for a short media marker, so refuse rather than undercount.
     if _request_has_attached_image(payload):
@@ -47890,7 +47969,9 @@ async def chat_count_tokens(
     if not llama_backend.is_loaded:
         # The refusals above are about the request and so are shared; the ones below are
         # llama.cpp's own render concerns, so this returns rather than falling through.
-        _mlx_count = await _mlx_count_chat_tokens(payload, request, via_api_key = via_api_key)
+        _mlx_count = await _mlx_count_chat_tokens(
+            payload, request, via_api_key = via_api_key, memory_text = memory_text
+        )
         if _mlx_count is not None:
             return _mlx_count
         raise HTTPException(
@@ -47950,6 +48031,8 @@ async def chat_count_tokens(
     # Only the passthrough sends the caller's own catalog; others render from the selection below.
     openai_tools = _passthrough_client_tools(payload) if _takes_passthrough else None
     _count_nudge = ""
+    skill_sections = []
+    inventory = {} if payload.breakdown else None
     # The CLI hard-override still applies: _effective_enable_tools resolves it into _tools_on.
     _client_disabled_tool_calls = getattr(payload, "tool_choice", None) == "none" and not (
         _explicit_studio_tool_loop_requested(payload) and llama_backend.supports_tools
@@ -47991,7 +48074,9 @@ async def chat_count_tokens(
 
         # Keep the SQLite read off-loop while coordinating the row/cache snapshot with edits.
         async with mcp_server_snapshot_guard():
-            _mcp_tools, _mcp_complete = await asyncio.to_thread(cached_mcp_tools)
+            _mcp_tools, _mcp_complete = await asyncio.to_thread(
+                cached_mcp_tools, inventory = inventory
+            )
         if not _mcp_complete:
             raise HTTPException(
                 status_code = 503,
@@ -48039,6 +48124,7 @@ async def chat_count_tokens(
             _count_nudge = await _apply_rag_nudge(
                 _build_tool_action_nudge(
                     tools = tools_to_use,
+                    skill_sections = skill_sections,
                     model_name = _llama_public_model_id(llama_backend, payload.model),
                     full_access = bool(payload.bypass_permissions),
                     user_folder = await _tools_run_in_user_folder(payload, tools_to_use),
@@ -48110,6 +48196,9 @@ async def chat_count_tokens(
             openai_tools,
             _template_kwargs,
             _count_nudge,
+            memory_text,
+            skill_sections,
+            inventory,
         )
     except CountAborted:
         raise HTTPException(
