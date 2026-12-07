@@ -150,28 +150,25 @@ def _build_text_format_validation_function(format_kind: str):
         if row_count == 0:
             return pd.DataFrame({"is_valid": []})
 
-        if len(df.columns) > 1:
-            results = []
-            for _, row in df.iterrows():
-                row_result = _valid_result()
-                for col in df.columns:
-                    res = _validate_text_format(
-                        value = _coerce_validation_value(row[col]), format_kind = format_kind
-                    )
-                    if not res["is_valid"]:
-                        row_result = _invalid_result(f"{col}: {res['error_message']}")
-                        break
-                results.append(row_result)
-            return pd.DataFrame(results)
+        if len(df.columns) == 0:
+            return pd.DataFrame(
+                [_validate_text_format(value = "", format_kind = format_kind) for _ in range(row_count)]
+            )
 
-        value_column = str(df.columns[0]) if len(df.columns) > 0 else ""
-        values = (
-            ["" for _ in range(row_count)]
-            if not value_column
-            else [_coerce_validation_value(value) for value in df[value_column].tolist()]
-        )
-
-        results = [_validate_text_format(value = value, format_kind = format_kind) for value in values]
+        # data_designer passes every target column in one frame; the first failure per row wins.
+        multi = len(df.columns) > 1
+        results = [_valid_result() for _ in range(row_count)]
+        for col in df.columns:
+            for i, value in enumerate(df[col].tolist()):
+                if not results[i]["is_valid"]:
+                    continue
+                res = _validate_text_format(
+                    value = _coerce_validation_value(value), format_kind = format_kind
+                )
+                if not res["is_valid"]:
+                    if multi:
+                        res["error_message"] = f"{col}: {res['error_message']}"
+                    results[i] = res
         return pd.DataFrame(results)
 
     _validator.__name__ = f"{format_kind}_format_validator"
