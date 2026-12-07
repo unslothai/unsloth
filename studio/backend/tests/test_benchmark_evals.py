@@ -935,3 +935,51 @@ def test_an_eval_refuses_internal_model_swaps(monkeypatch):
     assert lease_routes._loads_in_flight == {}
     backend.release(seq)
     lease_routes.refuse_if_sweep_holds(request)()
+
+
+def test_refused_run_keeps_the_previous_outcome(monkeypatch):
+    # A Run refused after try_begin (lease held, a load in flight) never started: a client
+    # recovering the previous run through /status must still find that run's outcome.
+    backend = _orchestrator(monkeypatch, lambda params: {"results": {"t": {}}})
+    backend.run({})
+    seq = backend.get_op_seq()
+    backend.finish(op_seq = seq)
+    owner = backend._result_account
+
+    refused = backend.try_begin(SimpleNamespace(account_id = "someone-else"))
+    assert refused == seq + 1
+    backend.release(refused)
+
+    assert not backend.is_active()
+    assert (backend.get_last_op_status(), backend.get_op_seq()) == ("success", seq)
+    assert backend._result_account is owner
+    assert not backend.was_cancelled()
+    # The next real run still gets a fresh sequence and a clean slate.
+    assert backend.try_begin(owner) == seq + 1
+    assert backend.get_last_op_status() is None
+
+    # A stopped run keeps reading as stopped after a refused Run.
+    backend.cancel()
+    refused = backend.try_begin(owner)
+    assert refused is not None and not backend.was_cancelled()
+    backend.release(refused)
+    assert backend.was_cancelled() and backend.get_last_op_status() == "cancelled"
+
+
+def test_radar_export_with_too_few_tasks_is_a_400_that_says_why(monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.benchmark import BenchmarkGraphRequest
+    from storage import studio_db
+
+    runs = {
+        "a": {"id": "a", "task": "arc_easy", "model": "m", "metrics": []},
+        "b": {"id": "b", "task": "gsm8k", "model": "m", "metrics": []},
+    }
+    monkeypatch.setattr(studio_db, "get_benchmark_run_detail", runs.get)
+    request = BenchmarkGraphRequest(run_ids = ["a", "b"], chart_type = "radar", metric = "acc,none")
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(benchmark_routes.generate_benchmark_graph(request, current_subject = "u"))
+    assert refused.value.status_code == 400
+    assert "at least 3" in refused.value.detail

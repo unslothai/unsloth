@@ -888,6 +888,16 @@ async def generate_benchmark_graph(
                 )
             runs.append(run)
 
+        if request.chart_type == "radar":
+            # generate_chart raises for this, and the catch-all below would hide why.
+            n_tasks = len({run.get("task", "???") for run in runs})
+            if n_tasks < 3:
+                raise HTTPException(
+                    status_code = 400,
+                    detail = f"Radar charts need at least 3 different tasks, but only {n_tasks} "
+                    "selected. Use a bar or grouped bar chart for fewer tasks.",
+                )
+
         from core.benchmark.graph import generate_chart
 
         png_bytes = await asyncio.to_thread(

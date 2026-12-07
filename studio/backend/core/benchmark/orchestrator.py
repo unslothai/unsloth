@@ -162,6 +162,8 @@ class BenchmarkOrchestrator:
         self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "benchmark")
         # Stop can't interrupt lm_eval, so a stopped run's worker keeps the executor until it returns.
         self._worker: Optional[Any] = None
+        # The outcome try_begin replaced, put back by release() when that run never starts.
+        self._prior_outcome: Optional[tuple] = None
 
         atexit.register(self._cleanup)
         logger.info("BenchmarkOrchestrator initialized (in-process, threaded)")
@@ -242,6 +244,12 @@ class BenchmarkOrchestrator:
             if self._active or self.is_draining():
                 return None
             self._active = True
+            self._prior_outcome = (
+                self._last_op_status,
+                self._last_error,
+                self._result_account,
+                self._cancel_requested,
+            )
             self._op_seq += 1
             self._result_account = account if account is not None else current_account()
             self._last_op_status = None
@@ -255,10 +263,21 @@ class BenchmarkOrchestrator:
             return self._op_seq
 
     def release(self, op_seq: int) -> None:
-        """Free a slot claimed with ``try_begin`` whose run never started."""
+        """Free a slot claimed with ``try_begin`` whose run never started. The previous run's
+        outcome and sequence come back, so a client still recovering that run through /status
+        doesn't read the refused one as its own."""
         with self._lock:
             if self._active and op_seq == self._op_seq:
                 self._active = False
+                if self._prior_outcome is not None:
+                    (
+                        self._last_op_status,
+                        self._last_error,
+                        self._result_account,
+                        self._cancel_requested,
+                    ) = self._prior_outcome
+                    self._prior_outcome = None
+                    self._op_seq -= 1
 
     def cancel(self) -> bool:
         # Same lock as run()'s submit, so a Stop lands either before it (nothing submitted) or
