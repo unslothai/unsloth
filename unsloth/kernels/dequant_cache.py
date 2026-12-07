@@ -578,6 +578,10 @@ def _graph_pool_stream(index, stream):
         return False
 
 
+def on_graph_tree_stream(index):
+    return _graph_pool_stream(index, _raw_stream(index))
+
+
 def _lookup(
     W,
     absmax,

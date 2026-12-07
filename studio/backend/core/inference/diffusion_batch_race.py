@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional, Sequence
@@ -88,6 +89,98 @@ HELD_OUT_PROMPTS = (
     "a glass of orange juice on a picnic table",
 )
 
+# Qwen-Image-2.1 splits calls by token length: these extras are 31 tokens under its template, so no size lacks a layout.
+EXTRA_RACE_PROMPTS = (
+    "a stone castle on a hill under the moon",
+    "a tiger resting in the tall grass, photo",
+    "a goldfish swimming in a round glass bowl",
+    "a penguin standing on a block of ice",
+    "a teapot and two cups on a tray",
+    "a desert cactus blooming after the rain",
+)
+EXTRA_NEIGHBOUR_PROMPTS = (
+    "a yellow taxi waiting at a busy street corner",
+    "a pair of leather boots by a warm fireplace",
+    "a city skyline reflected in a calm blue river",
+    "a basket of red apples on a farm table",
+    "a puppy chasing a ball across the green lawn",
+)
+EXTRA_HELD_OUT_PROMPTS = (
+    "a mountain road winding through autumn trees, photo",
+    "a market stall full of fresh fruit and flowers",
+    "a stone bridge over a quiet canal in spring",
+    "a sheep grazing on a green hill under clouds",
+)
+
+
+def _row_layout(pipe: Any, prompt: str, rows: int) -> Any:
+    """What a prompt must share with the other rows of one call to run in it (``()``: anything); None = unknown."""
+    try:
+        from .diffusion_qwenimage21 import layout_key
+    except Exception:  # noqa: BLE001
+        return ()
+    try:
+        return layout_key(pipe, prompt, rows)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def race_prompts(state: Any, size: int) -> Optional[tuple[list, list, list]]:
+    """(race, neighbour, held-out) prompts whose batched calls run ``size`` rows; None when no layout has enough."""
+    size = int(size)
+    defaults = (
+        list(RACE_PROMPTS[:size]),
+        list(NEIGHBOUR_PROMPTS[: size - 1]),
+        list(HELD_OUT_PROMPTS),
+    )
+    pipe = getattr(state, "pipe", None)
+    if pipe is None:
+        return defaults
+    pools = (
+        RACE_PROMPTS + EXTRA_RACE_PROMPTS,
+        NEIGHBOUR_PROMPTS + EXTRA_NEIGHBOUR_PROMPTS,
+        HELD_OUT_PROMPTS + EXTRA_HELD_OUT_PROMPTS,
+    )
+    keys: dict = {}
+    for pool in pools:
+        for prompt in pool:
+            if prompt not in keys:
+                keys[prompt] = _row_layout(pipe, prompt, size)
+    shared = {keys[p] for group in defaults for p in group}
+    if len(shared) == 1 and None not in shared:
+        return defaults
+    candidates = list(dict.fromkeys(k for k in keys.values() if k is not None))
+    candidates.sort(key = lambda k: -sum(1 for v in keys.values() if v == k))
+    for key in candidates:
+        race, neighbours, held = ([p for p in pool if keys[p] == key] for pool in pools)
+        if len(race) >= size and len(neighbours) >= size - 1:
+            return race[:size], neighbours[: size - 1], held
+    return None
+
+
+class _Split(Exception):
+    def __init__(self, rows: dict) -> None:
+        super().__init__(rows)
+        self.rows = rows
+
+
+def _pipe_rows() -> dict:
+    try:
+        from .diffusion_batch_trace import snapshot
+        return dict(snapshot().get("pipe_rows") or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _rows_since(before: dict) -> dict:
+    after = _pipe_rows()
+    out = {}
+    for rows, n in after.items():
+        grew = int(n) - int(before.get(rows, 0))
+        if grew > 0:
+            out[int(rows)] = grew
+    return out
+
 
 def invalid_race_sizes(sizes: Optional[Sequence[Any]]) -> Optional[str]:
     """Why these batch sizes cannot be raced (None when they all can): each must be an integer in 2..MAX_RACE_SIZE."""
@@ -128,6 +221,7 @@ def _store() -> Any:
                     "diffusion_batch_adapters.py",
                     "diffusion_batched.py",
                     "diffusion_cuda_graph.py",
+                    "diffusion_prompt_cache.py",
                 ),
             )
         )
@@ -478,6 +572,20 @@ class RaceRefused(RuntimeError):
     """The engine is not idle (or nothing is loaded): no race runs on a user's request."""
 
 
+class WouldRecord(RuntimeError):
+    """Raised before an idle-race step runs if it would record or warm a CUDA graph; that size is skipped."""
+
+
+class StanceOverridden(WouldRecord):
+    """An idle-race step ran while another render held a stronger stance (force_eager / eager_on_recompile): it ran
+    eager and could not raise its recompile, so that size is skipped and nothing is stored."""
+
+
+def would_compile(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__}: {exc}"
+    return "fail_on_recompile" in text or "RecompileError" in text
+
+
 class MemoryRefused(ValueError):
     """The idle race's batch call would stream resident weights, release CUDA graphs or tile the VAE
     (diffusion_batch_idle_race): this size is not raced, and nothing is stored for it."""
@@ -579,6 +687,7 @@ def run_race(
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
     that would compile."""
     from . import diffusion_cuda_graph as cuda_graph
+    from . import diffusion_prompt_cache as prompt_cache
     from .diffusion_batched import no_oom_split
 
     bad = invalid_race_sizes(list(sizes))
@@ -609,6 +718,7 @@ def run_race(
 
     compiled_load = _compiled(state)
     path_dynamo_off = [False]
+    verified = [0]
 
     def solo(
         prompt: str,
@@ -625,6 +735,7 @@ def run_race(
             cuda_graph.forced_eager() if eager else _nullctx(),
             dynamo_eager() if eager and path_dynamo_off[0] else _nullctx(),
             _abort_on_request(idle, _Aborted),
+            prompt_cache.fresh_encodes(),
         ):
             out = generate(prompt = prompt, seed = seed_, **common)
         return clock() - start, (out.get("images") or [None])[0]
@@ -641,6 +752,7 @@ def run_race(
             raise _Aborted()
         if dynamo_off is None:
             dynamo_off = path_dynamo_off[0]
+        before = _pipe_rows()
         start = clock()
         with (
             dynamo_eager() if dynamo_off else _nullctx(),
@@ -651,6 +763,7 @@ def run_race(
             # generate() re-arms the graphs before every chunk; this scope keeps them bypassed through it.
             cuda_graph.forced_eager() if eager else _nullctx(),
             _abort_on_request(idle, _Aborted),
+            prompt_cache.fresh_encodes(),
         ):
             out = generate(
                 prompt = prompts[0],
@@ -659,11 +772,17 @@ def run_race(
                 batch_size = len(prompts),
                 **common,
             )
+        elapsed = clock() - start
+        # A split call is not measured; a generate that records no pipe call makes no claim either way.
+        rows = _rows_since(before)
+        if rows and rows != {len(prompts): 1}:
+            raise _Split(rows)
+        if rows:
+            verified[0] += 1
         if compiled_load and not dynamo_off:
             _mark_compiled(state, len(prompts), canvas)
-        return clock() - start, list(out.get("images") or [])
+        return elapsed, list(out.get("images") or [])
 
-    # Largest first: inside one pool the smaller graphs then reuse the blocks the largest recorded.
     for size in sorted({int(k) for k in sizes}, reverse = True):
         if size < 2:
             continue
@@ -672,8 +791,15 @@ def run_race(
                 "skipped": "static compile has no graph for this batch size"
             }
             continue
-        prompts = list(RACE_PROMPTS[:size])
+        picked = race_prompts(state, size)
+        if picked is None:
+            report["sizes"][str(size)] = {
+                "skipped": f"fewer than {size} race prompts share one prompt layout, so a batched call would split"
+            }
+            continue
+        prompts, neighbours, held_prompts = picked
         seeds = [1000 + 7 * i for i in range(size)]
+        verified[0] = 0
         arms = ["batched"] + (["batched_eager"] if handles else [])
         unraced = None
         dynamo_off = False
@@ -766,10 +892,14 @@ def run_race(
                         seeds,
                         eager = best == "batched_eager",
                         solo_digests = solo_digests,
+                        others = neighbours,
                     )
                 )
+            if verified[0]:
+                verdict["rows_per_call"] = size
             if (
                 held_out is not None
+                and held_prompts
                 and verdict.get("promoted")
                 and verdict["path"] not in checked_paths
                 and held_out(verdict)
@@ -785,6 +915,7 @@ def run_race(
                     budget_s = held_out_budget_s,
                     estimate_s = _held_out_estimate(samples[best], size),
                     clock = clock,
+                    prompts = held_prompts,
                 )
         except _Aborted:
             # No verdict for this size, so no request can use what its warm-up recorded: drop it before returning.
@@ -794,6 +925,26 @@ def run_race(
             }
             report["aborted"] = True
             break
+        except WouldRecord as exc:
+            report["sizes"][str(size)] = {
+                "promoted": False,
+                "skipped": str(exc),
+                "would_record": True,
+                "size": size,
+                "persisted": False,
+                "batched_graphs_dropped": _drop_batched(handles, size, kept_before),
+            }
+            continue
+        except _Split as exc:
+            report["sizes"][str(size)] = {
+                "promoted": False,
+                "untested": f"the batched arm ran as pipe calls of {sorted(exc.rows)} rows, not one {size}-row call",
+                "pipe_rows": {str(k): v for k, v in sorted(exc.rows.items())},
+                "size": size,
+                "persisted": False,
+                "batched_graphs_dropped": _drop_batched(handles, size, kept_before),
+            }
+            continue
         except MemoryRefused as exc:
             verdict = {
                 "promoted": False,
@@ -808,6 +959,16 @@ def run_race(
             verdict["persisted"] = False
             continue
         except Exception as exc:  # noqa: BLE001 - only a capacity failure is a verdict; anything else raises
+            if idle_safe and would_compile(exc):
+                report["sizes"][str(size)] = {
+                    "promoted": False,
+                    "skipped": "its step would compile (torch.compile stance fail_on_recompile)",
+                    "would_record": True,
+                    "size": size,
+                    "persisted": False,
+                    "batched_graphs_dropped": _drop_batched(handles, size, kept_before),
+                }
+                continue
             if not _capacity_failure(exc):
                 raise
             # A loss with its reason; the traceback would pin the failed call's tensors through the smaller sizes.
@@ -964,20 +1125,113 @@ def stance_supported() -> bool:
 
 
 @contextmanager
-def dynamo_stance(force: bool) -> Iterator[None]:
+def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
     """``force``: compiled modules run eager (``torch.compiler.set_stance("force_eager")``) for the render holding
-    the generation slot, so a batch size dynamo never saw does not compile on that render's first step."""
+    the generation slot; ``no_compile`` (idle race): a recompile raises instead, so the race skips that size."""
+    if not force and no_compile and stance_supported():
+        with _STANCE_LOCK:
+            overrides = _STANCE_STATE["overrides"]
+        try:
+            stance = process_stance("fail_on_recompile")
+            stance.__enter__()
+        except Exception:  # noqa: BLE001 - a torch without that stance: today's call
+            stance = None
+        if stance is not None:
+            try:
+                yield
+            finally:
+                with _STANCE_LOCK:
+                    overridden = _STANCE_STATE["overrides"] != overrides
+                stance.__exit__(None, None, None)
+            if overridden:
+                # Another backend's render (a video batch) held a stronger stance: this step ran eager, compiled
+                # nothing and raised nothing, so its timing and would_compile answer are not this load's.
+                raise StanceOverridden(
+                    "another render held a stronger torch.compile stance than fail_on_recompile "
+                    "during this race step, so it ran eager"
+                )
+            return
     if not force or not stance_supported():
         yield
         return
-    import torch
 
     token = _stance_var().set(True)
     try:
-        with torch.compiler.set_stance("force_eager"):
+        with process_stance("force_eager"):
             yield
     finally:
         _stance_var().reset(token)
+
+
+# torch.compiler.set_stance is process wide and restores the stance it replaced, so two holders on different threads
+# (an image render and a video batch, each on its own backend lock) that exit out of order left the first one's
+# stance set for good. Every Studio holder goes through process_stance: one owner, a count per stance, the strongest
+# held stance applied, the stance found before the first holder put back after the last.
+_STANCE_RANK = {"force_eager": 3, "eager_on_recompile": 2, "fail_on_recompile": 1}
+_STANCE_LOCK = threading.Lock()
+_STANCE_HELD: dict = {}
+# overrides: times a fail_on_recompile holder (the idle race) found a stronger stance applied
+_STANCE_STATE: dict = {"restore": None, "applied": None, "entries": 0, "overrides": 0}
+
+
+def _held_stance() -> Optional[str]:
+    held = [name for name, count in _STANCE_HELD.items() if count > 0]
+    return max(held, key = lambda name: _STANCE_RANK.get(name, 0)) if held else None
+
+
+@contextmanager
+def process_stance(name: str) -> Iterator[None]:
+    """Hold ``torch.compiler.set_stance(name)`` for this context, shared with every other Studio holder."""
+    import torch
+
+    with _STANCE_LOCK:
+        _STANCE_HELD[name] = _STANCE_HELD.get(name, 0) + 1
+        _STANCE_STATE["entries"] += 1
+        try:
+            _apply_held_stance(torch)
+        except BaseException:
+            _release_stance(name, torch)
+            raise
+    try:
+        yield
+    finally:
+        with _STANCE_LOCK:
+            _release_stance(name, torch)
+
+
+def stance_mark() -> tuple:
+    """(holders entered so far, whether any holds a stance now): a background compile spanning a change saw it."""
+    with _STANCE_LOCK:
+        return (_STANCE_STATE["entries"], _held_stance() is not None)
+
+
+def _release_stance(name: str, torch: Any) -> None:
+    left = _STANCE_HELD.get(name, 0) - 1
+    if left > 0:
+        _STANCE_HELD[name] = left
+    else:
+        _STANCE_HELD.pop(name, None)
+    _apply_held_stance(torch)
+
+
+def _apply_held_stance(torch: Any) -> None:
+    """Caller holds _STANCE_LOCK."""
+    want = _held_stance()
+    if _STANCE_HELD.get("fail_on_recompile") and want != "fail_on_recompile":
+        _STANCE_STATE["overrides"] += 1
+    if want == _STANCE_STATE["applied"]:
+        return
+    if want is None:
+        restore, _STANCE_STATE["restore"] = _STANCE_STATE["restore"], None
+        _STANCE_STATE["applied"] = None
+        if restore is not None:
+            restore.__exit__(None, None, None)
+        return
+    applied = torch.compiler.set_stance(want)
+    if _STANCE_STATE["restore"] is None:
+        # The first holder's handle remembers the stance found before any holder, put back after the last.
+        _STANCE_STATE["restore"] = applied
+    _STANCE_STATE["applied"] = want
 
 
 _STANCE_EAGER: Any = None
@@ -1068,13 +1322,14 @@ def _neighbour_check(
     *,
     eager: bool,
     solo_digests: Optional[Sequence[Sequence[Optional[str]]]] = None,
+    others: Optional[Sequence[str]] = None,
 ) -> dict:
     """G2a at this batch shape: change only the neighbours (prompt and seed), the target first then last; an A/A
     repeat of the identical batch gives the noise floor. Plus the batch-shape check G2a cannot see (it holds the batch
     shape fixed): whether row 0 equals its own solo render on the SAME execution path (``eager`` renders the solo
     eager too). ``rows_exact``: every row matches its request's solo (not the replay solo: it shares the batch's errors)."""
     size = len(prompts)
-    others = list(NEIGHBOUR_PROMPTS[: size - 1])
+    others = list(others if others is not None else NEIGHBOUR_PROMPTS)[: size - 1]
     other_seeds = [9000 + 13 * i for i in range(size - 1)]
     _, a = batch(prompts, seeds, eager = eager)
     _, a2 = batch(prompts, seeds, eager = eager)
@@ -1104,10 +1359,12 @@ def _neighbour_check(
     }
 
 
-def _held_out_pairs(size: int) -> list:
+def _held_out_pairs(size: int, prompts: Optional[Sequence[str]] = None) -> list:
     from .diffusion_batch_quality import MIN_PAIRS
+
+    pool = list(prompts or HELD_OUT_PROMPTS)
     n = -(-MIN_PAIRS // int(size)) * int(size)
-    return [(HELD_OUT_PROMPTS[i % len(HELD_OUT_PROMPTS)], 7001 + 31 * i) for i in range(n)]
+    return [(pool[i % len(pool)], 7001 + 31 * i) for i in range(n)]
 
 
 def _held_out_estimate(samples: Sequence[tuple[Sequence[float], float]], size: int) -> float:
@@ -1134,6 +1391,7 @@ def _held_out_check(
     budget_s: float,
     estimate_s: float,
     clock: Callable[[], float],
+    prompts: Optional[Sequence[str]] = None,
 ) -> dict:
     from . import diffusion_batch_quality as quality
 
@@ -1148,7 +1406,7 @@ def _held_out_check(
         if clock() - start > max(budget_s, 1.5 * estimate_s):
             raise _OverBudget()
 
-    pairs = _held_out_pairs(size)
+    pairs = _held_out_pairs(size, prompts)
     scores: list = []
     try:
         for i in range(0, len(pairs), int(size)):

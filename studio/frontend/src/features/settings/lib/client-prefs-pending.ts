@@ -16,7 +16,9 @@ export const PENDING_SECTIONS = [
 ] as const;
 
 export type PendingSection = (typeof PENDING_SECTIONS)[number];
-export type Pending = Record<PendingSection, boolean>;
+// true: the whole section; a list: only those fields.
+export type PendingFields = true | string[];
+export type Pending = Record<PendingSection, PendingFields | false>;
 
 const pendingKey = () => accountDatabaseName("unsloth_client_prefs_pending");
 
@@ -28,13 +30,18 @@ export function readPending(): Pending {
     // nothing pending
   }
   return Object.fromEntries(
-    PENDING_SECTIONS.map((section) => [section, saved?.[section] === true]),
+    PENDING_SECTIONS.map((section) => {
+      const value = saved?.[section];
+      const fields =
+        Array.isArray(value) && value.every((key) => typeof key === "string");
+      return [section, value === true || fields ? value : false];
+    }),
   ) as Pending;
 }
 
 export function writePending(pending: Pending): void {
   try {
-    if (Object.values(pending).some(Boolean)) {
+    if (Object.values(pending).some((value) => value !== false)) {
       localStorage.setItem(pendingKey(), JSON.stringify(pending));
     } else {
       localStorage.removeItem(pendingKey());
@@ -43,9 +50,56 @@ export function writePending(pending: Pending): void {
   }
 }
 
+export function addPending(
+  pending: PendingFields | false,
+  fields: PendingFields,
+): PendingFields {
+  if (pending === true || fields === true) return true;
+  return [...new Set([...(pending || []), ...fields])];
+}
+
 // Re-read first: other tabs of this account share the marker.
-export function markPending(sections: readonly PendingSection[], value: boolean): void {
+export function markPending(
+  sections: readonly PendingSection[],
+  value: PendingFields | false,
+): void {
   const pending = readPending();
-  for (const section of sections) pending[section] = value;
+  for (const section of sections) {
+    pending[section] = value === false ? false : addPending(pending[section], value);
+  }
   writePending(pending);
+}
+
+// A whole-section mark outlives a field list sent from it; a list loses only the sent fields.
+export function clearSent(sent: Partial<Record<PendingSection, PendingFields>>): void {
+  const pending = readPending();
+  for (const [section, fields] of Object.entries(sent) as [PendingSection, PendingFields][]) {
+    const left = pending[section];
+    if (fields === true || left === false) pending[section] = false;
+    else if (left !== true) {
+      const rest = left.filter((key) => !fields.includes(key));
+      pending[section] = rest.length > 0 ? rest : false;
+    }
+  }
+  writePending(pending);
+}
+
+let forced: { section: PendingSection; fields: string[] } | null = null;
+
+// For a reset: these fields are sent even if this window already had their new values.
+export function forcePending(
+  section: PendingSection,
+  fields: string[],
+  change: () => void,
+): void {
+  forced = { section, fields };
+  try {
+    change();
+  } finally {
+    forced = null;
+  }
+}
+
+export function forcedFields(section: PendingSection): string[] | false {
+  return forced?.section === section ? forced.fields : false;
 }

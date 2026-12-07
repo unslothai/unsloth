@@ -148,3 +148,27 @@ def test_unsloth_save_model_merged_16bit_of_packed_gguf_inkling2(
     out = tmp_path / "merged"
     unsloth_save_model(inkling2_case["lora"], None, str(out), save_method = "merged_16bit")
     _assert_merged(inkling2_case, out)
+
+
+def test_packed_gguf_inkling2_merged_16bit_writes_the_release_dtypes(
+    inkling2_case, tmp_path, cpu_merge
+):
+    from unsloth.models.inkling2 import inkling2_release_dtype
+    from unsloth.save import unsloth_generic_save
+
+    out = tmp_path / "merged"
+    unsloth_generic_save(inkling2_case["lora"], None, str(out), save_method = "merged_16bit")
+    got = _read(out)
+    wrong = sorted(
+        (key, value.dtype)
+        for key, value in got.items()
+        if value.is_floating_point() and value.dtype != inkling2_release_dtype(key, torch.bfloat16)
+    )
+    assert not wrong, wrong[:8]
+    assert any(key.endswith("conv1d.weight") for key in got)
+    assert any(key.endswith("mlp.gate.weight") for key in got)
+    assert any(
+        got[key].dtype == torch.float32
+        for key in got
+        if key.endswith("mlp.gate.e_score_correction_bias")
+    )

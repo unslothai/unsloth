@@ -1563,6 +1563,254 @@ def _packed_varlen_ok_eager(
 _packed_varlen_ok = _constant_probe(_packed_varlen_ok_eager)
 
 
+# Pre-Ampere CUDA (T4 / V100) has no flash varlen, so packed rows ran each block uncompiled. aten's
+# memory-efficient varlen kernel (the one xformers' block-diagonal mask runs there) does the same work,
+# but its backward fake kernel misreads its arguments (torch 2.14 raises "multiple values for argument
+# 'scale'"), so a compiled block cannot trace it directly. Opaque custom ops with their own fake kernels
+# carry it into the graph instead; only unwindowed rows take it (window_size is not threaded through).
+# Opt-in (UNSLOTH_PACKED_BLOCK_EFFICIENT=1): on T4 cheaper compiled layers let gradient checkpointing keep
+# more activations, so Qwen3-4B peaked 1-1.4 GB higher; with that off the peak matched the uncompiled forward.
+_PACKED_EFFICIENT_ENV = "UNSLOTH_PACKED_BLOCK_EFFICIENT"
+_PACKED_EFFICIENT_OK = {}
+_PACKED_EFFICIENT_LENGTHS = (5, 37, 22)
+_EFFICIENT_OPS = None
+
+
+def _expand_kv(x, groups):
+    """(1, T, H_kv, D) -> contiguous (1, T, H_kv * groups, D): query head i reads kv head i // groups."""
+    if groups == 1:
+        return x
+    b, t, h, d = x.shape
+    return x.unsqueeze(3).expand(b, t, h, groups, d).reshape(b, t, h * groups, d)
+
+
+if (
+    hasattr(torch, "library")
+    and hasattr(torch.library, "custom_op")
+    and hasattr(torch.library, "register_autograd")
+):
+    try:
+        # Spelled torch.Tensor / tuple[...]: under postponed annotations torch 2.6 cannot resolve Tensor or Tuple[...].
+        @torch.library.custom_op("unsloth::packed_efficient_varlen", mutates_args = ())
+        def _packed_efficient_fwd(
+            query: torch.Tensor,
+            key: torch.Tensor,
+            value: torch.Tensor,
+            cu_seqlens: torch.Tensor,
+            max_seqlen: int,
+            scale: float,
+            compute_lse: bool,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            groups = query.shape[2] // key.shape[2]
+            out, lse = torch.ops.aten._efficient_attention_forward(
+                query,
+                _expand_kv(key, groups),
+                _expand_kv(value, groups),
+                None,
+                cu_seqlens,
+                cu_seqlens,
+                max_seqlen,
+                max_seqlen,
+                0.0,
+                1,  # causal from the top left of each document
+                compute_lse,
+                scale = scale,
+            )[:2]
+            return out.contiguous(), lse.contiguous()
+
+        @_packed_efficient_fwd.register_fake
+        def _packed_efficient_fwd_fake(
+            query, key, value, cu_seqlens, max_seqlen, scale, compute_lse
+        ):
+            # CUDA pads the logsumexp rows to 32 (torch's own fake kernel for this op).
+            rows = ((max_seqlen + 31) // 32) * 32 if compute_lse else 0
+            return (
+                query.new_empty((*query.shape[:-1], value.shape[-1])),
+                query.new_empty(
+                    (cu_seqlens.shape[0] - 1, query.shape[2], rows), dtype = torch.float32
+                ),
+            )
+
+        @torch.library.custom_op("unsloth::packed_efficient_varlen_bwd", mutates_args = ())
+        def _packed_efficient_bwd(
+            grad: torch.Tensor,
+            query: torch.Tensor,
+            key: torch.Tensor,
+            value: torch.Tensor,
+            out: torch.Tensor,
+            lse: torch.Tensor,
+            cu_seqlens: torch.Tensor,
+            max_seqlen: int,
+            scale: float,
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            # No dropout: the philox seed / offset are never read.
+            seed = torch.zeros((), dtype = torch.int64)
+            groups = query.shape[2] // key.shape[2]
+            grads = torch.ops.aten._efficient_attention_backward(
+                grad.contiguous(),
+                query,
+                _expand_kv(key, groups),
+                _expand_kv(value, groups),
+                None,
+                out,
+                cu_seqlens,
+                cu_seqlens,
+                max_seqlen,
+                max_seqlen,
+                lse,
+                0.0,
+                seed,
+                seed,
+                1,
+                False,
+                scale = scale,
+            )
+            dq, dk, dv = grads[:3]
+            if groups > 1:
+                # fp32 sum over each kv head's query group, as autograd reduces an expand.
+                shape = (*key.shape[:3], groups, key.shape[3])
+                dk, dv = (g.view(shape).sum(3, dtype = torch.float32).to(key.dtype) for g in (dk, dv))
+            return dq.contiguous(), dk.contiguous(), dv.contiguous()
+
+        @_packed_efficient_bwd.register_fake
+        def _packed_efficient_bwd_fake(
+            grad, query, key, value, out, lse, cu_seqlens, max_seqlen, scale
+        ):
+            return torch.empty_like(query), torch.empty_like(key), torch.empty_like(value)
+
+        def _packed_efficient_setup(ctx, inputs, output):
+            query, key, value, cu_seqlens, max_seqlen, scale, _ = inputs
+            ctx.save_for_backward(query, key, value, output[0], output[1], cu_seqlens)
+            ctx.max_seqlen, ctx.scale = max_seqlen, scale
+
+        def _packed_efficient_backward(ctx, grad, grad_lse):
+            query, key, value, out, lse, cu_seqlens = ctx.saved_tensors
+            dq, dk, dv = _packed_efficient_bwd(
+                grad, query, key, value, out, lse, cu_seqlens, ctx.max_seqlen, ctx.scale
+            )
+            return dq, dk, dv, None, None, None, None
+
+        torch.library.register_autograd(
+            "unsloth::packed_efficient_varlen",
+            _packed_efficient_backward,
+            setup_context = _packed_efficient_setup,
+        )
+        _EFFICIENT_OPS = _packed_efficient_fwd
+    except Exception:
+        _EFFICIENT_OPS = None
+
+
+def _efficient_block_varlen(query, key, value, cu_seqlens, max_seqlen, scale):
+    """Q (1, H, T, D), K / V (1, H_kv, T, D) -> (1, T, H, D), causal inside each document. max_seqlen
+    stays as given (a SymInt inside the graph), so pack layouts share one graph."""
+    # The kernel has no GQA: the ops repeat K / V heads only inside each call, so autograd keeps
+    # n_kv_heads rows. Contiguous rows: the fake kernels promise contiguous outputs and gradients.
+    query, key, value = (
+        x[0].transpose(0, 1).unsqueeze(0).contiguous() for x in (query, key, value)
+    )
+    compute_lse = torch.is_grad_enabled() and any(x.requires_grad for x in (query, key, value))
+    return _EFFICIENT_OPS(
+        query, key, value, cu_seqlens.to(torch.int32), max_seqlen, float(scale), compute_lse
+    )[0]
+
+
+def _efficient_compiles(query, key, value, cu_seqlens, longest, scale, eager_out, grad):
+    """The same call through a dynamic fullgraph compile (fake kernels for forward and backward)
+    matches eager: a block that fails to trace would drop every layer of its kind to eager."""
+
+    def run(q, k, v, cu, carrier):
+        return _efficient_block_varlen(q, k, v, cu, carrier.shape[0], scale)
+
+    carrier = torch.empty(longest, dtype = torch.uint8, device = query.device)
+    inputs = [x.detach().requires_grad_() for x in (query, key, value)]
+    compiled = torch.compile(run, backend = "aot_eager", fullgraph = True, dynamic = True)
+    out = compiled(*inputs, cu_seqlens, carrier)
+    grads = torch.autograd.grad(out, inputs, grad)
+    eager_grads = torch.autograd.grad(
+        _efficient_block_varlen(query, key, value, cu_seqlens, longest, scale),
+        (query, key, value),
+        grad,
+    )
+    return all(
+        torch.allclose(a.float(), b.float(), atol = 1e-2, rtol = 1e-2)
+        for a, b in zip((out, *grads), (eager_out, *eager_grads))
+    )
+
+
+def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_heads):
+    """aten's memory-efficient varlen matches a per-document fp32 reference (forward and backward) for
+    this shape, also through a compile, and the op's fake kernel promises the shapes and strides it returns."""
+    key = (device_index, dtype, head_dim, n_heads, n_kv_heads)
+    if key not in _PACKED_EFFICIENT_OK:
+        ok = False
+        if (
+            os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower() in ("1", "true", "yes", "on")
+            and _EFFICIENT_OPS is not None
+            and torch.version.hip is None
+            and head_dim % 8 == 0
+            and torch.backends.cuda.mem_efficient_sdp_enabled()
+        ):
+            from torch._subclasses.fake_tensor import FakeTensorMode
+            from .hf_packed_attention import _document_reference, _no_saved_tensor_hooks
+            with torch.inference_mode(False), torch.enable_grad(), _no_saved_tensor_hooks():
+                try:
+                    device = torch.device("cuda", device_index)
+                    generator = torch.Generator().manual_seed(0)
+                    lengths = _PACKED_EFFICIENT_LENGTHS
+                    total, longest = sum(lengths), max(lengths)
+                    cu_seqlens = torch.tensor(
+                        [0, *torch.tensor(lengths).cumsum(0).tolist()],
+                        dtype = torch.int32,
+                        device = device,
+                    )
+                    q, k, v = (
+                        torch.randn(1, heads, total, head_dim, generator = generator)
+                        .to(device, dtype)
+                        .requires_grad_()
+                        for heads in (n_heads, n_kv_heads, n_kv_heads)
+                    )
+                    grad = torch.randn(1, total, n_heads, head_dim, generator = generator)
+                    grad = grad.to(device, dtype)
+                    scale = head_dim**-0.5
+                    ref_inputs = [x.detach().float().requires_grad_() for x in (q, k, v)]
+                    ref = _document_reference(*ref_inputs, lengths, scale, None)
+                    wants = (ref, *torch.autograd.grad(ref, ref_inputs, grad.float()))
+                    out = _efficient_block_varlen(q, k, v, cu_seqlens, longest, scale)
+                    gots = (out, *torch.autograd.grad(out, (q, k, v), grad))
+                    ok = all(
+                        torch.isfinite(got).all()
+                        and (got.float() - want).abs().max() <= 0.02 * want.abs().max() + 1e-3
+                        for got, want in zip(gots, wants)
+                    )
+                    ok = ok and _efficient_compiles(
+                        q, k, v, cu_seqlens, longest, scale, out.detach(), grad
+                    )
+                    if ok:
+                        # Inductor asserts each output's size and stride against the fake kernel.
+                        x = q.detach()[0].transpose(0, 1).unsqueeze(0).contiguous()
+                        args = (x, x, x, cu_seqlens, longest, scale, True)
+                        with torch.no_grad():
+                            real = _EFFICIENT_OPS(*args)
+                            with FakeTensorMode() as mode:
+                                fake = _EFFICIENT_OPS(
+                                    *(
+                                        mode.from_tensor(a) if torch.is_tensor(a) else a
+                                        for a in args
+                                    )
+                                )
+                        ok = all(
+                            tuple(r.shape) == tuple(f.shape) and r.stride() == f.stride()
+                            for r, f in zip(real, fake)
+                        )
+                except Exception:
+                    ok = False
+        _PACKED_EFFICIENT_OK[key] = bool(ok)
+    return _PACKED_EFFICIENT_OK[key]
+
+
+_packed_efficient_ok = _constant_probe(_packed_efficient_ok_eager)
+
+
 def _packed_block_kernel(layer, hidden_states) -> bool:
     """A traceable varlen kernel exists for this layer's packed rows (host checks, eager)."""
     attention = getattr(layer, "self_attn", None)
@@ -1600,9 +1848,13 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
     window = getattr(config, "sliding_window", None)
     window = window if isinstance(window, int) and window > 0 else None
     index, impl = hidden_states.device.index, active_flash_impl()
-    return all(
+    if all(
         _packed_varlen_ok_eager(index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl)
         for w in {None, window}
+    ):
+        return True
+    return window is None and _packed_efficient_ok_eager(
+        index, hidden_states.dtype, head_dim, n_heads, n_kv_heads
     )
 
 
@@ -1734,6 +1986,12 @@ def _prepared_packed_attention(config, context, Q, K, V):
             if scale is None:
                 scale = head_dim**-0.5
             return _flash_varlen(Q, K, V, cu_seqlens, max_seqlen, scale, sliding_window)
+        if sliding_window is None and _packed_efficient_ok(
+            Q.device.index, Q.dtype, head_dim, n_heads, K.shape[1]
+        ):
+            if scale is None:
+                scale = head_dim**-0.5
+            return _efficient_block_varlen(Q, K, V, cu_seqlens, max_seqlen, scale)
     mask = _packed_block_mask(cu_seqlens, q_len, sliding_window, context.is_causal, Q.device)
     if K.shape[1] != n_heads:
         K = K.repeat_interleave(n_heads // K.shape[1], dim = 1)

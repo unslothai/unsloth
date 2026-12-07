@@ -52,6 +52,8 @@ from contextvars import ContextVar
 # What a truncated result costs besides its body, charged where the cut is decided rather than held back in advance.
 from .context_window import _RESULT_NOTICE_RESERVE, compaction_receipt_field
 from .browser_agent import (
+    BROWSER_CONTENT_CLOSE,
+    BROWSER_CONTENT_OPEN,
     BROWSER_TOOL_NAMES,
     execute_browser_tool,
     is_browser_tool,
@@ -15381,7 +15383,7 @@ def execute_tool(
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT
     )
     if is_browser_tool(name):
-        return execute_browser_tool(
+        result = execute_browser_tool(
             name,
             arguments,
             cancel_event = cancel_event,
@@ -15390,6 +15392,7 @@ def execute_tool(
             website_policy = website_policy,
             timeout = effective_timeout,
         )
+        return _fit_result_to_room(result, name)
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
@@ -15783,6 +15786,10 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         return "Searching earlier conversation is unavailable on this server."
     if not conversation_archive.enabled():
         return "Searching earlier conversation is unavailable on this server."
+    # Offered before the first trim; skip retrieval (and an embedder start) on an empty scope.
+    if not conversation_archive.has_archive(str(thread_id)):
+        # Not "nothing was removed": a trim whose archive write failed also lands here.
+        return "No earlier turns of this conversation have been archived, so there is nothing to search."
 
     # Clamped: a negative top_k slices as out[:-1], nearly the whole pool.
     requested = _opt_int((arguments or {}).get("top_k"))
@@ -18519,6 +18526,10 @@ def _exact_prefix_chars(
             per_char = (prior_spent - spent) / (prior_chars - chars)
             if per_char > 0:
                 fitted = min(fitted, chars - int((spent - token_budget) / per_char))
+            else:
+                # Removing characters did not save a token. Bisect toward the
+                # floor so a plateau cannot consume every remaining probe.
+                fitted = min(fitted, (chars + floor) // 2)
         previous = (chars, spent)
         # The floor still applies, and stopping here saves a round trip that cannot change the answer.
         if fitted <= floor:
@@ -23126,7 +23137,42 @@ def _fit_result_to_room(text, name = None):
     body, suffix = _split_frontend_suffix(text, name)
     if not body:
         return text
-    fitted = _truncate(body, _other_tool_result_char_budget(name))
+    cap = _other_tool_result_char_budget(name)
+    if is_browser_tool(name) and body.startswith("Error:"):
+        # The tool loop records success or failure from this prefix.
+        limit = _dense_char_limit(body, cap, reserve_tokens = _appended_by_the_loop(body))
+        return body[: max(len("Error:"), limit)] + suffix
+    if is_browser_tool(name) and body.startswith(BROWSER_CONTENT_OPEN):
+        if len(body) <= _dense_char_limit(body, cap):
+            return text
+        # Page content cannot contain the closing fence. Keep the trusted footer,
+        # screenshot dimensions and image envelope intact when shortening the page.
+        page, close, footer = body[len(BROWSER_CONTENT_OPEN) :].partition(BROWSER_CONTENT_CLOSE)
+        # A navigation or snapshot can open the same numbered file as a read.
+        # Its original page boundary would skip rows after we shorten it.
+        page, numbered_file = re.subn(
+            r"\A(File: [^\n]*\n(?:[^\n]*? )?)Lines \d+-\d+ of (\d+)\."
+            r"(?: browser_read_file with start_line \d+ reads on\.)?",
+            r"\1File lines: \2.",
+            page,
+            count = 1,
+        )
+        hint = (
+            "\n[Resume with browser_read_file at the first incomplete or unseen start_line.]"
+            if numbered_file or name == "browser_read_file"
+            else "\n[Browser output truncated.]"
+        )
+        tail = hint + close + footer
+        framing = BROWSER_CONTENT_OPEN + tail
+        limit = _dense_char_limit(
+            page,
+            max(0, cap - len(framing)),
+            reserve_tokens = _text_token_cost(framing, _window_context_tokens()),
+        )
+        if not limit:
+            return _zero_room_stub(len(body), None, True) + suffix
+        return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
+    fitted = _truncate(body, cap)
     return fitted + suffix if fitted is not body else text
 
 

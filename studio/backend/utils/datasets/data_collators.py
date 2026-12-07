@@ -78,19 +78,32 @@ def _deepseek_ocr_turns(messages):
         content = message.get("content", "")
         images = [image for image in (message.get("images") or []) if image is not None]
         if isinstance(content, list):
-            texts, part_images = [], []
+            texts, part_images, pieces = [], [], []
             for part in content:
                 if isinstance(part, str):
                     texts.append(part)
+                    pieces.append(part)
                 elif isinstance(part, dict) and part.get("type") == "image":
                     if part.get("image") is not None:
                         part_images.append(part["image"])
+                        pieces.append(None)
                 elif isinstance(part, dict):
                     texts.append(str(part.get("text") or ""))
-            # Images first, as in DeepSeek-OCR's own prompts: "<image>\nFree OCR."
-            content = (_DEEPSEEK_OCR_IMAGE + "\n") * len(part_images) + "\n".join(
-                t for t in texts if t
-            )
+                    pieces.append(texts[-1])
+            if len(part_images) > 1:
+                # Multi-image rows keep part order so "Page 1: <image>" stays paired.
+                content = ""
+                for piece in pieces:
+                    if piece == "":
+                        continue
+                    if content and not content.endswith("\n"):
+                        content += "\n"
+                    content += _DEEPSEEK_OCR_IMAGE + "\n" if piece is None else piece
+            else:
+                # Images first, as in DeepSeek-OCR's own prompts: "<image>\nFree OCR."
+                content = (_DEEPSEEK_OCR_IMAGE + "\n") * len(part_images) + "\n".join(
+                    t for t in texts if t
+                )
             images += part_images
         turns.append((message.get("role") in _DEEPSEEK_OCR_ASSISTANT_ROLES, str(content), images))
     return turns

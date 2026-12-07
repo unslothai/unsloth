@@ -76,9 +76,8 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
       useScheduledTasksStore: (select: (state: unknown) => unknown) =>
         select({ create: async () => {}, update: async () => {} }),
     },
-    "./task-model-options": {
-      taskLocalModelChoices: () => ({ local: [], incompatible: new Set() }),
-    },
+    "./task-model-pick": { taskModelSelection: () => ({ id: "", ggufVariant: null }) },
+    "./task-model-picker": { TaskModelPicker: none, useTaskModelMissing: () => false },
   },
 );
 

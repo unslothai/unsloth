@@ -45,6 +45,7 @@ HELPERS = (
     "_unsloth_pref_logit_transforms",
     "_unsloth_stock_logps_hook",
     "_unsloth_dpo_chunked_head",
+    "_unsloth_no_kv_cache_kwargs",
     "_unsloth_dpo_model_forward",
     "_unsloth_dpo_returns_hidden_states",
     "_unsloth_dpo_hidden_logps",

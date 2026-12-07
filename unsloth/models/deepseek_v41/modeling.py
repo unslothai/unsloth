@@ -14,6 +14,7 @@
 """DeepSeek-V4.1 text model for training, ported from deepseek-ai's reference (inference/model.py, engram.py);
 citations are model.py:<line> / engram.py:<line>."""
 
+import contextlib
 import json
 import math
 import os
@@ -238,13 +239,51 @@ _AUTOCAST_DEVICES = frozenset(
 )
 
 
-def fp32_linear(x, weight):
-    """F.linear in fp32 also inside an autocast region (which would run it in fp16 / bf16): the reference's fp32
-    router logits and mHC projection (model.py:819, 955); the unnormalised mHC projection overflows fp16."""
+def _fp32_linear_forward(x, weight):
     if x.device.type not in _AUTOCAST_DEVICES:
         return F.linear(x.float(), weight.float())
     with torch.autocast(device_type = x.device.type, enabled = False):
         return F.linear(x.float(), weight.float())
+
+
+class _FP32Linear(torch.autograd.Function):
+    """Saves the caller's x (only for dW) and weight (only for dX), not autograd's fp32 copies; backward uses
+    aten's mm backward calls, so bitwise equal."""
+
+    @staticmethod
+    def forward(ctx, x, weight):
+        ctx.x_shape, ctx.x_dtype, ctx.weight_dtype = x.shape, x.dtype, weight.dtype
+        ctx.device_type = x.device.type
+        ctx.save_for_backward(
+            x if ctx.needs_input_grad[1] else None,
+            weight if ctx.needs_input_grad[0] else None,
+        )
+        return _fp32_linear_forward(x, weight)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, weight = ctx.saved_tensors
+        grad_x = grad_weight = None
+        if ctx.device_type in _AUTOCAST_DEVICES:
+            autocast = torch.autocast(device_type = ctx.device_type, enabled = False)
+        else:
+            autocast = contextlib.nullcontext()
+        with autocast:
+            grad_2d = grad.reshape(-1, grad.shape[-1])
+            if ctx.needs_input_grad[0]:
+                grad_x = grad_2d.mm(weight.float()).view(ctx.x_shape).to(ctx.x_dtype)
+            if ctx.needs_input_grad[1]:
+                x_2d = x.reshape(-1, x.shape[-1]).float()
+                grad_weight = grad_2d.t().mm(x_2d).to(ctx.weight_dtype)
+        return grad_x, grad_weight
+
+
+def fp32_linear(x, weight):
+    """F.linear in fp32 also inside an autocast region (which would run it in fp16 / bf16): the reference's fp32
+    router logits and mHC projection (model.py:819, 955); the unnormalised mHC projection overflows fp16."""
+    if torch.is_grad_enabled() and (x.requires_grad or weight.requires_grad):
+        return _FP32Linear.apply(x, weight)
+    return _fp32_linear_forward(x, weight)
 
 
 class DeepseekV41RMSNorm(nn.Module):
@@ -532,6 +571,15 @@ class DeepseekV41Compressor(nn.Module):
 # Elements of one indexer score chunk [b, rows, heads, t] (fp32): 1 << 26 = 256 MiB, at most 3 live copies.
 _INDEXER_SCORE_BUDGET = 1 << 26
 
+# CUDA: indexer_score.py's Triton kernel (UNSLOTH_DSV41_INDEXER_FUSED=0 restores the einsum score).
+try:
+    from .indexer_score import fused_indexer_enabled as _fused_indexer_enabled
+    from .indexer_score import indexer_score as _indexer_score
+    _FUSED_INDEXER = _fused_indexer_enabled()
+except Exception:  # pragma: no cover
+    _indexer_score = None
+    _FUSED_INDEXER = False
+
 
 def _indexer_q_ranges(q_len, per_row):
     """Query-row chunks for the indexer score; one chunk under torch.compile (a loop would specialise per length)."""
@@ -547,6 +595,44 @@ def _indexer_q_ranges(q_len, per_row):
     if chunk <= 0:
         chunk = max(1, _INDEXER_SCORE_BUDGET // max(1, per_row))
     return [(start, min(start + chunk, q_len)) for start in range(0, q_len, chunk)]
+
+
+def _register_sorted_topk():
+    """Opaque sorted top-k under torch.compile: Inductor's fused Triton sort takes ptxas 15+ min on sm80."""
+    name = "unsloth::dsv41_sorted_topk"
+    try:
+        existing = getattr(torch.ops.unsloth, "dsv41_sorted_topk", None)
+    except Exception:
+        existing = None
+    if existing is not None:
+        return existing
+    custom_op = getattr(getattr(torch, "library", None), "custom_op", None)
+    if custom_op is None:
+        return None
+    try:
+        op = custom_op(name, mutates_args = ())(_sorted_topk_op)
+        op.register_fake(_sorted_topk_fake)
+        return op
+    except Exception:
+        return None
+
+
+# Inlined, not a helper: Unsloth's compiler swaps module helpers for compiled copies (the Triton sort returns).
+def _sorted_topk_op(score: torch.Tensor, k: int) -> torch.Tensor:
+    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+
+
+def _sorted_topk_fake(score, k):
+    return score.new_empty((*score.shape[:-1], k), dtype = torch.int64)
+
+
+_SORTED_TOPK = _register_sorted_topk()
+
+
+def sorted_topk_indices(score, k):
+    if _SORTED_TOPK is not None and torch.compiler.is_compiling():
+        return _SORTED_TOPK(score, k)
+    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
 
 
 def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
@@ -607,7 +693,8 @@ class DeepseekV41Indexer(nn.Module):
         q = self.q_b_proj(qr).unflatten(-1, (self.n_heads, self.head_dim))
         q = apply_rotary(q, cos, sin)
         weights = self.weights_proj(x).float() * (self.softmax_scale * self.n_heads**-0.5)
-        index_k = index_k.float()
+        if not (_FUSED_INDEXER and q.is_cuda):
+            index_k = index_k.float()
         # compressed group j is visible once query i has passed its last token: j < (i + 1) // ratio
         compress_lens = (torch.arange(1, seqlen + 1, device = x.device) // ratio).unsqueeze(-1)
         visible = torch.arange(n_comp, device = x.device)
@@ -615,11 +702,19 @@ class DeepseekV41Indexer(nn.Module):
         topk = min(self.index_topk, n_comp)
         # Rows are independent: chunk queries so the [b, s, heads, t] fp32 score never materialises whole.
         out, picked = [], []
-        for start, end in _indexer_q_ranges(seqlen, bsz * self.n_heads * max(1, n_comp)):
-            score = torch.einsum("bshd,btd->bsht", q[:, start:end].float(), index_k)
-            score = (score.relu() * weights[:, start:end].unsqueeze(-1)).sum(dim = 2)  # [b, c, t]
+        fused = _FUSED_INDEXER and q.is_cuda
+        # Fused: no per-head intermediate, so a chunk is only the [b, c, t] score.
+        per_row = bsz * max(1, n_comp) * (1 if fused else self.n_heads)
+        for start, end in _indexer_q_ranges(seqlen, per_row):
             lens = compress_lens[start:end]
-            score = score.masked_fill(visible >= lens, float("-inf"))
+            if fused:
+                score = _indexer_score(
+                    q[:, start:end], index_k, weights[:, start:end], ratio, start
+                )
+            else:
+                score = torch.einsum("bshd,btd->bsht", q[:, start:end].float(), index_k)
+                score = (score.relu() * weights[:, start:end].unsqueeze(-1)).sum(dim = 2)  # [b, c, t]
+                score = score.masked_fill(visible >= lens, float("-inf"))
             if self.is_candidate_source:
                 picked.append(
                     select_candidate_blocks(
@@ -628,7 +723,7 @@ class DeepseekV41Indexer(nn.Module):
                 )
             elif candidates is not None:
                 score = score.masked_fill(~candidates[:, start:end].to(x.device), float("-inf"))
-            idxs = score.topk(topk, dim = -1, sorted = False).indices.sort(dim = -1).values
+            idxs = sorted_topk_indices(score, topk)
             del score
             out.append(torch.where(idxs < lens, idxs + offset, -1).to(torch.int32))
         if self.is_candidate_source:
