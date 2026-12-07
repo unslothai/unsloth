@@ -6071,12 +6071,12 @@ class FastLlamaModel:
 
         # Parallel blocks feed one normed input to two branches, so neither fused backward may overwrite it:
         # Cohere's MLP runs with inplace = False, and _QKV_INPUT_SHARED below does the same for QKV (Cohere,
-        # and FalconH1, whose Mamba mixer reads the same hidden_states).
-        _qkv_input_shared = model_type in ("cohere", "falcon_h1")
+        # and FalconH1, whose Mamba mixer reads the same hidden_states). Prefix match as the Cohere decoder
+        # does (IS_COHERE): Cohere2's attention and MLP also share one normed input.
+        _parallel_mlp = model_type.startswith("cohere")
+        _qkv_input_shared = _parallel_mlp or model_type.startswith("falcon_h1")
         _apply_lora_mlp = (
-            functools.partial(apply_lora_mlp, inplace = False)
-            if model_type == "cohere"
-            else apply_lora_mlp
+            functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
 
         # float32 bases fuse only under bfloat16 autocast, with X and the bases cast as autocast would; float32

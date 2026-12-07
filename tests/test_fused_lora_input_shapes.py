@@ -139,7 +139,7 @@ def _parallel_block(block, sibling, qkv):
     return run
 
 
-@pytest.mark.parametrize("kind", ["contiguous", "2d"])
+@pytest.mark.parametrize("kind", ["contiguous", "2d", "sliced", "transposed"])
 def test_shared_qkv_input_is_left_for_the_sibling_branch(kind):
     model, block = _peft_block("cpu", DTYPE, 0.0)
     sibling = _SiblingBranch()
@@ -166,6 +166,23 @@ def test_unshared_qkv_input_still_takes_the_inplace_path():
     x0, select = _inputs("contiguous")
     with pytest.raises(RuntimeError, match = "inplace operation"):
         _grads(model, _parallel_block(block, _SiblingBranch(), _qkv_fused(block)), x0, select)
+
+
+@pytest.mark.parametrize("kind", ["sliced", "transposed"])
+def test_unflagged_strided_shared_input_is_not_overwritten(kind):
+    # A strided X is flattened into a copy, so the in-place dX lands in the copy, never in the caller's tensor.
+    model, block = _peft_block("cpu", DTYPE, 0.0)
+    sibling = _SiblingBranch()
+    x0, select = _inputs(kind)
+    got = _grads(model, _parallel_block(block, sibling, _qkv_fused(block)), x0, select)
+    sibling_grad = sibling.weight.grad.clone()
+    sibling.weight.grad = None
+    want = _grads(model, _parallel_block(block, sibling, _qkv_peft(block)), x0, select)
+
+    torch.testing.assert_close(got[1], want[1])
+    torch.testing.assert_close(sibling_grad, sibling.weight.grad)
+    for name in want[2]:
+        torch.testing.assert_close(got[2][name], want[2][name], msg = name)
 
 
 def test_shared_flag_keeps_apply_qkv_identity():
