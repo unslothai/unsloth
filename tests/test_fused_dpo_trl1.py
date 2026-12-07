@@ -73,6 +73,29 @@ _TRL_SOURCE = inspect.getsource(DPOTrainer._compute_loss)
 TRL_SEMANTICS = _RR["_dpo_v1_semantics"](_TRL_SOURCE)
 needs_hook = pytest.mark.skipif(TRL_SEMANTICS is None, reason = "the hook does not apply to this TRL")
 
+# TRL 1.0 through 1.17 weight pairs in place, which crashes TRL itself for sft (expanded scalar)
+# and hinge (saved ReLU output); the oracle runs the same source with the out-of-place multiply
+# that TRL 1.18 ships, so the math compared is TRL's own.
+_INPLACE_WEIGHTING = "per_sequence_loss *= chosen_weights * rejected_weights"
+
+
+def _oracle_compute_loss():
+    if _INPLACE_WEIGHTING not in _TRL_SOURCE:
+        return DPOTrainer._compute_loss
+    import sys
+    import textwrap
+
+    source = textwrap.dedent(_TRL_SOURCE).replace(
+        _INPLACE_WEIGHTING,
+        "per_sequence_loss = per_sequence_loss * (chosen_weights * rejected_weights)",
+    )
+    namespace = dict(vars(sys.modules["trl.trainer._pristine_dpo_trainer"]))
+    exec(compile(source, "<trl_dpo_compute_loss_out_of_place>", "exec"), namespace)
+    return namespace["_compute_loss"]
+
+
+_ORACLE_COMPUTE_LOSS = _oracle_compute_loss()
+
 
 def _batch(
     seed,
@@ -146,6 +169,29 @@ CASES = [
     dict(loss_types = ["sigmoid", "sft"], loss_weights = [0.7, 0.3]),
     dict(ld_alpha = 0.5),
     dict(use_weighting = True),
+    # WPO weighting on every objective: sft expands a scalar and hinge saves its ReLU output,
+    # so an in-place pair-weight multiply breaks their autograd graphs.
+    *(
+        dict(use_weighting = True, **case)
+        for case in (
+            dict(loss_types = ["ipo"]),
+            dict(loss_types = ["hinge"]),
+            dict(loss_types = ["robust"], label_smoothing = 0.1),
+            dict(loss_types = ["exo_pair"], label_smoothing = 0.1),
+            dict(loss_types = ["nca_pair"]),
+            dict(loss_types = ["bco_pair"]),
+            dict(loss_types = ["sppo_hard"]),
+            dict(loss_types = ["apo_zero"]),
+            dict(loss_types = ["apo_down"]),
+            dict(loss_types = ["discopop"]),
+            dict(loss_types = ["sigmoid_norm"]),
+            dict(loss_types = ["sft"]),
+            dict(loss_types = ["sigmoid", "sft"], loss_weights = [0.7, 0.3]),
+            dict(loss_types = ["hinge", "sft"], loss_weights = [0.5, 0.5]),
+            dict(ld_alpha = 0.5),
+            dict(f_divergence_type = "forward_kl"),
+        )
+    ),
     dict(f_divergence_type = "forward_kl"),
     dict(f_divergence_type = "js_divergence"),
     dict(beta = 2.0),
@@ -165,7 +211,7 @@ def _run(trainer, model, batch, fused, module):
         assert loss is not None, "fused path declined a supported case"
         assert HiddenStatesLlama.hidden_calls >= 1
     else:
-        loss = DPOTrainer._compute_loss(trainer, model, dict(batch), False)
+        loss = _ORACLE_COMPUTE_LOSS(trainer, model, dict(batch), False)
     loss.backward()
     grads = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
     metrics = {k: list(v) for k, v in trainer._metrics["train"].items()}
