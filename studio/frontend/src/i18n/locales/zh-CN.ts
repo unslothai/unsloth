@@ -760,7 +760,6 @@ export const zhCN = {
     copyFailed: "无法复制命令",
     copiedRunIt: "已复制命令。请在运行 Unsloth 的电脑的终端中运行，然后切换到高。",
     ownerOnly: "只有所有者能在运行 Unsloth 的电脑上安装。",
-    windowsNote: "每次重启后都需要一次管理员操作。MXC 仍是预览版，不是安全边界。",
     running: "正在设置。请在运行 Unsloth 的电脑上批准密码或管理员提示…",
     succeeded: "操作系统沙盒已就绪。沙盒已切换为高。",
     stillUnavailable: "设置已完成，但系统沙箱仍未通过检查。",
