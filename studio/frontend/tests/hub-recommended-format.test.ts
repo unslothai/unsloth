@@ -66,11 +66,11 @@ test("Recommended lists every GGUF and only the checkpoints this GPU runs native
   assert.equal(matchesRecommended(nvfp4, ["fp8", "nvfp4"]), true);
 });
 
-test("Recommended browsing lists checkpoints only past 30 likes", async () => {
+test("Recommended browsing lists checkpoints only from 10 likes", async () => {
   assert.equal(hasRecommendedCheckpointLikes({ ...gguf, likes: 0 }), true);
   assert.equal(hasRecommendedCheckpointLikes(fp8), false);
-  assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 30 }), false);
-  assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 31 }), true);
+  assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 9 }), false);
+  assert.equal(hasRecommendedCheckpointLikes({ ...fp8, likes: 10 }), true);
   // Safetensors repo cross-tagged "gguf" for a stray .gguf file (Nemotron-3.5-Bolt-74B-A9B).
   const crossTagged = {
     id: "unsloth/NVIDIA-Nemotron-3.5-Bolt-74B-A9B",
@@ -82,7 +82,7 @@ test("Recommended browsing lists checkpoints only past 30 likes", async () => {
     false,
   );
   assert.equal(
-    hasRecommendedCheckpointLikes({ ...crossTagged, likes: 31 }),
+    hasRecommendedCheckpointLikes({ ...crossTagged, likes: 10 }),
     true,
   );
   assert.equal(
@@ -95,10 +95,15 @@ test("Recommended browsing lists checkpoints only past 30 likes", async () => {
     /\(!browsing \|\|[\s\S]{0,240}\(\(runnable && ownerOf\(result\.id\)\.toLowerCase\(\) === "unsloth"\) \|\|\s*hasRecommendedCheckpointLikes\(result\)\)\)\) &&\s*runnable/,
   );
   const page = await readSrcAsync("features/hub/hub-page.tsx");
+  // Trending Now: GGUFs keep the cross-tag check, other formats only where this host runs them.
   assert.match(
     page,
-    /matchesFormat\(row\.result\.isGguf, "gguf"\)\)[\s\S]{0,200}\.filter\(\s*\(row\) => isDiffusionRow\(row\) \|\| hasRecommendedCheckpointLikes\(row\.result\),?\s*\)/,
+    /matchesFormat\(row\.result\.isGguf, "gguf"\)\s*\?[\s\S]{0,140}isDiffusionRow\(row\) \|\| hasRecommendedCheckpointLikes\(row\.result\)\s*:\s*runsRecommendedFormat\(/,
   );
+  assert.match(page, /\.slice\(0, FEED_TRENDING_CARDS\)/);
+  const feed = await readSrcAsync("features/hub/hooks/use-hub-feed.ts");
+  assert.match(feed, /tags: withoutGgufTag\(preset\.tags\)/);
+  assert.match(feed, /const FEED_PAGE_SIZE = 24;/);
 });
 
 test("image and video models skip the likes rules and list full-precision checkpoints", async () => {
@@ -311,5 +316,15 @@ test("the Hub widens Recommended on an MLX host and passes it to the rule", asyn
   assert.match(
     picker,
     /matchesRecommendedBrowse\(r, quantFormats, !hubQuery, servesMlx\)/,
+  );
+});
+
+test("the chat picker's Discover All lists only GGUF and MLX while browsing", async () => {
+  const picker = await readSrcAsync(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /\(formatFilter !== "all" \|\|\s*Boolean\(hubQuery\) \|\|\s*r\.isGguf \|\|\s*isMlxId\(r\.id, hasMlxCardTag\(r\)\)\)/,
   );
 });

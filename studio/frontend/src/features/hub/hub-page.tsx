@@ -152,6 +152,7 @@ import {
   detectResultFormat,
   discoveryInventorySignature,
   hasRecommendedCheckpointLikes,
+  runsRecommendedFormat,
   isUnslothFinetunable,
   matchesHubCapability,
   matchesFormat,
@@ -260,6 +261,8 @@ class RunConfigOpenCoordinator {
 }
 
 const DEFAULT_DISCOVER_CHANNEL: ChannelId = "unsloth-trending";
+// Trending Now's length; the feed fetches a few more so formats this host cannot run leave no gap.
+const FEED_TRENDING_CARDS = 20;
 const FEED_LIST_CHANNEL_ID: ChannelId = "unsloth-latest";
 
 type DiscoverMode = "feed" | "channel-list" | "search";
@@ -1315,10 +1318,18 @@ export function ModelsPage() {
             !isHiddenModelId(row.id) &&
             !isConfiguredHiddenModelId(hiddenEmbeddingModelIds, row.id),
         )
-        .filter((row) => matchesFormat(row.result.isGguf, "gguf"))
-        // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.
-        .filter(
-          (row) => isDiffusionRow(row) || hasRecommendedCheckpointLikes(row.result),
+        // GGUFs as before; another format only where this host runs it (MLX, native FP8 / NVFP4).
+        .filter((row) =>
+          matchesFormat(row.result.isGguf, "gguf")
+            ? // Catches low-like safetensors repos cross-tagged "gguf" for a stray .gguf export.
+              isDiffusionRow(row) || hasRecommendedCheckpointLikes(row.result)
+            : runsRecommendedFormat(
+                row.result,
+                isDiffusionRow(row)
+                  ? diffusionQuantFormats
+                  : checkpointQuantFormats,
+                servesMlx,
+              ),
         )
         // Same fit filter as the main Discover list, so the feed carousel honors the toggle too.
         .filter(
@@ -1326,8 +1337,12 @@ export function ModelsPage() {
             !fitOnDeviceOnly ||
             row.isAvailableOnDevice ||
             rowFitsDevice(row.result),
-        ),
+        )
+        .slice(0, FEED_TRENDING_CARDS),
     [
+      checkpointQuantFormats,
+      diffusionQuantFormats,
+      servesMlx,
       budgetFraction,
       rowFitsDevice,
       hubFeed.trending.results,

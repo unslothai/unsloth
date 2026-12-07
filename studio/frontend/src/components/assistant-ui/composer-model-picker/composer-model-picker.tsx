@@ -2046,6 +2046,11 @@ export function ComposerModelPicker({
                 quantFormats,
                 !hubQuery,
               ))) &&
+          // Browsing All lists only GGUF and MLX; the Safetensors filter and a typed search reach the rest.
+          (formatFilter !== "all" ||
+            Boolean(hubQuery) ||
+            r.isGguf ||
+            isMlxId(r.id, hasMlxCardTag(r))) &&
           isChatTask(r.pipelineTag) &&
           !isMediaCatalogRepo(r.id) &&
           !isHiddenModelId(r.id) &&

@@ -31,7 +31,8 @@ export interface UseHubFeedResult {
 }
 
 const CHANNEL_IDS: readonly ChannelId[] = ["unsloth-trending"];
-const FEED_PAGE_SIZE = 20;
+// Any format, then the page shows what this host runs; 24 (the cache cap) leaves room for the rows it hides.
+const FEED_PAGE_SIZE = 24;
 const MAX_RETRIES = 5;
 const BACKOFF_BASE_MS = 800;
 const BACKOFF_CAP_MS = 15_000;
@@ -43,6 +44,13 @@ function backoffDelay(attempt: number): number {
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
+}
+
+function withoutGgufTag(
+  tags: readonly string[] | undefined,
+): string[] | undefined {
+  const kept = tags?.filter((tag) => tag !== "gguf");
+  return kept?.length ? kept : undefined;
 }
 
 function channelRecord<T>(value: T): Record<ChannelId, T> {
@@ -159,7 +167,7 @@ export function useHubFeed(opts: {
           const { results } = await fetchChannelFirstPage({
             channel: {
               owner: preset.owner,
-              tags: preset.tags,
+              tags: withoutGgufTag(preset.tags),
               query: preset.query,
               idSuffix: preset.idSuffix,
             },
