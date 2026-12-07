@@ -3,7 +3,13 @@
 
 import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
-import type { GgufInt8Base, S3Config } from "@/types/training";
+import type {
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  QatScheme,
+  S3Config,
+} from "@/types/training";
 
 export interface TrainingStartRequest {
   model_name: string;
@@ -72,6 +78,11 @@ export interface TrainingStartRequest {
   gpu_ids?: number[];
   prefetch_depth: number | "auto";
   gguf_int8_base: GgufInt8Base;
+  lora_base_precision: LoraBasePrecision;
+  qat_scheme: Exclude<QatScheme, "none"> | null;
+  full_finetuning_precision: FullFinetuningPrecision;
+  offload_optimizer_state: boolean;
+  async_checkpoint: boolean;
   use_rslora: boolean;
   use_loftq: boolean;
   use_dora: boolean;

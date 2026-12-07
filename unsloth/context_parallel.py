@@ -2457,6 +2457,10 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             **({"layout": layout} if layout is not None else {}),
         )
         _check_native_fsdp2_reduces_over_cp(self.model, manager)
+        if backend == "ulysses":
+            # Also covers context_parallel_size in the config alone (no UNSLOTH_CP_SIZE at import).
+            from .nccl_env import apply_ulysses_graph_register_env
+            apply_ulysses_graph_register_env(ulysses = True)
         _install_cp_router_aux(self, manager)
         self._context_parallel_manager = manager
         if "_unsloth_cp_bound_methods" not in self.__dict__:
