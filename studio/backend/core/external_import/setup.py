@@ -211,6 +211,11 @@ def _known_addresses() -> set[str]:
     return {str(row.get("url") or "") for row in mcp_servers_db.list_servers()}
 
 
+def has_setup(key: str) -> bool:
+    reader = MCP_READERS.get(key)
+    return _instructions(key)[0] is not None or bool(reader and reader())
+
+
 def preview(key: str) -> dict:
     path, text = _instructions(key)
     memory = agents_md.read_memory()

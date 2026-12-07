@@ -182,10 +182,12 @@ def external_import_status(source: SourceKey, current_subject: str = Depends(get
         return ExternalImportStatus()
     try:
         chats = sources()[source].session_count()
+        # Instructions or MCP servers alone still make a setup-only import worth offering.
+        available = bool(chats) or setup.has_setup(source)
     except (OSError, sqlite3.Error) as exc:
         logger.warning("external_import_status_failed", source = source, error = str(exc))
         return ExternalImportStatus()
-    return ExternalImportStatus(available = bool(chats), chats = chats)
+    return ExternalImportStatus(available = available, chats = chats)
 
 
 @router.get(

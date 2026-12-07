@@ -517,3 +517,14 @@ def test_gemini_replays_rewinds_and_its_summary(monkeypatch, tmp_path):
     assert chat["title"] == "List project files"
     assert _texts(rows) == ["list files", "Running ls", "a.py"]
     assert studio_db.get_chat_project(chat["projectId"])["name"] == "Gemini CLI · app"
+
+
+def test_an_app_with_only_setup_is_offered_for_import(monkeypatch, tmp_path):
+    from .test_external_import_sources import _client
+
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_GEMINI_HOME")
+    home.mkdir(parents = True, exist_ok = True)
+    client = _client()
+    assert client.get("/api/import/gemini/status").json()["available"] is False
+    (home / "GEMINI.md").write_text("Answer briefly.")
+    assert client.get("/api/import/gemini/status").json() == {"available": True, "chats": 0}
