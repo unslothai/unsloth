@@ -27,6 +27,7 @@ from pathlib import Path
 
 PRECISIONS = ("auto", "bf16", "fp16", "int4", "int8", "fp8")
 from .engine_specs import INSTALLED_MARKER, SERVER_ENGINES, engine_names
+from .engine_strata import FULL_INSTALL_REQUIRED as STRATA_FULL_INSTALL_REQUIRED
 
 ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang", **engine_names()}
 PROFILES = {
@@ -1160,6 +1161,7 @@ def status(engine: str) -> dict:
             pass
     wanted = profile(engine)
     server = SERVER_ENGINES.get(engine)
+    reason = support_reason(engine, wait = False)
     return {
         "engine": engine,
         "name": ENGINE_NAMES[engine],
@@ -1179,7 +1181,8 @@ def status(engine: str) -> dict:
             and not stale(info["previous"])
             and built_for_this_gpu(engine, info["previous"])
         ),
-        "unsupported_reason": support_reason(engine, wait = False),
+        "unsupported_reason": reason,
+        "requires_full_install": engine == "strata" and reason == STRATA_FULL_INSTALL_REQUIRED,
         "precisions": list(wanted["precisions"]),
         "platform": gpu_platform(),
         # Only priced while an install or update is on offer: the plan reads Studio's packages.

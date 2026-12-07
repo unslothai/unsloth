@@ -1002,3 +1002,32 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
     monkeypatch.setitem(engine_strata._INSTALLER_SHA256, name, digest)
     engine.install(tmp_path, run, lambda *_: None)
     assert len(calls) == 3 and Path(calls[-1][-1]) == tmp_path / name
+
+
+def test_strata_chat_only_explains_the_upgrade_before_resolving_gpu_ids(monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import managed_engine
+    from core.inference.engine_specs import SERVER_ENGINES
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_installed_without_torch", lambda: True)
+    reason = SERVER_ENGINES["strata"].support_reason("cuda")
+    assert "Upgrade to full install" in reason
+    for ids in ([], [0]):
+        with pytest.raises(ValueError, match = "Upgrade to full install"):
+            managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = ids))
+
+
+def test_strata_status_only_offers_full_install_for_the_install_blocker(monkeypatch, tmp_path):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(hardware, "_installed_without_torch", lambda: True)
+    assert engine_install.status("strata")["requires_full_install"] is True
+
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Darwin")
+    status = engine_install.status("strata")
+    assert status["unsupported_reason"] and status["requires_full_install"] is False

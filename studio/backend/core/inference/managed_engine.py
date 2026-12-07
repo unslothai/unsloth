@@ -119,6 +119,12 @@ def validate_load(engine: str, request) -> list[int]:
     gpu_ids = list(request.gpu_ids or [])
     if len(set(gpu_ids)) != len(gpu_ids) or any(gpu_id < 0 for gpu_id in gpu_ids):
         raise ValueError("Select distinct, non-negative GPU indices.")
+    if engine == "strata":
+        from .engine_strata import Strata
+
+        reason = Strata.full_install_reason()
+        if reason:
+            raise ValueError(reason)
     # The engine's CUDA_VISIBLE_DEVICES replaces Studio's, so an omitted selection is the first GPU Studio sees.
     gpu_ids = resolve_requested_gpu_ids(gpu_ids) if gpu_ids else resolve_requested_gpu_ids(None)[:1]
     if not gpu_ids:

@@ -734,6 +734,8 @@ export const th = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata ต้องใช้ Unsloth Studio แบบติดตั้งเต็มรูปแบบ",
+    useLlamaCpp: "ใช้ llama.cpp",
     gpu: "GPU",
     gpuHelp: "เลือก GPU ที่จะใช้",
     parallelism: "โหมดหลาย GPU",
