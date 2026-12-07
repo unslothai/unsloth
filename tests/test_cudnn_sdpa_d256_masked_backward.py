@@ -159,7 +159,6 @@ def test_opt_out_env_leaves_torch_dispatch_alone():
     [
         (7, 92600, False),
         (8, 92400, False),
-        # SM90: cuDNN 9.24 / 9.26 masked head_dim-256 backward matches fp32 on H100.
         (9, 92400, False),
         (9, 92600, False),
         (9, 92300, True),

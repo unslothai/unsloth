@@ -9201,8 +9201,7 @@ _SDPA_CUDNN_D256_FLAG = "_unsloth_avoids_cudnn_d256_masked_backward"
 _SDPA_CUDNN_D256_WARNED = False
 
 
-# NaN dQ reproduces on SM100. On SM90 (H100) cuDNN 9.24 and 9.26 match fp32 at every masked
-# head_dim-256 shape tried, so SM90 is guarded only on an older, unmeasured cuDNN.
+# SM90 is guarded only below cuDNN 9.24: 9.24 and 9.26 matched fp32 on the masked shapes tried; older is unmeasured.
 _SDPA_CUDNN_D256_MAJORS = (10,)
 _SDPA_CUDNN_D256_SM90_MIN_CUDNN = 92400
 
@@ -9232,7 +9231,6 @@ def _sdpa_cudnn_d256_sm100_devices():
 
 
 def _sdpa_needs_cudnn_d256_detour(sm100_devices, query, key, attn_mask):
-    """True for the calls whose cuDNN backward returns NaN dQ on SM100 (no-grad never reaches it)."""
     import torch
 
     if attn_mask is None or not torch.is_grad_enabled():
@@ -9256,9 +9254,7 @@ def fix_cudnn_sdpa_d256_masked_backward():
     """Run masked head_dim-256 SDPA training without cuDNN attention on SM100.
 
     torch 2.14 (cuDNN 9.24) first dispatches such calls to cuDNN, whose backward returns NaN dQ
-    (bf16 / fp16) on SM100; torch <= 2.13 never picks cuDNN here, so the detour is a no-op
-    there. SM90 keeps cuDNN from cuDNN 9.24 on (correct there, and faster than the efficient
-    kernel). Gated on the device, not the torch version. UNSLOTH_ALLOW_CUDNN_SDPA_D256=1 opts out.
+    (bf16 / fp16) on SM100. UNSLOTH_ALLOW_CUDNN_SDPA_D256=1 opts out.
     """
     if os.environ.get("UNSLOTH_ALLOW_CUDNN_SDPA_D256", "0") == "1":
         return
