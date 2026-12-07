@@ -39,8 +39,9 @@ test("the API screens show settings rows compactly and Cloudflare without Start 
   const panel = readSrc("features/api-monitor/components/multi-model-panel.tsx");
   assert.match(panel, /<CompactRowsContext\.Provider value=\{true\}>/);
   const remote = readSrc("features/settings/components/remote-access-section.tsx");
-  assert.match(remote, /showAutoStart = true/);
-  assert.match(remote, /\{showAutoStart \? \(/);
+  // One line: title, state and the button; password and Start automatically stay on Remote & LAN.
+  assert.match(remote, /inline = false/);
+  assert.match(remote, /if \(inline\) \{/);
   // Remote & LAN keeps it: only the API screens pass false.
-  assert.doesNotMatch(readSrc("features/settings/tabs/remote-lan-tab.tsx"), /showAutoStart/);
+  assert.doesNotMatch(readSrc("features/settings/tabs/remote-lan-tab.tsx"), /inline/);
 });

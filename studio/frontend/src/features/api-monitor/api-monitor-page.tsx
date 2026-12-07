@@ -50,7 +50,6 @@ import { DecisionApiSection } from "@/features/settings/components/decision-api-
 import { MediaApiExamples } from "@/features/settings/components/media-api-examples";
 import { useApiTunnelPref } from "@/features/settings/components/usage-examples";
 import { remoteApiOrigin } from "@/features/settings/api/remote-access-state";
-import { CompactRowsContext } from "@/features/settings/components/settings-row";
 import { RemoteAccessSection } from "@/features/settings/components/remote-access-section";
 import { MultiModelPanel } from "./components/multi-model-panel";
 import { getApiBase, isTauri } from "@/lib/api-base";
@@ -1742,11 +1741,9 @@ export function ApiMonitorPage(): ReactElement {
         {isOwner ? (
           <section
             aria-label="Cloudflare HTTPS"
-            className={cn("flex flex-col px-5 pb-2 pt-4", SURFACE)}
+            className={cn("flex flex-col px-5 py-1", SURFACE)}
           >
-            <CompactRowsContext.Provider value={true}>
-              <RemoteAccessSection title="Cloudflare HTTPS" showAutoStart={false} />
-            </CompactRowsContext.Provider>
+            <RemoteAccessSection title="Cloudflare HTTPS" inline={true} />
           </section>
         ) : null}
 

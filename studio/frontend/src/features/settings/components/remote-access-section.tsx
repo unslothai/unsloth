@@ -188,8 +188,8 @@ function RemotePasswordRow({
 // `title`: the API screens show this same control as "Cloudflare HTTPS".
 export function RemoteAccessSection({
   title = "Remote access",
-  showAutoStart = true,
-}: { title?: string; showAutoStart?: boolean } = {}) {
+  inline = false,
+}: { title?: string; inline?: boolean } = {}) {
   const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
   const [busy, setBusy] = useState<RemoteAccessOperation | null>(null);
   const [pollRevision, setPollRevision] = useState(0);
@@ -326,6 +326,57 @@ export function RemoteAccessSection({
           ? "Stop"
           : "Start";
 
+  const action = (
+    <Button
+      type="button"
+      size="sm"
+      variant={stopAction ? "outline" : "dark"}
+      className="gap-1.5"
+      onClick={stopAction ? stop : start}
+      disabled={actionDisabled}
+    >
+      {stopAction ? (
+        <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+      ) : null}
+      {actionLabel}
+      {stopAction ? null : (
+        <HugeiconsIcon
+          icon={ChevronRightStandardIcon}
+          strokeWidth={2}
+          // Trims the glyph's ~5px side bearing.
+          className="-mx-1 size-3.5"
+        />
+      )}
+    </Button>
+  );
+  const messages = (
+    <>
+      <StatusMessage
+        message={remoteAccessErrorMessage(status?.error)}
+        destructive={true}
+      />
+      <StatusMessage message={blockMessage} />
+      <RemoteUrlPanel url={status?.url ?? null} />
+    </>
+  );
+
+  // The API screens: title, state and the one button on a single line. The password and
+  // Start automatically stay on Remote & LAN.
+  if (inline) {
+    return (
+      <section data-settings-label={title} className="flex flex-col">
+        <div className="flex items-center justify-between gap-x-4 gap-y-2 py-2.5">
+          <h2 className="settings-heading flex min-w-0 items-center gap-2 text-base font-semibold font-heading">
+            {title}
+            <AccessStatus status={status} />
+          </h2>
+          {action}
+        </div>
+        {messages}
+      </section>
+    );
+  }
+
   return (
     <SettingsSection
       title={title}
@@ -335,51 +386,24 @@ export function RemoteAccessSection({
         label="Cloudflare URL"
         description="Use Unsloth and its APIs from other devices over a secure, temporary Cloudflare URL."
       >
-        <Button
-          type="button"
-          size="sm"
-          variant={stopAction ? "outline" : "dark"}
-          className="gap-1.5"
-          onClick={stopAction ? stop : start}
-          disabled={actionDisabled}
-        >
-          {stopAction ? (
-            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
-          ) : null}
-          {actionLabel}
-          {stopAction ? null : (
-            <HugeiconsIcon
-              icon={ChevronRightStandardIcon}
-              strokeWidth={2}
-              // Trims the glyph's ~5px side bearing.
-              className="-mx-1 size-3.5"
-            />
-          )}
-        </Button>
+        {action}
       </SettingsRow>
 
-      <StatusMessage
-        message={remoteAccessErrorMessage(status?.error)}
-        destructive={true}
-      />
-      <StatusMessage message={blockMessage} />
-      <RemoteUrlPanel url={status?.url ?? null} />
+      {messages}
 
       <RemotePasswordRow status={status} onDone={refreshStatus} />
 
-      {showAutoStart ? (
-        <SettingsRow
-          label="Start automatically"
-          description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
-        >
-          <Switch
-            checked={status?.autoStart ?? false}
-            disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
-            onCheckedChange={setAutoStart}
-            aria-label="Start automatically"
-          />
-        </SettingsRow>
-      ) : null}
+      <SettingsRow
+        label="Start automatically"
+        description="Create a new remote URL each time Unsloth starts. Stopping now won’t turn this off."
+      >
+        <Switch
+          checked={status?.autoStart ?? false}
+          disabled={busy !== null || remoteAccessAutoStartReadOnly(status)}
+          onCheckedChange={setAutoStart}
+          aria-label="Start automatically"
+        />
+      </SettingsRow>
     </SettingsSection>
   );
 }
