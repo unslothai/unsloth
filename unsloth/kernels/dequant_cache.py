@@ -578,6 +578,10 @@ def _graph_pool_stream(index, stream):
         return False
 
 
+def on_graph_tree_stream(index):
+    return _graph_pool_stream(index, _raw_stream(index))
+
+
 def _lookup(
     W,
     absmax,
@@ -1011,7 +1015,29 @@ def _gguf_dense_impl(packed, ggml_type, shape, dtype, inverse, rows):
     return _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops())
 
 
+def _gguf_mm_setup(ctx, inputs, output):
+    x, packed, ggml_type, shape, inverse, bias, transposed = inputs
+    ctx.save_for_backward(packed, inverse)
+    ctx.ggml_type, ctx.shape, ctx.transposed = ggml_type, list(shape), transposed
+    ctx.bias_grad = bias is not None and bias.requires_grad
+
+
+def _gguf_mm_backward(ctx, grad):
+    # The packed base is frozen: dX decodes again, nothing 16-bit is saved.
+    packed, inverse = ctx.saved_tensors
+    grad_x = grad_bias = None
+    if ctx.needs_input_grad[0]:
+        grad_x = torch.ops.unsloth.gguf_cached_mm(
+            grad.contiguous(), packed, ctx.ggml_type, ctx.shape, inverse, None, not ctx.transposed
+        )
+    if ctx.bias_grad:
+        grad_bias = grad.sum(0)
+    return grad_x, None, None, None, None, grad_bias, None
+
+
 _HAS_GGUF_OPS = False
+# The ops take the ggml type as a SymInt and dX through autograd: a compiled block can run every type mix in one graph.
+GGUF_OPS_SYMBOLIC = False
 try:
     if hasattr(torch.ops.unsloth, "gguf_cached_mm") and hasattr(
         torch.ops.unsloth, "gguf_cached_dense"
@@ -1020,12 +1046,12 @@ try:
     else:
         _GGUF_LIB = torch.library.Library("unsloth", "FRAGMENT")
         _GGUF_LIB.define(
-            "gguf_cached_mm(Tensor x, Tensor packed, int ggml_type, int[] shape, Tensor? inverse, Tensor? bias, "
-            "bool transposed) -> Tensor"
+            "gguf_cached_mm(Tensor x, Tensor packed, SymInt ggml_type, SymInt[] shape, Tensor? inverse, "
+            "Tensor? bias, bool transposed) -> Tensor"
         )
         _GGUF_LIB.define(
-            "gguf_cached_dense(Tensor packed, int ggml_type, int[] shape, ScalarType dtype, Tensor? inverse, "
-            "SymInt rows) -> Tensor"
+            "gguf_cached_dense(Tensor packed, SymInt ggml_type, SymInt[] shape, ScalarType dtype, "
+            "Tensor? inverse, SymInt rows) -> Tensor"
         )
         _GGUF_LIB.impl("gguf_cached_mm", _gguf_mm_impl, "CUDA")
         _GGUF_LIB.impl("gguf_cached_dense", _gguf_dense_impl, "CUDA")
@@ -1039,6 +1065,16 @@ try:
             return packed.new_empty((shape[0], shape[1]), dtype = dtype)
 
         _HAS_GGUF_OPS = True
+        try:
+            torch.library.register_autograd(
+                "unsloth::gguf_cached_mm",
+                _gguf_mm_backward,
+                setup_context = _gguf_mm_setup,
+                lib = _GGUF_LIB,
+            )
+            GGUF_OPS_SYMBOLIC = True
+        except Exception:
+            GGUF_OPS_SYMBOLIC = False
 except Exception:
     _HAS_GGUF_OPS = False
 

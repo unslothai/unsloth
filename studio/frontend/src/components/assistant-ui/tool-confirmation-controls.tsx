@@ -78,9 +78,13 @@ export function ToolConfirmationControls({
 
   const [fullAccessOpen, setFullAccessOpen] = useState(false);
   const [decided, setDecided] = useState(false);
-  const [pending, setPending] = useState<"allow" | "deny" | null>(null);
-  // "retry" can succeed on another press; "gone" means the backend no longer holds the approval.
-  const [failure, setFailure] = useState<"retry" | "gone" | null>(null);
+  const [manualPending, setPending] = useState<"allow" | "deny" | null>(null);
+  const [manualFailure, setFailure] = useState<"retry" | "gone" | null>(null);
+  const rememberedApproval = confirmation?.rememberedApproval;
+  const pending = rememberedApproval === "pending" ? "allow" : manualPending;
+  const failure = manualFailure ?? (
+    pending === null && rememberedApproval !== "pending" ? rememberedApproval ?? null : null
+  );
   const failed = failure !== null;
 
   // tool_start stores the approval before a reused card redraws: until the card names the approval's
@@ -198,8 +202,7 @@ export function ToolConfirmationControls({
     : [];
 
   if (!showControls) return null;
-  // Auto-approved tools resolve silently unless the post fails.
-  if ((autoAllowed || chatFullAccess) && !failed) return null;
+  if (rememberedApproval === "pending" || ((autoAllowed || chatFullAccess) && !failed)) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1">

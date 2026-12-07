@@ -27,6 +27,24 @@ from .q_galore_projector import (
 
 __all__ = ["QGaLoreAdamW8bit", "install_weight_quant_hooks"]
 
+
+def _bf16_sr_enabled():
+    from .bf16_stochastic_rounding import bf16_stochastic_rounding_enabled
+    return bf16_stochastic_rounding_enabled()
+
+
+def _round_into(dst, src, generator):
+    from .bf16_stochastic_rounding import stochastic_round_to_bf16_
+
+    if dst.is_contiguous():
+        return stochastic_round_to_bf16_(dst, src, generator)
+    out = torch.empty(dst.shape, dtype = dst.dtype, device = dst.device)  # the helper rounds flat views
+    stochastic_round_to_bf16_(out, src, generator)
+    dst.copy_(out)
+
+
+_WEIGHT_GRID = "weight_quant_grid"
+
 try:
     import bitsandbytes.functional as bnb_F
     from bitsandbytes.optim.optimizer import Optimizer2State
@@ -136,19 +154,27 @@ class QGaLoreAdamW8bit(Optimizer2State):
     def state_dict(self):
         # A raw GaLoreProjector fails transformers' weights_only resume load and keeps its tensors on CPU.
         state_dict = super().state_dict()
+        params = [p for g in self.param_groups for p in g["params"]]
         for key, param_state in state_dict["state"].items():
             if isinstance(param_state, dict) and isinstance(
                 param_state.get("projector"), GaLoreProjector
             ):
-                state_dict["state"][key] = {
+                state_dict["state"][key] = param_state = {
                     **param_state,
                     "projector": param_state["projector"].state_dict(),
+                }
+            p = params[key] if isinstance(key, int) and key < len(params) else None
+            if isinstance(param_state, dict) and getattr(p, "_q_scales", None) is not None:
+                # The checkpoint holds dense weights; only the same scales/zeros rebuild the same codes.
+                state_dict["state"][key] = {
+                    **param_state,
+                    _WEIGHT_GRID: {"scales": p._q_scales.clone(), "zeros": p._q_zeros.clone()},
                 }
         return state_dict
 
     def load_state_dict(self, state_dict, *args, **kwargs):
         # Projectors bypass the base cast, which would downcast float32 bases to the param dtype.
-        projectors, state = {}, {}
+        projectors, grids, state = {}, {}, {}
         for key, param_state in state_dict["state"].items():
             projector = param_state.get("projector") if isinstance(param_state, dict) else None
             if isinstance(projector, GaLoreProjector):
@@ -156,6 +182,9 @@ class QGaLoreAdamW8bit(Optimizer2State):
             if isinstance(projector, dict):
                 param_state = {k: v for k, v in param_state.items() if k != "projector"}
                 projectors[key] = projector
+            if isinstance(param_state, dict) and isinstance(param_state.get(_WEIGHT_GRID), dict):
+                grids[key] = param_state[_WEIGHT_GRID]
+                param_state = {k: v for k, v in param_state.items() if k != _WEIGHT_GRID}
             state[key] = param_state
         super().load_state_dict({**state_dict, "state": state}, *args, **kwargs)
         saved_ids = (i for g in state_dict["param_groups"] for i in g["params"])
@@ -165,6 +194,17 @@ class QGaLoreAdamW8bit(Optimizer2State):
                 self.state[p]["projector"] = GaLoreProjector.from_state_dict(
                     projectors[key], device = p.device
                 )
+            grid = grids.get(key)
+            # Only a dense-reloaded weight takes the saved grid; live codes keep their own.
+            if (
+                grid is not None
+                and hasattr(p, "_q_scales")
+                and p._q_scales is None
+                and p.shape == getattr(p, "_q_shape", None)
+            ):
+                p._q_scales = grid["scales"].to(p.device)
+                p._q_zeros = grid["zeros"].to(p.device)
+                p._q_data = None
 
     @torch.no_grad()
     def step(self, closure = None):
@@ -232,6 +272,13 @@ class QGaLoreAdamW8bit(Optimizer2State):
                         )
 
                 stochastic = has_weight_quant and group.get("stochastic_round", True)
+                sr_weight = (
+                    not has_weight_quant
+                    and "rank" in group
+                    and p.dtype == torch.bfloat16
+                    and group.get("stochastic_round", True)
+                    and _bf16_sr_enabled()
+                )
                 fp32_sum = None
                 full_rank_grad = p.grad
                 try:
@@ -263,7 +310,10 @@ class QGaLoreAdamW8bit(Optimizer2State):
                         # Exact grid values, not the 16-bit image, so a zero update requantizes to the same codes.
                         if has_weight_quant and p._q_scales is not None:
                             fp32_sum = _grid_values(p._saved_data, p._q_scales, p._q_zeros)
-                        elif stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
+                        elif (stochastic or sr_weight) and p._saved_data.dtype in (
+                            torch.float16,
+                            torch.bfloat16,
+                        ):
                             fp32_sum = p._saved_data.float()
                 except BaseException:
                     # auto_find_batch_size catches an OOM here and retries the step.
@@ -283,6 +333,13 @@ class QGaLoreAdamW8bit(Optimizer2State):
 
                     target.add_(update)
                     p.data = p._saved_data
+                    if sr_weight and fp32_sum is not None:
+                        _round_into(
+                            p.data,
+                            fp32_sum,
+                            self._requant_generator(fp32_sum.device, gindex, pindex, state["step"]),
+                        )
+                        fp32_sum = None
                     # A loop-local name outlives the iteration (+64 MiB).
                     del update, target
                     p.grad = full_rank_grad

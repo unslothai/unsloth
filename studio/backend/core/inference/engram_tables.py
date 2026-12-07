@@ -24,6 +24,8 @@ from typing import Iterable, Optional, Sequence
 
 ENGRAM_FOLDER = "engram"
 
+_SHARD_RE = re.compile(r"^.+-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+
 _TABLE_RE = re.compile(
     r"^(?:.*/)?engram/[^/]+-engram-(?P<precision>[A-Za-z0-9][A-Za-z0-9_]*)\.gguf(?:_file)?$",
     re.IGNORECASE,
@@ -188,21 +190,96 @@ def repo_snapshots(repo_id: str) -> list[Path]:
 
 
 def cached_table_path(repo_id: str, table: EngramTable) -> Optional[str]:
-    """A whole cached copy of ``table`` in any snapshot of the repo."""
-    for snapshot in repo_snapshots(repo_id):
+    snapshots = repo_snapshots(repo_id)
+    for snapshot in snapshots:
         path = snapshot.joinpath(*table.filename.split("/"))
         try:
             if path.stat().st_size == table.size_bytes:
                 return str(path)
         except OSError:
             continue
-    return None
+    return _table_shard_in(snapshots, table)
+
+
+def _cached_shards(snapshots: Sequence[Path]) -> Iterable[tuple[str, int]]:
+    for snapshot in snapshots:
+        for folder, _dirs, names in sorted(os.walk(snapshot)):
+            if Path(folder).name == ENGRAM_FOLDER and Path(folder).parent == Path(snapshot):
+                continue
+            for name in sorted(names):
+                if _SHARD_RE.match(name):
+                    path = os.path.join(folder, name)
+                    try:
+                        yield path, os.stat(path).st_size
+                    except OSError:
+                        continue
+
+
+def _table_shard_in(snapshots: Sequence[Path], table: EngramTable) -> Optional[str]:
+    # Size alone is ambiguous (F16 / BF16, Q4_0 / IQ4_NL): the tensor type must match too.
+    if table.size_bytes <= 0:
+        return None
+    wanted = table.precision.upper()
+    return next(
+        (
+            path
+            for path, size in _cached_shards(snapshots)
+            if size == table.size_bytes and _ple_table_type(path) == wanted
+        ),
+        None,
+    )
+
+
+def _any_table_shard(snapshots: Sequence[Path]) -> bool:
+    from hub.utils.gguf_lookup_tables import ple_only_local
+    return any(ple_only_local(path) for path, _size in _cached_shards(snapshots))
+
+
+def _ple_table_type(path: str) -> Optional[str]:
+    from core.inference.lookup_tables import PLE_TABLE_TENSOR
+    from utils.models.gguf_metadata import _skip_gguf_value
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+            if len(head) < 24 or head[:4] != b"GGUF":
+                return None
+            _, n_tensors, n_kv = struct.unpack_from("<IQQ", head, 4)
+            if n_tensors != 1:
+                return None
+            for _ in range(n_kv):
+                (key_len,) = struct.unpack("<Q", f.read(8))
+                f.seek(key_len, 1)
+                (vtype,) = struct.unpack("<I", f.read(4))
+                if not _skip_gguf_value(f, vtype):
+                    return None
+            (name_len,) = struct.unpack("<Q", f.read(8))
+            if f.read(name_len) != PLE_TABLE_TENSOR.encode():
+                return None
+            (n_dims,) = struct.unpack("<I", f.read(4))
+            f.seek(8 * n_dims, 1)
+            (ggml_type,) = struct.unpack("<I", f.read(4))
+        import gguf
+        return gguf.GGMLQuantizationType(ggml_type).name
+    except (OSError, struct.error, ValueError, ImportError):
+        return None
+
+
+def _shard_tables(snapshots: Sequence[Path]) -> dict[str, int]:
+    """Tables cached only as some quant's shard, keyed like standalone ones, for loads with no Hub listing."""
+    tables: dict[str, int] = {}
+    for path, size in _cached_shards(snapshots):
+        precision = _ple_table_type(path)
+        if precision:
+            stem = os.path.basename(path)[: -len(".gguf")]
+            tables.setdefault(f"{ENGRAM_FOLDER}/{stem}-engram-{precision}.gguf_file", size)
+    return tables
 
 
 def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
     """Sizes of the cached ``split`` shards and standalone tables, for a load with no Hub listing."""
     sizes: dict[str, int] = {}
-    for snapshot in repo_snapshots(repo_id):
+    snapshots = repo_snapshots(repo_id)
+    for snapshot in snapshots:
         names = [*split, *(f"{ENGRAM_FOLDER}/{t.name}" for t in cached_engram_tables(snapshot))]
         for name in names:
             if name not in sizes:
@@ -210,11 +287,17 @@ def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
                     sizes[name] = snapshot.joinpath(*name.split("/")).stat().st_size
                 except OSError:
                     continue
+    have = {(engram_table_precision(name) or "").upper() for name in sizes}
+    for name, size in _shard_tables(snapshots).items():
+        precision = (engram_table_precision(name) or "").upper()
+        if precision not in have:
+            have.add(precision)
+            sizes[name] = size
     return sizes
 
 
 def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
-    """Whether a Hub-cache split set with one shard absent loads with a cached standalone table:
+    """Whether a split set with one shard absent loads with a cached table: standalone or another quant's shard.
     ``present`` (shard 1 first) is ``total - 1`` shards one tensor short of split.tensors.count,
     the gap llama.cpp fills from --ple. A shard cut off mid-download leaves more than one."""
     if total < 2 or len(present) != total - 1:
@@ -223,7 +306,8 @@ def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
     if root is None:
         return False
     repo_id = root.parent.parent.name[len("models--") :].replace("--", "/")
-    if not any(map(cached_engram_tables, [root, *repo_snapshots(repo_id)])):
+    snapshots = [root, *(s for s in repo_snapshots(repo_id) if s != root)]
+    if not any(map(cached_engram_tables, snapshots)) and not _any_table_shard(snapshots):
         return False
     expected = _gguf_counts(present[0], split_total = True)
     counts = [_gguf_counts(path, split_total = False) for path in present]
@@ -253,6 +337,21 @@ def bundled_table(
         return None
     by_size = {t.size_bytes: t for t in tables}
     matches = [(name, by_size[int(size)]) for name, size in shards if int(size or 0) in by_size]
+    return matches[0] if len(matches) == 1 else None
+
+
+# A standalone table file is the tensor plus a one-tensor GGUF header (192 bytes in practice).
+_STANDALONE_HEADER_MAX_BYTES = 1 << 20
+
+
+def single_file_bundled_table(
+    table_bytes: int, tables: Sequence[EngramTable]
+) -> Optional[EngramTable]:
+    """The published table a single-file quant carries, matched on the byte size of its
+    ``per_layer_token_embd`` tensor; one match is required."""
+    if table_bytes <= 0:
+        return None
+    matches = [t for t in tables if 0 <= t.size_bytes - table_bytes <= _STANDALONE_HEADER_MAX_BYTES]
     return matches[0] if len(matches) == 1 else None
 
 

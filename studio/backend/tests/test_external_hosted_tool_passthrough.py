@@ -60,6 +60,9 @@ class FakeExternalClient:
     async def served_model_reads_images(self, model):
         return None
 
+    async def openrouter_model_inputs(self, model):
+        return None
+
     async def close(self):
         return None
 

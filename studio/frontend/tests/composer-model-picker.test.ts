@@ -522,10 +522,26 @@ test("On Device sort and format filter follow the header picker's options", asyn
     ["c", "b", "a"],
   );
   assert.deepEqual(
-    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10 : -1)).map(
+    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10_000 : -1)).map(
       (r) => r.label,
     ),
     ["c", "a", "b"],
+  );
+  const sec = 1_700_000_000;
+  const recent = [
+    row("old-load", "gguf", 1, sec),
+    row("new-download", "gguf", 1, sec + 3600),
+    row("never-loaded", "gguf", 1, sec + 60),
+  ];
+  const loadedAt = (when: number) => (r: { label: string }) =>
+    r.label === "old-load" ? when * 1000 : -1;
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 1800)).map((r) => r.label),
+    ["new-download", "old-load", "never-loaded"],
+  );
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 7200)).map((r) => r.label),
+    ["old-load", "new-download", "never-loaded"],
   );
   assert.deepEqual(
     rows.filter((r) => matchesFormat(r, "safetensors")).map((r) => r.label),
@@ -965,7 +981,7 @@ test("Compare and the API page always show the picker's dropdown chevron", () =>
     picker.match(
       /\{\(chosenName \|\| modelLoading \|\| pending\) && !pane \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
     )?.length,
-    2,
+    1,
   );
 });
 
@@ -1246,7 +1262,7 @@ test("trained native-audio adapters stay out of the picker unless merged; on-dis
   );
   assert.match(
     picker,
-    /\(lora\.audioType && !listsAudio\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
+    /\(lora\.audioType &&\s*!listsAudio &&\s*!\(source\?\.listsAudioChat && lora\.audioType === "audio_vlm"\)\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
   );
 });
 
@@ -1675,12 +1691,12 @@ test("a model with no logo of its own shows a letter tile from its name", () => 
   const logo = readSrc("features/chat/api-provider-logo.tsx");
   assert.match(logo, /if \(!src && letter\) \{\s+return \(\s+<LetterTile/);
   assert.match(picker, /\) : hasRowMark\(row\) \? \(/);
-  assert.equal(picker.match(/chosenName && chosenEjectable \? \(/g)?.length, 2);
+  assert.equal(picker.match(/chosenName && chosenEjectable \? \(/g)?.length, 1);
   assert.equal(
     picker.match(
       /: "-my-0\.5 -mr-1\.5 w-0 overflow-hidden group-hover\/chip:-mx-0\.5 group-hover\/chip:w-\[calc\(18px\*var\(--ui-space-scale,1\)\)\]"/g,
     )?.length,
-    2,
+    1,
   );
 });
 
@@ -1756,7 +1772,7 @@ test("a connected model in use offers eject, which clears the pick", () => {
     picker,
     /const chosenExternal =\s+!pane && Boolean\(checkpoint && isExternalModelId\(checkpoint\)\);\s+const chosenEjectable = chosenLoaded \|\| chosenExternal;/,
   );
-  assert.equal(picker.match(/chosenName && chosenEjectable \?/g)?.length, 2);
+  assert.equal(picker.match(/chosenName && chosenEjectable \?/g)?.length, 1);
   assert.match(picker, /\(chosenEjectable \|\| loadedModels\.length > 0\)/);
   assert.match(picker, /!pending && chosenEjectable && !modelLoading/);
   assert.match(
@@ -1814,7 +1830,7 @@ test("only small screens change: every phone class and branch is gated on the mo
   assert.doesNotMatch(picker, /pointer-coarse:/);
   assert.match(picker, /const smallScreen = useIsMobile\(\);/);
   assert.match(picker, /data-pill-detail=\{chipDetail\}/);
-  assert.match(picker, /setChipTipOpen\(next && !chipIconOnly\(\)\)/);
+  assert.match(picker, /setChipTipOpen\(next && chipTip && !chipIconOnly\(\)\)/);
   assert.match(picker, /isMobileViewport\(\) &&\s+label instanceof HTMLElement/);
   const css = readSrc("index.css");
   const small = css.slice(css.indexOf("@media (width < 48rem) {"));
@@ -1984,4 +2000,15 @@ test("each pinned quant of a repo with two loaded quants is its own loaded copy"
       ["Q2_K", false, undefined],
     ],
   );
+});
+
+test("hovering the Effort slider shows the chip's Select effort hint", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /<EffortSlider\s+title="Effort"\s+hint=\{/);
+  const slider = readSrc(
+    "components/assistant-ui/composer-model-picker/effort-slider.tsx",
+  );
+  assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
 });

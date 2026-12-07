@@ -6,6 +6,7 @@
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import io
 import json as _json
@@ -34,6 +35,10 @@ from core.inference.openai_responses_shared import (
 )
 from core.inference.sse_control_frames import sanitize_provider_sse_line
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.openai_realtime_speech import (
+    create_openai_realtime_speech,
+    uses_openai_realtime_speech,
+)
 from models.providers import (
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
@@ -94,9 +99,15 @@ _CATALOG_WINDOW_PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
 _SERVED_WINDOW_TTL_S = 60.0
 _SERVED_WINDOW_TIMEOUT_S = 5.0
 _GEMINI_MAX_MODEL_PAGES = 20
+# These reject thinkingLevel "minimal".
 _GEMINI_RESTRICTED_GENERATION = re.compile(
     r"^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
 )
+# Known to 400 "Penalty is not enabled for this model"; others learn it via _gemini_penalty_refused.
+_GEMINI_NO_PRESENCE_PENALTY = re.compile(
+    r"^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)"
+)
+_gemini_penalty_refused: set[str] = set()
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
@@ -1179,8 +1190,45 @@ async def _stream_post_with_compat_fallbacks(
                 return
 
 
+@contextlib.asynccontextmanager
+async def _gemini_stream_post(
+    http: httpx.AsyncClient, url: str, body: dict[str, Any], model_lc: str, **kwargs
+):
+    """Resend once without presencePenalty when Gemini refuses it, and remember the model."""
+    async with http.stream("POST", url, json = body, **kwargs) as response:
+        gen_config = body.get("generationConfig") or {}
+        if response.status_code != 400 or "presencePenalty" not in gen_config:
+            yield response
+            return
+        error_text = (await response.aread()).decode("utf-8", errors = "replace")
+        if "Penalty is not enabled" not in error_text:
+            yield response
+            return
+    _gemini_penalty_refused.add(model_lc)
+    logger.info("Gemini refused presencePenalty for %s; retrying without it", model_lc)
+    retry_config = {k: v for k, v in gen_config.items() if k != "presencePenalty"}
+    async with http.stream(
+        "POST", url, json = {**body, "generationConfig": retry_config}, **kwargs
+    ) as response:
+        yield response
+
+
 _OPENROUTER_CATALOG_TTL_S = 3600.0
 _OPENROUTER_CATALOG_RETRY_S = 60.0
+_OPENROUTER_INPUTS_WAIT_S = 10.0
+_openrouter_inputs_retry_at: dict[str, float] = {}
+_openrouter_refreshes: dict[str, "asyncio.Task[list[dict[str, Any]]]"] = {}
+
+
+def _forget_openrouter_refresh(key: str, task: "asyncio.Task") -> None:
+    """A finished refresh leaves the registry: its result or traceback holds the client and its key."""
+    # Retrieved here, so a refresh every waiter gave up on does not log "never retrieved".
+    if not task.cancelled():
+        task.exception()
+    if _openrouter_refreshes.get(key) is task:
+        del _openrouter_refreshes[key]
+
+
 # cache key -> (expires_at, models)
 _openrouter_catalog: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _openrouter_catalog_locks: dict[str, asyncio.Lock] = {}
@@ -4621,6 +4669,9 @@ class ExternalProviderClient:
 
         model_lc = model.lower()
         restricted_generation = bool(_GEMINI_RESTRICTED_GENERATION.match(model_lc))
+        omit_presence_penalty = (
+            bool(_GEMINI_NO_PRESENCE_PENALTY.match(model_lc)) or model_lc in _gemini_penalty_refused
+        )
         gen_config: dict[str, Any] = {}
         if temperature is not None:
             gen_config["temperature"] = temperature
@@ -4628,7 +4679,7 @@ class ExternalProviderClient:
             gen_config["topP"] = top_p
         if top_k is not None and top_k > 0:
             gen_config["topK"] = top_k
-        if presence_penalty and not restricted_generation:
+        if presence_penalty and not omit_presence_penalty:
             gen_config["presencePenalty"] = presence_penalty
         if max_tokens is not None:
             gen_config["maxOutputTokens"] = (
@@ -5086,10 +5137,11 @@ class ExternalProviderClient:
         last_code_exec_result_text: str = ""
 
         try:
-            async with _client().stream(
-                "POST",
+            async with _gemini_stream_post(
+                _client(),
                 url,
-                json = body,
+                body,
+                model_lc,
                 headers = self._auth_headers(),
                 timeout = self._stream_timeout,
             ) as response:
@@ -7313,7 +7365,11 @@ class ExternalProviderClient:
         speed: Optional[float] = None,
         instructions: Optional[str] = None,
     ) -> tuple[bytes, str]:
-        """POST /audio/speech (OpenAI CreateSpeech). Returns (audio_bytes, media_type)."""
+        """Synthesize speech on a saved provider. Returns (audio_bytes, media_type)."""
+        if uses_openai_realtime_speech(self.provider_type, self.base_url, model):
+            return await create_openai_realtime_speech(
+                text, voice, speed, instructions, self._auth_headers(), self._timeout.read
+            )
         body: dict[str, Any] = {
             "model": model,
             "input": text,
@@ -7587,9 +7643,12 @@ class ExternalProviderClient:
                 break
         return models
 
-    async def _list_openrouter_models(self) -> list[dict[str, Any]]:
+    def _openrouter_cache_key(self) -> str:
         key_digest = hashlib.sha256((self.api_key or "").encode("utf-8")).hexdigest()[:16]
-        cache_key = f"{self.base_url}\n{key_digest}"
+        return f"{self.base_url}\n{key_digest}"
+
+    async def _list_openrouter_models(self, timeout: Any = None) -> list[dict[str, Any]]:
+        cache_key = self._openrouter_cache_key()
         cached = _openrouter_catalog.get(cache_key)
         if cached and time.monotonic() < cached[0]:
             return cached[1]
@@ -7602,7 +7661,7 @@ class ExternalProviderClient:
                 response = await _client().get(
                     _append_provider_path(self.base_url, "/models"),
                     headers = self._auth_headers(),
-                    timeout = self._timeout,
+                    timeout = self._timeout if timeout is None else timeout,
                 )
                 response.raise_for_status()
                 models = _slim_openrouter_models(response.json())
@@ -7695,6 +7754,25 @@ class ExternalProviderClient:
                 return _positive_int(entry.get("context_length"))
         return None
 
+    async def _read_lmstudio_loaded_window(self, model: str) -> Optional[int]:
+        response = await _client().get(
+            _native_server_path(self.base_url, "/api/v1/models"),
+            headers = self._auth_headers(),
+            timeout = _SERVED_WINDOW_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        body = response.json()
+        listed = body.get("models") if isinstance(body, dict) else None
+        for entry in listed if isinstance(listed, list) else []:
+            instances = entry.get("loaded_instances") if isinstance(entry, dict) else None
+            for instance in instances if isinstance(instances, list) else []:
+                if isinstance(instance, dict) and instance.get("id") == model:
+                    config = instance.get("config")
+                    return _positive_int(
+                        config.get("context_length") if isinstance(config, dict) else None
+                    )
+        return None
+
     async def load_ollama_window(self, model: str) -> Optional[int]:
         response = await _client().post(
             _native_server_path(self.base_url, "/api/generate"),
@@ -7722,6 +7800,8 @@ class ExternalProviderClient:
         if window is None and isinstance(parent, str) and parent in by_id:
             # vLLM and SGLang LoRA adapters use their base model's context window.
             window = _reported_window(by_id[parent])
+        if window is None and entry.get("owned_by") == "organization_owner":
+            return await self._read_lmstudio_loaded_window(model)
         if window is not None or entry.get("owned_by") != "llamacpp":
             return window
         # before b9500 added meta.n_ctx, /props reports n_ctx; ?model= routes only in router mode.
@@ -7960,6 +8040,52 @@ class ExternalProviderClient:
         modalities = body.get("modalities") if isinstance(body, dict) else None
         vision = modalities.get("vision") if isinstance(modalities, dict) else None
         return vision if isinstance(vision, bool) else None
+
+    async def _openrouter_listing_within(self, deadline: float) -> Optional[list[dict[str, Any]]]:
+        """One deadline covers the lock wait and the fetch. A timed-out lookup returns the stale listing
+        without cancelling the shared refresh, so it still fills the cache, then backs off."""
+        key = self._openrouter_cache_key()
+        now = time.monotonic()
+        cached = _openrouter_catalog.get(key)
+        if cached and now < cached[0]:
+            return cached[1]
+        stale = cached[1] if cached else None
+        if now < _openrouter_inputs_retry_at.get(key, 0.0):
+            return stale
+        loop = asyncio.get_running_loop()
+        refresh = _openrouter_refreshes.get(key)
+        if refresh is None or refresh.done() or refresh.get_loop() is not loop:
+            refresh = loop.create_task(self._list_openrouter_models(timeout = deadline))
+            refresh.add_done_callback(functools.partial(_forget_openrouter_refresh, key))
+            _openrouter_refreshes[key] = refresh
+        try:
+            return await asyncio.wait_for(asyncio.shield(refresh), deadline)
+        except Exception as exc:  # A hint only: a timeout or failure falls back to models.dev.
+            logger.info("No OpenRouter input modalities: %s", type(exc).__name__)
+            for gone in [k for k, until in _openrouter_inputs_retry_at.items() if until <= now]:
+                del _openrouter_inputs_retry_at[gone]
+            _openrouter_inputs_retry_at[key] = time.monotonic() + _OPENROUTER_CATALOG_RETRY_S
+            return stale
+
+    async def openrouter_model_inputs(self, model: str) -> Optional[list[str]]:
+        if self.provider_type != "openrouter" or not model:
+            return None
+        from core.inference.provider_model_capabilities import (
+            catalog_lookup_ids,
+            openrouter_model_capabilities,
+        )
+
+        models = await self._openrouter_listing_within(_OPENROUTER_INPUTS_WAIT_S)
+        if models is None:
+            return None
+        by_id = {
+            str(entry["id"]).strip().lower(): entry for entry in models if isinstance(entry, dict)
+        }
+        for candidate in catalog_lookup_ids("openrouter", model):
+            if candidate in by_id:
+                capabilities = openrouter_model_capabilities(by_id[candidate]) or {}
+                return capabilities.get("input_modalities")
+        return None
 
     async def served_model_reads_images(self, model: str) -> Optional[bool]:
         if self.provider_type not in ("ollama", "llama_cpp"):

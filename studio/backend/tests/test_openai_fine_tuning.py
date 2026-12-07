@@ -1128,6 +1128,8 @@ def test_jobs_differing_only_in_member_fields_batch_in_queue_order(batching, tmp
         {"lora_dropout": 0.05},
         {"use_dora": True},
         {"use_loftq": True},
+        {"lora_base_precision": "fp8_lora"},
+        {"qat_scheme": "int4"},
         {"enable_wandb": True},
         {"enable_tensorboard": True},
         {"lr_scheduler_type": "reduce_lr_on_plateau"},
@@ -1137,7 +1139,8 @@ def test_jobs_differing_only_in_member_fields_batch_in_queue_order(batching, tmp
         {"training_type": "Continued Pretraining"},
         {"is_dataset_image": True},
         {"is_embedding": True},
-        {"optim": "adamw_torch_fused"},
+        {"optim": "lion_8bit"},
+        {"optim": "paged_adamw_8bit"},
         {"gpu_ids": [0, 1]},
         {"start_request_id": "retry-1"},
         {"target_modules": ["q_proj", "embed_tokens"]},
@@ -1184,6 +1187,16 @@ def test_shared_settings_must_match(batching, tmp_path, fields):
     other = _entry(tmp_path, "b", **fields)
     batching.extend([head, other])
     assert openai_fine_tuning._batch_for(head) == [head]
+
+
+@pytest.mark.parametrize(
+    "optim", ["muon", "adamw_torch_fused", "adamw_4bit_unsloth", "adamw_bnb_8bit"]
+)
+def test_batched_optimizer_requests_batch_together(batching, tmp_path, optim):
+    head = _entry(tmp_path, "a", optim = optim)
+    other = _entry(tmp_path, "b", optim = optim)
+    batching.extend([head, other])
+    assert openai_fine_tuning._batch_for(head) == [head, other]
 
 
 def test_another_subject_or_account_is_never_batched(batching, tmp_path):
@@ -1459,6 +1472,7 @@ def test_paging_stays_complete_when_a_loading_batch_gets_its_history_rows(batch_
         "jamba",
         "lfm2",
         "ssm_keys",
+        "gpt2",
         "dense",
         "hybrid_gated_deltanet",
         "qwen3_5_moe",
@@ -1518,6 +1532,7 @@ def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
         },
         "lfm2": {"model_type": "lfm2", "layer_types": ["conv", "full_attention"]},
         "ssm_keys": {"model_type": "custom_hybrid", "mamba_d_state": 64},
+        "gpt2": {"model_type": "gpt2", "n_layer": 12},
         "hybrid_gated_deltanet": {
             "model_type": "qwen3_5",
             "text_config": {
