@@ -677,7 +677,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "kernels",
         nargs = "*",
-        choices = list(KERNELS),
+        # Checked below, not with choices=: Python < 3.12 argparse checks the empty default against choices,
+        # so a bare `unsloth install-kernels` failed with "invalid choice: []".
+        metavar = "{" + ",".join(KERNELS) + "}",
         help = "kernels to install (default: all, each skipped when no wheel matches)",
     )
     parser.add_argument(
@@ -697,6 +699,11 @@ def main(argv: list[str] | None = None) -> int:
         help = "exit 2 when a requested kernel was skipped (no GPU, no wheel, offline)",
     )
     args = parser.parse_args(argv)
+    for name in args.kernels:
+        if name not in KERNELS:
+            parser.error(
+                f"argument kernels: invalid choice: {name!r} (choose from {', '.join(map(repr, KERNELS))})"
+            )
     without_gpu = args.without_gpu or os.environ.get(_WITHOUT_GPU_ENV, "").strip().lower() in (
         "1",
         "true",
