@@ -107,7 +107,7 @@ export function NamedTunnelSettings({
       ref={focusTarget}
       tabIndex={-1}
       aria-label={t("settings.namedTunnel.named")}
-      className="min-w-0 border-t border-border/60 px-4 py-1"
+      className="min-w-0"
     >
       <SettingsRow label={t("settings.namedTunnel.method")}>
         <Select
