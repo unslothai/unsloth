@@ -68,3 +68,25 @@ def test_terminal_stream_renders():
     raw, out = _render(_chunks(PARA * 20), False, terminal = True)
     assert raw == PARA * 20
     assert "bold" in out
+
+
+def test_tag_like_text_is_shown_as_written():
+    text = (
+        "Replace <your-api-key> with your key.\n\n"
+        "Run git clone <repo-url> <directory>, a Vec<T> lives in /home/<user>/models/.\n\n"
+        "<placeholder>\n\n"
+        "**bold** and `code`\n\n"
+        "| a | b |\n|---|---|\n| 1 | 2 |\n"
+    )
+    raw, out = _render(_chunks(text), False, terminal = False)
+    assert raw == text
+    for kept in (
+        "<your-api-key>",
+        "<repo-url> <directory>",
+        "Vec<T>",
+        "/home/<user>/models/",
+        "<placeholder>",
+    ):
+        assert kept in out
+    assert "**" not in out and "`" not in out
+    assert "|---|" not in out and "1" in out and "2" in out
