@@ -253,7 +253,6 @@ def _dims_kwargs(
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_shortlist_keeps_only_tiles_dividing_dims(at, monkeypatch, kind):
-    # 32 rows per expert drop the 128-row tile; 2880 is not a multiple of 128.
     _device(monkeypatch, "gfx1151")
     kw = _dims_kwargs(kind, 2880, 2880)
     fn = {
@@ -262,7 +261,6 @@ def test_shortlist_keeps_only_tiles_dividing_dims(at, monkeypatch, kind):
         "dW": at.prune_kernel_configs_backward_dW,
     }[kind]
     got = _tuples(fn(_grid(at, kind), None, **kw))
-    # At least one benched tile compiles (the kernels assert the tile divides the dims).
     assert any(2880 % k == 0 and (kind == "fwd" or 2880 % n == 0) for _, n, k, _, _ in got)
 
 

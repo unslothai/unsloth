@@ -203,7 +203,6 @@ def test_other_shapes_still_tune(ac, monkeypatch):
 
 @pytest.mark.parametrize("version", ["3.8.0", "3.9.0+rocm7.14"])
 def test_pretuned_tiles_fit_lds_on_newer_triton(ac, monkeypatch, version):
-    # Triton 3.8+ compiles the 4-stage forward tiles to 73,728 B of LDS (gfx1151 has 65,536 B).
     ac, at = ac
     _device(monkeypatch, ac)
     monkeypatch.setattr(at.triton, "__version__", version)

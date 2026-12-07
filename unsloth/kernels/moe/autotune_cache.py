@@ -364,8 +364,6 @@ def _pretuned_moe_configs(
                 )
             )
         configs = _fit_configs_to_dims(tuple(configs), 2 * intermediate_dim, hidden_dim)
-        # Measured on this arch at these shapes, where the LDS model over-counts; newer Triton
-        # needs more LDS for the same tile (the model matches it there), so fit to it.
         configs = _fit_configs_to_smem(
             configs,
             dtype,

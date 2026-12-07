@@ -458,7 +458,6 @@ def pretuned_configs(
     return table.get((num_experts, hidden_dim, intermediate_dim))
 
 
-# Tile dims each kernel statically asserts divide N / K (the forward masks N).
 _DIVIDED_DIMS = {"fwd": ("K",), "dX": ("N", "K"), "dW": ("N", "K")}
 _DIM_TILE = {"N": "BLOCK_SIZE_N", "K": "BLOCK_SIZE_K"}
 
@@ -481,8 +480,7 @@ def _shortlist_dtypes_ok(kwargs: dict) -> bool:
 
 
 def pretuned_tiles_launch_as_measured() -> bool:
-    # Pretuned tiles were measured on Triton 3.6: a 4-stage 64x128x64 / 128x64x64 forward tile
-    # compiles to 40-56 KiB of LDS there, but to 72 KiB on Triton 3.8+, over gfx1151's 64 KiB.
+    # Measured on Triton 3.6; 3.8+ compiles the 4-stage forward tiles to 72 KiB LDS, over gfx1151's 64 KiB.
     try:
         major, minor = (int(x) for x in triton.__version__.split(".")[:2])
     except Exception:
