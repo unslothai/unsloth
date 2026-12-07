@@ -145,8 +145,6 @@ def _tiny_tokenizer():
 
 
 def test_the_portable_fp8_export_writes_no_nan(tmp_path, monkeypatch):
-    """_unsloth_save_torchao (save_method "torchao_fp8" / "portable_fp8", Studio's portable FP8) reloads the merged
-    copy with Float8WeightOnlyConfig, which runs the same Float8Tensor.from_hp."""
     import unsloth.save as save
     from transformers import LlamaConfig, LlamaForCausalLM
 
