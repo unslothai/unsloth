@@ -2038,33 +2038,19 @@ def test_merging_homes_keeps_project_migration_details(tmp_path):
     from core.external_import import SourceProject
 
     mine, managed = tmp_path / "mine", tmp_path / "managed"
-    for home in (mine, managed):
-        (home / "a.jsonl").parent.mkdir(parents = True)
-        (home / "a.jsonl").write_text("{}")
-    listings = {
-        mine: [
-            SourceProject(
-                "app",
-                "Codex · app",
-                [mine / "a.jsonl"],
-                moved_from = {mine / "a.jsonl": "old-slug"},
-                legacy_name = "Codex · -Users-me-app",
-            )
-        ],
-        managed: [SourceProject("other", "Codex · other", [managed / "b.jsonl"])],
-    }
-    (managed / "b.jsonl").write_text("{}")
+    a, b = _write(mine / "a.jsonl", [{}]), _write(managed / "b.jsonl", [{}])
+    app = SourceProject(
+        "app", "Codex · app", [a], moved_from = {a: "old-slug"}, legacy_name = "Codex · -Users-me-app"
+    )
+    listings = {mine: [app], managed: [SourceProject("other", "Codex · other", [b])]}
     source = dataclasses.replace(
         codex.SOURCE,
         list_projects = lambda home: listings[home],
         session_key = lambda path: path.name,
         managed_homes = lambda: [managed],
     )
-    projects = {p.slug: p for p in source.projects(mine)}  # override: one home
-    assert projects["app"].moved_from == {mine / "a.jsonl": "old-slug"}
-    merged = {
-        p.slug: p for p in dataclasses.replace(source, locate = lambda: mine, home_env = ()).projects()
-    }
-    assert merged["app"].moved_from == {mine / "a.jsonl": "old-slug"}
-    assert merged["app"].legacy_name == "Codex · -Users-me-app"
-    assert merged["other"].sessions == [managed / "b.jsonl"]
+    assert {p.slug: p for p in source.projects(mine)}["app"].moved_from == {a: "old-slug"}
+    merged = dataclasses.replace(source, locate = lambda: mine, home_env = ()).projects()
+    got = {p.slug: (p.moved_from, p.legacy_name, p.sessions) for p in merged}
+    assert got["app"][:2] == ({a: "old-slug"}, "Codex · -Users-me-app")
+    assert got["other"][2] == [b]
