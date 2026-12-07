@@ -6,11 +6,15 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { usePlatformStore } from "@/config/env";
@@ -35,10 +39,25 @@ import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
-import { isDownloadCancelled, pickNativeChatImport } from "@/lib/native-files";
+import {
+  type ImportBatchItem,
+  fileBatch,
+  importChatBatch,
+} from "@/features/chat/utils/import-batch";
+import {
+  isDownloadCancelled,
+  openNativeChatImportBatchFile,
+  pickNativeChatImportBatch,
+  releaseNativeChatImportBatch,
+} from "@/lib/native-files";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
-import { Download01Icon, FileImportIcon } from "@hugeicons/core-free-icons";
+import {
+  DashboardSquare01Icon,
+  File01Icon,
+  FileImportIcon,
+  Folder01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -51,10 +70,14 @@ import {
 import {
   EXTERNAL_IMPORT_LABELS,
   EXTERNAL_IMPORT_SOURCES,
+  type ExternalImportChoice,
   type ExternalImportOverview,
   type ExternalImportResult,
   type ExternalImportSource,
   type ExternalImportStatus,
+  OTHER_IMPORT_SOURCES,
+  type OtherImportSource,
+  PRIMARY_IMPORT_SOURCES,
   importExternalChats,
   loadExternalImportOverview,
   loadExternalImportStatus,
@@ -63,6 +86,7 @@ import {
 } from "../api/external-import";
 import { AgentIcon } from "../components/agent-command-block";
 import { relative } from "../components/api-key-row";
+import { ExportSelectDialog } from "../components/export-select-dialog";
 import { ImportReviewDialog } from "../components/import-review-dialog";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
@@ -82,13 +106,28 @@ const SOURCE_ICONS: Record<
 > = {
   claude: { logo: "anthropic" },
   codex: { logo: "openai" },
+  cursor: { mark: "C", color: "#26251e" },
   opencode: {
     icon: "opencode-light.svg",
     darkIcon: "opencode-dark.svg",
     compact: true,
   },
-  cursor: { mark: "C", color: "#26251e" },
+  dsh: { logo: "deepseek" },
+  lmstudio: {
+    icon: "lmstudio-light.svg",
+    darkIcon: "lmstudio-dark.svg",
+    compact: true,
+  },
+  ollama: { logo: "ollama" },
+  jan: { icon: "jan.png" },
+  pi: { icon: "pi-light.svg", darkIcon: "pi-dark.svg", compact: true },
+  gemini: { logo: "gemini" },
+  hermes: { icon: "hermes.png" },
 };
+
+function SourceLogo({ source }: { source: ExternalImportSource }) {
+  return <AgentIcon {...SOURCE_ICONS[source]} />;
+}
 
 function AppTile({ children }: { children: ReactNode }) {
   return (
@@ -110,10 +149,14 @@ export function ImportExportTab() {
   >({});
   const [externalImporting, setExternalImporting] =
     useState<ExternalImportSource | null>(null);
+  const [otherChoice, setOtherChoice] = useState<OtherImportSource | null>(
+    null,
+  );
   const [reviewSource, setReviewSource] = useState<ExternalImportSource | null>(
     null,
   );
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [exportSelectOpen, setExportSelectOpen] = useState(false);
   const [unslothImportOpen, setUnslothImportOpen] = useState(false);
   const [savingSync, setSavingSync] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -122,6 +165,7 @@ export function ImportExportTab() {
   const [openingRecipe, setOpeningRecipe] = useState(false);
   const [loadingTraining, setLoadingTraining] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   // Hosts that cannot train redirect /studio, so a Train-tab load would strand the user.
   const trainUnavailable = usePlatformStore(
     (s) => s.isTrainUnavailable() && !s.capabilitiesUnknown(),
@@ -177,9 +221,22 @@ export function ImportExportTab() {
     void refreshCount();
     void refreshOverview();
     const vars = { source };
+    const setupNote = [
+      result.instructionsAdded && t("settings.importExport.addedInstructions"),
+      result.mcpServersAdded > 0 &&
+        t("settings.importExport.addedMcpServers", {
+          count: result.mcpServersAdded,
+        }),
+    ]
+      .filter(Boolean)
+      .join(" ");
     if (result.warnings.length > 0) {
       toast.warning(t("settings.chat.importedSourcePartial", vars), {
         description: result.warnings.join("\n"),
+      });
+    } else if (result.newChats === 0 && result.messages === 0 && setupNote) {
+      toast.success(t("settings.importExport.setupImported", vars), {
+        description: setupNote,
       });
     } else if (result.newChats === 0) {
       toast.success(
@@ -198,17 +255,18 @@ export function ImportExportTab() {
               ...vars,
               count: result.newChats,
             }),
+        setupNote ? { description: setupNote } : undefined,
       );
     }
   };
 
   const handleExternalImport = async (
     source: ExternalImportSource,
-    excluded: string[],
+    choice: ExternalImportChoice,
   ) => {
     setExternalImporting(source);
     try {
-      const result = await importExternalChats(source, excluded);
+      const result = await importExternalChats(source, choice);
       void refreshExternalStatus(source);
       await announceImport(result, EXTERNAL_IMPORT_LABELS[source]);
     } finally {
@@ -290,17 +348,126 @@ export function ImportExportTab() {
     }
   };
 
-  const handleImportClick = async () => {
+  const handleImportBatch = async (
+    items: ImportBatchItem[],
+    release?: () => Promise<void>,
+  ) => {
+    if (items.length === 0) {
+      toast.info(t("settings.importExport.batchNothing"));
+      return;
+    }
+    if (items.length === 1) {
+      try {
+        await handleImport(await items[0].open());
+      } finally {
+        await release?.().catch(() => undefined);
+      }
+      return;
+    }
+    setImporting(true);
+    const toastId = toast.loading(
+      t("settings.importExport.batchProgress", {
+        file: 1,
+        files: items.length,
+        count: 0,
+      }),
+    );
+    try {
+      const result = await importChatBatch(
+        items,
+        undefined,
+        ({ file, files, imported }) =>
+          toast.loading(
+            t("settings.importExport.batchProgress", {
+              file,
+              files,
+              count: imported,
+            }),
+            { id: toastId },
+          ),
+      );
+      const skipped = result.empty + result.unreadable.length;
+      const details = [
+        result.failed > 0 &&
+          t(
+            result.failed === 1
+              ? "settings.importExport.batchFailedChatsOne"
+              : "settings.importExport.batchFailedChats",
+            {
+              count: result.failed,
+            },
+          ),
+        result.empty > 0 &&
+          t(
+            result.empty === 1
+              ? "settings.importExport.batchEmptyFilesOne"
+              : "settings.importExport.batchEmptyFiles",
+            { count: result.empty },
+          ),
+        result.unreadable.length > 0 &&
+          t(
+            result.unreadable.length === 1
+              ? "settings.importExport.batchUnreadableOne"
+              : "settings.importExport.batchUnreadable",
+            {
+              count: result.unreadable.length,
+              names: result.unreadable.slice(0, 3).join(", "),
+            },
+          ),
+        result.partial.length > 0 &&
+          t(
+            result.partial.length === 1
+              ? "settings.importExport.batchPartialOne"
+              : "settings.importExport.batchPartial",
+            {
+              count: result.partial.length,
+              names: result.partial.slice(0, 3).join(", "),
+            },
+          ),
+      ]
+        .filter(Boolean)
+        .join(" ");
+      if (result.imported === 0) {
+        (skipped === result.files && result.unreadable.length === 0
+          ? toast.info
+          : toast.error)(t("settings.importExport.batchNone"), {
+          id: toastId,
+          description: details || undefined,
+        });
+        return;
+      }
+      toast.success(
+        t("settings.importExport.batchDone", {
+          count: result.imported,
+          files: result.files - skipped,
+        }),
+        { id: toastId, description: details || undefined },
+      );
+    } finally {
+      setImporting(false);
+      await release?.().catch(() => undefined);
+      void refreshCount();
+    }
+  };
+
+  const handlePickBatch = async (folder: boolean) => {
     if (!isTauri) {
-      importInputRef.current?.click();
+      (folder ? folderInputRef : importInputRef).current?.click();
       return;
     }
     try {
-      const selected = await pickNativeChatImport();
-      if (!selected) {
-        return;
-      }
-      await handleImport(nativeImportSource(selected));
+      const batch = await pickNativeChatImportBatch(folder);
+      if (!batch) return;
+      await handleImportBatch(
+        batch.files.map((file, index) => ({
+          name: file.name,
+          open: async () =>
+            nativeImportSource(
+              await openNativeChatImportBatchFile(batch.token, index),
+            ),
+        })),
+        () => releaseNativeChatImportBatch(batch.token),
+      );
     } catch (error) {
       toast.error(t("settings.chat.importFailed"), {
         description: error instanceof Error ? error.message : String(error),
@@ -398,7 +565,10 @@ export function ImportExportTab() {
   const excludedBySource = Object.fromEntries(
     EXTERNAL_IMPORT_SOURCES.map((s) => [s, states[s]?.excluded ?? []]),
   );
-  const detected = EXTERNAL_IMPORT_SOURCES.filter((s) => externalStatus[s]);
+  const detected = PRIMARY_IMPORT_SOURCES.filter((s) => externalStatus[s]);
+  const otherSource: OtherImportSource =
+    otherChoice ?? OTHER_IMPORT_SOURCES[0];
+  const otherDetected = Boolean(externalStatus[otherSource]);
   const lastImported = (ms: number | null | undefined) =>
     ms ? relative(new Date(ms).toISOString(), t, locale) : null;
   const sourceSummary = (source: ExternalImportSource) => {
@@ -473,7 +643,7 @@ export function ImportExportTab() {
               description={sourceSummary(source)}
               icon={
                 <AppTile>
-                  <AgentIcon {...SOURCE_ICONS[source]} />
+                  <SourceLogo source={source} />
                 </AppTile>
               }
             >
@@ -492,6 +662,66 @@ export function ImportExportTab() {
               </Button>
             </SettingsRow>
           ))}
+          <SettingsRow
+            label={t("settings.importExport.otherApps")}
+            description={
+              otherDetected
+                ? sourceSummary(otherSource)
+                : t("settings.importExport.notFound", {
+                    source: EXTERNAL_IMPORT_LABELS[otherSource],
+                  })
+            }
+            icon={
+              <AppTile>
+                <HugeiconsIcon
+                  icon={DashboardSquare01Icon}
+                  className="size-5"
+                />
+              </AppTile>
+            }
+          >
+            <div className="flex items-center gap-2">
+              <Select
+                value={otherSource}
+                onValueChange={(value) =>
+                  setOtherChoice(value as OtherImportSource)
+                }
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-48"
+                  aria-label={t("settings.importExport.otherApps")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {OTHER_IMPORT_SOURCES.map((source) => (
+                    <SelectItem key={source} value={source}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <SourceLogo source={source} />
+                        <span className="truncate">
+                          {EXTERNAL_IMPORT_LABELS[source]}
+                        </span>
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setReviewSource(otherSource)}
+                disabled={!otherDetected || externalImporting !== null}
+              >
+                {externalImporting === otherSource && (
+                  <Spinner className="mr-1.5 size-3.5" />
+                )}
+                {externalImporting === otherSource
+                  ? t("settings.chat.importingAction")
+                  : t("settings.chat.importChatsAction")}
+              </Button>
+            </div>
+          </SettingsRow>
           <SettingsRow
             label={t("settings.importExport.unslothRow")}
             description={
@@ -536,25 +766,56 @@ export function ImportExportTab() {
             </AppTile>
           }
         >
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void handleImportClick()}
-            // A second import would interleave streams and, on desktop, retire the running handle.
-            disabled={importing}
-          >
-            {importing && <Spinner className="size-3.5 mr-1.5" />}
-            {t("settings.chat.importChatsAction")}
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild={true}>
+              <Button
+                variant="outline"
+                size="sm"
+                // A second import would interleave streams and, on desktop, retire the running handle.
+                disabled={importing}
+              >
+                {importing && <Spinner className="size-3.5 mr-1.5" />}
+                {t("settings.chat.importChatsAction")}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onSelect={() => void handlePickBatch(false)}>
+                <HugeiconsIcon icon={File01Icon} className="size-4" />
+                {t("settings.importExport.importFiles")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handlePickBatch(true)}>
+                <HugeiconsIcon icon={Folder01Icon} className="size-4" />
+                {t("settings.importExport.importFolder")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <input
             ref={importInputRef}
             type="file"
+            multiple={true}
             accept={CHAT_IMPORT_ACCEPT}
             className="hidden"
             onChange={(e) => {
-              const file = e.target.files?.[0];
+              const files = [...(e.target.files ?? [])];
               e.target.value = "";
-              if (file) void handleImport(fileImportSource(file));
+              if (files.length === 1)
+                void handleImport(fileImportSource(files[0]));
+              else if (files.length > 1)
+                void handleImportBatch(fileBatch(files));
+            }}
+          />
+          <input
+            ref={(node) => {
+              folderInputRef.current = node;
+              // Not in React's input typings; the picker then returns every file under the folder.
+              node?.setAttribute("webkitdirectory", "");
+            }}
+            type="file"
+            className="hidden"
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])];
+              e.target.value = "";
+              if (files.length > 0) void handleImportBatch(fileBatch(files));
             }}
           />
         </SettingsRow>
@@ -592,42 +853,21 @@ export function ImportExportTab() {
           </DropdownMenu>
         </SettingsRow>
         <SettingsRow
-          label={t("settings.chat.exportConversations")}
-          description={t("settings.data.exportFormatsSummary")}
-          hint={t("settings.chat.exportConversationsDescription")}
+          label={t("settings.importExport.exportChoose")}
+          description={t("settings.importExport.exportChooseDescription")}
         >
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild={true}>
-              <Button variant="outline" size="sm" disabled={count === 0}>
-                {t("settings.chat.exportConversationsAction")}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              {(
-                [
-                  { scope: "recents", label: "exportScopeRecents" },
-                  { scope: "all", label: "exportScopeAll" },
-                ] as const
-              ).map(({ scope, label }) => (
-                <DropdownMenuSub key={scope}>
-                  <DropdownMenuSubTrigger>
-                    <HugeiconsIcon
-                      icon={Download01Icon}
-                      className="size-3.5 mr-1"
-                    />
-                    {t(`settings.chat.${label}`)}
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="w-56">
-                    <BulkExportItems
-                      onExport={(fmt, merged) =>
-                        void bulkExportConversationsByScope(scope, fmt, merged)
-                      }
-                    />
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={count === 0}
+            onClick={() => setExportSelectOpen(true)}
+          >
+            {t("settings.chat.exportConversationsAction")}
+          </Button>
+          <ExportSelectDialog
+            open={exportSelectOpen}
+            onOpenChange={setExportSelectOpen}
+          />
         </SettingsRow>
         <SettingsRow
           label={t("settings.data.fineTuneExport")}
@@ -707,7 +947,7 @@ export function ImportExportTab() {
         excludedBySource={excludedBySource}
         open={customizeOpen}
         onOpenChange={setCustomizeOpen}
-        onConfirm={async (source, excluded) => {
+        onConfirm={async (source, { excluded }) => {
           await saveExternalImportSelection(source, excluded);
           await refreshOverview();
           toast.success(
