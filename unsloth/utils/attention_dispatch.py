@@ -1568,7 +1568,8 @@ _packed_varlen_ok = _constant_probe(_packed_varlen_ok_eager)
 # but its backward fake kernel misreads its arguments (torch 2.14 raises "multiple values for argument
 # 'scale'"), so a compiled block cannot trace it directly. Opaque custom ops with their own fake kernels
 # carry it into the graph instead; only unwindowed rows take it (window_size is not threaded through).
-# UNSLOTH_PACKED_BLOCK_EFFICIENT=0 keeps those rows on the uncompiled forward.
+# Opt-in (UNSLOTH_PACKED_BLOCK_EFFICIENT=1): on T4 cheaper compiled layers let gradient checkpointing keep
+# more activations, so Qwen3-4B peaked 1-1.4 GB higher; with that off the peak matched the uncompiled forward.
 _PACKED_EFFICIENT_ENV = "UNSLOTH_PACKED_BLOCK_EFFICIENT"
 _PACKED_EFFICIENT_OK = {}
 _PACKED_EFFICIENT_LENGTHS = (5, 37, 22)
@@ -1743,7 +1744,7 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
     if key not in _PACKED_EFFICIENT_OK:
         ok = False
         if (
-            os.environ.get(_PACKED_EFFICIENT_ENV, "1").lower() not in ("0", "false", "no", "off")
+            os.environ.get(_PACKED_EFFICIENT_ENV, "0").lower() in ("1", "true", "yes", "on")
             and _EFFICIENT_OPS is not None
             and torch.version.hip is None
             and head_dim % 8 == 0

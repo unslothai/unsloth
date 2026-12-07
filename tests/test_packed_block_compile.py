@@ -296,7 +296,7 @@ def test_prepare_rechecks_the_flash_policy_and_declines_inference_lengths(monkey
 
 def test_packed_block_kernel_takes_the_efficient_varlen_without_flash(monkeypatch):
     """Pre-Ampere CUDA: no flash varlen, so unwindowed rows take the memory-efficient varlen probe;
-    windowed rows and UNSLOTH_PACKED_BLOCK_EFFICIENT=0 keep the uncompiled forward."""
+    windowed rows keep the uncompiled forward."""
     import types
 
     from unsloth.utils import attention_dispatch as AD
@@ -316,11 +316,15 @@ def test_packed_block_kernel_takes_the_efficient_varlen_without_flash(monkeypatc
     assert len(seen) == 1
 
 
-def test_packed_efficient_kill_switch_declines_before_touching_the_device(monkeypatch):
+@pytest.mark.parametrize("value", [None, "0", "off"])
+def test_packed_efficient_is_opt_in_and_declines_before_touching_the_device(monkeypatch, value):
     from unsloth.utils import attention_dispatch as AD
 
     monkeypatch.setattr(AD, "_PACKED_EFFICIENT_OK", {})
-    monkeypatch.setenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", "0")
+    if value is None:
+        monkeypatch.delenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", value)
     # No CUDA call happens: the switch answers first (device index 99 would raise otherwise).
     assert AD._packed_efficient_ok_eager(99, torch.float16, 64, 4, 2) is False
 
@@ -335,7 +339,7 @@ def test_prepared_attention_runs_efficient_varlen_in_one_graph_without_flash(mon
     from unsloth.utils import attention_dispatch as AD
 
     monkeypatch.setattr(AD, "_PACKED_EFFICIENT_OK", {})
-    monkeypatch.delenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", raising = False)
+    monkeypatch.setenv("UNSLOTH_PACKED_BLOCK_EFFICIENT", "1")
     monkeypatch.setattr(AD, "_packed_varlen_ok", lambda *a, **k: False)
     assert AD._packed_efficient_ok_eager(torch.cuda.current_device(), torch.float16, 64, 4, 2)
     graphs, calls = [], []
