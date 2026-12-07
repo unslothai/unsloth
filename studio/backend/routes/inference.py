@@ -6667,6 +6667,7 @@ async def _select_request_tools(
     ui_events: bool = True,
     engine = None,
     encoder: "Optional[str | Callable[[], str]]" = None,
+    recall_only: bool = False,
 ) -> list[dict]:
     """Empty result skips the loop, so a model-emitted built-in call cannot ride an empty allow-list."""
     from core.inference.tools import (
@@ -6740,8 +6741,11 @@ async def _select_request_tools(
     # mid-chat it changes the tools block near the top of the prompt, so the whole chat is re-read.
     has_archive = _thread_has_conversation_archive(getattr(payload, "thread_id", None))
     tools = [t for t in tools if t["function"]["name"] != "search_conversation"]
-    if (tools_on and (has_archive or _thread_may_archive(payload))) or (
-        has_archive and checkpoint_fitted and _checkpoint_needs_search(payload)
+    if (
+        (tools_on and (has_archive or _thread_may_archive(payload)))
+        or (has_archive and checkpoint_fitted and _checkpoint_needs_search(payload))
+        # A connection with Tools off: the caller checked _connection_recall_opens_loop.
+        or (has_archive and recall_only)
     ):
         tools = tools + [t for t in ALL_TOOLS if t["function"]["name"] == "search_conversation"]
         if not tools_on:
@@ -6878,6 +6882,30 @@ def _checkpoint_recall_may_enable_tools(payload) -> bool:
             getattr(payload, "thread_id", None), getattr(payload, "messages", None)
         )
     )
+
+
+def _connection_recall_opens_loop(payload, ui_events: bool) -> bool:
+    """Tools off on a connection: an archived thread still offers search_conversation alone, as
+    GGUF's checkpoint recall does. Never past a contract the caller owns (#21920)."""
+    from state.tool_policy import conversation_recall_allowed
+
+    if (
+        not conversation_recall_allowed()
+        # --disable-tools, tool_choice none or a call budget of 0.
+        or _tool_calls_are_disabled(payload)
+        or getattr(payload, "tools", None)
+        or (getattr(payload, "n", None) or 1) > 1
+        or _response_format_constrains_decoding(payload)
+        or _raw_grammar_fields(payload)
+        or (
+            _has_openai_tool_history(getattr(payload, "messages", None) or [])
+            and not _only_studio_tool_history(payload)
+        )
+    ):
+        return False
+    if not ui_events and _confirm_gate_would_prompt(payload, ("search_conversation",)):
+        return False
+    return _thread_has_conversation_archive(getattr(payload, "thread_id", None))
 
 
 def _apply_compaction_nudge(
@@ -32523,6 +32551,15 @@ async def _proxy_to_external_provider(
     codex_studio_tool_loop = studio_tool_loop and provider_type == "openai_codex"
     # The loop relays the same control frames the local routes gate (see UI_STREAM_EVENTS_HEADER).
     _ui_events = _ui_stream_events_enabled(request)
+    # Tools off: an archived thread still gets search_conversation alone, as on GGUF.
+    _recall_only_loop = (
+        not studio_tool_loop
+        and provider_type != "openai_codex"
+        and provider_model_runs_local_tools(provider_type, payload.external_model or payload.model)
+        and (managed is None or managed.supports_tools)
+        and payload.stream is True
+        and await asyncio.to_thread(_connection_recall_opens_loop, payload, _ui_events)
+    )
     _mcp_image = await _request_mcp_image(payload, _ui_events)
     if not studio_tool_loop:
         _refuse_unused_mcp_image(_mcp_image)
@@ -33126,6 +33163,15 @@ async def _proxy_to_external_provider(
             tools_on = _effective_enable_tools(payload) is True,
             mcp_allowed = bool(payload.mcp_enabled),
             ui_events = _ui_events,
+        )
+    elif _recall_only_loop:
+        external_studio_tools = await _select_request_tools(
+            payload,
+            supports_vision = _takes_tool_images,
+            tools_on = False,
+            mcp_allowed = False,
+            ui_events = _ui_events,
+            recall_only = True,
         )
     run_studio_tool_loop = bool(external_studio_tools)
     _external_fit_tools = external_studio_tools if run_studio_tool_loop else payload.tools
