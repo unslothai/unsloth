@@ -318,6 +318,9 @@ export const ru = {
     switchToNewTabsSetting: "Сразу переходить на новые вкладки",
     switchToNewTabsSettingDescription: "Когда вы открываете ссылку в новой вкладке с ⌘ или Ctrl, показывать её, а не открывать в фоне.",
     switchToNewTabsNative: "В приложении для компьютера страницы всегда открывают новые вкладки на переднем плане.",
+    blockAdsSetting: "Блокировать рекламу",
+    blockAdsSettingDescription:
+      "Страницы пропускают известные серверы рекламы, всплывающих окон и перенаправлений (EasyList). Отключите, если сайт не работает.",
     defaultZoomSetting: "Масштаб по умолчанию",
     defaultZoomSettingDescription: "Размер страниц при открытии. Сброс масштаба страницы возвращает к этому значению.",
     newTabPageTitle: "Страница новой вкладки",

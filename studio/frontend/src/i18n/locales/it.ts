@@ -315,6 +315,9 @@ export const it = {
     switchToNewTabsSetting: "Passa subito alle nuove schede",
     switchToNewTabsSettingDescription: "Quando apri un link in una nuova scheda con ⌘ o Ctrl, mostrala invece di aprirla in background.",
     switchToNewTabsNative: "Nell'app desktop le pagine aprono sempre le nuove schede in primo piano.",
+    blockAdsSetting: "Blocca annunci",
+    blockAdsSettingDescription:
+      "Le pagine saltano i server noti di annunci, pop-up e reindirizzamenti (EasyList). Disattivalo se un sito non funziona.",
     defaultZoomSetting: "Zoom predefinito",
     defaultZoomSettingDescription: "Quanto grandi appaiono le pagine all'apertura. Reimpostare lo zoom di una pagina torna a questo valore.",
     newTabPageTitle: "Pagina nuova scheda",

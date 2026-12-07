@@ -318,6 +318,9 @@ export const fr = {
     switchToNewTabsSetting: "Basculer immédiatement vers les nouveaux onglets",
     switchToNewTabsSettingDescription: "Quand vous ouvrez un lien dans un nouvel onglet avec ⌘ ou Ctrl, l'afficher au lieu de l'ouvrir en arrière-plan.",
     switchToNewTabsNative: "Dans l'application de bureau, les pages ouvrent toujours les nouveaux onglets au premier plan.",
+    blockAdsSetting: "Bloquer les publicités",
+    blockAdsSettingDescription:
+      "Les pages ignorent les serveurs connus de publicités, de fenêtres pop-up et de redirections (EasyList). Désactivez-le si un site ne fonctionne pas.",
     defaultZoomSetting: "Zoom par défaut",
     defaultZoomSettingDescription: "La taille des pages à l'ouverture. Réinitialiser le zoom d'une page revient à cette valeur.",
     newTabPageTitle: "Page Nouvel onglet",

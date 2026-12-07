@@ -327,6 +327,9 @@ export const zhTW = {
     switchToNewTabsSettingDescription:
       "用 ⌘ 或 Ctrl 在新分頁中開啟連結時，直接顯示該分頁，而不是在背景開啟。",
     switchToNewTabsNative: "桌面版應用程式中的頁面一律會在前景開啟新分頁。",
+    blockAdsSetting: "封鎖廣告",
+    blockAdsSettingDescription:
+      "頁面會略過已知的廣告、彈出視窗和重新導向伺服器 (EasyList)。如果某個網站無法正常運作，請關閉此項。",
     defaultZoomSetting: "預設縮放",
     defaultZoomSettingDescription:
       "頁面開啟時的顯示大小。重設頁面縮放後會回到這個值。",

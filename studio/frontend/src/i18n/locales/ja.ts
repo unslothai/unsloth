@@ -319,6 +319,9 @@ export const ja = {
     switchToNewTabsSetting: "新しいタブにすぐ切り替える",
     switchToNewTabsSettingDescription: "⌘ または Ctrl でリンクを新しいタブで開いたとき、バックグラウンドではなくそのタブを表示します。",
     switchToNewTabsNative: "デスクトップアプリでは、ページは新しいタブを常に前面で開きます。",
+    blockAdsSetting: "広告をブロック",
+    blockAdsSettingDescription:
+      "既知の広告、ポップアップ、リダイレクトのサーバーを読み込みません (EasyList)。サイトが動作しない場合はオフにしてください。",
     defaultZoomSetting: "既定のズーム",
     defaultZoomSettingDescription: "ページを開いたときの表示サイズです。ページのズームをリセットするとこの値に戻ります。",
     newTabPageTitle: "新しいタブページ",

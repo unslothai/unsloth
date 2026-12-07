@@ -329,6 +329,9 @@ export const th = {
     switchToNewTabsSettingDescription:
       "เมื่อคุณเปิดลิงก์ในแท็บใหม่ด้วย ⌘ หรือ Ctrl ให้แสดงแท็บนั้นแทนการเปิดในเบื้องหลัง",
     switchToNewTabsNative: "หน้าเว็บในแอปเดสก์ท็อปจะเปิดแท็บใหม่ไว้ด้านหน้าเสมอ",
+    blockAdsSetting: "บล็อกโฆษณา",
+    blockAdsSettingDescription:
+      "หน้าเว็บจะข้ามเซิร์ฟเวอร์โฆษณา ป๊อปอัป และการเปลี่ยนเส้นทางที่รู้จัก (EasyList) ปิดหากเว็บไซต์ใช้งานไม่ได้",
     defaultZoomSetting: "การซูมเริ่มต้น",
     defaultZoomSettingDescription:
       "ขนาดของหน้าเว็บเมื่อเปิด การรีเซ็ตการซูมของหน้าจะกลับมาใช้ค่านี้",

@@ -342,6 +342,9 @@ export const nl = {
       "Als je een link in een nieuw tabblad opent met ⌘ of Ctrl, wordt deze weergegeven in plaats van op de achtergrond geopend.",
     switchToNewTabsNative:
       "In de desktopapp worden nieuwe tabbladen altijd op de voorgrond geopend.",
+    blockAdsSetting: "Advertenties blokkeren",
+    blockAdsSettingDescription:
+      "Pagina's slaan bekende advertentie-, pop-up- en omleidingsservers over (EasyList). Zet dit uit als een site niet werkt.",
     defaultZoomSetting: "Standaardzoom",
     defaultZoomSettingDescription:
       "Hoe groot pagina's worden weergegeven als ze openen. Als je de zoom van een pagina opnieuw instelt, wordt deze waarde weer gebruikt.",

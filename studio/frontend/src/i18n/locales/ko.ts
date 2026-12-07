@@ -318,6 +318,9 @@ export const ko = {
     switchToNewTabsSetting: "새 탭으로 바로 전환",
     switchToNewTabsSettingDescription: "⌘ 또는 Ctrl로 링크를 새 탭에서 열 때 백그라운드에서 여는 대신 바로 보여줍니다.",
     switchToNewTabsNative: "데스크톱 앱에서는 페이지가 새 탭을 항상 앞에 엽니다.",
+    blockAdsSetting: "광고 차단",
+    blockAdsSettingDescription:
+      "알려진 광고, 팝업, 리디렉션 서버를 건너뜁니다 (EasyList). 사이트가 작동하지 않으면 끄세요.",
     defaultZoomSetting: "기본 확대/축소",
     defaultZoomSettingDescription: "페이지가 열릴 때 표시되는 크기입니다. 페이지의 확대/축소를 재설정하면 이 값으로 돌아갑니다.",
     newTabPageTitle: "새 탭 페이지",

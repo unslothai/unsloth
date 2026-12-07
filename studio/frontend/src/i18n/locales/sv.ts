@@ -329,6 +329,9 @@ export const sv = {
     switchToNewTabsSetting: "Växla till nya flikar direkt",
     switchToNewTabsSettingDescription: "När du öppnar en länk i en ny flik med ⌘ eller Ctrl visas den i stället för att öppnas i bakgrunden.",
     switchToNewTabsNative: "Sidor i skrivbordsappen öppnar alltid nya flikar i förgrunden.",
+    blockAdsSetting: "Blockera annonser",
+    blockAdsSettingDescription:
+      "Sidor hoppar över kända annons-, popup- och omdirigeringsservrar (EasyList). Stäng av om en webbplats inte fungerar.",
     defaultZoomSetting: "Standardzoom",
     defaultZoomSettingDescription: "Hur stora sidor visas när de öppnas. När du återställer en sidas zoom går den tillbaka till detta.",
     newTabPageTitle: "Ny flik-sida",

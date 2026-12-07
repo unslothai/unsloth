@@ -318,6 +318,9 @@ export const zhCN = {
     switchToNewTabsSetting: "立即切换到新标签页",
     switchToNewTabsSettingDescription: "使用 ⌘ 或 Ctrl 在新标签页中打开链接时，直接显示该标签页，而不是在后台打开。",
     switchToNewTabsNative: "在桌面应用中，页面打开的新标签页始终显示在前台。",
+    blockAdsSetting: "拦截广告",
+    blockAdsSettingDescription:
+      "页面会跳过已知的广告、弹窗和重定向服务器 (EasyList)。如果某个网站无法正常使用，请关闭此项。",
     defaultZoomSetting: "默认缩放",
     defaultZoomSettingDescription: "页面打开时的显示大小。重置页面缩放时会恢复为此值。",
     newTabPageTitle: "新标签页",

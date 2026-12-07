@@ -318,6 +318,9 @@ export const ar = {
     switchToNewTabsSetting: "الانتقال إلى علامات التبويب الجديدة فورًا",
     switchToNewTabsSettingDescription: "عند فتح رابط في علامة تبويب جديدة باستخدام ⌘ أو Ctrl، اعرضها بدلًا من فتحها في الخلفية.",
     switchToNewTabsNative: "في تطبيق سطح المكتب، تفتح الصفحات علامات التبويب الجديدة في المقدمة دائمًا.",
+    blockAdsSetting: "حظر الإعلانات",
+    blockAdsSettingDescription:
+      "تتخطى الصفحات خوادم الإعلانات والنوافذ المنبثقة وإعادة التوجيه المعروفة (EasyList). أوقفه إذا لم يعمل موقع ما.",
     defaultZoomSetting: "التكبير الافتراضي",
     defaultZoomSettingDescription: "حجم الصفحات عند فتحها. تؤدي إعادة ضبط تكبير الصفحة إلى العودة إلى هذه القيمة.",
     newTabPageTitle: "صفحة علامة التبويب الجديدة",

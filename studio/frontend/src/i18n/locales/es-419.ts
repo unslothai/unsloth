@@ -343,6 +343,9 @@ export const es419 = {
       "Cuando abres un enlace en una pestaña nueva con ⌘ o Ctrl, se muestra en lugar de abrirse en segundo plano.",
     switchToNewTabsNative:
       "Las páginas en la aplicación de escritorio siempre abren las pestañas nuevas en primer plano.",
+    blockAdsSetting: "Bloquear anuncios",
+    blockAdsSettingDescription:
+      "Las páginas omiten servidores conocidos de anuncios, ventanas emergentes y redirecciones (EasyList). Desactívalo si un sitio no funciona.",
     defaultZoomSetting: "Zoom predeterminado",
     defaultZoomSettingDescription:
       "El tamaño de las páginas al abrirse. Restablecer el zoom de una página vuelve a este valor.",

@@ -318,6 +318,9 @@ export const de = {
     switchToNewTabsSetting: "Sofort zu neuen Tabs wechseln",
     switchToNewTabsSettingDescription: "Wenn du einen Link mit ⌘ oder Strg in einem neuen Tab öffnest, wird er angezeigt statt im Hintergrund geöffnet.",
     switchToNewTabsNative: "Seiten in der Desktop-App öffnen neue Tabs immer im Vordergrund.",
+    blockAdsSetting: "Werbung blockieren",
+    blockAdsSettingDescription:
+      "Seiten überspringen bekannte Werbe-, Pop-up- und Weiterleitungsserver (EasyList). Ausschalten, wenn eine Website nicht funktioniert.",
     defaultZoomSetting: "Standardzoom",
     defaultZoomSettingDescription: "Wie groß Seiten beim Öffnen erscheinen. Das Zurücksetzen des Zooms einer Seite kehrt hierzu zurück.",
     newTabPageTitle: "Neuer-Tab-Seite",

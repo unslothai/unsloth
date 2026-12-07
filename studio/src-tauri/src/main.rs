@@ -3,6 +3,7 @@
 mod app_layout;
 mod app_menu;
 mod appimage_webkit;
+mod browser_adblock;
 mod browser_capture;
 #[cfg(target_os = "macos")]
 mod browser_context_downloads;
@@ -2584,6 +2585,7 @@ fn main() {
             browser_webview::browser_view_close,
             browser_webview::browser_view_clear_data,
             browser_webview::browser_capture_rules_set,
+            browser_adblock::browser_adblock_set,
             browser_webview::browser_view_mute,
             browser_webview::browser_view_layered,
             browser_webview::browser_view_input,

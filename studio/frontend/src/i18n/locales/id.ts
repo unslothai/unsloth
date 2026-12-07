@@ -341,6 +341,9 @@ export const id = {
       "Saat Anda membuka tautan di tab baru dengan ⌘ atau Ctrl, tampilkan tab tersebut alih-alih membukanya di latar belakang.",
     switchToNewTabsNative:
       "Halaman di aplikasi desktop selalu membuka tab baru di depan.",
+    blockAdsSetting: "Blokir iklan",
+    blockAdsSettingDescription:
+      "Halaman melewati server iklan, pop-up, dan pengalihan yang dikenal (EasyList). Matikan jika situs tidak berfungsi.",
     defaultZoomSetting: "Zoom default",
     defaultZoomSettingDescription:
       "Seberapa besar halaman tampil saat dibuka. Mengatur ulang zoom halaman akan kembali ke nilai ini.",

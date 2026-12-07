@@ -318,6 +318,9 @@ export const hi = {
     switchToNewTabsSetting: "नए टैब पर तुरंत जाएँ",
     switchToNewTabsSettingDescription: "⌘ या Ctrl से किसी लिंक को नए टैब में खोलने पर, उसे बैकग्राउंड में खोलने के बजाय दिखाएँ।",
     switchToNewTabsNative: "डेस्कटॉप ऐप में पेज नए टैब हमेशा सामने खोलते हैं।",
+    blockAdsSetting: "विज्ञापन ब्लॉक करें",
+    blockAdsSettingDescription:
+      "पेज जाने-माने विज्ञापन, पॉप-अप और रीडायरेक्ट सर्वर छोड़ देते हैं (EasyList)। कोई साइट काम न करे तो इसे बंद करें।",
     defaultZoomSetting: "डिफ़ॉल्ट ज़ूम",
     defaultZoomSettingDescription: "पेज खुलने पर कितने बड़े दिखते हैं। किसी पेज का ज़ूम रीसेट करने पर यही मान वापस आता है।",
     newTabPageTitle: "नया टैब पेज",

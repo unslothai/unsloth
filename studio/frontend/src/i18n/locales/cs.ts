@@ -341,6 +341,9 @@ export const cs = {
       "Když otevřete odkaz na nové kartě pomocí ⌘ nebo Ctrl, zobrazí se ihned místo otevření na pozadí.",
     switchToNewTabsNative:
       "Stránky v desktopové aplikaci vždy otevírají nové karty v popředí.",
+    blockAdsSetting: "Blokovat reklamy",
+    blockAdsSettingDescription:
+      "Stránky vynechají známé servery reklam, vyskakovacích oken a přesměrování (EasyList). Vypněte, pokud web nefunguje.",
     defaultZoomSetting: "Výchozí přiblížení",
     defaultZoomSettingDescription:
       "Jak velké se stránky zobrazí při otevření. Obnovení přiblížení stránky se vrátí na tuto hodnotu.",

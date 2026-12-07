@@ -327,6 +327,9 @@ export const he = {
     switchToNewTabsSetting: "מעבר מיידי לכרטיסיות חדשות",
     switchToNewTabsSettingDescription: "כשפותחים קישור בכרטיסייה חדשה עם ⌘ או Ctrl, היא מוצגת במקום להיפתח ברקע.",
     switchToNewTabsNative: "דפים באפליקציית שולחן העבודה תמיד פותחים כרטיסיות חדשות בחזית.",
+    blockAdsSetting: "חסימת פרסומות",
+    blockAdsSettingDescription:
+      "דפים מדלגים על שרתים ידועים של פרסומות, חלונות קופצים והפניות (EasyList). כבו אם אתר לא עובד.",
     defaultZoomSetting: "גודל תצוגה ברירת מחדל",
     defaultZoomSettingDescription: "באיזה גודל דפים מוצגים כשהם נפתחים. איפוס גודל התצוגה של דף חוזר לערך הזה.",
     newTabPageTitle: "דף כרטיסייה חדשה",

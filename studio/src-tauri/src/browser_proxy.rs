@@ -923,6 +923,10 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
         let _ = reply(&mut client, "400 Bad Request").await;
         return;
     };
+    if crate::browser_adblock::blocks(&request.host) {
+        let _ = reply(&mut client, "403 Forbidden").await;
+        return;
+    }
     let (mut rest, mut established) = (rest, false);
     if let Some(url::Origin::Tuple(scheme, host, port)) = local {
         if is_private_lan_literal(host) {
@@ -1768,6 +1772,25 @@ mod tests {
         assert_eq!(response, "HTTP/1.1 200 OK\r\n\r\nhello");
         let expected = format!("GET {url} HTTP/1.1\r\n{auth}\r\nConnection: close\r\n\r\n");
         assert_eq!(seen.await.unwrap().as_deref(), Some(expected.as_str()));
+    }
+
+    /// The only test that flips the switch, so parallel tests never see it off.
+    #[tokio::test]
+    async fn ad_hosts_are_refused_before_any_route_unless_switched_off() {
+        for request in [
+            tunnel("pagead2.googlesyndication.com:443"),
+            "GET http://ad.doubleclick.net/x HTTP/1.1\r\n\r\n".to_string(),
+        ] {
+            let (proxies, seen) = system_proxy_answering("HTTP/1.1 200 OK\r\n\r\n").await;
+            let response = exchange(proxies, &request).await;
+            assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
+            assert!(!seen.is_finished());
+        }
+        crate::browser_adblock::browser_adblock_set(false);
+        let (proxies, _) = system_proxy_answering("HTTP/1.1 200 OK\r\n\r\nok").await;
+        let response = exchange(proxies, &tunnel("pagead2.googlesyndication.com:443")).await;
+        crate::browser_adblock::browser_adblock_set(true);
+        assert_eq!(response, "HTTP/1.1 200 Connection Established\r\n\r\nok");
     }
 
     /// Opens a tunnel to `target`, then sends `inner` through it once the tunnel is up.
