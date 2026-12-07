@@ -148,6 +148,16 @@ test("Reset layers Qwen3's thinking-mode table over the base recommendation", as
       minP: 0,
     },
   );
+  assert.deepEqual(
+    {
+      ...recommendedSampling(
+        { min_p: 0.01, presence_penalty: 1.5 },
+        DEFAULT_INFERENCE_PARAMS,
+      ),
+      ...resolveQwenThinkingParams("unsloth/Qwen4-GGUF", true, "UD-IQ1_S"),
+    }.presencePenalty,
+    1.5,
+  );
   const footer = readFileSync(
     new URL(
       "../src/features/chat/components/sampling-footer.tsx",
@@ -157,7 +167,7 @@ test("Reset layers Qwen3's thinking-mode table over the base recommendation", as
   );
   assert.match(
     footer,
-    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,?\s*\)\s*:\s*null;/,
+    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,\s*status\.gguf_variant,?\s*\)\s*:\s*null;/,
   );
   assert.match(
     footer,

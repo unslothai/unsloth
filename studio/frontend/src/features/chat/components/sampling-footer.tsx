@@ -174,6 +174,7 @@ export default function SamplingFooter({
         ? qwenThinking(
             modelId,
             status.reasoning_always_on === true || reasoningEnabled,
+            status.gguf_variant,
           )
         : null;
       return { ...base, ...qwen };
