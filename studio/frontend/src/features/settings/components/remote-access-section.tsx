@@ -347,7 +347,8 @@ export function RemoteAccessSection() {
             <HugeiconsIcon
               icon={ChevronRightStandardIcon}
               strokeWidth={2}
-              className="size-3.5"
+              // Trims the glyph's ~5px side bearing.
+              className="-mx-1 size-3.5"
             />
           )}
         </Button>
