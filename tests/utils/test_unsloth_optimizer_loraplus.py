@@ -108,6 +108,42 @@ def test_loraplus_composes_with_embedding_lr_and_weight_decay():
     assert all(g["params"] for g in optimizer.param_groups), "no empty groups"
 
 
+def test_an_embedding_nested_in_a_saved_block_keeps_the_base_lr():
+    torch = pytest.importorskip("torch")
+    from peft import LoraConfig, get_peft_model
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.position_embedding = torch.nn.Embedding(4, 4)
+            self.proj = torch.nn.Linear(4, 4)
+
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(8, 4)
+            self.q_proj = torch.nn.Linear(4, 4)
+            self.tower = Block()
+
+    model = get_peft_model(
+        Tiny(),
+        LoraConfig(r = 2, target_modules = ["q_proj"], modules_to_save = ["embed_tokens", "tower"]),
+    )
+    trainer = _trainer(model, embedding_learning_rate = 5e-6)
+    if UnslothTrainer.__module__ == "unsloth._cpu_init":
+        optimizer = trainer.create_optimizer()
+    else:
+        optimizer = trainer.create_optimizer(model)
+
+    lrs = _lr_of(model, optimizer)
+    saved = "base_model.model.tower.modules_to_save.default."
+    assert lrs[saved + "position_embedding.weight"] == pytest.approx(LR)
+    assert lrs[saved + "proj.weight"] == pytest.approx(LR)
+    assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
+        5e-6
+    )
+
+
 @pytest.mark.parametrize("embeddings", [False, True])
 def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr(embeddings):
     torch = pytest.importorskip("torch")
