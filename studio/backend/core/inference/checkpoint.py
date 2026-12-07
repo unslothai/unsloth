@@ -37,7 +37,8 @@ from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     _IMAGE_PART_TYPES,
     _OMITTED_TOOL_EXCHANGE,
-    _provably_exceeds_target,
+    _calibrated_total,
+    _counted_overflow,
     clamp_compaction_headroom_ratio,
     estimate_message_tokens,
     group_turns,
@@ -548,7 +549,18 @@ def fit_checkpoint_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
-    provably_over = _provably_exceeds_target(messages, prompt_target)
+    proof = _counted_overflow(
+        messages, prompt_target, count_tokens, estimate_message, protected_message_ids
+    )
+    provably_over = proof is not None
+
+    def _whole_estimate() -> int:
+        window, _dropped, window_tokens = proof
+        total = sum(estimate_message(m) for m in messages)
+        return max(
+            prompt_target + 1, _calibrated_total(total, window, window_tokens, estimate_message)
+        )
+
     keep_image = keep_previous_image and not (force_reset or sticky_manual)
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
@@ -611,17 +623,12 @@ def fit_checkpoint_context(
             dropped = replayed
             projected, block = _project(fitted)
             current_tokens = count_tokens(projected)
-            alive = {id(m) for m in fitted}
-            evicted_est = sum(estimate_message(m) for m in messages if id(m) not in alive)
-            initial_tokens = max(
-                current_tokens + evicted_est,
-                prompt_target + 1 if not sticky_manual else current_tokens,
-            )
+            initial_tokens = _whole_estimate() if provably_over else count_tokens(list(messages))
             projection_ready = True
         else:
             initial_tokens = count_tokens(list(messages))
     elif not replay_only and provably_over and (force_reset or _resolved(can_reset)):
-        initial_tokens = max(prompt_target + 1, sum(estimate_message(m) for m in messages))
+        initial_tokens = _whole_estimate()
         projected, block, current_tokens = list(messages), "", initial_tokens
         projection_ready = True
         initial_estimated = True

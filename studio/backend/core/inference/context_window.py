@@ -871,56 +871,38 @@ def clamp_compaction_headroom_ratio(value: Any) -> Optional[float]:
     return max(0.0, min(0.9, ratio))
 
 
-def _message_text_chars(message: dict) -> int:
-    """Lower bound on message text chars; overcounting breaks _provably_exceeds_target."""
-    try:
-        total = 0
-        content = message.get("content")
-        if isinstance(content, str):
-            total += len(content)
-        elif isinstance(content, list):
-            for part in content:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    text = part.get("text")
-                    if isinstance(text, str):
-                        total += len(text)
-        reasoning = message.get("reasoning_content")
-        if isinstance(reasoning, str):
-            total += len(reasoning)
-        tool_calls = message.get("tool_calls")
-        if isinstance(tool_calls, list):
-            for call in tool_calls:
-                if not isinstance(call, dict):
-                    continue
-                function = call.get("function")
-                if not isinstance(function, dict):
-                    continue
-                name = function.get("name")
-                arguments = function.get("arguments")
-                if isinstance(name, str):
-                    total += len(name)
-                if isinstance(arguments, str):
-                    total += len(arguments)
-                elif arguments is not None:
-                    try:
-                        total += len(json.dumps(arguments, ensure_ascii = False))
-                    except Exception:
-                        pass
-        return total
-    except Exception:
-        return 0
+def _counted_overflow(
+    messages: list[dict],
+    target: int,
+    count_tokens: Callable[[list[dict]], int],
+    estimate_message: Callable[[dict], int],
+    protected_message_ids: Optional[set[int]] = None,
+) -> Optional[tuple[list[dict], int, int]]:
+    """(window, dropped, tokens) for a newest window counted over target, else None.
 
-
-def _provably_exceeds_target(messages: list[dict], target: int) -> bool:
+    Older turns only add tokens, so this proves the whole history overflows without rendering it (#21257);
+    a real count, since chars per token is unbounded (whitespace tokens) and templates drop past reasoning.
+    """
     if target <= 0:
-        return False
-    limit = target * _MAX_CHARS_PER_TOKEN
-    total = 0
-    for message in messages:
-        total += _message_text_chars(message)
-        if total > limit:
-            return True
-    return False
+        return None
+    total = sum(estimate_message(m) for m in messages)
+    span = target * 1.5
+    while span < total:
+        window, dropped = truncate_oldest_messages(
+            messages,
+            span / total,
+            protected_message_ids = protected_message_ids,
+            estimate_message = estimate_message,
+        )
+        if not dropped:
+            return None
+        tokens = count_tokens(window)
+        if tokens > target:
+            return window, dropped, tokens
+        # Size the next window from the density just measured, so a dense tokenizer costs one more count.
+        density = tokens / max(1, sum(estimate_message(m) for m in window))
+        span = max(span * 1.5, 1.25 * target / max(density, 1e-6))
+    return None
 
 
 def _calibrated_total(
@@ -951,12 +933,22 @@ def fit_rolling_context(
     prompt_target = prompt_budget(context_length, max_tokens)
     fitted = list(messages)
     dropped_total = 0
-    # Don't count a provably overfull history: it renders turns about to be cut (#21257).
-    provably_over = _provably_exceeds_target(fitted, prompt_target)
-    estimated = False
+    proof = _counted_overflow(
+        fitted, prompt_target, count_tokens, estimate_message, protected_message_ids
+    )
+    if proof is None:
+        initial_tokens = current_tokens = count_tokens(fitted)
+    else:
+        window, window_dropped, window_tokens = proof
+        initial_tokens = current_tokens = max(
+            prompt_target + 1,
+            _calibrated_total(
+                sum(estimate_message(m) for m in fitted), window, window_tokens, estimate_message
+            ),
+        )
 
     # Over budget: a saved boundary is branch-specific; rollback would evict a fitting chat.
-    if sticky_dropped > 0 and provably_over:
+    if sticky_dropped > 0 and initial_tokens > prompt_target:
         candidate, dropped = truncate_oldest_messages(
             fitted,
             1.0,
@@ -965,35 +957,9 @@ def fit_rolling_context(
             estimate_message = estimate_message,
         )
         if dropped:
-            total_estimate = sum(estimate_message(m) for m in fitted)
             fitted = candidate
             dropped_total = dropped
             current_tokens = count_tokens(fitted)
-            initial_tokens = max(
-                prompt_target + 1,
-                _calibrated_total(total_estimate, fitted, current_tokens, estimate_message),
-            )
-        else:
-            initial_tokens = current_tokens = count_tokens(fitted)
-    elif sticky_dropped <= 0 and not replay_only and provably_over:
-        initial_tokens = current_tokens = max(
-            prompt_target + 1, sum(estimate_message(m) for m in fitted)
-        )
-        estimated = True
-    else:
-        initial_tokens = current_tokens = count_tokens(fitted)
-        if sticky_dropped > 0 and initial_tokens > prompt_target:
-            candidate, dropped = truncate_oldest_messages(
-                fitted,
-                1.0,
-                protected_message_ids = protected_message_ids,
-                min_dropped = sticky_dropped,
-                estimate_message = estimate_message,
-            )
-            if dropped:
-                fitted = candidate
-                dropped_total = dropped
-                current_tokens = count_tokens(fitted)
 
     if replay_only:
         return fitted, {
@@ -1003,6 +969,9 @@ def fit_rolling_context(
             "context_length": context_length,
             "fits": current_tokens <= prompt_target,
         }
+
+    if proof is not None and dropped_total == 0:
+        fitted, dropped_total, current_tokens = window, window_dropped, window_tokens
 
     # Phase two: take a chunk out rather than skimming to the brim, so the boundary can stay put.
     trim_target = prompt_target
@@ -1029,22 +998,6 @@ def fit_rolling_context(
 
     if on_evict is not None and current_tokens > trim_target:
         on_evict()
-    if estimated:
-        probe, probe_dropped = _bite(current_tokens)
-        if probe_dropped:
-            probe_tokens = count_tokens(probe)
-            initial_tokens = max(
-                prompt_target + 1,
-                _calibrated_total(current_tokens, probe, probe_tokens, estimate_message),
-            )
-            if probe_tokens < trim_target:
-                # chars/4 over-prices turns on a dense tokenizer; re-cut on the calibrated total.
-                candidate, dropped = _bite(initial_tokens)
-                if dropped and len(candidate) > len(probe):
-                    probe, probe_dropped, probe_tokens = candidate, dropped, count_tokens(candidate)
-            fitted, dropped_total, current_tokens = probe, probe_dropped, probe_tokens
-        else:
-            initial_tokens = current_tokens = count_tokens(fitted)
     while current_tokens > trim_target:
         candidate, dropped = _bite(current_tokens)
         if dropped == 0:

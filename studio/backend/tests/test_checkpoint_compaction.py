@@ -4231,7 +4231,7 @@ def test_sticky_checkpoint_replay_never_recounts_the_untrimmed_long_history():
     assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
 
 
-def test_manual_checkpoint_replay_skips_counting_the_untrimmed_history():
+def test_manual_checkpoint_replay_of_a_fitting_chat_reports_its_real_size():
     messages = [{"role": "system", "content": "sys"}]
     for index in range(3):
         messages += [
@@ -4255,7 +4255,8 @@ def test_manual_checkpoint_replay_skips_counting_the_untrimmed_history():
         sticky_manual = True,
     )
 
-    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    # A history that may fit is counted, never guessed: its count is cheap and exact.
+    assert truncation["prompt_tokens_before"] == count(messages)
     assert truncation["fits"] is True
     assert truncation["manual"] is True
 

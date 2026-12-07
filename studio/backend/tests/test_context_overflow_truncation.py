@@ -1651,21 +1651,73 @@ def test_initial_rolling_compaction_never_recounts_the_untrimmed_long_history():
     assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
 
 
-def test_estimated_rolling_cut_keeps_what_a_full_count_keeps_on_a_dense_tokenizer(monkeypatch):
+def _full_count_reference(monkeypatch, messages, **kwargs):
+    import core.inference.context_window as context_window
+    with monkeypatch.context() as patch:
+        patch.setattr(context_window, "_counted_overflow", lambda *_a, **_k: None)
+        return fit_rolling_context(messages, **kwargs)
+
+
+def test_rolling_cut_keeps_what_a_full_count_keeps_on_a_dense_tokenizer(monkeypatch):
     messages = _huge_recount_thread()
-    call_sizes = []
 
     def dense(candidate):
-        call_sizes.append(len(candidate))
         return sum(max(1, len(str(message.get("content", ""))) // 8) for message in candidate)
 
     kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = dense)
     fitted, truncation = fit_rolling_context(messages, **kwargs)
-    assert call_sizes and all(size < len(messages) for size in call_sizes)
-
-    import core.inference.context_window as context_window
-
-    monkeypatch.setattr(context_window, "_provably_exceeds_target", lambda *_a: False)
-    reference, reference_truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
     assert fitted == reference
     assert truncation["prompt_tokens_after"] == reference_truncation["prompt_tokens_after"]
+
+
+def test_rolling_cut_keeps_what_a_full_count_keeps_when_the_newest_turn_is_denser(monkeypatch):
+    # Cheap English prefix, expensive CJK suffix: suffix density must not price the prefix.
+    messages = [{"role": "system", "content": "s"}]
+    for index in range(4):
+        messages += [
+            {"role": "user", "content": f"q{index} " + "word " * 900},
+            {"role": "assistant", "content": f"a{index}"},
+        ]
+    messages.append({"role": "user", "content": "\u4e2d" * 100})
+
+    def count(candidate):
+        return sum(
+            len(str(m.get("content", ""))) // 9 if str(m.get("content", "")).isascii() else 100
+            for m in candidate
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count, keeps_boundary = True)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert fitted == reference
+    assert truncation["prompt_tokens_after"] == reference_truncation["prompt_tokens_after"]
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        # The template drops past reasoning, so it costs no prompt tokens.
+        {"role": "assistant", "content": "ok", "reasoning_content": "thinking " * 4000},
+        # One token per 128 spaces, as cl100k_base packs them.
+        {"role": "assistant", "content": "a" + " " * 16384 + "b"},
+    ],
+)
+def test_a_history_that_fits_is_never_cut_by_a_character_guess(turn):
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "first question"},
+        turn,
+        {"role": "user", "content": "second question"},
+    ]
+
+    def count(candidate):
+        return sum(
+            4 + len(str(m.get("content", "")).replace(" " * 128, "#")) // 4 for m in candidate
+        )
+
+    fitted, truncation = fit_rolling_context(
+        messages, context_length = 1200, max_tokens = 200, count_tokens = count
+    )
+    assert truncation is None
+    assert fitted is messages
