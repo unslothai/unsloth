@@ -549,12 +549,13 @@ def run_import(
     *,
     home: Optional[Path] = None,
     exclude: frozenset[str] = frozenset(),
+    lift_tombstones: bool = True,
 ) -> ImportSummary:
     summary = ImportSummary()
     now_ms = int(time.time() * 1000)
     projects = [p for p in source.list_projects(source.home(home)) if project_key(p) not in exclude]
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.
-    if not studio_db.list_chat_threads():
+    if lift_tombstones and not studio_db.list_chat_threads():
         studio_db.lift_chat_thread_tombstones(
             thread_id_for(source, source.session_id(p))
             for project in projects

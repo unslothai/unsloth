@@ -596,3 +596,37 @@ def test_a_saved_selection_applies_to_the_next_import(claude_home):
     assert saved["excluded"] == ["-Users-me-app"]
     client.post("/api/import/claude")
     assert _thread(claude.SOURCE, "a") is None and _thread(claude.SOURCE, "b") is not None
+
+
+def test_a_selection_saved_during_a_sync_survives_it(claude_home, monkeypatch):
+    from core import external_import
+    from core.external_import import sync
+
+    _cwd_session(claude_home, "-Users-me-app", "a", "/Users/me/app")
+    client = _client()
+    client.post("/api/import/claude")
+    real = external_import.run_import
+
+    def save_mid_import(*args, **kwargs):
+        client.put("/api/import/claude/selection", json = {"excluded": ["-Users-me-app"]})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sync, "run_import", save_mid_import)
+    sync.import_source("claude", automatic = True)
+    assert sync.source_states()["claude"]["excluded"] == ["-Users-me-app"]
+
+
+def test_sync_keeps_chats_deleted_by_clearing_history_deleted(claude_home, monkeypatch):
+    from core.external_import import sync
+
+    monkeypatch.setattr(sync, "start_sync_now", lambda: None)
+    _session(claude_home, sid = "s1")
+    client = _client()
+    client.post("/api/import/claude")
+    client.put("/api/import/settings", json = {"autoSync": True})
+    studio_db.delete_chat_threads([t["id"] for t in studio_db.list_chat_threads()])
+
+    assert sync.sync_all()["claude"].new_chats == 0
+    assert _thread(claude.SOURCE, "s1") is None
+    # A deliberate import into an empty Studio still brings them back.
+    assert client.post("/api/import/claude").json()["new_chats"] == 1
