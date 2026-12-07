@@ -15,6 +15,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fsdp2_native_units import REPO, _load_native  # noqa: E402
+from real_accelerator import has_real_cuda  # noqa: E402  (tests/_shared, on sys.path via tests/conftest.py)
 
 ENV = "UNSLOTH_FSDP2_CPU_OFFLOAD_PIN_MEMORY"
 
@@ -39,7 +40,7 @@ def test_pin_memory_policy():
     assert native._offload_pin_memory(cfg(True), cpu) is False
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "pinning needs a CUDA runtime")
+@pytest.mark.skipif(not has_real_cuda(), reason = "pinning needs a CUDA runtime")
 def test_half_gather_shadow_follows_policy_pin():
     # Single-rank FSDP2 skips the all-gather, so the shadow is driven directly.
     _load_native()
@@ -102,9 +103,7 @@ _WORKER = textwrap.dedent(
 )
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "CPUOffloadPolicy pins only for a CUDA mesh"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "CPUOffloadPolicy pins only for a CUDA mesh")
 def test_pageable_offload_trains_like_pinned(tmp_path):
     pytest.importorskip("transformers")
     from tests._rendezvous_port import free_port

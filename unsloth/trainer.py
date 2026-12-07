@@ -28,12 +28,19 @@ from trl import SFTTrainer
 
 # Bypass the partially-initialised unsloth namespace during the _gpu_init load.
 from .models._utils import is_bfloat16_supported
+import unsloth.optimizers.muon  # noqa: F401  (side effect: HfArgumentParser accepts --optim muon)
 from unsloth.optimizers.flash_adamw import (
     _FLASH_ADAMW_PLACEHOLDER,
     is_flash_adamw,
     is_flash_adamw_marked,
     mark_flash_adamw,
     unmark_flash_adamw,
+)
+from unsloth.optimizers.adamw_4bit import (  # also registers the HfArgumentParser name
+    is_adamw_4bit,
+    is_adamw_4bit_marked,
+    mark_adamw_4bit,
+    unmark_adamw_4bit,
 )
 from unsloth.utils import (
     configure_padding_free,
@@ -985,8 +992,10 @@ def _install_text_prepended_position_ids(model):
 
 # mRoPE families whose text model expands 2D position_ids into the text row (transformers 5.2+),
 # so packed text rows get the per-document mask, exactly as with processing_class=processor.tokenizer.
-# qwen4_exp (Qwen3.8-Flash-Next): its QSA indexer reads that mask, so block selection stays per document.
-_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset({"qwen3_5", "qwen3_5_moe", "qwen4_exp"})
+# qwen4_exp / qwen4_moe: their QSA indexer reads that mask, so block selection stays per document.
+_PROCESSOR_TEXT_PACKING_MROPE_MODELS = frozenset(
+    {"qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"}
+)
 
 _PROCESSOR_TEXT_PACKING_MODELS = (
     frozenset(
@@ -1410,6 +1419,7 @@ _LORAPLUS_WITH_Q_GALORE = (
 
 class UnslothTrainingArguments(TrainingArguments):
     _unsloth_accepts_adamw_flash = True
+    _unsloth_accepts_muon = True
 
     def __init__(
         self,
@@ -1438,9 +1448,32 @@ class UnslothTrainingArguments(TrainingArguments):
             unmark_flash_adamw,
         )
 
+        from unsloth.optimizers.muon import (
+            _MUON_PLACEHOLDER,
+            is_muon,
+            is_muon_8bit,
+            is_muon_marked,
+            mark_muon,
+            unmark_muon,
+        )
+
         flash_adamw = is_flash_adamw(kwargs.get("optim", None))
         if flash_adamw:
             kwargs["optim"] = _FLASH_ADAMW_PLACEHOLDER
+        from unsloth.optimizers.adamw_4bit import (
+            is_adamw_4bit,
+            is_adamw_4bit_marked,
+            mark_adamw_4bit,
+            unmark_adamw_4bit,
+        )
+
+        adamw_4bit = is_adamw_4bit(kwargs.get("optim", None))
+        if adamw_4bit:
+            kwargs["optim"] = "adamw_torch"
+        muon = is_muon(kwargs.get("optim", None))
+        muon_8bit = is_muon_8bit(kwargs.get("optim", None))
+        if muon:
+            kwargs["optim"] = _MUON_PLACEHOLDER
         # Not fields of the pristine SFTConfig captured at import.
         context_parallel = {
             "context_parallel_size": kwargs.pop("context_parallel_size", 1),
@@ -1458,6 +1491,14 @@ class UnslothTrainingArguments(TrainingArguments):
             mark_flash_adamw(self)
         else:
             unmark_flash_adamw(self)
+        if adamw_4bit or is_adamw_4bit_marked(self):
+            mark_adamw_4bit(self)
+        else:
+            unmark_adamw_4bit(self)
+        if muon or is_muon_marked(self):
+            mark_muon(self, eight_bit = muon_8bit)
+        else:
+            unmark_muon(self)
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
         if self.eval_steps is not None and self.eval_strategy != "steps":
@@ -1884,7 +1925,17 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_cls, optimizer_kwargs = custom[0], dict(custom[1])
                 optimizer_kwargs.setdefault("lr", self.args.learning_rate)
             else:
-                optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(self.args)
+                from unsloth.optimizers.muon import is_muon_marked
+
+                # Both pick embedding weights off the model.
+                if is_muon_marked(self.args) or is_adamw_4bit_marked(self.args):
+                    optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
+                        self.args, target_model
+                    )
+                else:
+                    optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
+                        self.args
+                    )
             self.optimizer = _create_unsloth_optimizer(
                 target_model,
                 optimizer_cls,
@@ -1996,6 +2047,7 @@ class UnslothTrainer(SFTTrainer):
             weight_decay = weight_decay,
             betas = (self.args.adam_beta1, self.args.adam_beta2),
             eps = self.args.adam_epsilon,
+            seed = getattr(self.args, "seed", 3407),
         )
 
         if config.weight_quant:

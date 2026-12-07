@@ -11,6 +11,7 @@ import json
 import os
 import struct
 import sys
+import types
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -2058,6 +2059,8 @@ def test_one_failed_transcription_does_not_hide_the_engine(monkeypatch):
     from core.inference import stt_audiocpp_sidecar as s
 
     monkeypatch.setattr(s.audio_cpp_server, "is_available", lambda: True)
+    # is_available() also needs PyAV; stub it unless already imported.
+    monkeypatch.setitem(sys.modules, "av", sys.modules.get("av") or types.ModuleType("av"))
     s.note_runtime_inference_failure("HTTP 500 on a bad clip")
     try:
         assert s.is_available() is True

@@ -1162,7 +1162,9 @@ def format_skill_catalog(
 def _normalize_resource_path(resource: str) -> PurePosixPath:
     if not isinstance(resource, str):
         raise SkillError("Skill resource path must be a string.")
-    normalized = resource.replace("\\", "/").strip() or "SKILL.md"
+    # Whitespace can be part of a filename. Preserve it for reads and ZIP round trips;
+    # invalid trailing spaces and control characters are rejected below, not trimmed.
+    normalized = resource.replace("\\", "/") or "SKILL.md"
     path = PurePosixPath(normalized)
     if (
         normalized.startswith("/")

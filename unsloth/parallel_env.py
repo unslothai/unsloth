@@ -551,6 +551,9 @@ def parallelize(
     os.environ.update(resolved)
     os.environ[FLAG] = raw
     _SET_BY_PARALLELIZE[0] = raw
+    from .nccl_env import apply_ulysses_graph_register_env
+
+    apply_ulysses_graph_register_env()
     _reinstall_after_import()
     return resolved
 

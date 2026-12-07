@@ -158,6 +158,7 @@ jobs:
           # took gloo to its cap again on main (ddfe1bcd97, 70% at 2100 s); its passing runs were up
           # to 1588 s. They are 959 of the shard's 1889 s measured one file at a time, so they get
           # gloo-ep. test_lo* stays in gloo; a test_l[!ao]* gloo file matches neither and is reported dropped.
+          # test_po* (test_portable_resume_slice_maps_gloo.py, #20743) is gloo's too.
           - shard: gloo-1
             split: 1/3
             selection: >-
@@ -166,6 +167,7 @@ jobs:
               tests/test_f[!s]*gloo*.py
               tests/test_lo*gloo*.py
               tests/test_parallel_[!c]*gloo*.py
+              tests/test_po*gloo*.py
           - shard: gloo-2
             split: 2/3
             selection: >-
@@ -174,6 +176,7 @@ jobs:
               tests/test_f[!s]*gloo*.py
               tests/test_lo*gloo*.py
               tests/test_parallel_[!c]*gloo*.py
+              tests/test_po*gloo*.py
           - shard: gloo-3
             split: 3/3
             selection: >-
@@ -182,6 +185,7 @@ jobs:
               tests/test_f[!s]*gloo*.py
               tests/test_lo*gloo*.py
               tests/test_parallel_[!c]*gloo*.py
+              tests/test_po*gloo*.py
           - shard: gloo-ep-1
             split: 1/3
             selection: >-

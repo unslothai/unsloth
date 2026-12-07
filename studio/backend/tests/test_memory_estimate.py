@@ -2504,6 +2504,20 @@ class TestBlankDraftDepth:
         assert (blank.total_bytes - zero.total_bytes) // per_copy in (2, 3)
         assert blank.gpu_bytes > zero.gpu_bytes
 
+    def test_target_share_goes_through_the_replay_aware_helper(self, config, hybrid, monkeypatch):
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        calls = []
+        real = LlamaCppBackend._target_spec_state_bytes
+
+        def spy(self, n_parallel, n_max):
+            calls.append((sys._getframe(1).f_code.co_name, n_parallel, n_max))
+            return real(self, n_parallel, n_max)
+
+        monkeypatch.setattr(LlamaCppBackend, "_target_spec_state_bytes", spy)
+        self._priced(config, hybrid, spec_draft_n_max = 3)
+        assert ("_gguf_memory_breakdown", 4, 3) in calls
+
     def test_an_explicit_depth_still_wins(self, config, hybrid):
         zero = self._priced(config, hybrid, spec_draft_n_max = 0)
         one = self._priced(config, hybrid, spec_draft_n_max = 1)
@@ -4219,6 +4233,62 @@ class TestFourMoreLaunchNormalizations:
             assert priced.drafter_runtime_bytes < default.drafter_runtime_bytes
         else:
             assert priced.drafter_runtime_bytes == default.drafter_runtime_bytes
+
+    @pytest.mark.parametrize("managed", [True, False])
+    def test_the_draft_cache_follows_a_quantized_main_cache(self, tmp_path, monkeypatch, managed):
+        """With no draft type named, the launch mirrors the main KV type onto the draft cache."""
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", raising = False)
+        monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
+        target = _write_gguf(
+            tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144}, name = "t3.gguf"
+        )
+        drafter = tmp_path / "mtp3.gguf"
+        drafter.write_bytes(Path(target).read_bytes())
+        drafter_bytes = drafter.stat().st_size
+
+        def _files(
+            cfg,
+            *,
+            llama_extra_args = None,
+            **kw,
+        ):
+            pinned = _draft_on_cpu(list(llama_extra_args or ()))
+            return 1.0 + (0.0 if pinned else drafter_bytes / 1024**3)
+
+        monkeypatch.setattr(ri, "_gguf_resident_file_gb", _files)
+        caps = {"found": True, "mtp_token": "draft-mtp"}
+        if managed:
+            caps.update(spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = "-ctvd")
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "probe_server_capabilities",
+            classmethod(lambda cls, *a, **k: caps),
+        )
+        config = SimpleNamespace(
+            identifier = "org/Qwen3-8B",
+            gguf_file = target,
+            is_gguf = True,
+            gguf_variant = None,
+            gguf_mmproj_file = None,
+            gguf_mtp_file = str(drafter),
+            gguf_dspark_file = None,
+            gguf_dflash_file = None,
+        )
+        f16 = ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "f16")
+
+        def q4_on(vulkan):
+            monkeypatch.setattr(
+                ri.LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda _binary = None: vulkan)
+            )
+            return ri._gguf_memory_breakdown(config, target, n_ctx = 131072, cache_type_kv = "q4_0")
+
+        assert f16.drafter_runtime_bytes > 0
+        # Mirrored only on Vulkan, where it was measured to help.
+        assert q4_on(False).drafter_runtime_bytes == f16.drafter_runtime_bytes
+        if managed:
+            assert q4_on(True).drafter_runtime_bytes < f16.drafter_runtime_bytes
+        else:
+            assert q4_on(True).drafter_runtime_bytes == f16.drafter_runtime_bytes
 
     def test_slots_are_clamped_on_a_build_without_kv_unified(self, basic, monkeypatch):
         """load_model drops to one slot there, before it sizes anything."""

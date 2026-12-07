@@ -39,6 +39,15 @@ def _log(message):
         print(f"Unsloth: reference offload: {message}", flush = True)
 
 
+def _request_exact_pinned():
+    # Exact-size pinned blocks on torch 2.14+ CUDA; a no-op if already on or unsupported.
+    try:
+        from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+        _maybe_enable_exact_pinned()
+    except Exception:
+        pass
+
+
 class HostResidentParameters:
     """Keeps ``module``'s parameters in (pinned) host memory; ``load`` puts a GPU copy in place."""
 
@@ -46,6 +55,7 @@ class HostResidentParameters:
         self.device = device
         self.entries = []
         self.nbytes = 0
+        _request_exact_pinned()
         for parameter in module.parameters():  # deduplicated: tied weights move once
             host = parameter.data.detach().to("cpu", copy = True)
             try:

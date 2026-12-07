@@ -636,6 +636,32 @@ def test_a_group_norm_decoder_frees_the_card_for_one_whole_map_tile(monkeypatch)
     assert torch.equal(out, untiled)
 
 
+def test_a_group_norm_batch_frees_the_card_where_each_row_would_alone(monkeypatch):
+    vae = _hunyuan_image()
+    z = torch.randn(2, 8, 96, 96, generator = torch.Generator().manual_seed(4))
+    with torch.no_grad():
+        untiled = torch.cat([vae.decode(z[i : i + 1]).sample for i in range(z.shape[0])])
+    assert vt.install(vae)
+    ratio = vt.compression_ratio(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 1e6)
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        out = 4 * 4 * zz.shape[0] * zz.shape[-2] * zz.shape[-1] * ratio * ratio / 2**20
+        return (1e6 if state["freed"] else 3000.0) - out, 1.0
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    # one row: 0.75 * (3000 - 144 + 13200) / 1.3 >= 96 * 96; the two-row allowance (288 MiB) falls under it
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 13200.0)
+    out = _decode_with(vae, z)
+    assert state["freed"] == 1
+    assert vae_tiles(vae) == (96, 96)
+    assert torch.equal(out, untiled)
+
+
 def test_free_first_only_where_tiles_would_split_group_norm_statistics(monkeypatch):
     """No GroupNorm, a whole map that already fits, and the kill switch all keep the card as it is."""
     q = _qwen_image_21()
