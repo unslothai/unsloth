@@ -145,7 +145,6 @@ def h3_amd_host(monkeypatch, tmp_path):
         monkeypatch.setattr(
             sd_cpp_engine.sys, "platform", "linux" if platform == "wsl" else platform
         )
-        # Linux ROCm ladder tests need the mirror-Vulkan preference off unless h3_mirror opts in.
         if platform in ("linux", "wsl") and not h3_mirror:
             monkeypatch.setenv("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "0")
         monkeypatch.setattr(
