@@ -380,6 +380,24 @@ def test_tools_off_offers_nothing_when_tool_calls_are_switched_off(monkeypatch):
     assert names == []
 
 
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_hosted_only_search_keeps_the_providers_search_on_an_archived_thread(
+    monkeypatch, provider
+):
+    monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: bool(thread_id))
+    _, sent = _proxy(
+        provider,
+        [{"role": "user", "content": "Search the news."}],
+        thread_id = THREAD,
+        enable_tools = True,
+        enabled_tools = ["web_search"],
+    )
+    tools = sent.get("tools") or []
+
+    assert any(tool.get("type", "").startswith("web_search") for tool in tools)
+    assert not any(tool.get("name") == "search_conversation" for tool in tools)
+
+
 class _RecallingProvider(_Handler):
     """Calls search_conversation when offered, then repeats what it returned."""
 
