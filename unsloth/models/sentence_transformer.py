@@ -270,6 +270,44 @@ def _install_fsdp2_collective_st_save(SentenceTransformer):
     SentenceTransformer.save = save
 
 
+def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs):
+    """The padding side the tokenizer was saved with (else its class default), as stock sentence-transformers loads it.
+
+    The tokenizer's own source comes first: with `tokenizer_name`, or an adapter falling back to the base tokenizer, it is not `model_name`."""
+    from transformers.models.auto.tokenization_auto import get_tokenizer_config
+
+    sources = []
+    source = getattr(text_tokenizer, "name_or_path", None)
+    if isinstance(source, (str, os.PathLike)) and str(source) and str(source) != str(model_name):
+        sources.append((str(source), ""))
+    sources.append((model_name, subfolder))
+    for name, folder in sources:
+        try:
+            side = get_tokenizer_config(name, subfolder = folder, **hub_kwargs).get("padding_side")
+        except Exception as exception:
+            logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
+            continue
+        if side in ("left", "right"):
+            return side
+    return getattr(type(text_tokenizer), "padding_side", None)
+
+
+def _stamp_saved_padding_side(save_directory, tokenizer):
+    # The merged writer saves tokenizers left padded for generation; an encoder must reload on the side it ran with.
+    side = getattr(getattr(tokenizer, "tokenizer", tokenizer), "padding_side", None)
+    path = os.path.join(save_directory, "tokenizer_config.json")
+    if side not in ("left", "right") or not os.path.isfile(path):
+        return
+    with open(path, encoding = "utf-8") as file:
+        config = json.load(file)
+    if config.get("padding_side") == side:
+        return
+    config["padding_side"] = side
+    with open(path, "w", encoding = "utf-8") as file:
+        json.dump(config, file, indent = 2, ensure_ascii = False)
+        file.write("\n")
+
+
 def _ensure_sentence_attention_masks(model):
     """Match Gemma3's advertised backend to its patched SDPA implementation."""
     config = getattr(model, "config", None)
@@ -1490,19 +1528,14 @@ class FastSentenceTransformer(FastModel):
         # FastModel left-pads for generation, but CLS / weightedmean pooling and absolute positions need
         # the checkpoint's own side, which is what stock sentence-transformers loads.
         text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
-        padding_side = getattr(type(text_tokenizer), "padding_side", None)
-        try:
-            from transformers.models.auto.tokenization_auto import get_tokenizer_config
-            saved_config = get_tokenizer_config(
-                model_name,
-                cache_dir = cache_dir,
-                token = token,
-                revision = revision,
-                subfolder = module_subfolder,
-            )
-            padding_side = saved_config.get("padding_side") or padding_side
-        except Exception as exception:
-            logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
+        padding_side = _checkpoint_padding_side(
+            text_tokenizer,
+            model_name,
+            module_subfolder,
+            cache_dir = cache_dir,
+            token = token,
+            revision = revision,
+        )
         if padding_side in ("left", "right"):
             text_tokenizer.padding_side = padding_side
 
@@ -3209,6 +3242,8 @@ class FastSentenceTransformer(FastModel):
                 self[0].auto_model.save_pretrained_merged(
                     save_directory, tokenizer = tokenizer, **kwargs
                 )
+            if tokenizer is not None:
+                _stamp_saved_padding_side(save_directory, tokenizer)
 
             try:
                 FastSentenceTransformer._add_unsloth_branding(save_directory)

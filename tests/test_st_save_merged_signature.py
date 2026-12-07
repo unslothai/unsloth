@@ -104,7 +104,7 @@ def _extract_helper(name):
     src = ST_PY.read_text(encoding = "utf-8")
     node = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name]
     assert node, f"{name} not found in sentence_transformer.py"
-    ns = {}
+    ns = {"os": __import__("os"), "json": __import__("json")}
     exec(ast.get_source_segment(src, node[0]), ns)
     return ns[name]
 
@@ -157,6 +157,7 @@ def _extract(i):
         "os": __import__("os"),
         "print": lambda *a, **k: None,
         "_normalize_save_method": _normalize_save_method,
+        "_stamp_saved_padding_side": _extract_helper("_stamp_saved_padding_side"),
         "_copy_sentence_encoder_for_merge": lambda model, dtype: _Merged(),
         "copy": __import__("copy"),
         "torch": torch,

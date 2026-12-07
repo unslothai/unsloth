@@ -53,13 +53,17 @@ def _stock(folder, pooling, save):
     return stock
 
 
-def _fast(folder, pooling_mode = "mean"):
+def _fast(
+    folder,
+    pooling_mode = "mean",
+    tokenizer_folder = None,
+):
     from sentence_transformers import SentenceTransformer
     from transformers import AutoTokenizer, BertModel
 
     # What FastModel.from_pretrained returns: the tokenizer is left padded for generation.
     model = BertModel.from_pretrained(folder).eval()
-    tokenizer = AutoTokenizer.from_pretrained(folder, padding_side = "left")
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_folder or folder, padding_side = "left")
     modules, _ = FastSentenceTransformer._load_modules(
         str(folder), None, model, tokenizer, None, pooling_mode
     )
@@ -96,3 +100,36 @@ def test_a_left_padded_checkpoint_stays_left(tmp_path):
     stock = _stock(folder, "lasttoken", save = True)
 
     _assert_matches(_fast(folder), stock, "left")
+
+
+def test_the_tokenizer_source_wins_over_the_weights_folder(tmp_path):
+    from transformers import AutoTokenizer
+
+    folder = _bert_folder(tmp_path)
+    _stock(folder, "cls", save = True)
+    tokenizer_folder = tmp_path / "tokenizer"
+    AutoTokenizer.from_pretrained(folder, padding_side = "left").save_pretrained(tokenizer_folder)
+
+    fast = _fast(folder, tokenizer_folder = tokenizer_folder)
+    assert fast.tokenizer.padding_side == "left"
+
+
+@pytest.mark.parametrize("merged_writer", [False, True])
+def test_saving_keeps_the_restored_padding_side(tmp_path, merged_writer):
+    from transformers import AutoTokenizer
+    from unsloth.models.sentence_transformer import _stamp_saved_padding_side
+    from unsloth.save import _left_padding_side
+
+    folder = _bert_folder(tmp_path)
+    _stock(folder, "cls", save = True)
+    tokenizer = _fast(folder).tokenizer
+    export = tmp_path / "export"
+    if merged_writer:
+        # What the FastModel route's save_pretrained_merged does: the shared merged writer, then the stamp.
+        with _left_padding_side(tokenizer):
+            tokenizer.save_pretrained(export)
+        assert AutoTokenizer.from_pretrained(export).padding_side == "left"
+        _stamp_saved_padding_side(str(export), tokenizer)
+    else:
+        tokenizer.save_pretrained(export)
+    assert AutoTokenizer.from_pretrained(export).padding_side == "right"
