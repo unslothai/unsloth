@@ -5059,8 +5059,12 @@ def _kv_step_pick(
     spills_at: Optional[Callable[[Optional[str]], bool]] = None,
     resident_floor: int = 0,
     f16_enough: int = 0,
+    spill_mib_at: Optional[Callable[[Optional[str]], Optional[float]]] = None,
 ) -> tuple[Optional[str], list[tuple[str, int]]]:
-    """First type (None = f16, then ``types``) reaching ``target_ctx``, else most; a spill yields to a resident one."""
+    """First type (None = f16, then ``types``) reaching ``target_ctx``, else most; a spill yields to a resident one.
+
+    With ``spill_mib_at``, a spill with no resident type yields to one holding the same context with less spilled.
+    """
     order = (None, *types)
     planned: dict[Optional[str], int] = {}
     reaches: list[tuple[str, int]] = []
@@ -5088,6 +5092,14 @@ def _kv_step_pick(
     for kv_type in order[order.index(picked) + 1 :]:
         if ctx_at(kv_type) >= need and not spills_at(kv_type):
             return kv_type, reaches
+    base_spill = spill_mib_at(picked) if spill_mib_at is not None else None
+    if base_spill is not None:
+        for kv_type in order[order.index(picked) + 1 :]:
+            if ctx_at(kv_type) < planned[picked]:
+                continue
+            spill = spill_mib_at(kv_type)
+            if spill is not None and spill < base_spill:
+                return kv_type, reaches
     return picked, reaches
 
 
@@ -29850,6 +29862,8 @@ class LlamaCppBackend:
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
                 _walk_floor_spill_mib: Optional[float] = None
+                # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
+                _dense_spill_kv_stepped = False
                 _shared_gpus = frozenset()
                 _integrated_gpus = frozenset()
                 # The discrete-first tier; accounting keeps _integrated_gpus.
@@ -32541,6 +32555,15 @@ class LlamaCppBackend:
                             )
 
                             _kv_step_spilled: dict[Optional[str], bool] = {}
+                            _kv_step_spill_mib: dict[Optional[str], Optional[float]] = {}
+                            # Dense hybrid + NextN: a smaller KV that spills fewer layers lets the MTP head pay.
+                            _kv_step_dense_mtp = bool(
+                                not explicit_ctx
+                                and self._nextn_predict_layers
+                                and self.n_moe_layers <= 0
+                                and self._ssm_inner_size is not None
+                                and self._full_attention_interval is not None
+                            )
 
                             def _small_floor_spill() -> bool:
                                 return _floor_spill_is_small(_walk_floor_spill_mib)
@@ -32564,6 +32587,9 @@ class LlamaCppBackend:
                                     _auto_walk(quiet = True)
                                     _kv_step_spilled[kv_type] = (
                                         bool(use_fit) and not _small_floor_spill()
+                                    )
+                                    _kv_step_spill_mib[kv_type] = (
+                                        _walk_floor_spill_mib if use_fit else 0.0
                                     )
                                     return effective_ctx
                                 finally:
@@ -32608,7 +32634,26 @@ class LlamaCppBackend:
                                     and not _kv_step_cuda_q8
                                     else 0
                                 ),
+                                spill_mib_at = (
+                                    (lambda _t: _kv_step_spill_mib.get(_t))
+                                    if _kv_step_dense_mtp
+                                    else None
+                                ),
                             )
+                            _kv_step_reach_by = {
+                                (None if _n == "f16" else _n): _c for _n, _c in _kv_step_reaches
+                            }
+                            _kv_step_less_spill = bool(
+                                _kv_step_dense_mtp
+                                and _kv_step_chosen is not None
+                                and _kv_step_spilled.get(None)
+                                and _kv_step_spilled.get(_kv_step_chosen)
+                                and _kv_step_reach_by.get(_kv_step_chosen, 0)
+                                >= _kv_step_reach_by.get(None, 0)
+                                and (_kv_step_spill_mib.get(_kv_step_chosen) or 0)
+                                < (_kv_step_spill_mib.get(None) or 0)
+                            )
+                            _dense_spill_kv_stepped = _kv_step_less_spill
                             if (
                                 _kv_step_cuda_q8
                                 and _kv_step_chosen is not None
@@ -32646,6 +32691,11 @@ class LlamaCppBackend:
                                         "(nearly) on the GPU, where f16 spills them to host RAM"
                                         if _kv_step_spilled.get(None)
                                         and not _kv_step_spilled.get(_kv_step_chosen, True)
+                                        else f"; {_kv_step_chosen} spills "
+                                        f"{((_kv_step_spill_mib.get(None) or 0) - (_kv_step_spill_mib.get(_kv_step_chosen) or 0)) / 1024:.1f}"
+                                        " GB less of the layers to host RAM than f16, so the "
+                                        "embedded MTP head stays on"
+                                        if _kv_step_less_spill
                                         else ""
                                         if _kv_step_reaches[-1][1] >= _kv_step_target
                                         else f"; none reaches it, so {_kv_step_chosen} keeps the "
@@ -36883,7 +36933,9 @@ class LlamaCppBackend:
                             <= _SMALL_SPILL_MTP_FRAC * model_size
                         )
                     ),
-                    embedded_mtp_spill_keeps = self._moe_cache_on_any_spill(model_path)
+                    embedded_mtp_spill_keeps = (
+                        self._moe_cache_on_any_spill(model_path) or _dense_spill_kv_stepped
+                    )
                     and not _spill_mtp_stands_down,
                     draft_device = _draft_device,
                 )
@@ -41721,12 +41773,13 @@ class LlamaCppBackend:
             and not drafter_no_vram
         ):
             # Qwen4 spills routed experts only, so its rollback state stays small and one drafted token
-            # still pays; deeper drafts lose to the extra expert reads on the host.
+            # still pays; deeper drafts lose to the extra expert reads on the host. A dense hybrid
+            # whose KV stepped to spill fewer layers drafts at the same depth (deeper lost decode at 12 GB).
             spill_draft_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
             logger.info(
-                "Auto: keeping embedded MTP at --spec-draft-n-max %d while the routed experts "
-                "spill to host RAM.",
+                "Auto: keeping embedded MTP at --spec-draft-n-max %d while %s spill to host RAM.",
                 _resolved_draft_n_max(),
+                "the routed experts" if self.n_moe_layers > 0 else "some layers",
             )
             _emit_mtp(chain_ngram = False)
             return flags
