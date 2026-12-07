@@ -622,3 +622,42 @@ def test_the_scheduler_claims_the_due_start_for_its_account(monkeypatch):
     assert claimed[0].account_id == OWNER.account_id
     assert claimed[1]["id"] == schedule["id"]
     assert scheduler._due is None
+
+
+def test_admission_rewrites_do_not_reach_the_saved_request(client, monkeypatch):
+    async def admit(request, current_subject, via_api_key):
+        request.resume_from_checkpoint = "/runs/a/checkpoint-50"
+        return SimpleNamespace(training_kwargs = {}, hf_token = None, resume_run = None)
+
+    monkeypatch.setattr(training_routes, "_admit_training_request", admit)
+    response = client.post(
+        "/api/train/schedules",
+        json = {
+            "start_at": "2099-01-01T09:00",
+            "timezone": "UTC",
+            "request": make_request(resume_from_checkpoint = "/runs/a").model_dump(mode = "json"),
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert db.get_payload(response.json()["id"])["resume_from_checkpoint"] == "/runs/a"
+
+
+def test_settlements_owed_to_a_retired_account_are_dropped(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_SETTLE_RETRY_SECONDS", 0.0)
+    monkeypatch.setattr(scheduler_module, "account_is_active", lambda account: False)
+
+    def retired(*args, **kwargs):
+        raise RuntimeError("account has been deleted")
+
+    monkeypatch.setattr(db, "finish_claim", retired)
+    scheduler = TrainingScheduleScheduler(SimpleNamespace())
+    asyncio.run(scheduler._settle(OWNER, "gone", db.STARTED))
+    assert not scheduler._pending_settlements
+
+    scheduler._pending_settlements["queued"] = (OWNER, db.STARTED, None, None)
+    asyncio.run(scheduler._retry_settlements())
+    assert not scheduler._pending_settlements
+
+    scheduler._pending_settlements["queued"] = (OWNER, db.STARTED, None, None)
+    scheduler_module.retire_account_training_schedules(OWNER)
+    assert not scheduler._pending_settlements

@@ -21,7 +21,6 @@ import {
   timeChoices,
 } from "@/lib/schedule-time";
 import type { ReactElement } from "react";
-import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 export function ScheduleStartControl({
@@ -43,7 +42,7 @@ export function ScheduleStartControl({
       })),
     );
 
-  const [now] = useState(() => new Date());
+  const now = new Date();
   const valid = trainingScheduleDraftValid(date, time, now);
 
   return (

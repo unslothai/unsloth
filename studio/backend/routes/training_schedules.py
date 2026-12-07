@@ -91,7 +91,8 @@ async def create_training_schedule(
     try:
         # Admission runs now so an untrainable config is refused at schedule time; the preview stays up.
         await _prepare_training_request(start, via_api_key, stop_token_preview = False)
-        await _admit_training_request(start, current_subject, via_api_key)
+        # Admission rewrites fields (resume dir -> checkpoint); the fire-time start re-admits the original.
+        await _admit_training_request(start.model_copy(deep = True), current_subject, via_api_key)
     except HTTPException:
         raise
     except ValueError as exc:

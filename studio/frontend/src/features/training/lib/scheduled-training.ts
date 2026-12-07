@@ -18,13 +18,13 @@ export function latestTrainingScheduleProblem(
   schedules: readonly TrainingSchedule[],
   dismissedId: string | null,
 ): TrainingSchedule | null {
-  return (
-    schedules.find(
-      (schedule) =>
-        (schedule.status === "failed" || schedule.status === "missed") &&
-        schedule.id !== dismissedId,
-    ) ?? null
-  );
+  // Only the newest finished row: an older failure stays hidden once a later run settled.
+  const latest = schedules.find((schedule) => !isTrainingScheduleActive(schedule));
+  return latest &&
+    (latest.status === "failed" || latest.status === "missed") &&
+    latest.id !== dismissedId
+    ? latest
+    : null;
 }
 
 export function trainingScheduleDraftValid(

@@ -100,7 +100,10 @@ test("the waiting start and the newest problem are picked from the list", () => 
   assert.equal(activeTrainingSchedule([started, cancelled]), null);
 
   assert.equal(latestTrainingScheduleProblem([failed, missed], null), failed);
-  assert.equal(latestTrainingScheduleProblem([failed, missed], "failed"), missed);
+  // Dismissing the newest problem clears the card: an older one must not take its place.
+  assert.equal(latestTrainingScheduleProblem([failed, missed], "failed"), null);
+  assert.equal(latestTrainingScheduleProblem([started, failed], null), null);
+  assert.equal(latestTrainingScheduleProblem([pending, missed], null), missed);
   assert.equal(latestTrainingScheduleProblem([started, cancelled], null), null);
   assert.equal(latestTrainingScheduleProblem([failed], "failed"), null);
 });

@@ -35,8 +35,9 @@ _schedulers: "weakref.WeakSet[TrainingScheduleScheduler]" = weakref.WeakSet()
 
 
 def retire_account_training_schedules(account: AccountContext) -> None:
-    # job_accounts() already drops a retired account; the wake just re-polls.
+    # job_accounts() already drops a retired account; its studio.db refuses writes, so drop owed settlements.
     for scheduler in list(_schedulers):
+        scheduler.forget_account(account.account_id)
         scheduler.wake()
 
 
@@ -263,6 +264,11 @@ class TrainingScheduleScheduler:
             error = error,
         )
 
+    def forget_account(self, account_id: str) -> None:
+        for schedule_id, settlement in list(self._pending_settlements.items()):
+            if settlement[0].account_id == account_id:
+                self._pending_settlements.pop(schedule_id, None)
+
     async def _retry_settlements(self) -> None:
         for schedule_id, settlement in list(self._pending_settlements.items()):
             if self._stopping:
@@ -272,6 +278,8 @@ class TrainingScheduleScheduler:
                 await self._write_settlement(account, schedule_id, status, job_id, error)
             except Exception:
                 logger.exception("training_schedules.finish_retry_failed", schedule = schedule_id)
+                if await _account_inactive(account):
+                    self._pending_settlements.pop(schedule_id, None)
             else:
                 self._pending_settlements.pop(schedule_id, None)
 
@@ -292,6 +300,8 @@ class TrainingScheduleScheduler:
                 return
             except Exception:
                 logger.exception("training_schedules.finish_failed", schedule = schedule_id)
+            if await _account_inactive(account):
+                return
             if attempt + 1 < _SETTLE_ATTEMPTS:
                 await asyncio.sleep(_SETTLE_RETRY_SECONDS)
         self._pending_settlements[schedule_id] = settlement

@@ -113,7 +113,7 @@ export const useScheduledTrainingStore = create<ScheduledTrainingState>()(
       set((state) => {
         if (!enabled) return { draftEnabled: false };
         const now = new Date();
-        const stale = `${state.draftDate}T${state.draftTime}` < localMinuteKey(now);
+        const stale = `${state.draftDate}T${state.draftTime}` <= localMinuteKey(now);
         const next = stale ? nextQuarterHour(now) : null;
         return {
           draftEnabled: true,
