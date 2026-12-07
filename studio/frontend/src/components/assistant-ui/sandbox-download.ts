@@ -1,11 +1,18 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+﻿// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
 import { apiUrl } from "@/lib/api-base";
-import { downloadShortLivedUrl } from "@/lib/native-files";
+import { downloadFile, downloadShortLivedUrl, isDownloadCancelled } from "@/lib/native-files";
 
 import { sandboxFilePath, sandboxRoutePrefix } from "./sandbox-files";
+
+function isDesktopSandboxDownloadFailure(error: unknown): boolean {
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error && /status\s+\d+|failed to fetch|network/i.test(error.message))
+  );
+}
 
 // Stream directly to disk: artifacts can be gigabytes.
 export async function saveSandboxFile(
@@ -14,16 +21,28 @@ export async function saveSandboxFile(
   saveAs = name,
 ): Promise<void> {
   const path = sandboxFilePath(sessionId, name);
-  await downloadShortLivedUrl(saveAs, async () => {
-    const query = new URLSearchParams({ session_id: sessionId, filename: name });
-    const response = await authFetch(apiUrl(`/api/inference/sandbox-download-link?${query}`), {
-      method: "POST",
+  try {
+    await downloadShortLivedUrl(saveAs, async () => {
+      const query = new URLSearchParams({ session_id: sessionId, filename: name });
+      const response = await authFetch(apiUrl(`/api/inference/sandbox-download-link?${query}`), {
+        method: "POST",
+      });
+      if (!response.ok) throw new Error(`Download refused (${response.status})`);
+      const { token } = (await response.json()) as { token: string };
+      const separator = path.includes("?") ? "&" : "?";
+      return apiUrl(`${path}${separator}download_token=${encodeURIComponent(token)}`);
     });
-    if (!response.ok) throw new Error(`Download refused (${response.status})`);
-    const { token } = (await response.json()) as { token: string };
-    const separator = path.includes("?") ? "&" : "?";
-    return apiUrl(`${path}${separator}download_token=${encodeURIComponent(token)}`);
-  });
+    return;
+  } catch (error) {
+    if (isDownloadCancelled(error) || !isDesktopSandboxDownloadFailure(error)) {
+      throw error;
+    }
+  }
+
+  const response = await authFetch(apiUrl(path));
+  if (!response.ok) throw new Error(`Download failed (${response.status})`);
+  const blob = await response.blob();
+  await downloadFile(blob, saveAs, blob.type || undefined);
 }
 
 /** Relative names in this chat's folder; [] when nothing has been written yet. */
@@ -39,3 +58,4 @@ export async function listSandboxFiles(sessionId: string): Promise<string[]> {
       (name): name is string => typeof name === "string" && name.length > 0,
     );
 }
+
