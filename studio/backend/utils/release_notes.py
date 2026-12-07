@@ -68,14 +68,14 @@ _INTERRUPTS = re.compile(
 # A definition is a block of its own but may not interrupt a paragraph.
 _LINK_DEFINITION = re.compile(r"^ {0,3}\[(?:[^\[\]\\]|\\.)+\]:")
 # Blocks that are not paragraph text, so a following underline is not setext.
-_PARAGRAPH_TEXT = re.compile(r"^ {0,3}(?![-*+>]([ \t]|$)|\d{1,9}[.)]([ \t]|$))\S")
+_PARAGRAPH_TEXT = re.compile(r"^ {0,3}(?![-*+>]([ \t]|$)|[0-9]{1,9}[.)]([ \t]|$))\S")
 # A line of = or - under a paragraph line makes that line a heading.
 _SETEXT_UNDERLINE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 # A quoted paragraph continues on unmarked lines, which belong to the quote.
 _BLOCK_QUOTE = re.compile(r"^ {0,3}>")
 _QUOTE_MARKER = re.compile(r"^ {0,3}>[ \t]?")
 # A heading at an item's content column belongs to that item. The marker needs whitespace after it, so `2.0` is a version, not an item.
-_LIST_ITEM = re.compile(r"^[ \t]*(?P<marker>[-*+]|\d{1,9}[.)])(?P<space>[ \t]+|$)")
+_LIST_ITEM = re.compile(r"^[ \t]*(?P<marker>[-*+]|[0-9]{1,9}[.)])(?P<space>[ \t]+|$)")
 _THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
 # Past this the content after a marker is indented code, so the item's content starts one column past the marker instead.
 _MAX_ITEM_PADDING = 4

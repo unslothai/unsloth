@@ -1567,6 +1567,8 @@ _PARITY_LIST_LINES = [
     "- item",
     "    - code",
     "\t- tab",
+    "\u0661. x",
+    "- \u0661. x",
 ]
 
 
