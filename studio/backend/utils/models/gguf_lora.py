@@ -272,5 +272,6 @@ def missing_base_refusal(base_name: Optional[str]) -> str:
         )
     return (
         "This GGUF is a LoRA adapter and needs a matching base model. "
-        "Select a full model GGUF for chat, or use this adapter with its base model."
+        "Select a full model GGUF for chat, or load its base model GGUF and attach this "
+        "adapter under LoRA Adapter in that model's settings."
     )

@@ -786,7 +786,12 @@ export const InventoryRow = memo(function InventoryRow({
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
         pin={pinMenu}
         cachePath={
-          isDataset || !deletableRepoId ? undefined : { repoId: deletableRepoId }
+          isDataset || !deletableRepoId
+            ? undefined
+            : {
+                repoId: deletableRepoId,
+                path: row.kind === "cache" ? row.cachePath : undefined,
+              }
         }
         del={deletableRepoId ? {
           title: isDataset ? "Delete cached dataset?" : "Delete cached model?",

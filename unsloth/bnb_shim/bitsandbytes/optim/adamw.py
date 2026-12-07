@@ -2,8 +2,9 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 """bitsandbytes AdamW (plain, 8-bit, 32-bit, paged) for Unsloth's bitsandbytes stand-in: Adam
-with weight_decay defaulting to 1e-2 (bitsandbytes applies weight decay decoupled, after the Adam
-step, for Adam and AdamW alike). transformers' optim="adamw_8bit" / "adamw_bnb_8bit" /
+with weight_decay defaulting to 1e-2 (bitsandbytes applies weight decay decoupled, to the weight before
+the Adam step as torch.optim.AdamW, for Adam and AdamW alike; bitsandbytes <= 0.50 decayed after the step,
+which UNSLOTH_BNB_DECAY_AFTER_STEP=1 keeps). transformers' optim="adamw_8bit" / "adamw_bnb_8bit" /
 "paged_adamw_8bit" build AdamW with optim_bits=8 (is_paged for the paged one)."""
 
 from .adam import _AdamBase

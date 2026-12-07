@@ -763,6 +763,36 @@ def test_eager_route_equals_the_stock_eager_maths(eager_cr, monkeypatch, bias, g
     assert torch.equal(m._forward_cuda_eager(x), stock)
 
 
+@pytest.mark.parametrize("bias", [True, False])
+def test_eager_route_chunks_write_one_output_without_a_cat(eager_cr, monkeypatch, bias):
+    import torch
+
+    from core.inference import diffusion_native_quant as nq
+
+    cr = eager_cr
+    m = _linear(bias = bias)
+    x = _x(240).reshape(4, 60, 512)  # 8 chunks
+    cr._STATE["gemm"] = {None: False}  # the cuBLAS _int_mm branch, the one that chunks
+    whole = m._forward_cuda_eager(x)
+    stock = m._forward_int_mm(m._rotate(x))
+    seen = []
+    real = m._int_mm_from_q
+    monkeypatch.setattr(
+        m, "_int_mm_from_q", lambda q, s, d: seen.append(q.shape[0]) or real(q, s, d)
+    )
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", 512 * 17 * 2)
+    cat = torch.cat
+    cats = []
+    monkeypatch.setattr(torch, "cat", lambda *a, **k: cats.append(1) or cat(*a, **k))
+    got = m._forward_cuda_eager(x)
+    assert len(seen) > 1 and sum(seen) == 240
+    assert not cats
+    assert got.dtype == x.dtype and got.shape == (4, 60, 96)
+    assert torch.equal(got, whole) and torch.equal(got, stock)
+    monkeypatch.setenv(nq.NATIVE_INT8_OUT_BUFFER_ENV, "0")
+    assert torch.equal(m._forward_cuda_eager(x), whole) and cats
+
+
 def test_eager_gate(eager_cr, monkeypatch):
     import torch
 
@@ -973,3 +1003,41 @@ def test_uncompiled_forward_takes_the_eager_route_ahead_of_the_compiled_rows(eag
     monkeypatch.setattr(type(m), "_cuda_eager_on", lambda self, x: True)
     stock = m._forward_int_mm(m._rotate(x))
     assert torch.equal(m(x), stock) and not fused
+
+
+def test_eager_route_ready_needs_both_kernels_and_the_switch(eager_cr, monkeypatch):
+    import torch
+
+    cr = eager_cr
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(cr, "_capturing", lambda index: False)
+    probed = {"rotq": True}
+
+    def fake_prepare(device = None):
+        if probed["rotq"]:
+            cr._STATE["tiles"][device.index] = ((64, 256, 4, 2), ())
+        return probed["rotq"]
+
+    monkeypatch.setattr(cr, "prepare", fake_prepare)
+    monkeypatch.setitem(cr._STATE, "gemm_op", object())
+    cr._STATE["tiles"], cr._STATE["gemm"] = {}, {0: True}
+    assert cr.eager_route_ready(0)
+    for env in ("UNSLOTH_NATIVE_INT8_GEMM", "UNSLOTH_NATIVE_INT8_ROTQ"):
+        monkeypatch.setenv(
+            env, "0"
+        )  # cached verdicts stay True; the switch set afterwards still wins
+        assert not cr.eager_route_ready(0)
+        monkeypatch.delenv(env)
+    assert cr.eager_route_ready(0)
+    cr._STATE["gemm"] = {0: False}  # rotation + quant only: AUTO keeps bf16
+    assert not cr.eager_route_ready(0)
+    cr._STATE["gemm"] = {0: True}
+    probed["rotq"] = False
+    cr._STATE["tiles"] = {}
+    assert not cr.eager_route_ready(0)
+    probed["rotq"] = True
+    monkeypatch.setenv("UNSLOTH_NATIVE_INT8_EAGER", "0")
+    assert not cr.eager_route_ready(0)
+    monkeypatch.delenv("UNSLOTH_NATIVE_INT8_EAGER")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert not cr.eager_route_ready(0)

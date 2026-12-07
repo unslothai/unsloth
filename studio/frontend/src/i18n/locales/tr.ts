@@ -131,6 +131,10 @@ export const tr = {
     removeFromMessage: "Mesajdan kaldır",
   },
   browser: {
+    lanGrant: {
+      title: "Bu özel ağ sitesine izin verilsin mi?",
+      description: "Tarayıcı kullanımı bu sekmede {origin} adresini okuyabilir ve onunla etkileşime girebilir. Siteden ayrıldığınızda veya sekmeyi kapattığınızda erişim sona erer.",
+    },
     drafts: {
       title: "Metin girilmiş bir sayfa bellekten kaldırılsın mı?",
       description:
@@ -1538,7 +1542,7 @@ export const tr = {
       personalization: "Kişiselleştirme",
       voice: "Ses",
       connections: "Bağlantılar",
-      data: "Veriler",
+      data: "Veriler ve Arşiv",
       knowledge: "Bilgi",
       apiKeys: "API",
       remoteLan: "Uzak ve LAN",
@@ -3055,6 +3059,14 @@ export const tr = {
         autoOpenDescription: "API trafiği geldiğinde küçük bir panel açar.",
         cpu: "CPU",
         ram: "RAM",
+        swap: "Swap",
+        cpuHint: "Tüm çekirdeklerdeki işlemci yükü.",
+        ramHint: "Toplam içinden kullanılan sistem belleği.",
+        swapHint: "RAM yetmediği için diske taşınan bellek. Yoğun kullanım modelleri yavaşlatır.",
+        vramHint: "Toplam içinden kullanılan GPU belleği.",
+        gpuLoadHint: "GPU'nun ne kadar meşgul olduğu.",
+        temperatureHint: "GPU sıcaklığı. Fazla ısınan kart yavaşlar.",
+        powerHint: "GPU'nun sınırına göre çektiği güç.",
         disk: "Disk",
         modelsDisk: "Model diski",
         vram: "VRAM",
@@ -3780,6 +3792,16 @@ export const tr = {
       sourceUpdated: "{source} kaynağından {count} yeni mesaj eklendi.",
       sourceUpToDate: "{source} sohbetleri zaten güncel.",
       importedSourcePartial: "Bazı {source} sohbetleri içe aktarılamadı.",
+      importFromUnsloth: "Başka bir Unsloth kurulumundan içe aktar",
+      importFromUnslothDescription:
+        "Daha eski bir kurulum veya başka bir bilgisayardan alınmış bir kopya gibi başka bir Unsloth kurulumundaki sohbetleri ve projeleri birleştirin.",
+      importFromUnslothDialogDescription:
+        "Sohbetler ve projeler sizinkilerin yanına kopyalanır. Aynı klasörü yeniden içe aktarmak yalnızca yeni olanları ekler.",
+      importFromUnslothFolder: "Unsloth klasörü",
+      importFromUnslothFolderHint:
+        "studio.db dosyasını içeren klasör; genellikle diğer kurulumun ana klasöründeki .unsloth/studio.",
+      importFromUnslothFound: "Bu bilgisayarda bulundu",
+      importFromUnslothChatCount: "{count} sohbet",
       clearHistory: "Sohbet geçmişini temizle",
       clearHistoryDescription: "Sohbet geçmişini bu cihazdan silin.",
       clearAction: "Temizle",
@@ -3898,7 +3920,7 @@ export const tr = {
           "Arşivlenmiş {count} sohbet ve mesajları kalıcı olarak silinecek. Bu işlem geri alınamaz.",
         deleting: "Siliniyor...",
       },
-      title: "Veriler",
+      title: "Veriler ve Arşiv",
       backToData: "Verilere dön",
       exportFailed: "Sohbetler dışa aktarılamadı",
       description:
@@ -4554,6 +4576,7 @@ export const tr = {
       advancedSettings: "Gelişmiş ayarlar",
       defaultAdvancedSettings: "Varsayılanlar",
       nonDefaultAdvancedSettings: "{count} varsayılan dışı",
+      ggufQuant: "GGUF niceleme",
     },
     datasetPicker: {
       noun: "veri kümesi",
@@ -4900,6 +4923,8 @@ export const tr = {
       drafterDraftSteps: "Taslak tokenları",
       maxSteps: "Maksimum Adım",
       epochs: "Epoch",
+      modelDefaultsReplacedEdits:
+        "{model} için önerilen ayarlar uygulandı. Değiştirilen: {fields}.",
       useMaxSteps: "Maksimum Adım kullan",
       useEpochs: "Epoch kullan",
       stepGuidancePass: "Yaklaşık {steps} adım, {batch} etkin batch ile {rows} satırınız üzerinden bir geçiştir.",
@@ -4968,6 +4993,7 @@ export const tr = {
         ademamix8bit: "AdEMAMix 8-bit",
         pagedAdemamix8bit: "Paged AdEMAMix 8-bit",
         muon: "Muon",
+        muon8bit: "Muon 8-bit",
       },
       lrSchedulerOptions: {
         linear: "Doğrusal",
@@ -5006,6 +5032,20 @@ export const tr = {
         "Kod çözücü katmanlarını sistem RAM'inde tutar ve her birini çalışmadan hemen önce GPU'ya aktarır; böylece VRAM'inizden büyük bir model LoRA ile eğitilebilir. Otomatik seçeneği sığacak kadar az katman boşaltır; bir sayı girilirse tam olarak o kadar katman boşaltılır. Gradyan kontrol noktası oluşturmayı gerektirir.",
       offloadOff: "Kapalı",
       offloadAuto: "Otomatik",
+      ggufInt8Base: "GGUF int8 tabanı",
+      ggufInt8BaseTooltip: "GGUF dosyasında LoRA: dondurulmuş taban ağırlıkları daha hızlı eğitim için int8 olarak çalışır. Tek GPU'da GGUF ağırlıkları eğitim sırasında sistem RAM'ine taşınır, böylece GPU onların yerine ağırlık başına yaklaşık 1 bayt tutar; birden fazla GPU'da ya da boş RAM yetersizse ağırlık başına yaklaşık 1 bayt ek VRAM kullanır. Otomatik, daha hızlı ölçüldüğü ve kopyanın boş VRAM'e sığdığı yerde açar.",
+      ggufInt8On: "Açık",
+      loraBasePrecision: "LoRA taban hassasiyeti",
+      loraBasePrecisionTooltip: "16 bit model yüklenirken dondurulmuş taban ağırlıklarını 4 bit QLoRA yerine nicemler. FP8 LoRA 16 bit tabanı korur ve matris çarpımlarını FP8 ile yapar (NVIDIA L4 / RTX 40 veya daha yeni). FP8 ve FP8 block ağırlıkları FP8 olarak saklar (H100 veya daha yeni). NVFP4 ve MXFP4 onları 4 bitte saklar. Yalnızca LoRA; QAT'yi kapatır.",
+      qatScheme: "QAT",
+      qatSchemeTooltip: "Nicemleme farkındalıklı eğitim: modelin bu biçimde dışa aktarıldığında doğru kalması için eğitim sırasında bu nicemlenmiş biçimi taklit eder. 16 bit taban üzerinde eğitir, bu yüzden QLoRA'dan fazla VRAM kullanır.",
+      fullFinetuningPrecision: "Tam ince ayar hassasiyeti",
+      fullFinetuningPrecisionTooltip: "Yalnızca tam ince ayar. INT8, doğrusal katmanların matris çarpımlarının çoğunu 16 bit yerine INT8 ile çalıştırır; ağırlıklar, optimize edici ve kaydedilen model 16 bit kalır, bellek kullanımı değişmez. RTX 3090 ve RTX 5090'da adım başına yaklaşık 1,3x daha hızlı ölçüldü, değerlendirme kaybı yaklaşık %0,2 içinde; diğer GPU'lar henüz ölçülmedi. En çok RTX 30 gibi FP8 olmayan GPU'larda işe yarar. Yalnızca NVIDIA; QAT'yi kapatır.",
+      precisionDefault: "Varsayılan",
+      offloadOptimizerState: "Optimizer durumunu boşalt",
+      offloadOptimizerStateTooltip: "Optimizer durumunu sistem RAM'inde tutar ve her adımda GPU'ya aktarır. Optimizer'ın VRAM'inin çoğunu boşaltır; en çok tam ince ayarda işe yarar. Daha fazla sistem RAM'i kullanır ve her adımı biraz yavaşlatır.",
+      asyncCheckpoint: "Checkpoint'leri arka planda kaydet",
+      asyncCheckpointTooltip: "Eğitim devam ederken checkpoint'leri arka planda yazar, böylece her kayıt eğitimi yalnızca kısa bir süre duraklatır. Kopya için ek sistem RAM'i kullanır. FSDP2, tensor, pipeline ve expert parallel çalıştırmaları normal şekilde kaydeder ve bu ayarı reddeder.",
       offloadCount: "Sayı",
       offloadVramBudget: "VRAM bütçesi (GiB)",
       offloadVramBudgetTooltip:
@@ -5386,6 +5426,8 @@ export const tr = {
     sectionBundled: "Yerleşik",
     sectionBundledHint: "Unsloth ile birlikte gelir. Salt okunur.",
     linked: "Bağlantı",
+    agentOnly: "Yalnızca ajan",
+    agentOnlyHint: "user-invocable: false. Model bu beceriyi yükleyebilir, ancak @ menüsünde sunulmaz.",
     discardTitle: "Değişiklikler atılsın mı?",
     discardDescription:
       "{name} becerisinde kaydedilmemiş düzenlemeler kaybolacak.",
@@ -6220,7 +6262,8 @@ export const tr = {
     monitor: {
       dragHandleLabel:
         "Canlı izleyiciyi taşıyın. Ok tuşları onu kaydırır, çift tıklama sıfırlar.",
-      resizeHint: "Genişliği değiştirmek için bir kenarı veya köşeyi sürükleyin. Çift tıklama sıfırlar.",
+      dragHint: "Taşımak için sürükleyin. Konumu sıfırlamak için çift tıklayın.",
+      resizeHint: "Boyutu değiştirmek için bir kenarı veya köşeyi sürükleyin. Çift tıklama sıfırlar.",
       reconnecting: "Yeniden bağlanılıyor...",
     },
   },

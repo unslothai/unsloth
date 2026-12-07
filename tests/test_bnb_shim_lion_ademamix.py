@@ -241,7 +241,7 @@ def test_torch_path_matches_float64_oracle_and_textbook_updates():
             m2 = b3 * m2 + (1 - b3) * gd
             nu = b2 * nu + (1 - b2) * gd * gd
             upd = (m1 / (1 - b1**t) + alpha * m2) / (nu.sqrt() / math.sqrt(1 - b2**t) + eps)
-            paref = (paref - lr * upd) * (1 - lr * wd)
+            paref = paref * (1 - lr * wd) - lr * upd  # decoupled decay of the old weight (bitsandbytes >= 0.51)
         worst["lion32"] = ((p32.double() - pref).abs().max() / lr).item()
         worst["ad32"] = ((pa.double() - paref).abs().max() / lr).item()
         # t_alpha / t_beta3: AdEMAMix32bit equals the 32-bit update with bitsandbytes' schedules

@@ -17,6 +17,7 @@ import { stripSearchImageTokens } from "../search-images/search-images";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { markdownToSpeechText } from "../utils/speech-text";
 import { splitIntoSentences } from "../voice/speech-text";
+import { canProbeLinuxVoice, linuxVoiceAvailable, speakLinuxVoice } from "../voice/linux-system-voice";
 import { planTtsChunk } from "../voice/tts-chunk-plan";
 
 /** "default" resolves to the platform's default voice; undefined lets the browser pick. */
@@ -650,7 +651,14 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
       handleEnd("finished");
       return res;
     }
-    const speakWithSystemVoice = (spoken = text) => {
+    const browserVoice = StudioSpeechSynthesisAdapter.systemVoicesSupported();
+    const speakWithSystemVoice = (spoken: string, native: boolean) => {
+      if (native) {
+        const { ttsRate: rate, ttsPitch: pitch, ttsVolume: volume } = useVoiceSettingsStore.getState();
+        res.status = { type: "running" };
+        cancelImpl = speakLinuxVoice({ text: spoken, lang, rate, pitch, volume }, handleEnd);
+        return;
+      }
       const utterance = createConfiguredUtterance(spoken, lang);
       utterance.addEventListener("end", () => handleEnd("finished"));
       utterance.addEventListener("error", (e) => handleEnd("error", e.error));
@@ -665,10 +673,29 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         handleEnd("cancelled");
       };
     };
-    if (
-      ttsEngine !== "system" ||
-      !StudioSpeechSynthesisAdapter.systemVoicesSupported()
-    ) {
+    const trySystemVoice = (spoken: string, unavailable: () => void, fallback = false) => {
+      const play = (native: boolean) => {
+        if (fallback) {
+          toast.info("No Unsloth speech model is loaded, so this device's voice is reading.");
+        }
+        speakWithSystemVoice(spoken, native);
+        for (const handler of subscribers) handler();
+      };
+      if (browserVoice) {
+        play(false);
+      } else if (canProbeLinuxVoice()) {
+        cancelImpl = () => handleEnd("cancelled");
+        void linuxVoiceAvailable().then((available) => {
+          if (res.status.type === "ended") return;
+          if (available) play(true);
+          else unavailable();
+        });
+      } else {
+        unavailable();
+      }
+    };
+
+    const speakWithModel = () => {
       const generate =
         ttsEngine === "custom"
           ? generateCustomTtsAudio
@@ -684,14 +711,9 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
           ttsEngine === "studio" &&
           error instanceof Error &&
           NO_SPEECH_MODEL.test(error.message) &&
-          StudioSpeechSynthesisAdapter.systemVoicesSupported() &&
           res.status.type !== "ended"
         ) {
-          toast.info(
-            "No Unsloth speech model is loaded, so this device's voice is reading.",
-          );
-          speakWithSystemVoice(unplayed);
-          for (const handler of subscribers) handler();
+          trySystemVoice(unplayed ?? text, () => handleEnd(reason, error), true);
           return;
         }
         handleEnd(reason, error);
@@ -703,10 +725,10 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
         for (const handler of subscribers) handler();
       });
       cancelImpl = session.cancel;
-      return res;
-    }
+    };
 
-    speakWithSystemVoice();
+    if (ttsEngine === "system") trySystemVoice(text, speakWithModel);
+    else speakWithModel();
     return res;
   }
 }
