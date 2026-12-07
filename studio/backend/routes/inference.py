@@ -25209,7 +25209,11 @@ async def get_status(current_subject: str, model: Optional[str] = None):
     slot = await _route_to_extra_slot(model, touch = False)
     response = await _slot_status(current_subject)
     if isinstance(response, InferenceStatusResponse) and response.is_gguf:
-        response.resident_mib, response.resident_on_gpu = _llama_resident()
+        (
+            response.resident_mib,
+            response.resident_on_gpu,
+            response.resident_vulkan_mib,
+        ) = _llama_resident()
     elif isinstance(response, InferenceStatusResponse) and response.is_npu:
         # Off Linux psutil finds lemond's children by reading every process: not on the loop.
         response.resident_mib, response.resident_on_gpu = await asyncio.to_thread(_npu_resident_mib)
@@ -25243,27 +25247,31 @@ async def get_status(current_subject: str, model: Optional[str] = None):
     return response
 
 
-def _llama_resident() -> "tuple[Optional[int], Optional[bool]]":
+def _llama_resident() -> "tuple[Optional[int], Optional[bool], Optional[dict[int, int]]]":
     """The routed slot's llama-server footprint, and whether it is model buffers on the GPUs /api/system
-    reports: True (parsed buffers), False (a CPU-only build's RSS), None (unknown)."""
+    reports: True (parsed buffers), False (a CPU-only build's RSS), None (unknown); and a Vulkan
+    build's buffers by Vulkan ordinal, so the monitor bills only the cards it displays."""
     try:
         llama = get_llama_cpp_backend()
         if not getattr(llama, "is_loaded", False):
-            return None, None
+            return None, None, None
         mib = llama.resident_memory_mib()
         if mib is None:
-            return None, None
+            return None, None, None
         # resident_memory_mib() reports these buffers when there are any, else falls back to RSS.
         buffers = getattr(llama, "reclaimable_gpu_memory_gb", None)
+        if callable(buffers) and buffers():
+            return mib, True, None
         vulkan = getattr(llama, "vulkan_gpu_footprint_gb", None)
-        if (callable(buffers) and buffers()) or (callable(vulkan) and vulkan()):
-            return mib, True
+        by_ordinal = vulkan() if callable(vulkan) else None
+        if by_ordinal:
+            return mib, True, {int(idx): int(round(gb * 1024)) for idx, gb in by_ordinal.items()}
         from core.inference.llama_cpp import LlamaCppBackend as _Llama
 
         # No parsed buffers proves nothing (an unparsed backend); only a CPU-only build is a CPU run.
-        return mib, (False if _Llama._backend_lacks_gpu_lib() else None)
+        return mib, (False if _Llama._backend_lacks_gpu_lib() else None), None
     except Exception:  # noqa: BLE001 - optional decoration on a status read
-        return None, None
+        return None, None, None
 
 
 def _npu_resident_mib() -> "tuple[Optional[int], Optional[bool]]":

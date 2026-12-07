@@ -2641,7 +2641,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
     )
     resident_on_gpu: Optional[bool] = Field(
         None,
-        description = "True when resident_mib is model buffers on the GPUs /api/system reports, false for system RAM (a CPU-only llama.cpp build, an NPU model), null when unknown (Vulkan or SYCL buffers are not parsed).",
+        description = "True when resident_mib is model buffers on the GPUs /api/system reports, false for system RAM (a CPU-only llama.cpp build, an NPU model), null when unknown (buffers on an unparsed backend or a device of unknown type). On a Vulkan build, resident_vulkan_mib says which cards hold them.",
+    )
+    resident_vulkan_mib: Optional[dict[int, int]] = Field(
+        None,
+        description = "A Vulkan llama.cpp build's buffers on discrete cards, in MiB by Vulkan ordinal (the index of /api/system's inference_gpu devices); null off Vulkan or when unknown.",
     )
     active_model: Optional[str] = Field(
         None, description = "Currently active model display identifier"

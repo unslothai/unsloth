@@ -7,6 +7,7 @@ Decoration only, so every path that cannot measure answers None instead of raisi
 """
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -240,7 +241,7 @@ _VULKAN_LOAD = [
 
 def test_vulkan_buffers_size_the_model_on_its_card():
     backend = _backend(_Alive())
-    backend._vulkan_child_igpu_ids = frozenset()
+    backend._vulkan_child_discrete_ids = frozenset({0, 1})
     backend._stdout_lines = list(_VULKAN_LOAD)
     assert backend.vulkan_gpu_footprint_gb() == {1: (1407.73 + 24 + 30 + 91.18) / 1024}
     assert backend.resident_memory_mib() == 1553
@@ -249,19 +250,60 @@ def test_vulkan_buffers_size_the_model_on_its_card():
     assert backend.reclaimable_gpu_memory_gb() is None
 
 
-def test_vulkan_buffers_on_an_igpu_or_off_vulkan_are_not_vram():
+def test_vulkan_buffers_count_only_on_cards_known_to_be_discrete():
     backend = _backend(_Alive())
     backend._stdout_lines = list(_VULKAN_LOAD)
     # Not a Vulkan launch (or a CUDA + Vulkan build, which the CUDA scan owns).
     assert backend.vulkan_gpu_footprint_gb() is None
-    # An integrated GPU's buffers are host RAM.
-    backend._vulkan_child_igpu_ids = frozenset({1})
+    # An iGPU (host RAM), or a device the probe could not type (a failed or older probe).
+    backend._vulkan_child_discrete_ids = frozenset({0})
     assert backend.vulkan_gpu_footprint_gb() is None
+    backend._vulkan_footprint_cache = None
+    backend._vulkan_child_discrete_ids = frozenset()
+    assert backend.vulkan_gpu_footprint_gb() is None
+
+
+def test_discrete_ordinals_need_a_read_device_type(monkeypatch):
+    from core.inference import llama_cpp
+
+    monkeypatch.setattr(
+        llama_cpp,
+        "_vulkan_probe_last_rows",
+        {
+            "/bin/llama-server": [
+                {"index": 0, "is_igpu": False, "type_known": True},
+                {"index": 1, "is_igpu": True, "type_known": True},
+                # is_igpu reads False when the type lookup failed: unknown, not discrete.
+                {"index": 2, "is_igpu": False, "type_known": False},
+            ]
+        },
+    )
+    assert LlamaCppBackend._vulkan_discrete_ordinals("/bin/llama-server") == frozenset({0})
+    # No probe of this binary yet: nothing is known to be discrete.
+    assert LlamaCppBackend._vulkan_discrete_ordinals("/other/llama-server") == frozenset()
+
+
+def test_every_spawn_records_the_vulkan_cards(monkeypatch, tmp_path):
+    from core.inference import llama_cpp
+
+    backend = _backend()
+    monkeypatch.setattr(llama_cpp, "studio_root", lambda: tmp_path)
+    monkeypatch.setattr(backend, "_kill_process", lambda **_kw: None)
+    # Stops right before Popen, after the launch records are written.
+    monkeypatch.setattr(backend, "_spawn_is_stale", lambda: True)
+    assert not backend._start_llama_process(
+        ["llama-server"], {}, child_gpu_physical_ids = None, vulkan_discrete_ids = frozenset({0})
+    )
+    assert backend._vulkan_child_discrete_ids == frozenset({0})
+    # The text-only retry, which spawns through this helper, hands over the load's cards.
+    src = Path(llama_cpp.__file__).read_text()
+    retry = src[src.index("if not self._start_llama_process(") :][:400]
+    assert "vulkan_discrete_ids = _vulkan_discrete_ids" in retry
 
 
 def test_vulkan_scan_runs_once_per_healthy_process():
     backend = _backend(_Alive())
-    backend._vulkan_child_igpu_ids = frozenset()
+    backend._vulkan_child_discrete_ids = frozenset({1})
     backend._healthy = True
     _CountingLines.copies = 0
     backend._stdout_lines = _CountingLines(_VULKAN_LOAD)
@@ -390,6 +432,9 @@ def test_status_says_whether_the_size_is_gpu_buffers_or_unknown(monkeypatch):
     )
     status = _run_status(monkeypatch, on_vulkan)
     assert (status.resident_mib, status.resident_on_gpu) == (1553, True)
+    # Per Vulkan ordinal, so the monitor bills only the displayed cards among them.
+    assert status.resident_vulkan_mib == {1: 1556}
+    assert _run_status(monkeypatch, on_gpu).resident_vulkan_mib is None
 
 
 def test_an_unknown_size_says_nothing_about_its_pool(monkeypatch):

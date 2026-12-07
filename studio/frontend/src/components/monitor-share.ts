@@ -37,54 +37,64 @@ export function memoryShare(
 
 interface GpuInventory {
   backend?: string | null;
-  devices?: readonly { name?: string | null; shared_memory?: boolean }[];
+  devices?: readonly { index?: number; is_displayed_gpu?: boolean | null }[];
 }
 
-const deviceName = (name: string | null | undefined) => name?.trim().toLowerCase() || null;
-
-/** llama.cpp's inference GPUs share neither a backend ("cuda+vulkan" includes "cuda") nor a card
- * with the displayed ones. A Vulkan build beside ROCm or CUDA torch reaches the same card through
- * another API, matched by name; an iGPU's shared memory is not a displayed card. */
-export function inferenceGpuDisjoint(
+/** Null when llama.cpp's GPUs are the displayed inventory ("cuda+vulkan" includes "cuda"); else the
+ * ordinals of its separate inventory that the backend matched to a displayed card (a Vulkan build
+ * beside CUDA or ROCm torch on the same card), possibly none. */
+export function displayedInferenceCards(
   systemGpu: GpuInventory | null | undefined,
   inferenceGpu: GpuInventory | null | undefined,
-): boolean {
+): ReadonlySet<number> | null {
   const systemBackend = systemGpu?.backend;
   const inferenceBackend = inferenceGpu?.backend;
-  if (!systemBackend || !inferenceBackend) return false;
-  if (inferenceBackend.split("+").includes(systemBackend)) return false;
-  const displayed = new Set((systemGpu.devices ?? []).map((device) => deviceName(device.name)));
-  displayed.delete(null);
-  return !(inferenceGpu.devices ?? []).some(
-    (device) => !device.shared_memory && displayed.has(deviceName(device.name)),
+  if (!systemBackend || !inferenceBackend) return null;
+  if (inferenceBackend.split("+").includes(systemBackend)) return null;
+  return new Set(
+    (inferenceGpu?.devices ?? [])
+      .filter((device) => device.is_displayed_gpu === true && typeof device.index === "number")
+      .map((device) => device.index as number),
   );
 }
 
-/** `gpuOnly`: only models known to sit on the displayed GPUs. */
+type ShareEntry = {
+  id: string;
+  name: string;
+  label?: string;
+  source?: string;
+  residentMib?: number;
+  residentOnGpu?: boolean;
+  /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
+  residentVulkanMib?: Readonly<Record<string, number>>;
+};
+
+/** MiB of a chat model on llama.cpp's separate inventory that sits on displayed cards. */
+function displayedVulkanMib(entry: ShareEntry, cards: ReadonlySet<number>): number {
+  return Object.entries(entry.residentVulkanMib ?? {}).reduce(
+    (sum, [ordinal, mib]) => (cards.has(Number(ordinal)) ? sum + mib : sum),
+    0,
+  );
+}
+
+/** `gpuOnly`: only models known to sit on the displayed GPUs. `inferenceCards`
+ * (displayedInferenceCards): a chat model on llama.cpp's separate inventory counts only its
+ * buffers on those cards. */
 export function modelShares(
-  entries: readonly {
-    id: string;
-    name: string;
-    label?: string;
-    source?: string;
-    residentMib?: number;
-    residentOnGpu?: boolean;
-  }[],
+  entries: readonly ShareEntry[],
   gpuOnly = false,
-  inferenceGpuElsewhere = false,
+  inferenceCards: ReadonlySet<number> | null = null,
 ): ModelShare[] {
+  const mibOf = (entry: ShareEntry) =>
+    gpuOnly && inferenceCards && entry.source === "chat"
+      ? displayedVulkanMib(entry, inferenceCards)
+      : (entry.residentMib ?? 0);
   return entries
-    .filter(
-      (entry) =>
-        (entry.residentMib ?? 0) > 0 &&
-        (!gpuOnly ||
-          (entry.residentOnGpu === true &&
-            !(inferenceGpuElsewhere && entry.source === "chat"))),
-    )
+    .filter((entry) => mibOf(entry) > 0 && (!gpuOnly || entry.residentOnGpu === true))
     .map((entry) => ({
       id: entry.id,
       name: entry.label || entry.name.split("/").pop() || entry.name,
-      gb: (entry.residentMib ?? 0) / MIB_PER_GIB,
+      gb: mibOf(entry) / MIB_PER_GIB,
       ...(entry.source === "chat" ? { measured: true } : {}),
     }))
     .sort((a, b) => b.gb - a.gb);
@@ -166,7 +176,8 @@ export interface PoolSplitInput {
   showShare: boolean;
   showBreakdown: boolean;
   modelsInVram: boolean;
-  inferenceGpuElsewhere: boolean;
+  /** displayedInferenceCards: null when llama.cpp runs on the displayed inventory. */
+  inferenceCards: ReadonlySet<number> | null;
   processGb: number | null;
   ramUsedGb: number;
   ramTotalGb: number;
@@ -186,7 +197,7 @@ export function poolSplit(input: PoolSplitInput): PoolSplit {
   const sum = (list: ModelShare[]) => list.reduce((total, model) => total + model.gb, 0);
   // On a GPU host each model goes to the pool it sits in; a proven CPU model stays in RAM.
   const vramModels = modelsInVram
-    ? modelShares(input.entries, true, input.inferenceGpuElsewhere)
+    ? modelShares(input.entries, true, input.inferenceCards)
     : [];
   const ramModels = modelShares(
     modelsInVram ? input.entries.filter((entry) => entry.residentOnGpu === false) : input.entries,
@@ -205,7 +216,7 @@ export function poolSplit(input: PoolSplitInput): PoolSplit {
     (entry) =>
       !((entry.residentMib ?? 0) > 0) ||
       (typeof entry.residentOnGpu !== "boolean" &&
-        !(input.inferenceGpuElsewhere && entry.source === "chat")),
+        !(input.inferenceCards && entry.source === "chat")),
   );
   const vramShare =
     modelsInVram && !unsized && input.vramUsedGb !== null

@@ -78,7 +78,7 @@ import {
 } from "@/components/monitor-refresh";
 import { useMonitorOverlayStore } from "../stores/monitor-overlay-store";
 import { MemoryShareBar } from "@/components/monitor-memory";
-import { inferenceGpuDisjoint, poolSplit } from "@/components/monitor-share";
+import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import {
   holdsModelsInVram,
@@ -682,7 +682,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceGpuElsewhere: inferenceGpuDisjoint(systemInfo.gpu, separateInferenceGpu),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, separateInferenceGpu),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,

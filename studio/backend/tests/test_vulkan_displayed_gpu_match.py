@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Which Vulkan inference devices are the cards /api/system displays through CUDA or ROCm torch."""
+
+from utils.hardware import hardware, nvidia
+from utils.hardware import mark_displayed_vulkan_devices
+
+
+def _vulkan(*devices):
+    return {"backend": "vulkan", "devices": [dict(d) for d in devices]}
+
+
+def _marks(info):
+    return [d["is_displayed_gpu"] for d in info["devices"]]
+
+
+def test_a_radv_driver_tag_still_names_the_rocm_card():
+    rocm = {"backend": "rocm", "devices": [{"index": 0, "name": "AMD Radeon RX 7900 XTX"}]}
+    info = _vulkan(
+        {"index": 0, "name": "AMD Radeon RX 7900 XTX (RADV NAVI31)", "shared_memory": False},
+        {"index": 1, "name": "AMD Radeon(TM) Graphics", "shared_memory": True},
+    )
+    mark_displayed_vulkan_devices(rocm, info)
+    assert _marks(info) == [True, False]
+
+
+def test_another_vendor_or_model_is_not_a_displayed_card():
+    cuda = {"backend": "cuda", "devices": [{"index": 0, "name": "NVIDIA GeForce RTX 3090"}]}
+    info = _vulkan(
+        {"index": 0, "name": "NVIDIA GeForce RTX 3090", "shared_memory": False},
+        {"index": 1, "name": "AMD Radeon RX 7900 XTX", "shared_memory": False},
+        # Equality, not containment: an RX 7600 is not an RX 7600 XT.
+        {"index": 2, "name": "NVIDIA GeForce RTX 3090 Ti", "shared_memory": False},
+    )
+    mark_displayed_vulkan_devices(cuda, info)
+    assert _marks(info) == [True, False, False]
+
+
+def test_more_same_named_vulkan_cards_than_displayed_ones_cannot_be_told():
+    # A torch mask hides one of two identical cards; Vulkan lists both.
+    rocm = {"backend": "rocm", "devices": [{"index": 0, "name": "AMD Radeon RX 7900 XTX"}]}
+    info = _vulkan(
+        {"index": 0, "name": "AMD Radeon RX 7900 XTX", "shared_memory": False},
+        {"index": 1, "name": "AMD Radeon RX 7900 XTX", "shared_memory": False},
+    )
+    mark_displayed_vulkan_devices(rocm, info)
+    assert _marks(info) == [None, None]
+
+
+def test_nvidia_matches_by_pci_bus_id_when_every_card_has_one(monkeypatch):
+    monkeypatch.setattr(
+        nvidia, "get_pci_bus_ids", lambda: {0: (0, "01:00.0"), 1: (0, "02:00.0")}
+    )
+    cuda = {
+        "backend": "cuda",
+        "devices": [
+            {"index": 0, "index_kind": "physical", "name": "NVIDIA GeForce RTX 3090"},
+            {"index": 1, "index_kind": "physical", "name": "NVIDIA GeForce RTX 3090"},
+        ],
+    }
+    # Two identical names, which names alone cannot pair; a third card on another bus.
+    info = _vulkan(
+        {"index": 0, "name": "NVIDIA GeForce RTX 3090", "shared_memory": False, "pci_id": "0000:02:00.0"},
+        {"index": 1, "name": "NVIDIA GeForce RTX 3090", "shared_memory": False, "pci_id": "0000:01:00.0"},
+        {"index": 2, "name": "NVIDIA GeForce RTX 3090", "shared_memory": False, "pci_id": "0000:03:00.0"},
+    )
+    mark_displayed_vulkan_devices(cuda, info)
+    assert _marks(info) == [True, True, False]
+
+
+def test_the_vulkan_inventory_carries_the_probe_pci_id():
+    row = {"index": 0, "name": "X", "is_igpu": False, "free_mib": 1024, "total_mib": 2048, "pci_id": "0000:01:00.0"}
+    assert hardware._vulkan_inference_device(row, lambda free, _shared: free)["pci_id"] == "0000:01:00.0"

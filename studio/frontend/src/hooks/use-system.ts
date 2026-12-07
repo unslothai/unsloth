@@ -39,6 +39,8 @@ export interface GpuDevice {
   power_limit_w?: number | null;
   pcie_link_width?: number;
   pcie_link_gen?: number;
+  /** Vulkan inference inventory only: this card is one of /api/system's displayed GPUs (null: cannot tell). */
+  is_displayed_gpu?: boolean | null;
 }
 
 export interface SystemGpuInfo {

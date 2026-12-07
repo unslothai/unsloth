@@ -7758,7 +7758,65 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
         if used_mib is not None and total_mib > 0
         else None,
         "shared_memory": shared_memory,
+        # Read by mark_displayed_vulkan_devices; an older probe has none.
+        **({"pci_id": row["pci_id"]} if row.get("pci_id") else {}),
     }
+
+
+def mark_displayed_vulkan_devices(
+    gpu_info: Dict[str, Any], inference_info: Dict[str, Any]
+) -> None:
+    """Sets ``is_displayed_gpu`` on each Vulkan device of a separate inference inventory: True when it
+    is one of ``gpu_info``'s cards reached through another API (CUDA or ROCm torch beside a Vulkan
+    llama.cpp), False when it is not, None when that cannot be told. The PCI bus id decides on
+    NVIDIA when every displayed card has one; otherwise the name, driver tag dropped, and only when
+    it names no more Vulkan cards than displayed ones. An iGPU's shared memory is never a card here."""
+    from utils.card_names import card_name_key
+
+    displayed = [d for d in gpu_info.get("devices") or [] if not d.get("shared_memory")]
+    vulkan = inference_info.get("devices") or []
+    for dev in vulkan:
+        dev["is_displayed_gpu"] = False if dev.get("shared_memory") or not displayed else None
+    if not displayed:
+        return
+
+    from . import nvidia
+
+    displayed_bus_ids: set = set()
+    if gpu_info.get("backend") == "cuda" and any(dev.get("pci_id") for dev in vulkan):
+        bus_ids = nvidia.get_pci_bus_ids()
+        displayed_bus_ids = {
+            bus_ids[d["index"]]
+            for d in displayed
+            if d.get("index_kind", "physical") == "physical" and d.get("index") in bus_ids
+        }
+        # By id only when every displayed card has one, else a card nvidia-smi missed would read as absent.
+        if len(displayed_bus_ids) != len(displayed):
+            displayed_bus_ids = set()
+    by_name: dict = {}
+    for dev in vulkan:
+        if dev.get("shared_memory"):
+            continue
+        key = nvidia._normalize_bus_id(dev.get("pci_id") or "") if displayed_bus_ids else None
+        if key is not None:
+            dev["is_displayed_gpu"] = key in displayed_bus_ids
+            continue
+        name = card_name_key(dev.get("name") or "")
+        if name:
+            by_name.setdefault(name, []).append(dev)
+    displayed_names: dict = {}
+    for d in displayed:
+        name = card_name_key(d.get("name") or "")
+        if name:
+            displayed_names[name] = displayed_names.get(name, 0) + 1
+    for name, devs in by_name.items():
+        count = displayed_names.get(name, 0)
+        if count == 0:
+            for dev in devs:
+                dev["is_displayed_gpu"] = False
+        elif len(devs) <= count:
+            for dev in devs:
+                dev["is_displayed_gpu"] = True
 
 
 def get_mixed_vulkan_inference_gpu_info(

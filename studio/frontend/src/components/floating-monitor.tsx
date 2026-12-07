@@ -15,7 +15,7 @@ import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overl
 import { monitorRefreshMs } from "./monitor-refresh";
 import { holdsModelsInVram, npuActive, npuCard, vramCards } from "./monitor-cards";
 import { MeterRow, MemoryShareBar } from "./monitor-memory";
-import { inferenceGpuDisjoint, poolSplit } from "./monitor-share";
+import { displayedInferenceCards, poolSplit } from "./monitor-share";
 import type { LoadedModelEntry } from "@/features/loaded-models";
 import { useNpuStatus } from "@/features/npu";
 import { useCornerCardFrameStore } from "@/features/settings/stores/monitor-frame-store";
@@ -512,7 +512,7 @@ function FloatingMonitorPanel({
     showShare,
     showBreakdown,
     modelsInVram,
-    inferenceGpuElsewhere: inferenceGpuDisjoint(systemInfo.gpu, separateInferenceGpu),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, separateInferenceGpu),
     processGb: ramKnown && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: ramUsed,
     ramTotalGb: ramTotal,
