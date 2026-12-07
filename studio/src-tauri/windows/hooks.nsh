@@ -19,10 +19,186 @@
   ${EndIf}
 !macroend
 
+; Downloaded models live in the Hugging Face cache, shared with other tools, so the
+; uninstaller keeps it unless the user ticks the confirm-page box.
+Var UnslothHfHub
+Var UnslothHfXet
+Var UnslothHfFailed
+Var DeleteHfCacheCheckbox
+Var DeleteHfCacheCheckboxState
+
+; Resolved as huggingface_hub does. Xet follows HF_HOME, never HF_HUB_CACHE, and an explicit
+; HF_XET_CACHE is left empty so a user-chosen folder is never deleted.
+!macro UNSLOTH_RESOLVE_HF_CACHE
+  Push $0
+  ReadEnvStr $0 HF_HOME
+  ${If} $0 == ""
+    ReadEnvStr $0 XDG_CACHE_HOME
+    ${If} $0 == ""
+      StrCpy $0 "$PROFILE\.cache"
+    ${EndIf}
+    StrCpy $0 "$0\huggingface"
+  ${EndIf}
+  ReadEnvStr $UnslothHfHub HF_HUB_CACHE
+  ${If} $UnslothHfHub == ""
+    ReadEnvStr $UnslothHfHub HUGGINGFACE_HUB_CACHE
+  ${EndIf}
+  ${If} $UnslothHfHub == ""
+    StrCpy $UnslothHfHub "$0\hub"
+  ${EndIf}
+  ReadEnvStr $UnslothHfXet HF_XET_CACHE
+  ${If} $UnslothHfXet == ""
+    StrCpy $UnslothHfXet "$0\xet"
+  ${Else}
+    StrCpy $UnslothHfXet ""
+  ${EndIf}
+  !insertmacro UNSLOTH_NORMALIZE_PATH $UnslothHfHub
+  !insertmacro UNSLOTH_NORMALIZE_PATH $UnslothHfXet
+  Pop $0
+!macroend
+
+; NSIS drops "/" from paths it acts on, so C:\Data/Cache would act on C:\DataCache. A leading
+; "~" is the profile, as huggingface_hub reads it. Anything still relative is cleared, so it is
+; never resolved against the uninstaller's working directory.
+!macro UNSLOTH_NORMALIZE_PATH _P
+  Push $1
+  ExpandEnvStrings ${_P} ${_P}
+  ${WordReplace} ${_P} "/" "\" "+" ${_P}
+  StrCpy $1 ${_P} 2
+  ${If} ${_P} == "~"
+  ${OrIf} $1 == "~\"
+    StrCpy $1 ${_P} "" 1
+    StrCpy ${_P} "$PROFILE$1"
+  ${EndIf}
+  StrCpy $1 ${_P} 2 1
+  ${If} $1 != ":\"
+    StrCpy $1 ${_P} 2
+    ${If} $1 != "\\"
+      StrCpy ${_P} ""
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+!macroend
+
+; RMDir /r follows junctions and would empty their targets; this unlinks a link instead.
+Function un.UnslothRemoveTree
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  ${GetFileAttributes} $0 "REPARSE_POINT" $3
+  ${If} $3 = 1
+    RMDir $0
+    Delete $0
+  ${ElseIf} ${FileExists} "$0\*"
+    FindFirst $1 $2 "$0\*"
+    ${DoWhile} $2 != ""
+      ${If} $2 != "."
+      ${AndIf} $2 != ".."
+        Push "$0\$2"
+        Call un.UnslothRemoveTree
+      ${EndIf}
+      FindNext $1 $2
+    ${Loop}
+    FindClose $1
+    RMDir $0
+  ${Else}
+    Delete $0
+  ${EndIf}
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+!macro UNSLOTH_RMDIR_TRACKED Path
+  Push "${Path}"
+  Call un.UnslothRemoveTree
+  ${If} ${FileExists} "${Path}"
+    StrCpy $UnslothHfFailed 1
+    DetailPrint "Could not remove: ${Path}"
+  ${Else}
+    DetailPrint "Removed: ${Path}"
+  ${EndIf}
+!macroend
+
+; Only cache entries go, never the hub wholesale: HF_HUB_CACHE may name a folder holding more.
+; The login token under HF_HOME is not touched.
+!macro UNSLOTH_DELETE_HF_CACHE
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  ; 2 until the hub is opened, so an unreachable cache is not reported as removed.
+  StrCpy $UnslothHfFailed 2
+  ${If} $UnslothHfHub != ""
+  ${AndIf} ${FileExists} "$UnslothHfHub\*"
+    StrCpy $UnslothHfFailed 0
+    FindFirst $0 $1 "$UnslothHfHub\*"
+    ${DoWhile} $1 != ""
+      StrCpy $2 $1 8
+      StrCpy $3 $1 10
+      StrCpy $4 $1 9
+      ; One prefix per huggingface_hub repo type.
+      ${If} $1 == ".locks"
+      ${OrIf} $2 == "models--"
+      ${OrIf} $2 == "spaces--"
+      ${OrIf} $3 == "datasets--"
+      ${OrIf} $4 == "kernels--"
+        ; Repo entries are folders; a matching file belongs to whoever shares this folder.
+        ${If} ${FileExists} "$UnslothHfHub\$1\*"
+          !insertmacro UNSLOTH_RMDIR_TRACKED "$UnslothHfHub\$1"
+        ${EndIf}
+      ; huggingface_hub 1.32+ keeps Xet weights in a cache-wide store; its marker proves the folder is that store.
+      ${ElseIf} $1 == "blobs"
+      ${AndIf} ${FileExists} "$UnslothHfHub\blobs\.huggingface-shared-blobs"
+        !insertmacro UNSLOTH_RMDIR_TRACKED "$UnslothHfHub\$1"
+      ${EndIf}
+      ClearErrors
+      FindNext $0 $1
+    ${Loop}
+    FindClose $0
+    ; Never unlink a hub that is itself a junction: RMDir removes a link even when its target is not empty.
+    ${GetFileAttributes} $UnslothHfHub "REPARSE_POINT" $2
+    ${If} $2 <> 1
+      RMDir "$UnslothHfHub"
+    ${EndIf}
+  ${EndIf}
+  ${If} $UnslothHfXet != ""
+  ${AndIf} ${FileExists} "$UnslothHfXet\*"
+    !insertmacro UNSLOTH_RMDIR_TRACKED "$UnslothHfXet"
+  ${EndIf}
+  ${If} $UnslothHfFailed = 1
+    DetailPrint "Some downloaded models could not be removed from $UnslothHfHub"
+  ${ElseIf} $UnslothHfFailed = 2
+    DetailPrint "No Hugging Face cache found at $UnslothHfHub; nothing removed there."
+  ${Else}
+    DetailPrint "Removed downloaded models from $UnslothHfHub"
+  ${EndIf}
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ; Desktop uninstall must not remove $PROFILE\.unsloth. The CLI/web
   ; installers also use that tree for environments, models, outputs, and
   ; configuration, and there has been no prior public desktop release whose
   ; private state needs cleanup here.
   DetailPrint "Preserved shared Unsloth data at $PROFILE\.unsloth"
+  ; An update runs this uninstaller too; it must never touch models.
+  ${If} $UpdateMode <> 1
+    !insertmacro UNSLOTH_RESOLVE_HF_CACHE
+    ${If} $DeleteHfCacheCheckboxState = 1
+      !insertmacro UNSLOTH_DELETE_HF_CACHE
+    ${ElseIf} $UnslothHfHub != ""
+      DetailPrint "Kept downloaded models (Hugging Face cache) at $UnslothHfHub"
+    ${Else}
+      DetailPrint "Kept downloaded models (Hugging Face cache)."
+    ${EndIf}
+    DetailPrint "A custom Models folder chosen in Unsloth Studio Settings is never removed."
+  ${EndIf}
 !macroend
