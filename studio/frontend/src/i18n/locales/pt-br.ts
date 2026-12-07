@@ -2376,6 +2376,11 @@ export const ptBR = {
         timeFormatSystem: "Padrão do sistema",
         timeFormat12: "12 horas",
         timeFormat24: "24 horas",
+        timeZone: "Fuso horário",
+        timeZoneDescription: "Mostrar horários no fuso horário que você escolher.",
+        timeZoneSystem: "Padrão do sistema",
+        timeZoneSearch: "Pesquisar fusos horários",
+        timeZoneNoResults: "Nenhum fuso horário correspondente",
       },
       notifications: {
         sectionTitle: "Notificações",

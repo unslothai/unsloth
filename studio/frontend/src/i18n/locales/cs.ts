@@ -2576,6 +2576,11 @@ export const cs = {
         timeFormatSystem: "Podle systému",
         timeFormat12: "12hodinový",
         timeFormat24: "24hodinový",
+        timeZone: "Časové pásmo",
+        timeZoneDescription: "Zobrazovat čas ve zvoleném časovém pásmu.",
+        timeZoneSystem: "Podle systému",
+        timeZoneSearch: "Hledat časová pásma",
+        timeZoneNoResults: "Žádná odpovídající časová pásma",
       },
       notifications: {
         sectionTitle: "Oznámení",

@@ -41,6 +41,11 @@ _STATE: dict = {
     "gemm_cfg": {},
     "res": {},
     "act": {},
+    # card index -> the TMA tile (sm_120) for M >= _SHAPE_MIN_M once bit-exact, None after a failure; the folds each
+    # take it only once probed equal to the pointer-load kernel there
+    "tma": {},
+    "tma_res": {},
+    "tma_act": {},
     "pro": {},
 }
 # Inductor folds into the fused kernels (post-grad, after the Q / K / V share), each with its own switch: the tanh GELU
@@ -667,7 +672,8 @@ def _gemm_launch(
     xs = xs.reshape(-1)
     index = xq.device.index
     res = residual is not None
-    cfg = _gemm_tile(index, xq.shape[0], wq.shape[0], xq.shape[1])
+    m = xq.shape[0]
+    cfg = _gemm_tile(index, m, wq.shape[0], xq.shape[1])
     if (
         cfg is not None
         and wq.stride(-1) == 1
@@ -682,21 +688,27 @@ def _gemm_launch(
                 _STATE["res_calls"] = _STATE.get("res_calls", 0) + 1
                 residual = residual if residual.stride(-1) == 1 else residual.contiguous()
                 gate = gate if gate.stride(-1) == 1 else gate.contiguous()
-                return g8._launch(
-                    xq,
-                    wq,
-                    xs,
-                    ws,
-                    bias,
-                    cfg,
-                    native = True,
-                    residual = residual,
-                    gate = gate,
-                    tokens = tokens,
-                )
-            if act:
-                _STATE["act_calls"] = _STATE.get("act_calls", 0) + 1
-            return g8._launch(xq, wq, xs, ws, bias, cfg, native = True, act = act)
+                kw = dict(native = True, residual = residual, gate = gate, tokens = tokens)
+            else:
+                if act:
+                    _STATE["act_calls"] = _STATE.get("act_calls", 0) + 1
+                kw = dict(native = True, act = act)
+            tma = _tma_tile(index, m, res, act, xq.shape[1])
+            if tma is not None:
+                try:
+                    out = g8._launch_tma(xq, wq, xs, ws, bias, tma, **kw)
+                    _STATE["tma_calls"] = _STATE.get("tma_calls", 0) + 1
+                    return out
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - this card keeps the pointer-load kernel from here on
+                    _STATE["tma"][index] = None
+                    _log().warning(
+                        "diffusion.native_rotq: TMA GEMM failed on cuda:%s (%s); pointer loads",
+                        index,
+                        exc,
+                    )
+            return g8._launch(xq, wq, xs, ws, bias, cfg, **kw)
         except torch.cuda.OutOfMemoryError:
             raise  # an unchunked reference retry would need more, and the card's verdict stands
         except Exception as exc:  # noqa: BLE001 - this card keeps cuBLAS from here on
@@ -711,6 +723,33 @@ def _gemm_launch(
     if act:
         return gelu_reference(reference_gemm(xq, wq, xs, ws, bias))
     return reference_gemm(xq, wq, xs, ws, bias)
+
+
+# Native GEMMs with K above this keep the pointer-load kernel. RTX 5090, M 4096 to 27280: K 3072 / 4096 (QKV, out, FFN
+# in) 1.00x to 1.10x faster on TMA; K 14336 / 16384 (FFN out, its 256x128x128 shape tile) 0.95x to 1.05x.
+_TMA_MAX_K = 6144
+
+
+def _tma_tile(
+    index: Any,
+    m: int,
+    res: bool,
+    act: int,
+    k: int = 0,
+) -> Optional[tuple]:
+    """The probed TMA tile for an ``m`` x ``k`` GEMM with this epilogue on card ``index``, else None (pointer loads)."""
+    from . import diffusion_int8_gemm as g8
+
+    tile = _STATE["tma"].get(index)
+    if tile is None or m < g8._SHAPE_MIN_M or k > _TMA_MAX_K:
+        return None
+    if (res and not _STATE["tma_res"].get(index)) or (act and not _STATE["tma_act"].get(index)):
+        return None
+    return tile
+
+
+def tma_call_count() -> int:
+    return int(_STATE.get("tma_calls", 0))
 
 
 def _gemm_gelu_op() -> Any:
@@ -837,6 +876,7 @@ def _gemm_probe(index: int) -> Optional[str]:
         cases.append((a, w, b))
     ta, tw = g8.tie_operands(dev)
     cases.append((ta.cpu(), tw.cpu(), None))
+    runs = []
     for a, w, b in cases:
         a, w = a.to(dev), w.to(dev)
         b = b.to(dev) if b is not None else None
@@ -850,8 +890,77 @@ def _gemm_probe(index: int) -> Optional[str]:
             reference_gemm(a, w, xs, ws, b),
         ):
             return f"native epilogue differs (tile {cfg}, {tuple(a.shape)} x {tuple(w.shape)})"
+        runs.append((a, w, xs, ws, b))
+    _STATE["tma"][index] = _tma_probe(index, runs)
     torch.cuda.synchronize(dev)
     return None
+
+
+def _tma_probe(index: int, runs: list) -> Optional[tuple]:
+    """This arch's TMA tile (``g8.tma_config``: sm_120, ``UNSLOTH_DIFFUSION_INT8_GEMM_TMA=0`` off) when the TMA kernel
+    with the native epilogue equals ``reference_gemm`` bit for bit on every ``_gemm_probe`` case, else None."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    try:
+        tile = g8.tma_config(tuple(torch.cuda.get_device_capability(index)))
+        if tile is None or g8._tensor_descriptor() is None or not runs:
+            return None
+        for a, w, xs, ws, b in runs:
+            out = g8._launch_tma(a, w, xs.reshape(-1), ws, b, tile, native = True)
+            if not torch.equal(out, reference_gemm(a, w, xs, ws, b)):
+                return None
+        return tile
+    except Exception:  # noqa: BLE001 - pointer loads stay
+        return None
+
+
+def _tma_fold_probe(index: int, kind: str) -> bool:
+    """The TMA kernel's gated-residual (``kind`` "res") or GELU ("act") epilogue equal bit for bit to the pointer-load
+    kernel's (already ``bf16_close`` to the reference): same int32 sums, same epilogue ops. Rows past one TMA tile, a
+    ragged tail, per-batch and per-token gates."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    tile = _STATE["tma"].get(index)
+    if tile is None:
+        return False
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(23)
+    try:
+        for b, t, n, k, per_token in ((2, 529, 384, 512, False), (1, 1100, 528, 1024, True)):
+            m = b * t
+            a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
+            w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+            xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(dev)
+            ws = (torch.rand(n, generator = g) * 0.002 + 1e-5).to(dev)
+            bias = (
+                (torch.randn(n, generator = g) * 0.5).to(torch.bfloat16).to(dev)
+                if per_token
+                else None
+            )
+            cfg = _gemm_tile(index, m, n, k)
+            if cfg is None or not g8._aligned(a, w):
+                return False
+            if kind == "res":
+                r = (torch.randn(m, n, generator = g) * 4).to(torch.bfloat16).to(dev)
+                gate = (
+                    torch.randn(b, t if per_token else 1, n, generator = g).to(torch.bfloat16).to(dev)
+                )
+                kw = dict(native = True, residual = r, gate = gate, tokens = t)
+            else:
+                kw = dict(native = True, act = 1)
+            if not torch.equal(
+                g8._launch_tma(a, w, xs, ws, bias, tile, **kw),
+                g8._launch(a, w, xs, ws, bias, cfg, **kw),
+            ):
+                return False
+        torch.cuda.synchronize(dev)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _res_probe(index: int) -> bool:
@@ -951,8 +1060,10 @@ def prepare_gemm(index: int) -> bool:
             _STATE["gemm_op"] = _gemm_op()
             if fold_enabled("residual") and _gemm_res_op() is not None and _res_probe(index):
                 _STATE["res"][index] = True
+                _STATE["tma_res"][index] = _tma_fold_probe(index, "res")
             if fold_enabled("gelu") and _gemm_gelu_op() is not None and _act_probe(index):
                 _STATE["act"][index] = True
+                _STATE["tma_act"][index] = _tma_fold_probe(index, "act")
     if why is None:
         _log().info(
             "diffusion.native_rotq: int8 W8A8 Linears on cuda:%d run the fused-dequant GEMM when compiled",

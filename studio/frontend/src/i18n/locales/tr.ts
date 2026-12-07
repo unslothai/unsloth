@@ -2557,6 +2557,11 @@ export const tr = {
         timeFormatSystem: "Sistem varsayılanı",
         timeFormat12: "12 saat",
         timeFormat24: "24 saat",
+        timeZone: "Saat dilimi",
+        timeZoneDescription: "Saatleri seçtiğiniz saat diliminde göster.",
+        timeZoneSystem: "Sistem varsayılanı",
+        timeZoneSearch: "Saat dilimlerinde ara",
+        timeZoneNoResults: "Eşleşen saat dilimi yok",
       },
       notifications: {
         sectionTitle: "Bildirimler",
