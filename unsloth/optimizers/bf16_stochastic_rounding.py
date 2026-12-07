@@ -868,14 +868,29 @@ def _moments(state, p, dtype):
 
 
 def _upcast_state(state, p):
+    """Returns the bfloat16 moments it replaced, for _store_state to round back into."""
+    originals = {}
     for key in _moments(state, p, torch.bfloat16):
+        originals[key] = state[key]
         state[key] = state[key].float()
+    return originals
 
 
-def _store_state(optimizer, state, p, seed):
+def _store_state(
+    optimizer,
+    state,
+    p,
+    seed,
+    originals = None,
+):
+    # Back into the original moments in place, as torch steps them: a make_fx graph holds those as constants, so
+    # a fresh tensor would leave every replay stepping from the trace-time moments.
+    originals = originals or {}
     for key in _moments(state, p, torch.float32):
         value = state[key]
-        stored = torch.empty_like(value, dtype = torch.bfloat16)
+        stored = originals.get(key)
+        if stored is None or stored.shape != value.shape or stored.device != value.device:
+            stored = torch.empty_like(value, dtype = torch.bfloat16)
         stochastic_round_to_bf16_(stored, value, _generator(optimizer, value.device, seed))
         state[key] = stored
 
@@ -1005,15 +1020,14 @@ def _wrap_torch(optimizer, tracked, seed):
         try:
             for p in params:
                 state = self.state.get(p)
-                if state:
-                    _upcast_state(state, p)
+                originals = _upcast_state(state, p) if state else None
                 with _Float32Step(self, p, seed) as copy:
                     self.param_groups = [dict(group, params = [copy])]
                     if unhooked is not None:
                         unhooked(self)
                     else:
                         original()
-                _store_state(self, self.state[p], p, seed)
+                _store_state(self, self.state[p], p, seed, originals)
         finally:
             self.param_groups = [group]
 
@@ -1998,11 +2012,10 @@ class _MuonRounding:
             params = _cpu_adamw_step(optimizer, group, params, seed, float32_moments = True)
         for p in params:
             state = optimizer.state.get(p)
-            if state:
-                _upcast_state(state, p)
+            originals = _upcast_state(state, p) if state else None
             with _Float32Step(optimizer, p, seed, triton_round = True) as copy:
                 plain(group, [copy])
-            _store_state(optimizer, optimizer.state[p], p, seed)
+            _store_state(optimizer, optimizer.state[p], p, seed, originals)
             _count(optimizer, "_unsloth_sr_muon_adamw_float32")
 
 

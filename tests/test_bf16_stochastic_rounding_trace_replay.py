@@ -192,3 +192,63 @@ def test_rounding_with_a_generator_traces_on_any_torch():
         torch.empty(64, dtype = torch.bfloat16), src, torch.Generator().manual_seed(3)
     )
     assert torch.equal(a, b)
+
+
+def test_make_fx_replay_of_torch_adamw_steps_the_live_moments(monkeypatch):
+    """The float32 route rounds the moments back into the state's own bfloat16 tensors: a make_fx graph holds
+    those, so each replay steps them as torch's capturable AdamW does (a fresh tensor left replays on the
+    trace-time ones)."""
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    # capturable keeps `step` a tensor the graph steps; torch allows it on accelerators only, CPU stands in here
+    modules = [
+        importlib.import_module(f"torch.optim.{name}") for name in ("optimizer", "adam", "adamw")
+    ]
+    supported = modules[0]._get_capturable_supported_devices
+    for module in modules:
+        if hasattr(module, "_get_capturable_supported_devices"):
+            monkeypatch.setattr(
+                module,
+                "_get_capturable_supported_devices",
+                lambda *args, **kwargs: supported(*args, **kwargs) + ["cpu"],
+            )
+
+    spec = importlib.util.spec_from_file_location(
+        "_sr_traced_moments",
+        os.path.join(REPO, "unsloth", "optimizers", "bf16_stochastic_rounding.py"),
+    )
+    sr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sr)
+
+    def make():
+        p = torch.nn.Parameter(torch.ones(4096, dtype = torch.bfloat16))
+        opt = torch.optim.AdamW([p], lr = 0.1, capturable = True)
+        assert sr.enable_bf16_stochastic_rounding(opt, seed = 1, verbose = False) == 1
+        p.grad = torch.full_like(p, 0.5)
+        opt.step()  # warm state: exp_avg > 0
+        return p, opt
+
+    p, opt = make()
+    moment = opt.state[p]["exp_avg"]
+
+    def traced(grad):
+        p.grad = grad
+        opt.step()
+        return p.clone()
+
+    gm = make_fx(traced)(torch.full((4096,), 0.25, dtype = torch.bfloat16))
+    assert opt.state[p]["exp_avg"] is moment
+    eager_p, eager_opt = make()
+    for key, value in eager_opt.state[eager_p].items():
+        if torch.is_tensor(value) and torch.is_tensor(opt.state[p].get(key)):
+            opt.state[p][key].copy_(value)
+    g = torch.full((4096,), -0.5, dtype = torch.bfloat16)
+    with torch.no_grad():
+        gm(g)
+        gm(g)
+    for _ in range(2):
+        eager_p.grad = g.clone()
+        eager_opt.step()
+    live = opt.state[p]["exp_avg"].float().mean().item()
+    want = eager_opt.state[eager_p]["exp_avg"].float().mean().item()
+    assert want < 0 and abs(live - want) < 1e-3, (live, want)
