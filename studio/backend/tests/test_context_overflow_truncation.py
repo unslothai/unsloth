@@ -1652,7 +1652,6 @@ def test_initial_rolling_compaction_never_recounts_the_untrimmed_long_history():
 
 
 def test_estimated_rolling_cut_keeps_what_a_full_count_keeps_on_a_dense_tokenizer(monkeypatch):
-    # 8 chars per token against the chars/4 estimate: an uncalibrated cut keeps about half the turns.
     messages = _huge_recount_thread()
     call_sizes = []
 

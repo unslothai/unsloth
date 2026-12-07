@@ -872,7 +872,7 @@ def clamp_compaction_headroom_ratio(value: Any) -> Optional[float]:
 
 
 def _message_text_chars(message: dict) -> int:
-    """Cheap lower-bound input size: message text only, with no serialisation of the whole message."""
+    """Lower bound on message text chars; overcounting breaks _provably_exceeds_target."""
     try:
         total = 0
         content = message.get("content")
@@ -912,7 +912,6 @@ def _message_text_chars(message: dict) -> int:
 
 
 def _provably_exceeds_target(messages: list[dict], target: int) -> bool:
-    """True when even a perfect 16-chars-per-token tokenizer cannot fit the text."""
     if target <= 0:
         return False
     limit = target * _MAX_CHARS_PER_TOKEN
@@ -927,7 +926,6 @@ def _provably_exceeds_target(messages: list[dict], target: int) -> bool:
 def _calibrated_total(
     total_estimate: int, window: list[dict], window_tokens: int, estimate_message
 ) -> int:
-    """Whole-history estimate scaled by the window's real tokens per estimated token."""
     return int(total_estimate * window_tokens / max(1, sum(estimate_message(m) for m in window)))
 
 
@@ -953,7 +951,7 @@ def fit_rolling_context(
     prompt_target = prompt_budget(context_length, max_tokens)
     fitted = list(messages)
     dropped_total = 0
-    # Counting a provably overfull history renders and tokenizes turns about to be cut (#21257).
+    # Don't count a provably overfull history: it renders turns about to be cut (#21257).
     provably_over = _provably_exceeds_target(fitted, prompt_target)
     estimated = False
 
@@ -1040,7 +1038,7 @@ def fit_rolling_context(
                 _calibrated_total(current_tokens, probe, probe_tokens, estimate_message),
             )
             if probe_tokens < trim_target:
-                # chars/4 priced the cut; a denser tokenizer fits more turns, so re-cut on the calibrated total.
+                # chars/4 over-prices turns on a dense tokenizer; re-cut on the calibrated total.
                 candidate, dropped = _bite(initial_tokens)
                 if dropped and len(candidate) > len(probe):
                     probe, probe_dropped, probe_tokens = candidate, dropped, count_tokens(candidate)
