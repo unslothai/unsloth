@@ -1531,7 +1531,9 @@ class UnslothMuon(torch.optim.Optimizer):
 
     def _split_fused(self, params, grads, bufs, sr_steps):
         """Per-block views of fused weights, cached so ids stay stable for CUDA graphs and replicas."""
-        cache = self.__dict__.setdefault("_fused_views", {})
+        cache = self.__dict__.get("_fused_views")
+        if cache is None:
+            cache = self.__dict__["_fused_views"] = {}
         compiling = _compiling()
         out = ([], [], [], [], [])
         for p, g, buf in zip(params, grads, bufs):
