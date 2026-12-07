@@ -1887,9 +1887,7 @@ _ALTERNATIVE_LABELS = {
 
 
 def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) -> Optional[str]:
-    """Why a replica would not split the unguided default request by tokens (diffusion_sequence_parallel), or None.
-    Only joint-sequence classes (``sp.joint_sequence``) take a replica for it, and only when the default request's own
-    size (image plus text tokens, recorded at load) clears the threshold: an unknown size keeps the other layouts."""
+    """Why a replica would not split the unguided default request by tokens (diffusion_sequence_parallel), or None."""
     from . import diffusion_sequence_parallel as sp
 
     name = type(denoiser).__name__

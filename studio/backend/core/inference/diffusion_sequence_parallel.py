@@ -78,8 +78,7 @@ SP_EXEC_PLANS: dict[str, tuple] = {
         ("", "input", "txt_ids", 1, 3),
         ("proj_out", "gather_input", 0, 1, 3),
     ),
-    # Z-Image cuts each token run where it is built (``_prepare_sequence``, see ``_zimage_rank``) and joins image then
-    # text tokens back in one-card order before the final layer.
+    # Z-Image's token cuts are made in ``_zimage_rank``; this plan lists only the final joint gather.
     "ZImageTransformer2DModel": (("all_final_layer.2-1", "gather_joint", 0, 1, 3),),
 }
 # Classes with no diffusers ``_cp_plan``: split only while the sources they rely on hash as checked.
@@ -114,8 +113,7 @@ SP_SWAP_CHECKED: dict[str, tuple] = {
     "Flux3Transformer2DModel": ("mode_blocks.image_cond.",),
     "ZImageTransformer2DModel": ("siglip_refiner.",),
 }
-# Joint-sequence classes whose leading run is not a root input: Z-Image runs [image, text], each card holding its half
-# of each run (the image run's halves are the swap's prefix). Its pipeline passes inputs by position.
+# Z-Image's leading run is built in its forward, not a root input, and its pipeline passes inputs by position.
 SP_BUILT_PREFIX = frozenset({"ZImageTransformer2DModel"})
 SP_KEYWORD_BOUND = frozenset({"ZImageTransformer2DModel"})
 # Z-Image pads its image and its text run each to a multiple of this many tokens (diffusers' ``SEQ_MULTI_OF``).
@@ -252,8 +250,7 @@ def _sha16(fn: Any) -> Optional[str]:
         return None
 
 
-# diffusers 0.42.1: the forward cuts nothing but each run built by ``_prepare_sequence``, which the unified sequence
-# then joins as [image, text]; the block mixes tokens only in its attention.
+# diffusers 0.42.1: the forward cuts no tokens, and blocks mix tokens only in attention.
 _ZIMAGE_SHA = {
     "forward": frozenset({"b0ae2e5b7a2d0743"}),
     "_prepare_sequence": frozenset({"179f5372e35d90f7"}),
@@ -433,7 +430,6 @@ def call_tokens(
 
 
 def joint_sequence(name: str) -> bool:
-    """Whether ``name`` runs one joint text + image sequence (a load prices its token split on both runs)."""
     return name in SP_JOINT_PREFIX or name in SP_BUILT_PREFIX
 
 
@@ -442,7 +438,6 @@ def _padded(n: int, multiple: int) -> int:
 
 
 def _zimage_runs(kwargs: dict) -> Optional[tuple]:
-    """(image, text) tokens of a plain one-image Z-Image call, each padded as the forward pads it; None otherwise."""
     torch = _torch()
     x, cap = kwargs.get("x"), kwargs.get("cap_feats")
     if not (
@@ -473,8 +468,7 @@ def _zimage_call_refusal(kwargs: dict) -> Optional[str]:
 
 
 def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
-    """Why this call's inputs are not split, or None. Joint calls need both token counts even (each card holds the
-    same number of text and of image tokens, so neither waits on the other) and no reference-image KV cache."""
+    """Why this call's inputs are not split, or None; joint calls need even token counts (equal card halves)."""
     torch = _torch()
     name = type(module).__name__
     for key in SP_UNSPLIT_INPUTS.get(name, ()):
@@ -502,8 +496,7 @@ def call_refusal(module: Any, kwargs: dict) -> Optional[str]:
 
 
 def keyword_call(module: Any, args: tuple, kwargs: dict) -> tuple:
-    """``(args, kwargs)`` with positional inputs bound to their names for :data:`SP_KEYWORD_BOUND` classes (a split
-    cuts inputs by name); unchanged for other classes or an unbindable call."""
+    """Bind positional inputs to their names for SP_KEYWORD_BOUND classes, since a split cuts inputs by name."""
     if not args or type(module).__name__ not in SP_KEYWORD_BOUND:
         return args, kwargs
     try:
@@ -540,7 +533,7 @@ def default_request_tokens(pipe: Any, width: int, height: int) -> Optional[tuple
             return None
         side = int(pipe.vae_scale_factor) * 2
         if name == "ZImageTransformer2DModel":
-            # the prompt's length is unknown before a render: one padded text run, the least a prompt takes
+            # prompt length is unknown before a render: take the text run at its least, one padded multiple
             image = (int(height) // side) * (int(width) // side)
             return _padded(image, ZIMAGE_SEQ_MULTIPLE), ZIMAGE_SEQ_MULTIPLE
         if name == "Flux3Transformer2DModel":
@@ -783,8 +776,7 @@ _PINNED: dict = {}
 
 
 def _primary_route(backend: Any, device: Any, primary: Any) -> Any:
-    """An INT8 dispatch route (``diffusion_int8_attention_dispatch.Int8Route``) that decides on this card by the
-    primary card's token floor, so both cards run the kernel the primary would; any other backend unchanged."""
+    """Route INT8 attention by the primary card's token floor, so both cards run the kernel the primary would."""
     cards = getattr(backend, "cards", None)
     if not isinstance(cards, dict) or not hasattr(backend, "incumbent"):
         return backend
@@ -993,7 +985,6 @@ def _install_hooks(module: Any, plan: tuple, rank: int, store: _Store, engaged: 
                 a, b = (value, theirs) if rank == 0 else (theirs, value)
                 t0, t1 = getattr(getattr(_TLS, "ctx", None), "prefix", (0, 0)) if _j else (0, 0)
                 if t0 or t1:
-                    # one-card order: both cards' leading runs, then both cards' remaining tokens
                     pieces = (a[:, :t0], b[:, :t1], a[:, t0:], b[:, t1:])
                     full = torch.cat(pieces, dim = _d)
                 else:
@@ -1027,9 +1018,7 @@ def _install_hooks(module: Any, plan: tuple, rank: int, store: _Store, engaged: 
 
 @contextlib.contextmanager
 def _zimage_rank(module: Any, ctx: _Rank, engaged: dict):
-    """This card's half of each token run Z-Image builds (image first, then text): the run's tokens and their RoPE
-    rows, cut where ``_prepare_sequence`` returns them, so every block and the unified [image, text] sequence see this
-    card's half. The image run's halves become the swap's prefix."""
+    """Cut each Z-Image token run to this card's half; the image run's halves become the swap's prefix."""
     stock = type(module)._prepare_sequence
 
     def _prepare_sequence(*args: Any, **kwargs: Any) -> Any:
