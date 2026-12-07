@@ -548,7 +548,12 @@ def test_cpu_torch_with_a_cuda_llama_cpp_leaves_the_displayed_nvidia_card_unmark
         lambda: {
             "available": True,
             "devices": [
-                {"vendor": "nvidia", "index": 0, "name": "NVIDIA GeForce RTX 3080", "memory_total_gb": 10.0}
+                {
+                    "vendor": "nvidia",
+                    "index": 0,
+                    "name": "NVIDIA GeForce RTX 3080",
+                    "memory_total_gb": 10.0,
+                }
             ],
         },
     )

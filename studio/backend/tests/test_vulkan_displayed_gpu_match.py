@@ -6,7 +6,11 @@
 from utils.hardware import hardware, mark_displayed_vulkan_devices, nvidia
 
 
-def _marks(displayed, vulkan_devices, backend = "rocm"):
+def _marks(
+    displayed,
+    vulkan_devices,
+    backend = "rocm",
+):
     gpu = {
         "backend": backend,
         "available": bool(displayed),
@@ -14,7 +18,9 @@ def _marks(displayed, vulkan_devices, backend = "rocm"):
     }
     info = {
         "backend": "vulkan",
-        "devices": [{"index": i, "shared_memory": False, **d} for i, d in enumerate(vulkan_devices)],
+        "devices": [
+            {"index": i, "shared_memory": False, **d} for i, d in enumerate(vulkan_devices)
+        ],
     }
     mark_displayed_vulkan_devices(gpu, info)
     return [d["is_displayed_gpu"] for d in info["devices"]]
@@ -30,9 +36,14 @@ def test_the_same_card_through_two_apis_is_displayed():
 
 def test_a_name_proves_a_match_never_a_mismatch():
     # Another model, or one card's name formatted differently by another API: unknown, not elsewhere.
-    assert _marks([{"name": "NVIDIA GeForce RTX 3090"}], [{"name": "NVIDIA GeForce RTX 3090 Ti"}]) == [None]
+    assert _marks(
+        [{"name": "NVIDIA GeForce RTX 3090"}], [{"name": "NVIDIA GeForce RTX 3090 Ti"}]
+    ) == [None]
     # An iGPU is never a displayed card.
-    assert _marks([XTX], [XTX, {"name": "AMD Radeon(TM) Graphics", "shared_memory": True}]) == [True, False]
+    assert _marks([XTX], [XTX, {"name": "AMD Radeon(TM) Graphics", "shared_memory": True}]) == [
+        True,
+        False,
+    ]
 
 
 def test_a_name_that_cannot_single_out_one_card_proves_nothing(monkeypatch):
@@ -63,7 +74,10 @@ def test_nvidia_bus_ids_decide_whatever_the_names(monkeypatch):
     ]
     assert _marks(displayed, vulkan, backend = "cuda") == [True, False]
     # Each known bus id decides its own row; one without an id stays unknown, even if its name matches.
-    vulkan = [{"name": "NVIDIA GeForce RTX 3070", "pci_id": "0000:06:00.0"}, {"name": "NVIDIA GeForce RTX 3070"}]
+    vulkan = [
+        {"name": "NVIDIA GeForce RTX 3070", "pci_id": "0000:06:00.0"},
+        {"name": "NVIDIA GeForce RTX 3070"},
+    ]
     assert _marks(displayed, vulkan, backend = "cuda") == [False, None]
 
 
@@ -77,12 +91,23 @@ def test_unified_memory_and_an_unread_device_type_are_never_billed_as_vram():
 
 
 def test_without_a_torch_gpu_the_vulkan_cards_are_the_displayed_ones():
-    vulkan = [XTX, {"name": "AMD Radeon(TM) Graphics", "shared_memory": True}, {"name": "X", "type_known": False}]
+    vulkan = [
+        XTX,
+        {"name": "AMD Radeon(TM) Graphics", "shared_memory": True},
+        {"name": "X", "type_known": False},
+    ]
     assert _marks([], vulkan) == [True, False, None]
 
 
 def test_the_inventory_carries_what_placement_reads():
     row = {"index": 0, "name": "X", "is_igpu": False, "free_mib": 1024, "total_mib": 2048}
-    device = hardware._vulkan_inference_device({**row, "pci_id": "0000:01:00.0", "type_known": True}, lambda f, _s: f)
+    device = hardware._vulkan_inference_device(
+        {**row, "pci_id": "0000:01:00.0", "type_known": True}, lambda f, _s: f
+    )
     assert (device["pci_id"], "type_known" in device) == ("0000:01:00.0", False)
-    assert hardware._vulkan_inference_device({**row, "type_known": False}, lambda f, _s: f)["type_known"] is False
+    assert (
+        hardware._vulkan_inference_device({**row, "type_known": False}, lambda f, _s: f)[
+            "type_known"
+        ]
+        is False
+    )

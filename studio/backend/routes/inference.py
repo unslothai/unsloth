@@ -25260,7 +25260,9 @@ def _llama_resident() -> "tuple[Optional[int], Optional[bool], Optional[dict[int
             return None, None, None
         vulkan = getattr(llama, "vulkan_gpu_footprint_gb", None)
         by_ordinal = vulkan() if callable(vulkan) else None
-        sizes = {int(i): int(round(gb * 1024)) for i, gb in by_ordinal.items()} if by_ordinal else None
+        sizes = (
+            {int(i): int(round(gb * 1024)) for i, gb in by_ordinal.items()} if by_ordinal else None
+        )
         # resident_memory_mib() reports these buffers when there are any, else falls back to RSS.
         buffers = getattr(llama, "reclaimable_gpu_memory_gb", None)
         if callable(buffers) and buffers():

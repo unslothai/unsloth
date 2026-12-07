@@ -370,7 +370,11 @@ def test_status_says_whether_the_size_is_gpu_buffers_or_unknown(monkeypatch):
         vulkan_gpu_footprint_gb = lambda: {1: 1.79},
     )
     status = _run_status(monkeypatch, on_vulkan)
-    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (2441, None, {1: 1833})
+    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (
+        2441,
+        None,
+        {1: 1833},
+    )
 
 
 def test_an_unknown_size_says_nothing_about_its_pool(monkeypatch):

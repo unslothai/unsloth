@@ -7764,9 +7764,7 @@ def _vulkan_inference_device(row: Dict[str, Any], apply_igpu_host_reserve_mib) -
     }
 
 
-def mark_displayed_vulkan_devices(
-    gpu_info: Dict[str, Any], inference_info: Dict[str, Any]
-) -> None:
+def mark_displayed_vulkan_devices(gpu_info: Dict[str, Any], inference_info: Dict[str, Any]) -> None:
     """Sets ``is_displayed_gpu`` on each device of llama.cpp's Vulkan inventory: True when it is
     proven to be a card the Live monitor's VRAM bar shows, False when proven not to be, None
     otherwise. Without a torch GPU the bar shows this inventory itself, so each discrete card is
@@ -7786,7 +7784,9 @@ def mark_displayed_vulkan_devices(
                 dev["is_displayed_gpu"] = True
         return
     displayed = [
-        d for d in gpu_info.get("devices") or [] if not d.get("shared_memory") and not d.get("unified_memory")
+        d
+        for d in gpu_info.get("devices") or []
+        if not d.get("shared_memory") and not d.get("unified_memory")
     ]
     if not displayed or not candidates:
         return
@@ -7804,7 +7804,9 @@ def mark_displayed_vulkan_devices(
             # Each known bus id decides its own device; one without an id stays unknown.
             for dev in candidates:
                 if dev.get("pci_id"):
-                    dev["is_displayed_gpu"] = nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
+                    dev["is_displayed_gpu"] = (
+                        nvidia._normalize_bus_id(dev["pci_id"]) in displayed_bus
+                    )
             return
     names = [_real_card_name(d) for d in displayed]
     vulkan_names = [_real_card_name(dev) for dev in candidates]
@@ -7828,7 +7830,9 @@ def _vulkan_list_filtered() -> bool:
     force = str(os.environ.get("MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE") or "").strip().lower()
     if force not in ("", "0", "n", "no", "f", "false"):
         return True
-    return any("!" in str(os.environ.get(name) or "") for name in ("DRI_PRIME", "MESA_VK_DEVICE_SELECT"))
+    return any(
+        "!" in str(os.environ.get(name) or "") for name in ("DRI_PRIME", "MESA_VK_DEVICE_SELECT")
+    )
 
 
 def _real_card_name(device: Dict[str, Any]) -> str:
