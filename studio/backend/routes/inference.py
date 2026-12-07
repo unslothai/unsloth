@@ -20339,6 +20339,11 @@ async def load_model_gated(
                         # Before any eviction below: a cancelled load unloads nothing to make room.
                         _raise_if_load_cancelled(attempt, impl_kwargs)
                         measured = isinstance(exc, GpuMemoryShortError)
+                        if quant_pinned_to_repo_gpus and getattr(exc, "status_code", None) == 400:
+                            # The planner's GPU indices are not a valid pin on every host (MIG, Metal): place as before.
+                            request = request.model_copy(update = {"gpu_ids": None})
+                            quant_pinned_to_repo_gpus = False
+                            continue
                         if request.require_idle:
                             if not measured:
                                 raise
@@ -20539,6 +20544,9 @@ async def load_model_gated(
                 _note_activity()
                 extra = None
             if extra is not None:
+                if quant_pinned_to_repo_gpus:
+                    # Recorded as Auto, as asked: a recorded pin would make the next Auto load of it reload.
+                    extra.llama._record_matching_gpu_request(None)
                 extra.request = request
                 extra.last_used = time.monotonic()
                 # A fresh load is use: without it the idle loop drops the slot on its next tick.
