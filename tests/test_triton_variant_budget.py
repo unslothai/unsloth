@@ -18,7 +18,6 @@ from unsloth.kernels.rms_layernorm import fast_rms_layernorm
 
 DEVICE = accelerator_device_type()
 
-# Varied lengths: odd, divisible by 16, a single token.
 _SHAPES = ((1, 100), (1, 511), (1, 512), (2, 2048), (4, 333), (3, 1))
 
 
