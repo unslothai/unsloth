@@ -429,7 +429,7 @@ jobs:
               --ignore-glob=tests/test_fsdp2*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
-          # Split from rest at its 2100 s cap; no gloo or fsdp2 file may match (tests/test_ci_repo_cpu_shards.py).
+          # Split from rest at its 2100 s cap.
           - shard: rest-3
             selection: >-
               tests/diffusion
@@ -438,17 +438,18 @@ jobs:
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_ge*.py
               tests/test_gra*.py
+              tests/test_m*.py
               tests/test_to*.py
               tests/test_w*.py
               tests/test_y*.py
-          # No gloo or fsdp2 file starts with d, i, m, s or u, so this glob cannot take a file another
-          # shard names (tests/test_ci_repo_cpu_shards.py checks it).
+              --deselect tests/test_model_registry.py::test_model_registration
+              --deselect tests/test_model_registry.py::test_all_model_registration
+          # Gloo files starting with d, i, s, u (here) or m (rest-3) are not in distributed-cpu-ci.yml;
+          # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
           - shard: rest-2
             selection: >-
               tests/security
-              tests/test_[dimsu]*.py
-              --deselect tests/test_model_registry.py::test_model_registration
-              --deselect tests/test_model_registry.py::test_all_model_registration
+              tests/test_[disu]*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
