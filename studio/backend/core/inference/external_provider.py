@@ -8545,18 +8545,17 @@ def _studio_timings(
     completion = _int_field(usage, "completion_tokens")
     if completion is None:
         return None
-    # completion_tokens counts reasoning tokens. They are generated, so they count when they streamed
-    # inside the measured window; hidden reasoning ran before the first delta, so drop it from the rate.
+    # Hidden reasoning ran before the first delta, outside the measured window.
     reasoning = _int_field(usage.get("completion_tokens_details"), "reasoning_tokens")
     if not reasoning_streamed and reasoning is not None and 0 < reasoning <= completion:
         completion -= reasoning
-    # "studio": measured here, so prompt_ms is time to first token including network latency.
+    # "studio": prompt_ms is time to first token, network included.
     timings: dict[str, Any] = {
         "source": "studio",
         "predicted_n": completion,
         "predicted_ms": predicted_s * 1000.0,
     }
-    # A reply that lands in one burst has no measurable decode window, so a rate over it is noise.
+    # A reply landing in one burst has no measurable decode window.
     if completion >= 1 and predicted_s >= _MIN_RATE_WINDOW_S:
         timings["predicted_per_second"] = completion / predicted_s
     cached = _int_field(usage.get("prompt_tokens_details"), "cached_tokens")
@@ -8566,7 +8565,6 @@ def _studio_timings(
         timings["cache_n"] = cached
     prompt = _int_field(usage, "prompt_tokens")
     if prompt is not None:
-        # llama-server semantics, as in _fastflowlm_timings: prompt_n is the uncached part.
         prompt_n = max(prompt - (cached or 0), 0)
         timings["prompt_n"] = prompt_n
         timings["prompt_ms"] = prompt_s * 1000.0
@@ -8596,7 +8594,7 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
                 yield line
                 continue
             if "timings" in chunk:
-                # Real engine timings (llama.cpp, FastFlowLM) win for the rest of the stream.
+                # Real engine timings win for the rest of the stream.
                 upstream_timed = True
                 yield line
                 continue
@@ -8613,7 +8611,7 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
                         first = last
             usage = chunk.get("usage")
             if first is not None and isinstance(usage, dict):
-                # Generation ends at the last delta, not the usage chunk, which may trail it.
+                # Generation ends at the last delta, not the trailing usage chunk.
                 timings = _studio_timings(usage, first - start, last - first, reasoning_streamed)
                 if timings is not None:
                     chunk["timings"] = timings
