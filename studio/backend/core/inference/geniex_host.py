@@ -68,19 +68,10 @@ def safe_model_id(checkpoint: str) -> str:
     return cleaned
 
 
-def default_hf_repo(checkpoint: str, *, runtime: str = "") -> str:
-    """Derive a display repo ending in -NPU so Studio's NPU name matcher recognizes it."""
-    base = checkpoint.split(":", 1)[0].strip()
-    if base.lower().endswith("-gguf"):
-        base = base[:-5]
-    if str(runtime).strip().lower() == "qairt":
-        if base.upper().endswith("-NPU"):
-            base = base[:-4]
-        if not base.upper().endswith("-QAIRT-NPU"):
-            base = f"{base}-QAIRT-NPU"
-    elif not base.upper().endswith("-NPU"):
-        base = f"{base}-NPU"
-    return base
+def hub_repo(checkpoint: str) -> Optional[str]:
+    """The Hugging Face repo a checkpoint downloads from; None for a local Studio export."""
+    repo = checkpoint.split(":", 1)[0].strip()
+    return None if not repo or repo.startswith("studio-export/") else repo
 
 
 def find_geniex_binary() -> Optional[Path]:
@@ -364,7 +355,7 @@ class GenieX:
             row = {
                 "id": safe_model_id(ckpt),
                 "checkpoint": ckpt,
-                "hf_repo": default_hf_repo(ckpt),
+                "hf_repo": hub_repo(ckpt),
                 "labels": labels,
                 "size": size_gb,
                 "n_layers": int(preset.get("n_layers") or 40),
@@ -397,7 +388,7 @@ class GenieX:
             row = {
                 "id": safe_model_id(ckpt),
                 "checkpoint": ckpt,
-                "hf_repo": default_hf_repo(ckpt, runtime = rt),
+                "hf_repo": hub_repo(ckpt),
                 "labels": labels,
                 "size": size_gb,
                 "n_layers": 40,
@@ -669,16 +660,25 @@ def make_handler(geniex: GenieX, serving: Serving, api_key: str):
         def log_message(self, fmt, *args) -> None:
             pass
 
-        def _json(self, status: int, payload: Any) -> None:
+        def _json(
+            self,
+            status: int,
+            payload: Any,
+            close: bool = False,
+        ) -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            if close:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(body)
 
         def _error(self, status: int, message: str) -> None:
-            self._json(status, {"error": {"message": message, "type": "server_error"}})
+            # The request body may be unread: close rather than parse it as the next request.
+            self._json(status, {"error": {"message": message, "type": "server_error"}}, close = True)
 
         def _authorized(self) -> bool:
             if self.path == "/live":

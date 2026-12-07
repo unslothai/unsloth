@@ -27,7 +27,7 @@ HEXAGON_NATIVE_QUANTS = (
     "MXFP4",
 )
 _QUANT_TAG_RE = re.compile(
-    r"(?:^|[-_.])(BF16|F16|F32|Q8_0|Q6_K|Q5_K_[SML]|Q4_K_[SML]|Q4_1|Q4_0|Q3_K_[SML]|Q2_K_S|Q2_K|IQ4_XS|IQ4_NL|IQ3_XXS|IQ3_XS|IQ3_[SM]|IQ2_XXS|IQ2_XS|IQ2_[SM]|IQ1_XXS|IQ1_XS|IQ1_[SM]|MXFP4)(?:[-_.]|$)",
+    r"(?:^|[-_.])(BF16|F16|F32|Q8_0|Q6_K|Q5_K_[SML]|Q4_K_[SML]|Q4_1|Q4_0|Q3_K_[SML]|Q2_K_S|Q2_K|IQ4_XS|IQ4_NL|IQ3_XXS|IQ3_XS|IQ3_[SM]|IQ2_XXS|IQ2_XS|IQ2_[SM]|IQ1_XXS|IQ1_XS|IQ1_[SM]|MXFP4)(?=[-_.]|$)",
     re.IGNORECASE,
 )
 
@@ -44,8 +44,9 @@ def resolve_studio_exports() -> Path:
 
 
 def detect_quant_from_filename(path: Path) -> Optional[str]:
-    m = _QUANT_TAG_RE.search(path.stem)
-    return m.group(1).upper() if m else None
+    # The last tag is the file's quant: "gemma-4-E2B-it-qat-q4_0-F16" is F16.
+    tags = _QUANT_TAG_RE.findall(path.stem)
+    return tags[-1].upper() if tags else None
 
 
 def detect_quant_from_gguf(path: Path) -> Optional[str]:
@@ -183,7 +184,12 @@ def scan_studio_exports(geniex_cache: Path) -> int:
             dirs[:] = []
         for fname in sorted(files):
             low = fname.lower()
-            if not low.endswith(".gguf") or low.startswith(".") or "mmproj" in low:
+            # mmproj and drafter companions are not models; a drafter would overwrite its model's entry.
+            if (
+                not low.endswith(".gguf")
+                or low.startswith((".", "eagle3-", "mtp-"))
+                or "mmproj" in low
+            ):
                 continue
             src = Path(root) / fname
             quant = detect_quant_from_gguf(src)

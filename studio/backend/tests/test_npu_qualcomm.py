@@ -248,6 +248,31 @@ def test_studio_exports_in_a_native_quant_are_hardlinked_once(tmp_path, monkeypa
     assert manifest.stat().st_mtime_ns == stamp
 
 
+@pytest.mark.parametrize(
+    "name, quant",
+    [
+        ("my-model-Q4_0.gguf", "Q4_0"),
+        ("gemma-4-E2B-it-qat-q4_0-F16.gguf", "F16"),
+        ("Qwen3-4B.Q8_0.gguf", "Q8_0"),
+        ("model.gguf", None),
+    ],
+)
+def test_the_quant_is_the_last_tag_in_the_name(tmp_path, name, quant):
+    assert gx.detect_quant_from_filename(tmp_path / name) == quant
+
+
+def test_drafter_companions_never_replace_their_model(tmp_path, monkeypatch):
+    exports = tmp_path / "studio" / "exports" / "deepseek-r1"
+    exports.mkdir(parents = True)
+    (exports / "deepseek-r1-Q4_0.gguf").write_bytes(b"model")
+    (exports / "eagle3-deepseek-r1-Q4_0.gguf").write_bytes(b"draft")
+    (exports / "mtp-deepseek-r1-Q4_0.gguf").write_bytes(b"draft")
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    assert gx.scan_studio_exports(tmp_path / "geniex") == 1
+    [manifest] = (tmp_path / "geniex").glob("models/studio-export/*/geniex.json")
+    assert json.loads(manifest.read_text())["ModelFile"]["Q4_0"]["Name"] == "deepseek-r1-Q4_0.gguf"
+
+
 def test_a_deleted_export_stays_gone_until_it_is_exported_again(tmp_path, monkeypatch):
     exports = tmp_path / "studio" / "exports" / "my-model"
     exports.mkdir(parents = True)
@@ -307,13 +332,21 @@ def test_the_key_is_required_except_for_live(host):
     assert httpx.get(client.base_url.join("/v1/models")).status_code == 401
 
 
+def test_an_error_closes_the_connection_so_its_unread_body_is_not_a_request(host):
+    client, _, _ = host
+    r = client.post("/v1/chat/completions", json = {"messages": []})
+    assert r.status_code == 503 and r.headers["connection"] == "close"
+    assert client.get("/v1/health").status_code == 200
+
+
 def test_models_list_presets_by_npu_name(host):
     client, _, _ = host
     rows = {r["id"]: r for r in client.get("/v1/models?show_all=true").json()["data"]}
     row = rows["unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"]
-    assert row["downloaded"] and row["hf_repo"] == "unsloth/Qwen3-0.6B-NPU"
+    assert row["downloaded"] and row["hf_repo"] == "unsloth/Qwen3-0.6B-GGUF"
     assert not rows["unsloth--Qwen3-4B-GGUF-Q4_0-NPU"]["downloaded"]
-    assert all(r["hf_repo"].endswith("-NPU") for r in rows.values())
+    # A real repo, so the Hub inspector's README, links and metadata resolve.
+    assert all(r["hf_repo"] == r["checkpoint"].split(":")[0] for r in rows.values())
     downloaded = client.get("/v1/models").json()["data"]
     assert [r["id"] for r in downloaded] == ["unsloth--Qwen3-0.6B-GGUF-Q4_0-NPU"]
     assert client.post("/v1/install", json = {}).json() == {"status": "success"}
