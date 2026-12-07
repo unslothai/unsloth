@@ -413,8 +413,9 @@ def _select_op(
         indexer_row_ranges(q.shape[1], per_row, budget),
     )
     if picked is None:
-        picked = q.new_empty((0,), dtype = torch.bool)
-    return idxs, picked
+        return idxs, q.new_empty((0,), dtype = torch.bool)
+    # One chunk's mask is a [..., :width] slice; the fake (and Inductor's stride assert) is contiguous.
+    return idxs, picked.contiguous()
 
 
 def _select_fake(

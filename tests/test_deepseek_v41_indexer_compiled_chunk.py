@@ -83,3 +83,13 @@ def test_row_ranges_follow_the_budget():
     ranges = dsv41_index.indexer_row_ranges(32768, 32768, 1 << 26)
     assert ranges[0] == (0, 2048) and ranges[-1][1] == 32768 and len(ranges) == 16
     assert dsv41_index.indexer_row_ranges(0, 1, 1) == [(0, 0)]
+
+
+@pytest.mark.parametrize("candidate_source", [True, False])
+def test_select_op_matches_its_fake(monkeypatch, candidate_source):
+    # 37 compressed positions with block size 4: a single chunk's candidate mask is a non-contiguous slice.
+    monkeypatch.delenv(CHUNK_ENV, raising = False)
+    torch.manual_seed(0)
+    q, k, w = torch.randn(1, 40, 2, 8), torch.randn(1, 37, 8), torch.randn(1, 40, 2)
+    args = (q, k, w, 1, 8, 0, None, candidate_source, 2, 4, False, 1 << 30)
+    torch.library.opcheck(dsv41_index._SELECT_OP, args, test_utils = ("test_faketensor",))
