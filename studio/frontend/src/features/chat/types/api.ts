@@ -288,6 +288,7 @@ export interface LoadModelResponse {
   reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -454,6 +455,7 @@ export interface InferenceStatusResponse {
   context_length_enforced?: boolean | null;
   context_unbounded_when_batched?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;

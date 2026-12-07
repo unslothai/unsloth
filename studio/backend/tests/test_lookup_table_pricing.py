@@ -798,6 +798,17 @@ class TestEstimate:
         assert b.weights_bytes == int(round(self.WEIGHTS)) - FLASH_NEXT_TABLE
         assert b.gpu_bytes == b.total_bytes == b.weights_bytes + b.kv_bytes + b.compute_bytes
 
+    @pytest.mark.parametrize("mode", ["on", "off"])
+    def test_selected_engram_precision_replaces_the_bundled_table(self, breakdown, mode):
+        options = {"llama_extra_args": ["--lazy-mode", mode]}
+        bundled = breakdown(**options)
+        alternate = breakdown(engram_table_bytes = 2 * FLASH_NEXT_TABLE, **options)
+        assert alternate.lookup_table_bytes == 2 * FLASH_NEXT_TABLE
+        assert alternate.lookup_table_on_disk == bundled.lookup_table_on_disk
+        resident_delta = 0 if bundled.lookup_table_on_disk else FLASH_NEXT_TABLE
+        assert alternate.weights_bytes == bundled.weights_bytes + resident_delta
+        assert alternate.gpu_bytes == bundled.gpu_bytes
+
     def test_lazy_mode_off_keeps_it_resident_but_still_off_the_gpu(self, breakdown):
         b = breakdown(llama_extra_args = ["-lzm", "off"])
         assert (b.lookup_table_bytes, b.lookup_table_on_disk) == (FLASH_NEXT_TABLE, False)

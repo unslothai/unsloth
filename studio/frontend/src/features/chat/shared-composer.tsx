@@ -2113,6 +2113,7 @@ export function SharedComposer({
               resolveQwenThinkingParams(
                 resp.model,
                 (resp.reasoning_always_on ?? false) || paneState.reasoningEnabled,
+                sel.ggufVariant,
               ),
               paneState.activePresetSource,
               paneState.presetEditedKeys,
@@ -2181,6 +2182,7 @@ export function SharedComposer({
           ).deepResearchEnabled,
           kvCacheDtype: resp.cache_type_kv ?? null,
           loadedKvCacheDtype: resp.cache_type_kv ?? null,
+          loadedEffectiveKvCacheDtype: resp.effective_cache_type_kv ?? resp.cache_type_kv ?? null,
           ...mlxRuntimeStateFrom(resp),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,

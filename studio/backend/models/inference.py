@@ -1201,6 +1201,7 @@ class EstimateMemoryRequest(BaseModel):
     gguf_variant: Optional[str] = Field(
         None, description = "GGUF quantization to price (e.g. Q4_K_M); the picked variant."
     )
+    engram_precision: Optional[str] = Field(None, max_length = 32, pattern = r"^[A-Za-z0-9_]*$")
     hf_token: Optional[str] = Field(None, description = "Token for gated repositories")
     native_path_lease: Optional[str] = Field(
         None,

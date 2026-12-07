@@ -16362,6 +16362,7 @@ def _gguf_memory_breakdown(
     gguf_path: str,
     *,
     hf_token: Optional[str] = None,
+    engram_table_bytes: Optional[int] = None,
     n_ctx: int = 0,
     llama_extra_args: Optional[list[str]] = None,
     speculative_type: Optional[str] = None,
@@ -16663,7 +16664,7 @@ def _gguf_memory_breakdown(
     if gpu_memory_mode == "manual":
         LlamaCppBackend._clear_manual_placement_env(_lt_env)
     LlamaCppBackend._reconcile_split_mode_env(_lt_env, tensor_parallel = bool(tensor_parallel))
-    if lookup_table_bytes:
+    if lookup_table_bytes or engram_table_bytes:
         lookup_table_on_disk = _lt_backend.lookup_tables_stream_by_default(
             _lt_extras,
             _lt_env,
@@ -16681,6 +16682,13 @@ def _gguf_memory_breakdown(
                 int(v) for k, v in (_lt_scan[1] or {}).items() if _is_per_layer_embedding(k)
             )
             lookup_table_bytes = min(main_bytes, max(lookup_table_bytes, _resident))
+
+    if engram_table_bytes is not None:
+        # The alternate table replaces the bundled tensor in the same placement.
+        delta = engram_table_bytes - lookup_table_bytes
+        weights_bytes += delta
+        main_bytes += delta
+        lookup_table_bytes = engram_table_bytes
 
     def _lt_override_moves_table() -> bool:
         if _lt_arch in _lt_backend._host_forced_table_archs():
@@ -16896,6 +16904,10 @@ def _gguf_memory_breakdown(
             _pl_table = _lt_backend._gguf_tensor_table(gguf_path)
         except Exception:  # noqa: BLE001 -- unread header: the layer share below
             _pl_table = None
+        if _pl_table and engram_table_bytes is not None:
+            table_names = [name for name in _pl_table if _is_per_layer_embedding(name)]
+            if len(table_names) == 1:
+                _pl_table = {**_pl_table, table_names[0]: engram_table_bytes}
         if _pl_table and nextn_unloaded:
             from core.inference.offload_layout import _BLOCK_RE
 
@@ -24199,10 +24211,23 @@ async def estimate_memory(
         device_count = _guard_device_count(
             pinned_gpu_ids, _cached_inference_devices(), tensor_parallel = tensor_split
         )
+        engram_table_bytes = None
+        if request.engram_precision:
+            from core.inference.engram_tables import estimate_table_bytes
+
+            repo = (
+                getattr(config, "gguf_hf_repo", None)
+                or getattr(config, "gguf_cache_repo", None)
+                or _snapshot_repo_or_self(model_identifier, require_cache = True)
+            )
+            engram_table_bytes = estimate_table_bytes(repo, request.engram_precision)
+            if engram_table_bytes is None:
+                return EstimateMemoryResponse(available = False, reason = "unsizable")
         price = functools.partial(
             _gguf_memory_breakdown,
             config,
             gguf_path,
+            engram_table_bytes = engram_table_bytes,
             hf_token = request.hf_token,
             llama_extra_args = request.llama_extra_args,
             speculative_type = request.speculative_type,
@@ -34805,7 +34830,9 @@ def _chat_template_reasoning_kwargs(payload) -> dict:
     enable_thinking = template_kwargs.get("enable_thinking")
     if isinstance(enable_thinking, bool):
         controls["enable_thinking"] = enable_thinking
-    effort = _valid_reasoning_effort(template_kwargs.get("reasoning_effort"))
+    # Qwen4 spells the disabled effort "off" in its chat template.
+    template_effort = template_kwargs.get("reasoning_effort")
+    effort = "none" if template_effort == "off" else _valid_reasoning_effort(template_effort)
     if effort is not None:
         controls["reasoning_effort"] = effort
     preserve = template_kwargs.get("preserve_thinking")

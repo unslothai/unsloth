@@ -674,3 +674,16 @@ def test_a_non_pci_cuda_order_declines_multi_nvidia(monkeypatch):
     gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
 
     assert inference_gpu is gpu
+
+
+def test_custom_cuda_binary_reports_inference_devices_on_a_cpu_install(monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils import llama_cpp_freshness
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(llama_cpp_freshness, "read_install_marker", lambda binary: None)
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", lambda: "/custom/llama-server")
+    for devices, expected in (([], None), (["CUDA0"], "cuda")):
+        monkeypatch.setattr(LlamaCppBackend, "_enumerated_gpu_devices", lambda binary: devices)
+        assert hw._installed_llama_backend() == expected

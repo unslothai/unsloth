@@ -14,9 +14,9 @@ let latestRequest = 0;
 
 export function applyQwenThinkingParams(thinkingOn: boolean, applyMode?: () => void): void {
   const request = ++latestRequest;
-  const { checkpoint } = useChatRuntimeStore.getState().params;
+  const { params: { checkpoint }, activeGgufVariant } = useChatRuntimeStore.getState();
   const model = checkpoint?.toLowerCase() ?? "";
-  const recommendation = resolveQwenThinkingParams(model, thinkingOn);
+  const recommendation = resolveQwenThinkingParams(model, thinkingOn, activeGgufVariant);
   if (recommendation === null) {
     applyMode?.();
     return;
@@ -27,7 +27,7 @@ export function applyQwenThinkingParams(thinkingOn: boolean, applyMode?: () => v
     const store = useChatRuntimeStore.getState();
     const params = recommendedValuesForPick(recommendation, store.activePresetSource, [
       ...store.presetEditedKeys,
-      ...chatSamplingKeys(resolveQwenThinkingParams(model, !thinkingOn) ?? {}),
+      ...chatSamplingKeys(resolveQwenThinkingParams(model, !thinkingOn, activeGgufVariant) ?? {}),
     ]);
     if (params === null) return;
     store.setParams({ ...store.params, ...params });

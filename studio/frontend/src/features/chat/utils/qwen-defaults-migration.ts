@@ -7,6 +7,7 @@ import { isExternalModelId } from "../external-providers";
 import { normalizeModelIdentity } from "../../hub/lib/model-identity";
 import {
   isOllamaManifestRef,
+  isPresenceBumpQwen,
   resolveQwenThinkingParams,
 } from "./qwen-sampling-table";
 
@@ -41,7 +42,7 @@ function currentQwenDefaults(
   thinkingOn: boolean,
 ): PersistedInferenceParams | null {
   const resolved = resolveQwenThinkingParams(modelId, thinkingOn);
-  if (resolved === null || resolved.presencePenalty === undefined) {
+  if (!isPresenceBumpQwen(modelId) || resolved === null || resolved.presencePenalty === undefined) {
     return null;
   }
   return {
@@ -53,11 +54,7 @@ function currentQwenDefaults(
   };
 }
 
-export function isPresenceBumpQwen(modelId: string): boolean {
-  return (
-    resolveQwenThinkingParams(modelId, true)?.presencePenalty !== undefined
-  );
-}
+export { isPresenceBumpQwen };
 
 function isLegacyQwenDefaultSnapshot(
   params: PersistedInferenceParams,

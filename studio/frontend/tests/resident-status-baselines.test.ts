@@ -38,6 +38,8 @@ const loaded = {
   modelLoading: false,
   kvCacheDtype: "f16",
   loadedKvCacheDtype: "f16",
+  loadedEffectiveKvCacheDtype: "f16",
+  loadedEngramPrecision: null,
   speculativeType: "off",
   loadedSpeculativeType: "off",
   specDraftNMax: 3,

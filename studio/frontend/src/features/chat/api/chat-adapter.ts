@@ -2850,6 +2850,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "codeToolsEnabled",
   "kvCacheDtype",
   "loadedKvCacheDtype",
+  "loadedEffectiveKvCacheDtype",
   "nParallel",
   "loadedNParallel",
   "nBatch",
@@ -3035,7 +3036,7 @@ function withLoadRecommendedSampling(
   loadResp: LoadModelResponse,
   modelId: string,
 ): InferenceParams {
-  const { activePresetSource, presetEditedKeys } = useChatRuntimeStore.getState();
+  const { activePresetSource, presetEditedKeys, activeGgufVariant } = useChatRuntimeStore.getState();
   return {
     ...mergeBackendRecommendedInference({
       current,
@@ -3047,7 +3048,7 @@ function withLoadRecommendedSampling(
     }),
     ...(loadResp.supports_reasoning
       ? recommendedValuesForPick(
-          resolveQwenThinkingParams(modelId, true),
+          resolveQwenThinkingParams(modelId, true, activeGgufVariant),
           activePresetSource,
           presetEditedKeys,
         )
@@ -4154,6 +4155,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           kvCacheDtype: loadResp.cache_type_kv ?? null,
           loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
+          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
           ...mlxRuntimeStateFrom(loadResp),
           // Click-time value, not the resolved backend echo (see performLoad).
           nParallel: committedSlots,
@@ -4232,6 +4234,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           kvCacheDtype: loadResp.cache_type_kv ?? null,
           loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
+          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
           ...mlxRuntimeStateFrom(loadResp),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
@@ -4584,6 +4587,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
           kvCacheDtype: loadResp.cache_type_kv ?? null,
           loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
+          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
           ...mlxRuntimeStateFrom(loadResp),
           // n_parallel was omitted, so a staged override would look applied and be re-sent.
           nParallel: null,
@@ -4868,10 +4872,10 @@ export function createOpenAIStreamAdapter(
         const thinking = loaded.reasoningAlwaysOn || queuedRunSettings.reasoningEnabled;
         const from: Record<string, unknown> | null =
           loaded.supportsReasoning && thinking !== loaded.samplingReasoningEnabled
-            ? resolveQwenThinkingParams(loaded.checkpoint, !thinking)
+            ? resolveQwenThinkingParams(loaded.checkpoint, !thinking, loaded.activeGgufVariant)
             : null;
         const to: Record<string, unknown> | null = from
-          ? resolveQwenThinkingParams(loaded.checkpoint, thinking)
+          ? resolveQwenThinkingParams(loaded.checkpoint, thinking, loaded.activeGgufVariant)
           : null;
         const sampling = Object.fromEntries(
           Object.entries(loaded.sampling).map(([key, value]) => [
